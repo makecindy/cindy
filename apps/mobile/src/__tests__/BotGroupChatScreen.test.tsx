@@ -86,7 +86,7 @@ const h = vi.hoisted(() => ({
   discarded: [] as any[],
   deleted: [] as string[],
   keyboardAvoidingView: null as any,
-  spacer: null as any, platform: { OS: 'ios' }, insets: { top: 59, bottom: 34, left: 0, right: 0 },
+  spacer: null as any, menuText: null as any, platform: { OS: 'ios' }, insets: { top: 59, bottom: 34, left: 0, right: 0 },
   headerBlur: [] as number[], headerFade: [] as (number | undefined)[], screenOptions: [] as any[],
 }));
 
@@ -103,8 +103,9 @@ vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => {}) }));
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => el('div', null, children), isLiquidGlassAvailable: () => false }));
 vi.mock('expo-blur', () => ({ BlurView: () => null }));
 vi.mock('react-native-uitextview', () => ({
-  UITextView: ({ children, testID, onPress, onTouchStart, style, accessibilityRole }: any) => {
+  UITextView: ({ children, testID, onPress, onTouchStart, style, accessibilityRole, onMenuAction, onTextLayout }: any) => {
     h.textRender();
+    if (onMenuAction) h.menuText = { onMenuAction, onTextLayout };
     return el('span', { 'data-testid': testID, onClick: onPress, onTouchStart, role: accessibilityRole,
       'data-style': JSON.stringify(Object.assign({}, ...[style].flat(Infinity).filter(Boolean))) }, children);
   },
@@ -456,6 +457,7 @@ vi.mock('@/session/useMobileLocalAttachments', () => ({
 }));
 vi.mock('@/session/mobileAttachmentUpload', () => ({ discardMobileUploadedAttachment: (attachment: unknown) => h.discarded.push(attachment) }));
 vi.mock('@/session/useContextSheetMediaAssets', () => ({ resolveContextSheetMediaAssetForUpload: vi.fn() }));
+vi.mock('@/session/useRecentPhotosPrefetch', () => ({ useRecentPhotosPrefetch: vi.fn() }));
 vi.mock('expo-file-system/legacy', () => ({ deleteAsync: async (uri: string) => { h.deleted.push(uri); } }));
 vi.mock('@/session/ContextSheet', () => ({
   ContextSheet: ({ visible, children, media, error, title, testID }: any) => visible
@@ -539,6 +541,7 @@ import { BotGroupQuote } from '@/session/BotGroupQuote';
 import { palettes, spacing } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
+import { formatBotGroupSelectionQuotes } from '@cindy/maker-shared/botGroupChat';
 import { GeometryContext, PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { HEADER_BLUR_FADE_OUTSIDE } from '@/session/edgeBlurMask';
@@ -980,12 +983,45 @@ describe('group timeline', () => {
     expect(byId('botGroup.task.live')).toBeNull();
   });
 
-  it('uses the shared Android keyboard avoidance behavior for the group composer', async () => {
+  it('uses keyboard padding without fixing the Android group height at its first layout', async () => {
     h.platform.OS = 'android';
     await render();
-    expect(h.keyboardAvoidingView).toMatchObject({ enabled: true, behavior: 'height' });
+    expect(h.keyboardAvoidingView).toMatchObject({ enabled: true, behavior: 'padding' });
     expect(h.headerBlur).toEqual([]);
     expect(byId('botGroup.timelineViewport')!.style.minHeight).toBe('');
+  });
+
+  it.each([undefined, '11111111-1111-4111-8111-111111111111'])('retains an Android group or thread draft and one send control while resizing with the keyboard open (%s)', async threadRootId => {
+    h.platform.OS = 'android';
+    const original = h.window;
+    onTestFinished(() => { h.window = original; });
+    const deviceId = threadRootId ? '' : 'mac';
+    h.chat.server = Boolean(threadRootId);
+    const state = group({ openPlan: null, serverBacked: Boolean(threadRootId), ...(threadRootId
+      ? { messages: [message(threadRootId, 1, { authorKind: 'user', content: 'Topic root' })] }
+      : {}) });
+    h.window = { ...original, width: 840, height: 420 };
+    await render(state, 'ready', threadRootId, deviceId);
+    await act(async () => { h.row.onFocus(); h.row.onChangeText('Keep the draft on resize'); });
+    const composer = byId('composer-row');
+
+    h.keyboardVisible = true;
+    h.window = { ...original, width: 320, height: 700 };
+    await render(state, 'ready', threadRootId, deviceId);
+    expect(h.keyboardAvoidingView).toMatchObject({ enabled: true, behavior: 'padding' });
+    expect(byId('composer-row')).toBe(composer);
+    expect(h.row.value).toBe('Keep the draft on resize');
+    expect(all('botGroup.composer.send')).toHaveLength(1);
+    expect(byId('botGroup.composer.send')?.disabled).toBe(false);
+
+    h.window = { ...original, width: 840, height: 390 };
+    await render(state, 'ready', threadRootId, deviceId);
+    expect(byId('composer-row')).toBe(composer);
+    expect(h.row.value).toBe('Keep the draft on resize');
+    await click('botGroup.composer.send');
+    expect(h.chat.act.mock.calls.filter(([name]: [string]) => name === 'send')).toEqual([
+      ['send', expect.objectContaining({ text: 'Keep the draft on resize' })],
+    ]);
   });
 
   it('floats the iOS header on the task header blur instead of an opaque band', async () => {
@@ -1246,6 +1282,74 @@ describe('group timeline', () => {
     } finally {
       h.window = originalWindow;
     }
+  });
+
+  it.each([
+    { name: 'group phone rotation', threadRootId: undefined, before: [390, 844], after: [844, 390], anchorY: 700,
+      insets: { top: 59, bottom: 34, left: 0, right: 0 }, nextInsets: { top: 0, bottom: 21, left: 59, right: 59 } },
+    { name: 'topic phone rotation', threadRootId: 't1', before: [390, 844], after: [844, 390], anchorY: 700,
+      insets: { top: 59, bottom: 34, left: 0, right: 0 }, nextInsets: { top: 0, bottom: 21, left: 59, right: 59 } },
+    { name: 'group iPad window resize', threadRootId: undefined, before: [1000, 1000], after: [1000, 600], anchorY: 850,
+      insets: { top: 24, bottom: 20, left: 10, right: 10 }, nextInsets: { top: 24, bottom: 20, left: 10, right: 10 } },
+  ])('keeps the open long-press menu on screen after $name', async ({ threadRootId, before, after, anchorY, insets, nextInsets }) => {
+    const originalWindow = h.window;
+    onTestFinished(() => { h.window = originalWindow; });
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    const menuId = 'botGroup.thread.context.' + messageId;
+    h.chat.server = true;
+    h.chat.react = vi.fn(async () => {});
+    h.chat.state = { kind: 'ready', group: group({ serverBacked: true, openPlan: null, messages: [
+      ...(threadRootId ? [message(threadRootId, 1, { authorKind: 'user', content: 'Topic root' })] : []),
+      message(messageId, 2, { authorKind: 'user', content: 'Resize', threadRootId: threadRootId ?? null }),
+    ] }) };
+    let pane = { x: 0, width: 0 };
+    const resize = async ([width, height]: number[], nextInsets: typeof insets) => {
+      const geometry = { width: width!, height: height!, insets: nextInsets, regularWidth: width! >= 600, regularHeight: height! >= 600,
+        barEdge: 'none' as const, regions: [], reservedRegionsSupported: false };
+      h.window = { ...h.window, width: width!, height: height! };
+      h.insets = nextInsets;
+      pane = sessionPaneLayout(geometry).detail;
+      await act(async () => root.render(
+        <GeometryContext.Provider value={geometry}>
+          <PaneViewportProvider value={{ ...sessionPaneLayout(geometry).detail, height: height! }}>
+            <BotGroupChatScreen deviceId="" deviceName="" groupId="g1" threadRootId={threadRootId} />
+          </PaneViewportProvider>
+        </GeometryContext.Provider>,
+      ));
+    };
+    const place = () => {
+      const { paddingTop, paddingLeft, paddingRight } = byId(menuId)!.parentElement!.parentElement!.style;
+      const rows = byId(menuId)!.querySelectorAll('[data-testid*=".action."]').length;
+      return { top: parseFloat(paddingTop), left: parseFloat(paddingLeft), right: parseFloat(paddingRight),
+        menuHeight: 56 + rows * 44, maxHeight: h.scrolls['botGroup.messageMenu.actions'].style.maxHeight };
+    };
+    await resize(before, insets);
+    const anchor = byId('botGroup.message.press.' + messageId)!.parentElement!.parentElement as any;
+    const measure = vi.fn((callback: any) => callback(16, anchorY, 358, 44));
+    anchor.measureInWindow = measure;
+    await openTopicMenu(messageId);
+    expect(measure).toHaveBeenCalledOnce();
+    const overlay = byId('botGroup.messageMenu');
+    const opened = place();
+    expect(opened.top).toBe(anchorY - opened.menuHeight - 8);
+
+    await resize(after, nextInsets);
+    const bottom = after[1]! - Math.max(nextInsets.bottom, 24) - 8;
+    const minTop = Math.max(nextInsets.top, 24) + 8;
+    const resized = place();
+    expect(byId('botGroup.messageMenu')).toBe(overlay);
+    expect(resized.top).toBe(Math.max(minTop, bottom - resized.menuHeight));
+    expect(resized.top + 56 + resized.maxHeight).toBeLessThanOrEqual(bottom);
+    expect(resized.maxHeight).toBeGreaterThanOrEqual(44);
+    expect(resized.left).toBe(pane.x + 16);
+    expect(resized.right).toBe(after[0]! - pane.x - pane.width + 16);
+
+    await resize(before, insets);
+    expect(place()).toEqual(opened);
+    expect(measure).toHaveBeenCalledOnce();
+    expect(h.chat.react).not.toHaveBeenCalled();
+    await click('botGroup.messageMenu.backdrop');
+    expect(byId('botGroup.messageMenu')).toBeNull();
   });
 
   it('uses the in-pane iOS header beside the persistent sidebar and the native bar when narrow', async () => {
@@ -4373,6 +4477,80 @@ describe('mobile group threads', () => {
   const rootMessage = () => message(rootId, 1, { authorKind: 'user', isSelf: false, content: 'Original question', replyCount: 0 });
   const threadGroup = (overrides: Partial<BotGroupRemoteChatData> = {}) => group({
     messages: [rootMessage()], plans: [], openPlan: null, serverBacked: true, ...overrides,
+  });
+
+  describe('adding selected text', () => {
+    const answerId = '22222222-2222-4222-8222-222222222222';
+    const answer = '周六 8:10 有票，@阿布 去订 @';
+    const conversation = () => threadGroup({ messages: [
+      rootMessage(), message(answerId, 2, { authorBotId: 'mimi', authorName: '咪咪', content: answer }),
+    ] });
+    const quoted = (text: string) => ({ authorName: '咪咪', text });
+    const sends = () => h.chat.act.mock.calls.filter(([name]: [string]) => name === 'send').map(([, input]: [string, any]) => input);
+    async function addSelected(text: string) {
+      h.menuText = null;
+      await openTopicMenu(answerId);
+      await click(`botGroup.thread.context.${answerId}.action.selectText`);
+      const start = answer.indexOf(text);
+      await act(async () => {
+        h.menuText.onTextLayout({ nativeEvent: { lines: [answer] } });
+        h.menuText.onMenuAction({ nativeEvent: { target: 1, start, end: start + text.length } });
+      });
+    }
+
+    it('adds fragments above the typed draft, drops one, and sends the rest without calling anyone it names', async () => {
+      await render(conversation(), 'ready', undefined, '');
+      await act(async () => { h.row.onFocus(); h.row.onChangeText('就这班'); });
+      await addSelected('周六 8:10 有票');
+      expect(byId('botGroup.selectText.sheet')).toBeNull();
+      await addSelected('@阿布 去订 @');
+      expect(all('botGroup.composer.selectionQuote').map(item => item.textContent)).toEqual(['咪咪: 周六 8:10 有票', '咪咪: @阿布 去订 @']);
+      expect(h.row.value).toBe('就这班');
+      await click('botGroup.composer.removeSelectionQuote');
+      await click('botGroup.composer.send');
+      expect(sends()).toEqual([expect.objectContaining({
+        text: formatBotGroupSelectionQuotes([quoted('@阿布 去订 @')], '就这班'), mentions: { all: false, botIds: [] },
+      })]);
+      expect(all('botGroup.composer.selectionQuote')).toHaveLength(0);
+    });
+
+    it('sends a fragment on its own and gives it back when sending fails', async () => {
+      await render(conversation(), 'ready', undefined, '');
+      h.chat.act.mockRejectedValueOnce(new Error('offline'));
+      await addSelected('周六 8:10 有票');
+      await click('botGroup.composer.send');
+      expect(sends()[0]).toMatchObject({ text: formatBotGroupSelectionQuotes([quoted('周六 8:10 有票')], '') });
+      expect(all('botGroup.composer.selectionQuote')).toHaveLength(1);
+    });
+
+    it('offers no add action when the conversation cannot be written to', async () => {
+      await render({ ...conversation(), archived: true }, 'ready', undefined, '');
+      h.menuText = null;
+      await openTopicMenu(answerId);
+      await click(`botGroup.thread.context.${answerId}.action.selectText`);
+      expect(byId('botGroup.selectText.sheet')).not.toBeNull();
+      expect(h.menuText).toBeNull();
+    });
+
+    it.each([true, false])('shows a sent fragment word for word above the reply (own message: %s)', async isSelf => {
+      const content = formatBotGroupSelectionQuotes([quoted('<div>**原样**</div>')], '收到');
+      await render(threadGroup({ messages: [message(rootId, 1, { authorKind: 'user', isSelf, authorName: 'Ann', content })] }), 'ready', undefined, '');
+      expect(byId('botGroup.message.selectionQuote')?.textContent).toBe('咪咪: <div>**原样**</div>');
+      expect(byId(`botGroup.message.press.${rootId}`)?.textContent).toContain('收到');
+    });
+
+    it('folds a long sent fragment until the reader expands it and leaves short ones alone', async () => {
+      const long = Array.from({ length: 12 }, (_, line) => `第 ${line + 1} 行`).join('\n');
+      const content = formatBotGroupSelectionQuotes([quoted(long), quoted('短的')], '收到');
+      await render(threadGroup({ messages: [message(rootId, 1, { authorKind: 'user', isSelf: true, authorName: 'Ann', content })] }), 'ready', undefined, '');
+      const fragments = () => all('botGroup.message.selectionQuote').map(item => item.textContent);
+      expect(fragments()).toEqual([`咪咪: ${long.split('\n').slice(0, 6).join('\n')}…`, '咪咪: 短的']);
+      expect(all('botGroup.message.selectionQuoteToggle')).toHaveLength(1);
+      await click('botGroup.message.selectionQuoteToggle');
+      expect(fragments()).toEqual([`咪咪: ${long}`, '咪咪: 短的']);
+      await click('botGroup.message.selectionQuoteToggle');
+      expect(fragments()[0]).toMatch(/第 6 行…$/);
+    });
   });
 
   it.each(['user', 'bot'] as const)('shows copy feedback inside the long-press menu for a %s message and closes when copied', async authorKind => {
@@ -7616,4 +7794,106 @@ it('starts the busy-day divider at its first system-authored plan, not the later
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe('group composer send with pending edits', () => {
+  const idleGroup = () => group({ messages: [], plans: [], round: { status: 'idle', speakers: [], canContinue: false } });
+
+  it.each([
+    ['android', 'button'],
+    ['ios', 'button'],
+    ['ios', 'hardware'],
+  ] as const)('uses text received before retry on %s with %s submit', async (platform, submit) => {
+    h.platform.OS = platform;
+    h.chat.act.mockRejectedValueOnce(new Error('Local enqueue failed'));
+    await render(idleGroup());
+    await act(async () => h.row.onChangeText('Original draft'));
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('Original draft');
+    await act(async () => {
+      h.row.onChangeText('  Edited draft  ');
+      if (submit === 'hardware') {
+        h.row.onHardwareSubmit();
+        h.row.onHardwareSubmit();
+      } else {
+        byId('botGroup.composer.send')!.click();
+        byId('botGroup.composer.send')!.click();
+      }
+    });
+    expect(h.chat.act).toHaveBeenCalledTimes(2);
+    expect(h.chat.act).toHaveBeenNthCalledWith(1, 'send', expect.objectContaining({ text: 'Original draft', clientId: 'uuid-1' }));
+    expect(h.chat.act).toHaveBeenNthCalledWith(2, 'send', expect.objectContaining({ text: 'Edited draft', clientId: 'uuid-2' }));
+    expect(h.row.value).toBe('');
+  });
+
+  it.each([
+    ['empty', '  '],
+    ['too long', 'x'.repeat(groupChatContract.BOT_GROUP_MESSAGE_MAX_CHARS + 1)],
+  ])('keeps a newly %s draft without sending the previous text', async (_kind, value) => {
+    await render(idleGroup());
+    await act(async () => h.row.onChangeText('Previous text'));
+    await act(async () => {
+      h.row.onChangeText(value);
+      byId('botGroup.composer.send')!.click();
+    });
+    expect(h.chat.act).not.toHaveBeenCalled();
+    expect(h.row.value).toBe(value);
+    expect(byId('botGroup.composer.send')?.disabled).toBe(true);
+  });
+
+  it('keeps the picked mention identity when editing and submitting before the render', async () => {
+    const data = idleGroup();
+    await render({
+      ...data,
+      members: data.members.slice(0, 2).map(member => ({ ...member, name: 'Ann' })),
+      messages: [message('picked-author', 1, { authorBotId: 'abu', authorName: 'Ann', content: 'Earlier reply' })],
+    });
+    await act(async () => h.row.onChangeText('Original draft'));
+    await act(async () => {
+      holdAvatar('abu');
+      byId('botGroup.composer.send')!.click();
+    });
+    expect(h.chat.act).toHaveBeenCalledOnce();
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: 'Original draft @Ann', mentions: { all: false, botIds: ['abu'] },
+    }));
+  });
+});
+
+describe('group composer sends a single current topic snapshot', () => {
+  it.each([
+    { edit: 'change title and body', title: '  Replacement\n title  ', body: 'Replacement body', expectedTitle: 'Replacement title', expectedId: 'uuid-2' },
+    { edit: 'clear title and change body', title: '', body: 'Replacement body', expectedTitle: undefined, expectedId: 'uuid-2' },
+    { edit: 'change only title', title: 'Replacement title', body: 'Original topic body', expectedTitle: 'Replacement title', expectedId: 'uuid-2' },
+    { edit: 'normalize to the same title and body', title: '  Original\n topic title  ', body: '  Original topic body  ', expectedTitle: 'Original topic title', expectedId: 'uuid-1' },
+  ])('does not pair a previous title with received input after $edit', async ({ title, body, expectedTitle, expectedId }) => {
+    h.chat.server = true;
+    h.chat.act.mockRejectedValueOnce(new Error('Local enqueue failed'));
+    await render(group({
+      serverBacked: true, chatMode: 'topic', topicPostPermission: 'all', supportsTopicMode: true,
+      messages: [], plans: [], round: { status: 'idle', speakers: [], canContinue: false },
+    }), 'ready', undefined, '');
+    await click('botGroup.composer.newTopic');
+    const titleInput = 'botGroup.composer.titleInput';
+    await act(async () => {
+      h.inputs[titleInput].onChangeText('Original topic title');
+      h.row.onChangeText('Original topic body');
+    });
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('Original topic body');
+    expect(h.inputs[titleInput].value).toBe('Original topic title');
+    await act(async () => {
+      h.inputs[titleInput].onChangeText(title);
+      h.row.onChangeText(body);
+      byId('botGroup.composer.send')!.click();
+    });
+    expect(h.chat.act).toHaveBeenCalledTimes(2);
+    expect(h.chat.act).toHaveBeenNthCalledWith(1, 'send', expect.objectContaining({
+      text: 'Original topic body', title: 'Original topic title', clientId: 'uuid-1',
+    }));
+    const sent = h.chat.act.mock.lastCall?.[1];
+    expect(sent).toMatchObject({ text: body.trim(), clientId: expectedId });
+    if (expectedTitle === undefined) expect(sent).not.toHaveProperty('title');
+    else expect(sent).toHaveProperty('title', expectedTitle);
+  });
 });

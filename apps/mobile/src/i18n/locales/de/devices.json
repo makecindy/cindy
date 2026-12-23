@@ -781,7 +781,9 @@
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
         "teammates": "Aufgaben von Freunden",
-        "im": "IM-Aufgaben"
+        "im": "IM-Aufgaben",
+        "taskSuggestions": "Aufgabenvorschläge",
+        "inboxClearedHint": "Hinweis bei leerem Posteingang"
       },
       "taskInfoSection": {
         "identity": "Aufgabenkennzeichen",
@@ -854,6 +856,7 @@
     },
     "viewAllConversations": "Alle {{count}} Aufgaben anzeigen",
     "viewAllRuns": "Alle {{count}} Ausführungen anzeigen",
+    "viewAllRunsEntry": "Alle Ausführungen anzeigen",
     "preview": {
       "needAttention": "{{count}} benötigen Aufmerksamkeit",
       "waiting": "{{count}} warten",

@@ -418,6 +418,7 @@
     "modelImageInputUnsupported": "Bildeingaben sind für das aktuelle Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt, oder aktiviere „Unterstützt Bildeingaben“ in den Modelleinstellungen und versuche es erneut.",
     "codexResumeNotReady": "Codex kann diese Aufgabe gerade nicht fortsetzen. Versuch es in Kürze erneut.",
     "targetModelWindowUnverified": "Das Kontextfenster des Zielmodells lässt sich gerade nicht bestätigen, daher wurde das Modell nicht gewechselt. Wähle in der Modellliste ein verfügbares Modell und setze dann das Senden der Warteschlange fort.",
+    "acpModelNotOffered": "Die Plugin-Engine hat das ausgewählte Modell nicht angeboten. Wem die Aufgabe gehört, kann neben dem Eingabefeld ein anderes Modell ausprobieren und es dann erneut versuchen. Falls kein Modell verfügbar ist, prüfe die Verbindung der Engine.",
     "credentialSwitchWait": "Wartet auf den Abschluss einer anderen Codex-Aufgabe; wird danach automatisch gesendet",
     "aborting": "Wird gestoppt; Nachrichten in der Warteschlange bleiben hier",
     "paused": "Warteschlange pausiert; Nachrichten werden nicht automatisch gesendet",

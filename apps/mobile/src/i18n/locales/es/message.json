@@ -418,6 +418,7 @@
     "modelImageInputUnsupported": "La entrada de imágenes no está habilitada para el modelo actual. Cambia a un modelo que admita imágenes o activa “Admite entrada de imágenes” en la configuración del modelo y vuelve a intentarlo.",
     "codexResumeNotReady": "Codex no puede reanudar esta tarea en este momento. Vuelve a intentarlo dentro de un rato.",
     "targetModelWindowUnverified": "Ahora no se puede verificar la ventana de contexto del modelo de destino, así que no se cambió el modelo. Elige un modelo disponible en la lista de modelos y luego reanuda el envío de la cola.",
+    "acpModelNotOffered": "El motor del complemento no ofreció el modelo seleccionado. El propietario de la tarea puede probar a elegir otro modelo junto al cuadro de mensaje y volver a intentarlo. Si no hay modelos disponibles, comprueba la conexión del motor.",
     "credentialSwitchWait": "Esperando a que finalice otra tarea Codex; se enviará automáticamente una vez hecho",
     "aborting": "Deteniendo; los mensajes en cola permanecerán aquí",
     "paused": "Cola en pausa; los mensajes en cola no se enviarán automáticamente",

@@ -1465,4 +1465,59 @@ describe('interaction shared model', () => {
     expect(isPluginInstallAlwaysAllowForge([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toBe(false);
     expect(hasPluginInstallAlwaysAllowForge([{ type: 'pluginInstallAlwaysAllowForge', destination: 'session' }])).toBe(false);
   });
+
+  it('includes remote device name in ghost_call permission summary and title while keeping local calls unchanged', () => {
+    const remoteAction = describePermissionAction('mcp:cindy:ghost_call', {
+      ghost_id: 'feishu',
+      device: 'dev-work',
+      tool: 'read_messages',
+      args: { limit: 5 },
+    });
+    expect(remoteAction).toMatchObject({ kind: 'plugin', subject: 'feishu', device: 'dev-work' });
+
+    const localAction = describePermissionAction('mcp:cindy:ghost_call', {
+      ghost_id: 'feishu',
+      device: 'local',
+      tool: 'read_messages',
+    });
+    expect(localAction.device).toBeUndefined();
+
+    expect(permissionTitle(
+      { toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'feishu', device: 'dev-work', tool: 'read_messages' } },
+      { resolveDeviceName: (id) => (id === 'dev-work' ? '公司电脑' : undefined) },
+    )).toBe('允许在「公司电脑」上使用插件「feishu」？');
+
+    expect(permissionTitle(
+      { toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'feishu', device: 'dev-unknown', tool: 'read_messages' } },
+    )).toBe('允许在「dev-unknown」上使用插件「feishu」？');
+
+    const codexRemote = describePermissionAction('cindy', {
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages', args: { limit: 5 } },
+    });
+    expect(codexRemote).toEqual({
+      kind: 'plugin',
+      subject: 'feishu',
+      device: 'dev-work',
+      preview: 'read_messages {"limit":5}',
+    });
+    expect(permissionTitle(
+      {
+        toolName: 'mcp:cindy',
+        input: {
+          serverName: 'cindy',
+          toolName: 'ghost_call',
+          toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages' },
+        },
+      },
+      { resolveDeviceName: (id) => (id === 'dev-work' ? '公司电脑' : undefined) },
+    )).toBe('允许在「公司电脑」上使用插件「feishu」？');
+
+    expect(describePermissionAction('mcp__other__run', {
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages' },
+    })).toMatchObject({ kind: 'mcp', subject: 'other' });
+  });
 });

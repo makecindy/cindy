@@ -1335,7 +1335,10 @@ export async function acquirePluginEngineAccount(
     if (!choice && routeMembersFull(members, { exclude })) throw new Error(PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR);
     if (!choice || !member) {
       if (!pinned) {
-        throw unpinnedSelectionError(members.filter(entry => !entry.paused && !exclude?.has(entry.id)), now);
+        const candidates = members.filter(entry => !entry.paused && !exclude?.has(entry.id));
+        const displayed = new Set(displayedPluginEngineAccounts(state, engineKey, group, selectionSuffix).map(account => account.id));
+        const visible = candidates.filter(entry => displayed.has(entry.id));
+        throw unpinnedSelectionError(visible.some(entry => entry.rejection !== 'quota') ? visible : candidates, now);
       }
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     }

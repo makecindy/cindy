@@ -9,6 +9,7 @@ import { i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
 import { boundByokPickerEngines } from '@/session/pluginEngines';
 import { InlineQueueSection } from '@/session/InlineQueueSection';
+import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { AgentErrorDetails } from '@/session/AgentErrorDetails';
 import { resolveSessionTailBanner } from '@/session/sessionTailBannerModel';
@@ -224,6 +225,34 @@ it('offers continuation for a reconnect stall until automatic recovery takes ove
   expect(resolveSessionTailBanner({ ...input,
     projection: { ...input.projection, autoResumePending: { reason, attempt: 1, maxAttempts: 5 } },
   })).toBeNull();
+});
+
+it('labels a settled error as a continuation and only offers resend for retained input', async () => {
+  await i18n.changeLanguage('en');
+  const message = 'Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+  const resume = vi.fn(), retry = vi.fn(), clear = vi.fn();
+  const show = (error: string, errorRetryText: string | null) => act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText } as InputProjection}
+    onRetryError={retry} onContinueAfterError={resume} onClearError={clear} onResume={vi.fn()} />));
+  await show(message, null);
+  await act(async () => clickText(i18n.t('session.tail.continueTask')));
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(retry).not.toHaveBeenCalled();
+
+  const tail = resolveSessionTailBanner({ messages: [row(message)], session: null,
+    projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false,
+    continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set<string>() });
+  expect(tail?.kind === 'error-tail' && tail.rawError).toBe(message);
+  await act(async () => root.render(<SessionTailBanner state={tail!} onContinue={resume} onDismiss={clear} />));
+  await act(async () => clickText(i18n.t('session.tail.continueTask')));
+  expect(resume).toHaveBeenCalledTimes(2);
+  expect(retry).not.toHaveBeenCalled();
+
+  await show('Request failed before sending', 'retained user input');
+  await act(async () => clickText(i18n.t('message.queue.retrySend')));
+  expect(retry).toHaveBeenCalledOnce();
+  expect(resume).toHaveBeenCalledTimes(2);
 });
 
 it('offers diagnosis after expanding details with a redacted prompt for the failed session', async () => {
@@ -820,6 +849,140 @@ it('shows an unsent Pi restore timeout only for the recovered queue head', async
   expect(host.textContent).toContain('回复未完成');
   await render(timeout.replace('switch_session', 'get_state'), recovery);
   expect(host.textContent).toContain('回复未完成');
+});
+
+describe('Pi restore timeout on the failed queue head', () => {
+  const request = 'pi rpc timeout after 60000ms: switch_session';
+  const rehydrate = `REHYDRATE_FAILED: ${request}`;
+  const lazy = `LAZY_CREATE_FAILED: ${request}`;
+  const unsent = 'Pi 恢复任务超时。消息未发送，仍在队列。';
+  const generic = '回复未完成';
+  const owner = (clientId: unknown) => ({ kind: 'queue-head', clientId });
+  const held = (clientId: string) => ({ clientId, held: true });
+  const show = async (projection: Record<string, unknown>, readOnlyReason: string | null = null) => {
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ errorRetryText: 'original', queueHoldPerMessage: true, ...projection } as unknown as InputProjection} readOnlyReason={readOnlyReason}
+      onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  };
+  const buttons = () => [...host.querySelectorAll('button')].map(button => [button.dataset.testid, button.textContent, button.disabled]);
+  beforeEach(async () => { await i18n.changeLanguage('zh-CN'); });
+
+  it.each([
+    ['rehydrate at the front', rehydrate, [{ clientId: 'a' }, { clientId: 'b' }], 'a'],
+    ['lazy create behind a held row', lazy, [held('h'), { clientId: 'a' }], 'a'],
+    ['rehydrate behind several held rows', rehydrate, [held('h1'), held('h2'), { clientId: 'a' }, { clientId: 'b' }], 'a'],
+    ['the failed row held alone', rehydrate, [held('a')], 'a'],
+    ['the failed row held with an ordinary row after it', lazy, [held('a'), { clientId: 'b' }], 'a'],
+    ['the failed row and the row in front both held', rehydrate, [held('h'), held('a'), { clientId: 'b' }], 'a'],
+  ])('says the message is still queued: %s', async (_label, error, pendingQueue, clientId) => {
+    await show({ error, pendingQueue, recovery: owner(clientId) });
+    expect(host.textContent).toContain(unsent);
+    expect(host.textContent).not.toContain(generic);
+    await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+    expect(host.textContent).toContain(error);
+  });
+
+  it.each([
+    ['an ordinary row in front', [{ clientId: 'x' }, { clientId: 'a' }], owner('a')],
+    ['an ordinary row between held and failed rows', [held('h'), { clientId: 'x' }, { clientId: 'a' }], owner('a')],
+    ['a row that is not explicitly held', [{ clientId: 'x', held: 'true' }, { clientId: 'a' }], owner('a')],
+    ['the failed row held behind an ordinary row', [{ clientId: 'x' }, held('a')], owner('a')],
+    ['only other held rows', [held('h')], owner('a')],
+    ['a different id', [{ clientId: 'a' }], owner('A')],
+    ['an active turn', [{ clientId: 'a' }], { kind: 'active-turn', clientId: 'a', item: { clientId: 'a' } }],
+    ['no recovery', [{ clientId: 'a' }], null],
+    ['a malformed recovery', [{ clientId: 'a' }], 'queue-head'],
+    ['a recovery without an id', [{ clientId: 'a' }], { kind: 'queue-head' }],
+    ['matching empty ids', [{ clientId: '' }], owner('')],
+    ['an empty queue', [], owner('a')],
+  ])('keeps the generic message with %s', async (_label, pendingQueue, recovery) => {
+    for (const error of [lazy, rehydrate]) {
+      await show({ error, pendingQueue, recovery });
+      expect(host.textContent).toContain(generic);
+      expect(host.textContent).not.toContain(unsent);
+    }
+  });
+
+  it.each([undefined, false])('trusts held rows in front only when the host supports per-message holds: %s', async queueHoldPerMessage => {
+    for (const error of [lazy, rehydrate]) {
+      await show({ error, queueHoldPerMessage, pendingQueue: [held('h'), { clientId: 'a' }], recovery: owner('a') });
+      expect(host.textContent).toContain(generic);
+      for (const first of [{ clientId: 'a' }, held('a')]) {
+        await show({ error, queueHoldPerMessage, pendingQueue: [first, { clientId: 'b' }], recovery: owner('a') });
+        expect(host.textContent).toContain(unsent);
+      }
+    }
+  });
+
+  it('keeps the queued claim while the user holds and releases the failed row', async () => {
+    const current = { error: rehydrate, errorRetryText: 'original' as string | null, recovery: owner('a'), tailRecovery: { id: 't', action: 'retry', targetClientId: 'a' } };
+    const paused = { ...current, errorRetryText: null, tailRecovery: { id: 't', action: 'dismiss' } };
+    for (const projection of [
+      { ...current, pendingQueue: [held('h'), { clientId: 'a' }] },
+      { ...paused, pendingQueue: [held('h'), held('a')] },
+      { ...current, pendingQueue: [held('h'), { clientId: 'a' }] },
+    ]) {
+      await show(projection);
+      expect(host.textContent).toContain(unsent);
+      expect(Boolean(host.querySelector('[data-testid="queue.inline.retryButton"]'))).toBe(projection.errorRetryText !== null);
+    }
+    await show({ ...paused, pendingQueue: [{ clientId: 'h' }, held('a')] });
+    expect(host.textContent).toContain(generic);
+  });
+
+  it.each([undefined, null, 'a', {}, { length: 1, 0: { clientId: 'a' } }, [null, { clientId: 'a' }], ['a']].map(queue => [queue]))('treats a malformed queue as unknown: %j', pendingQueue => {
+    expect(inputProjectionErrorI18nKey(rehydrate, { recovery: owner('a'), pendingQueue, queueHoldPerMessage: true } as unknown as InputProjection)).toBeNull();
+  });
+
+  it.each([
+    ...['get_state', 'prompt', 'steer', 'set_model', 'switch_session_extra'].map(name => `REHYDRATE_FAILED: pi rpc timeout after 60000ms: ${name}`),
+    request,
+    `[REHYDRATE_FAILED] ${request}`,
+    `SEND_FAILED: ${request}`,
+    `rehydrate_failed: ${request}`,
+    `LAZY_CREATE_FAILED: REHYDRATE_FAILED: ${request}`,
+    `Upstream said REHYDRATE_FAILED: ${request}`,
+    `${rehydrate} (retrying)`,
+    `${rehydrate}\n`,
+    'REHYDRATE_FAILED: pi rpc timeout after ms: switch_session',
+    'REHYDRATE_FAILED: pi startup failed and process cleanup remains unconfirmed: synthetic close failure',
+  ])('keeps the generic message for another failure: %s', async error => {
+    await show({ error, pendingQueue: [held('h'), { clientId: 'a' }], recovery: owner('a') });
+    expect(host.textContent).toContain(generic);
+    expect(host.textContent).not.toContain(unsent);
+  });
+
+  it('drops the queued claim when the queue or recovery moves on before the error clears', async () => {
+    const current = { error: rehydrate, pendingQueue: [held('h'), { clientId: 'a' }, { clientId: 'b' }], recovery: owner('a') };
+    for (const later of [
+      { pendingQueue: [held('h'), { clientId: 'b' }] },
+      { pendingQueue: [{ clientId: 'h' }, { clientId: 'a' }] },
+      { recovery: null },
+      { recovery: { kind: 'active-turn', item: { clientId: 'a' } } },
+    ]) {
+      await show(current);
+      expect(host.textContent).toContain(unsent);
+      await show({ ...current, ...later });
+      expect(host.textContent).toContain(generic);
+      expect(host.textContent).not.toContain(unsent);
+    }
+    await show({ ...current, error: null });
+    expect(host.textContent).toBe('');
+  });
+
+  it.each([
+    ['retry', { tailRecovery: { id: 't', action: 'retry', targetClientId: 'a' } }, null, false],
+    ['dismiss only', { tailRecovery: { id: 't', action: 'dismiss' } }, null, undefined],
+    ['nothing to retry', { errorRetryText: null }, null, true],
+    ['read only', {}, 'Syncing', true],
+  ] as const)('leaves the available actions unchanged: %s', async (_label, state, readOnlyReason, retryDisabled) => {
+    const base = { pendingQueue: [held('h'), { clientId: 'a' }], recovery: owner('a'), ...state };
+    await show({ ...base, error: rehydrate.replace('switch_session', 'get_state') }, readOnlyReason);
+    const expected = buttons();
+    await show({ ...base, error: rehydrate }, readOnlyReason);
+    expect(buttons()).toEqual(expected);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.retryButton"]')?.disabled).toBe(retryDisabled);
+  });
 });
 
 it.each(['live', 'tail'] as const)('offers switch-model-and-retry on mobile %s safety refusal and unlocks plain Retry after switching model', async surface => {

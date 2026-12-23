@@ -520,7 +520,7 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
           {index < shown.length - 1 ? <View style={styles.memberDivider} /> : null}
         </Pressable>;
         if (!options.length || group.dissolvedAt) return <View key={member.botId}>{row(false)}</View>;
-        return <BotGroupMenu key={member.botId} title={displayName} disabled={busy} accessibilityLabel={displayName}
+        return <BotGroupMenu key={member.botId} title={displayName} disabled={busy} accessibilityLabel={[displayName, member.external ? t('groupChat.externalBadge') : ''].filter(Boolean).join(', ')}
           testID={`botGroup.settings.memberMenu.${member.botId}`} sections={[{ id: 'member', options }]}
           onSelect={id => { if (id === 'access') access(member.actorId!); else if (id === 'role') role(member); else if (id === 'transfer') transfer(member); else remove(member); }}>
           {open => row(true, open)}

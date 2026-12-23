@@ -275,8 +275,8 @@ export default function SettingsScreen() {
 
 
   const openAccountDeletion = useCallback(() => {
-    router.push('/account-deletion');
-  }, [router]);
+    push('/account-deletion');
+  }, [push]);
 
   const openVoiceSettings = useCallback(() => {
     if (split) setSelectedCategory('voice');
@@ -436,13 +436,13 @@ export default function SettingsScreen() {
           <ActionInfoRow
             accessibilityLabel={t('sharedTask.manageSharing')}
             label={t('sharedTask.title')}
-            onPress={() => router.push({ pathname: '/shared-session', params: { mode: 'manage' } })}
+            onPress={() => push({ pathname: '/shared-session', params: { mode: 'manage' } })}
             testID="settings.sharedTasks.row"
           />
           <ActionInfoRow
             accessibilityLabel={t('providerShare.manage.list.title')}
             label={t('providerShare.link.title')}
-            onPress={() => router.push('/provider-shares')}
+            onPress={() => push('/provider-shares')}
             testID="settings.providerShares.row"
           />
           <ActionInfoRow

@@ -1109,6 +1109,7 @@ export type PermissionActionKind = 'command' | 'file-read' | 'file-write' | 'plu
 export interface PermissionActionSummary {
   kind: PermissionActionKind;
   subject?: string;
+  device?: string;
   preview: string;
 }
 
@@ -1187,12 +1188,32 @@ export function describePermissionAction(toolName: string, input: Record<string,
   if (name.includes('browser') || innerName === 'browser') {
     return { kind: 'browser', preview: browserStep(innerName === 'browser' ? innerArgs : input) };
   }
-  if (/(^|[_:])ghost_call$/.test(name) && readString(input.ghost_id)) {
-    const tool = readString(input.tool);
-    const dispatched = tool === 'call_tool' && readString(innerArgs.name);
+  const isTrustedCindyGhostCallWrapper =
+    (name === 'mcp:cindy' || name === 'cindy')
+    && readString(input.serverName) === 'cindy'
+    && readString(input.toolName) === 'ghost_call'
+    && isRecord(input.toolParams)
+    && readString(input.toolParams.ghost_id);
+  const ghostCallInput =
+    /(^|[_:])ghost_call$/.test(name) && readString(input.ghost_id)
+      ? input
+      : isTrustedCindyGhostCallWrapper
+        ? input.toolParams as Record<string, unknown>
+        : null;
+  if (ghostCallInput) {
+    const ghostInnerArgs = argsObject(ghostCallInput.args);
+    const tool = readString(ghostCallInput.tool);
+    const dispatched = tool === 'call_tool' && readString(ghostInnerArgs.name);
     const call = dispatched || tool;
-    const args = dispatched ? argsObject(innerArgs.args) : innerArgs;
-    return { kind: 'plugin', subject: readString(input.ghost_id)!, preview: [call, argsPreview(args)].filter(Boolean).join(' ') || previewOf(input) };
+    const args = dispatched ? argsObject(ghostInnerArgs.args) : ghostInnerArgs;
+    const rawDevice = readString(ghostCallInput.device);
+    const remoteDevice = rawDevice && rawDevice !== 'local' ? rawDevice : undefined;
+    return {
+      kind: 'plugin',
+      subject: readString(ghostCallInput.ghost_id)!,
+      ...(remoteDevice ? { device: remoteDevice } : {}),
+      preview: [call, argsPreview(args)].filter(Boolean).join(' ') || previewOf(ghostCallInput),
+    };
   }
   if (COMMAND_TOOLS.has(name)) {
     const command = formatCommandArguments(input.command ?? input.cmd);
@@ -1224,29 +1245,41 @@ export function formatPermissionInput(toolName: string, input: Record<string, un
 
 export function permissionTitle(
   request: InteractionRequestLike,
-  localizer?: PresentationLocalizer,
+  localizer?: Partial<PresentationLocalizer> & { resolveDeviceName?: (deviceId: string) => string | undefined },
 ): string {
+  const textLocalizer: PresentationLocalizer | undefined = localizer?.translate
+    ? { translate: localizer.translate }
+    : undefined;
   if (permissionToolName(request) === 'write_stdin') {
-    return presentationText(localizer, 'interaction.presentation.permission.titleStdin', '允许向终端发送输入？');
+    return presentationText(textLocalizer, 'interaction.presentation.permission.titleStdin', '允许向终端发送输入？');
   }
   if (permissionToolName(request) === 'mcp_url') {
-    return presentationText(localizer, 'interaction.presentation.permission.titleMcpUrl', '完成 {{server}} 的请求', { server: String(permissionInput(request).serverName ?? 'MCP') });
+    return presentationText(textLocalizer, 'interaction.presentation.permission.titleMcpUrl', '完成 {{server}} 的请求', { server: String(permissionInput(request).serverName ?? 'MCP') });
   }
   const action = describePermissionAction(permissionToolName(request), permissionInput(request));
   if (action.kind === 'plugin' && action.subject) {
-    return presentationText(localizer, 'interaction.presentation.permission.titlePlugin', `允许使用插件「${action.subject}」？`, { plugin: action.subject });
+    if (action.device) {
+      const device = localizer?.resolveDeviceName?.(action.device)?.trim() || action.device;
+      return presentationText(
+        textLocalizer,
+        'interaction.presentation.permission.titlePluginRemote',
+        `允许在「${device}」上使用插件「${action.subject}」？`,
+        { plugin: action.subject, device },
+      );
+    }
+    return presentationText(textLocalizer, 'interaction.presentation.permission.titlePlugin', `允许使用插件「${action.subject}」？`, { plugin: action.subject });
   }
   if (action.kind !== 'tool' && action.kind !== 'plugin' && action.kind !== 'mcp') {
     const key = { command: 'titleCommand', 'file-read': 'titleFileRead', 'file-write': 'titleFileWrite', browser: 'titleBrowser' }[action.kind];
     const fallback = { command: '允许运行这条命令？', 'file-read': '允许读取文件？', 'file-write': '允许修改文件？', browser: '允许浏览器执行这一步？' }[action.kind];
-    return presentationText(localizer, `interaction.presentation.permission.${key}`, fallback);
+    return presentationText(textLocalizer, `interaction.presentation.permission.${key}`, fallback);
   }
   const explicit = readString(request.title);
   if (explicit) return explicit;
   const displayName = readString(request.displayName);
   const toolName = readString(request.toolName) || 'tool';
   const tool = displayName || action.subject || toolName;
-  return presentationText(localizer, 'interaction.presentation.permission.title', `允许使用 ${tool}?`, { tool });
+  return presentationText(textLocalizer, 'interaction.presentation.permission.title', `允许使用 ${tool}?`, { tool });
 }
 
 export function permissionSourceDescription(request: InteractionRequestLike): string | null {

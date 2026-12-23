@@ -500,13 +500,18 @@ test('the provider group command assembly stays dormant until the cutover packag
     path.join('agent', 'wave4', 'providerGroup', 'hostOwnerCore.ts'),
     path.join('agent', 'wave4', 'providerGroup', 'rebalanceCore.ts'),
     path.join('agent', 'wave4', 'providerGroup', 'quotaRefreshCore.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'hostInputsCore.ts'),
+    path.join('assembly', 'provider-group-inputs.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'ownerLoadCore.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'schedulingCore.ts'),
+    path.join('assembly', 'provider-group-scheduling.ts'),
   ];
   const users = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
     .filter(file => !dormant.includes(file))
     .filter(file => {
       const text = fs.readFileSync(path.join(hostSrc, file), 'utf8');
-      return /(provider-group-command|provider-group-wiring|hostRuntimeCore|hostOwnerCore|rebalanceCore|quotaRefreshCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b/.test(text);
+      return /(provider-group-command|provider-group-wiring|provider-group-inputs|provider-group-scheduling|hostRuntimeCore|hostOwnerCore|rebalanceCore|quotaRefreshCore|hostInputsCore|ownerLoadCore|schedulingCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b|createProviderGroupHostInputs|hostProviderGroupInputs\b|hostProviderGroupScheduling\b|createProviderGroupScheduling\b|createProviderGroupLocalLoad\b|createProviderGroupRebalanceEligibility\b/.test(text);
     });
   assert.deepEqual(users, []);
 });

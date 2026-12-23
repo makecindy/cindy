@@ -1,4 +1,5 @@
 import { omittedImageName } from './omittedImageName';
+import { readSucceededBackgroundCommandIds } from './backgroundCommandWakeup';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
@@ -130,7 +131,13 @@ import type {
   AgentInputReference,
 } from '../../shared/agentInputQueue';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit } from '../../shared/manualQueueEdit';
-import { normalizeAgentInputClearBoundaryMs, queueDispatchRow, queueRowAtFront } from '../../shared/agentInputQueue';
+import {
+  getAgentInputAttachmentBlockType,
+  normalizeAgentInputClearBoundaryMs,
+  queueDispatchRow,
+  queueRowAtFront,
+} from '../../shared/agentInputQueue';
+import { isModelImageInputUnsupportedError } from '../../shared/inputError';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
 import { sharedProviderCredentialTrustInfo, type SharedProviderCredentialTrustInfo } from '../../shared/providerShareCredentialConsent';
@@ -198,7 +205,7 @@ import { setMirrorEffort, setMirrorFast } from '@/state/deviceLinkModelMirror';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort } from '@/lib/userPreferences.types';
 import { emitAutoTitlePreview, emitAutoTitlePreviewCleared, emitPatch } from '@/lib/sessionsBus';
-import { clearSessionStarting, markSessionStarting, noteStartingTerminal } from '@/lib/sessionStartingStore';
+import { clearSessionStarting, getStartingInputClientId, markSessionStarting, noteStartingTerminal } from '@/lib/sessionStartingStore';
 import { createLogger } from '@/lib/logger';
 import {
   traceRemoteSendAccepted,
@@ -258,6 +265,7 @@ import {
 import type { IssueHarness } from '../../shared/issueRuntimeMetadata';
 import { resolveStaleCodexSubscriptionValueEstimate } from '../../shared/codexSubscriptionValue';
 import { normalizeTurnUsageDetails, type TurnUsageDetails } from '../../shared/turnUsageDetails';
+import { mediaValueEstimates } from '../../shared/mediaValueEstimates';
 import {
   legacyUsdMoney,
   normalizeRegionalMoney,
@@ -294,6 +302,10 @@ import {
   materializeAnnotatedAttachmentsForSend,
   needsAnnotationMaterialize,
 } from '@/lib/annotationBurnIn';
+import {
+  persistAnnotationMarks,
+  readPersistedAnnotationMarks,
+} from '@cindy/maker-shared/image-annotation-marks';
 import {
   annotationStrokesEqual,
   queuedAnnotationEditMeta,
@@ -427,6 +439,7 @@ function maintenanceInputRefused(error: unknown): boolean {
 
 export function remoteErrorMessageForBanner(error: unknown): string {
   const msg = error instanceof Error ? error.message : String(error);
+  if (extractIpcError(error)?.code === 'ATTACHMENT_SOURCE_UNAVAILABLE') return msg;
   if (maintenanceInputRefused(error)) return i18n.t('newChat.remoteOutbox.maintenanceRetry');
   const held = hostProfileHoldI18nKey(msg, 'send');
   if (held) return i18n.t(held);
@@ -519,6 +532,7 @@ export interface ChatMessage {
   payloadCompacted?: true;
   agentTaskStatus?: AgentTaskTerminalStatus;
   observedThinking?: string | null;
+  piToolResultUnconfirmed?: true;
   planUpdatedAtMs?: number;
   terminalPlanSnapshot?: boolean;
   terminalPlanAtMs?: number;
@@ -614,6 +628,7 @@ export interface ChatMessage {
   diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
   isContinuationTrigger?: boolean;
+  succeededBackgroundCommandIds?: string;
   images?: Array<ImageRef | { base64: string; mimeType: string; originalName?: string }>;
   files?: Array<{ name: string; path: string }>;
   retryFiles?: AttachedFile[];
@@ -630,6 +645,7 @@ export interface ChatMessage {
   userTurnMoney?: RegionalMoney;
   userTurnCostIsEstimate?: boolean;
   turnUsageDetails?: TurnUsageDetails;
+  mediaValueEstimates?: RegionalMoney[];
   modelMismatch?: { selected: string; actual: string; providerName?: string };
   remoteContentTruncated?: boolean;
   remoteRowsTrimmed?: boolean;
@@ -2325,6 +2341,10 @@ export function pluginEngineAgentSwitchIntent(
 
 export type ContinuationInFlightProjectionCapability = 'unknown' | 'supported' | 'legacy';
 
+type HiddenFailure = Pick<AgentInputProjection,
+  | 'error' | 'errorReason' | 'actionRequired' | 'reconnectHandoff' | 'toolLoop' | 'outputLimit'
+  | 'errorRetryText' | 'errorCanContinue' | 'errorPersistId'>;
+
 export interface SessionChatState {
   remoteQueueSnapshot?: AgentInputProjection['queueSnapshot'];
   agentKind: 'claude-code' | 'codex' | 'pi';
@@ -2434,6 +2454,8 @@ export interface SessionChatState {
   turnStoppedByUser: boolean;
   lastAgentMeta: import('@/lib/ccAgent.types').AgentMeta | null;
   lastHostTurn?: CCAgentStreamEvent['hostTurn'];
+  projectedFailureId?: string;
+  hiddenFailure?: HiddenFailure;
 }
 
 export type SessionChatLightState = Pick<
@@ -4274,6 +4296,7 @@ function leaveView(sessionId: string): void {
     _pendingErrorClearOnLeave.delete(sessionId);
     setState(sessionId, (s) => ({
       ...s,
+      hiddenFailure: undefined,
       ...(s.historyLoaded ? { historyLoaded: false } : {}),
       ...(s.error
         ? { error: null, usageLimitRecovery: null, errorRetryText: null, errorPersistId: null }
@@ -4568,7 +4591,9 @@ function setState(
   const prev = existing ?? createInitialState();
   let next = updater(prev);
   if (next === prev) return;
+  if (next.hiddenFailure && !next.recoverableError) next = { ...next, hiddenFailure: undefined };
   if (next.errorCanContinue && (!next.error || (!opts.fromInputProjection
+    && prev.hiddenFailure?.error !== next.error
     && (!prev.errorCanContinue || !prev.error
       || !liveErrorTextMatchesRow(next.error, prev.error, next.errorReason ?? undefined))))) {
     next = { ...next, errorCanContinue: false };
@@ -4950,6 +4975,61 @@ function trackQueueSnapshot(remote: boolean): boolean {
   return remote || globalThis.window?.electronAPI?.hostClientMode === true;
 }
 
+function withoutSettledFailure(
+  projection: AgentInputProjection,
+  state: SessionChatState | undefined,
+): AgentInputProjection {
+  const failureId = projection.error ? projection.tailRecovery?.id : undefined;
+  if (
+    !failureId || failureId !== state?.projectedFailureId || !state.recoverableError
+    || projection.turnInProgress !== true || hostErrorReceiptRequired(projection.sessionId)
+    || projection.recovery?.kind === 'queue-head'
+    || projection.autoResumePending || projection.credentialSwitchWait
+    || projection.usageLimitWait || projection.networkRecoveryWait
+  ) return projection;
+  return {
+    ...projection,
+    error: null,
+    errorReason: null,
+    errorRetryText: null,
+    errorCanContinue: false,
+    toolLoop: null,
+    outputLimit: null,
+  };
+}
+
+function toHiddenFailure(projection: AgentInputProjection): HiddenFailure {
+  const {
+    error, errorReason, actionRequired, reconnectHandoff, toolLoop, outputLimit,
+    errorRetryText, errorCanContinue, errorPersistId,
+  } = projection;
+  return {
+    error, errorReason, actionRequired, reconnectHandoff, toolLoop, outputLimit,
+    errorRetryText, errorCanContinue, errorPersistId,
+  };
+}
+
+function restoreHiddenFailure(state: SessionChatState): SessionChatState {
+  const failure = state.hiddenFailure;
+  if (!failure?.error) return state;
+  const reason = failure.errorReason || null;
+  return {
+    ...state,
+    hiddenFailure: undefined,
+    error: failure.error,
+    usageLimitRecovery: extractUsageLimitRecoveryHint({ message: failure.error, ...(reason ? { reason } : {}) }),
+    errorReason: reason,
+    actionRequired: reason === ACP_ACTION_REQUIRED_REASON && failure.actionRequired
+      ? readAcpActionRequiredDetails(failure.actionRequired) : undefined,
+    reconnectHandoff: parseReconnectHandoff(reason, failure.reconnectHandoff),
+    toolLoop: parseToolLoopErrorDetails(failure.toolLoop) ?? null,
+    outputLimit: parseOutputLimitDetails(failure.outputLimit) ?? null,
+    errorRetryText: failure.errorRetryText,
+    errorCanContinue: failure.errorCanContinue === true,
+    errorPersistId: failure.errorPersistId || null,
+  };
+}
+
 function applyInputProjection(
   projection: AgentInputProjection,
   opts: { supersedeQueries?: boolean } = {},
@@ -5008,6 +5088,10 @@ function applyInputProjection(
   ) {
     _disposedLiveErrorIntents.delete(projection.sessionId);
   }
+  const projectedFailureId = projection.error ? projection.tailRecovery?.id : undefined;
+  const receivedProjection = projection;
+  projection = withoutSettledFailure(projection, sessions.get(projection.sessionId));
+  const hiddenFailure = projection === receivedProjection ? undefined : toHiddenFailure(receivedProjection);
   const continuationInFlightProjectionCapability: ContinuationInFlightProjectionCapability =
     Object.prototype.hasOwnProperty.call(projection, 'continuationTurnClientId')
       ? 'supported'
@@ -5243,6 +5327,8 @@ function applyInputProjection(
       toolLoop: projectionToolLoop,
       outputLimit: projectionOutputLimit,
       recoverableError,
+      projectedFailureId,
+      hiddenFailure,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
       ...(tracksHostErrorReceipt ? {
@@ -5579,6 +5665,7 @@ function hydratePersistedMessage(
   for (const field of [
     'automationOrigin', 'sourceDevice', 'sourcePlugin', 'sourceGroup', 'dispatchRoute',
     'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId', 'sharedAuthorAccountId',
+    'succeededBackgroundCommandIds',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
   }
@@ -6176,7 +6263,7 @@ export function handleStreamEvent(
   const stateBeforeReconnectCleanup =
     !hasCodexReconnectRecoveryOutput || stateAtIngress.recoverableError == null
       ? stateAtIngress
-      : { ...stateAtIngress, recoverableError: null };
+      : { ...(event.type === 'done' ? restoreHiddenFailure(stateAtIngress) : stateAtIngress), recoverableError: null };
   const messagesAfterReconnectCleanup = shouldClearCodexReconnectPendingCard
     ? removeCodexReconnectPendingCard(stateBeforeReconnectCleanup.messages)
     : stateBeforeReconnectCleanup.messages;
@@ -6841,7 +6928,9 @@ export function handleStreamEvent(
           ...state,
           error: null,
           usageLimitRecovery,
-          errorReason: omission ? 'claude-image-omitted' : reason ?? null,
+          errorReason: omission ? 'claude-image-omitted'
+            : reason ?? (marker === 'rate-limit-retry' && counts ? TERMINAL_RATE_LIMIT_RETRY_REASON : null),
+          ...(rateLimitRetry || usageLimitRetry || overloadRetry ? {} : { projectedFailureId: undefined, hiddenFailure: undefined }),
           reconnectHandoff: undefined,
           toolLoop: null,
           outputLimit: null,
@@ -6896,6 +6985,7 @@ export function handleStreamEvent(
         outputLimit:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (outputLimit ?? null),
         recoverableError: null,
+        hiddenFailure: undefined,
         errorRetryText: derivedRetryText ?? preservedRetryText,
         ...(eventVersion ? { hostProjectionVersion: previousVersion?.host === eventVersion.host && previousVersion.sequence > eventVersion.sequence
           ? previousVersion : eventVersion } : {}),
@@ -9425,9 +9515,23 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       userTurnCostUsd?: number;
       userTurnCostIsEstimate?: boolean;
       turnUsageDetails?: unknown;
+      mediaValueEstimates?: unknown;
     } | null;
     if (!p?.sessionId || !p.clientId) return;
     getRemoteHistoryView(p.sessionId)?.invalidate();
+    if (p.mediaValueEstimates !== undefined) {
+      const estimates = mediaValueEstimates(p.mediaValueEstimates);
+      const { sessionId, clientId } = p;
+      setState(sessionId, (s) => {
+        const idx = s.messages.findIndex((m) => m.clientId === clientId && m.role === 'user');
+        if (idx < 0) return s;
+        const msgs = s.messages.slice();
+        const { mediaValueEstimates: _previous, ...rest } = msgs[idx];
+        msgs[idx] = estimates.length ? { ...rest, mediaValueEstimates: estimates } : rest;
+        return { ...s, messages: msgs };
+      });
+      return;
+    }
     const turnCostIsEstimate = p.turnCostIsEstimate === true;
     const turnUsageDetails = normalizeTurnUsageDetails(p.turnUsageDetails);
     const normalizedTurnMoney = normalizeRegionalMoney(p.turnMoney);
@@ -15735,9 +15839,11 @@ async function sendMessageCore(
     }
     maybeAutoNameUnnamedSession(sessionId, autoTitleSeed, current.agentKind);
   };
+  const deferImageAutoTitle = !deviceLinkRemote && queued.createOpts.agentKind === 'codex' &&
+    queued.files?.some((file) => getAgentInputAttachmentBlockType(file.category, file.ext) === 'image');
   if (materializationPending && remoteRecord) {
     remoteRecord.onMaterializationReady = commitAutoTitle;
-  } else {
+  } else if (!deferImageAutoTitle) {
     commitAutoTitle();
   }
 
@@ -15762,7 +15868,10 @@ async function sendMessageCore(
         }));
       }
       const applied = applyInputProjectionOperationResponse(sessionId, operation, projection);
-      if (applied) markSessionHasUserMessage(sessionId);
+      if (applied) {
+        markSessionHasUserMessage(sessionId);
+      }
+      if (deferImageAutoTitle && isDataOwnerGenerationCurrent(operation.dataOwner)) commitAutoTitle();
       if (
         projection.pendingQueue.some((item) => item.clientId === queued.clientId)
         && (projection.queuePaused
@@ -15775,24 +15884,30 @@ async function sendMessageCore(
       return true;
     })
     .catch((err) => {
-      const message = remoteErrorMessageForBanner(err);
+      const imageUnsupported = isModelImageInputUnsupportedError(err);
+      if (imageUnsupported) {
+        if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
+        toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+      }
       setState(sessionId, (s) => ({
         ...s,
-        error: message,
+        ...(!imageUnsupported && {
+          error: remoteErrorMessageForBanner(err),
+          usageLimitRecovery: null,
+          errorReason: null,
+          recoverableError: null,
+          errorRetryText: null,
+        }),
         pendingQueue: s.pendingQueue.filter(
           (item) => !(item.clientId === queued.clientId && item.isPendingEnqueue === true),
         ),
         messages: s.messages.filter(
           (item) => !(item.clientId === queued.clientId && item.isPendingPersist === true),
         ),
-        usageLimitRecovery: null,
-        errorReason: null,
-        recoverableError: null,
-        errorRetryText: null,
       }));
       if (opts?.onLocalInputRejected && !operation.origin) {
         const code = extractIpcError(err)?.code;
-        if (code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
+        if (imageUnsupported || code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
           opts.onLocalInputRejected();
         }
       }
@@ -16410,7 +16525,8 @@ function popQueueTail(sessionId: string): boolean {
 }
 
 function disposeLiveErrorPersist(sessionId: string): Promise<boolean> {
-  const state = sessions.get(sessionId);
+  const current = sessions.get(sessionId);
+  const state = current && restoreHiddenFailure(current);
   const persistId = state?.errorPersistId;
   if (persistId) {
     return markLiveErrorRowDisposed(sessionId, persistId);
@@ -17280,8 +17396,8 @@ function parseAskUserImages(raw: unknown): RenderImageAttachment[] | undefined {
       const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
         ? item.annotationSourceUrl
         : undefined;
-      const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
-        ? (item.annotationStrokes as ImageRef['annotationStrokes'])
+      const annotationStrokes = annotationSourceUrl
+        ? (readPersistedAnnotationMarks(item) ?? undefined)
         : undefined;
       images.push({
         url: item.url,
@@ -17318,7 +17434,7 @@ function serializeAskUserImageAttachments(files: readonly AttachedFile[]): Array
       ...(source?.annotated && source.annotationSourceUrl && source.annotationStrokes?.length
         ? {
             annotationSourceUrl: source.annotationSourceUrl,
-            annotationStrokes: source.annotationStrokes,
+            ...persistAnnotationMarks(source.annotationStrokes),
           }
         : {}),
     }];
@@ -19552,6 +19668,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
         ...(typeof m.agentMeta?.observedThinking === 'string'
           ? { observedThinking: m.agentMeta.observedThinking } : {}),
+        ...(m.agentMeta?.piToolResultUnconfirmed === true ? { piToolResultUnconfirmed: true as const } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true
           ? {
               terminalPlanSnapshot: true,
@@ -19870,6 +19987,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             systemCardData: { ...handoffRecord },
           };
         }
+        const succeededBackgroundCommandIds = readSucceededBackgroundCommandIds(m.clientId, m.content);
         return {
           clientId: m.clientId,
           role: m.role,
@@ -19877,6 +19995,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           isStreaming: false,
           isSyntheticTrigger: true,
           isContinuationTrigger: isContinuationMessage(m),
+          ...(succeededBackgroundCommandIds ? { succeededBackgroundCommandIds } : {}),
           ...(m.agentMeta?.autoResume === true
             ? {
                 systemCardType: 'auto-resume' as const,
@@ -19951,6 +20070,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           ? { sessionReferences: parsed.sessionReferences }
           : {}),
         ...(automationOrigin && { automationOrigin }),
+        ...(mediaValueEstimates(m.agentMeta).length ? { mediaValueEstimates: mediaValueEstimates(m.agentMeta) } : {}),
         ...(sourceDevice && { sourceDevice }),
         ...(sourcePlugin && { sourcePlugin }),
         ...(delivery === 'turn' || delivery === 'steer' ? { delivery } : {}),

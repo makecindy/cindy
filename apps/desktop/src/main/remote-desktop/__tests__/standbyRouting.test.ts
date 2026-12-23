@@ -844,4 +844,64 @@ describe('multi-display standby routing', () => {
     expect(firstLease.lease).toBe('daemon-lease-1');
     expect(secondLease.lease).toBe('daemon-lease-2');
   });
+
+  it('tracks all consecutive multiDisplay daemon leases in pendingDaemonSession before bridge updates for takeover and partial stop', async () => {
+    const h1 = createStandbyHarness({ platform: 'win32' });
+    const first = (await h1.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    const second = (await h1.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    expect(h1.service.currentRemoteDesktop).toBeNull();
+
+    h1.requestDesktop.mockClear();
+    await h1.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    const stoppedOnTakeover = h1.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedOnTakeover).toEqual(expect.arrayContaining([first.lease, second.lease]));
+
+    const h2 = createStandbyHarness({ platform: 'win32' });
+    const leaseA = (await h2.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    const leaseB = (await h2.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    expect(h2.service.currentRemoteDesktop).toBeNull();
+
+    await h2.route('viewer-a', { op: 'stop', lease: leaseB.lease }, 'relay');
+    await expect(
+      h2.route(
+        'viewer-b',
+        { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } },
+        'relay',
+      ),
+    ).rejects.toThrow('DESKTOP_BUSY');
+    expect(h2.embedded.controller.state).toBeNull();
+
+    h2.requestDesktop.mockClear();
+    await h2.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    const stoppedAfterPartial = h2.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedAfterPartial).toEqual([leaseA.lease]);
+  });
 });

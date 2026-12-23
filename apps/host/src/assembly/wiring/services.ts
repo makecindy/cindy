@@ -830,7 +830,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
     setupLink: source.setupLink,
-    setupPreviewSkills: () => setupSources.previewSkills(),
+    setupPreviewSkills: wanted => setupSources.previewSkills(wanted),
     setupExecution: createSetupHostExecution({
       ...setupSources,
       transfer: hostSetupTransfer(s, () => source.config),

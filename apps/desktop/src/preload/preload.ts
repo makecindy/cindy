@@ -110,6 +110,7 @@ import { supportsBetaUpdateChannel } from '../shared/updateChannelCapability';
 import { macPermissionAppPath } from '../shared/macControlPermission';
 import {
   isWindowsBackdropMaterial,
+  readAttachedThemeModeFromArgv,
   readGpuFallbackFromArgv,
   readWindowBackdropMaterialFromArgv,
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
@@ -3103,6 +3104,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   theme: {
+    attachedMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) ? readAttachedThemeModeFromArgv(process.argv) : undefined,
     setSidebarWidth: (width: number): void => {
       ipcRenderer.send('theme:set-sidebar-width', width);
     },
@@ -5247,6 +5249,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       stale?: boolean;
       partial?: boolean;
       accountDirectory?: true;
+      rejoinHints?: import('../shared/deviceLinkIpc').DeviceRejoinHints;
       displayBudget?: { remainingMs: number };
       retryAtMs?: number;
     }> => ipcRenderer.invoke('device-link:list-devices'),

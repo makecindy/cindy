@@ -418,6 +418,7 @@
     "modelImageInputUnsupported": "今模型未启图片输入。请易至支持图片之模型，或于模型设置中启“支持图片输入”后重试。",
     "codexResumeNotReady": "Codex 暂不能复此差事，请稍后再试",
     "targetModelWindowUnverified": "所易型号之窗口暂未能验，故未易。可于模型列中改择可用之型号，再续遣队列。",
+    "acpModelNotOffered": "法器引擎未备所选型号。差事拥有者可试于输入框旁改择他型号，而后再试。若无可用之型号，请察引擎连接。",
     "credentialSwitchWait": "方候他 Codex 差事终了，终则自遣",
     "aborting": "方止，排队之讯仍留于此",
     "paused": "队列已暂止，排队之讯不自遣",

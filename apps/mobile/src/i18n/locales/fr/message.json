@@ -418,6 +418,7 @@
     "modelImageInputUnsupported": "La saisie d'images n'est pas activée pour le modèle actuel. Passez à un modèle prenant en charge les images, ou activez « Prend en charge la saisie d'images » dans les paramètres du modèle puis réessayez.",
     "codexResumeNotReady": "Codex ne peut pas reprendre cette tâche pour le moment. Réessayez dans un instant.",
     "targetModelWindowUnverified": "La fenêtre de contexte du modèle cible ne peut pas être vérifiée pour le moment, donc le modèle n’a pas été changé. Choisissez un modèle disponible dans la liste des modèles, puis reprenez l’envoi de la file d’attente.",
+    "acpModelNotOffered": "Le moteur du plugin n’a pas proposé le modèle sélectionné. Le propriétaire de la tâche peut essayer de choisir un autre modèle à côté du champ de saisie, puis réessayer. Si aucun modèle n’est disponible, vérifiez la connexion du moteur.",
     "credentialSwitchWait": "En attente de la fin d'une autre tâche Codex ; l'envoi se fera automatiquement ensuite",
     "aborting": "Arrêt en cours ; les messages en file d'attente resteront ici",
     "paused": "File d'attente en pause ; les messages en attente ne seront pas envoyés automatiquement",

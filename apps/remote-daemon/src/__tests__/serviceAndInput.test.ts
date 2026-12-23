@@ -118,6 +118,95 @@ describe('OS service manager & NativeInputBridge', () => {
     expect(calls[0]?.args).toContain('-File');
   });
 
+  const supervisorRuntimeName = process.platform === 'win32' ? 'node.exe' : 'node';
+
+  async function registerInstalledService(daemonRoot: string, releaseDir: string) {
+    const commands: string[][] = [];
+    await installPlatformService({
+      daemonRoot,
+      platform: 'darwin',
+      homeDir: path.join(tmpRoot, 'home'),
+      release: { version: '0.1.0', sourceDir: releaseDir },
+      runCommand: async (file, args) => {
+        commands.push([file, ...args]);
+        return { stdout: '', stderr: '' };
+      },
+      getUid: () => 501,
+    });
+    return commands;
+  }
+
+  async function createRuntimeRelease(runtimeBytes: string) {
+    const releaseDir = path.join(tmpRoot, 'rel-runtime');
+    await fs.mkdir(path.join(releaseDir, 'native'), { recursive: true });
+    await fs.writeFile(path.join(releaseDir, 'daemon.mjs'), '// v0.1.0\n', 'utf8');
+    await fs.writeFile(path.join(releaseDir, 'native', supervisorRuntimeName), runtimeBytes);
+    return releaseDir;
+  }
+
+  it('keeps the installed supervisor runtime in place when an unchanged service is registered again', async () => {
+    const daemonRoot = path.join(tmpRoot, 'daemon-root');
+    const releaseDir = await createRuntimeRelease('runtime-a');
+    const installed = path.join(daemonRoot, 'state', supervisorRuntimeName);
+
+    await registerInstalledService(daemonRoot, releaseDir);
+    const first = await fs.stat(installed, { bigint: true });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const commands = await registerInstalledService(daemonRoot, releaseDir);
+      expect(commands).toEqual([['launchctl', 'bootstrap', 'gui/501', expect.stringContaining('app.cindy.remote-daemon.plist')]]);
+    }
+    const last = await fs.stat(installed, { bigint: true });
+
+    expect(await fs.readFile(installed, 'utf8')).toBe('runtime-a');
+    expect({ ino: last.ino, mtimeNs: last.mtimeNs }).toEqual({ ino: first.ino, mtimeNs: first.mtimeNs });
+    expect((await fs.readdir(path.join(daemonRoot, 'state'))).filter(name => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it.runIf(process.platform !== 'win32')('reinstalls the supervisor runtime when its bytes or mode no longer match the active release', async () => {
+    const daemonRoot = path.join(tmpRoot, 'daemon-root');
+    const releaseDir = await createRuntimeRelease('runtime-a');
+    const installed = path.join(daemonRoot, 'state', supervisorRuntimeName);
+    const active = path.join(daemonRoot, 'current', 'native', supervisorRuntimeName);
+
+    await registerInstalledService(daemonRoot, releaseDir);
+    await fs.writeFile(active, 'runtime-b');
+    await registerInstalledService(daemonRoot, releaseDir);
+    expect(await fs.readFile(installed, 'utf8')).toBe('runtime-b');
+
+    await fs.writeFile(installed, 'tampered!');
+    await registerInstalledService(daemonRoot, releaseDir);
+    expect(await fs.readFile(installed, 'utf8')).toBe('runtime-b');
+
+    await fs.chmod(installed, 0o600);
+    await registerInstalledService(daemonRoot, releaseDir);
+    expect((await fs.stat(installed)).mode & 0o777).toBe(0o700);
+    expect(await fs.readFile(installed, 'utf8')).toBe('runtime-b');
+  });
+
+  it.runIf(process.platform !== 'win32')('checks the last partial chunk and replaces a runtime with hard links or extra mode bits', async () => {
+    const daemonRoot = path.join(tmpRoot, 'daemon-root');
+    const bytes = 'a'.repeat(1024 * 1024 + 1);
+    const releaseDir = await createRuntimeRelease(bytes);
+    const installed = path.join(daemonRoot, 'state', supervisorRuntimeName);
+    const linked = path.join(tmpRoot, 'linked-runtime');
+
+    await registerInstalledService(daemonRoot, releaseDir);
+    await fs.writeFile(installed, bytes.slice(1) + 'b');
+    await registerInstalledService(daemonRoot, releaseDir);
+    expect(await fs.readFile(installed, 'utf8')).toBe(bytes);
+
+    await fs.link(installed, linked);
+    await registerInstalledService(daemonRoot, releaseDir);
+    const replacement = await fs.stat(installed, { bigint: true });
+    const original = await fs.stat(linked, { bigint: true });
+    expect(replacement.ino).not.toBe(original.ino);
+    expect(await fs.readFile(linked, 'utf8')).toBe(bytes);
+
+    await fs.chmod(installed, 0o1700);
+    await registerInstalledService(daemonRoot, releaseDir);
+    expect((await fs.stat(installed)).mode & 0o7777).toBe(0o700);
+  });
+
   it('only migrates an authorized legacy task from a verified bundle and preserves registration on command failure', async () => {
     const sourceDir = path.join(tmpRoot, 'bundle');
     const state = path.join(tmpRoot, 'state');
@@ -798,6 +887,94 @@ rl.on('line', () => {
       await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '2')).resolves.toBe(false);
       expect((await fs.readFile(pidLog, 'utf8')).trim().split('\n')).toHaveLength(1);
     } finally {
+      await bridge.release();
+    }
+  });
+
+  it('does not resurrect a stopped lease when stop(lease) runs while NativeInputBridge.switchDisplay awaits resolveDisplay or release ack', async () => {
+    const helperBin = path.join(tmpRoot, 'mock-switch-stop-input.fixture.cjs');
+    const pidLog = path.join(tmpRoot, 'switch-stop-pids.txt');
+    const holdFile = path.join(tmpRoot, 'hold-release.flag');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+if (process.argv[2] === '--check') {
+  process.stdout.write('ready\\n');
+  process.exit(0);
+}
+fs.appendFileSync(${JSON.stringify(pidLog)}, String(process.pid) + '\\n');
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (line.includes('"release"') && fs.existsSync(${JSON.stringify(holdFile)})) {
+    const poll = setInterval(() => {
+      if (!fs.existsSync(${JSON.stringify(holdFile)})) {
+        clearInterval(poll);
+        process.stdout.write('ok\\n');
+      }
+    }, 10);
+    return;
+  }
+  process.stdout.write('ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const displays = [
+      { id: '1', name: 'Left', x: 0, y: 0, width: 1920, height: 1080 },
+      { id: '2', name: 'Right', x: 1920, y: 0, width: 2560, height: 1440 },
+      { id: '3', name: 'Top', x: 0, y: -1080, width: 1920, height: 1080 },
+    ];
+    let gateDisplay3: Promise<void> | null = null;
+    let releaseDisplay3: (() => void) | null = null;
+    let enteredDisplay3: (() => void) | null = null;
+    const bridge = new NativeInputBridge({
+      platform: 'darwin',
+      binaryPath: helperBin,
+      resolveDisplay: async (id) => {
+        if (id === '3' && gateDisplay3) {
+          enteredDisplay3?.();
+          await gateDisplay3;
+        }
+        return displays.find((d) => d.id === id) ?? null;
+      },
+    });
+    try {
+      await bridge.start('1', undefined, 'lease-1');
+      await bridge.start('2', undefined, 'lease-2');
+
+      const reached3 = new Promise<void>((resolve) => {
+        enteredDisplay3 = resolve;
+      });
+      gateDisplay3 = new Promise<void>((resolve) => {
+        releaseDisplay3 = resolve;
+      });
+      const switchDuringResolve = bridge.switchDisplay('3', 'lease-2');
+      await reached3;
+      bridge.stop('lease-2', '2');
+      releaseDisplay3!();
+      gateDisplay3 = null;
+      await expect(switchDuringResolve).resolves.toBe(false);
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(true);
+      bridge.stop('lease-1', '1');
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(false);
+
+      await bridge.start('1', undefined, 'lease-3');
+      await bridge.start('2', undefined, 'lease-4');
+      await fs.writeFile(holdFile, '1', 'utf8');
+      const switchDuringAck = bridge.switchDisplay('3', 'lease-4');
+      await vi.waitFor(() => {
+        expect((bridge as unknown as { queuedBytes: number }).queuedBytes).toBeGreaterThan(0);
+      });
+      bridge.stop('lease-4', '2');
+      await fs.unlink(holdFile);
+      await expect(switchDuringAck).resolves.toBe(false);
+      bridge.stop('lease-3', '1');
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(false);
+    } finally {
+      await fs.rm(holdFile, { force: true });
       await bridge.release();
     }
   });
