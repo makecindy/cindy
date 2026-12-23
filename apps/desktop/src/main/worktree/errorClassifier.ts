@@ -29,8 +29,7 @@ function getErrno(cause: unknown): NodeErrno | null {
 function redactLocalPathText(text: string): string {
   const singleLine = text.replace(/\s+/g, ' ').trim();
   return singleLine
-    .replace(/~[\\/][^\s'"`<>|]*/g, '<path>')
-    .replace(/(?:[A-Za-z]:)?[\\/](?:[^\s'"`<>|]+[\\/])+[^\s'"`<>|]*/g, '<path>');
+    .replace(/(?:(?<=^|[\s'"`(<\[=])(?:~|[A-Za-z]:)?[\\/]|~[\\/]|(?:[A-Za-z]:)?[\\/][^\s'"`<>|]+[\\/]).*$/u, '<path>');
 }
 
 export function sanitizeWorktreeErrorSummary(raw: string, max = 200): string {

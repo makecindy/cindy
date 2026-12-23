@@ -145,6 +145,16 @@ describe('classifyError', () => {
     expect(byDeadline.rawStderr).toContain('Git operation deadline exceeded');
   });
 
+  it.each([
+    '/private/Client Records/Payroll April.xlsx',
+    '/secret.txt',
+    'C:\\Client Records\\Payroll April.xlsx',
+  ])('redacts the full local path in an object read failure', (localPath) => {
+    const err = classifyError({ stderr: `fatal: unable to read sha1 file of ${localPath}` });
+
+    expect(err.rawStderr).toBe('fatal: unable to read sha1 file of <path>');
+  });
+
   it('redacts local paths, URL credentials, and truncates cause.message fallback in rawStderr', () => {
     const err = classifyError({
       stderr: 'fatal: fetch failed from https://alice:ghp_secret@example.com/org/repo.git at /Users/alice/repo',
