@@ -5,7 +5,41 @@ import { sampleWorkerMemory, trackMemoryWorker } from '../worker-memory.js';
 
 import { createEventLoopDelayCounters, formatMemorySample, startMemoryLog } from '../memory-log.js';
 
+const v8Probe = vi.hoisted(() => ({
+  getHeapStatistics: null as null | (() => unknown),
+  getHeapSpaceStatistics: null as null | (() => unknown),
+  getHeapCodeStatistics: null as null | (() => unknown),
+}));
+vi.mock('node:v8', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:v8')>();
+  return {
+    ...actual,
+    getHeapStatistics: () => (v8Probe.getHeapStatistics
+      ? v8Probe.getHeapStatistics()
+      : actual.getHeapStatistics()) as ReturnType<typeof actual.getHeapStatistics>,
+    getHeapSpaceStatistics: () => (v8Probe.getHeapSpaceStatistics
+      ? v8Probe.getHeapSpaceStatistics()
+      : actual.getHeapSpaceStatistics()) as ReturnType<typeof actual.getHeapSpaceStatistics>,
+    getHeapCodeStatistics: () => (v8Probe.getHeapCodeStatistics
+      ? v8Probe.getHeapCodeStatistics()
+      : actual.getHeapCodeStatistics()) as ReturnType<typeof actual.getHeapCodeStatistics>,
+  };
+});
+
 const MB = 1024 * 1024;
+
+function v8CodeSpaces(codeSize: number, codeUsed: number, largeSize: number, largeUsed: number) {
+  return [
+    { space_name: 'new_space', space_size: 64 * MB, space_used_size: 8 * MB, space_available_size: 0, physical_space_size: 64 * MB },
+    { space_name: 'code_space', space_size: codeSize, space_used_size: codeUsed, space_available_size: 0, physical_space_size: codeSize },
+    { space_name: 'code_large_object_space', space_size: largeSize, space_used_size: largeUsed, space_available_size: 0, physical_space_size: largeSize },
+  ];
+}
+
+function sampleCounter(line: string, key: string): number | undefined {
+  const match = new RegExp(` ${key}=(-?\\d+)(?= )`).exec(line);
+  return match ? Number(match[1]) : undefined;
+}
 
 describe('formatMemorySample', () => {
   it('groups processes by type largest first and never includes names', () => {
@@ -117,5 +151,153 @@ describe('sampleWorkerMemory', () => {
       stop();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('startMemoryLog V8 heap code statistics', () => {
+  it('logs code growth and changing categories alongside existing memory-usage counters', async () => {
+    vi.useFakeTimers();
+    const samples = [
+      {
+        memory: { rss: 200 * MB, heapUsed: 100 * MB, heapTotal: 120 * MB, external: 10 * MB, arrayBuffers: 5 * MB },
+        heapPhysical: 150_000_000,
+        heapMalloc: 1_000_000,
+        spaces: v8CodeSpaces(10 * MB, 3 * MB, 2 * MB, 1 * MB),
+        code: {
+          code_and_metadata_size: 1_000_000,
+          bytecode_and_metadata_size: 2_000_000,
+          external_script_source_size: 3_000_000,
+          cpu_profiler_metadata_size: 0,
+        },
+      },
+      {
+        memory: { rss: 240 * MB, heapUsed: 110 * MB, heapTotal: 130 * MB, external: 11 * MB, arrayBuffers: 6 * MB },
+        heapPhysical: 160_000_000,
+        heapMalloc: 1_200_000,
+        spaces: v8CodeSpaces(14 * MB, 4 * MB, 3 * MB, 1 * MB),
+        code: {
+          code_and_metadata_size: 1_500_000,
+          bytecode_and_metadata_size: 1_800_000,
+          external_script_source_size: 3_400_000,
+          cpu_profiler_metadata_size: 250_000,
+        },
+      },
+    ];
+    let current = 0;
+    const log = { info: vi.fn(), warn: vi.fn() };
+    v8Probe.getHeapStatistics = () => ({
+      total_physical_size: samples[current].heapPhysical,
+      malloced_memory: samples[current].heapMalloc,
+    });
+    v8Probe.getHeapSpaceStatistics = () => samples[current].spaces;
+    v8Probe.getHeapCodeStatistics = () => samples[current].code;
+    const stop = startMemoryLog({
+      intervalMs: 50,
+      memoryUsage: () => samples[current].memory,
+      counters: () => ({ mcpBridgeSessions: 2 }),
+      log,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(50);
+      current = 1;
+      await vi.advanceTimersByTimeAsync(50);
+    } finally {
+      stop();
+      v8Probe.getHeapStatistics = null;
+      v8Probe.getHeapSpaceStatistics = null;
+      v8Probe.getHeapCodeStatistics = null;
+      vi.useRealTimers();
+    }
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(log.info).toHaveBeenCalledTimes(2);
+    const [first, second] = log.info.mock.calls.map(call => call[0] as string);
+    expect(first).toContain('sample main{rss=200 heapUsed=100 heapTotal=120 external=10 arrayBuffers=5}');
+    expect(sampleCounter(first, 'mcpBridgeSessions')).toBe(2);
+    expect(sampleCounter(first, 'mainHeapPhysicalBytes')).toBe(150_000_000);
+    expect(sampleCounter(first, 'mainV8MallocBytes')).toBe(1_000_000);
+    expect(sampleCounter(first, 'mainCodeSpaceUsedBytes')).toBe(4 * MB);
+    expect(sampleCounter(first, 'mainCodeSpaceCommittedBytes')).toBe(12 * MB);
+    expect(sampleCounter(first, 'mainV8CodeAndMetadataBytes')).toBe(1_000_000);
+    expect(sampleCounter(first, 'mainV8BytecodeAndMetadataBytes')).toBe(2_000_000);
+    expect(sampleCounter(first, 'mainV8ExternalScriptSourceBytes')).toBe(3_000_000);
+    expect(sampleCounter(first, 'mainV8CpuProfilerMetadataBytes')).toBe(0);
+    expect(first).not.toContain('processes=');
+
+    expect(second).toContain('sample main{rss=240 heapUsed=110 heapTotal=130 external=11 arrayBuffers=6}');
+    expect(sampleCounter(second, 'mainHeapPhysicalBytes')).toBe(160_000_000);
+    expect(sampleCounter(second, 'mainV8MallocBytes')).toBe(1_200_000);
+    expect(sampleCounter(second, 'mainCodeSpaceUsedBytes')).toBe(5 * MB);
+    expect(sampleCounter(second, 'mainCodeSpaceCommittedBytes')).toBe(17 * MB);
+    expect(sampleCounter(second, 'mainV8CodeAndMetadataBytes')).toBe(1_500_000);
+    expect(sampleCounter(second, 'mainV8BytecodeAndMetadataBytes')).toBe(1_800_000);
+    expect(sampleCounter(second, 'mainV8ExternalScriptSourceBytes')).toBe(3_400_000);
+    expect(sampleCounter(second, 'mainV8CpuProfilerMetadataBytes')).toBe(250_000);
+  });
+
+  it('omits missing or invalid code statistics while still logging the original sample', async () => {
+    vi.useFakeTimers();
+    const main = { rss: 180 * MB, heapUsed: 90 * MB, heapTotal: 100 * MB, external: 8 * MB, arrayBuffers: 4 * MB };
+    const readings: Array<() => unknown> = [
+      () => { throw new Error('statistics unavailable'); },
+      () => ({
+        code_and_metadata_size: Number.NaN,
+        bytecode_and_metadata_size: -1,
+        external_script_source_size: Number.POSITIVE_INFINITY,
+        cpu_profiler_metadata_size: 'unknown',
+      }),
+      () => undefined,
+      () => ({
+        code_and_metadata_size: 700_000,
+        bytecode_and_metadata_size: undefined,
+        external_script_source_size: 1_100_000,
+      }),
+    ];
+    let current = 0;
+    const log = { info: vi.fn(), warn: vi.fn() };
+    v8Probe.getHeapStatistics = () => ({ total_physical_size: 140_000_000, malloced_memory: 900_000 });
+    v8Probe.getHeapSpaceStatistics = () => v8CodeSpaces(10 * MB, 3 * MB, 2 * MB, 1 * MB);
+    v8Probe.getHeapCodeStatistics = () => readings[current]();
+    const stop = startMemoryLog({
+      intervalMs: 50,
+      memoryUsage: () => main,
+      getProcessMemoryInfo: async () => ({ private: 42, shared: 7 }),
+      counters: () => ({ mcpBridgeSessions: 1 }),
+      log,
+    });
+    try {
+      for (let i = 0; i < readings.length; i++) {
+        current = i;
+        await vi.advanceTimersByTimeAsync(50);
+      }
+    } finally {
+      stop();
+      v8Probe.getHeapStatistics = null;
+      v8Probe.getHeapSpaceStatistics = null;
+      v8Probe.getHeapCodeStatistics = null;
+      vi.useRealTimers();
+    }
+    expect(log.info).toHaveBeenCalledTimes(readings.length);
+    const lines = log.info.mock.calls.map(call => call[0] as string);
+    for (const line of lines) {
+      expect(sampleCounter(line, 'mcpBridgeSessions')).toBe(1);
+      expect(sampleCounter(line, 'mainHeapPhysicalBytes')).toBe(140_000_000);
+      expect(sampleCounter(line, 'mainV8MallocBytes')).toBe(900_000);
+      expect(sampleCounter(line, 'mainCodeSpaceUsedBytes')).toBe(4 * MB);
+      expect(sampleCounter(line, 'mainCodeSpaceCommittedBytes')).toBe(12 * MB);
+      expect(sampleCounter(line, 'processPrivateKiB')).toBe(42);
+      expect(sampleCounter(line, 'processSharedKiB')).toBe(7);
+    }
+    for (const line of lines.slice(0, 3)) {
+      expect(sampleCounter(line, 'mainV8CodeAndMetadataBytes')).toBeUndefined();
+      expect(sampleCounter(line, 'mainV8BytecodeAndMetadataBytes')).toBeUndefined();
+      expect(sampleCounter(line, 'mainV8ExternalScriptSourceBytes')).toBeUndefined();
+      expect(sampleCounter(line, 'mainV8CpuProfilerMetadataBytes')).toBeUndefined();
+    }
+    expect(sampleCounter(lines[3], 'mainV8CodeAndMetadataBytes')).toBe(700_000);
+    expect(sampleCounter(lines[3], 'mainV8BytecodeAndMetadataBytes')).toBeUndefined();
+    expect(sampleCounter(lines[3], 'mainV8ExternalScriptSourceBytes')).toBe(1_100_000);
+    expect(sampleCounter(lines[3], 'mainV8CpuProfilerMetadataBytes')).toBeUndefined();
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledWith('memory sample code statistics failed', { error: 'statistics unavailable' });
   });
 });
