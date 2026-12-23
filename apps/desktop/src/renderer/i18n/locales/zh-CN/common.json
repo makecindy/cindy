@@ -19313,6 +19313,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} 次工具调用",
       "toolUses_other": "{{count}} 次工具调用",
+      "requestedCount": "请求 {{count}} 项",
       "lastTool": "最近工具：{{tool}}",
       "outputFile": "输出：{{path}}",
       "runningFor": "已运行 {{duration}}",

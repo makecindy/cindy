@@ -19379,6 +19379,7 @@
       "tokens": "{{count}} Tokens",
       "toolUses_one": "{{count}} Tool-Aufruf",
       "toolUses_other": "{{count}} Tool-Aufrufe",
+      "requestedCount": "Angefordert: {{count}}",
       "lastTool": "Letztes Tool: {{tool}}",
       "outputFile": "Ausgabe: {{path}}",
       "runningFor": "Läuft seit {{duration}}",
