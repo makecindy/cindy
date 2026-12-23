@@ -5,7 +5,7 @@ import path from 'node:path';
 import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS, type WorkspaceSegments } from '../workspaceNames';
 import { writeAtomicJsonFile } from './atomicJsonFile.js';
 
-const SEGMENT_PATTERN = /^[a-z][a-z0-9]?$/;
+const SEGMENT_PATTERN = /^[a-z][a-z0-9]$/;
 
 function parseSegments(raw: string): WorkspaceSegments | null {
   const value = (JSON.parse(raw) as { segments?: unknown } | null)?.segments;

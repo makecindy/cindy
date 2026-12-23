@@ -17,20 +17,21 @@ describe('workspace directory names', () => {
   it('differ between computers, stay fixed for one computer and are always shorter than the original path', () => {
     const original = LEGACY_WORKSPACE_SEGMENTS.join('/');
     const seen = new Set<string>();
-    for (let computer = 0; computer < 200; computer += 1) {
+    for (let computer = 0; computer < 1_000; computer += 1) {
       const key = computer.toString(16).padStart(16, '0');
       const segments = namedWorkspaceSegments(key);
       expect(namedWorkspaceSegments(key)).toEqual(segments);
-      expect(segments.every((segment) => /^[a-z][a-z0-9]?$/.test(segment) && !/[aeioulp]/.test(segment))).toBe(true);
+      expect(segments.every((segment) => /^[a-z][a-z0-9]$/.test(segment) && !/[aeioulp]/.test(segment))).toBe(true);
+      expect(segments.filter((segment) => ['js', 'ts', 'db', 'cs', 'h5', 's3', 'v2', 'v3'].includes(segment))).toEqual([]);
       for (let up = 0; up < segments.length; up += 1) {
         expect(segments.slice(0, segments.length - up).join('/').length)
           .toBeLessThan(LEGACY_WORKSPACE_SEGMENTS.slice(up).join('/').length);
       }
       seen.add(segments.join('/'));
     }
-    expect(seen.size).toBe(200);
+    expect(seen.size).toBe(1_000);
     expect(original).toBe(Array.from({ length: 24 }, () => 'p').join('/'));
-    expect(namedWorkspaceSegments(CONTROLLER_KEY).join('/')).toBe('k/sn/t9/t/sf/c/v5/yn/d/j/x/z/yv/t6/bg');
+    expect(namedWorkspaceSegments(CONTROLLER_KEY).join('/')).toBe('vn/xw/h7/z5/c7/h4/q6/g9/hf/h3/c8/g2/w6/tr/g3');
   });
 
   it('keep the original directory for projects nested too deeply for the new one', () => {
