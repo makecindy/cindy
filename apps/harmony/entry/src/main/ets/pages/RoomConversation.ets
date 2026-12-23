@@ -11,7 +11,7 @@ import { MessageAttachments } from './MessageAttachments';
 import { AttachmentSizes } from '../services/messageAttachments';
 import { MessageBody } from './TaskContent';
 import { shareMessageImage } from './ShareMessage';
-import { Workspace, Companion, Row as Item, GroupProfile, GroupMember, Attachment, MediaInfo, RoomPending, RoomReaction, TrackedMention } from '../services/workspace';
+import { Workspace, Companion, Row as Item, GroupProfile, GroupMember, Attachment, MediaInfo, RoomPending, RoomReaction, TrackedMention, TopicReply } from '../services/workspace';
 
 @Component
 export struct RoomConversation {
@@ -162,6 +162,10 @@ export struct RoomConversation {
     if (!this.buddy.group) return 10;
     const compact = !row.quote && row.title.length <= 140 && !row.title.includes('\n');
     return { left: 12, right: 12, top: compact ? 8 : 12, bottom: compact ? 8 : 12 };
+  }
+  private replyFaces(reply: TopicReply): GroupMember[] {
+    const member = this.profile?.members.find((m: GroupMember) => m.id === reply.authorId);
+    return member ? [member] : [];
   }
   private member(row: Item): Companion {
     return this.buddy.group ? this.profile?.members.find((m: GroupMember) => m.id === row.authorId) ||
@@ -327,8 +331,33 @@ export struct RoomConversation {
               }
             }
             if (row.replyCount && !this.root && !this.buddy.host) {
-              Button($r('app.string.room_replies', row.replyCount)).fontSize(16 * this.uiScale).height(44).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
-                .onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))
+              if (row.topicReplies) {
+                Column({ space: 6 }) {
+                  Text($r('app.string.room_replies', row.replyCount)).fontSize(14 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+                  ForEach(row.topicReplies, (reply: TopicReply) => {
+                    Row({ space: 6 }) {
+                      ForEach(this.replyFaces(reply), (m: GroupMember) => {
+                        CompanionAvatar({ row: m, portraitSize: 18, load: (c: Companion, v: () => boolean) => this.workspace!.companionAvatar(c, v, true) })
+                      }, (m: GroupMember) => companionPortraitKey(m))
+                      if (reply.author) {
+                        Text(reply.author).fontSize(14 * this.messageScale).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+                          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '40%' })
+                      }
+                      Text(reply.text).fontSize(14 * this.messageScale).fontColor($r('app.color.ink'))
+                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                      if (reply.time) {
+                        Text(reply.time).fontSize(12 * this.uiScale).fontColor($r('app.color.faint')).maxLines(1).flexShrink(0)
+                          .constraintSize({ maxWidth: '30%' }).textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
+                    }.width('100%')
+                  }, (reply: TopicReply) => [reply.id, reply.authorId, reply.author, reply.text, reply.time].join(':'))
+                }.id('room-topic-' + row.id).width('100%').alignItems(HorizontalAlign.Start).padding(10)
+                  .backgroundColor($r('app.color.chip')).borderRadius(12).accessibilityGroup(true)
+                  .onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))
+              } else {
+                Button($r('app.string.room_replies', row.replyCount)).fontSize(16 * this.uiScale).height(44).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
+                  .onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))
+              }
             }
             CompanionMessageActions({ group: true, own: row.role === 'user', text: row.title, messageId: row.id,
               showReply: !this.buddy.host && !this.root, replyEnabled: !!this.profile?.writable && !this.pending?.signature,
