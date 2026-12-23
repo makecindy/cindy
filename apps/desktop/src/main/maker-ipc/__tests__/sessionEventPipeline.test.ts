@@ -938,6 +938,43 @@ describe('production Session event pipeline', () => {
       expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
       expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
       expect(recordTurnInboxPolicy).toHaveBeenCalledExactlyOnceWith('task', null);
+
+      recordTurnInboxPolicy.mockClear();
+      current.deps.noteSessionListActivity.mockClear();
+      onPresetSilentTurnNotified.mockClear();
+      current.deps.broadcastToAllWindows.mockClear();
+      effects.fn('markAssistantTurnFailed').mockClear();
+      effects.fn('markAssistantTurnCompleted').mockClear();
+      effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('blocked-assistant-msg');
+      turnNotificationRegistry.beginTurn('task', {
+        mode: 'silent',
+        presetSilent: true,
+        quietArchive: { startedAtMs: 35_000, createdForSilentDispatch: true },
+      });
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 4 }));
+      vi.setSystemTime(40_000);
+      const autoBlockedDone = event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        stopReason: 'end_turn',
+        is_error: true,
+        reason: 'MCP_APPROVAL_AUTO_BLOCKED',
+        result: 'Cindy Auto-review blocked a tool call. No user rejection was received. Open the failed tool call in Cindy for the reason; the agent did not receive the reason.',
+      }, { sessionTurnGeneration: 4 });
+      current.emit(autoBlockedDone);
+      expect(isSilencedTurnEvent('task', autoBlockedDone)).toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 40_000);
+      expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
+      expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
+      expect(recordTurnInboxPolicy).toHaveBeenCalledExactlyOnceWith('task', null);
+      expect(effects.fn('markAssistantTurnFailed')).toHaveBeenCalledWith('task', 'blocked-assistant-msg');
+      expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
+      const doneBroadcast = current.deps.broadcastToAllWindows.mock.calls.find(
+        ([channel, payload]) => channel === 'maker:event' && (payload as { event?: { type?: string } }).event?.type === 'done',
+      );
+      expect((doneBroadcast?.[1] as { event?: { agentMeta?: Record<string, unknown> } } | undefined)?.event?.agentMeta?.silentCompletion).toBeUndefined();
+      expect((doneBroadcast?.[1] as { event?: { agentMeta?: Record<string, unknown> } } | undefined)?.event?.agentMeta?.quietArchivePending).toBeUndefined();
     } finally {
       await current.dispose();
     }

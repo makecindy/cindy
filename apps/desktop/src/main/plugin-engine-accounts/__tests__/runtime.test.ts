@@ -1653,6 +1653,26 @@ describe('plugin engine account pool', () => {
     expect(next!.accountId).toBe(B);
   });
 
+  it.each(['paused', 'removed'])('keeps a host-routed native session out of the pool with a %s default account', async reason => {
+    h.status.set(A, { state: 'signed-out' });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: reason === 'removed'
+        ? pool.accounts.filter(account => account.id === A)
+        : pool.accounts.map(account => ({ ...account, paused: true })),
+    }));
+    const rebuild = vi.fn();
+    const readSession = async () => ({
+      status: 'active', providerId: PROVIDER + '@company', agentKind: 'acp',
+      model: 'gemini-4-neon', sdkSessionId: 'native-host',
+    });
+    const deps = { readSession, isRunning: () => false, rebuild };
+    expect(await preparePluginEngineAccountForSend('host-task', deps)).toBe(false);
+    expect(await canSwitchPluginEngineTaskAccount('host-task', readSession)).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:host-task')).toBeUndefined();
+  });
+
   it('moves a new task to an account whose session offers the chosen model instead of starting it on another model', async () => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'base', name: 'Base' }, { id: 'pro-model', name: 'Pro' }] }];
@@ -3158,4 +3178,66 @@ it('clears model and claude cooldowns from all-empty models[] windows by group l
   });
   await readPluginEnginePoolView(PROVIDER, undefined, true);
   expect(h.clearCooling).not.toHaveBeenCalled();
+});
+
+it.each([
+  { engine: 'antigravity:agy', expected: true },
+  { engine: ENGINE, expected: undefined },
+])('marks a local task quota read active only for a dispatched Antigravity login ($engine)', async ({ engine, expected }) => {
+  const [ghostId, harnessId] = engine.split(':');
+  const provider = `acp-plugin:${engine}`;
+  h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId, harnessId, reportsUsage: true }];
+  await updatePluginEnginePool(engine, pool => ({
+    ...pool, accounts: [...pool.accounts.filter(account => account.id === 'default'),
+      ...[A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 }))],
+  }));
+  await writePluginEngineBindings(engine, ['task:active'], A, provider);
+  await writePluginEngineBindings(engine, ['task:other'], B, provider);
+  const reads = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const read = async (task: string, options?: { fallbackToOriginal?: boolean }) => {
+    vi.setSystemTime(Date.now() + 60_001);
+    reads.mockClear();
+    await readPluginEngineTaskUsage(engine, task, options);
+    expect(reads).toHaveBeenCalledOnce();
+    const [, dir, passed] = reads.mock.calls[0]!;
+    expect(path.basename(dir!)).toBe(task === 'other' ? B : A);
+    expect(passed?.force).toBe(false);
+    return passed?.treatAsActive;
+  };
+  let lease: Awaited<ReturnType<typeof acquirePluginEngineAccount>> = null;
+  try {
+    await readPluginEnginePoolView(provider, undefined, true);
+    lease = await acquirePluginEngineAccount(provider, undefined, ['task:active']);
+    expect(await read('active')).toBeUndefined();
+    lease!.prepareQuotaDispatch();
+    lease!.running(true, 'default');
+    expect(await read('active')).toBe(expected);
+    expect(await read('other')).toBeUndefined();
+    expect(await read('active', { fallbackToOriginal: true })).toBeUndefined();
+
+    vi.setSystemTime(Date.now() + 60_001);
+    reads.mockClear();
+    await readPluginEnginePoolAccountUsages(provider);
+    expect(reads.mock.calls.length).toBeGreaterThan(1);
+    expect(reads.mock.calls.every(call => call[2]?.treatAsActive === undefined)).toBe(true);
+
+    h.status.delete(A);
+    await readPluginEnginePoolView(provider, undefined, true);
+    expect(await read('active')).toBeUndefined();
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    await readPluginEnginePoolView(provider, undefined, true);
+    expect(await read('active')).toBe(expected);
+    h.status.set(A, { state: 'signed-in', identity: { email: 'replacement@example.com' } });
+    await readPluginEnginePoolView(provider, undefined, true);
+    expect(await read('active')).toBeUndefined();
+
+    lease!.prepareQuotaDispatch();
+    lease!.running(false);
+    expect(await read('active')).toBeUndefined();
+  } finally {
+    lease?.release();
+    reads.mockRestore();
+    vi.useRealTimers();
+  }
 });
