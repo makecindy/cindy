@@ -690,7 +690,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     next.sort((a, b) => comparePartnerActiveTasks(a.item, b.item));
     return next;
   }, [activeTasksByGroup, activeTasksByTeammate, entries, groups, i18n.language, onOpenTask, roster, teammateKeyForRow]);
-  // Tasks fold with the section, as on desktop; the header dot and avatar badges still carry anything needing attention.
   const stripActiveTasks = !collapsed && onOpenTask && stripTaskEntries.length > 0 ? (
     <HomeTeammatesStripActiveTasks
       entries={stripTaskEntries}
