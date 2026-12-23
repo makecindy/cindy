@@ -11,6 +11,7 @@ import {
 import type { ComposerHoldToTalk, ComposerHoldToTalkOptions, HoldToTalkHybridDriver } from '@/session/useComposerHoldToTalk';
 
 const bridge = vi.hoisted(() => ({
+  invoke: vi.fn(),
   platform: 'ios' as 'ios' | 'android',
   realtimeAudioAvailable: true,
   panHandlers: null as Record<string, (...args: any[]) => any> | null,
@@ -86,6 +87,9 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('@/platform/haptics', () => ({
   playHaptic: vi.fn(),
+}));
+vi.mock('@/device-link/useDeviceLinkActions', () => ({
+  useDeviceLinkActions: () => ({ invoke: bridge.invoke }),
 }));
 vi.mock('@/session/mobileRealtimeAudio', () => ({
   isMobileRealtimeAudioAvailable: () => bridge.realtimeAudioAvailable,
@@ -499,7 +503,7 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   const overlayStore = await import('@/session/mobileVoiceOverlayStore');
   const onAction = vi.fn();
   const onShortPress = vi.fn();
-  const start = vi.fn(async (overlay: { update: (input: { settled: string; pending: string; level: number; phase: 'preparing' | 'listening' | 'finishing' }) => void }) => {
+  const start = vi.fn<HoldToTalkHybridDriver['start']>(async (overlay) => {
     overlay.update({ settled: '安卓混合', pending: '中', level: 0.5, phase: 'listening' });
     return null;
   });
@@ -541,6 +545,7 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   });
   const holdSnapshot = overlayStore.getMobileVoiceOverlaySnapshot();
   expect(holdSnapshot?.tapMode).toBe(false);
+  expect(start.mock.calls[0]?.[1]).toBeUndefined();
   expect(holdSnapshot?.settled).toBe('安卓混合');
 
   overlayStore.setMobileVoiceOverlayZoneRects({
@@ -567,6 +572,11 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   }));
   const tapSnapshot = overlayStore.getMobileVoiceOverlaySnapshot();
   expect(tapSnapshot?.tapMode).toBe(true);
+  const readSound = start.mock.calls[1]?.[1];
+  bridge.invoke.mockResolvedValueOnce({ models: [], playInteractionSound: false });
+  expect(await readSound?.('selected-host')).toBe(false);
+  expect(bridge.invoke).toHaveBeenCalledWith('selected-host', 'device-link:voice:call',
+    [{ op: 'get-settings' }], expect.objectContaining({ noResultCache: true }));
   await act(async () => {
     overlayStore.chooseMobileVoiceOverlayAction(tapSnapshot!.sessionId, 'send');
   });

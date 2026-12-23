@@ -104,6 +104,7 @@ export type DeviceLinkErrorCode = RelayErrorCode
 
 export class DeviceLinkError extends Error {
   inFlight?: boolean;
+  expiredBeforeDelivery?: boolean;
 
   constructor(
     public readonly code: DeviceLinkErrorCode,

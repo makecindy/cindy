@@ -78,7 +78,7 @@ test('the availability sync is built but no production module starts it yet', ()
     }
   };
   walk(src);
-  assert.deepEqual(importers, []);
+  assert.deepEqual(importers, [path.join('agent', 'wave4', 'providerShareAvailabilityGateCore.ts'), path.join('assembly', 'provider-share-command.ts')]);
 });
 
 test('nothing runs before start, and stop clears the timer and pending work', async () => {

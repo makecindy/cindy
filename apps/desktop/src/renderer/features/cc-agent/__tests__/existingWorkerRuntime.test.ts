@@ -688,6 +688,113 @@ it('saves same-engine model changes before permissions and only retries the fail
   expect(result.current.permissionDirty).toBe(false);
 });
 
+it.each([
+  { providerId: null, combined: true },
+  { providerId: 'openai', combined: true },
+  { providerId: null, combined: false },
+])('saves permission with a pending Codex model (from $providerId, combined: $combined)', async ({ providerId, combined }) => {
+  const original = { ...settings, providerId, permissionMode: 'auto' as const };
+  const pending = { targetAgentKind: 'codex', model: 'wanted-model', providerId: 'openai' };
+  api.localSession.mockResolvedValue(original);
+  if (!combined) api.local.getSessionAgentSwitchIntent.mockResolvedValue(pending);
+  api.local.setModel.mockImplementation(async () => {
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue(pending);
+    return { deferred: true, pendingUntilSend: true };
+  });
+  api.local.setPermissionMode.mockImplementation(async () => {
+    api.localSession.mockResolvedValue({ ...original, permissionMode: 'ask' });
+  });
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => {
+    if (combined) result.current.changeRuntime({ ...result.current.runtime!, model: pending.model, providerId: pending.providerId });
+    result.current.changePermission('ask');
+  });
+  const sections = { runtime: combined, permission: true };
+  await act(async () => {
+    expect(await result.current.validateSections(sections, () => true)).toBe('ready');
+    expect(await result.current.saveSections(sections))
+      .toEqual({ runtime: combined ? 'deferred' : 'skipped', permission: 'effective', ok: true });
+  });
+  expect(api.local.switchSessionAgent).not.toHaveBeenCalled();
+  expect(api.local.setModel).toHaveBeenCalledTimes(combined ? 1 : 0);
+  expect(api.local.setPermissionMode).toHaveBeenCalledExactlyOnceWith('worker-task', 'ask');
+  expect(result.current.loaded?.read).toMatchObject({
+    session: { permissionMode: 'ask' },
+    effective: { model: settings.model, providerId },
+    pending: { model: pending.model, providerId: pending.providerId },
+  });
+  expect(result.current.permissionDirty).toBe(false);
+  expect(result.current.runtimeDirty).toBe(false);
+});
+
+it.each(['preflight', 'before write'])('rejects a concurrent effective provider change at %s', async stage => {
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => result.current.changePermission('bypassPermissions'));
+  const sections = { runtime: false, permission: true };
+  if (stage === 'before write') api.localSession.mockResolvedValueOnce(settings);
+  api.localSession.mockResolvedValue({ ...settings, providerId: 'other' });
+  await act(async () => {
+    if (stage === 'preflight') expect(await result.current.validateSections(sections, () => true)).toBe('permission');
+    else expect(await result.current.saveSections(sections)).toMatchObject({ permission: 'failed', ok: false });
+  });
+  expect(result.current.permissionFeedback).toEqual({ error: new Error('[CONFLICT]') });
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+});
+
+it.each([
+  { change: 'permission', deferred: true },
+  { change: 'provider', deferred: true },
+  { change: 'permission', deferred: false },
+])('preserves concurrent $change changes during a combined save (deferred: $deferred)', async ({ change, deferred }) => {
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  const next = { ...result.current.runtime!, providerId: 'chosen', model: 'new-model' };
+  act(() => {
+    result.current.changeRuntime(next);
+    result.current.changePermission('bypassPermissions');
+  });
+  api.local.setModel.mockImplementation(async () => {
+    if (deferred) api.local.getSessionAgentSwitchIntent.mockResolvedValue({
+      targetAgentKind: next.agentKind, model: next.model, providerId: next.providerId,
+    });
+    api.localSession.mockResolvedValue({
+      ...settings, ...(!deferred && { model: next.model, providerId: next.providerId }),
+      ...(change === 'permission' ? { permissionMode: 'auto' } : { providerId: 'concurrent' }),
+    });
+    return { deferred };
+  });
+  const both = { runtime: true, permission: true };
+  await act(async () => {
+    expect(await result.current.validateSections(both, () => true)).toBe('ready');
+    expect(await result.current.saveSections(both))
+      .toEqual({ runtime: deferred ? 'deferred' : 'effective', permission: 'failed', ok: false });
+  });
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+  expect(result.current.permissionFeedback).toEqual({ error: new Error('[CONFLICT]') });
+  expect(result.current.permissionDirty).toBe(true);
+  expect(result.current.runtimeDirty).toBe(false);
+});
+
+it.each([
+  { agentKind: 'codex', agentDeviceId: 'other-computer', providerId: settings.providerId },
+  { agentKind: 'acp', agentDeviceId: null, providerId: 'acp-plugin:other' },
+] as const)('holds permission during a pending $agentKind location change', async pending => {
+  api.localSession.mockResolvedValue({ ...settings, agentKind: pending.agentKind });
+  api.local.getSessionAgentSwitchIntent.mockResolvedValue({ ...pending, targetAgentKind: pending.agentKind, model: 'next' });
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => result.current.changePermission('auto'));
+  const sections = { runtime: false, permission: true };
+  await act(async () => {
+    expect(await result.current.validateSections(sections, () => true)).toBe('permission');
+    expect(await result.current.saveSections(sections)).toMatchObject({ permission: 'deferred-engine', ok: false });
+  });
+  expect(result.current.permissionDirty).toBe(true);
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+});
+
 it.each(['effective', 'deferred'] as const)('retains permission for explicit review after an %s engine switch', async decision => {
   const { result } = setupHook();
   await waitFor(() => expect(result.current.loaded).toBeDefined());
