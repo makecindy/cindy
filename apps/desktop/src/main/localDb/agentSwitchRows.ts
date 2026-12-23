@@ -19,6 +19,7 @@ export type AgentSwitchRowPatch = {
     effort?: string;
     fastMode?: boolean | 'ultrafast';
     contextWindow?: number | null;
+    contextTokens?: number;
     agentDeviceId?: string | null;
     permissionMode?: string;
   };
@@ -72,11 +73,12 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   const client = getDbClient();
   const db = client.drizzle;
   const nextSdkSessionId = patch.sdkSessionId ?? null;
+  const contextTokens = nextSdkSessionId === null ? 0 : patch.contextTokens;
   const setObj: Partial<typeof sessions.$inferInsert> = {
     agentKind: patch.agentKind,
     model: patch.model,
     sdkSessionId: nextSdkSessionId,
-    ...(nextSdkSessionId === null ? { contextTokens: 0 } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
     updatedAt: Date.now(),
   };
   if (patch.providerId !== undefined) setObj.providerId = patch.providerId;
@@ -124,7 +126,7 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
       agentKind: patch.agentKind,
       model: patch.model,
       sdkSessionId: nextSdkSessionId,
-      ...(nextSdkSessionId === null ? { contextTokens: 0 } : {}),
+      ...(contextTokens !== undefined ? { contextTokens } : {}),
       ...(patch.providerId !== undefined ? { providerId: patch.providerId } : {}),
       ...(patch.agentDeviceId !== undefined ? { agentDeviceId: patch.agentDeviceId } : {}),
       ...(persistableEffort !== undefined ? { effort: persistableEffort } : {}),
