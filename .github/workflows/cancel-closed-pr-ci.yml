@@ -1,0 +1,24 @@
+name: Cancel closed PR client CI
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: client-ci-${{ github.run_attempt == 1 && github.event.number || format('close-replay-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+jobs:
+  record:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-slim
+    timeout-minutes: 1
+    steps:
+      - name: Record the closed PR concurrency group
+        env:
+          PR_NUMBER: ${{ github.event.number }}
+        run: |
+          test -n "$PR_NUMBER"
+          echo "Requested cancellation of pending and running client-ci jobs for PR #$PR_NUMBER." >> "$GITHUB_STEP_SUMMARY"
