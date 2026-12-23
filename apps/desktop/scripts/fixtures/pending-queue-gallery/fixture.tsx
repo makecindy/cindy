@@ -156,6 +156,7 @@ function Fixture({ kind }: { kind: string }) {
             <PendingQueueBubble pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
               key={entry.clientId}
               entry={entry}
+              missingWorkdirClientId={kind === 'missing-workdir' || kind === 'workdir-missing' ? 'first' : undefined}
               index={index}
               count={queue.length}
               editingClientId={editing}
@@ -163,7 +164,6 @@ function Fixture({ kind }: { kind: string }) {
               editLocks={kind === 'remote-edit' ? ['first'] : editing ? [editing] : []}
               interactionLocks={kind === 'locked' ? ['other-device'] : []}
               readOnly={kind === 'readonly' || kind === 'stopping'}
-              sendBlocked={kind === 'workdir-missing' && index === 0}
               simplifiedBotConversation={companion}
               onEdit={(entry) => setEditing(entry.clientId)}
               onSteer={async (id) => {

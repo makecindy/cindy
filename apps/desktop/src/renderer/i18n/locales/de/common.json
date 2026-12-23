@@ -4450,6 +4450,8 @@
         "modelFilterAll": "Alle Modelle",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Nächster Zug → {{target}}",
+        "nextTurnDisabledSource": "Quelle deaktiviert · Automatischer Wechsel beim nächsten Durchlauf",
+        "nextTurnDisabledModel": "Modell deaktiviert · Automatischer Wechsel beim nächsten Durchlauf",
         "count": {
           "running_one": "{{count}} aktiv",
           "running_other": "{{count}} aktiv",
@@ -6786,6 +6788,15 @@
       "options": {
         "sidebar": "Integrierter Browser",
         "external": "Standardbrowser des Systems"
+      },
+      "preview": {
+        "label": "Medien und Dateien",
+        "description": "Standardansicht für Bilder, Videos, Audio, Dokumente, Tabellen, PDFs, Diagramme und 3D-Modelle.",
+        "ariaLabel": "Standardansicht für Medien und Dateien wählen",
+        "options": {
+          "modal": "Vorschaufenster",
+          "sidebar": "Seitenleiste"
+        }
       }
     },
     "streamFade": {
@@ -11491,7 +11502,19 @@
         "stars_other": "{{count}} Sterne",
         "textOptional": "Rezensionstext (optional)",
         "howWasIt": "Wie lief es?",
-        "experiencePrompt": "Wofür hast du das Plugin genutzt? Was lief gut oder war schwierig? (optional)",
+        "addExperience": "Ergänze deine Erfahrung …",
+        "experiencePrompt": "Anfangs war die Einrichtung knifflig, jetzt klappt’s gut.",
+        "sharePrompt": "Dafür musste ich früher ständig die Fenster wechseln.",
+        "uninstallPrompt": "Ich wollte alles auf einmal erledigen, aber es geht nur einzeln.",
+        "quick": "Bewerten",
+        "writeOne": "Kurz schreiben",
+        "pickStars": "Erst Sterne auswählen",
+        "publicNote": "Text nach Prüfung öffentlich",
+        "uninstallNote": "Beim Deinstallieren gesendet. Texte zu öffentlichen Plugins werden geprüft.",
+        "submitFailed": "Deine Bewertung konnte nicht gesendet werden.",
+        "sent": "Gesendet",
+        "tabWithCount": "Bewertungen ({{count}})",
+        "textOnly": "Nur Bewertungen mit Text ({{count}})",
         "submit": "Rezension senden",
         "update": "Rezension aktualisieren",
         "cancel": "Abbrechen",
@@ -18425,6 +18448,7 @@
       "waitingForDevice": "Nicht gesendet · Wird gesendet, sobald der andere Computer wieder verbunden ist",
       "stopping": "Wird gestoppt",
       "queued": "In der Warteschlange",
+      "workdirMissing": "Nicht gesendet – Arbeitsordner fehlt",
       "editingInComposer": "Wird im Eingabefeld unten bearbeitet…",
       "moveUp": "Nach vorne verschieben",
       "moveDown": "Nach hinten verschieben",
@@ -20304,6 +20328,10 @@
       "openLink": "Link öffnen",
       "anchorNotFound": "Überschrift nicht gefunden",
       "openInSidebarBrowser": "In Seitenleiste öffnen",
+      "openInPopupPreview": "Im Vorschaufenster öffnen",
+      "openInSidebarBrowserTip": "In der Seitenleiste öffnen (Standard in den Einstellungen änderbar)",
+      "sidebarPreviewSettingHint": "In den Einstellungen lässt sich die Seitenleiste als Standard für Medien und Dateien festlegen",
+      "openPreviewSettings": "Einstellungen öffnen",
       "openInSidebarFileBrowser": "In Dateiliste finden",
       "openInSidebarFileBrowserFailed": "Öffnen im Dateibrowser der Seitenleiste fehlgeschlagen",
       "openInSidebarFileBrowserOutsideWorkdir": "Diese Datei liegt außerhalb des Arbeitsverzeichnisses der aktuellen Aufgabe und kann im Dateibrowser der Seitenleiste nicht gefunden werden",
@@ -25424,6 +25452,7 @@
       "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Freund oder Worker.",
       "companionLeadDefaultTitle": "{{name}} · Zusammenarbeit",
       "companionGoalLabel": "Woran wollt ihr gemeinsam arbeiten?",
+      "companionGoalRequired": "Gib an, woran ihr gemeinsam arbeiten möchtet.",
       "carrySourceContext": "Letzten Chat mit {{name}} mitnehmen ({{count}} Nachr.)",
       "companionGoalPlaceholderWithContext": "Ziel oder Aufgabe beschreiben (leer lassen, um den letzten Chat mit {{name}} fortzuführen)",
       "companionGoalPlaceholderNoContext": "Beschreibe das gemeinsame Ziel oder die Aufgabe…",
@@ -28923,8 +28952,10 @@
     "turnSwitch": {
       "alignment": "Verteilung der Route angepasst, von {{from}} zu {{to}} gewechselt",
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
-      "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
-      "sourceDisabledCredits": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
+      "sourceDisabled": "{{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt",
+      "sourceDisabledCredits": "{{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
+      "modelDisabled": "Das Modell {{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt",
+      "modelDisabledCredits": "Das Modell {{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
       "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
     },

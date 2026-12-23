@@ -272,6 +272,34 @@ it('keeps an unsent input and delete visible when only retry is blocked for this
   expect(onRetryDelivery).toHaveBeenLastCalledWith(entry.clientId);
 });
 
+it('shows a missing working directory only on the blocked message and keeps its edit action', async () => {
+  const entry = queuedMessage();
+  const props = {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    entry, index: 1, count: 2, editingClientId: null, steeringClientIds: [], editLocks: [], interactionLocks: [],
+    onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+  };
+  const row = (missingWorkdirClientId?: string) => createElement(PendingQueueBubble, { ...props, missingWorkdirClientId });
+  const view = render(row('another-message'), {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+  });
+  const queued = i18n.t('newChat.pendingQueue.queued');
+  const blocked = i18n.t('newChat.pendingQueue.workdirMissing');
+  expect(view.getByRole('button', { name: queued })).toBeTruthy();
+  view.rerender(row(entry.clientId));
+  expect(view.getByText(entry.text)).toBeTruthy();
+  expect(view.queryByRole('button', { name: queued })).toBeNull();
+  const trigger = view.getByRole('button', { name: blocked });
+  await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+  const edit = view.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') });
+  await act(async () => { fireEvent.click(edit); });
+  expect(props.onEdit).toHaveBeenCalledWith(entry);
+  view.rerender(row());
+  expect(view.queryByRole('button', { name: blocked })).toBeNull();
+  expect(view.getByRole('button', { name: queued })).toBeTruthy();
+});
+
 describe('PendingQueueBubble merge actions', () => {
   it.each([
     ['text paste', 0], ['paste text', 1], ['paste paste', 0], ['text paste text', 1],
@@ -401,7 +429,7 @@ describe('PendingQueueBubble steer action', () => {
     expect(onRemove).toHaveBeenCalledWith('continue-1');
   });
 
-  it('labels a send-blocked queue head as Not sent while keeping edit and cancel actions available', async () => {
+  it('labels a missing-workdir queue head clearly while keeping edit and cancel actions available', async () => {
     const onRemove = vi.fn();
     const onEdit = vi.fn();
     const entry = queuedMessage({ clientId: 'blocked-1', text: 'resend after worktree fix' });
@@ -414,7 +442,7 @@ describe('PendingQueueBubble steer action', () => {
       steeringClientIds: [],
       editLocks: [],
       interactionLocks: [],
-      sendBlocked: true,
+      missingWorkdirClientId: 'blocked-1',
       onEdit,
       onRemove,
       onMove: () => {},
@@ -424,7 +452,7 @@ describe('PendingQueueBubble steer action', () => {
     });
     await act(async () => {});
     expect(rendered.queryByText(i18n.t('newChat.pendingQueue.queued'))).toBeNull();
-    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.remoteOutbox.notSent') }) as HTMLButtonElement;
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.workdirMissing') }) as HTMLButtonElement;
     expect(trigger.disabled).toBe(false);
     await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
     const editItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') });
