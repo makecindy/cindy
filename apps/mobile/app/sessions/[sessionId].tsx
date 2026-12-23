@@ -434,6 +434,7 @@ import {
   reconcileImmediateAgentSwitch,
   recoverOptimisticControlPatch,
   refreshAuthoritativeSessionModelState,
+  SESSION_CONTROL_FIELDS,
   SESSION_MODEL_SELECTION_FIELDS,
 } from '@/session/sessionModelSwitchControl';
 import type { AgentKind } from '@cindy/model-providers/types';
@@ -4550,6 +4551,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const readAckGateGenAtStart = readAckGateGenRef.current;
     const fetchSessionMetadata = () => {
       const modelReadFence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+      const controlReadFence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_CONTROL_FIELDS);
       return runConnectionScopedSessionMetadataRead(
         async () => {
           try {
@@ -4586,12 +4588,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }
           }
           confirmRestoredSession(deviceId, sessionId);
-          const staleModelFields = modelReadFence.staleFields();
+          const staleFields = [...modelReadFence.staleFields(), ...controlReadFence.staleFields()];
           remoteSessionStore.upsertDeviceSession(
             deviceId,
             deviceName,
             sessionMeta,
-            staleModelFields.length > 0 ? { preserveFields: staleModelFields } : undefined,
+            staleFields.length > 0 ? { preserveFields: staleFields } : undefined,
           );
           setSessionMetadataSyncedKey(`${sessionId}:${readAckEpochAtStart}`);
         },
@@ -10155,7 +10157,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const safetySwitchInFlightCountRef = useRef(0);
   const [safetySwitchSettledSeq, setSafetySwitchSettledSeq] = useState(0);
 
-  const requestPostSettleModelSync = useCallback((targetDeviceId: string, targetSessionId: string) => {
+  const requestPostSettleModelSync = useCallback((
+    targetDeviceId: string,
+    targetSessionId: string,
+    extraFields?: readonly string[],
+  ) => {
     remoteSessionStore.requestReseed(targetDeviceId);
     const owner = getMobileAuthOwner();
     void refreshAuthoritativeSessionModelState({
@@ -10165,6 +10171,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       store: remoteSessionStore,
       guard: sessionMetaWriteGuard,
       pendingWrites: sessionPendingWrites,
+      extraFields,
       isCurrent: () => isMobileAuthOwnerCurrent(owner),
     });
   }, [maker]);
@@ -10214,9 +10221,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         && optimisticPatch
         && deviceId
         && writeGuard?.isLatest()
-        && sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch))
       ) {
-        needsPostSettleReseed = true;
+        const hadMaskedPush = sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch));
+        if ((applied === false && opts.recover !== 'refetch') || hadMaskedPush) {
+          needsPostSettleReseed = true;
+        }
       }
       return applied !== false;
     } catch (err) {
@@ -10237,9 +10246,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         && optimisticPatch
         && deviceId
         && writeGuard?.isLatest()
-        && sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch))
       ) {
-        needsPostSettleReseed = true;
+        const hadMaskedPush = sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch));
+        if (opts.recover !== 'refetch' || hadMaskedPush) {
+          needsPostSettleReseed = true;
+        }
       }
       setError(formatRemoteError(err));
       return false;
@@ -10249,10 +10260,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         writeGuard.markSettled();
         remoteSessionStore.noteLocalSessionMutation(deviceId);
       }
-      if (needsPostSettleReseed && deviceId) {
-        requestPostSettleModelSync(deviceId, sessionId);
-      }
       setControlBusy(false);
+      if (needsPostSettleReseed && deviceId) {
+        requestPostSettleModelSync(deviceId, sessionId, optimisticPatch ? Object.keys(optimisticPatch) : undefined);
+      }
     }
   }, [
     controlBusy,
@@ -10384,18 +10395,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const togglePlanMode = useCallback((next: boolean) => {
     if (!canUseRemoteSessionControls || !currentSession) return;
     if (planModeCapability) {
-      void runControlAction(() => maker.setPlanMode(sessionId, next), { planModeEnabled: next });
+      void runControlAction(
+        () => maker.setPlanMode(sessionId, next),
+        { planModeEnabled: next },
+        { protectModelSelection: true },
+      );
       return;
     }
     if (next) {
       prePlanPermissionModeRef.current = currentSession.permissionMode ?? null;
-      void runControlAction(() => maker.setPermissionMode(sessionId, 'plan'), { permissionMode: 'plan' });
+      void runControlAction(
+        () => maker.setPermissionMode(sessionId, 'plan'),
+        { permissionMode: 'plan' },
+        { protectModelSelection: true },
+      );
       return;
     }
     const fallback = runtimeOptions?.permissionOptions.find((option) => option.id !== 'plan')?.id ?? 'ask';
     const remembered = prePlanPermissionModeRef.current;
     const restored = remembered && remembered !== 'plan' ? remembered : fallback;
-    void runControlAction(() => maker.setPermissionMode(sessionId, restored), { permissionMode: restored });
+    void runControlAction(
+      () => maker.setPermissionMode(sessionId, restored),
+      { permissionMode: restored },
+      { protectModelSelection: true },
+    );
   }, [canUseRemoteSessionControls, currentSession, maker, planModeCapability, runControlAction, runtimeOptions, sessionId]);
   const displayPermissionMode = legacyPlanModeOn
     ? prePlanPermissionModeRef.current && prePlanPermissionModeRef.current !== 'plan'
@@ -10411,6 +10434,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       await runControlAction(
         () => maker.setPermissionMode(sessionId, mode),
         { permissionMode: mode },
+        { protectModelSelection: true },
       );
     })();
   }, [currentSession, maker, runControlAction, sessionId]);
@@ -13875,7 +13899,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             onSetExtraDirs={(dirs) => void runControlAction(
               () => maker.setExtraDirs(sessionId, dirs),
               { extraDirs: dirs },
-              { recover: 'refetch' },
+              { recover: 'refetch', protectModelSelection: true },
             )}
             onToggleExtraDirBrowser={toggleExtraDirBrowser}
             onTogglePinned={() => patchSessionMeta({ pinnedAt: currentSession.pinnedAt ? null : new Date().toISOString() })}
