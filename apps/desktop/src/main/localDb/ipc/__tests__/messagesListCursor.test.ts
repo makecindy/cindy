@@ -43,6 +43,7 @@ import { historyViewLeaves, type HistoryViewPage, type HistoryDetailPage, type H
 import type { DbClient } from '../../client/DbClient';
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../usage/mediaTurnCost';
 import { readSessionCostDetails } from '../../../usage/sessionCostDetails';
+import { captureByokMediaValueTurnWith, recordByokMediaValueWith, type ByokMediaValuePorts } from '../../../usage/byokMediaValueCore';
 import { markAppContentWindow } from '../../../windowFocusClassifier';
 
 const h = vi.hoisted(() => ({
@@ -4047,6 +4048,42 @@ describe('media user-round costs', () => {
     expect(result.costBreakdown.map(row => row.money.amount)).toEqual([.75, 1]);
     expect(select).not.toHaveBeenCalled();
     select.mockRestore();
+  });
+
+  it('values enterprise media on the submitting round once, in the task total and the breakdown, despite a steer or a clear', async () => {
+    const { sqlite, db } = fixture();
+    const cny = (amount: number) => ({ amount, currency: 'CNY', approximate: true, kind: 'value-estimate' });
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1 });
+    const broadcast = vi.fn();
+    const ports: ByokMediaValuePorts = {
+      enqueueDurableWrite: async (_label, write) => write(),
+      captureMediaUserTurn: (client, sessionId) => captureMediaUserTurn(client, sessionId),
+      broadcastTurnCostPayload: broadcast,
+      priceQuote: () => ({ providerId: 'byok-acme', modelId: 'byok-acme/gn', currency: 'CNY', source: 'provider-reference',
+        approximate: true, inputPerMtok: 10, outputPerMtok: 10 }),
+      providerName: () => '腾讯云 TokenHub',
+    };
+    expect(await captureByokMediaValueTurnWith(ports, db, 's1')).toEqual({ clientId: 'user' });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2, agentMeta: { turnCost: cny(1.52), turnCostIsEstimate: true } });
+    insertCostMessage(sqlite, { id: 'steer', role: 'user', createdAt: 3 });
+    const target = { sessionId: 's1', clientId: 'user', key: 'invocation-1', modelName: 'Google 生图 v4' };
+    const input = { db, target, providerId: 'byok-acme', modelId: 'byok-acme/gn', tokens: 26_000 };
+    await recordByokMediaValueWith(ports, input);
+    await recordByokMediaValueWith(ports, input);
+    const meta = (id: string) => JSON.parse(String(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').pluck().get(id) ?? 'null'));
+    expect(meta('user')).toMatchObject({ mediaValueEstimates: [cny(.26)], mediaValueDetails: [expect.objectContaining({ valueKey: 'invocation-1' })] });
+    expect(meta('user').mediaValueDetails).toHaveLength(1);
+    expect(meta('steer')).toBeNull();
+    expect(broadcast).toHaveBeenCalledOnce();
+    expect((await readSessionCostDetails(db, 's1', 'answer')).map(row => [row.category, row.model, row.billingSource, row.money.amount]))
+      .toEqual([['additional', 'Google 生图 v4', 'provider', .26], ['conversation', '', undefined, 1.52]]);
+    registerMessageIpc();
+    const read = h.handlers.get('local-db:messages:estimatedSessionValue')!;
+    expect(await read({}, 's1')).toMatchObject({ totalValueMoney: { amount: 1.78, currency: 'CNY', kind: 'value-estimate' } });
+    sqlite.prepare('UPDATE sessions SET cleared_at = 3').run();
+    await recordByokMediaValueWith(ports, { ...input, target: { ...target, key: 'invocation-2' } });
+    expect(meta('user').mediaValueDetails).toHaveLength(2);
+    expect(await read({}, 's1')).toMatchObject({ totalValueMoney: null });
   });
 
   it('returns the recorded task token total only for the task breakdown', async () => {
