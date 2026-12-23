@@ -28,7 +28,6 @@ const windowRouting = vi.hoisted(() => ({
   windows: [] as BrowserWindow[], focusMain: vi.fn(), notifications: [] as EventEmitter[],
 }));
 vi.mock('../../deepLink.js', () => ({ focusMainWindow: windowRouting.focusMain }));
-vi.mock('../../notificationService.js', () => ({ getDesktopNotificationsEnabled: () => true }));
 const received = vi.hoisted(() => ({ shares: [] as ProviderShareReceived[], ready: true }));
 vi.mock('electron', () => ({
   app: { getPath: () => 'test-provider-share-user-data' },
@@ -2093,6 +2092,84 @@ describe('startup legacy provider-share runtime retirement control', () => {
       await expect(runtime.executeProviderShareManagementCommand({ action: 'owned', range: '7d' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     } finally {
       handle.mockRestore();
+      runtime.stopProviderShareRuntime();
+    }
+  });
+
+  it('fences and drains management create-link and pre-check branches under legacy retirement', async () => {
+    stopProviderShareRuntime();
+    // reset-modules: simulate fresh process startup for management create-link retirement drain
+    vi.resetModules();
+    const runtime = await import('../providerShareRuntime');
+
+    try {
+      runtime.startProviderShareRuntime(vi.fn());
+      const enteredCreateLink = Promise.withResolvers<void>();
+      const releaseCreateLink = Promise.withResolvers<{ invitation: string; shareId: string; expiresAt: string; linkId: string }>();
+      api.createLink.mockImplementation(() => {
+        enteredCreateLink.resolve();
+        return releaseCreateLink.promise;
+      });
+
+      const pendingCreateLink = runtime.executeProviderShareManagementCommand(createLink);
+      await enteredCreateLink.promise;
+
+      let retiredSettled = false;
+      const retirePromise = runtime.retireLegacyProviderShareRuntime().then(() => {
+        retiredSettled = true;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(retiredSettled).toBe(false);
+
+      releaseCreateLink.resolve({ ...issuedLink, linkId: LINK_ID });
+      await expect(pendingCreateLink).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await retirePromise;
+      expect(retiredSettled).toBe(true);
+      expect(host.quiet).not.toHaveBeenCalled();
+      expect(remember).not.toHaveBeenCalled();
+
+      api.createLink.mockClear();
+      host.refresh.mockClear();
+      await expect(runtime.executeProviderShareManagementCommand(createLink)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(runtime.executeProviderShareManagementCommand({ action: 'approve', requestId: 'r1' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(api.createLink).not.toHaveBeenCalled();
+      expect(host.refresh).not.toHaveBeenCalled();
+    } finally {
+      runtime.stopProviderShareRuntime();
+    }
+  });
+
+  it('fences and drains in-flight management approve pre-check refresh on legacy retirement', async () => {
+    stopProviderShareRuntime();
+    // reset-modules: simulate fresh process startup for management pre-check retirement drain
+    vi.resetModules();
+    const runtime = await import('../providerShareRuntime');
+
+    try {
+      runtime.startProviderShareRuntime(vi.fn());
+      const enteredRefresh = Promise.withResolvers<void>();
+      const releaseRefresh = Promise.withResolvers<void>();
+      host.refresh.mockImplementation(() => {
+        enteredRefresh.resolve();
+        return releaseRefresh.promise;
+      });
+
+      const pendingApprove = runtime.executeProviderShareManagementCommand({ action: 'approve', requestId: 'r1' });
+      await enteredRefresh.promise;
+
+      let retiredSettled = false;
+      const retirePromise = runtime.retireLegacyProviderShareRuntime().then(() => {
+        retiredSettled = true;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(retiredSettled).toBe(false);
+
+      releaseRefresh.resolve();
+      await expect(pendingApprove).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await retirePromise;
+      expect(retiredSettled).toBe(true);
+      expect(api.approve).not.toHaveBeenCalled();
+    } finally {
       runtime.stopProviderShareRuntime();
     }
   });

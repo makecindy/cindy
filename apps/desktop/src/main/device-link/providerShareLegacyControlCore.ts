@@ -12,8 +12,7 @@ export interface ProviderShareLegacyControlOptions {
 export function createProviderShareLegacyControl(options: ProviderShareLegacyControlOptions = {}) {
   let active = options.initialActive ?? true;
   let generation = 0;
-  let retiring: Promise<void> | null = null;
-  let flushed = false;
+  let retiredPromise: Promise<void> | null = active ? null : Promise.resolve();
   const inFlight = new Set<Promise<void>>();
 
   function assertActive(): void {
@@ -58,25 +57,19 @@ export function createProviderShareLegacyControl(options: ProviderShareLegacyCon
       return track(run(check));
     },
     retire(hooks: ProviderShareLegacyRetireHooks = {}): Promise<void> {
-      if (retiring) {
-        try { hooks.stop?.(); } catch { }
-        return retiring;
+      if (retiredPromise) {
+        return retiredPromise;
       }
       active = false;
       generation += 1;
       try { hooks.stop?.(); } catch { }
-      const run = (async () => {
+      retiredPromise = (async () => {
         await drainInFlight();
-        if (hooks.flush && !flushed) {
-          flushed = true;
+        if (hooks.flush) {
           await hooks.flush();
         }
       })();
-      const settled = run.finally(() => {
-        if (retiring === settled) retiring = null;
-      });
-      retiring = settled;
-      return settled;
+      return retiredPromise;
     },
   };
 }

@@ -1046,36 +1046,38 @@ export function executeProviderShareGuestCommand(command: ProviderShareGuestComm
 }
 
 export async function executeProviderShareManagementCommand(command: ProviderShareManagementCommand, assertCaller: () => void = () => undefined): Promise<unknown> {
-  const assertOwner = captureProviderManagementScope();
-  const assertCurrent = () => { assertOwner(); assertCaller(); };
-  assertCurrent();
-  if (command.action === 'approve' || command.action === 'reject' || command.action === 'set-member') {
-    requireRunning();
-    await refreshProviderShareHost('management');
+  return legacyControl.guardCommand(async (assertLegacy) => {
+    const assertOwner = captureProviderManagementScope();
+    const assertCurrent = () => { assertLegacy(); assertOwner(); assertCaller(); };
     assertCurrent();
-    requireCompleteProviderShareSnapshot();
-    const shares = getProviderShareHostSnapshot();
-    const found = command.action === 'set-member'
-      ? shares.some((share) => share.members.some((member) => member.memberId === command.memberId))
-      : shares.some((share) => share.requests.some((request) => request.requestId === command.requestId));
-    if (!found) throwIpcError('NOT_FOUND', 'The share request or member is no longer on this computer');
-  }
-  if (command.action === 'create-link') {
-    const created = await createLink(command.providerId, assertCurrent, true);
+    if (command.action === 'approve' || command.action === 'reject' || command.action === 'set-member') {
+      requireRunning();
+      await refreshProviderShareHost('management');
+      assertCurrent();
+      requireCompleteProviderShareSnapshot();
+      const shares = getProviderShareHostSnapshot();
+      const found = command.action === 'set-member'
+        ? shares.some((share) => share.members.some((member) => member.memberId === command.memberId))
+        : shares.some((share) => share.requests.some((request) => request.requestId === command.requestId));
+      if (!found) throwIpcError('NOT_FOUND', 'The share request or member is no longer on this computer');
+    }
+    if (command.action === 'create-link') {
+      const created = await createLink(command.providerId, assertCurrent, true);
+      assertCurrent();
+      await quietProviderShareRequests(command.providerId, created.linkId);
+      assertCurrent();
+      rememberIssuedClipboardText(created.link, created.expiresAt);
+      return created;
+    }
+    const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member' || command.action === 'revoke-link';
+    const result = await execute(command, committedCleanup ? assertOwner : assertCurrent, committedCleanup);
     assertCurrent();
-    await quietProviderShareRequests(command.providerId, created.linkId);
-    assertCurrent();
-    rememberIssuedClipboardText(created.link, created.expiresAt);
-    return created;
-  }
-  const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member' || command.action === 'revoke-link';
-  const result = await execute(command, committedCleanup ? assertOwner : assertCurrent, committedCleanup);
-  assertCurrent();
-  if (command.action === 'owned') {
-    const { ready, shares, includeUsage } = result as ProviderShareOwnerState;
-    return { ready, shares, ...(includeUsage === false ? { includeUsage } : {}) } satisfies ProviderShareOwnerState;
-  }
-  return result;
+    if (command.action === 'owned') {
+      const { ready, shares, includeUsage } = result as ProviderShareOwnerState;
+      return { ready, shares, ...(includeUsage === false ? { includeUsage } : {}) } satisfies ProviderShareOwnerState;
+    }
+    return result;
+  });
 }
 
 function receivedNoteCaller(event: Electron.IpcMainInvokeEvent, owner: unknown) {

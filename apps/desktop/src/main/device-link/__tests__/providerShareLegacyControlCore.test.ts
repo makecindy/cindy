@@ -88,7 +88,7 @@ describe('providerShareLegacyControlCore', () => {
         flush: async () => { flushCalls += 1; },
       });
       expect(coalesced).toBe(retirePromise);
-      expect(stopCalls).toBe(2);
+      expect(stopCalls).toBe(1);
 
       await Promise.resolve();
       expect(flushCalls).toBe(0);
@@ -100,9 +100,13 @@ describe('providerShareLegacyControlCore', () => {
       expect(flushCalls).toBe(1);
       expect(JSON.parse(fs.readFileSync(target, 'utf8'))).toEqual({ writer: 'legacy-final-flush', rev: 2 });
 
-      await control.retire({
+      const afterSettled = control.retire({
+        stop: () => { stopCalls += 1; },
         flush: async () => { flushCalls += 1; },
       });
+      expect(afterSettled).toBe(retirePromise);
+      await afterSettled;
+      expect(stopCalls).toBe(1);
       expect(flushCalls).toBe(1);
 
       await atomicWriteWithGate(target, JSON.stringify({ writer: 'host', rev: 3 }), () => {});
@@ -136,6 +140,70 @@ describe('providerShareLegacyControlCore', () => {
     expect(flushed).toBe(1);
     expect(() => captured()).toThrow(/managed by Host/);
     expect(control.isActive()).toBe(false);
+  });
+
+  it('seals retirement on the first call so no-flush retirement blocks later or concurrent flush writes', async () => {
+    const settledControl = createProviderShareLegacyControl();
+    let settledStopCalls = 0;
+    let settledFlushCalls = 0;
+    const firstSettled = settledControl.retire({
+      stop: () => { settledStopCalls += 1; },
+    });
+    await firstSettled;
+    const secondSettled = settledControl.retire({
+      stop: () => { settledStopCalls += 1; },
+      flush: async () => { settledFlushCalls += 1; },
+    });
+    expect(secondSettled).toBe(firstSettled);
+    await secondSettled;
+    expect(settledStopCalls).toBe(1);
+    expect(settledFlushCalls).toBe(0);
+
+    const drainingControl = createProviderShareLegacyControl();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const inFlight = drainingControl.guardCommand(async (assertCurrent) => {
+      entered.resolve();
+      await release.promise;
+      assertCurrent();
+    });
+    await entered.promise;
+
+    let drainStopCalls = 0;
+    let drainFlushCalls = 0;
+    const firstDrain = drainingControl.retire({
+      stop: () => { drainStopCalls += 1; },
+    });
+    const concurrentFlush = drainingControl.retire({
+      stop: () => { drainStopCalls += 1; },
+      flush: async () => { drainFlushCalls += 1; },
+    });
+    expect(concurrentFlush).toBe(firstDrain);
+
+    release.resolve();
+    await expect(inFlight).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await firstDrain;
+
+    const afterDrainFlush = drainingControl.retire({
+      stop: () => { drainStopCalls += 1; },
+      flush: async () => { drainFlushCalls += 1; },
+    });
+    expect(afterDrainFlush).toBe(firstDrain);
+    await afterDrainFlush;
+    expect(drainStopCalls).toBe(1);
+    expect(drainFlushCalls).toBe(0);
+
+    const initialRetired = createProviderShareLegacyControl({ initialActive: false });
+    let initialFlushCalls = 0;
+    const initialFirst = initialRetired.retire({
+      flush: async () => { initialFlushCalls += 1; },
+    });
+    const initialSecond = initialRetired.retire({
+      flush: async () => { initialFlushCalls += 1; },
+    });
+    expect(initialSecond).toBe(initialFirst);
+    await initialFirst;
+    expect(initialFlushCalls).toBe(0);
   });
 
   it('hands off file ownership across separate legacy and host processes without stale overwrite or leftover temp files', async () => {

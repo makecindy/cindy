@@ -2,7 +2,7 @@ import { BrowserWindow, Notification } from 'electron';
 import { focusMainWindow } from '../deepLink.js';
 import { showLocalDesktopNotification } from '../localDesktopNotification.js';
 import { createLogger } from '../logger.js';
-import { getDesktopNotificationsEnabled } from '../notificationService.js';
+import { getDesktopNotificationsEnabled } from '../desktopNotificationPreference.js';
 import { isLocalPrivacyScreenActive } from '../remote-desktop/privacyScreenPresence.js';
 import { isFocusedAppContentWindow } from '../windowFocusClassifier.js';
 import { createProviderShareDesktopNotifier } from './providerShareDesktopNotifyCore.js';
