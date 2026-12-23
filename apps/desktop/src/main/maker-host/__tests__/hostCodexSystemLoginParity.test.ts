@@ -33,6 +33,12 @@ vi.mock('../managed-skills.js', () => ({ listCindyManagedSkills: async () => [],
 vi.mock('../../device-link/providerShareAvailabilityTransport.js', () => ({
   disableShareAvailability: () => { throw new Error('Unexpected standby-share mutation in credential test'); },
 }));
+vi.mock('../codex-auth-file-move', () => ({
+  moveCodexAuthFile: async (from: string, to: string) => {
+    if (fs.existsSync(to)) throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+    fs.renameSync(from, to);
+  },
+}));
 vi.mock('../../appSessionState.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../appSessionState.js')>();
   return {
@@ -45,7 +51,7 @@ vi.mock('../../appSessionState.js', async (importOriginal) => {
 
 type HostAuth = {
   getState(opts?: Record<string, unknown>): Promise<AuthState>; getAuthEnv(opts?: Record<string, unknown>): Promise<Record<string, string>>;
-  systemLogin: { reconcile(): Promise<void> };
+  systemLogin: { reconcile(): Promise<void>; retrySharedCodexAuthLink(): Promise<void> };
 };
 type HostInvalidation = {
   invalidateHostCodexLogin(input: Record<string, unknown>): Promise<string>;
@@ -278,7 +284,10 @@ describe('the Host reconciles with the system Codex login as the installed deskt
         h.generation++;
         if (side === 'host') adapter = createHostAuth(f.codexHome, f.systemAuth);
       };
-      return { f, symlink, read: () => adapter.getState(), nextSession };
+      const retrySharedLink = () => side === 'desktop'
+        ? (adapter as DesktopCodexAuthAdapter).retrySharedCodexAuthLink()
+        : (adapter as HostAuth).systemLogin.retrySharedCodexAuthLink();
+      return { f, symlink, read: () => adapter.getState(), nextSession, retrySharedLink };
     }
 
     it('backs off repeated symlink denial without losing independent login or extending the retry window', async () => {
@@ -296,6 +305,63 @@ describe('the Host reconciles with the system Codex login as the installed deskt
       clock.mockReturnValue(start + 10 * 60_000);
       await read();
       expect(symlink).toHaveBeenCalledTimes(2);
+    });
+
+    it('manual retry during backoff attempts the link immediately and re-arms the window', async () => {
+      const { f, symlink, read, retrySharedLink } = deniedLink();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(start + 1_000);
+      await retrySharedLink();
+      expect(symlink).toHaveBeenCalledTimes(2);
+      expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(2);
+      clock.mockReturnValue(start + 2_000);
+      expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(2);
+      expect(f.systemUntouched()).toBe(true);
+      clock.mockReturnValue(start + 1_000 + 10 * 60_000);
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(3);
+    });
+
+    it('manual retry links immediately when symlink creation becomes available', async () => {
+      const { f, symlink, read, retrySharedLink } = deniedLink();
+      expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(1);
+      symlink.mockImplementation(async (target, file, type) => {
+        fs.symlinkSync(target, file, type as Parameters<typeof fs.symlinkSync>[2]);
+      });
+      await retrySharedLink();
+      expect(await read()).toMatchObject({ authenticated: true, credentialScope: 'system-shared' });
+      expect(linkKind(f.authPath, f.systemAuth)).toBe('symlink-to-system');
+      expect(f.systemUntouched()).toBe(true);
+      expect(fs.existsSync(f.authPath)).toBe(true);
+    });
+
+    it('manual retry waits for an in-flight deferred reconcile and probes again', async () => {
+      const { f, symlink, read, retrySharedLink } = deniedLink();
+      const start = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(start);
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(1);
+      const realStat = fs.promises.stat.bind(fs.promises);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      vi.spyOn(fs.promises, 'stat').mockImplementation(async (...args) => {
+        entered.resolve();
+        await release.promise;
+        return realStat(...args);
+      });
+      const inflight = read();
+      await entered.promise;
+      const retried = retrySharedLink();
+      release.resolve();
+      await Promise.all([inflight, retried]);
+      expect(symlink).toHaveBeenCalledTimes(2);
+      expect(f.systemUntouched()).toBe(true);
     });
 
     it('retries after system login changes, session changes or a local login appears and goes away', async () => {

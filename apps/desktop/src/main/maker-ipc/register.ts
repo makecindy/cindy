@@ -582,6 +582,10 @@ import {
   type AgentInputSessionReferenceContext,
   type QuietTurnArchiveInput,
 } from '../../shared/agentInputQueue.js';
+import {
+  codexSharedAuthLinkProbeErrorCode,
+  isCodexSharedAuthLinkUnavailableError,
+} from '../../shared/codexAuthReason.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { normalizeWorkingDirForProjectSettings } from '../../shared/workingDir.js';
 
@@ -27956,6 +27960,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         opts && typeof opts === 'object' && 'ownerConfirmed' in opts && opts.ownerConfirmed === true
         && confirmedRecoveryClientId,
       );
+      let expectedRetry: { expected: string; revision: number } | undefined;
       if (opts && typeof opts === 'object' && 'expectedQueueHeadClientId' in opts) {
         const expected = requireClientId(opts.expectedQueueHeadClientId);
         const revision = 'expectedSwitchRevision' in opts ? opts.expectedSwitchRevision : undefined;
@@ -27965,7 +27970,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!agentSwitchPending.get(sid) || agentSwitchPending.revision?.(sid) !== revision) {
           return inputCoordinator.getProjection(sid);
         }
-        return inputCoordinator.retryLastError(sid, expected, revision, { ownerConfirmed, confirmedRecoveryClientId, expectedTailRecoveryId });
+        expectedRetry = { expected, revision };
+      }
+      const pendingProjection = inputCoordinator.getProjection(sid);
+      const retryTargetsSharedCodexAuthLink =
+        isCodexSharedAuthLinkUnavailableError(pendingProjection.error ?? '')
+        || (typeof pendingProjection.errorReason === 'string'
+          && isCodexSharedAuthLinkUnavailableError(pendingProjection.errorReason));
+      if (retryTargetsSharedCodexAuthLink) {
+        try {
+          await desktopCodexAuthAdapter.retrySharedCodexAuthLink();
+        } catch (error) {
+          log.warn('shared Codex auth link probe failed', {
+            sessionId: sid,
+            error: codexSharedAuthLinkProbeErrorCode(error),
+          });
+        }
+      }
+      if (expectedRetry) {
+        return inputCoordinator.retryLastError(sid, expectedRetry.expected, expectedRetry.revision, { ownerConfirmed, confirmedRecoveryClientId, expectedTailRecoveryId });
       }
       return inputCoordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed, confirmedRecoveryClientId, expectedTailRecoveryId });
     },

@@ -3313,6 +3313,85 @@ test('a model startup failure keeps the accepted queue head for explicit retry',
   await h.queue.dispose();
 });
 
+test('manual retry probes the shared Codex login before retrying the accepted input', async () => {
+  const events = [];
+  const h = createHarness({
+    onManualRetryLastError: async () => {
+      events.push('auth');
+    },
+  });
+  const create = h.maker.createSession;
+  let allowCreate = false;
+  h.maker.createSession = async (opts) => {
+    if (!allowCreate) throw new Error('LAZY_CREATE_FAILED: codex not authenticated: codex_shared_auth_link_unavailable');
+    events.push('retry');
+    return create(opts);
+  };
+  await h.queue.enqueue('manual-auth-retry', { clientId: 'retry-head', text: 'keep this input' });
+  await waitFor(() => Boolean(h.queue.projection('manual-auth-retry').error));
+  events.length = 0;
+  allowCreate = true;
+  await h.queue.retryLastError('manual-auth-retry');
+  await waitFor(() => h.maker.getSession('manual-auth-retry')?.sent.length === 1);
+  assert.deepEqual(events, ['auth', 'retry']);
+  assert.deepEqual(h.maker.getSession('manual-auth-retry').sent, ['keep this input']);
+  await h.queue.dispose();
+});
+
+test('manual retry skips the shared Codex login probe for other errors', async () => {
+  const events = [];
+  const h = createHarness({
+    onManualRetryLastError: async () => {
+      events.push('auth');
+    },
+  });
+  const create = h.maker.createSession;
+  let allowCreate = false;
+  h.maker.createSession = async (opts) => {
+    if (!allowCreate) throw new Error('binary unavailable');
+    return create(opts);
+  };
+  await h.queue.enqueue('manual-other-retry', { clientId: 'retry-head', text: 'keep this input' });
+  await waitFor(() => Boolean(h.queue.projection('manual-other-retry').error));
+  allowCreate = true;
+  await h.queue.retryLastError('manual-other-retry');
+  await waitFor(() => h.maker.getSession('manual-other-retry')?.sent.length === 1);
+  assert.deepEqual(events, []);
+  await h.queue.dispose();
+});
+
+test('manual retry logs a sanitized code when the shared Codex login probe fails without blocking retry', async () => {
+  const logs = [];
+  const h = createHarness({
+    log: { warn: (...args) => logs.push(args) },
+    onManualRetryLastError: async () => {
+      throw Object.assign(
+        new Error('/home/alice/.codex/auth.json account alice@example.com token sk-live-secret'),
+        { code: 'EPERM' },
+      );
+    },
+  });
+  const create = h.maker.createSession;
+  let allowCreate = false;
+  h.maker.createSession = async (opts) => {
+    if (!allowCreate) throw new Error('LAZY_CREATE_FAILED: codex not authenticated: codex_shared_auth_link_unavailable');
+    return create(opts);
+  };
+  await h.queue.enqueue('manual-auth-log', { clientId: 'retry-head', text: 'keep this input' });
+  await waitFor(() => Boolean(h.queue.projection('manual-auth-log').error));
+  allowCreate = true;
+  await h.queue.retryLastError('manual-auth-log');
+  await waitFor(() => h.maker.getSession('manual-auth-log')?.sent.length === 1);
+  const probeLogs = logs.filter(([message]) => message === 'shared Codex auth link probe failed');
+  assert.equal(probeLogs.length, 1);
+  const serialized = JSON.stringify(probeLogs);
+  assert.match(serialized, /EPERM/);
+  assert.doesNotMatch(serialized, /\/home\/alice/);
+  assert.doesNotMatch(serialized, /alice@example\.com/);
+  assert.doesNotMatch(serialized, /sk-live-secret/);
+  await h.queue.dispose();
+});
+
 test('retry and clear-error act only on the tail recovery they name', async () => {
   const h = createHarness();
   const create = h.maker.createSession;

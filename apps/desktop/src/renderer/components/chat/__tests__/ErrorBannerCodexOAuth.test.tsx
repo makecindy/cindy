@@ -604,9 +604,9 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   });
 
   it.each([
-    ['codex_shared_auth_link_unavailable', 'chat.errorBanner.codexSharedAuthLinkUnavailable', 'local'],
-    ['user_disconnected', 'chat.errorBanner.codexTaskLoginDisconnected', 'browser'],
-  ])('opens the expected Codex login for %s', async (reason, message, mode) => {
+    ['codex_shared_auth_link_unavailable', 'chat.errorBanner.codexSharedAuthLinkUnavailable', 'browser', 'chatgptAuthRecovery.independentLogin'],
+    ['user_disconnected', 'chat.errorBanner.codexTaskLoginDisconnected', 'browser', 'chatgptAuthRecovery.relogin'],
+  ])('opens the expected Codex login for %s', async (reason, message, mode, label) => {
     const error = `LAZY_CREATE_FAILED: codex not authenticated: ${reason}`;
     render(
       <MemoryRouter>
@@ -618,7 +618,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.queryByText('chat.errorBanner.replyFailed')).toBeNull();
     expect(screen.queryByText(error)).toBeNull();
     expect(screen.getByRole('button', { name: 'chat.errorBanner.retry' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'chatgptAuthRecovery.relogin' }));
+    fireEvent.click(screen.getByRole('button', { name: label }));
     await waitFor(() =>
       expect(mocks.triggerLogin).toHaveBeenCalledWith(
         'codex',
@@ -643,9 +643,35 @@ describe('ErrorBanner OpenAI connection recovery', () => {
       );
 
       expect(screen.getByText('chat.errorBanner.codexSharedAuthLinkUnavailable')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.independentLogin' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.relogin' })).toBeNull();
     },
   );
+
+  it('keeps independent Codex login on the browser path when dev writes are blocked', async () => {
+    mocks.getState.mockResolvedValue({
+      authenticated: false,
+      errorReason: 'codex_shared_auth_link_unavailable',
+      oauthWritesBlocked: true,
+    });
+    render(
+      <MemoryRouter>
+        <ErrorBanner
+          error="LAZY_CREATE_FAILED: codex not authenticated: codex_shared_auth_link_unavailable"
+          retryText="retry this turn"
+          onRetry={vi.fn()}
+          agentKind="codex"
+        />
+      </MemoryRouter>,
+    );
+
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'chatgptAuthRecovery.independentLogin' }));
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith('chatgptAuthRecovery.devWriteBlocked'),
+    );
+    expect(mocks.triggerLogin).not.toHaveBeenCalled();
+  });
 
   it('keeps the generic copy for an ordinary unauthenticated Codex session', () => {
     render(

@@ -94,7 +94,7 @@ export function createHostCodexSystemLogin(options: {
   let sharedAuthLinkUnavailable = false;
   let linkBackoff: CodexAuthLinkBackoff | undefined;
 
-  async function run(systemAuth: string, profileAllowsWrite: () => boolean, generation: number): Promise<void> {
+  async function run(systemAuth: string, profileAllowsWrite: () => boolean, generation: number, manualRetry = false): Promise<void> {
     const previous = linkBackoff;
     linkBackoff = undefined;
     sharedAuthLinkUnavailable = false;
@@ -149,7 +149,7 @@ export function createHostCodexSystemLogin(options: {
     await fsp.mkdir(options.codexHome, { recursive: true }).catch(() => undefined);
     if (!profileAllowsWrite()) return;
     const { kind, error, linkType, backoff, deferred } = await reconcileSharedCodexAuth(
-      systemAuth, myAuth, topology, generation, previous,
+      systemAuth, myAuth, topology, generation, previous, { manualRetry },
     );
     linkBackoff = backoff;
     if (kind === 'linked') log.info('codex auth.json linked with shared OpenAI login', { linkType });
@@ -194,32 +194,42 @@ export function createHostCodexSystemLogin(options: {
     }
   }
 
+  function reconcile(opts?: { allowCurrentLogin?: boolean; manualRetry?: boolean }): Promise<void> {
+    const systemAuth = options.systemAuthPath;
+    if (!systemAuth) return Promise.resolve();
+    if (options.isProfileHeld?.()) return Promise.resolve();
+    if (!opts?.allowCurrentLogin && options.loginActive()) return Promise.resolve();
+    if (pending) return pending;
+    const sessionAtStart = getActiveAppSession();
+    let sawProfileHold = false;
+    const profileAllowsWrite = () => {
+      sawProfileHold ||= options.isProfileHeld?.() === true;
+      return !sawProfileHold;
+    };
+    const current = run(systemAuth, profileAllowsWrite, sessionAtStart.generation, opts?.manualRetry === true)
+      .then(() => { if (profileAllowsWrite()) claim(systemAuth, sessionAtStart); })
+      .finally(() => { if (pending === current) pending = null; });
+    pending = current;
+    return current;
+  }
+
+  async function retrySharedCodexAuthLink(): Promise<void> {
+    if (!linkBackoff && !pending) return;
+    while (pending) await pending.catch(() => undefined);
+    if (!linkBackoff) return;
+    await reconcile({ manualRetry: true });
+  }
+
   return {
     systemAuthPath: options.systemAuthPath,
     sharedAuthLinkUnavailable(): boolean { return sharedAuthLinkUnavailable; },
-    reconcile(opts?: { allowCurrentLogin?: boolean }): Promise<void> {
-      const systemAuth = options.systemAuthPath;
-      if (!systemAuth) return Promise.resolve();
-      if (options.isProfileHeld?.()) return Promise.resolve();
-      if (!opts?.allowCurrentLogin && options.loginActive()) return Promise.resolve();
-      if (pending) return pending;
-      const sessionAtStart = getActiveAppSession();
-      let sawProfileHold = false;
-      const profileAllowsWrite = () => {
-        sawProfileHold ||= options.isProfileHeld?.() === true;
-        return !sawProfileHold;
-      };
-      const current = run(systemAuth, profileAllowsWrite, sessionAtStart.generation)
-        .then(() => { if (profileAllowsWrite()) claim(systemAuth, sessionAtStart); })
-        .finally(() => { if (pending === current) pending = null; });
-      pending = current;
-      return current;
-    },
+    reconcile,
+    retrySharedCodexAuthLink,
     async reconcileAfterLogin(): Promise<void> {
       const inflight = pending;
       if (inflight) await inflight.catch(() => undefined);
       linkBackoff = undefined;
-      await this.reconcile();
+      await reconcile();
     },
   };
 }

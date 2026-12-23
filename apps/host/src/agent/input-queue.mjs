@@ -71,6 +71,7 @@ import { queuedInputBelongsTo, stopOwnedSessionInput } from '../../../desktop/sr
 import { toGroupTaskFile } from '../../../desktop/src/main/maker-ipc/groupTaskFiles.ts';
 import { createTurnNotificationRegistry, setTurnSilenceProbe } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { isProjectKeyMutedSync } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
+import { codexSharedAuthLinkProbeErrorCode, isCodexSharedAuthLinkUnavailableError } from '../../../desktop/src/shared/codexAuthReason.ts';
 
 const settlementLog = createLogger('host-turn-settlement');
 const attachmentLog = createLogger('host-attachments');
@@ -2173,6 +2174,20 @@ export function createInputQueue(deps) {
         const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
           ? opts.confirmedRecoveryClientId.trim() : undefined;
         const dismiss = captureErrorDismissal(id, expectedTailRecoveryId, state, admission);
+        const pendingProjection = coordinator.getProjection(id);
+        const retryTargetsSharedCodexAuthLink =
+          isCodexSharedAuthLinkUnavailableError(pendingProjection.error ?? '')
+          || (typeof pendingProjection.errorReason === 'string'
+            && isCodexSharedAuthLinkUnavailableError(pendingProjection.errorReason));
+        if (retryTargetsSharedCodexAuthLink) {
+          try { await deps.onManualRetryLastError?.(); } catch (error) {
+            const probeLog = deps.log ?? log;
+            probeLog.warn('shared Codex auth link probe failed', {
+              sessionId: id,
+              error: codexSharedAuthLinkProbeErrorCode(error),
+            });
+          }
+        }
         const projection = await coordinator.retryLastError(id, undefined, undefined, {
           ownerConfirmed: opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId),
           confirmedRecoveryClientId,

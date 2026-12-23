@@ -619,13 +619,22 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return this.reconcileWithSystemCodex().catch(() => undefined);
   }
 
-  private reconcileWithSystemCodex(options?: { allowCurrentLogin?: boolean }): Promise<void> {
+  async retrySharedCodexAuthLink(): Promise<void> {
+    if (!this.linkBackoff && !this.pendingReconcile) return;
+    while (this.pendingReconcile) {
+      await this.pendingReconcile.catch(() => undefined);
+    }
+    if (!this.linkBackoff) return;
+    await this.reconcileWithSystemCodex({ manualRetry: true });
+  }
+
+  private reconcileWithSystemCodex(options?: { allowCurrentLogin?: boolean; manualRetry?: boolean }): Promise<void> {
     if (!options?.allowCurrentLogin && (this.pendingLogin || this.loginCancellationOpen)) {
       return Promise.resolve();
     }
     if (this.pendingReconcile) return this.pendingReconcile;
     const sessionAtStart = getActiveAppSession();
-    const run = this.runReconcileWithSystemCodex()
+    const run = this.runReconcileWithSystemCodex(options?.manualRetry === true)
       .then((reconciledReleaseSnapshot) =>
         this.claimDetectedCodexOAuthBinding(sessionAtStart, reconciledReleaseSnapshot),
       )
@@ -723,7 +732,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     await this.reconcileWithSystemCodex();
   }
 
-  private async runReconcileWithSystemCodex(): Promise<boolean> {
+  private async runReconcileWithSystemCodex(manualRetry = false): Promise<boolean> {
     const previous = this.linkBackoff;
     this.linkBackoff = undefined;
     this.sharedAuthLinkUnavailable = false;
@@ -906,7 +915,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       warnOrphanRepairCandidate();
     }
     const { kind, error, linkType, backoff, deferred } = await reconcileSharedCodexAuth(
-      systemAuth, myAuth, topology, reconcileOwner.generation, previous,
+      systemAuth, myAuth, topology, reconcileOwner.generation, previous, { manualRetry },
     );
     this.linkBackoff = backoff;
     if (hasLocalEntry && !topology.healthy) {

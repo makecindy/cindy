@@ -24,6 +24,7 @@ import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
+import { codexSharedAuthLinkProbeErrorCode, isCodexSharedAuthLinkUnavailableError } from '../../../shared/codexAuthReason.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -144,7 +145,13 @@ export function createSavedQuotaRestoreHarness(coordinator: AgentInputCoordinato
     (sid: string) => Promise<void>;
 }
 
-export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
+export function createInputRetryHarness(
+  coordinator: AgentInputCoordinator,
+  desktopCodexAuthAdapter = {
+    retrySharedCodexAuthLink: async () => {},
+  },
+  options?: { log?: { warn(...args: unknown[]): void } },
+) {
   const channel = source.indexOf('    MAKER_INVOKE.INPUT_RETRY_LAST_ERROR,');
   const start = source.lastIndexOf('  ipcMain.handle(', channel);
   const end = source.indexOf('\n  );', channel);
@@ -159,6 +166,9 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
     MAKER_INVOKE, inputCoordinator: coordinator, requireSessionId: (id: string) => id,
     isDeviceLinkInvoke: () => false, assertRemoteInputControlBoundary: async () => {},
     readExpectedTailRecoveryId, throwIpcError,
+    desktopCodexAuthAdapter,
+    log: options?.log ?? { warn: () => {} },
+    isCodexSharedAuthLinkUnavailableError, codexSharedAuthLinkProbeErrorCode,
   };
   new Function(...Object.keys(bindings), program)(...Object.values(bindings));
   return (sessionId: string, options: unknown) => handler({}, sessionId, options);

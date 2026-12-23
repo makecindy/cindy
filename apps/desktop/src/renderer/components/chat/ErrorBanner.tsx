@@ -897,9 +897,14 @@ export function ErrorBanner({
     if (sharedLinkLoginBusy) return;
     setSharedLinkLoginBusy(true);
     try {
-      const mode = isDefaultCodexDisconnected && !openAiAuthState.oauthWritesBlocked ? 'browser' : 'local';
+      const mode =
+        isCodexSharedAuthLinkUnavailable ||
+        (isDefaultCodexDisconnected && !openAiAuthState.oauthWritesBlocked)
+          ? 'browser'
+          : 'local';
       const outcome = await triggerCodexLogin(mode);
       if (outcome === 'authenticated') await refreshOpenAiAuth();
+      else if (outcome === 'blocked') toast.error(t('chatgptAuthRecovery.devWriteBlocked'));
       else if (outcome !== 'cancelled') toast.error(t('chatgptAuthRecovery.verificationFailed'));
     } catch {
       toast.error(t('chatgptAuthRecovery.verificationFailed'));
@@ -1114,7 +1119,9 @@ export function ErrorBanner({
               disabled={sharedLinkLoginBusy}
             >
               <Spinner icon={RefreshCw} size={12} spinning={sharedLinkLoginBusy} />
-              {t('chatgptAuthRecovery.relogin')}
+              {isCodexSharedAuthLinkUnavailable
+                ? t('chatgptAuthRecovery.independentLogin')
+                : t('chatgptAuthRecovery.relogin')}
             </Button>
           )}
           {isClaudeGatewayOpusPlanMismatch && onSwitchToClaudeSubscription && (

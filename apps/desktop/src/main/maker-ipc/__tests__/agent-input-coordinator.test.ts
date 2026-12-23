@@ -28485,6 +28485,109 @@ describe('tail recovery', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
   });
 
+  const SHARED_AUTH_LINK_ERROR = 'LAZY_CREATE_FAILED: codex not authenticated: codex_shared_auth_link_unavailable';
+
+  it('probes the Codex shared login during an in-flight reconcile and links twice', async () => {
+    const h = await failQueueHead('shared-auth-retry', SHARED_AUTH_LINK_ERROR);
+    let linkAttempts = 1;
+    const inFlightReconcile = Promise.withResolvers<void>();
+    const adapter = {
+      retrySharedCodexAuthLink: async () => {
+        await inFlightReconcile.promise;
+        linkAttempts += 1;
+      },
+    };
+    const retrying = createInputRetryHarness(h.coordinator, adapter)('shared-auth-retry', undefined);
+    inFlightReconcile.resolve();
+    await retrying;
+    expect(linkAttempts).toBe(2);
+  });
+
+  it('probes the Codex shared login only for a pending Codex shared auth link error', async () => {
+    const h = await failQueueHead('shared-auth-codex', SHARED_AUTH_LINK_ERROR);
+    const order: string[] = [];
+    const original = h.coordinator.retryLastError.bind(h.coordinator);
+    vi.spyOn(h.coordinator, 'retryLastError').mockImplementation(async (...args) => {
+      order.push('retry');
+      return original(...args);
+    });
+    const adapter = {
+      retrySharedCodexAuthLink: async () => {
+        order.push('auth');
+        throw new Error('link still denied');
+      },
+    };
+    await createInputRetryHarness(h.coordinator, adapter)('shared-auth-codex', undefined);
+    expect(order).toEqual(['auth', 'retry']);
+  });
+
+  it('probes the Codex shared login when the pending retry reason carries the shared link reason', async () => {
+    const h = createHarness();
+    const sid = 'shared-auth-reason';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('head', 'original input'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'codex auth error', { reason: 'codex_shared_auth_link_unavailable' });
+    await flush();
+    expect(h.coordinator.getProjection(sid).errorReason).toBe('codex_shared_auth_link_unavailable');
+    const retrySharedCodexAuthLink = vi.fn(async () => {});
+    await createInputRetryHarness(h.coordinator, {
+      retrySharedCodexAuthLink,
+    })(sid, undefined);
+    expect(retrySharedCodexAuthLink).toHaveBeenCalledOnce();
+  });
+
+  it('skips the Codex shared login probe for other manual retry errors', async () => {
+    const h = await failQueueHead('shared-auth-other');
+    const retrySharedCodexAuthLink = vi.fn(async () => {});
+    await createInputRetryHarness(h.coordinator, {
+      retrySharedCodexAuthLink,
+    })('shared-auth-other', undefined);
+    expect(retrySharedCodexAuthLink).not.toHaveBeenCalled();
+  });
+
+  it('skips the Codex shared login probe for an automatic gateway credential retry', async () => {
+    const h = createHarness();
+    const sid = 'gateway-auto-retry';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('head', 'original input'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'Invalid proxy server token passed', { reason: 'gateway-proxy-token-invalid' });
+    await flush();
+    expect(h.coordinator.getProjection(sid).errorReason).toBe('gateway-proxy-token-invalid');
+    const retrySharedCodexAuthLink = vi.fn(async () => {});
+    await createInputRetryHarness(h.coordinator, {
+      retrySharedCodexAuthLink,
+    })(sid, undefined);
+    expect(retrySharedCodexAuthLink).not.toHaveBeenCalled();
+  });
+
+  it('logs a sanitized code when the Codex shared login probe fails without blocking retry', async () => {
+    const h = await failQueueHead('shared-auth-log', SHARED_AUTH_LINK_ERROR);
+    const logs: unknown[][] = [];
+    const adapter = {
+      retrySharedCodexAuthLink: async () => {
+        throw Object.assign(
+          new Error('/Users/alice/.codex/auth.json account alice@example.com token sk-live-secret'),
+          { code: 'EPERM' },
+        );
+      },
+    };
+    await createInputRetryHarness(h.coordinator, adapter, {
+      log: { warn: (...args: unknown[]) => { logs.push(args); } },
+    })('shared-auth-log', undefined);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(logs).toHaveLength(1);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).toContain('EPERM');
+    expect(serialized).not.toContain('/Users/alice');
+    expect(serialized).not.toContain('alice@example.com');
+    expect(serialized).not.toContain('sk-live-secret');
+  });
+
   it('gives a repeated failure with the same message a new id', async () => {
     const h = failWorkerTurn(false);
     await flush();
