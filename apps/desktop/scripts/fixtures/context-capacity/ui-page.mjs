@@ -23,6 +23,10 @@ export default {
       viewport: { width: 560, height: 760 },
     },
     codex: { about: 'Native Codex details above window choices', data: { codex: true } },
+    'shared-provider': {
+      about: 'Shared Codex provider with a 536K window and a local model limited to 272K',
+      data: { codex: true, shared: true },
+    },
     narrow: {
       about: 'Read-only task at 320px',
       data: { readOnly: true },
@@ -103,10 +107,21 @@ export default {
     } else {
       await page.locator('[data-context-window-options] > summary').click();
       const rows = page.getByRole('radio');
-      assert.equal(await rows.count(), 3);
+      assert.equal(await rows.count(), ui.data.shared ? 2 : 3);
       if (ui.case === 'narrow') assert.equal(await rows.first().isDisabled(), true);
     }
     await ui.capture('expanded', { locator: card });
+    if (ui.data.shared) {
+      const rows = page.getByRole('radio');
+      assert.match(await rows.first().innerText(), /268K/);
+      assert.match(await rows.last().innerText(), /536K/);
+      assert.equal(await rows.last().getAttribute('aria-checked'), 'true');
+      await rows.first().click();
+      await page.locator('[data-token="268000"][aria-checked="true"]').waitFor();
+      await ui.capture('selected-268k', { locator: card });
+      await rows.last().click();
+      await page.locator('[data-token="536000"][aria-checked="true"]').waitFor();
+    }
     if (ui.data.claude) {
       const rows = page.getByRole('radio');
       assert.match(await rows.nth(0).innerText(), /400K/);

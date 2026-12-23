@@ -100,12 +100,14 @@ test('Host composer drafts persist, broadcast changes, protect blob URLs, and cl
   t.after(() => { server.close(); server.closeAllConnections(); });
   const proxy = createHostIpcProxy({ baseUrl: 'http://127.0.0.1:' + server.address().port,
     token: 'draft-test-token', instanceId, readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {} });
-  for (const entry of COMPOSER_DRAFTS_IPC) assert.equal(findHostIpcEntry(entry.channel), undefined);
+  for (const entry of COMPOSER_DRAFTS_IPC) assert.deepEqual(findHostIpcEntry(entry.channel), { ...entry, documentScope: 'connection' });
   const write = findHostIpcEntry('maker:composer-draft:mutate', COMPOSER_DRAFTS_IPC);
   const edit = { op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'edited from window' };
   await assert.rejects(proxy.invoke(write, [edit, { ...owner, ownerGeneration: owner.ownerGeneration + 1 }]), /OWNER_CHANGED/);
-  assert.equal((await proxy.invoke(write, [edit, owner])).applied, true);
-  const windowList = await proxy.invoke(findHostIpcEntry('maker:composer-draft:list', COMPOSER_DRAFTS_IPC), []);
+  await assert.rejects(proxy.invoke(write, [edit, owner]), /PERMISSION_DENIED/);
+  await assert.rejects(proxy.invoke(findHostIpcEntry('maker:composer-draft:list', COMPOSER_DRAFTS_IPC), []), /PERMISSION_DENIED/);
+  assert.equal((await mutateHostComposerDraft(edit, { caller: 'local' })).applied, true);
+  const windowList = await listHostComposerDrafts();
   assert.equal(windowList.drafts[0].text, 'edited from window');
   assert.equal((await getHostComposerDraft(COMPOSER_DRAFT_NEW_SESSION_KEY)).draft.text, 'edited from window');
 

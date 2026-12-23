@@ -8,10 +8,22 @@ import { createOverrideSettingsFile } from '../maker-host/override-settings-file
 import { createLogger } from '../logger.js';
 
 
+export function isShareAvailabilityNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { code?: unknown; statusCode?: unknown; status?: unknown };
+  const status = typeof candidate.statusCode === 'number'
+    ? candidate.statusCode
+    : typeof candidate.status === 'number'
+      ? candidate.status
+      : undefined;
+  return candidate.code === 'NOT_FOUND' && status === 404;
+}
+
 export function createAvailabilityPolicy(
   disableShareAvailability: (shareId: string) => Promise<void>,
   options?: { assertWritable?: () => void },
 ) {
+const log = createLogger('provider-share-availability');
 const registry = createOverrideSettingsFile<{ shares: Record<string, string> | null }>({
   filePath: () => ownerScopedUserDataPath('provider-share-availability.json'), scopeKey: activeOwnerScopeKey,
   defaults: () => {
@@ -22,7 +34,7 @@ const registry = createOverrideSettingsFile<{ shares: Record<string, string> | n
     if (!shares || typeof shares !== 'object' || Array.isArray(shares)) return { shares: null };
     if (Object.entries(shares).some(([id, provider]) => !id || id.length > 512 || typeof provider !== 'string' || !provider)) return { shares: null };
     return { shares: { ...shares } as Record<string, string> };
-  }, log: createLogger('provider-share-availability'), label: 'provider-share-availability',
+  }, log, label: 'provider-share-availability',
   maxBytes: 1024 * 1024, preserveUnreadableFile: true, logLoadedValue: false,
 });
 const mutation = new AsyncLocalStorage<{ active: boolean }>();
@@ -60,7 +72,12 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
     if (shares.length) {
       for (const [id] of shares) {
         options?.assertWritable?.();
-        await disableShareAvailability(id);
+        try {
+          await disableShareAvailability(id);
+        } catch (error) {
+          if (!isShareAvailabilityNotFoundError(error)) throw error;
+          log.debug('shared standby registration already absent on server; pruning stale entry');
+        }
       }
       if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
       options?.assertWritable?.();

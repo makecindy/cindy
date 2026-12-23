@@ -6,7 +6,7 @@ import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup.js';
 import type { ProviderShareInsights, ProviderShareQuotaAccount } from '../../../shared/providerShareInsights.js';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts.js';
-import { pluginEngineSource } from '../../menubar/collect.js';
+import { pluginEngineSource, subscriptionPoolRoutingAccounts } from '../../menubar/collect.js';
 import { SharedQuotaReader, sharedSubscription } from '../../menubar/sharedSubscriptions.js';
 import type { MenubarSubscriptionInput, QuotaRoutingSnapshot } from '../../menubar/snapshot.js';
 import type { LocalPluginEngineAccountSource } from '../../plugin-engine-accounts/runtime.js';
@@ -40,6 +40,7 @@ const host = vi.hoisted(() => ({
   providerGroupPick: vi.fn<ProviderGroupRouter['pick']>(),
   openAiGroup: null as ProviderGroupConfig | null,
   engines: [] as PluginEngineView[],
+  refreshModels: vi.fn<(id: string) => Promise<void> | undefined>(),
   quotaSources: [] as MenubarSubscriptionInput[],
   quotaRouting: null as QuotaRoutingSnapshot | null,
   quotaLatest: null as { builtAtMs: number; stale: boolean; input: { sources: MenubarSubscriptionInput[] }; routing?: QuotaRoutingSnapshot } | null,
@@ -54,7 +55,7 @@ const host = vi.hoisted(() => ({
   pluginPoolSources: new Map<string, LocalPluginEngineAccountSource[] | null>(),
   pluginProbeOverride: null as ((providerId: string, model?: string, accountId?: string, options?: { mode?: 'cached' | 'budget' | 'wait' }) => Promise<{ available: boolean; pending: boolean }>) | null,
   pluginPoolReads: 0,
-  pluginTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
+  pluginTaskAccount: vi.fn<(sessionId: string, providerId: string, nativeSessionId?: string | null) => string | undefined>(),
   subscriptionTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
   providerGroups: new Set<string>(),
   providerGroupChangedListeners: new Set<(providerId: string) => void>(),
@@ -101,6 +102,7 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
 vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({
   listPluginEngineViews: () => host.engines.map(({ reportedModelDetails: _details, ...rest }) => rest),
   listPluginEngineViewsWithDetails: () => host.engines,
+  refreshPluginEngineModelsForAdmission: host.refreshModels,
   onPluginEnginesChanged: () => {},
 }));
 vi.mock('../../maker-ipc/workerAgentLocations.js', () => ({
@@ -192,7 +194,7 @@ vi.mock('../../remote-agent/controller/deviceCatalog.js', () => ({
   }),
 }));
 vi.mock('../../remote-agent/controller/deviceCatalog.desktop.js', () => ({
-  readRemotePluginEngines: async (deviceId: string) => host.remotePluginEngines.get(deviceId) ?? [],
+  readRemotePluginEngines: vi.fn(async (deviceId: string) => host.remotePluginEngines.get(deviceId) ?? []),
 }));
 vi.mock('../../usage/ledgerCurrency.js', () => ({}));
 vi.mock('../autoUsageProfile.js', async importOriginal => ({
@@ -232,6 +234,7 @@ afterEach(() => {
   host.engines = [];
   host.pluginPoolSources.clear();
   host.pluginPoolReads = 0;
+  host.refreshModels.mockReset();
   host.quotaSources = [];
   host.quotaRouting = null;
   host.quotaLatest = null;
@@ -297,6 +300,49 @@ it('goes on with credits that the local Codex usage shows once every source is o
 
   setQuota([spent(sources[0], 86_400_000, 0), spent(sources[1], 3_600_000, 0)]);
   expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] }, why: 'soonest' });
+});
+
+it.each([
+  { balance: '250', allowCredits: true as const, localUsed: 100, remote: true },
+  { balance: '250', allowCredits: undefined, localUsed: 100, remote: false },
+  { balance: '0', allowCredits: true as const, localUsed: 100, remote: false },
+  { balance: null, allowCredits: true as const, localUsed: 100, remote: false },
+  { balance: '250', allowCredits: true as const, localUsed: 30, remote: false },
+])('routes an exhausted own remote pool according to its balance and opt-in ($balance, $allowCredits, local used $localUsed%)', async ({ balance, allowCredits, localUsed, remote }) => {
+  const now = Date.now();
+  const agentDeviceId = 'mac-mini';
+  const provider = {
+    id: 'openai', name: 'Remote OpenAI', source: 'builtin', connected: true,
+    auth: { method: 'oauth', native: 'codex' }, subscriptionAccountPool: 'openai',
+    agents: ['codex'], routing: { codex: { enabled: true } },
+    models: { codex: [{ id: 'gpt-6', name: 'GPT-6' }] },
+  } as unknown as ProviderView;
+  host.locations = [{ agentDeviceId }];
+  host.remoteViews.set(agentDeviceId, [provider]);
+  host.route = { ...route, strategy: 'order', candidates: [
+    { agentKind: 'codex', providerId: provider.id, model: 'gpt-6', agentDeviceId, allowCredits },
+    route.candidates[0]!,
+  ] };
+  const accounts = subscriptionPoolRoutingAccounts(provider, {
+    providerId: provider.id, kind: 'openai', configured: true, strategy: 'order', accounts: [{
+      id: 'remote', directory: '', status: 'limited', running: 0, paused: false, weight: 1, limit: 4,
+      usage: { codex: { buckets: { codex: {
+        limitId: 'codex', limitName: null, updatedAt: now, primary: {
+          usedPercent: 100, windowMinutes: 300, resetsAt: Math.floor((now + 3_600_000) / 1_000),
+        }, secondary: null,
+      } }, credits: balance === null ? null : { hasCredits: true, unlimited: false, balance } } },
+    }],
+  }, now);
+  host.quotaRouting = { subscriptions: [{
+    kind: 'subscription', id: sources[0], providerId: sources[0], family: 'codex',
+    brand: 'Local OpenAI', logoSvg: '', account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null,
+    windows: [{ kind: 'session', label: null, usedPercent: localUsed, resetsAtMs: now + 7_200_000, windowMinutes: 300 }],
+    updatedAtMs: now,
+  }], pools: [{ providerId: provider.id, deviceId: agentDeviceId, accounts }] };
+  const result = await resolver.resolve({ selection: { type: 'route', id: route.id } });
+  expect(result).toMatchObject(remote
+    ? { outcome: 'routed', why: 'creditsFallback', route: { providerId: provider.id, agentDeviceId } }
+    : { outcome: 'routed', route: { providerId: sources[0] }, trace: [expect.objectContaining({ state: 'skipped', why: 'limited' }), expect.anything()] });
 });
 
 it.each([
@@ -473,6 +519,60 @@ it('routes by the plugin window model IDs and applies shared windows to every mo
   const shared = await resolver.resolve({ selection });
   expect(shared).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
   expect(shared.trace.slice(0, 3).map(row => row.why)).toEqual(['limited', 'limited', 'limited']);
+});
+
+it('keeps resolved empty scopes excluded after the only nonempty model window expires', async () => {
+  const engine: PluginEngineView = {
+    key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  host.engines = [engine];
+  host.route = {
+    ...route, strategy: 'order',
+    candidates: [{ agentKind: 'acp', providerId: engine.providerId, model: 'claude-opus-4-7' }, route.candidates[0]!],
+  };
+  const now = Date.now();
+  const windows = [
+    { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, windowMinutes: 300, models: ['gemini-4-neon'] },
+    { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, windowMinutes: 10_080, models: [] },
+  ];
+  host.quotaSources = [pluginEngineSource(engine, { updatedAt: now, windows }, now)];
+  const resolved = await resolver.resolve({ selection: { type: 'route', id: route.id } });
+  expect(resolved).toMatchObject({ outcome: 'routed', route: { providerId: engine.providerId, model: 'claude-opus-4-7' } });
+  expect(resolved.trace[0]).toMatchObject({ state: 'picked' });
+});
+
+it('falls back to group labels when every ACP plugin window has an empty models array', async () => {
+  const models = ['claude-opus-4-7', 'gemini-4-neon'];
+  const engine: PluginEngineView = {
+    key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: models.map(id => ({ id, displayName: id })),
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  host.engines = [engine];
+  host.route = {
+    ...route, strategy: 'headroom',
+    candidates: [
+      ...models.map(model => ({ agentKind: 'acp' as const, providerId: engine.providerId, model })),
+      route.candidates[0],
+    ],
+  };
+  const now = Date.now();
+  const resetsAt = now + 86_400_000;
+  const windows = [
+    { label: 'Gemini models · 5h', remainingPercent: 95, resetsAt, windowMinutes: 300, models: [] },
+    { label: 'Gemini models · weekly', remainingPercent: 80, resetsAt, windowMinutes: 10_080, models: [] },
+    { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080, models: [] },
+    { label: 'Unused', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+  ];
+  host.quotaSources = [pluginEngineSource(engine, { updatedAt: now, windows }, now)];
+  const resolved = await resolver.resolve({ selection: { type: 'route', id: route.id } });
+  expect(resolved).toMatchObject({ outcome: 'routed', route: { providerId: engine.providerId, model: 'gemini-4-neon' } });
+  expect(resolved.trace.slice(0, 2)).toMatchObject([
+    { model: 'claude-opus-4-7', why: 'limited' },
+    { model: 'gemini-4-neon', state: 'picked', quota: { usedPercent: 20 } },
+  ]);
 });
 
 it('skips exhausted, cooling, paused, or signed-out remote pools in recovery switchOffer and refreshes stale remote quota', async () => {
@@ -939,6 +1039,45 @@ it('skips unflattened local plugin engines whose account pool has no usable acco
   });
 });
 
+it('rechecks a partial ACP catalog before evaluating model group candidates and ignores a slow fallback', async () => {
+  const providerId = 'acp-plugin:dynamic:acp';
+  const engine: PluginEngineView = {
+    key: 'dynamic:acp', providerId, ghostId: 'dynamic', harnessId: 'acp', name: 'Dynamic',
+    availability: { state: 'available' }, models: [{ id: 'other', displayName: 'Other' }],
+    accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' }] },
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  const target = { agentKind: 'acp', providerId, model: 'extra' } as const;
+  const fallback = route.candidates[0];
+  const selection = { type: 'route', id: route.id } as const;
+  const extra = { id: 'extra', displayName: 'Extra' };
+  host.engines = [engine];
+  host.route = { ...route, strategy: 'order', candidates: [target, fallback] };
+  host.refreshModels.mockImplementationOnce(async () => {
+    host.engines = [{ ...engine, models: [...engine.models, extra] }];
+  });
+  expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: target });
+  host.refreshModels.mockImplementationOnce(async () => {
+    host.engines = [{ ...engine, defaultModelAllowed: false, disabledModels: [extra] }];
+  });
+  expect((await resolver.candidateFacts(host.route))[0].available).toBe(false);
+  host.route = { ...host.route, candidates: [fallback, target] };
+  host.refreshModels.mockReturnValueOnce(new Promise<void>(() => {}));
+  vi.useFakeTimers();
+  try {
+    expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: fallback });
+  } finally {
+    vi.useRealTimers();
+  }
+  const { readRemotePluginEngines } = await import('../../remote-agent/controller/deviceCatalog.desktop.js');
+  const agentDeviceId = 'remote-engine';
+  host.locations = [{ agentDeviceId }];
+  host.remotePluginEngines.set(agentDeviceId, [{ ...engine, models: [extra], remoteUse: { supported: true, enabled: true } }]);
+  host.route = { ...host.route, candidates: [{ ...target, agentDeviceId }] };
+  expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: { ...target, agentDeviceId } });
+  expect(readRemotePluginEngines).toHaveBeenCalledWith(agentDeviceId, { catalog: true, forAdmission: true });
+});
+
 it('does not let a slow tail cold ACP candidate block a ready primary, while still waiting when only slow cold ACP candidates can serve the route', async () => {
   const slowEngine: PluginEngineView = {
     key: 'slow:acp',
@@ -1140,6 +1279,145 @@ it('does not pin unavailable inner provider-group probes and invalidates cache o
   const afterGroupChange = await resolver.resolve({ selection, dryRun: true });
   expect(afterGroupChange).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] } });
   expect(host.providerGroupPick).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  { native: 'thread-a', paused: true, autoSwitch: true, expected: 'switch' },
+  { native: 'thread-a', paused: false, autoSwitch: true, expected: 'switch' },
+  { native: 'thread-a', paused: true, autoSwitch: false, expected: 'keep' },
+  { native: 'thread-b', paused: true, autoSwitch: true, expected: 'keep' },
+  { native: null, paused: true, autoSwitch: true, expected: 'keep' },
+])('checks the persisted ACP thread on bot wake ($native, paused $paused, automatic switching $autoSwitch)', async ({ native, paused, autoSwitch, expected }) => {
+  const providerId = 'acp-plugin:agy:agy';
+  const current = { agentKind: 'acp' as const, providerId, model: 'gemini-4-neon' };
+  host.engines = [{
+    key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: current.model, displayName: 'Gemini 4 Neon' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  }];
+  const selected = { ...current, accountId: 'b' };
+  host.route = {
+    id: 'bot-accounts', name: 'Accounts', strategy: 'order', ...(autoSwitch ? {} : { autoSwitch: false }),
+    candidates: [{ ...current, accountId: 'a' }, selected],
+  };
+  host.binding = {
+    selection: { type: 'route', id: host.route.id }, pickedKey: modelGroupCandidateKey(selected), at: 1,
+  };
+  host.pluginPoolSources.set(providerId, [
+    { id: 'a', label: 'A', paused, usable: !paused, running: 0 },
+    { id: 'b', label: 'B', paused: false, usable: true, running: 0 },
+  ]);
+  host.pluginTaskAccount.mockImplementation((_sessionId, _providerId, thread) => thread === 'thread-a' ? 'a' : 'b');
+  const decision = await desktopModelGroupRuntime.evaluateTurnRouting('bot-task', {
+    ...current, source: 'bot', sdkSessionId: native, lastTurnEndedAt: Date.now() - 1_000,
+  }, { autoResume: true });
+  if (expected === 'switch') {
+    expect(decision).toMatchObject({
+      action: 'switch', cause: 'preflight-unavailable', crossAccount: true, crossEngine: false, target: selected,
+    });
+  } else {
+    expect(decision).toMatchObject({ action: 'keep', reason: autoSwitch ? 'cache-warm' : 'auto-switch-off' });
+  }
+});
+
+it.each([
+  { strategy: 'weighted' as const, parentId: undefined, paused: false, autoSwitch: true, expected: 'switch' as const },
+  { strategy: 'rotate' as const, parentId: undefined, paused: false, autoSwitch: true, expected: 'switch' as const },
+  { strategy: 'weighted' as const, parentId: 'auto:agy', paused: false, autoSwitch: true, expected: 'switch' as const },
+  { strategy: 'weighted' as const, parentId: 'auto:agy', paused: true, autoSwitch: true, expected: 'switch' as const },
+  { strategy: 'weighted' as const, parentId: undefined, paused: false, autoSwitch: false, expected: 'keep' as const },
+  { strategy: 'weighted' as const, parentId: 'auto:agy', paused: false, autoSwitch: false, expected: 'keep' as const },
+  { strategy: 'weighted' as const, parentId: 'auto:agy', paused: true, autoSwitch: false, expected: 'keep' as const },
+])('preserves ACP account mismatch handling when the mismatched account is turned off on $strategy ($parentId, paused $paused, autoSwitch $autoSwitch)', async ({ strategy, parentId, paused, autoSwitch, expected }) => {
+  const providerId = 'acp-plugin:agy:agy';
+  const current = { agentKind: 'acp' as const, providerId, model: 'gemini-4-neon' };
+  host.engines = [{
+    key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' },
+    models: [
+      { id: current.model, displayName: 'Gemini 4 Neon' },
+      { id: 'gemini-4-pro', displayName: 'Gemini 4 Pro' },
+    ],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  }];
+  const retiring = { ...current, accountId: 'a', off: true, weight: 1 };
+  const otherModelOnMismatchedAccount = { ...current, model: 'gemini-4-pro', accountId: 'a', weight: 10 };
+  const selected = { ...current, accountId: 'b', weight: 1 };
+  const otherEngine = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6', weight: 4 };
+  const routeId = parentId ? 'src:agy-retiring' : 'custom-retiring';
+  const alignment = { id: 'a'.repeat(64), routeId, targetKey: modelGroupCandidateKey(retiring) };
+  host.route = {
+    id: routeId,
+    name: 'Accounts',
+    strategy,
+    ...(parentId ? { parent: { id: parentId, name: 'Auto Agy' } } : {}),
+    ...(autoSwitch ? {} : { autoSwitch: false }),
+    candidates: [retiring, otherModelOnMismatchedAccount, selected, otherEngine],
+  };
+  host.binding = {
+    selection: { type: 'route', id: routeId },
+    pickedKey: modelGroupCandidateKey(selected),
+    at: 1,
+    alignment,
+  };
+  host.pluginPoolSources.set(providerId, [
+    { id: 'a', label: 'A', paused, usable: !paused, running: 0 },
+    { id: 'b', label: 'B', paused: false, usable: true, running: 0 },
+  ]);
+  host.pluginTaskAccount.mockImplementation((_sessionId, _providerId, thread) => thread === 'thread-a' ? 'a' : 'b');
+  const decision = await desktopModelGroupRuntime.evaluateTurnRouting('bot-task', {
+    ...current, source: 'bot', sdkSessionId: 'thread-a', lastTurnEndedAt: Date.now() - 1_000,
+  }, { autoResume: false });
+  if (expected === 'switch') {
+    expect(decision).toMatchObject({
+      action: 'switch',
+      cause: 'preflight-unavailable',
+      crossAccount: true,
+      crossEngine: false,
+      target: { agentKind: 'acp', providerId, model: current.model, accountId: 'b' },
+    });
+  } else {
+    expect(decision).toMatchObject({ action: 'keep', reason: 'auto-switch-off' });
+  }
+  expect(host.binding?.alignment).toEqual(alignment);
+});
+
+it('handles legacy default ACP thread mismatch when the default account is turned off on a weighted route', async () => {
+  const providerId = 'acp-plugin:agy:agy';
+  const current = { agentKind: 'acp' as const, providerId, model: 'gemini-4-neon' };
+  host.engines = [{
+    key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: current.model, displayName: 'Gemini 4 Neon' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  }];
+  const legacyDefault = { ...current, accountId: 'default', off: true, weight: 1 };
+  const selected = { ...current, accountId: 'b', weight: 1 };
+  host.route = {
+    id: 'legacy-default-weighted',
+    name: 'Legacy Default',
+    strategy: 'weighted',
+    candidates: [legacyDefault, selected],
+  };
+  host.binding = {
+    selection: { type: 'route', id: host.route.id },
+    pickedKey: modelGroupCandidateKey(selected),
+    at: 1,
+  };
+  host.pluginPoolSources.set(providerId, [
+    { id: 'default', label: 'Default', paused: false, usable: true, running: 0 },
+    { id: 'b', label: 'B', paused: false, usable: true, running: 0 },
+  ]);
+  host.pluginTaskAccount.mockImplementation((_sessionId, _providerId, thread) => thread === 'legacy-thread' ? 'default' : 'b');
+  const decision = await desktopModelGroupRuntime.evaluateTurnRouting('bot-task', {
+    ...current, source: 'bot', sdkSessionId: 'legacy-thread', lastTurnEndedAt: Date.now() - 1_000,
+  }, { autoResume: true });
+  expect(decision).toMatchObject({
+    action: 'switch',
+    cause: 'preflight-unavailable',
+    crossAccount: true,
+    crossEngine: false,
+    target: { agentKind: 'acp', providerId, model: current.model, accountId: 'b' },
+  });
 });
 
 it('reads live ACP reportedModelDetails via listPluginEngineViewsWithDetails in desktopResolver', async () => {
@@ -1482,7 +1760,30 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
     expect(host.quotaRouting?.pools).toHaveLength(0);
     await select(gemini, true);
     await select(opus, false);
-    for (const [index, account] of accounts.entries()) account.windows = originalWindows[index]!;
+    for (const [index, account] of accounts.entries()) {
+      account.windows = originalWindows[index]!.map(window => ({ ...window, models: [] }));
+      account.routing = { models: [], coolingScopes: {} };
+    }
+    reader.refresh();
+    await reader.settled();
+    expect(host.quotaRouting?.pools).toHaveLength(0);
+    await select(gemini, true);
+    await select(opus, false);
+    for (const [index, account] of accounts.entries()) {
+      account.windows = originalWindows[index]!;
+      account.routing = originalRouting;
+    }
+    other.windows = originalWindows[reversed ? 0 : 1]!.map(window => ({ ...window, models: [] }));
+    other.routing = { models: [], coolingScopes: {} };
+    reader.refresh();
+    await reader.settled();
+    expect(host.quotaRouting?.pools).toHaveLength(0);
+    await select(gemini, true);
+    await select(opus, false);
+    for (const [index, account] of accounts.entries()) {
+      account.windows = originalWindows[index]!;
+      account.routing = originalRouting;
+    }
     delete other.routing;
     reader.refresh();
     await reader.settled();

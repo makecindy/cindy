@@ -25,11 +25,13 @@ type Lease = NonNullable<RecordOwner['lease']> & { assertDeliveryCurrent?(): voi
 type Channel = 'local-db:history:query' | 'local-db:messages:updateContent' |
   `local-db:sessions:${'patch-meta' | 'discard-unused' | 'project-archive' | 'restore-if-archived'}`;
 
-export interface SessionRecordRuntimePorts {
-  current(): RecordOwner | null;
-  busy(id: string): boolean;
+export interface SessionRecordEffects {
   publish(id: string, patch: Record<string, unknown>): void;
   invalidateSubagents(id: string): void;
+  activated(row: Session, check: Check): void;
+}
+
+export interface SessionRecordLifecycle {
   titleWritten(id: string): void;
   linkedCleanup: Effects['linkedCleanup'];
   recycle(id: string, resources: readonly string[], disposition: true | 'keep' | undefined, check: Check): Promise<void>;
@@ -37,6 +39,43 @@ export interface SessionRecordRuntimePorts {
   statusChanged(row: Session, status: Session['status'] | undefined, preserveFiles: boolean, check: Check): void;
   finish(id: string, status: Session['status'] | undefined, summarize: boolean,
     children: Parameters<Effects['finish']>[6], check: Check): Promise<void>;
+}
+
+type Capability = Exclude<keyof SessionRecordEffects | keyof SessionRecordLifecycle, 'activated'>;
+
+export type SessionRecordRuntimePorts = {
+  current(): RecordOwner | null;
+  busy(id: string): boolean;
+} & Partial<SessionRecordEffects> & Partial<SessionRecordLifecycle>;
+
+const lifecycle = ['titleWritten', 'linkedCleanup', 'recycle', 'closeShared', 'statusChanged', 'finish'] as const satisfies
+  readonly (keyof SessionRecordLifecycle)[];
+const full = ['publish', ...lifecycle] as const satisfies readonly Capability[];
+
+export const SESSION_RECORD_CAPABILITIES: Readonly<Record<Channel, readonly (Capability | 'activated')[]>> = Object.freeze({
+  'local-db:history:query': [],
+  'local-db:messages:updateContent': ['publish', 'invalidateSubagents'],
+  'local-db:sessions:restore-if-archived': ['publish', 'activated'],
+  'local-db:sessions:discard-unused': full,
+  'local-db:sessions:patch-meta': full,
+  'local-db:sessions:project-archive': full,
+});
+
+function present(ports: SessionRecordRuntimePorts, name: Capability | 'activated') {
+  if (name === 'activated') return typeof ports.activated === 'function' || typeof ports.statusChanged === 'function';
+  return name === 'linkedCleanup' ? typeof ports.linkedCleanup === 'function' : typeof ports[name] === 'function';
+}
+
+export function sessionRecordChannelReady(ports: SessionRecordRuntimePorts, channel: Channel): boolean {
+  return Object.hasOwn(SESSION_RECORD_CAPABILITIES, channel) && SESSION_RECORD_CAPABILITIES[channel].every(name => present(ports, name));
+}
+
+export function readySessionRecordChannels(ports: SessionRecordRuntimePorts): Channel[] {
+  return (Object.keys(SESSION_RECORD_CAPABILITIES) as Channel[]).filter(channel => sessionRecordChannelReady(ports, channel));
+}
+
+function withLifecycle(ports: SessionRecordRuntimePorts): (SessionRecordLifecycle & Pick<SessionRecordEffects, 'publish'>) | null {
+  return full.every(name => present(ports, name)) ? ports as SessionRecordLifecycle & Pick<SessionRecordEffects, 'publish'> : null;
 }
 
 interface Request extends RecordCaller {
@@ -54,6 +93,8 @@ export function createSessionRecordExecutionRuntime(ports: SessionRecordRuntimeP
     ...hostMediaJournal, ingestMedia: (...args) => hostMediaIngest.ingestMedia(...args),
   });
   return function capture(channel: Channel, request: Request) {
+    if (!sessionRecordChannelReady(ports, channel))
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Session record capability unavailable for ' + channel);
     const { document, origin, signal } = request;
     const original = ports.current() ?? expired();
     const { ownerId, generation, db, clientEpoch, accountDirectory, profile, holdGeneration } = original;
@@ -95,7 +136,7 @@ export function createSessionRecordExecutionRuntime(ports: SessionRecordRuntimeP
     const publish = (id: string, patch: Record<string, unknown>) => {
       deliver();
       invalidateSessionGetFlight(id);
-      ports.publish(id, patch);
+      ports.publish!(id, patch);
     };
     async function derived(run: () => Promise<void>) {
       deliver();
@@ -107,36 +148,42 @@ export function createSessionRecordExecutionRuntime(ports: SessionRecordRuntimeP
       }
       deliver();
     }
-    function statusChanged(row: Session, status: Session['status'] | undefined, preserve: boolean) {
-      try { write(); ports.statusChanged(row, status, preserve, write); }
+    function settle(run: () => void) {
+      try { write(); run(); }
       catch (error) {
         deliver();
         try { write(); } catch { deliver(); return; }
         throw error;
       }
     }
+    const effects = withLifecycle(ports);
     const recycle: Effects['recycle'] = (id, resources, disposition, guard) => {
+      if (!effects) throwIpcError('UNSUPPORTED_CAPABILITY', 'Session resource recycling unavailable');
       const check = () => { write(); guard?.(); };
       check();
-      return ports.recycle(id, resources, disposition, check);
+      return effects.recycle(id, resources, disposition, check);
     };
     const withStatus = createStatusWriteLock(recycle, lock);
-    const patch = createSessionPatcher<RecordOwner>({
+    const patch: ReturnType<typeof createSessionPatcher<RecordOwner>> = effects ? createSessionPatcher<RecordOwner>({
       withSessionLock: lock, recycle, publish,
       captureOwnerScope: () => original,
       isOwnerScopeCurrent() { deliver(); return true; },
-      titleWritten(id) { write(); ports.titleWritten(id); },
-      linkedCleanup: () => ports.linkedCleanup(),
-      closeShared: id => derived(() => ports.closeShared(id, write)),
+      titleWritten(id) { write(); effects.titleWritten(id); },
+      linkedCleanup: () => effects.linkedCleanup(),
+      closeShared: id => derived(() => effects.closeShared(id, write)),
       terminalEffects(row, status, _owner, _client, preserve) {
-        statusChanged(row, status, preserve);
+        settle(() => effects.statusChanged(row, status, preserve, write));
       },
       finish: (id, status, _owner, _client, parent, summarize, children) =>
-        derived(() => ports.finish(id, status, summarize, parent ? children : undefined, write)),
+        derived(() => effects.finish(id, status, summarize, parent ? children : undefined, write)),
+    }) : () => throwIpcError('UNSUPPORTED_CAPABILITY', 'Session record lifecycle unavailable');
+    const activated = (row: Session) => settle(() => {
+      if (ports.activated) ports.activated(row, write);
+      else ports.statusChanged!(row, 'active', false, write);
     });
     const sessionsPort = createSessionExecutors(db, id => ports.busy(id), deliver, lock, patch, row => {
       publish(row.id, { status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null });
-      statusChanged(row, 'active', false);
+      activated(row);
     }, deliver);
     const records = {
       ...history, ...sessionsPort,
@@ -176,7 +223,7 @@ export function createSessionRecordExecutionRuntime(ports: SessionRecordRuntimeP
       afterMessageEdit: createMessageEditExecutor(db, deliver, {
         mediaCommitted: true,
         restore: images.restoreTaskImageRows,
-        invalidate(id) { deliver(); ports.invalidateSubagents(id); },
+        invalidate(id) { deliver(); ports.invalidateSubagents!(id); },
         preview: (id, preview) => publish(id, { preview }),
       }),
     } satisfies Partial<AccountRecordPorts>;

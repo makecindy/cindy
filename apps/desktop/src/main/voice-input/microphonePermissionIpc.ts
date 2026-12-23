@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { BrowserWindow, ipcMain } from 'electron';
 import {
   isTrustedCindyRendererWindow,
@@ -27,7 +28,7 @@ export function registerMicrophonePermissionIpc(read: () => VoiceInputMicrophone
     }
     if (!subscribers.has(window)) {
       subscribers.add(window);
-      window.webContents.once('destroyed', () => subscribers.delete(window));
+      onceWebContentsEvent(window.webContents, 'destroyed', () => subscribers.delete(window));
     }
     event.returnValue = read();
   });

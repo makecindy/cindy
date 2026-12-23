@@ -1,3 +1,6 @@
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { setCurrentAuthDeviceId } from '../../../src/renderer/lib/authDeviceIdStore';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { RemoteControlSection } from '../../../src/renderer/components/settings/RemoteControlSection';
 import type { PeerAgentNetReply, SelfHostedRelayCommand } from '../../../src/shared/selfHostedRelay';
 import { AppFrame, ctx, forbid, mountPage, subscription } from '../../ui-page/harness';
@@ -26,6 +29,13 @@ function link(deviceId: string, path: Link['path'], rttMs: number | null, sent: 
 }
 
 function scenario(name: string): { devices: Device[]; links: Link[]; relayRttMs: number | null } {
+  if (name.startsWith('unattended')) {
+    return {
+      devices: [SELF, device({ deviceId: 'phone', name: 'iPhone', platform: 'ios' })],
+      links: [link('phone', 'direct', 4)],
+      relayRttMs: 15,
+    };
+  }
   if (name === 'rename-self') {
     return { devices: [
       device({ deviceId: 'self', isSelf: true, name: 'self', selfName: 'Office desktop', platform: 'win32' }),
@@ -191,6 +201,15 @@ function scenario(name: string): { devices: Device[]; links: Link[]; relayRttMs:
 
 const scene = ctx.case === 'narrow-fleet' ? 'fleet' : ctx.case;
 const data = scenario(scene);
+const encryptedRefusal = ctx.case === 'rejoin-guidance-encrypted';
+const refusal = ctx.case === 'rejoin-guidance' || encryptedRefusal;
+const longName = 'Notebook'.repeat(8);
+if (refusal) {
+  setDataOwnerGeneration('fixture');
+  setCurrentAuthDeviceId(SELF.deviceId);
+  data.devices = [{ ...SELF, name: longName }, ...data.devices.filter(d => ['win', 'phone'].includes(d.deviceId))];
+  data.links = [];
+}
 if (ctx.case === 'narrow-fleet') {
   data.links = data.links.map((link) => {
     if (link.deviceId === 'dir0') return { ...link, encrypted: false };
@@ -271,14 +290,25 @@ if (cloudComputer) (globalThis as { __uiPageAuthUser?: unknown }).__uiPageAuthUs
 void mountPage({
   route: '/settings?tab=remote-control',
   host: {
+    ...(ctx.case.startsWith('unattended') ? {
+      unattendedService: {
+        active: ctx.case !== 'unattended',
+        openAssistant: async () => 'unavailable' as const,
+      },
+    } : {}),
     deviceLink: {
       cloudComputerEntry: async () => (cloudComputer ? {
         enabled: true, membershipId: 'member-1', organizationId: 'org-1',
         url: 'https://console.example.test/console/orgs/org-1/personal/cloud', computer: { status: 'linked' }, canAdd: true,
       } : null),
-      listDevices: async () => ({ devices: removed ? data.devices.filter((d) => !d.isSelf) : data.devices }),
+      listDevices: async () => encryptedRefusal ? { devices: [], encryptedOnly: true } : refusal ? {
+        devices: data.devices,
+        accountDirectory: true,
+        displayBudget: { remainingMs: 30000 },
+        rejoinHints: { target: longName, computers: ['Work PC'], phones: ['iPhone'], uncertain: false },
+      } : ({ devices: removed ? data.devices.filter((d) => !d.isSelf) : data.devices }),
       getState: async () => ({
-        remoteControlEnabled: ctx.case !== 'empty',
+        remoteControlEnabled: ctx.case !== 'empty' && ctx.case !== 'unattended-off',
         keepAwake: false,
         linkStatus: removed ? 'stopped' : 'online',
         connectionIssue: removed ? { kind: 'device-removed', closeCode: 4410, at: Date.now(), rejoinable: true } : null,
@@ -307,6 +337,10 @@ void mountPage({
       onOwnershipChanged: subscription('ownership'),
       onControlledState: subscription('controlled'),
       onControlTargetChanged: subscription('controlTarget'),
+      ...(ctx.case.startsWith('unattended') ? {
+        setRemoteTerminalEnabled: forbid('deviceLink.setRemoteTerminalEnabled'),
+        setRemotePowerControlEnabled: forbid('deviceLink.setRemotePowerControlEnabled'),
+      } : {}),
       setEnabled: forbid('deviceLink.setEnabled'),
       renameDevice: ctx.case === 'rename-self' ? async (deviceId: string, name: string) => {
         data.devices = data.devices.map((d) => d.deviceId === deviceId ? { ...d, name } : d);
@@ -317,7 +351,10 @@ void mountPage({
         if (index >= 0) data.devices.splice(index, 1);
         return { deviceId, deleted: index >= 0 };
       },
-      rejoin: removed ? async () => {
+      rejoin: refusal ? async () => {
+        if (encryptedRefusal) throw new Error('[AGENT_NET_REJOIN_REQUIRES_APPROVAL] AGENT_NET_REJOIN_FAILED');
+        return { agentNet: 'requires-approval' };
+      } : removed ? async () => {
         (window as unknown as { __rejoinCalls?: number }).__rejoinCalls = ((window as unknown as { __rejoinCalls?: number }).__rejoinCalls ?? 0) + 1;
         return { agentNet: 'rejoined' as const };
       } : forbid('deviceLink.rejoin'),
@@ -327,8 +364,9 @@ void mountPage({
         ...(command.type === 'peer-agent-net' ? { peer: await simulatePeer(command) } : {}),
         state: {
           available: true,
+          ...(refusal ? { agentNetIdentityRefused: true, agentNetIdentityRefusedReason: 'reenrollment-approval' } : {}),
           agentNetEnabled: ctx.case !== 'legacy-off' && ctx.case !== 'app-nodes-list',
-          agentNetOnlyEncrypted: ctx.case === 'empty' || ctx.case === 'remote-switch-controller-strict',
+          agentNetOnlyEncrypted: encryptedRefusal || ctx.case === 'empty' || ctx.case === 'remote-switch-controller-strict',
           agentNetChangedBy: ctx.case === 'switched-here'
             ? { deviceId: 'mbp', deviceName: 'MacBook Pro', at: new Date(2026, 10, 12, 10, 32).getTime(), enabled: true }
             : null,
@@ -359,6 +397,7 @@ void mountPage({
     <AppFrame>
       <div className={`mx-auto w-full px-6 py-6 ${ctx.case === 'default' ? 'max-w-[1000px]' : 'max-w-[920px]'}`}>
         <RemoteControlSection />
+        {refusal && <ToastContainer />}
       </div>
     </AppFrame>
   ),

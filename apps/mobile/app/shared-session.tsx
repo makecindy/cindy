@@ -99,12 +99,13 @@ export default function SharedSessionScreen() {
       setJoined(value.filter((task) => task.ownerAccountId !== owner.accountId));
       setLoaded(true);
       const counts: Record<string, number> = {};
-      for (const task of mine) {
-        if (!current()) return;
-        const detail = await api.get(task.sharedTaskId).catch(() => null);
+      const details = await Promise.all(mine.map((task) => api.get(task.sharedTaskId).catch(() => null)));
+      if (!current()) return;
+      for (const [index, task] of mine.entries()) {
+        const detail = details[index];
         if (detail) counts[task.sharedTaskId] = detail.memberLabels.length;
       }
-      if (current()) setGuestCounts(counts);
+      setGuestCounts(counts);
       const devices = await link.readDeviceList().catch(() => null);
       if (current() && devices) setDeviceNames(Object.fromEntries(devices.devices.map((device) => [device.deviceId, device.name])));
     } else if (guestId || hostContext) {
@@ -506,16 +507,16 @@ export default function SharedSessionScreen() {
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   managementEmpty: { alignItems: 'center', paddingVertical: spacing.xxl * 2, paddingHorizontal: spacing.md },
   managementEmptyIcon: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: radius.pill, marginBottom: spacing.lg + spacing.xs },
-  managementHeading: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', gap: spacing.sm + spacing.xs, marginTop: spacing.sm, marginBottom: spacing.lg + spacing.xs },
-  managementHeadingCopy: { flex: 1, minWidth: 160 },
+  managementHeading: { alignItems: 'flex-start', gap: spacing.sm + spacing.xs, marginTop: spacing.sm, marginBottom: spacing.lg + spacing.xs },
+  managementHeadingCopy: { alignSelf: 'stretch' },
   managementTitle: { color: colors.textPrimary, fontSize: typeScale.headline, lineHeight: lineHeight.headline, fontWeight: fontWeight.semibold },
   managementDescription: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, marginTop: spacing.sm },
   managementButton: { minHeight: 44, paddingHorizontal: spacing.md, backgroundColor: colors.surface, flexShrink: 0 },
   managementButtonText: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
-  managementTabs: { flexDirection: 'row', gap: spacing.lg + spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border, marginBottom: spacing.xl },
-  managementTab: { minHeight: 44, justifyContent: 'center', paddingBottom: spacing.md },
+  managementTabs: { flexDirection: 'row', gap: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border, marginBottom: spacing.xl },
+  managementTab: { flex: 1, minWidth: 0, minHeight: 44, justifyContent: 'center', paddingBottom: spacing.md },
   managementTabLabel: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  managementTabText: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  managementTabText: { flexShrink: 1, color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   managementTabTextSelected: { color: colors.textPrimary },
   managementTabIndicator: { position: 'absolute', bottom: -StyleSheet.hairlineWidth, left: 0, right: 0, height: 2, backgroundColor: colors.textPrimary },
   managementList: { borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: radius.container, overflow: 'hidden' },

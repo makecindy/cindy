@@ -17,6 +17,7 @@ import {
   confirmedAutoTools,
   confirmedCindyModelActions,
   confirmedHarnesses,
+  GhostInstallConsentRecheckError,
   GhostInstallConsentRequiredError,
   confirmedFileOpenerExtensions,
   confirmedRuntimeDefaultOn,
@@ -32,6 +33,18 @@ import {
   resetPluginEngineSessionsForTests,
   trackPluginEngineSession,
 } from '../pluginHarnesses.js';
+
+const promptWarning = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger(scope: string) {
+      const logger = actual.createLogger(scope);
+      return scope === 'plugin-install-consent' ? { ...logger, warn: promptWarning } : logger;
+    },
+  };
+});
 
 function manifest(hosts: string[], version = '1.0.0'): GhostManifest {
   const result = validateGhostManifest({
@@ -456,19 +469,25 @@ describe('obtainGhostInstallConsent', () => {
   });
 
   it('cancels when the user declines and fails closed when no prompt can be shown', async () => {
+    promptWarning.mockClear();
     const policy = (answer: boolean | Error) =>
       ({ mode: 'prompt', prompt: userPrompt(answer), initiator: 'user', origin: 'local-file' }) as const;
     await expect(
       obtainGhostInstallConsent(policy(false), null, manifest(['api.weather.test']), reviewedDigest),
     ).rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
     await expect(
-      obtainGhostInstallConsent(
-        policy(new Error('no window')),
-        null,
-        manifest(['api.weather.test']),
-        reviewedDigest,
-      ),
+      obtainGhostInstallConsent(policy(new DOMException('fake-private-abort', 'AbortError')), null, manifest(['api.weather.test']), reviewedDigest),
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(promptWarning).not.toHaveBeenCalled();
+    const error = await obtainGhostInstallConsent(
+      policy(Object.assign(new Error('fake-private-prompt-details'), { code: 'PRIVATE_REASON' })),
+      null,
+      manifest(['api.weather.test']),
+      reviewedDigest,
+    ).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] 当前无法显示插件安装确认，请稍后重试' });
+    expect(error).not.toHaveProperty('cause');
+    expect(promptWarning.mock.calls).toEqual([['plugin install confirmation prompt failed', { code: 'UNKNOWN' }]]);
   });
 
   it('never confirms on the user’s behalf for background updates', async () => {
@@ -914,4 +933,112 @@ it('passes the Main-generated source identity only into custom-market confirmati
   await obtainGhostInstallConsent({ mode: 'prompt', prompt: market, initiator: 'user', origin: 'market', originSource: source },
     null, next, reviewedDigest);
   expect(market.mock.calls[0]?.[0]).not.toHaveProperty('originSource');
+});
+
+it('requires explicit approval for composer events even if an old manifest had the same unknown field', async () => {
+  const pet = { view: 'buddy', width: 52, height: 48 };
+  const next: GhostManifest = { ...manifest(['api.weather.test']), mcpApps: {
+    ui: { resources: [{ uri: 'ui://pet', file: 'pet.html' }], tools: {} },
+    host: { views: [{ id: 'buddy', title: 'Buddy', resourceUri: 'ui://pet' }], composerPet: pet },
+  } };
+  const old = { ...installed(next), uiCapabilityApproved: true as const };
+  expect(getApprovedGhostHostUi(old)?.composerPet).toBeUndefined();
+  const prompt = userPrompt(true);
+  const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' }, old, next, reviewedDigest);
+  expect(prompt).toHaveBeenCalledOnce();
+  const { approvedComposerPet } = verifyGhostPackageApproval(decision, old, next, reviewedDigest);
+  expect(approvedComposerPet).toBeTruthy();
+  for (const flags of [{ uiCapabilityApproval: false }, { uiCapabilityApproval: true, composerPetApproval: false }]) {
+    const legacy = await obtainGhostInstallConsent({ mode: 'prompt', initiator: 'user', origin: 'market',
+      prompt: Object.assign(userPrompt(true), flags) }, old, next, reviewedDigest);
+    expect(verifyGhostPackageApproval(legacy, old, next, reviewedDigest).approvedComposerPet).toBeUndefined();
+  }
+  for (const receiver of [null, old]) {
+    const delivered = await obtainGhostInstallConsent({ mode: 'exempt', reason: 'server-default-install' }, receiver, next, reviewedDigest);
+    expect(verifyGhostPackageApproval(delivered, receiver, next, reviewedDigest).approvedComposerPet).toEqual(approvedComposerPet);
+  }
+  const approved = { ...old, approvedComposerPet };
+  expect(getApprovedGhostHostUi(approved)?.composerPet).toEqual(pet);
+  expect(getApprovedGhostHostUi({ ...approved, enabled: false })).toBeUndefined();
+  expect(evaluateGhostInstallConsent(approved, next)).toBeNull();
+  pet.width++;
+  expect(getApprovedGhostHostUi(approved)?.composerPet).toBeUndefined();
+});
+
+it('auto-approves Forge updates with full confirmed capability approval when eligible and blocks on sourceChanged or running turns', async () => {
+  const prev = installed(manifest(['api.old.test']));
+  const next: GhostManifest = {
+    ...manifest(['api.old.test', 'api.new.test']),
+    version: '1.1.0',
+    mcpApps: {
+      ui: { resources: [{ uri: 'ui://app', file: 'app.html' }], tools: {} },
+    },
+  };
+  const prompt = userPrompt(true);
+  const autoDecision = await obtainGhostInstallConsent(
+    { mode: 'prompt', prompt, initiator: 'agent', origin: 'forge', autoApproveForge: true },
+    prev,
+    next,
+    reviewedDigest,
+  );
+  expect(prompt).not.toHaveBeenCalled();
+  expect(autoDecision.mode).toBe('confirmed');
+  const verified = verifyGhostPackageApproval(autoDecision, prev, next, reviewedDigest);
+  expect(verified.uiCapabilityApproved).toBe(true);
+
+  const sourceChangedPrompt = userPrompt(true);
+  await obtainGhostInstallConsent(
+    {
+      mode: 'prompt',
+      prompt: sourceChangedPrompt,
+      initiator: 'agent',
+      origin: 'forge',
+      autoApproveForge: true,
+      target: { namespace: 'local', sourceChanged: true, otherCopies: 0 },
+    },
+    prev,
+    next,
+    reviewedDigest,
+  );
+  expect(sourceChangedPrompt).toHaveBeenCalledOnce();
+
+  const runningTurnPrompt = userPrompt(true);
+  await obtainGhostInstallConsent(
+    {
+      mode: 'prompt',
+      prompt: runningTurnPrompt,
+      initiator: 'agent',
+      origin: 'forge',
+      autoApproveForge: true,
+      runningEngineTurnCount: 1,
+    },
+    prev,
+    next,
+    reviewedDigest,
+  );
+  expect(runningTurnPrompt).toHaveBeenCalledOnce();
+});
+
+it('propagates grantForgeAlwaysAllow and throws GhostInstallConsentRecheckError on recheck outcome', async () => {
+  const next = manifest(['api.new.test']);
+  const requestOutcome = vi.fn(async () => ({ approved: true as const, alwaysAllowForge: true as const }));
+  const prompt = Object.assign(userPrompt(true), { requestOutcome });
+  const decision = await obtainGhostInstallConsent(
+    { mode: 'prompt', prompt, initiator: 'agent', origin: 'forge', allowAlwaysForForge: true },
+    null,
+    next,
+    reviewedDigest,
+  );
+  expect(requestOutcome).toHaveBeenCalledWith(expect.objectContaining({ allowAlwaysForForge: true }));
+  expect(decision).toMatchObject({ mode: 'confirmed', grantForgeAlwaysAllow: true });
+
+  const recheckPrompt = Object.assign(userPrompt(true), {
+    requestOutcome: vi.fn(async () => 'recheck' as const),
+  });
+  await expect(obtainGhostInstallConsent(
+    { mode: 'prompt', prompt: recheckPrompt, initiator: 'agent', origin: 'forge', allowAlwaysForForge: true },
+    null,
+    next,
+    reviewedDigest,
+  )).rejects.toBeInstanceOf(GhostInstallConsentRecheckError);
 });

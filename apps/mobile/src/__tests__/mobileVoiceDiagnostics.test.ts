@@ -101,6 +101,17 @@ const messages = () =>
   );
 
 describe('mobile voice diagnostics', () => {
+  it.each([
+    ['Refinement deadline exceeded', 'refine_deadline_exceeded'],
+    ['Refinement stopped producing text', 'refine_idle_timeout'],
+  ])('distinguishes refinement timeouts in the latency summary: %s', (reason, code) => {
+    const record = createMobileVoiceTimelineRecorder({ provider: 'managed' });
+    record({ type: 'refine_rejected', runId: 'test-run', at: 1000, reason, elapsedMs: 750 });
+    expect(messages().find(({ args }) => args[0] === 'refinement latency summary')?.args[1])
+      .toMatchObject({ outcome: 'rejected', reason: code });
+    expect(records.join('\n')).not.toContain(reason);
+  });
+
   it.each(['text', 'empty', 'rate_limit'] as const)('recovers an empty mobile recording and diagnoses the result: %s', async (outcome) => {
     vi.useFakeTimers();
     let emit: (event: AsrEvent) => void = () => {};
@@ -256,7 +267,7 @@ describe('mobile voice diagnostics', () => {
     }
   });
 
-  it('reports the cue before capture and caps the zero-sample scan at two seconds', async () => {
+  it('reports the cue at the first frame and caps the zero-sample scan at two seconds', async () => {
     vi.stubEnv('EXPO_OS', 'ios');
     vi.spyOn(Date, 'now').mockReturnValue(1_000);
     vi.mocked(console.info).mockImplementation((_prefix, name) => {
@@ -276,7 +287,7 @@ describe('mobile voice diagnostics', () => {
         onDraftChanged: () => undefined,
       });
       await session.start();
-      expect(onReadyForStartCue).toHaveBeenCalledOnce();
+      expect(onReadyForStartCue).not.toHaveBeenCalled();
       for (const [chunkIndex, sample] of [0, 1000].entries()) {
         const capturedAt = 1_010 + chunkIndex * 2_001;
         receiveChunk({
@@ -285,10 +296,11 @@ describe('mobile voice diagnostics', () => {
           timestampSource: 'hardware',
         });
       }
+      expect(onReadyForStartCue).toHaveBeenCalledOnce();
       await expect(session.stop()).resolves.toBe(SPOKEN);
       const logged = messages();
       expect(logged.find(record => record.args[0] === 'capture start cue ready')?.args[1])
-        .toMatchObject({ elapsedMs: 50, captureLive: false });
+        .toMatchObject({ elapsedMs: 50, captureLive: true });
       expect(logged.filter(record => record.args[0] === 'capture leading digital silence')).toMatchObject([
         { scope: 'voice', args: ['capture leading digital silence', expect.objectContaining({
           leadingZeroPcmMs: 2_000,

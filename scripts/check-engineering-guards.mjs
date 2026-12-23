@@ -47,8 +47,10 @@ export const STRICT_RULES = [
   'noSvgDirectAnimation',
   'noOptionalChainingOnSecurityHooks',
   'noUnsafeInodeIsInteger',
+  'noSignedBigintInodeComparison',
   'noOrdinaryComments',
   'noUnapprovedNativeMessageBox',
+  'noAdHocExecutionPolicyGates',
 ];
 
 export const RATCHET_RULES = [
@@ -114,6 +116,36 @@ const NATIVE_MESSAGE_BOX_ALLOWLIST = new Set([
   'apps/desktop/src/main/remote-desktop/privacyScreen.ts',
   'apps/desktop/src/main/rsb-browser-webauthn.ts',
   'apps/desktop/src/main/setup-migration/transferPrompt.ts',
+]);
+const EXECUTION_POLICY_FORCE_CONFIRM_ALLOWLIST = new Set([
+  'apps/desktop/src/main/policy/executionPolicyBridgeCore.ts',
+  'apps/desktop/src/main/im/shared/channelToolPolicy.ts',
+  'apps/desktop/src/main/remote-agent/wire.ts',
+  'packages/maker-core/src/agents/acp/session.ts',
+  'packages/maker-core/src/agents/pi/index.ts',
+]);
+const EXECUTION_POLICY_MATCHER_IMPORT_ALLOWLIST = new Set([
+  'apps/desktop/src/main/policy/executionPolicyBridgeCore.ts',
+  'apps/desktop/src/main/im/shared/channelToolPolicy.ts',
+  'apps/desktop/src/main/remote-agent/wire.ts',
+]);
+const EXECUTION_POLICY_DESTRUCTIVE_ALLOWLIST = new Set([
+  'apps/desktop/src/main/destructiveGuard.ts',
+  'apps/desktop/src/main/im/shared/channelToolPolicy.ts',
+  'apps/desktop/src/main/im/shared/turnRunner.ts',
+]);
+const EXECUTION_POLICY_CANONICAL_MATCHERS = new Set([
+  'channelForceConfirmToolCall',
+  'channelForceConfirmMutatingToolCall',
+  'channelGuestForceConfirmToolCall',
+  'channelGuestForceConfirmMutatingToolCall',
+  'sharedTaskGuestForceConfirmToolCall',
+  'createSharedTaskGuestMemoryTurnPolicy',
+]);
+const EXECUTION_POLICY_DESTRUCTIVE_HELPERS = new Set([
+  'checkDestructiveToolCall',
+  'checkChannelDestructiveToolCall',
+  'buildDestructiveDenyMessage',
 ]);
 
 function hasOptionalChainInExpression(ts, expr) {
@@ -548,6 +580,32 @@ export function scanFileSource(relPath, code) {
         clause.namedBindings.elements.every((el) => el.isTypeOnly)
       );
       checkImportSpecifier(node.moduleSpecifier.text, Boolean(isTypeOnly), node);
+      if (!isTypeOnly && clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+        for (const el of clause.namedBindings.elements) {
+          if (el.isTypeOnly) continue;
+          const importedName = el.propertyName ? el.propertyName.text : el.name.text;
+          if (
+            EXECUTION_POLICY_CANONICAL_MATCHERS.has(importedName) &&
+            !EXECUTION_POLICY_MATCHER_IMPORT_ALLOWLIST.has(rel)
+          ) {
+            add(
+              'noAdHocExecutionPolicyGates',
+              lineOf(sf, el),
+              `do not import ${importedName} directly outside the unified execution policy bridge; route through executionPolicyBridgeCore.ts`,
+            );
+          }
+          if (
+            EXECUTION_POLICY_DESTRUCTIVE_HELPERS.has(importedName) &&
+            !EXECUTION_POLICY_DESTRUCTIVE_ALLOWLIST.has(rel)
+          ) {
+            add(
+              'noAdHocExecutionPolicyGates',
+              lineOf(sf, el),
+              `do not import ${importedName} directly outside the unified execution policy controller`,
+            );
+          }
+        }
+      }
     }
 
     if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
@@ -558,6 +616,32 @@ export function scanFileSource(relPath, code) {
         clause.elements.every((el) => el.isTypeOnly)
       );
       checkImportSpecifier(node.moduleSpecifier.text, Boolean(isTypeOnly), node);
+      if (!isTypeOnly && clause && ts.isNamedExports(clause)) {
+        for (const el of clause.elements) {
+          if (el.isTypeOnly) continue;
+          const exportedName = el.propertyName ? el.propertyName.text : el.name.text;
+          if (
+            EXECUTION_POLICY_CANONICAL_MATCHERS.has(exportedName) &&
+            !EXECUTION_POLICY_MATCHER_IMPORT_ALLOWLIST.has(rel)
+          ) {
+            add(
+              'noAdHocExecutionPolicyGates',
+              lineOf(sf, el),
+              `do not re-export ${exportedName} outside the unified execution policy bridge; route through executionPolicyBridgeCore.ts`,
+            );
+          }
+          if (
+            EXECUTION_POLICY_DESTRUCTIVE_HELPERS.has(exportedName) &&
+            !EXECUTION_POLICY_DESTRUCTIVE_ALLOWLIST.has(rel)
+          ) {
+            add(
+              'noAdHocExecutionPolicyGates',
+              lineOf(sf, el),
+              `do not re-export ${exportedName} outside the unified execution policy controller`,
+            );
+          }
+        }
+      }
     }
 
     if (
@@ -769,6 +853,31 @@ export function scanFileSource(relPath, code) {
       }
     }
 
+    if (ts.isBinaryExpression(node)) {
+      const op = node.operatorToken.kind;
+      const isOrderOp =
+        op === ts.SyntaxKind.GreaterThanToken ||
+        op === ts.SyntaxKind.GreaterThanEqualsToken ||
+        op === ts.SyntaxKind.LessThanToken ||
+        op === ts.SyntaxKind.LessThanEqualsToken;
+      if (isOrderOp) {
+        const unwrap = (expr) => (ts.isParenthesizedExpression(expr) ? unwrap(expr.expression) : expr);
+        const left = unwrap(node.left);
+        const right = unwrap(node.right);
+        const isInoExpr = (expr) =>
+          (ts.isPropertyAccessExpression(expr) && expr.name.text === 'ino') ||
+          (ts.isIdentifier(expr) && /(?:^|_)ino(?:de)?$/i.test(expr.text));
+        const isZeroBigInt = (expr) => ts.isBigIntLiteral(expr) && expr.text === '0n';
+        if ((isInoExpr(left) && isZeroBigInt(right)) || (isZeroBigInt(left) && isInoExpr(right))) {
+          add(
+            'noSignedBigintInodeComparison',
+            lineOf(sf, node),
+            'do not compare bigint inode with > 0n / <= 0n / < 0n / >= 0n (Node BigIntStats uses signed int64 and turns NTFS file IDs >= 2^63 negative); use !== 0n or === 0n',
+          );
+        }
+      }
+    }
+
     if (inDesktopMain && ts.isNewExpression(node) && node.expression.getText(sf) === 'BrowserWindow') {
       inspectBrowserWindowExpr(ts, sf, node, add);
     }
@@ -800,6 +909,66 @@ export function scanFileSource(relPath, code) {
           }
         }
       }
+    }
+
+    if (
+      !EXECUTION_POLICY_FORCE_CONFIRM_ALLOWLIST.has(rel) &&
+      (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node) || ts.isMethodDeclaration(node)) &&
+      node.parent &&
+      ts.isObjectLiteralExpression(node.parent)
+    ) {
+      let propName = null;
+      if (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) {
+        propName = node.name.text;
+      } else if (
+        ts.isComputedPropertyName(node.name) &&
+        (ts.isStringLiteral(node.name.expression) || ts.isNoSubstitutionTemplateLiteral(node.name.expression))
+      ) {
+        propName = node.name.expression.text;
+      }
+      if (propName === 'forceConfirmToolCall') {
+        add(
+          'noAdHocExecutionPolicyGates',
+          lineOf(sf, node),
+          'do not construct ad-hoc TurnPermissionPolicy.forceConfirmToolCall outside executionPolicyBridgeCore.ts; resolve through the unified execution policy controller',
+        );
+      }
+    }
+
+    if (ts.isPropertyAccessExpression(node)) {
+      const member = node.name.text;
+      if (
+        EXECUTION_POLICY_CANONICAL_MATCHERS.has(member) &&
+        !EXECUTION_POLICY_MATCHER_IMPORT_ALLOWLIST.has(rel)
+      ) {
+        add(
+          'noAdHocExecutionPolicyGates',
+          lineOf(sf, node),
+          `do not access ${member} directly outside the unified execution policy bridge; route through executionPolicyBridgeCore.ts`,
+        );
+      }
+      if (
+        EXECUTION_POLICY_DESTRUCTIVE_HELPERS.has(member) &&
+        !EXECUTION_POLICY_DESTRUCTIVE_ALLOWLIST.has(rel)
+      ) {
+        add(
+          'noAdHocExecutionPolicyGates',
+          lineOf(sf, node),
+          `do not access ${member} directly outside the unified execution policy controller`,
+        );
+      }
+    }
+
+    if (
+      rel !== 'packages/maker-shared/src/executionPolicy.ts' &&
+      ts.isIdentifier(node) &&
+      node.text === 'SUBJECT_SEAL'
+    ) {
+      add(
+        'noAdHocExecutionPolicyGates',
+        lineOf(sf, node),
+        'SUBJECT_SEAL is private to packages/maker-shared/src/executionPolicy.ts and cannot be referenced or forged outside it',
+      );
     }
 
     if (ts.isPropertyAccessExpression(node) && node.name.text === 'ino') {
@@ -867,7 +1036,7 @@ function walkSourceFiles(rootDir, gitFiles) {
 }
 
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];

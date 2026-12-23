@@ -4,6 +4,8 @@ import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry'
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../desktop/src/shared/llamaCpp.js';
 import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { createWindowsLlamaRecovery } from '../../../desktop/src/main/local-model-runtime/windowsLlamaRecovery.js';
+import type { LlamaCppDownloadInput } from '../../../desktop/src/shared/llamaCpp.js';
+import type { LlamaCppDownloadPorts } from '../../../desktop/src/main/local-model-runtime/llamaCppDownloads.js';
 import { createLlamaCppService } from '../../../desktop/src/main/local-model-runtime/llamaCppService.js';
 import { createLlamaCppActions } from '../../../desktop/src/main/local-model-runtime/llamaCppIpcCore.js';
 import { assertManagedLlamaCppProvider, ensureManagedLlamaCppProvider } from '../../../desktop/src/main/local-model-runtime/managedLlamaCppProvider.js';
@@ -19,7 +21,7 @@ import { createDesktopProcessPresence, type DesktopIdentity } from '../platform/
 interface RuntimePorts {
   profileDir: string;
   admission: HostTaskWriteAdmissionDeps;
-  refreshCatalog(): Promise<unknown>;
+  refreshCatalog(check: () => void): Promise<unknown>;
   broadcastChanged(owner: HostIpcHandlerContext['owner']): void;
   hasActiveTurn(): boolean;
   createService?: () => ReturnType<typeof createLlamaCppService>;
@@ -72,7 +74,7 @@ export function createHostLlamaCppRuntime(ports: RuntimePorts) {
     }));
   }
 
-  function scope(caller: Pick<HostIpcHandlerContext, 'owner' | 'signal'>) {
+  function scope(caller: Pick<HostIpcHandlerContext, 'owner' | 'signal' | 'assertCallerAuthorized'>) {
     const admitted = captureHostTaskWriteAdmission(ports.admission, caller);
     const version = generation;
     const db = getCurrentDbClientSnapshot();
@@ -81,6 +83,7 @@ export function createHostLlamaCppRuntime(ports: RuntimePorts) {
       db === getCurrentDbClientSnapshot() && (!db || db.userId === caller.owner.dataOwnerId);
     const check = () => {
       admitted();
+      caller.assertCallerAuthorized?.();
       if (!active()) throwIpcError('OWNER_CHANGED', 'Active account changed');
       if (version !== generation || closed || cleanup || needsDrain) throwIpcError('PRECONDITION_FAILED', 'BUSY');
     };
@@ -111,7 +114,7 @@ export function createHostLlamaCppRuntime(ports: RuntimePorts) {
     };
     const start = async (reload = false) => {
       assertExecutor();
-      await runtime.start(reload, assertExecutor, write);
+      await runtime.start(reload, assertExecutor, write, caller.signal);
       assertExecutor();
     };
     const snapshot = async () => {
@@ -121,18 +124,34 @@ export function createHostLlamaCppRuntime(ports: RuntimePorts) {
     const actions = createLlamaCppActions({
       active,
       canReconcile() {
-        try { check(); return true; }
+        try { check(); return !writes.size; }
         catch { return false; }
       },
       service: { ...runtime, snapshot, start, stop: () => runtime.stop(undefined, check, write) },
-      refreshCatalog: () => { check(); return ports.refreshCatalog(); },
+      refreshCatalog: () => { check(); return ports.refreshCatalog(check); },
       broadcastChanged: () => { check(); ports.broadcastChanged(caller.owner); },
       ensureProvider: (models, stillActive, catalog) => ensureManagedLlamaCppProvider(models, stillActive, catalog, write),
     });
-    return { actions, start, snapshot, check, assertExecutor };
+    async function transfer(downloads: LlamaCppDownloadPorts, input?: LlamaCppDownloadInput) {
+      await write(async verify => {
+        const guarded = {
+          ...downloads,
+          fetch: (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            verify();
+            return downloads.fetch(url, init);
+          },
+        };
+        if (input) await runtime.download(input, guarded, verify, caller.signal);
+        else await runtime.install(guarded, verify, caller.signal);
+      });
+      if (input && active() && !caller.signal.aborted && version === generation && !cleanup && !closed) {
+        await actions.publishModels();
+      }
+    }
+    return { actions, start, snapshot, check, assertExecutor, transfer };
   }
 
-  async function startScope(caller: Pick<HostIpcHandlerContext, 'owner' | 'signal'>) {
+  async function startScope(caller: Pick<HostIpcHandlerContext, 'owner' | 'signal' | 'assertCallerAuthorized'>) {
     const admitted = captureHostTaskWriteAdmission(ports.admission, caller);
     admitted();
     if (cleanup || needsDrain) await (cleanup ?? drain());
@@ -157,6 +176,9 @@ export function createHostLlamaCppRuntime(ports: RuntimePorts) {
   } satisfies Record<string, HostIpcBinding>;
 
   return {
+    transfer(ctx: HostIpcHandlerContext, downloads: LlamaCppDownloadPorts, input?: LlamaCppDownloadInput) {
+      return scope(ctx).transfer(downloads, input);
+    },
     family: {
       family: 'maker-llamacpp',
       resultFields: {},
@@ -179,7 +201,7 @@ export function createHostLlamaCppRuntime(ports: RuntimePorts) {
       await request.start();
     },
     async prepareDesktopHold() {
-      if (ports.hasActiveTurn()) throwIpcError('PRECONDITION_FAILED', 'BUSY');
+      if (service && ports.hasActiveTurn()) throwIpcError('PRECONDITION_FAILED', 'BUSY');
       await drain();
     },
     async close() {

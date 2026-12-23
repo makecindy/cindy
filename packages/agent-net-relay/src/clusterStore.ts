@@ -64,6 +64,7 @@ export class ClusterStore implements RelayStore {
   delegationRequests(): DelegationRequest[] { return structuredClone(this.state.delegationRequests ?? []); }
   primaryNetworkId(): string | undefined { return this.state.primaryNetworkId; }
   tenantRequests(): TenantRequestRecord[] { return Object.values(structuredClone(this.state.tenantRequests ?? {})); }
+  tenantInvites(): Array<{ expiresAt: number }> { return Object.values(structuredClone(this.state.tenantInvites ?? {})); }
   sharingStorage(): SharingStorage {
     return { read: () => structuredClone(this.state.sharing ?? emptySharingState()), revision: () => this.revision,
       transaction: work => this.transaction(async state => work(state.sharing ??= emptySharingState())) };

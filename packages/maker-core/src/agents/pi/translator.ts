@@ -34,6 +34,7 @@ import type { AsyncQueue } from '../shared/async-queue.js';
 import { attachLiveGeneration } from '../shared/live-generation-snapshot.js';
 import { CalibratedTokenSpeedMeter, estimateWordTokens } from '../shared/calibrated-token-speed.js';
 import { RequestUsageTracker, type UsageSegment } from '../shared/usage-tracker.js';
+import { createModelRequestIdentity, MODEL_REQUEST_USAGE, MODEL_SUBAGENT_USAGE, type ModelRequestIdentity } from '../shared/tool-lifecycle.js';
 import {
   UPSTREAM_OVERLOAD_REASON,
   formatOverloadRetryMessage,
@@ -72,6 +73,11 @@ interface PiUsage {
   service_tier?: string;
 }
 
+export function piSubagentUsage(taskId: string, segmentId: string, includedInTurnTotal: boolean) {
+  const childId = JSON.stringify([taskId, segmentId.replace(/:\d+$/, '')]);
+  return { [MODEL_SUBAGENT_USAGE]: { childId, includedInTurnTotal } };
+}
+
 interface PiUsageReceipt extends UsageSegment {
   recordedAt: number;
   unpriced?: boolean;
@@ -94,10 +100,11 @@ interface PiPendingAssistantError {
   message: string;
   sdkError: string;
   piCacheCompatibility?: import('./cache-compatibility.js').PiCacheCompatibility;
-  errorStatus?: NonSecretErrorSignals['errorStatus'] | 400;
+  errorStatus?: number;
   usageLimit?: true;
   refusalCategory?: string;
   reason?:
+    | NonSecretErrorSignals['reason']
     | typeof UPSTREAM_OVERLOAD_REASON
     | typeof CONTEXT_OVERFLOW_REASON
     | typeof UPSTREAM_STREAM_INTERRUPTED_REASON
@@ -135,10 +142,13 @@ export interface PiTranslateContext {
   turnCacheRead: number;
   turnCacheWrite: number;
   requestUsageTracker: RequestUsageTracker;
-  turnUsageSegments: UsageSegment[];
+  pendingModelRequest?: ModelRequestIdentity | 'ambiguous';
+  turnUsageSegments: (UsageSegment & { [MODEL_REQUEST_USAGE]?: ModelRequestIdentity })[];
   turnUsageSegmentsComplete: boolean;
   turnUsageSegmentSeq: number;
   pendingPriceVariants: Array<'standard' | 'priority'>;
+  pendingRequestStartedAt?: number;
+  pendingMessageStartedAt: number[];
   turnSettled: boolean;
   usageSettlementId: string;
   usageReceipts: PiUsageReceipt[];
@@ -184,6 +194,7 @@ export interface PiTranslateContext {
   pendingPlans: Map<string, unknown>;
   pendingWorkerDispatches: Set<string>;
   workerDispatched: boolean;
+  worktreeRequest?: StartSessionOptions['imProjectQuery'];
   activeCompaction: { generation: number; background: boolean; model?: string } | null;
 }
 
@@ -255,6 +266,8 @@ export function createPiTranslateContext(
     turnUsageSegmentsComplete: true,
     turnUsageSegmentSeq: 0,
     pendingPriceVariants: [],
+    pendingRequestStartedAt: undefined,
+    pendingMessageStartedAt: [],
     turnSettled: false,
     usageSettlementId: randomUUID(),
     usageReceipts: [],
@@ -386,8 +399,12 @@ export function pushPiTerminal(queue: AsyncQueue<AgentEvent>, ctx: PiTranslateCo
 function settlePiRun(ctx: PiTranslateContext): void {
   ctx.pendingPlans.clear();
   ctx.turnSettled = true;
+  ctx.worktreeRequest = undefined;
   ctx.isStreaming = false;
+  ctx.pendingModelRequest = undefined;
   ctx.pendingPriceVariants = [];
+  ctx.pendingRequestStartedAt = undefined;
+  ctx.pendingMessageStartedAt = [];
   ctx.tokenSpeed.stop(ctx.turnMainOutput + ctx.unreportedEstimatedOutput);
   stopPiGenerationHeartbeat(ctx);
   clearDeferredPhaseStatus(ctx);
@@ -412,6 +429,7 @@ export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   ctx.pendingPlans.clear();
   ctx.pendingWorkerDispatches.clear();
   ctx.workerDispatched = false;
+  ctx.worktreeRequest = undefined;
 }
 
 function samplePiGenerationHeartbeat(ctx: PiTranslateContext, now = Date.now()): void {
@@ -569,12 +587,35 @@ function pushStatus(
   });
 }
 
+export function recordPiRequestStartedAt(ctx: PiTranslateContext, startedAt: number = Date.now()): void {
+  if (Number.isFinite(startedAt) && startedAt > 0) {
+    ctx.pendingRequestStartedAt = startedAt;
+  }
+}
+
+export function beginPiModelRequest(ctx: PiTranslateContext): ModelRequestIdentity {
+  const identity = createModelRequestIdentity();
+  ctx.pendingModelRequest = ctx.pendingModelRequest === undefined ? identity : 'ambiguous';
+  return identity;
+}
+
 function applyUsage(
   ctx: PiTranslateContext,
   usage: PiUsage | undefined,
   model?: string,
   priceVariant?: 'standard' | 'priority',
+  observedRequestedAt?: number,
 ): void {
+  const identity = ctx.pendingModelRequest;
+  if (identity !== 'ambiguous') ctx.pendingModelRequest = undefined;
+  const dispatchedAt = ctx.pendingRequestStartedAt;
+  ctx.pendingRequestStartedAt = undefined;
+  const messageStartedAt = ctx.pendingMessageStartedAt.shift();
+  const requestedAt =
+    dispatchedAt ??
+    observedRequestedAt ??
+    (identity && identity !== 'ambiguous' ? identity.requestStartedAt : undefined) ??
+    messageStartedAt;
   if (!usage) return;
   const input = usage.input ?? 0;
   const output = usage.output ?? 0;
@@ -605,8 +646,12 @@ function applyUsage(
     cacheCreateTokens: cacheWrite,
     ...(typeof cost === 'number' && Number.isFinite(cost) ? { costUsd: cost } : {}),
     ...(priceVariant ? { priceVariant } : {}),
+    ...(requestedAt !== undefined && Number.isFinite(requestedAt) && requestedAt > 0
+      ? { requestedAt }
+      : {}),
   });
   ctx.usageReceipts.push({ ...ctx.turnUsageSegments.at(-1)!, recordedAt: Date.now() });
+  if (identity && identity !== 'ambiguous') ctx.turnUsageSegments.at(-1)![MODEL_REQUEST_USAGE] = identity;
 }
 
 export function piTurnUsageOf(ctx: PiTranslateContext) {
@@ -693,7 +738,7 @@ function applyDelegatedUsage(
       ctx.turnCacheWrite += segment.cacheWrite;
       ctx.costUsd += segment.cost;
       ctx.requestUsageTracker.ingest({ model: segment.model, inputTokens: segment.input, outputTokens: segment.output, cacheReadTokens: segment.cacheRead, cacheCreateTokens: segment.cacheWrite });
-      ctx.turnUsageSegments.push({
+      const childSegment = {
         id: `pi-child:${identity}`,
         ...(segment.model ? { model: segment.model } : {}),
         inputTokens: segment.input,
@@ -701,8 +746,12 @@ function applyDelegatedUsage(
         cacheReadTokens: segment.cacheRead,
         cacheCreateTokens: segment.cacheWrite,
         ...(segment.cost > 0 ? { costUsd: segment.cost } : {}),
-      });
-      ctx.usageReceipts.push({ ...ctx.turnUsageSegments.at(-1)!, recordedAt: Date.now() });
+        ...(segment.requestedAt !== undefined && Number.isFinite(segment.requestedAt) && segment.requestedAt > 0
+          ? { requestedAt: segment.requestedAt }
+          : {}),
+      };
+      ctx.usageReceipts.push({ ...childSegment, recordedAt: Date.now() });
+      ctx.turnUsageSegments.push({ ...childSegment, ...piSubagentUsage(taskId, segment.id, true) });
       if (segment.output > 0) ctx.generationTimingReliable = false;
     }
     return;
@@ -782,12 +831,14 @@ function isPiConcurrencyLimit(message: string): boolean {
     && !matchesDeterministicUsageExhaustionText(message);
 }
 
-function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
+function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
+  const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
+    ? UPSTREAM_OVERLOAD_REASON : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
   return {
     message: redactedError,
     sdkError: redactedError,
@@ -804,7 +855,7 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
           ? { reason: UNSUPPORTED_REQUEST_OPTION_REASON }
           : isStreamInterruptedErrorMessage(redactedError) || isPiAbortedRequest(redactedError)
             ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
-            : {}),
+            : fallbackReason ? { reason: fallbackReason } : {}),
   };
 }
 
@@ -920,6 +971,7 @@ function translatePiEventInternal(
       return;
     }
     case 'agent_start': {
+      ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
       if (ctx.isStreaming && !ctx.turnSettled && !ctx.terminalAssistantErrorEmitted
           && ctx.pendingHostTurnStartToken === null) {
@@ -927,6 +979,8 @@ function translatePiEventInternal(
         ctx.finalAssistantText = '';
         ctx.finalAssistantStopReason = null;
         ctx.pendingPriceVariants = [];
+        ctx.pendingRequestStartedAt = undefined;
+        ctx.pendingMessageStartedAt = [];
         return;
       }
       ctx.turnGeneration += 1;
@@ -954,6 +1008,8 @@ function translatePiEventInternal(
       ctx.turnUsageSegmentsComplete = true;
       ctx.turnUsageSegmentSeq = 0;
       ctx.pendingPriceVariants = [];
+      ctx.pendingRequestStartedAt = undefined;
+      ctx.pendingMessageStartedAt = [];
       ctx.turnSettled = false;
       ctx.usageSettlementId = randomUUID();
       ctx.usageReceipts = [];
@@ -974,6 +1030,7 @@ function translatePiEventInternal(
       ctx.toolNamesByCallId.clear();
       ctx.pendingWorkerDispatches.clear();
       ctx.workerDispatched = false;
+      ctx.worktreeRequest = undefined;
       ctx.streamStopTokenByIndex.clear();
       ctx.streamPhase = null;
       if (!ctx.turnStartPhraseActive) pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
@@ -981,6 +1038,8 @@ function translatePiEventInternal(
     }
 
     case 'turn_start':
+      ctx.pendingModelRequest = undefined;
+      ctx.pendingRequestStartedAt = undefined;
       ctx.replyPhase = null;
       return;
 
@@ -999,6 +1058,11 @@ function translatePiEventInternal(
       }
       const bridgedPriceVariant = priceVariantFromServiceTier(message?.usage?.service_tier);
       ctx.pendingPriceVariants.push(bridgedPriceVariant ?? ctx.getPriceVariant?.() ?? 'standard');
+      const messageStartedAt =
+        typeof message?.timestamp === 'number' && Number.isFinite(message.timestamp) && message.timestamp > 0
+          ? message.timestamp
+          : Date.now();
+      ctx.pendingMessageStartedAt.push(messageStartedAt);
       startPiGenerationHeartbeat(ctx);
       ctx.streamPhase = null;
       const requestStartStatus = ctx.deferredStatusText ?? ctx.lastRunningStatus;
@@ -1036,7 +1100,14 @@ function translatePiEventInternal(
       });
       const priceVariant =
         (typeof observed === 'object' ? observed.priceVariant : observed) ?? pendingPriceVariant ?? reportedPriceVariant ?? ctx.getPriceVariant?.() ?? 'standard';
-      applyUsage(ctx, message.usage, message.model || (typeof observed === 'object' ? observed.model : undefined), priceVariant);
+      const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
+      applyUsage(
+        ctx,
+        message.usage,
+        message.model || (typeof observed === 'object' ? observed.model : undefined),
+        priceVariant,
+        observedRequestedAt,
+      );
       publishUsageReceipts(queue, ctx);
       const hadGenerationHeartbeat = ctx.generationHeartbeatAt > 0;
       samplePiGenerationHeartbeat(ctx);
@@ -1072,11 +1143,7 @@ function translatePiEventInternal(
         && isPiTransientAssistantFailure(message);
       if (transientAssistantFailure) {
         const rawError = message.errorMessage?.trim() || fullText.trim() || 'Pi agent request failed';
-        ctx.pendingAssistantError = piAssistantErrorOf(rawError);
-        if (message.api === 'openai-responses' && !ctx.pendingAssistantError.reason
-          && isPiConcurrencyLimit(message.errorMessage ?? '')) {
-          ctx.pendingAssistantError.reason = UPSTREAM_OVERLOAD_REASON;
-        }
+        ctx.pendingAssistantError = piAssistantErrorOf(rawError, message.api);
         if (ctx.pendingAssistantError.reason === UNSUPPORTED_REQUEST_OPTION_REASON) {
           const receipt = ctx.getCacheCompatibility?.();
           if (receipt) ctx.pendingAssistantError.piCacheCompatibility = { ...receipt };
@@ -1315,6 +1382,8 @@ function translatePiEventInternal(
 
     case 'agent_settled': {
       if (ctx.turnSettled) return;
+      const request = ctx.worktreeRequest;
+      const worktreeRequested = request?.requested && request.snapshot && !request.snapshot.activated;
       settlePiRun(ctx);
       const calibratedElapsedMs = ctx.tokenSpeed.snapshot()?.elapsedMs;
       const generationTrace = ctx.tokenSpeed.trace();
@@ -1378,6 +1447,7 @@ function translatePiEventInternal(
       }
       const silentStop = outcome === 'completed'
         && !ctx.workerDispatched
+        && !worktreeRequested
         && !hostAbortRequested
         && !safetyRefusalStopped
         && pendingAssistantError === null
@@ -1407,9 +1477,12 @@ function translatePiEventInternal(
     }
 
     case 'auto_retry_start': {
+      ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
       ctx.tokenSpeed.pause();
       ctx.pendingPriceVariants = [];
+      ctx.pendingRequestStartedAt = undefined;
+      ctx.pendingMessageStartedAt = [];
       if (isCurrentTurnHostAbortRequested(ctx)) return;
       const progress = modelRetryCounts(event.attempt, event.maxAttempts);
       const sdkError = typeof event.errorMessage === 'string' ? redactSensitiveText(event.errorMessage) : undefined;
@@ -1469,10 +1542,10 @@ function translatePiEventInternal(
       ctx.terminalAssistantErrorEmitted = true;
       applyRejectedContext(ctx, finalError);
       if (finalError.reason === UPSTREAM_OVERLOAD_REASON) delete finalError.reason;
-      if (!finalError.reason && isTlsCertificateError(finalError.message)) {
+      if ((!finalError.reason || finalError.reason === 'upstream-http-error') && isTlsCertificateError(finalError.message)) {
         finalError.reason = TLS_CERTIFICATE_ERROR_REASON;
       }
-      const exhaustedReason = !finalError.reason && isNetworkishErrorMessage(finalError.message)
+      const exhaustedReason = (!finalError.reason || finalError.reason === 'upstream-http-error') && isNetworkishErrorMessage(finalError.message)
         ? PI_GATEWAY_DROP_REASON
         : undefined;
       queue.push({

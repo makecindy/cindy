@@ -1,9 +1,13 @@
+import { isSearchableSession } from '@cindy/maker-shared/session-identity';
+import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { matchesPluginSessionSource, parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_SESSION_SOURCE_SQL } from './sessionQueries.js';
 import { normalizeTaskTags } from '@cindy/maker-shared';
-import { matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
-import { and, desc, eq, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { conversationSearchStatusScope, matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
+import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
+import { directRoomSourceId } from '../companion-cloud/directRoom.js';
+import { COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
 
 import type {
   ConversationSearchAgentFilter,
@@ -27,8 +31,16 @@ import { getDbClient } from './client/current.js';
 import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion.js';
 import { botProfiles, botSessionLinks, messages, projectAliases, sessions, sessionTaskTags, taskTags } from './schema.js';
 import { prepareChatHistorySearch } from './chatHistorySearch.js';
+import { projectStoredMessageContent } from './mapper.js';
 import { normalizeDbEngineKind } from '../../shared/agentKindConversion.js';
-import { buildMessagesFtsMatch, visibleTextMatchesMessagesFtsQuery } from './chatHistorySearch.pure.js';
+import {
+  buildExplicitAllTokensMessagesFtsMatch,
+  buildExplicitFallbackMessagesFtsMatch,
+  buildExplicitMessagesFtsMatch,
+  classifyVisibleFtsMatchTier,
+  isSingleUnderscoreIdentifier,
+  visibleTextMatchesMessagesFtsQuery,
+} from './chatHistorySearch.pure.js';
 import {
   collectContentHitsUntilUniqueSessions,
   fuzzyTitleMatch,
@@ -44,6 +56,8 @@ const CONTENT_MAX_PAGES = 3;
 const CONTENT_POOL_LIMIT = CONTENT_PAGE_LIMIT * CONTENT_MAX_PAGES;
 const EXPLICIT_CONTENT_PAGE_LIMIT = 200;
 const EXPLICIT_CONTENT_MAX_PAGES = 5;
+const EXACT_MATCH_SCORE_BOOST = 200;
+const ALL_TOKENS_SCORE_BOOST = 50;
 const SEARCH_ROLES = ['user', 'assistant', 'ask_user', 'plan_review'] as const;
 const ACTIVE_STATUSES = ['active'] as const;
 const VISIBLE_STATUSES = ['active', 'archived'] as const;
@@ -60,8 +74,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 type SessionRow = Pick<typeof sessions.$inferSelect,
   | 'id' | 'title' | 'workingDir' | 'projectDir' | 'workspaceKind' | 'remoteHostId'
-  | 'agentKind' | 'status' | 'source' | 'orcaRole' | 'parentSessionId'
-  | 'userSendAt' | 'updatedAt' | 'createdAt' | 'pinnedAt'
+  | 'agentKind' | 'status' | 'source' | 'orcaRole' | 'orcaRemoteLead' | 'parentSessionId'
+  | 'userSendAt' | 'updatedAt' | 'createdAt' | 'pinnedAt' | 'clearedAt'
 > & {
   companionJson: string | null;
   pluginSessionJson: string | null;
@@ -71,10 +85,22 @@ type SessionRow = Pick<typeof sessions.$inferSelect,
   companionRole: typeof botSessionLinks.$inferSelect.role | null;
 };
 
+export interface CompanionCloudSearchHit {
+  teammateId: string;
+  messageId: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: number;
+}
+
 export interface ConversationSearchHostScope {
   sessionSources?: readonly SessionSource[] | null;
   remoteVisibleOnly?: boolean;
   readClient?: () => DbClient;
+  searchCloudCompanions?: (
+    botIds: readonly string[],
+    query: string,
+  ) => Promise<readonly CompanionCloudSearchHit[]>;
 }
 
 export async function searchConversations(
@@ -101,7 +127,10 @@ export async function searchConversations(
   const filters = normalizeFilters(request);
   const sessionSources = hostScope.sessionSources ?? null;
   const sortBy = normalizeSortBy(request.sortBy);
-  const skipVector = request.semanticMode === 'keyword' || parsedQuery.explicit;
+  const skipVector =
+    request.semanticMode === 'keyword' ||
+    parsedQuery.explicit ||
+    isSingleUnderscoreIdentifier(query);
   if (filters.sessionIds && filters.sessionIds.length === 0) {
     return {
       query,
@@ -141,6 +170,9 @@ export async function searchConversations(
       return row.pinnedAt != null || (key != null && pinned.has(key));
     });
   }
+  sessionRows = sessionRows.filter(row => isSearchableSession({
+    ...row, orcaRemoteLead: parseOrcaRemoteLead(row.orcaRemoteLead),
+  }, filters.status));
   if (sessionRows.length === 0) {
     return {
       query,
@@ -156,6 +188,22 @@ export async function searchConversations(
   );
   const allowedSessionIds = sessionRows.map((row) => row.id);
   const activityCutoff = cutoffForLastActivity(filters.lastActivity);
+  const cloudCandidateByBot = new Map<string, SessionRow>();
+  const botDirectSessionIds = new Map<string, string[]>();
+  for (const row of sessionRows) {
+    if (!row.companionId || row.companionStatus !== 'active') continue;
+    if (row.companionRole === 'canonical' && row.status === 'active') {
+      cloudCandidateByBot.set(row.companionId, row);
+    }
+    if (row.companionRole === 'canonical' || row.companionRole === 'history') {
+      const list = botDirectSessionIds.get(row.companionId) ?? [];
+      list.push(row.id);
+      botDirectSessionIds.set(row.companionId, list);
+    }
+  }
+  const cloudHitsPromise = hostScope.searchCloudCompanions && cloudCandidateByBot.size > 0
+    ? hostScope.searchCloudCompanions([...cloudCandidateByBot.keys()], literalQuery || query).catch(() => [])
+    : Promise.resolve<readonly CompanionCloudSearchHit[]>([]);
 
   const titleMatches = sessionRows
     .map((row, index) => {
@@ -186,46 +234,91 @@ export async function searchConversations(
     .sort((a, b) => b.score - a.score || activityMs(b.session) - activityMs(a.session) || a.index - b.index);
 
   if (parsedQuery.explicit) {
-    const hits: Array<{ session: ConversationSearchSessionSummary; hit: ConversationSearchContentHit }> = [];
-    const counts = new Map<string, number>();
-    const hasUnindexedAlternative = !parsedQuery.all
-      && parsedQuery.terms.some((term) => buildMessagesFtsMatch(term.text) === null);
-    const match = hasUnindexedAlternative ? null
-      : buildMessagesFtsMatch(literalQuery, parsedQuery.all ? 'AND' : 'OR');
-    let poolCapped = false;
-    for (let page = 0; page < EXPLICIT_CONTENT_MAX_PAGES; page++) {
-      const rows = await readClient().query<{
-        rowid: number; id: string; sessionId: string; clientId: string;
-        role: ConversationSearchContentHit['role']; content: string; agentMeta: string | null; createdAt: number;
-      }>(`SELECT m.rowid, m.id, m.session_id AS sessionId, m.client_id AS clientId,
-          m.role, m.content, m.agent_meta AS agentMeta, m.created_at AS createdAt
-          FROM messages m JOIN sessions s ON s.id = m.session_id
-          WHERE m.session_id IN (SELECT value FROM json_each(?))
-            AND m.rewind_at IS NULL AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
-            AND m.role IN ('user', 'assistant', 'ask_user', 'plan_review')
-            ${match ? 'AND m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?)' : ''}
-          ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?`, [
-            JSON.stringify(allowedSessionIds), ...(match ? [match] : []),
-            EXPLICIT_CONTENT_PAGE_LIMIT + 1, page * EXPLICIT_CONTENT_PAGE_LIMIT,
-          ]);
-      for (const row of rows.slice(0, EXPLICIT_CONTENT_PAGE_LIMIT)) {
-        const visible = visibleMessageTextForConversationSearch(row.role, row.content, row.agentMeta);
-        if (!matchExplicitConversationSearchText(visible, parsedQuery)) continue;
-        const count = counts.get(row.sessionId) ?? 0;
-        if (count >= 3) continue;
-        counts.set(row.sessionId, count + 1);
-        const preview = normalizeConversationContentPreview(row.role, row.content, literalQuery, 180, row.agentMeta);
-        hits.push({ session: sessionSummaries.get(row.sessionId)!, hit: {
-          messageId: row.id, messageClientId: row.clientId, role: row.role,
-          createdAt: new Date(row.createdAt).toISOString(), snippet: preview.snippet,
-          preview: preview.preview, score: 1, ftsRank: 1, vectorRank: null,
-        } });
+    type ExplicitHitEntry = {
+      createdAt: number;
+      id: string;
+      session: ConversationSearchSessionSummary;
+      hit: ConversationSearchContentHit;
+    };
+    const hitsBySession = new Map<string, ExplicitHitEntry[]>();
+    const seenMessageIds = new Set<string>();
+    const explicitJoin = parsedQuery.all ? 'AND' : 'OR';
+    const phraseMatch = buildExplicitMessagesFtsMatch(parsedQuery.terms, explicitJoin);
+    const allTokensMatch = buildExplicitAllTokensMessagesFtsMatch(parsedQuery.terms, explicitJoin);
+    const fallbackMatch = buildExplicitFallbackMessagesFtsMatch(parsedQuery.terms, explicitJoin);
+    const compareExplicitHits = (a: { createdAt: number; id: string }, b: { createdAt: number; id: string }) =>
+      b.createdAt - a.createdAt || b.id.localeCompare(a.id);
+    const scanExplicitMatches = async (match: string | null, maxPages: number): Promise<boolean> => {
+      let capped = false;
+      for (let page = 0; page < maxPages; page++) {
+        const rows = await readClient().query<{
+          rowid: number; id: string; sessionId: string; clientId: string;
+          role: ConversationSearchContentHit['role']; content: string; agentMeta: string | null; createdAt: number;
+        }>(`SELECT m.rowid, m.id, m.session_id AS sessionId, m.client_id AS clientId,
+            m.role, m.content, m.agent_meta AS agentMeta, m.created_at AS createdAt
+            FROM messages m JOIN sessions s ON s.id = m.session_id
+            WHERE m.session_id IN (SELECT value FROM json_each(?))
+              AND m.rewind_at IS NULL AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+              AND m.role IN ('user', 'assistant', 'ask_user', 'plan_review')
+              ${match ? 'AND m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?)' : ''}
+            ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?`, [
+              JSON.stringify(allowedSessionIds), ...(match ? [match] : []),
+              EXPLICIT_CONTENT_PAGE_LIMIT + 1, page * EXPLICIT_CONTENT_PAGE_LIMIT,
+            ]);
+        for (const row of rows.slice(0, EXPLICIT_CONTENT_PAGE_LIMIT)) {
+          if (seenMessageIds.has(row.id)) continue;
+          const bucket = hitsBySession.get(row.sessionId);
+          if (bucket && bucket.length >= 3 && compareExplicitHits(row, bucket[2]!) >= 0) continue;
+          const projectedContent = projectStoredMessageContent(row.role, row.content, row.clientId, row.agentMeta);
+          const visible = visibleMessageTextForConversationSearch(row.role, projectedContent, row.agentMeta);
+          if (!matchExplicitConversationSearchText(visible, parsedQuery)) continue;
+          seenMessageIds.add(row.id);
+          const preview = normalizeConversationContentPreview(row.role, projectedContent, query, 180, row.agentMeta);
+          const nextEntry: ExplicitHitEntry = {
+            createdAt: row.createdAt,
+            id: row.id,
+            session: sessionSummaries.get(row.sessionId)!,
+            hit: {
+              messageId: row.id, messageClientId: row.clientId, role: row.role,
+              createdAt: new Date(row.createdAt).toISOString(), snippet: preview.snippet,
+              preview: preview.preview, score: 1, ftsRank: 1, vectorRank: null,
+            },
+          };
+          const nextBucket = bucket ?? [];
+          nextBucket.push(nextEntry);
+          nextBucket.sort(compareExplicitHits);
+          if (nextBucket.length > 3) nextBucket.length = 3;
+          if (!bucket) hitsBySession.set(row.sessionId, nextBucket);
+        }
+        if (rows.length <= EXPLICIT_CONTENT_PAGE_LIMIT) break;
+        capped = page === maxPages - 1;
       }
-      if (rows.length <= EXPLICIT_CONTENT_PAGE_LIMIT) break;
-      poolCapped = page === EXPLICIT_CONTENT_MAX_PAGES - 1;
+      return capped;
+    };
+    const explicitMatches: Array<string | null> = phraseMatch === null
+      ? [null]
+      : [...new Set([phraseMatch, allTokensMatch, fallbackMatch].filter((match): match is string => match !== null))];
+    let poolCapped = false;
+    for (const match of explicitMatches) {
+      poolCapped = (await scanExplicitMatches(match, EXPLICIT_CONTENT_MAX_PAGES)) || poolCapped;
     }
+    const hits = [...hitsBySession.values()]
+      .flat()
+      .sort(compareExplicitHits)
+      .map(({ session, hit }) => ({ session, hit }));
+    const explicitCloudHits = await resolveCloudCompanionContentHits({
+      cloudHits: await cloudHitsPromise,
+      cloudCandidateByBot,
+      botDirectSessionIds,
+      sessionSummaries,
+      existingContentHits: hits,
+      readClient,
+      query,
+      parsedQuery,
+      explicit: true,
+    });
     const results = mergeConversationSearchResults({
-      titleMatches, contentHits: hits, limit, sortBy,
+      titleMatches, contentHits: [...hits, ...explicitCloudHits], limit, sortBy,
     });
     return { query, querySyntaxVersion: 1, results: await attachResultMetadata(results, readClient), vectorUsed: false, vectorSkipReason: null, poolCapped };
   }
@@ -266,6 +359,7 @@ export async function searchConversations(
         ? hit.ftsRank
         : null;
     if (ftsRank === null && hit.vectorRank === null) continue;
+    const scoreBoost = contentRelevanceScoreBoost(visibleText, query);
     contentHits.push({
       session,
       hit: {
@@ -275,14 +369,31 @@ export async function searchConversations(
         createdAt: new Date(hit.createdAt).toISOString(),
         snippet: preview.snippet,
         preview: preview.preview,
-        score: hit.score,
+        score: hit.score + scoreBoost,
         ftsRank,
         vectorRank: hit.vectorRank,
       },
     });
   }
 
-  const results = mergeConversationSearchResults({ titleMatches, contentHits, limit, sortBy });
+  const cloudContentHits = await resolveCloudCompanionContentHits({
+    cloudHits: await cloudHitsPromise,
+    cloudCandidateByBot,
+    botDirectSessionIds,
+    sessionSummaries,
+    existingContentHits: contentHits,
+    readClient,
+    query: literalQuery || query,
+    parsedQuery,
+    explicit: false,
+  });
+
+  const results = mergeConversationSearchResults({
+    titleMatches,
+    contentHits: [...contentHits, ...cloudContentHits],
+    limit,
+    sortBy,
+  });
 
   return {
     query,
@@ -291,6 +402,109 @@ export async function searchConversations(
     vectorSkipReason: content.vectorSkipReason,
     poolCapped: content.poolCapped,
   };
+}
+
+const DIRECT_CLIENT_PREFIX_START = 'chat-direct:';
+const DIRECT_CLIENT_PREFIX_END = 'chat-direct;';
+const CLOUD_SEARCH_HITS_PER_BOT = 3;
+const SQL_IN_CHUNK_SIZE = 400;
+
+function contentRelevanceScoreBoost(visibleText: string, query: string): number {
+  const tier = classifyVisibleFtsMatchTier(visibleText, query);
+  return tier === 3
+    ? EXACT_MATCH_SCORE_BOOST
+    : tier === 2
+      ? ALL_TOKENS_SCORE_BOOST
+      : 0;
+}
+
+async function resolveCloudCompanionContentHits(input: {
+  cloudHits: readonly CompanionCloudSearchHit[];
+  cloudCandidateByBot: ReadonlyMap<string, SessionRow>;
+  botDirectSessionIds: ReadonlyMap<string, string[]>;
+  sessionSummaries: ReadonlyMap<string, ConversationSearchSessionSummary>;
+  existingContentHits: ReadonlyArray<{ session: ConversationSearchSessionSummary; hit: ConversationSearchContentHit }>;
+  readClient: () => DbClient;
+  query: string;
+  parsedQuery: ReturnType<typeof parseConversationSearchQuery>;
+  explicit: boolean;
+}): Promise<Array<{ session: ConversationSearchSessionSummary; hit: ConversationSearchContentHit }>> {
+  if (input.cloudHits.length === 0) return [];
+  const hitsByBot = new Map<string, CompanionCloudSearchHit[]>();
+  for (const hit of input.cloudHits) {
+    const row = input.cloudCandidateByBot.get(hit.teammateId);
+    if (!row || (row.clearedAt !== null && hit.createdAt <= row.clearedAt)) continue;
+    if (input.explicit && !matchExplicitConversationSearchText(hit.text, input.parsedQuery)) continue;
+    (hitsByBot.get(hit.teammateId) ?? hitsByBot.set(hit.teammateId, []).get(hit.teammateId)!).push(hit);
+  }
+  if (hitsByBot.size === 0) return [];
+  const existingBySession = new Map<string, ConversationSearchContentHit[]>();
+  for (const item of input.existingContentHits) {
+    (existingBySession.get(item.session.id) ?? existingBySession.set(item.session.id, []).get(item.session.id)!).push(item.hit);
+  }
+  const db = input.readClient().drizzle;
+  const fields = { role: messages.role, createdAt: messages.createdAt, clientId: messages.clientId, rewindAt: messages.rewindAt };
+  const output: Array<{ session: ConversationSearchSessionSummary; hit: ConversationSearchContentHit }> = [];
+  for (const [botId, botHits] of hitsByBot) {
+    const canonicalRow = input.cloudCandidateByBot.get(botId);
+    const session = canonicalRow ? input.sessionSummaries.get(canonicalRow.id) : undefined;
+    if (!canonicalRow || !session) continue;
+    const directIds = input.botDirectSessionIds.get(botId) ?? [canonicalRow.id];
+    const knownIds = new Set<string>();
+    const presentKeys = new Set<string>();
+    const record = (role: string, createdAt: number, clientId: string, removed: boolean) => {
+      if (clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)) { knownIds.add(clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length)); return; }
+      const directId = directRoomSourceId(clientId);
+      if (directId) { knownIds.add(directId); if (!removed) return; }
+      if (removed) { presentKeys.add(`user:${createdAt}`); presentKeys.add(`assistant:${createdAt}`); }
+      else presentKeys.add(`${role}:${createdAt}`);
+    };
+    const recordRows = (rows: Array<{ role: string; createdAt: number; clientId: string; rewindAt: number | null }>) => {
+      for (const row of rows) record(row.role, row.createdAt, row.clientId, row.rewindAt !== null || row.role === 'message_tombstone');
+    };
+    for (const sid of directIds) {
+      for (const hit of existingBySession.get(sid) ?? []) {
+        const ms = Date.parse(hit.createdAt);
+        if (Number.isFinite(ms)) record(hit.role, ms, hit.messageClientId, false);
+      }
+    }
+    const timestamps = [...new Set(botHits.map((hit) => hit.createdAt))];
+    const cloudClientIds = [...new Set(botHits.map((hit) => `${COMPANION_HISTORY_CLIENT_PREFIX}${hit.messageId}`))];
+    for (let i = 0; i < timestamps.length; i += SQL_IN_CHUNK_SIZE) {
+      recordRows(await db.select(fields).from(messages).where(and(inArray(messages.sessionId, directIds),
+        inArray(messages.role, ['user', 'assistant', 'message_tombstone']), inArray(messages.createdAt, timestamps.slice(i, i + SQL_IN_CHUNK_SIZE)))).all());
+    }
+    for (let i = 0; i < cloudClientIds.length; i += SQL_IN_CHUNK_SIZE) {
+      recordRows(await db.select(fields).from(messages).where(and(inArray(messages.sessionId, directIds),
+        inArray(messages.clientId, cloudClientIds.slice(i, i + SQL_IN_CHUNK_SIZE)))).all());
+    }
+    recordRows(await db.select(fields).from(messages).where(and(inArray(messages.sessionId, directIds),
+      gte(messages.clientId, DIRECT_CLIENT_PREFIX_START), lt(messages.clientId, DIRECT_CLIENT_PREFIX_END))).all());
+    const seenCloudIds = new Set<string>();
+    let added = 0;
+    const rankedBotHits = botHits.map((hit) => {
+      const visibleText = visibleMessageTextForConversationSearch(hit.role, hit.text, null);
+      const boost = input.explicit ? 0 : contentRelevanceScoreBoost(visibleText, input.query);
+      return { hit, boost };
+    }).sort((a, b) => b.boost - a.boost || b.hit.createdAt - a.hit.createdAt);
+    for (const { hit, boost } of rankedBotHits) {
+      if (added >= CLOUD_SEARCH_HITS_PER_BOT) break;
+      if (seenCloudIds.has(hit.messageId)) continue;
+      seenCloudIds.add(hit.messageId);
+      if (knownIds.has(hit.messageId) || presentKeys.has(`${hit.role}:${hit.createdAt}`)) continue;
+      const preview = normalizeConversationContentPreview(hit.role, hit.text, input.query, 180, null);
+      output.push({
+        session,
+        hit: {
+          messageId: `cloud:${hit.messageId}`, messageClientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${hit.messageId}`,
+          role: hit.role, createdAt: new Date(hit.createdAt).toISOString(), snippet: preview.snippet, preview: preview.preview,
+          score: input.explicit ? 1 : 0.5 + boost, ftsRank: null, vectorRank: null,
+        },
+      });
+      added += 1;
+    }
+  }
+  return output;
 }
 
 async function searchContentUntilUniqueSessions({
@@ -327,6 +541,7 @@ async function searchContentUntilUniqueSessions({
     excludeCleared: true,
     sessionActivityFromMs: activityCutoff,
     skipVector,
+    filterVisibleConversationHits: true,
     ftsPoolLimit: CONTENT_POOL_LIMIT + 1,
     vectorPoolLimit: CONTENT_POOL_LIMIT + 1,
     fusePoolLimit: CONTENT_POOL_LIMIT,
@@ -351,22 +566,12 @@ interface NormalizedConversationSearchFilters {
 
 function normalizeFilters(request: ConversationSearchRequest): NormalizedConversationSearchFilters {
   const input = request.filters ?? {};
-  const status = normalizeStatusFilter(input.status, request.includeArchived);
+  const status = conversationSearchStatusScope(request);
   const agentKind = normalizeAgentFilter(input.agentKind);
   const lastActivity = normalizeLastActivity(input.lastActivity);
   const sessionIds = normalizeSessionIds(input.sessionIds);
   const workingDirs = normalizeWorkingDirs(input.workingDirs);
   return { status, agentKind, lastActivity, sessionIds, workingDirs, pluginSource: input.pluginSource };
-}
-
-function normalizeStatusFilter(
-  value: ConversationSearchFilters['status'],
-  includeArchived: boolean | undefined,
-): ConversationSearchStatusFilter {
-  if (value === 'active' || value === 'archived' || value === 'all') return value;
-  if (includeArchived === true) return 'all';
-  if (includeArchived === false) return 'active';
-  return 'all';
 }
 
 function normalizeAgentFilter(value: ConversationSearchFilters['agentKind']): ConversationSearchAgentFilter {
@@ -456,11 +661,13 @@ async function listSearchableSessions(
       workspaceKind: sessions.workspaceKind,
       remoteHostId: sessions.remoteHostId,
       pinnedAt: sessions.pinnedAt,
+      clearedAt: sessions.clearedAt,
       agentKind: sessions.agentKind,
       status: sessions.status,
       source: sessions.source,
       pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL,
       orcaRole: sessions.orcaRole,
+      orcaRemoteLead: sessions.orcaRemoteLead,
       parentSessionId: sessions.parentSessionId,
       userSendAt: sessions.userSendAt,
       updatedAt: sessions.updatedAt,

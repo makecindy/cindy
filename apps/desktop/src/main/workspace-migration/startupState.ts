@@ -1,3 +1,4 @@
+import { workspaceOwnerRoot } from './ownerRoot.js';
 import type {
   WorkspaceMigrationStartupPhase,
   WorkspaceMigrationStartupProgress,
@@ -90,7 +91,12 @@ export function beginWorkspaceMigrationStartupProgress(
 }
 
 export function getWorkspaceMigrationStartupProgress(ownerRoot?: string): WorkspaceMigrationStartupProgress | null {
-  return activeState && (ownerRoot === undefined || ownerRoot === activeOwnerRoot) ? { ...activeState } : null;
+  return activeState && (ownerRoot === undefined || workspaceOwnerRoot(ownerRoot) === activeOwnerRoot) ? { ...activeState } : null;
+}
+
+export function captureWorkspaceMigrationStartupReader(ownerRoot?: string): () => WorkspaceMigrationStartupProgress | null {
+  const captured = activeState;
+  return () => (captured && captured === activeState ? getWorkspaceMigrationStartupProgress(ownerRoot) : null);
 }
 
 export function subscribeWorkspaceMigrationStartupProgress(

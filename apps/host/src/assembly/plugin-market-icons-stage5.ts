@@ -24,7 +24,7 @@ function fields(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) invalid();
   return raw as Record<string, unknown>;
 }
-function serverRequest(raw: unknown) {
+export function parseServerIconRequest(raw: unknown) {
   const { sha256, variant, url, fetch } = fields(raw);
   if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256) ||
       (variant !== 'thumb' && variant !== 'full') ||
@@ -93,7 +93,7 @@ export function assemblePluginMarketIcons(options: {
     return {
       async 'plugin-market:cached-server-icon'(raw: unknown) {
         check();
-        const input = serverRequest(raw);
+        const input = parseServerIconRequest(raw);
         const source = options.storage;
         if (!source || (input.fetch && !options.guardedFetch)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Server icons unavailable');
         const storage = source(original.owner);

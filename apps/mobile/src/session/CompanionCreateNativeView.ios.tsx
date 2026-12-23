@@ -19,7 +19,7 @@ export function CompanionCreateNativeView(p: CompanionCreateNativeViewProps) {
     {p.loading ? <Section><ProgressView /></Section> : null}
     {p.hint ? <Section><Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>{p.hint}</Text></Section> : null}
     {p.deviceOptions && p.deviceOptions.length > 1 ? <Section>
-      <Picker label={t('session.new.selectDevice')} selection={p.deviceId ?? ''}
+      <Picker key={p.devicePickerRevision} label={t('session.new.selectDevice')} selection={p.deviceId ?? ''}
         onSelectionChange={next => p.onDeviceChange?.(String(next))}
         modifiers={[pickerStyle('menu'), disabled(p.busy || !!p.locked)]}
         testID="companionCreate.device">

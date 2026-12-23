@@ -470,7 +470,10 @@ export function useSyncedComposerDraft(
 
   const restorePendingText = useCallback((cached: SyncedComposerDraftCacheEntry) => {
     const scope = getOrCreateLocalDraftScope(localDraftScopeKey(cached.deviceId, cached.sessionKey));
-    pendingTextRef.current = scope.textEdit ??= { text: cached.text, updatedAt: cached.updatedAt, observedRevision: cached.revision };
+    if (!scope.textEdit || (cached.text !== scope.textEdit.text && cached.updatedAt > scope.textEdit.updatedAt)) {
+      scope.textEdit = { text: cached.text, updatedAt: cached.updatedAt, observedRevision: cached.revision };
+    }
+    pendingTextRef.current = scope.textEdit;
   }, []);
 
   const observeAttachmentReceipt = useCallback((

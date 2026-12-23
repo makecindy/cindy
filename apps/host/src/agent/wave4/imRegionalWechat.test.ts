@@ -11,12 +11,16 @@ import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserD
 import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { dataOwnerStorageKey } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
-import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../../../desktop/src/main/im/accountBoundary.js';
+import { createHostTelegramRuntime } from '../../telegram-runtime.js';
+import { createFakeMaker } from '../../test-support/input-queue-maker.mjs';
+import { createImRegionalControllers } from './imRegionalControllers.js';
+import { activateImAccountBoundary, captureImAccountGeneration, deactivateImAccountBoundary,
+  isImAccountGenerationCurrent, runInImAccountGeneration } from '../../../../desktop/src/main/im/accountBoundary.js';
 import { createRegionalOwnership } from '../../../../desktop/src/main/im/regionalOwnershipCore.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
-import { bindImRuntimePorts, type ImRuntimePorts } from '../../../../desktop/src/main/im/shared/runtimePorts.js';
+import { bindImRuntimePorts, readImRuntimePorts, type ImRuntimePorts } from '../../../../desktop/src/main/im/shared/runtimePorts.js';
 import { getImOrchestrator } from '../../../../desktop/src/main/im/shared/orchestrator.js';
 import { WechatTaskStore } from '../../../../desktop/src/main/im/wechat/taskStore.js';
 import { readWechatChannelSettings, writeWechatWorkingDir } from '../../../../desktop/src/main/im/wechat/channelSettings.js';
@@ -29,7 +33,7 @@ import { createImRegionalWechat } from './imRegionalWechat.js';
 
 const unused = (): never => { throw Error('Unexpected side effect'); };
 const webhook = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=invalid-fixture-only';
-async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle') {
+async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', together = false) {
   const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'regional-wx-')));
   const profile = join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global'), source = join(root, 'source');
   const old = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -38,7 +42,7 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle') {
   fs.mkdirSync(source);
   const state = { held: false, hold: 0, starts: 0, stops: 0, sends: 0, polls: 0, changes: 0,
     failStop: false, waitPoll: false, disabled: false, ownerPending: false, partitionBlocked: false,
-    connectionBlocked: false, after() {}, before() {} };
+    connectionBlocked: false, dispatches: [] as string[], after() {}, before() {} };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource: source, assertCurrent() {},
     verifyRetirement: async dir => ({ profile: dir, inventory: 'complete', writerPids: [],
@@ -99,11 +103,17 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle') {
     runtime.invoke(ctx, channel, args, id);
   const valid = () => !!checks.length && checks.every(check => check());
   const hold = () => { state.held = true; state.hold++; };
+  let pair: ReturnType<typeof createImRegionalControllers> | undefined;
+  let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | undefined;
   const cleanup: Array<() => void> = [];
   t.after(async () => {
     state.failStop = false;
     poll.resolve();
-    try { await runtime.retire(); } finally {
+    try {
+      await runtime.retire();
+      await pair?.dispose();
+      await telegram?.close();
+    } finally {
       activateImAccountBoundary();
       for (const fn of cleanup.reverse()) fn();
       occupancy.release();
@@ -159,16 +169,45 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle') {
     assert.ok(grant);
     const registered = new Set<unknown>();
     cleanup.push(bindImRuntimePorts({ translate: (k: string) => k,
-      sessionControl: { registerSwitchedSessionVendorOptionsResolver(handler: unknown) {
-        registered.add(handler);
-        return () => registered.delete(handler);
-      } },
+      sessionControl: {
+        async acquirePendingAgentSwitchForImSend(id: string) {
+          state.dispatches.push(id);
+          return () => {};
+        },
+        registerSwitchedSessionVendorOptionsResolver(handler: unknown) {
+          registered.add(handler);
+          return () => registered.delete(handler);
+        },
+      },
     } as unknown as ImRuntimePorts));
-    await runtime.start(grant, grant.claimStartup());
+    if (together) {
+      sql.exec(`CREATE TABLE im_bindings(channel TEXT, bot_context_id TEXT, user_id TEXT, scope_key TEXT,
+        target_session_id TEXT, attached_at INTEGER, attached_via_card_message_id TEXT)`);
+      pair = createImRegionalControllers({
+        identity: { ...identity, instance: 'host' }, profileDir: profile, lease: grant, credentials,
+        isPackaged: false, captureDocument: unused, sendToDocument: unused,
+        readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false,
+        assertProfileCurrent: lease.assertCurrent, assertWritable: lease.assertCurrent, profileHoldGeneration: () => state.hold,
+        attach: () => () => {}, media: undefined, files: undefined, personalChannelChanged: unused,
+        fetch: unused, stream: unused, socket: unused,
+      });
+      await pair.start();
+    }
+    await runtime.start(grant, pair ? grant.assertCurrent : grant.claimStartup());
     host.active(request, 'transfer', 2);
     assert.equal(registered.size, 1);
+    if (together) {
+      const snapshot = getCurrentDbClientSnapshot()!;
+      telegram = await createHostTelegramRuntime({
+        owner: snapshot, ownerRoot, ownerId: 'fixture', profileDir: profile, credentials,
+        isCurrent: () => getCurrentDbClientSnapshot() === snapshot, assertWritable: lease.assertCurrent,
+        maker: createFakeMaker(), input: { canSettleTurnControls: () => true, profileHoldGeneration: () => state.hold },
+        selection: { imSessionControl: { registerSwitchedSessionVendorOptionsResolver: () => () => {} } },
+        publish() {}, fetch: unused, discordMakeRequest: unused, createFeishuIm: unused,
+      } as unknown as Parameters<typeof createHostTelegramRuntime>[0]);
+    }
   }
-  return { valid, lease, ctx, runtime, invoke, hold, state, retireDoc, ownerRoot, dbPath, poll, aborted };
+  return { telegram, pair, valid, lease, ctx, runtime, invoke, hold, state, retireDoc, ownerRoot, dbPath, poll, aborted };
 }
 
 test('regional notification cold reads never create a member database or launch polling', async t => {
@@ -337,4 +376,89 @@ test('regional retire still fences remote stop when owner, partition, or lease c
   await f.runtime.retire();
   f.runtime.assertDrained();
   assert.deepEqual([f.state.starts, f.state.stops], [1, 1]);
+});
+
+test('Telegram and both regional runtimes keep the same admitted turns until the last release', async t => {
+  deactivateImAccountBoundary();
+  const { telegram, pair, runtime, invoke } = await setup(t, 'idle', true);
+  assert.ok(telegram && pair);
+  const token = captureImAccountGeneration();
+  assert.ok(token !== null);
+  assert.ok(getImOrchestrator('wechat')?.turnRunner);
+  await telegram.start();
+  assert.equal(captureImAccountGeneration(), token);
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const turn = runInImAccountGeneration(token, async () => {
+    entered.resolve();
+    await resume.promise;
+    return isImAccountGenerationCurrent(token);
+  });
+  await entered.promise;
+  telegram.stopIngress();
+  const paused = telegram.pause();
+  resume.resolve();
+  assert.equal(await turn, true);
+  await paused;
+  await pair.dispose();
+  assert.equal(captureImAccountGeneration(), token);
+  await invoke('wechatBot:get-state');
+  await telegram.start();
+  await runtime.retire();
+  assert.equal(captureImAccountGeneration(), token);
+  await telegram.close();
+  assert.equal(captureImAccountGeneration(), null);
+});
+
+test('WeChat alone admits turns and loses the generation as soon as retirement starts', async t => {
+  deactivateImAccountBoundary();
+  const f = await setup(t, 'bound');
+  const token = captureImAccountGeneration();
+  assert.ok(token !== null);
+  await runInImAccountGeneration(token, async () => assert.ok(getImOrchestrator('wechat')?.turnRunner));
+  const stopped = f.runtime.retire();
+  assert.equal(captureImAccountGeneration(), null);
+  await stopped;
+});
+
+test('an explicit account shutdown revokes WeChat even if the same owner reactivates', async t => {
+  const f = await setup(t);
+  const token = captureImAccountGeneration();
+  assert.ok(token !== null);
+  deactivateImAccountBoundary();
+  activateImAccountBoundary();
+  assert.equal(isImAccountGenerationCurrent(token), false);
+  await assert.rejects(f.invoke('wechatBot:get-state'));
+  await f.runtime.retire();
+  assert.notEqual(captureImAccountGeneration(), null);
+});
+
+test('closing Telegram directly leaves the active WeChat turn and polling lease intact', async t => {
+  const { telegram, pair, runtime, invoke, state } = await setup(t, 'bound', true);
+  assert.ok(telegram && pair);
+  await telegram.start();
+  await pair.dispose();
+  const token = captureImAccountGeneration();
+  assert.ok(token !== null);
+  await telegram.close();
+  assert.equal(isImAccountGenerationCurrent(token), true);
+  const status = await runInImAccountGeneration(token, () => invoke('wechatBot:get-state'));
+  assert.equal((status as { bound: boolean }).bound, true);
+  assert.deepEqual([state.starts, state.stops], [1, 0]);
+  const wechat = getImOrchestrator('wechat');
+  assert.ok(wechat);
+  const row = { id: 'wechat-task', agentKind: 'codex', workingDir: tmpdir(), model: 'fixture',
+    effort: '', permissionMode: 'ask', fastMode: false, sdkSessionId: null, providerId: null } as const;
+  wechat.repo.findActiveSession = async () => row;
+  wechat.repo.peekSessionById = async () => row;
+  const dispatched = await wechat.turnRunner.dispatchAgentTurn({
+    botContextId: 'bot', userId: 'user', userMessageId: 'next', text: 'hello', attachments: [],
+    queueMode: 'external', beforeProviderStart: unused, isInputCurrent: () => state.dispatches.length === 0,
+  });
+  assert.deepEqual(state.dispatches, [row.id]);
+  assert.deepEqual(dispatched, { kind: 'rejected', reason: 'aborted' });
+  await runtime.retire();
+  assert.throws(readImRuntimePorts, /IM runtime is not ready/);
+  assert.equal(captureImAccountGeneration(), null);
+  await telegram.start();
+  assert.equal(captureImAccountGeneration(), null);
 });

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { MEDIA_MIME, mediaDisplayName, telegramKind } from '../media.js';
+import { telegramMediaFields } from '../telegramMedia.js';
 import { BaseIM } from '../BaseIM.js';
 import { ConnectionBackoff, ConnectionRetry } from '../connectionRetry.js';
 import type { ChannelIM } from '../channelIM.js';
@@ -278,12 +280,51 @@ export type TelegramOutboundMediaKind =
 
 export interface TelegramOutboundMedia {
   kind: TelegramOutboundMediaKind;
+  assertCurrent?: () => void;
   absPath?: string;
   url?: string;
   fileId?: string;
   caption?: string;
   replyToMessageId?: string;
   disableNotification?: boolean;
+}
+
+async function uploadLocalMedia(
+  api: TelegramApiClient,
+  form: FormData,
+  absPath: string,
+  name: string,
+  requestedKind: TelegramOutboundMediaKind | 'auto',
+  assertCurrent?: () => void,
+): Promise<TgMessage> {
+  const bytes = await fs.promises.readFile(absPath);
+  if (!bytes.length || bytes.length > MAX_OUTBOUND_FILE_BYTES) throw new Error('INVALID_FILE_SIZE');
+  const mime = MEDIA_MIME[path.extname(absPath).toLowerCase()] ?? 'application/octet-stream';
+  const kind = requestedKind === 'auto' ? telegramKind(mime, bytes)
+    : requestedKind === 'photo' && mime === 'image/gif' ? 'animation' : requestedKind;
+  const photo = kind === 'photo' && bytes.length <= 10 * 1024 * 1024;
+  const spec = TELEGRAM_OUTBOUND_MEDIA[kind === 'photo' && !photo ? 'document' : kind];
+  const mp4 = kind === 'video' && path.extname(absPath).toLowerCase() === '.mp4';
+  const fields = telegramMediaFields(kind, bytes);
+  for (const [key, value] of Object.entries(fields)) form.set(key, value);
+  const file = new Blob([bytes], { type: mime });
+  form.set(spec.field, file, name);
+  assertCurrent?.();
+  try {
+    return await api.callForm<TgMessage>(spec.method, form);
+  } catch (err) {
+    if (!(err instanceof TelegramApiError) || err.errorCode !== 400) throw err;
+    const rejectedVideo = mp4 && /VIDEO_CONTENT_TYPE_INVALID|VIDEO_FILE_INVALID|failed to process (?:the )?video/i.test(err.message);
+    const rejectedPhoto = photo && /PHOTO_INVALID_DIMENSIONS|IMAGE_PROCESS_FAILED|PHOTO_EXT_INVALID|PHOTO_TOO_BIG/i.test(err.message);
+    const rejectedMedia = (kind === 'animation' || kind === 'audio' || kind === 'voice') &&
+      /(?:ANIMATION|AUDIO|VOICE|VIDEO|MEDIA)_(?:CONTENT_TYPE_INVALID|FILE_INVALID|INVALID)|failed to process (?:the )?(?:animation|audio|voice|video)/i.test(err.message);
+    if (!rejectedVideo && !rejectedPhoto && !rejectedMedia) throw err;
+    for (const key of Object.keys(fields)) form.delete(key);
+    assertCurrent?.();
+    form.delete(spec.field);
+    form.set('document', file, name);
+    return api.callForm<TgMessage>('sendDocument', form);
+  }
 }
 
 export interface TelegramConfigState {
@@ -1284,9 +1325,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       if (target.message_thread_id !== undefined) {
         form.set('message_thread_id', String(target.message_thread_id));
       }
-      const name = displayName ?? path.basename(absPath);
-      form.set('document', new Blob([fs.readFileSync(absPath)]), name);
-      const sent = await api.callForm<TgMessage>('sendDocument', form);
+      const name = mediaDisplayName(absPath, displayName ?? path.basename(absPath));
+      const sent = await uploadLocalMedia(api, form, absPath, name, 'auto');
       this.recordOwnEcho(userId, '', sent, [name]);
       return { ok: true, messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)) };
     } catch (err) {
@@ -1346,8 +1386,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       if (reply.reply_parameters) form.set('reply_parameters', JSON.stringify(reply.reply_parameters));
       if (input.disableNotification) form.set('disable_notification', 'true');
       if (caption && captionAllowed) form.set('caption', caption);
-      form.set(spec.field, new Blob([fs.readFileSync(input.absPath)]), path.basename(input.absPath));
-      sent = await api.callForm<TgMessage>(spec.method, form);
+      sent = await uploadLocalMedia(api, form, input.absPath, path.basename(input.absPath), input.kind, input.assertCurrent);
     } else {
       const source = input.url?.trim() || input.fileId?.trim();
       if (!source) throw new Error('NO_SOURCE');
@@ -1566,6 +1605,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       assertCommit?.();
       const timedOut = deadline.signal.aborted;
       if (timedOut) this.log.warn(`getMe timed out after ${CONNECT_HANDSHAKE_TIMEOUT_MS}ms`);
+      if (!timedOut && !(err instanceof TelegramApiError)) {
+        this.log.warn(`telegram getMe failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
       const webhookConfigured = err instanceof TelegramApiError && err.method === 'getWebhookInfo' && err.errorCode === 409;
       const status: IMStatus = webhookConfigured
         ? { kind: 'error', reason: 'webhook configured; remove it before enabling polling', code: 'provider-api' }
@@ -2234,7 +2276,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       const event: IMCardActionEvent = { channelName: 'telegram',
         senderId: m.chat.type === 'private' ? String(m.from.id) : this.resolveGroupLane(m),
         chatId: String(m.chat.id), messageId: encodeMessageId(String(m.chat.id), String(m.reply_to_message!.message_id)),
-        buttonId: 'question:reply', actorId: String(m.from.id), payload: { answerText: m.text },
+        buttonId: 'question:reply', actorId: String(m.from.id), actorIsOwner: String(m.from.id) === this.ownerUserId,
+        payload: { answerText: m.text },
       };
       for (const handler of this.cardActionHandlers) { try { handler(event); } catch { } }
       return;
@@ -2267,7 +2310,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         this.queueReplyTarget(String(m.from.id), String(m.message_id));
       }
       this.startTypingLoop(String(m.chat.id));
-      this.emitMessage(event);
+      this.emitMessage({ ...event, verifiedOwnerRespondentId: String(m.from.id) });
       return;
     }
 
@@ -2392,6 +2435,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
     answer();
     if (question) event.actorId = String(q.from.id);
+    event.actorIsOwner = String(q.from.id) === this.ownerUserId;
     for (const h of this.cardActionHandlers) {
       try {
         h(event);
@@ -2779,13 +2823,17 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
     if (pending.length === 1) {
       assertLive?.();
-      await this.sendSinglePhoto(chatId, pending[0], anchorReply);
+      await this.sendSinglePhoto(chatId, pending[0], anchorReply, assertLive);
       delivered += 1;
       report();
       return;
     }
-    for (let i = 0; i < pending.length; i += 10) {
-      const group = pending.slice(i, i + 10);
+    for (let i = 0; i < pending.length;) {
+      const start = i++;
+      if (!/\.gif$/i.test(pending[start])) {
+        while (i < pending.length && i - start < 10 && !/\.gif$/i.test(pending[i])) i++;
+      }
+      const group = pending.slice(start, i);
       assertLive?.();
       const outcome =
         group.length > 1 ? await this.sendPhotoAlbum(chatId, group, anchorReply) : 'rejected';
@@ -2797,7 +2845,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       if (outcome === 'rejected') {
         for (const absPath of group) {
           assertLive?.();
-          await this.sendSinglePhoto(chatId, absPath, anchorReply);
+          await this.sendSinglePhoto(chatId, absPath, anchorReply, assertLive);
           delivered += 1;
           report();
         }
@@ -2869,6 +2917,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     chatId: string,
     absPath: string,
     anchorReply?: { reply_parameters: { message_id: number; allow_sending_without_reply: true } },
+    assertLive?: () => void,
   ): Promise<void> {
     const api = this.api;
     if (!api) return;
@@ -2876,8 +2925,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       const form = new FormData();
       form.set('chat_id', chatId);
       if (anchorReply) form.set('reply_parameters', JSON.stringify(anchorReply.reply_parameters));
-      form.set('photo', new Blob([fs.readFileSync(absPath)]), path.basename(absPath));
-      await api.callForm('sendPhoto', form);
+      await uploadLocalMedia(api, form, absPath, path.basename(absPath), 'photo', assertLive);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.log.warn(`telegram image upload failed: ${msg}`);
@@ -2901,6 +2949,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         'media',
         JSON.stringify(absPaths.map((_, i) => ({ type: 'photo', media: `attach://photo${i}` }))),
       );
+      if (absPaths.some(file => fs.statSync(file).size > 10 * 1024 * 1024)) return 'rejected';
       absPaths.forEach((absPath, i) => {
         form.set(`photo${i}`, new Blob([fs.readFileSync(absPath)]), path.basename(absPath));
       });

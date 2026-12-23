@@ -23,10 +23,34 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 import {
   __clearMemoryScopeKeyCacheForTests,
+  findListedMemoryProject,
   resolveMemoryScopeKey,
   type GitProbe,
 } from './scope-resolver.js';
 import { buildMemoryScopeKey } from './storage.js';
+
+describe('findListedMemoryProject', () => {
+  const project = (scopeKey: string) => ({ kind: 'project' as const, scopeKey });
+
+  it('prefers an exact key and refuses ambiguous Windows aliases regardless of order', () => {
+    const first = project('C:\\Work\\Demo');
+    const second = project('c:\\work\\demo');
+    for (const scopes of [[first, second], [second, first]]) {
+      expect(findListedMemoryProject(scopes, first.scopeKey)).toBe(first);
+      expect(findListedMemoryProject(scopes, 'C:/WORK/Demo')).toBeUndefined();
+    }
+    expect(findListedMemoryProject([first], 'c:/work/demo/')).toBe(process.platform === 'win32' ? first : undefined);
+  });
+
+  it('keeps account, non-local and case-sensitive keys distinct', () => {
+    const remote = project('ssh:builder:/Repo');
+    const scopes = [{ kind: 'user' as const, scopeKey: 'user:account' }, remote, project('/Repo')];
+    expect(findListedMemoryProject(scopes, remote.scopeKey)).toBe(remote);
+    for (const key of [null, 'user:account', 'ssh:builder:/repo', 'ssh:other:/Repo', '/repo', 'bot:Repo']) {
+      expect(findListedMemoryProject(scopes, key)).toBeUndefined();
+    }
+  });
+});
 
 function gitAvailable(): boolean {
   try {

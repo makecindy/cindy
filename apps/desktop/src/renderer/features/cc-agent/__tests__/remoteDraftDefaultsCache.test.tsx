@@ -6,6 +6,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   applyPendingRemoteDraftPermission,
@@ -245,6 +246,24 @@ it('keeps initial errors retryable and does not remember an uninitialized host s
   const legacy = mount();
   await act(async () => legacy.rejectRead(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unsupported')));
   expect(legacy.state.remoteDraftState.status).toBe('ready');
+});
+
+it('settles shared-task host defaults from what this computer already knows without asking the host', async () => {
+  const peer = sharedTaskHostPeer('shared-task', 'host-device');
+  const unknown = mount(peer);
+  await act(async () => {});
+  unknown.reconnect();
+  await act(async () => {});
+  expect(unknown.state.remoteDraftState).toEqual({ status: 'error', value: null });
+  expect(unknown.invoke).not.toHaveBeenCalled();
+  rememberRemoteDraftDefaults(peer, 'codex', defaults('chosen'));
+  const cached = mount(peer);
+  await act(async () => {});
+  cached.reconnect();
+  await act(async () => {});
+  expect(cached.state.remoteDraftState).toEqual({ status: 'ready', value: defaults('chosen') });
+  expect(cached.invoke).not.toHaveBeenCalled();
+  forgetRemoteDraftDefaults(peer);
 });
 
 it('refreshes after relay reconnection without hiding the cached choice', async () => {

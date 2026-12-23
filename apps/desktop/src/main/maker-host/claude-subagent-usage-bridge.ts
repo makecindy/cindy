@@ -64,7 +64,11 @@ function requestUserTexts(body: Record<string, unknown>): string[] {
   return texts;
 }
 
-const COUNT_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const;
+const PROMPT_COUNT_FIELDS = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const;
+const COUNT_FIELDS = ['output_tokens', ...PROMPT_COUNT_FIELDS] as const;
+type ConfirmedPromptUsage = Partial<Record<typeof PROMPT_COUNT_FIELDS[number], number>> & {
+  cacheCreate1hTokens?: number;
+};
 type BillingUsage = Partial<Record<typeof COUNT_FIELDS[number], number>> & {
   cacheCreate1hTokens?: number;
   speed?: unknown;
@@ -75,7 +79,17 @@ function validCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function mergeBillingUsage(total: BillingUsage, usage: Record<string, unknown>): boolean {
+function hasFinalPromptSnapshot(usage: Record<string, unknown>): boolean {
+  return validCount(usage.input_tokens)
+    && validCount(usage.output_tokens)
+    && validCount(usage.cache_read_input_tokens);
+}
+
+function mergeBillingUsage(
+  total: BillingUsage,
+  usage: Record<string, unknown>,
+  confirmedPrompt?: ConfirmedPromptUsage,
+): boolean {
   for (const key of COUNT_FIELDS) {
     const count = usage[key];
     if (count === undefined) continue;
@@ -90,9 +104,39 @@ function mergeBillingUsage(total: BillingUsage, usage: Record<string, unknown>):
       total.cacheCreate1hTokens = Math.max(total.cacheCreate1hTokens ?? 0, count);
     }
   }
+  if (confirmedPrompt) {
+    for (const key of PROMPT_COUNT_FIELDS) {
+      const count = usage[key];
+      if (validCount(count)) confirmedPrompt[key] = Math.max(confirmedPrompt[key] ?? 0, count);
+    }
+    if (isPlainObject(usage.cache_creation)) {
+      const count = usage.cache_creation.ephemeral_1h_input_tokens;
+      if (validCount(count)) {
+        confirmedPrompt.cacheCreate1hTokens = Math.max(confirmedPrompt.cacheCreate1hTokens ?? 0, count);
+      }
+    }
+  }
   total.speed = usage.speed ?? total.speed;
   total.tier = usage.service_tier ?? total.tier;
   return true;
+}
+
+function resolveBillingUsage(
+  total: BillingUsage,
+  confirmedPrompt: ConfirmedPromptUsage,
+): BillingUsage {
+  const resolved: BillingUsage = { ...total, ...confirmedPrompt };
+  if (
+    confirmedPrompt.cacheCreate1hTokens === undefined &&
+    confirmedPrompt.cache_creation_input_tokens !== undefined &&
+    resolved.cacheCreate1hTokens !== undefined
+  ) {
+    resolved.cacheCreate1hTokens = Math.min(
+      resolved.cacheCreate1hTokens,
+      confirmedPrompt.cache_creation_input_tokens,
+    );
+  }
+  return resolved;
 }
 
 type BillingReceipt = NonNullable<ClaudeSubagentTaskUsage['billing']>['segments'][number];
@@ -100,6 +144,7 @@ interface BillingReservation {
   segments: BillingReceipt[];
   requestedFast: boolean;
   reservedAt: number;
+  requestedAt: number;
   parentToolUseId?: string;
 }
 
@@ -108,7 +153,7 @@ function recordBillingSegment(
   message: Record<string, unknown> | null,
   usage: BillingUsage,
 ): void {
-  const { segments, reservedAt, parentToolUseId, requestedFast } = reservation;
+  const { segments, reservedAt, requestedAt, parentToolUseId, requestedFast } = reservation;
   if (!message || typeof message.id !== 'string' || !message.id ||
       typeof message.model !== 'string' || !message.model.trim() ||
       usage.input_tokens === undefined || usage.output_tokens === undefined) return;
@@ -122,7 +167,7 @@ function recordBillingSegment(
   const id = message.id;
   if (segments.length >= MAX_SEGMENTS_PER_TASK) return;
   segments.push({
-    reservedAt, parentToolUseId, id, model: message.model, modelConfirmed: true,
+    reservedAt, requestedAt, parentToolUseId, id, model: message.model, modelConfirmed: true,
     complete: usage.cache_read_input_tokens !== undefined && usage.cache_creation_input_tokens !== undefined,
     priceVariant: speed === 'fast' || tier === 'priority' ? 'priority' : tier === 'batch' ? 'batch' : 'standard',
     inputTokens: usage.input_tokens, outputTokens: usage.output_tokens,
@@ -236,10 +281,16 @@ export class ClaudeSubagentUsageBridge {
     this.reservations.set(reqId, {
       taskId,
       billing: segments && (body.speed == null || body.speed === 'standard' || body.speed === 'fast')
-        ? { segments, requestedFast: body.speed === 'fast', reservedAt: performance.now(), parentToolUseId: selected?.parentToolUseId }
+        ? { segments, requestedFast: body.speed === 'fast', reservedAt: performance.now(), requestedAt: Date.now(), parentToolUseId: selected?.parentToolUseId }
         : undefined,
     });
     return taskId;
+  }
+
+  markDispatched(reqId: number, dispatchedAt: number = Date.now()): void {
+    const billing = this.reservations.get(reqId)?.billing;
+    if (!billing || !Number.isFinite(dispatchedAt) || dispatchedAt <= 0) return;
+    billing.requestedAt = dispatchedAt;
   }
 
   billingForRequest(reqId: number) {
@@ -346,6 +397,7 @@ export function createClaudeSubagentUsageResponseObserver(
 
     let message: Record<string, unknown> | null = null;
     let billingUsage: BillingUsage = {};
+    let confirmedPrompt: ConfirmedPromptUsage = {};
     let sawInputStart = false;
     let sawOutputUpdate = false;
     let responseError = false;
@@ -383,6 +435,7 @@ export function createClaudeSubagentUsageResponseObserver(
         if (!message || message.id !== start?.id) {
           message = start;
           billingUsage = {};
+          confirmedPrompt = {};
           sawInputStart = false;
           sawOutputUpdate = false;
         } else if (!message.model && start?.model) {
@@ -397,7 +450,11 @@ export function createClaudeSubagentUsageResponseObserver(
           : null;
       if (usage) {
         if (billing && (data.type === 'message_start' || data.type === 'message_delta')) {
-          if (!mergeBillingUsage(billingUsage, usage)) responseError = true;
+          const finalPrompt = data.type === 'message_delta' && hasFinalPromptSnapshot(usage);
+          if (!mergeBillingUsage(billingUsage, usage, finalPrompt ? confirmedPrompt : undefined)) {
+            responseError = true;
+          }
+          if (finalPrompt && message) sawInputStart = true;
           if (data.type === 'message_delta' && validCount(usage.output_tokens)) sawOutputUpdate = true;
         }
         const inputTokens = numberField(usage, 'input_tokens')
@@ -449,7 +506,7 @@ export function createClaudeSubagentUsageResponseObserver(
       }
       commitCardUsage();
       if (billing && (isJson || cycleStopped) && sawInputStart && sawOutputUpdate && !responseError) {
-        recordBillingSegment(billing, message, billingUsage);
+        recordBillingSegment(billing, message, resolveBillingUsage(billingUsage, confirmedPrompt));
       }
       done = true;
       bridge.releaseActiveTask(taskId);

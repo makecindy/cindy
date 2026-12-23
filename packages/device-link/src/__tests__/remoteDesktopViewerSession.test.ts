@@ -4,9 +4,18 @@ import {
   handoffWindowCapabilities,
   liveScreenCapabilities,
   remoteDesktopFailureKey,
+  remoteDesktopRequiresEncryption,
   type DesktopViewerRequest,
 } from "../remoteDesktopViewerSession";
 import type { RemoteDesktopCapabilities, RemoteDesktopRequest } from "../remoteDesktop";
+
+it("keeps transport refusals separate from version and permission failures", () => {
+  expect(remoteDesktopRequiresEncryption("CHANNEL_NOT_ALLOWED", "Encrypted transport required")).toBe(true);
+  expect(remoteDesktopRequiresEncryption("ACCESS_REVOKED", "Encrypted transport required")).toBe(false);
+  expect(remoteDesktopRequiresEncryption("CHANNEL_NOT_ALLOWED", "unknown channel")).toBe(false);
+  expect(remoteDesktopFailureKey("DESKTOP_ENCRYPTION_REQUIRED")).toBe("encryptionRequired");
+  expect(remoteDesktopFailureKey("CHANNEL_NOT_ALLOWED")).toBe("upgrade");
+});
 
 it.each([handoffWindowCapabilities, liveScreenCapabilities])(
   "keeps regional ICE in the restricted media capability projection %p",
@@ -44,6 +53,17 @@ function fixture() {
     session: new RemoteDesktopViewerSession(request as DesktopViewerRequest),
   };
 }
+it("numbers duplicate monitor labels from older hosts and respects the selected id", async () => {
+  const { request, session } = fixture();
+  const display = { id: "a", name: "DELL", width: 2560, height: 1440 };
+  const displays = [display, { ...display, id: "b" }, { ...display, id: "c", name: "DELL (2)" }];
+  request.mockResolvedValueOnce({ ...caps, displays });
+  const { caps: received } = await session.connect({ isCurrent: () => true, displayId: "b" });
+  expect(received.displays.map(d => d.name)).toEqual(["DELL (1)", "DELL (3)", "DELL (2)"]);
+  expect(displays.map(d => d.name)).toEqual(["DELL", "DELL", "DELL (2)"]);
+  expect(request.mock.calls[1][0]).toMatchObject({ op: "start", displayId: "b" });
+});
+
 it("deduplicates channel and heartbeat hints and verifies display changes on the active lease", async () => {
   const { request, session } = fixture();
   const other = { id: "other", width: 1736, height: 1133 };
@@ -69,6 +89,23 @@ it("deduplicates channel and heartbeat hints and verifies display changes on the
   expect(lease.display).toEqual(other);
 });
 
+it("allows explicit switchDisplay on multiDisplay hosts without windowDisplay follow hints", async () => {
+  const { request, session } = fixture();
+  const other = { id: "other", name: "Right", width: 2560, height: 1440 };
+  request.mockResolvedValueOnce({ ...caps, multiDisplay: true, displays: [...caps.displays, other] });
+  const { lease } = await session.connect({ isCurrent: () => true });
+  await session.control(true);
+  expect(session.takeWindowDisplay({ id: other.id, serial: 1 })).toBeNull();
+  await expect(session.moveWindowHere()).resolves.toBe(false);
+  await expect(session.switchDisplay(other.id, 1)).resolves.toBeNull();
+  request.mockResolvedValueOnce({ lease: lease.lease, display: other, controlling: true, videoKept: true });
+  await expect(session.switchDisplay(other.id)).resolves.toMatchObject({
+    display: other,
+    videoKept: true,
+  });
+  expect(lease.display).toEqual(other);
+});
+
 it("never submits a new window operation on an older host", async () => {
   const { request, session } = fixture();
   await session.connect({ isCurrent: () => true });
@@ -77,7 +114,42 @@ it("never submits a new window operation on an older host", async () => {
   expect(session.takeWindowDisplay({ id: "other", serial: 1 })).toBeNull();
   await expect(session.moveWindowHere()).resolves.toBe(false);
   await expect(session.switchDisplay("other")).resolves.toBeNull();
+  await expect(session.switchInputSource()).resolves.toBe(false);
   expect(request).not.toHaveBeenCalled();
+});
+
+it("forwards switchInputSource only when advertised and preserves extended keys for handoff windows", async () => {
+  const { request, session } = fixture();
+  request.mockResolvedValueOnce({ ...caps, extendedKeys: true, switchInputSource: true });
+  await session.connect({ isCurrent: () => true });
+  await session.control(true);
+  request.mockResolvedValueOnce({ switched: true });
+  await expect(session.switchInputSource()).resolves.toBe(true);
+  expect(request).toHaveBeenLastCalledWith(
+    { op: "switchInputSource", lease: "lease" },
+    expect.any(Function),
+  );
+  const projected = handoffWindowCapabilities({
+    version: 1,
+    enabled: true,
+    platform: "darwin",
+    canControl: true,
+    displays: [],
+    extendedKeys: true,
+    switchInputSource: true,
+  });
+  expect(projected).toMatchObject({ extendedKeys: true, switchInputSource: true });
+  expect(
+    liveScreenCapabilities({
+      version: 1,
+      enabled: true,
+      platform: "darwin",
+      canControl: true,
+      displays: [],
+      extendedKeys: true,
+      switchInputSource: true,
+    }),
+  ).not.toHaveProperty("switchInputSource");
 });
 
 it("uses the same peer protocol for a normal start, explicit takeover and an older host", async () => {
@@ -482,4 +554,95 @@ it("says a device screen is off instead of retrying until it times out", () => {
   );
   expect(remoteDesktopFailureKey("DESKTOP_SCREEN_TIMEOUT")).toBeNull();
   expect(remoteDesktopFailureKey("DESKTOP_SCREEN_UNAVAILABLE")).toBeNull();
+});
+
+it("sends multiDisplay only when host advertises it and strictly enforces requireDisplay", async () => {
+  const multiCaps = {
+    ...caps,
+    multiDisplay: true as const,
+    displays: [
+      { id: "d1", name: "Main", width: 1920, height: 1080 },
+      { id: "d2", name: "Side", width: 1920, height: 1080 },
+    ],
+  };
+  const f = fixture();
+  f.request.mockResolvedValueOnce(multiCaps).mockResolvedValueOnce({
+    lease: "l2",
+    display: multiCaps.displays[1],
+    controlling: false,
+  });
+  await f.session.connect({
+    displayId: "d2",
+    requireDisplay: true,
+    multiDisplay: true,
+    isCurrent: () => true,
+  });
+  expect(f.request.mock.calls[1][0]).toEqual({
+    op: "start",
+    displayId: "d2",
+    multiDisplay: true,
+  });
+
+  const legacy = fixture();
+  legacy.request
+    .mockResolvedValueOnce({ ...multiCaps, multiDisplay: undefined })
+    .mockResolvedValueOnce({
+      lease: "l1",
+      display: multiCaps.displays[1],
+      controlling: false,
+    });
+  await legacy.session.connect({
+    displayId: "d2",
+    multiDisplay: true,
+    isCurrent: () => true,
+  });
+  expect(legacy.request.mock.calls[1][0]).toEqual({
+    op: "start",
+    displayId: "d2",
+  });
+
+  const missing = fixture();
+  missing.request.mockResolvedValueOnce(multiCaps);
+  await expect(
+    missing.session.connect({
+      displayId: "d3",
+      requireDisplay: true,
+      multiDisplay: true,
+      isCurrent: () => true,
+    }),
+  ).rejects.toThrow("DESKTOP_DISPLAY_MISSING");
+});
+
+it("returns null without sending switchDisplay on a protected privacyActive multiDisplay lease", async () => {
+  const winProtectedCaps = {
+    ...caps,
+    platform: "win32" as const,
+    canControl: true,
+    autoControl: true,
+    privacyScreen: true,
+    privacyScreenOnStart: true,
+    multiDisplay: true as const,
+    displays: [
+      { id: "d1", name: "Main", width: 1920, height: 1080 },
+      { id: "d2", name: "Side", width: 1920, height: 1080 },
+    ],
+  };
+  const f = fixture();
+  f.request.mockResolvedValueOnce(winProtectedCaps).mockResolvedValueOnce({
+    lease: "protected-lease",
+    display: winProtectedCaps.displays[0],
+    controlling: true,
+    privacyActive: true,
+  });
+  await f.session.connect({
+    displayId: "d1",
+    multiDisplay: true,
+    control: true,
+    requirePrivacy: () => true,
+    isCurrent: () => true,
+  });
+  f.request.mockClear();
+
+  await expect(f.session.switchDisplay("d2")).resolves.toBeNull();
+  expect(f.request).not.toHaveBeenCalled();
 });

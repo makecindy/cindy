@@ -1,4 +1,6 @@
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
 import { createLogger } from './logger';
@@ -66,6 +68,260 @@ const WINDOWS_SCAN_TIMEOUT_MS = 5000;
 const POSIX_PS_ARGS = ['-A', '-o', 'pid=,ppid=,command='];
 const POSIX_PS_TIMEOUT_MS = 1500;
 
+const TH32CS_SNAPPROCESS = 0x00000002;
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const PROCESS_COMMAND_LINE_INFORMATION = 60;
+const ERROR_NO_MORE_FILES = 18;
+const ERROR_INSUFFICIENT_BUFFER = 122;
+const INITIAL_COMMAND_LINE_BUFFER_BYTES = 8 * 1024;
+const MAX_COMMAND_LINE_BUFFER_BYTES = 1024 * 1024;
+const INITIAL_IMAGE_NAME_CHARS = 1024;
+const MAX_IMAGE_NAME_CHARS = 32 * 1024;
+const MAX_PATH_CHARS = 260;
+const NTSTATUS_BUFFER_TOO_SMALL = new Set([0xc0000004, 0xc0000023, 0x80000005]);
+
+export type Win32Handle = number | bigint;
+export type Win32NativeCall = (...args: unknown[]) => Win32Handle;
+
+export interface Win32NativeLibrary {
+  func(signature: string): Win32NativeCall;
+}
+
+export interface Win32KoffiBinding {
+  load(name: string): Win32NativeLibrary;
+  sizeof(type: string): number;
+  address?: (value: unknown) => number | bigint;
+}
+
+interface ProcessEntryLayout {
+  pointerSize: 4 | 8;
+  size: number;
+  pidOffset: number;
+  ppidOffset: number;
+  exeFileOffset: number;
+  exeFileEnd: number;
+  unicodeHeaderSize: number;
+  unicodeBufferOffset: number;
+}
+
+interface WindowsNativeClaudeApi {
+  layout: ProcessEntryLayout;
+  bufferAddress: ((value: unknown) => number | bigint) | null;
+  createToolhelp32Snapshot: Win32NativeCall;
+  process32FirstW: Win32NativeCall;
+  process32NextW: Win32NativeCall;
+  openProcess: Win32NativeCall;
+  queryFullProcessImageNameW: Win32NativeCall;
+  ntQueryInformationProcess: Win32NativeCall | null;
+  getLastError: Win32NativeCall;
+  closeHandle: Win32NativeCall;
+}
+
+export type WindowsNativeClaudeScanner = () => ProcessRow[] | null;
+
+let cachedWindowsNativeScanner: WindowsNativeClaudeScanner | null | undefined;
+let windowsNativeScannerOverride: WindowsNativeClaudeScanner | null = null;
+
+function isInvalidWin32Handle(handle: Win32Handle): boolean {
+  const value = typeof handle === 'bigint' ? handle : BigInt(handle);
+  return value === 0n || value === -1n || value === 0xffffffffn || value === 0xffffffffffffffffn;
+}
+
+function getProcessEntryLayout(pointerSize: 4 | 8): ProcessEntryLayout {
+  if (pointerSize === 4) {
+    return {
+      pointerSize: 4,
+      size: 556,
+      pidOffset: 8,
+      ppidOffset: 24,
+      exeFileOffset: 36,
+      exeFileEnd: 36 + MAX_PATH_CHARS * 2,
+      unicodeHeaderSize: 8,
+      unicodeBufferOffset: 4,
+    };
+  }
+  return {
+    pointerSize: 8,
+    size: 568,
+    pidOffset: 8,
+    ppidOffset: 32,
+    exeFileOffset: 44,
+    exeFileEnd: 44 + MAX_PATH_CHARS * 2,
+    unicodeHeaderSize: 16,
+    unicodeBufferOffset: 8,
+  };
+}
+
+function normalizeWindowsCommandLine(raw: string): string {
+  return raw.replace(/\0+$/, '').replace(/\r|\n/g, ' ').trim();
+}
+
+function readProcessCommandLineNative(api: WindowsNativeClaudeApi, handle: Win32Handle): string {
+  if (api.ntQueryInformationProcess && api.bufferAddress) {
+    let bufferSize = INITIAL_COMMAND_LINE_BUFFER_BYTES;
+    const returnLength = Buffer.alloc(4);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const buffer = Buffer.alloc(bufferSize);
+      const status = Number(
+        api.ntQueryInformationProcess(
+          handle,
+          PROCESS_COMMAND_LINE_INFORMATION,
+          buffer,
+          buffer.length,
+          returnLength,
+        ),
+      );
+      if (status >= 0) {
+        const byteLength = buffer.readUInt16LE(0);
+        if (byteLength > 0) {
+          const ptr =
+            api.layout.pointerSize === 4
+              ? BigInt(buffer.readUInt32LE(api.layout.unicodeBufferOffset))
+              : buffer.readBigUInt64LE(api.layout.unicodeBufferOffset);
+          const base = BigInt(api.bufferAddress(buffer));
+          const offset = Number(ptr - base);
+          if (
+            Number.isSafeInteger(offset) &&
+            offset >= api.layout.unicodeHeaderSize &&
+            offset + byteLength <= buffer.length
+          ) {
+            const text = normalizeWindowsCommandLine(
+              buffer.toString('utf16le', offset, offset + byteLength),
+            );
+            if (text.length > 0) return text;
+          }
+        }
+        break;
+      }
+      const unsignedStatus = status >>> 0;
+      if (!NTSTATUS_BUFFER_TOO_SMALL.has(unsignedStatus)) break;
+      const needed = returnLength.readUInt32LE(0);
+      const nextSize = needed > bufferSize ? needed : bufferSize * 2;
+      if (nextSize <= bufferSize || nextSize > MAX_COMMAND_LINE_BUFFER_BYTES) break;
+      bufferSize = nextSize;
+    }
+  }
+
+  let chars = INITIAL_IMAGE_NAME_CHARS;
+  const lenBuf = Buffer.alloc(4);
+  while (chars <= MAX_IMAGE_NAME_CHARS) {
+    const imageBuf = Buffer.alloc(chars * 2);
+    lenBuf.writeUInt32LE(chars, 0);
+    const ok = Number(api.queryFullProcessImageNameW(handle, 0, imageBuf, lenBuf));
+    if (ok !== 0) {
+      const written = Math.min(lenBuf.readUInt32LE(0), chars);
+      return normalizeWindowsCommandLine(imageBuf.toString('utf16le', 0, written * 2));
+    }
+    if (Number(api.getLastError()) !== ERROR_INSUFFICIENT_BUFFER || chars >= MAX_IMAGE_NAME_CHARS) {
+      break;
+    }
+    chars = Math.min(MAX_IMAGE_NAME_CHARS, chars * 2);
+  }
+  return '';
+}
+
+export function createWindowsNativeClaudeScanner(
+  binding: Win32KoffiBinding,
+): WindowsNativeClaudeScanner {
+  const pointerSize = binding.sizeof('void *') === 4 ? 4 : 8;
+  const kernel32 = binding.load('kernel32.dll');
+  let ntQueryInformationProcess: Win32NativeCall | null = null;
+  try {
+    ntQueryInformationProcess = binding
+      .load('ntdll.dll')
+      .func('int32_t NtQueryInformationProcess(intptr_t, uint32_t, void *, uint32_t, void *)');
+  } catch {
+    ntQueryInformationProcess = null;
+  }
+
+  const api: WindowsNativeClaudeApi = {
+    layout: getProcessEntryLayout(pointerSize),
+    bufferAddress: typeof binding.address === 'function' ? binding.address : null,
+    createToolhelp32Snapshot: kernel32.func('intptr_t CreateToolhelp32Snapshot(uint32_t, uint32_t)'),
+    process32FirstW: kernel32.func('int Process32FirstW(intptr_t, void *)'),
+    process32NextW: kernel32.func('int Process32NextW(intptr_t, void *)'),
+    openProcess: kernel32.func('intptr_t OpenProcess(uint32_t, int, uint32_t)'),
+    queryFullProcessImageNameW: kernel32.func(
+      'int QueryFullProcessImageNameW(intptr_t, uint32_t, void *, void *)',
+    ),
+    ntQueryInformationProcess,
+    getLastError: kernel32.func('uint32_t GetLastError()'),
+    closeHandle: kernel32.func('int CloseHandle(intptr_t)'),
+  };
+
+  return () => {
+    const snapshot = api.createToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (isInvalidWin32Handle(snapshot)) return null;
+    try {
+      const entry = Buffer.alloc(api.layout.size);
+      entry.writeUInt32LE(api.layout.size, 0);
+      if (Number(api.process32FirstW(snapshot, entry)) === 0) {
+        return Number(api.getLastError()) === ERROR_NO_MORE_FILES ? [] : null;
+      }
+
+      const rows: ProcessRow[] = [];
+      do {
+        const rawExe = entry.toString('utf16le', api.layout.exeFileOffset, api.layout.exeFileEnd);
+        const nulIndex = rawExe.indexOf('\0');
+        const exeName = (nulIndex >= 0 ? rawExe.slice(0, nulIndex) : rawExe).toLowerCase();
+        if (exeName === 'claude.exe') {
+          const pid = entry.readUInt32LE(api.layout.pidOffset);
+          const ppid = entry.readUInt32LE(api.layout.ppidOffset);
+          let cmdLine = '';
+          const handle = api.openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+          if (!isInvalidWin32Handle(handle)) {
+            try {
+              cmdLine = readProcessCommandLineNative(api, handle);
+            } finally {
+              api.closeHandle(handle);
+            }
+          }
+          rows.push({ pid, ppid, cmdLine });
+        }
+        entry.writeUInt32LE(api.layout.size, 0);
+      } while (Number(api.process32NextW(snapshot, entry)) !== 0);
+
+      return rows;
+    } finally {
+      api.closeHandle(snapshot);
+    }
+  };
+}
+
+function getDefaultWindowsNativeScanner(): WindowsNativeClaudeScanner | null {
+  if (cachedWindowsNativeScanner !== undefined) return cachedWindowsNativeScanner;
+  try {
+    const filename = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+    const binding = createRequire(filename)('koffi') as Win32KoffiBinding;
+    cachedWindowsNativeScanner = createWindowsNativeClaudeScanner(binding);
+  } catch (err) {
+    log.debug('failed to initialize native windows claude process scanner; falling back to powershell', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    cachedWindowsNativeScanner = null;
+  }
+  return cachedWindowsNativeScanner;
+}
+
+export function setWindowsNativeClaudeScannerForTest(
+  scanner: WindowsNativeClaudeScanner | null,
+): void {
+  windowsNativeScannerOverride = scanner;
+}
+
+function scanWindowsClaudeProcessesNative(): ProcessRow[] | null {
+  const scanner = windowsNativeScannerOverride ?? getDefaultWindowsNativeScanner();
+  if (!scanner) return null;
+  try {
+    return scanner();
+  } catch (err) {
+    log.debug('native windows claude process scan failed; falling back to powershell', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
 function execFileText(
   file: string,
   args: readonly string[],
@@ -80,6 +336,8 @@ function execFileText(
 }
 
 function scanWindowsClaudeProcesses(): ProcessRow[] {
+  const nativeRows = scanWindowsClaudeProcessesNative();
+  if (nativeRows !== null) return nativeRows;
   const stdout = execFileSync('powershell.exe', WINDOWS_SCAN_ARGS, {
     encoding: 'utf8',
     timeout: WINDOWS_SCAN_TIMEOUT_MS,
@@ -158,6 +416,10 @@ function scanClaudeProcesses(): ScanResult {
 
 async function scanClaudeProcessesAsync(): Promise<ScanResult> {
   if (process.platform === 'win32') {
+    const nativeRows = scanWindowsClaudeProcessesNative();
+    if (nativeRows !== null) {
+      return { rows: nativeRows, childrenByParent: new Map() };
+    }
     const stdout = await execFileText('powershell.exe', WINDOWS_SCAN_ARGS, {
       timeout: WINDOWS_SCAN_TIMEOUT_MS,
       windowsHide: true,

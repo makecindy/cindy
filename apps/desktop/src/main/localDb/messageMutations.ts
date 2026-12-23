@@ -179,6 +179,8 @@ function mergeAgentMetaPatch(agentMeta: string | null, patch: Record<string, unk
   return { previous, next, serialized: serializePersistedAgentMeta(next) };
 }
 
+const MAX_AGENT_META_PATCH_ATTEMPTS = 8;
+
 export async function patchMessageAgentMetaWithResultRow(
   dbClient: DbClient,
   sessionId: string,
@@ -204,18 +206,24 @@ export async function patchMessageAgentMetaWithResultRow(
     }).immediate());
   }
   const db = dbClient.drizzle;
-  const rows = await db
-    .select({ agentMeta: messages.agentMeta })
-    .from(messages)
-    .where(key)
-    .limit(1);
-  if (rows.length === 0) return null;
-  const { previous, next, serialized } = mergeAgentMetaPatch(rows[0].agentMeta, patch);
-  await db
-    .update(messages)
-    .set({ agentMeta: serialized })
-    .where(key);
-  return { previous, next };
+  let messageId: string | undefined;
+  for (let attempt = 0; attempt < MAX_AGENT_META_PATCH_ATTEMPTS; attempt++) {
+    const [row] = await db
+      .select({ id: messages.id, agentMeta: messages.agentMeta })
+      .from(messages)
+      .where(key)
+      .limit(1);
+    if (!row || (messageId !== undefined && messageId !== row.id)) return null;
+    messageId = row.id;
+    const { previous, next, serialized } = mergeAgentMetaPatch(row.agentMeta, patch);
+    const result = await db
+      .update(messages)
+      .set({ agentMeta: serialized })
+      .where(and(key, eq(messages.id, messageId), sql`${messages.agentMeta} IS ${row.agentMeta}`))
+      .run();
+    if (result.changes === 1) return { previous, next };
+  }
+  throw new Error('Message metadata kept changing during update');
 }
 
 export async function findVisibleToolUseMessageByAliasesRow(

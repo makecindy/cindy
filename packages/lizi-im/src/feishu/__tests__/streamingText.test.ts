@@ -474,6 +474,24 @@ describe('feishu streaming text', () => {
     expect(mocks.recallMessage).not.toHaveBeenCalled();
   });
 
+  it('delivers an oversized inline preview once as the original file in its topic', async () => {
+    const absPath = '/cindy-media/high-res.png';
+    mocks.resolveMediaUrl.mockReturnValue(absPath);
+    mocks.uploadImage.mockResolvedValue({ asFile: true });
+    const handle = await start('ou_owner', 'working', { threadTs: 'om_root' });
+    handle.addExtraImageAbsPath?.(absPath);
+    await handle.finalize('![large](cindy-media://blobs/image.png)');
+    expect(mocks.sendFile).toHaveBeenCalledExactlyOnceWith('ou_owner', absPath, undefined, { threadTs: 'om_root' });
+    expect(cardMarkdown(deliveredCards()[0])).toBe(messages.streaming.fileSentDone(1));
+  });
+
+  it('does not claim delivery when an attachment exceeds the file limit', async () => {
+    mocks.sendFile.mockResolvedValue({ ok: false, reason: 'TOO_LARGE' });
+    const handle = await start('ou_owner');
+    await handle.finalize('[large](xdt-file:///tmp/report.bin)');
+    expect(cardMarkdown(deliveredCards()[0])).toBe(messages.streaming.deliveryFailed);
+  });
+
   it('sends images that overflow one card in following cards', async () => {
     mocks.uploadImage.mockImplementation(async (path: string) => `${path}-${'x'.repeat(128)}`);
     const handle = await start('ou_owner');
@@ -612,8 +630,9 @@ describe('feishu streaming text', () => {
     mocks.resolveGroupTopicReplyAnchor.mockResolvedValueOnce('om_verified');
     const verifyGroupTopic = vi.fn();
     const lane = 'g/oc_chat/omt_topic';
-    const handle = await start(lane, 'working', { verifyGroupTopic }, { resultOnly: true });
-    expect(mocks.resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith(lane, verifyGroupTopic);
+    const readTopicBindingCreatedAt = async () => 1;
+    const handle = await start(lane, 'working', { verifyGroupTopic, readTopicBindingCreatedAt }, { resultOnly: true });
+    expect(mocks.resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith(lane, verifyGroupTopic, readTopicBindingCreatedAt);
     expect(mocks.advanceRoundAnchor).not.toHaveBeenCalled();
     handle.append('draft');
     expect(mocks.sendCardRaw).not.toHaveBeenCalled();

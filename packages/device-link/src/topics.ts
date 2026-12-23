@@ -2,6 +2,13 @@ import { REMOTE_RESOURCE_CHANGED_CHANNEL } from './remoteResources.js';
 import { PROVIDER_GROUP_CHANGED_CHANNEL } from './providerGroup.js';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL } from './composerDraft.js';
 
+export const DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING = '[NOT_CONNECTED] no current Device Link subscription route';
+
+export function isSessionsSubscriptionAccepted(result: unknown): boolean {
+  return result === null || (typeof result === 'object' && !Array.isArray(result)
+    && 'ok' in result && result.ok === true);
+}
+
 export type Topic = 'sessions' | `session:${string}` | `fs-watch:${string}` | BotGroupViewTopic;
 
 type BotGroupViewTopic = 'bot-groups:view' | `bot-groups:view:${string}`;

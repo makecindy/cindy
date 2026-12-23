@@ -9,7 +9,7 @@ import { scheduleNativeHistoryBackupCleanup } from '../remote-agent/controller/n
 import { assertTaskActionCurrent, runTaskActionRewindBoundary } from '../maker-ipc/taskActionAuthorization.js';
 import { sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
-import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
+import { readReplayHistoryPage } from '../localDb/agentHandoffHistory.js';
 import type { MessageDeletedPayload } from '../localDb/ipc/messages.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -23,7 +23,6 @@ import { syncBackgroundCommandWork } from '../maker-host/claude-background-comma
 import { buildHandoff, extractPlainText } from '../maker-ipc/agentHandoff.js';
 import { readGitSafetySettings } from '../maker-host/git-safety-settings-store.js';
 import { ownerScopedUserDataPath } from '../appSessionState';
-import { SnapshotAttemptStore } from '../git-snapshot/snapshotAttemptStore';
 import type { Session } from '../../renderer/lib/ccAgent.types';
 import type { Maker, RewindFilesResult } from '@cindy/maker-core';
 
@@ -31,30 +30,13 @@ import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { createLogger } from '../logger';
 import { recomputePrRefsForSession } from '../git-context/prRefsStore.js';
 import { isCodexNativeThreadStart, resolveCodexForkEventTimestamp, resolveCodexTurnAnchor } from './fork';
-import {
-  buildCodexFileRewindPlan,
-  CodexFileRewindPlanError,
-  type CodexFileRestorePlan,
-  type CodexRewindPlan,
-  type CodexRewindSavepoint,
-  type CodexRewindUserMessage,
-} from '../git-snapshot/codexFileRewindPlanner';
-import {
-  executeCodexFileRewindPlanWithThreadRollback,
-} from '../git-snapshot/codexFileRewindExecutor';
-import {
-  executeCodexFileRestorePlanWithThreadRollback,
-} from '../git-snapshot/codexFileRestoreExecutor';
+import type { CodexFileRestorePlan, CodexRewindPlan, CodexRewindUserMessage } from '../git-snapshot/codexFileRewindPlanner';
+import { buildSessionRewindPlan, collectRestoreAffectedPaths, executeSessionRewindPlan } from './sessionRewindWorkspaceCore.js';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
 import {
   chunkPathspecArgs,
-  getCurrentBranch,
-  getHead,
-  listShadowSavepoints,
-  listSnapshots,
   listUnprotectedPaths,
   writeWorktreeTreeForPaths,
-  type SnapshotEntry,
 } from '../git-snapshot/gitSnapshotService';
 import { detectCwd } from '../worktree/WorktreeManager.js';
 import { withWorktreeGitAdmission, gitExec } from '../worktree/gitExec';
@@ -618,87 +600,12 @@ async function previewCodexFileRestorePlan(plan: CodexFileRestorePlan): Promise<
   });
 }
 
-async function collectRestoreAffectedPaths(plan: CodexFileRestorePlan): Promise<string[]> {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const entry of plan.restoreCommitsNewestFirst) {
-    const { stdout } = await gitExec(
-      ['diff', '--name-only', '--no-renames', '-z', entry.baselineCommit, entry.commit],
-      plan.repoRoot,
-    );
-    for (const rawPath of stdout.split('\0')) {
-      if (!rawPath || seen.has(rawPath)) continue;
-      seen.add(rawPath);
-      out.push(rawPath);
-    }
-  }
-  return out;
-}
-
 function parseNumstat(value: string): number {
   const n = Number.parseInt(value, 10); return Number.isFinite(n) ? n : 0;
 }
 
 async function buildCodexFilePlanForSession(sessionId: string, targetMessageClientId: string, userMessages: readonly CodexRewindUserMessage[], makerSession: { workDir: string; remoteHostId?: string | null }) {
-  try {
-    const attempts = new SnapshotAttemptStore(ownerScopedUserDataPath()).read(sessionId);
-    const [repo, snapshotAttempts] = await Promise.all([loadCodexFileRewindRepoContext(makerSession, sessionId), attempts]);
-    return buildCodexFileRewindPlan({ sessionId, targetMessageClientId, userMessages, repo, snapshotAttempts });
-  } catch (err) {
-    if (err instanceof CodexFileRewindPlanError) {
-      if (err.code === 'MESSAGE_NOT_FOUND') throw rewindError('MESSAGE_NOT_FOUND', err.message);
-      throw rewindError('REWIND_UNSUPPORTED_HISTORY', err.message);
-    }
-    throw err;
-  }
-}
-
-function toPlannerSavepoint(snapshot: SnapshotEntry): CodexRewindSavepoint {
-  return {
-    commit: snapshot.commit,
-    sessionId: snapshot.sessionId,
-    kind: snapshot.kind,
-    source: snapshot.source === 'cindy' ? 'shadow' : 'legacy',
-    branch: snapshot.branch ?? '',
-    parentCount: snapshot.parentCount,
-    ...(snapshot.anchor ? { anchor: snapshot.anchor } : {}),
-    ...(snapshot.label ? { label: snapshot.label } : {}),
-    ...(snapshot.baselineCommit ? { baselineCommit: snapshot.baselineCommit } : {}),
-    ...(snapshot.attemptId ? { attemptId: snapshot.attemptId } : {}),
-  };
-}
-
-async function loadCodexFileRewindRepoContext(makerSession: { workDir: string; remoteHostId?: string | null }, sessionId: string) {
-  if (makerSession.remoteHostId) return { kind: 'remote-session' as const };
-  const cwd = await detectCwd(makerSession.workDir);
-  if (!cwd.gitInstalled || !cwd.isGitRepo || !cwd.repoRoot || cwd.isInsideWorktree) return { kind: 'non-git-workdir' as const };
-
-  const repoRoot = cwd.repoRoot;
-  return enqueueGitRepoWrite(repoRoot, async () => {
-    const [shadowResult, legacySnapshots] = await Promise.all([
-      listShadowSavepoints(repoRoot, sessionId),
-      listSnapshots(repoRoot),
-    ]);
-    const savepointsNewestFirst = [
-      ...shadowResult.entries.map(toPlannerSavepoint),
-      ...legacySnapshots.map(toPlannerSavepoint),
-    ];
-    if (savepointsNewestFirst.length === 0 && !shadowResult.truncated) return { kind: 'local-git' as const, repoRoot, currentHead: '', currentBranch: '', savepointsNewestFirst: [] };
-
-    const [currentHead, currentBranch] = await Promise.all([
-      getHead(repoRoot).catch(() => ''),
-      getCurrentBranch(repoRoot).catch(() => ''),
-    ]);
-
-    return {
-      kind: 'local-git' as const,
-      repoRoot,
-      currentHead,
-      currentBranch,
-      savepointsNewestFirst,
-      ...(shadowResult.truncated ? { shadowSavepointsTruncated: true } : {}),
-    };
-  });
+  return buildSessionRewindPlan(ownerScopedUserDataPath(), detectCwd, sessionId, targetMessageClientId, userMessages, makerSession);
 }
 
 async function readSessionClearedAt(sessionId: string): Promise<number | null> {
@@ -814,12 +721,12 @@ async function loadCodexRewindNativeBoundary(
     : { sdkSessionId, expectedClearedAt: clearedAt };
 }
 
-async function buildNativeContextReset(
+export async function buildNativeContextReset(
   ports: RewindOrchestrationPorts,
   sessionId: string,
   ctx: Pick<RewindContext, 'targetCreatedAt' | 'targetRowid' | 'agentKind'>,
 ): Promise<NonNullable<RewindCommitArgs['nativeContextReset']>> {
-  const kept = await listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay', {
+  const { messages: kept, complete } = await readReplayHistoryPage(sessionId, {
     createdAt: ctx.targetCreatedAt, rowid: ctx.targetRowid,
   });
   const label =
@@ -830,29 +737,41 @@ async function buildNativeContextReset(
         : ctx.agentKind === 'acp'
           ? 'the plugin engine'
           : 'Claude Code';
-  const hasUserHistory = kept.some((message) => message.role === 'user');
-  const route = hasUserHistory ? await ports.getMaker().getSessionMeta(sessionId) : null;
+  const needsReplay = !complete || kept.some((message) => message.role === 'user');
+  const route = needsReplay ? await ports.getMaker().getSessionMeta(sessionId) : null;
   let targetContextWindow: number | null = null;
-  if (hasUserHistory) {
+  let acpRow: { contextWindow: number | null; model: string | null; providerId: string | null } | undefined;
+  if (needsReplay) {
     if (ctx.agentKind === 'acp') {
-      const [row] = await getDbClient()
-        .drizzle.select({ contextWindow: sessions.contextWindow })
+      [acpRow] = await getDbClient()
+        .drizzle.select({
+          contextWindow: sessions.contextWindow,
+          model: sessions.model,
+          providerId: sessions.providerId,
+        })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
-      targetContextWindow = row?.contextWindow && row.contextWindow > 0 ? row.contextWindow : null;
+      targetContextWindow = acpRow?.contextWindow && acpRow.contextWindow > 0 ? acpRow.contextWindow : null;
     } else if (route) {
       targetContextWindow = await ports.resolveHandoffWindow(sessionId, { ...route, providerId: route.providerId ?? null });
     }
   }
-  const replay = hasUserHistory ? buildHandoff(kept, {
+  const replay = needsReplay ? buildHandoff(kept, {
         fromLabel: label,
         toLabel: label,
         targetContextWindow,
         sessionId,
+        sqlTruncated: !complete,
         reason: 'message-rewind',
       })
     : { handoff: '' };
+  const sourceAgentKind = ctx.agentKind === 'claude-code' ? 'cc' : ctx.agentKind;
+  const sourceModel = acpRow?.model ?? route?.model;
+  const hasSourceProvider = acpRow
+    ? Object.hasOwn(acpRow, 'providerId')
+    : Boolean(route && Object.hasOwn(route, 'providerId'));
+  const sourceProviderId = acpRow ? (acpRow.providerId ?? null) : (route?.providerId ?? null);
   return {
     markerId: createId(),
     markerClientId: `context-rebuild:${createId()}`,
@@ -860,7 +779,9 @@ async function buildNativeContextReset(
       ...replay,
       consumed: false,
       reason: 'message-rewind',
-      ...(ctx.agentKind === 'acp' ? { sourceAgentKind: 'acp' } : {}),
+      sourceAgentKind,
+      ...(typeof sourceModel === 'string' && sourceModel ? { sourceModel } : {}),
+      ...(hasSourceProvider ? { sourceProviderId } : {}),
     }),
   };
 }
@@ -932,17 +853,7 @@ async function commitRewindAtMessage(
           error: compErr instanceof Error ? compErr.message : String(compErr),
         });
       };
-      const result =
-        filePlan.mode === 'file-restore'
-          ? await executeCodexFileRestorePlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback: commitConversationRewind,
-              onCompensationError,
-            })
-          : await executeCodexFileRewindPlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback: commitConversationRewind,
-              onCompensationError,
-            });
-      rewindResult = result.threadRollback;
+      rewindResult = await executeSessionRewindPlan(filePlan, commitConversationRewind, onCompensationError);
     }
   } else if (!makerSession) {
     expectedClearedAt = await rereadSessionClearedAt(sessionId);
@@ -963,7 +874,7 @@ async function commitRewindAtMessage(
       await assertTaskActionCurrent();
       return makerSession.commitRewindFiles('', '', { tailTurnsToDrop: ctx.tailTurnsToDrop, ...nativeBoundary });
     };
-    const logCompensationError = (compErr: unknown, rollbackCommit: string | null) => {
+    const onCompensationError = (compErr: unknown, { rollbackCommit }: { rollbackCommit: string | null }) => {
       log.error(`[rewind commit] ${ctx.agentKind} file rewind compensation failed`, {
         sessionId,
         rollbackCommit,
@@ -975,19 +886,7 @@ async function commitRewindAtMessage(
     } else {
       const filePlan = await buildCodexFilePlanForSession(sessionId, clientId, ctx.codexUserMessages ?? [], makerSession);
       await assertTaskActionCurrent();
-      const result =
-        filePlan.mode === 'file-restore'
-          ? await executeCodexFileRestorePlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback,
-              onCompensationError: (compErr, execution) =>
-                logCompensationError(compErr, execution.rollbackCommit),
-            })
-          : await executeCodexFileRewindPlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback,
-              onCompensationError: (compErr, execution) =>
-                logCompensationError(compErr, execution.rollbackCommit),
-            });
-      rewindResult = result.threadRollback;
+      rewindResult = await executeSessionRewindPlan(filePlan, commitThreadRollback, onCompensationError);
     }
     if (
       ctx.agentKind === 'codex' &&
@@ -1018,17 +917,7 @@ async function commitRewindAtMessage(
           error: compErr instanceof Error ? compErr.message : String(compErr),
         });
       };
-      const result =
-        filePlan.mode === 'file-restore'
-          ? await executeCodexFileRestorePlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback: commitConversationRewind,
-              onCompensationError,
-            })
-          : await executeCodexFileRewindPlanWithThreadRollback(filePlan, sessionId, {
-              commitThreadRollback: commitConversationRewind,
-              onCompensationError,
-            });
-      rewindResult = result.threadRollback;
+      rewindResult = await executeSessionRewindPlan(filePlan, commitConversationRewind, onCompensationError);
     }
   } else if (!ctx.assistantUuid) {
     expectedClearedAt = await rereadSessionClearedAt(sessionId);

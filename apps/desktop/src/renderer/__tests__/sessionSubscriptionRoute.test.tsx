@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { SessionSubscriptionAccountProvider, useSessionSubscriptionAccount, sessionSubscriptionPoolProvider } from '../components/new-chat/SessionSubscriptionAccount';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import type { ProviderView } from '@cindy/model-providers';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => getDataOwnerGeneration() }));
 vi.mock('@/hooks/useWindowVisible', () => ({ useDocumentVisible: () => false }));
 const connection = vi.hoisted(() => ({ epoch: 0 }));
@@ -31,6 +32,23 @@ it.each([true, false])('requires the host to confirm the independent route (conf
   expect(output).toContain(confirmed ? 'right@example.test' : 'loading');
   if (!confirmed) expect(output).not.toContain('right@example.test');
 });
+it('keeps a shared-task host account loading without asking the host on mount, focus or reconnect', async () => {
+  const peer = sharedTaskHostPeer('shared-task', 'host-device');
+  function SharedProbe() {
+    return <div data-testid="shared-account">{JSON.stringify(useSessionSubscriptionAccount('openai', peer))}</div>;
+  }
+  const view = render(<SessionSubscriptionAccountProvider providerId="openai" routeProviderId="openai" deviceId={peer}
+    sessionId="shared-session" nativeSessionId="native"><SharedProbe /></SessionSubscriptionAccountProvider>);
+  await act(async () => {});
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  connection.epoch = 1;
+  view.rerender(<SessionSubscriptionAccountProvider providerId="openai" routeProviderId="openai" deviceId={peer}
+    sessionId="shared-session" nativeSessionId="native"><SharedProbe /></SessionSubscriptionAccountProvider>);
+  await act(async () => {});
+  expect(screen.getByTestId('shared-account').textContent).toBe(JSON.stringify({ providerId: 'openai', state: 'loading' }));
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 it('uses pool metadata for independent sources, never another catalog entry or SSH', () => {
   const provider = { id: 'openai-sub-own', subscriptionAccountPool: 'openai' } as ProviderView;
   expect(sessionSubscriptionPoolProvider('codex', provider.id, null, provider)).toBe('openai');

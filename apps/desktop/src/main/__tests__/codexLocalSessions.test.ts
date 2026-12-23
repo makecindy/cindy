@@ -576,6 +576,128 @@ describe('paginated Codex rollout adoption (#7436)', () => {
     expect(fs.readFileSync(importedParent, 'utf8')).toBe(f.parentContents);
   });
 
+  it('resumes with separate copies of the same paginated ancestor in one directory', async () => {
+    const f = ancestorHistory();
+    const duplicate = f.parent.replace('T10-13-41-', 'T10-13-42-');
+    fs.copyFileSync(f.parent, duplicate);
+    expect(fs.statSync(duplicate, { bigint: true }).ino).not.toBe(fs.statSync(f.parent, { bigint: true }).ino);
+
+    await expect(prepareCodexRolloutForResume(threadId, f.broken, f.sqliteHome, true)).resolves.toBe(f.canonical);
+
+    expect(fs.readdirSync(path.dirname(f.localParent))).toEqual([path.basename(f.parent)]);
+    expect(fs.readFileSync(f.localParent, 'utf8')).toBe(f.parentContents);
+    expect(fs.readFileSync(f.parent, 'utf8')).toBe(f.parentContents);
+    expect(fs.readFileSync(duplicate, 'utf8')).toBe(f.parentContents);
+  });
+
+  it('compares compressed ancestor copies over the referenced plaintext prefix', async () => {
+    const f = ancestorHistory(true);
+    const duplicate = f.parent.replace('T10-13-41-', 'T10-13-42-');
+    const suffix = `${JSON.stringify({ ordinal: 2, type: 'response_item', payload: { text: 'later turn' } })}\n`;
+    const duplicateBytes = zstdCompressSync(Buffer.from(f.parentContents + suffix));
+    fs.writeFileSync(duplicate, duplicateBytes);
+
+    await expect(prepareCodexRolloutForResume(threadId, f.broken, f.sqliteHome, true)).resolves.toBe(f.canonical);
+
+    expect(fs.readdirSync(path.dirname(f.localParent))).toEqual([path.basename(f.parent)]);
+    expect(zstdDecompressSync(fs.readFileSync(f.localParent)).toString('utf8')).toBe(f.parentContents);
+    expect(fs.readFileSync(duplicate)).toEqual(duplicateBytes);
+  });
+
+  it.each(['conflicting', 'truncated'] as const)('rejects a %s copy of a paginated ancestor', async fault => {
+    const f = ancestorHistory();
+    const duplicate = f.parent.replace('T10-13-41-', 'T10-13-42-');
+    const contents = fault === 'conflicting'
+      ? f.parentContents.replace('parent history', 'other! history')
+      : f.parentContents.slice(0, -1);
+    fs.writeFileSync(duplicate, contents);
+    const before = f.readState();
+
+    await expect(prepareCodexRolloutForResume(threadId, f.broken, f.sqliteHome, true)).rejects.toThrow('ambiguous paginated history ancestor');
+
+    expect(f.readState()).toEqual(before);
+    expect(fs.existsSync(f.canonical)).toBe(false);
+    expect(fs.existsSync(f.localParent)).toBe(false);
+    expect(fs.readFileSync(duplicate, 'utf8')).toBe(contents);
+  });
+
+  it('rejects a duplicate ancestor reached through a directory link outside its Codex home', async () => {
+    const f = ancestorHistory();
+    const linkedDirectory = path.dirname(f.sourceChild);
+    const outside = path.join(rootDir, 'outside-history');
+    fs.renameSync(f.sourceChild, path.join(path.dirname(f.parent), path.basename(f.sourceChild)));
+    fs.copyFileSync(f.parent, path.join(linkedDirectory, path.basename(f.parent)));
+    fs.renameSync(linkedDirectory, outside);
+    fs.symlinkSync(outside, linkedDirectory, 'junction');
+
+    await expect(prepareCodexRolloutForResume(threadId, f.broken, f.sqliteHome, true)).rejects.toThrow('ambiguous paginated history ancestor');
+
+    expect(fs.existsSync(f.canonical)).toBe(false);
+    expect(fs.existsSync(f.localParent)).toBe(false);
+    expect(fs.readFileSync(path.join(outside, path.basename(f.parent)), 'utf8')).toBe(f.parentContents);
+  });
+
+  it('blocks resume if an equivalent ancestor copy changes during publication', async () => {
+    const f = ancestorHistory();
+    const duplicate = f.parent.replace('T10-13-41-', 'T10-13-42-');
+    fs.copyFileSync(f.parent, duplicate);
+    const copy = fs.promises.copyFile;
+    const spy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (source, destination, mode) => {
+      fs.writeFileSync(duplicate, f.parentContents.replace('parent history', 'changed history'));
+      await copy(source, destination, mode);
+    });
+    try {
+      await expect(prepareCodexRolloutForResume(threadId, f.broken, f.sqliteHome, true)).rejects.toThrow('changed before resume');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(f.readState().rollout_path).toBe(f.broken);
+    expect(fs.existsSync(f.canonical)).toBe(false);
+    expect(fs.readFileSync(f.parent, 'utf8')).toBe(f.parentContents);
+  });
+
+  function hardlinkedAncestorAliases() {
+    const f = ancestorHistory();
+    const ancestorName = path.basename(f.localParent);
+    const directory = path.dirname(f.localParent);
+    const first = path.join(directory, `rollout-cindy-adopted-2-${ancestorName}`);
+    const second = path.join(directory, `rollout-cindy-adopted-3-${ancestorName}`);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(first, f.parentContents);
+    fs.linkSync(first, second);
+    return { ...f, first, second };
+  }
+
+  it('keeps hardlinked ancestor aliases when publishing their canonical path', async () => {
+    const f = hardlinkedAncestorAliases();
+    const inode = fs.statSync(f.first, { bigint: true }).ino;
+
+    await expect(prepareCodexRolloutForResume(threadId, f.broken, f.sqliteHome, true)).resolves.toBe(f.canonical);
+
+    expect(fs.statSync(f.localParent, { bigint: true }).ino).toBe(inode);
+    expect(fs.statSync(f.second, { bigint: true }).ino).toBe(inode);
+    expect(fs.readFileSync(f.localParent, 'utf8')).toBe(f.parentContents);
+    expect(fs.readFileSync(f.parent, 'utf8')).toBe(f.parentContents);
+  });
+
+  it('blocks resume when a hardlinked ancestor alias is replaced during canonical publication', async () => {
+    const f = hardlinkedAncestorAliases();
+    const link = fs.promises.link;
+    const spy = vi.spyOn(fs.promises, 'link').mockImplementationOnce(async (source, destination) => {
+      await link(source, destination);
+      fs.unlinkSync(f.second);
+      fs.writeFileSync(f.second, f.parentContents.replace('parent history', 'other! history'));
+    });
+    try {
+      await expect(prepareCodexRolloutForResume(threadId, f.broken, f.sqliteHome, true)).rejects.toThrow('changed before resume');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(f.readState().rollout_path).toBe(f.broken);
+    expect(fs.existsSync(f.canonical)).toBe(false);
+    expect(fs.readFileSync(f.parent, 'utf8')).toBe(f.parentContents);
+  });
+
   it.each(['missing', 'truncated', 'cycle', 'conflict'] as const)(
     'blocks %s ancestry without replacing the selected history or index', async fault => {
       const f = ancestorHistory();
@@ -1012,8 +1134,8 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         publication = path.resolve(target.toString());
       }
     });
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike) => {
-      const observed = realLstat(file);
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const observed = realLstat(file, options);
       if (
         publication
         && preservedCanonical
@@ -1097,7 +1219,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
 
     const realLstat = fs.lstatSync.bind(fs);
     let stateChanged = false;
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((candidate: fs.PathLike) => {
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((candidate: fs.PathLike, options?: fs.StatSyncOptions) => {
       if (
         !stateChanged
         && path.resolve(candidate.toString()) === path.resolve(nativeCanonical)
@@ -1108,7 +1230,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         db.close();
         stateChanged = true;
       }
-      return realLstat(candidate);
+      return realLstat(candidate, options);
     }) as typeof fs.lstatSync);
     try {
       await expect(prepareExternalCodexSessionForResume(threadId)).rejects.toThrow(
@@ -1176,8 +1298,8 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     const realLstat = fs.lstatSync.bind(fs);
     let secondPreservedLstatCount = 0;
     let filled = false;
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike) => {
-      const observed = realLstat(file);
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const observed = realLstat(file, options);
       if (
         !filled
         && path.resolve(file.toString()) === path.resolve(secondPreserved)
@@ -1245,8 +1367,8 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         && path.resolve(target.toString()).startsWith(path.resolve(desktopHome()))
       ) candidate = path.resolve(target.toString());
     });
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike) => {
-      const observed = realLstat(file);
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const observed = realLstat(file, options);
       if (candidate && path.resolve(file.toString()) === candidate) {
         candidateLstatCount += 1;
         if (!swapped && candidateLstatCount === 9) {
@@ -1517,7 +1639,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         publicationReady = true;
       }
     });
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike) => {
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
       if (
         publicationReady
         && !materialized
@@ -1530,7 +1652,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
           materialized = true;
         }
       }
-      return realLstat(file);
+      return realLstat(file, options);
     }) as typeof fs.lstatSync);
     try {
       await expect(prepareExternalCodexSessionForResume(threadId)).rejects.toThrow(
@@ -1943,7 +2065,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     const nativeLateContents = 'NATIVE_WRITER_WOKE_AFTER_COMMIT';
     const realLstat = fs.lstatSync.bind(fs);
     let lateWriterWoke = false;
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((candidate: fs.PathLike) => {
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((candidate: fs.PathLike, options?: fs.StatSyncOptions) => {
       if (
         !lateWriterWoke
         && path.resolve(candidate.toString()) === path.resolve(missingRollout)
@@ -1962,7 +2084,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         } catch {
         }
       }
-      return realLstat(candidate);
+      return realLstat(candidate, options);
     }) as typeof fs.lstatSync);
 
     let recovered: string | undefined;
@@ -2145,17 +2267,17 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         fs.copyFileSync(syntheticCandidate, externalTarget);
       }
     });
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((candidate: fs.PathLike) => {
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((candidate: fs.PathLike, options?: fs.StatSyncOptions) => {
       const resolved = path.resolve(candidate.toString());
       if (syntheticCandidate && resolved === syntheticCandidate) {
-        const externalStat = realLstat(externalTarget);
+        const externalStat = realLstat(externalTarget, options);
         return {
           ...externalStat,
           isFile: () => false,
           isSymbolicLink: () => true,
         } as fs.Stats;
       }
-      return realLstat(candidate);
+      return realLstat(candidate, options);
     }) as typeof fs.lstatSync);
 
     try {
@@ -2179,7 +2301,43 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     expect(fs.readFileSync(externalTarget, 'utf-8')).toBe(externalContents);
   });
 
-  it('rolls back an inode swap transaction without undoing the next same-path winner', async () => {
+  function installWindowsHighBitFileIds(): () => void {
+    const ids = new Map<string, bigint>();
+    const highBitId = (stat: fs.Stats | fs.BigIntStats): bigint => {
+      const key = `${stat.dev}:${stat.ino}`;
+      let id = ids.get(key);
+      if (id === undefined) {
+        id = (1n << 63n) + BigInt(ids.size);
+        ids.set(key, id);
+      }
+      return id;
+    };
+    const withHighBitId = <T extends fs.Stats | fs.BigIntStats | undefined>(stat: T): T => {
+      if (!stat) return stat;
+      const id = highBitId(stat);
+      const ino = typeof stat.ino === 'bigint' ? id : Number(id);
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino }) as T;
+    };
+    const realLstat = fs.lstatSync.bind(fs);
+    const realStat = fs.statSync.bind(fs);
+    const realFstat = fs.fstatSync.bind(fs);
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) =>
+      withHighBitId(realLstat(file, options))) as typeof fs.lstatSync);
+    const statSpy = vi.spyOn(fs, 'statSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) =>
+      withHighBitId(realStat(file, options))) as typeof fs.statSync);
+    const fstatSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, options?: fs.StatOptions) =>
+      withHighBitId(realFstat(fd, options))) as typeof fs.fstatSync);
+    return () => {
+      fstatSpy.mockRestore();
+      statSpy.mockRestore();
+      lstatSpy.mockRestore();
+    };
+  }
+
+  async function prepareWithValidatedCandidateSwap(opts: {
+    fileIds: 'native' | 'windows-high-bits';
+    swap: 'none' | 'replace' | 'throw';
+  }) {
     const dbPath = createStateDb(desktopHome());
     const emptyRollout = path.join(
       desktopHome(),
@@ -2201,12 +2359,16 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
       1_000,
     );
 
+    const restoreFileIds = opts.fileIds === 'windows-high-bits' ? installWindowsHighBitFileIds() : () => {};
     const realLink = fs.promises.link.bind(fs.promises);
     const realOpen = fs.openSync.bind(fs);
     const realClose = fs.closeSync.bind(fs);
     let syntheticCandidate: string | null = null;
     let candidateCloseCount = 0;
     let replaced = false;
+    let swapError: unknown;
+    let validatedIno: bigint | null = null;
+    let replacementIno: bigint | null = null;
     const candidateFds = new Set<number>();
     const linkSpy = vi.spyOn(fs.promises, 'link').mockImplementation(async (source, target) => {
       await realLink(source, target);
@@ -2224,43 +2386,107 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     const closeSpy = vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
       const isCandidate = candidateFds.delete(fd);
       realClose(fd);
-      if (isCandidate && ++candidateCloseCount === 3 && syntheticCandidate) {
+      if (!isCandidate || ++candidateCloseCount !== 3 || !syntheticCandidate || opts.swap === 'none') return;
+      try {
+        validatedIno = fs.lstatSync(syntheticCandidate, { bigint: true }).ino;
+        if (opts.swap === 'throw') {
+          throw Object.assign(new Error(`EPERM: operation not permitted, rename '${syntheticCandidate}'`), { code: 'EPERM' });
+        }
         const validatedInode = `${syntheticCandidate}.validated-inode`;
         fs.renameSync(syntheticCandidate, validatedInode);
         fs.copyFileSync(validatedInode, syntheticCandidate);
+        replacementIno = fs.lstatSync(syntheticCandidate, { bigint: true }).ino;
         replaced = true;
+      } catch (error) {
+        swapError = error;
       }
     });
 
+    let outcome: { resolved: string | undefined } | { rejected: unknown };
     try {
-      await expect(prepareExternalCodexSessionForResume(threadId)).rejects.toThrow(
-        /target state changed during private orphan recovery|rollout pointer changed during recovery/,
+      outcome = await prepareExternalCodexSessionForResume(threadId).then(
+        (resolved) => ({ resolved }),
+        (rejected: unknown) => ({ rejected }),
       );
     } finally {
       closeSpy.mockRestore();
       openSpy.mockRestore();
       linkSpy.mockRestore();
+      restoreFileIds();
     }
 
-    expect(replaced).toBe(true);
-    expect(fs.readFileSync(syntheticCandidate!, 'utf-8')).toContain(
+    const readState = () => {
+      const stateDb = new Database(dbPath, { readonly: true });
+      try {
+        return (stateDb
+          .prepare('SELECT rollout_path AS rolloutPath FROM threads WHERE id = ?')
+          .get(threadId) as { rolloutPath: string }).rolloutPath;
+      } finally {
+        stateDb.close();
+      }
+    };
+    return {
+      outcome,
+      swapError,
+      replaced,
+      syntheticCandidate: syntheticCandidate as string | null,
+      emptyRollout,
+      validatedIno: validatedIno as bigint | null,
+      replacementIno: replacementIno as bigint | null,
+      readState,
+    };
+  }
+
+  const swapRejection = /target state changed during private orphan recovery|rollout pointer changed during recovery/;
+
+  it('rolls back an inode swap transaction without undoing the next same-path winner', async () => {
+    const run = await prepareWithValidatedCandidateSwap({ fileIds: 'native', swap: 'replace' });
+    expect(run.swapError).toBeUndefined();
+    expect(run.replaced).toBe(true);
+    expect(run.outcome).toMatchObject({ rejected: expect.objectContaining({ message: expect.stringMatching(swapRejection) }) });
+    expect(fs.readFileSync(run.syntheticCandidate!, 'utf-8')).toContain(
       'keep state bound to the validated inode',
     );
-    let stateDb = new Database(dbPath, { readonly: true });
-    let state = stateDb
-      .prepare('SELECT rollout_path AS rolloutPath FROM threads WHERE id = ?')
-      .get(threadId) as { rolloutPath: string };
-    stateDb.close();
-    expect(state.rolloutPath).toBe(emptyRollout);
-    expect(fs.readFileSync(emptyRollout, 'utf-8')).toBe('');
+    expect(run.readState()).toBe(run.emptyRollout);
+    expect(fs.readFileSync(run.emptyRollout, 'utf-8')).toBe('');
 
-    expect(await prepareExternalCodexSessionForResume(threadId)).toBe(syntheticCandidate);
-    stateDb = new Database(dbPath, { readonly: true });
-    state = stateDb
-      .prepare('SELECT rollout_path AS rolloutPath FROM threads WHERE id = ?')
-      .get(threadId) as { rolloutPath: string };
-    stateDb.close();
-    expect(state.rolloutPath).toBe(syntheticCandidate);
+    expect(await prepareExternalCodexSessionForResume(threadId)).toBe(run.syntheticCandidate);
+    expect(run.readState()).toBe(run.syntheticCandidate);
+  });
+
+  it('rolls back a same-path replacement whose high-bit file id only differs below Number precision', async () => {
+    const run = await prepareWithValidatedCandidateSwap({ fileIds: 'windows-high-bits', swap: 'replace' });
+    expect(run.swapError).toBeUndefined();
+    expect(run.replaced).toBe(true);
+    expect(run.replacementIno).not.toBe(run.validatedIno);
+    expect(Number(run.replacementIno)).toBe(Number(run.validatedIno));
+    expect(run.outcome).toMatchObject({ rejected: expect.objectContaining({ message: expect.stringMatching(swapRejection) }) });
+    expect(run.readState()).toBe(run.emptyRollout);
+    expect(fs.readFileSync(run.emptyRollout, 'utf-8')).toBe('');
+
+    expect(await prepareExternalCodexSessionForResume(threadId)).toBe(run.syntheticCandidate);
+    expect(run.readState()).toBe(run.syntheticCandidate);
+  });
+
+  it('commits the validated original rollout when high-bit file ids are not replaced', async () => {
+    const run = await prepareWithValidatedCandidateSwap({ fileIds: 'windows-high-bits', swap: 'none' });
+    expect(run.swapError).toBeUndefined();
+    expect(run.replaced).toBe(false);
+    expect(run.outcome).toEqual({ resolved: run.syntheticCandidate });
+    expect(run.readState()).toBe(run.syntheticCandidate);
+    expect(fs.readFileSync(run.syntheticCandidate!, 'utf-8')).toContain(
+      'keep state bound to the validated inode',
+    );
+  });
+
+  it('reports a failed replacement injection separately from the recovery result', async () => {
+    const run = await prepareWithValidatedCandidateSwap({ fileIds: 'native', swap: 'throw' });
+    expect(run.swapError).toMatchObject({ code: 'EPERM' });
+    expect(run.replaced).toBe(false);
+    expect(run.outcome).toEqual({ resolved: run.syntheticCandidate });
+    expect(fs.lstatSync(run.syntheticCandidate!, { bigint: true }).ino).toBe(run.validatedIno);
+    expect(run.readState()).toBe(run.syntheticCandidate);
+    expect(fs.existsSync(`${run.syntheticCandidate}.validated-inode`)).toBe(false);
   });
 
   it('does not publish through a sessions directory symlink outside Cindy storage', async () => {
@@ -3359,8 +3585,8 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
           && path.basename(target.toString()).startsWith('rollout-cindy-')
         ) publicationReady = true;
       });
-      const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike) => {
-        const observed = realLstat(file);
+      const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+        const observed = realLstat(file, options);
         if (
           publicationReady
           && preservedPrimary
@@ -3463,7 +3689,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         publication = path.resolve(target.toString());
       }
     });
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike) => {
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
       if (
         publication
         && preservedPrimary
@@ -3485,7 +3711,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
           probe?.close();
         }
       }
-      return realLstat(file);
+      return realLstat(file, options);
     }) as typeof fs.lstatSync);
 
     let prepared: string | undefined;
@@ -3571,8 +3797,8 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         publicationReady = true;
       }
     });
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike) => {
-      const observed = realLstat(file);
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const observed = realLstat(file, options);
       if (
         publicationReady
         && preservedPrimary
@@ -4118,7 +4344,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         adoptedPath = path.resolve(target.toString());
       }
     });
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((candidate: fs.PathLike) => {
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((candidate: fs.PathLike, options?: fs.StatSyncOptions) => {
       if (
         adoptedPath
         && !materialized
@@ -4140,7 +4366,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
           probe?.close();
         }
       }
-      return realLstat(candidate);
+      return realLstat(candidate, options);
     }) as typeof fs.lstatSync);
     try {
       await expect(prepareExternalCodexSessionForResume(threadId)).rejects.toThrow(
@@ -5017,7 +5243,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         candidate = path.resolve(target.toString());
       }
     });
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike) => {
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
       if (
         candidate
         && !disappearedAfterCommit
@@ -5038,7 +5264,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         } catch {
         }
       }
-      return realLstat(file);
+      return realLstat(file, options);
     }) as typeof fs.lstatSync);
 
     try {
@@ -5507,10 +5733,10 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     const realLstat = fs.lstatSync.bind(fs);
     const copySpy = vi.spyOn(fs.promises, 'copyFile');
     let copyCalls = 0;
-    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((candidate: fs.PathLike) => {
-      const observed = realLstat(candidate);
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((candidate: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const observed = realLstat(candidate, options);
       if (path.resolve(candidate.toString()) !== path.resolve(externalRollout)) return observed;
-      return new Proxy(observed, {
+      return new Proxy(observed as fs.Stats | fs.BigIntStats, {
         get(target, property, receiver) {
           if (property === 'isFile') return () => false;
           if (property === 'isSymbolicLink') return () => true;

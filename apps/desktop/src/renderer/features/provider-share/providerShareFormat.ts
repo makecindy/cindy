@@ -1,4 +1,4 @@
-import type { ProviderShareReceived, ProviderShareRequestItem } from '@cindy/device-link';
+import type { ProviderShareReceived, ProviderShareRequestItem, ProviderShareUnusedLink } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 
 import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
@@ -33,9 +33,45 @@ export function providerShareAgentDeviceId(shareId: string): string {
 
 export function formatShareCountdown(remainingMs: number): string {
   const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function formatShareExpiry(
+  remainingMs: number,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  if (remainingMs <= 0) return t('providerShare.link.expired');
+  if (remainingMs >= 60 * 60_000) {
+    const totalMinutes = Math.ceil(remainingMs / 60_000);
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes === 0
+      ? t('providerShare.link.expiresInHours', { hours })
+      : t('providerShare.link.expiresInHoursMinutes', { hours, minutes });
+  }
+  return t('providerShare.link.expiresIn', { time: formatShareCountdown(remainingMs) });
+}
+
+export function unusedLinksFromOwned(
+  shares: readonly ProviderShareOwnedView[],
+  nowMs = Date.now(),
+): { supported: boolean; links: ProviderShareUnusedLink[] } {
+  const supported = shares.some((share) => share.links !== undefined);
+  const byId = new Map<string, ProviderShareUnusedLink>();
+  for (const share of shares) {
+    for (const link of share.links ?? []) {
+      if (shareLinkRemainingMs(link.expiresAt, nowMs) <= 0) continue;
+      if (!byId.has(link.linkId)) byId.set(link.linkId, link);
+    }
+  }
+  const links = [...byId.values()].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  return { supported, links };
 }
 
 export function shareLinkRemainingMs(expiresAt: string, nowMs: number): number {

@@ -17,6 +17,7 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string) => {
       if (key === 'orca.createWorker.templates.developer.name') return '开发';
+      if (key === 'effortLevels.high') return '高';
       return key === 'effortLevels.xhigh' ? 'Extra high' : key;
     },
   }),
@@ -108,7 +109,7 @@ describe('RolePillDropdown worker effort label', () => {
 
     const entry = surface === 'detail card'
       ? await screen.findByRole('dialog', { name: '开发' })
-      : screen.getByRole('button', { name: /^开发\s*(?:Mac mini|gpt-5\.6-sol)/ });
+      : screen.getByRole('button', { name: /^开发\s*(?:Mac mini|GPT-5\.6-Sol)/ });
     const rendered = within(entry);
     if (kind === 'local') {
       expect(rendered.queryByText('Mac mini')).toBeNull();
@@ -117,13 +118,13 @@ describe('RolePillDropdown worker effort label', () => {
     }
     if (kind === 'offline remote') {
       expect(rendered.getByText('orca.rolePill.deviceUnreachable')).toBeTruthy();
-      expect(entry.textContent).not.toMatch(/gpt-5\.6-sol|Extra high/);
+      expect(entry.textContent).not.toMatch(/GPT-5\.6-Sol|Extra high/);
     } else {
       if (surface === 'detail card') {
-        expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('gpt-5.6-sol · Extra high');
+        expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('GPT-5.6-Sol · Extra high');
         expect(rendered.getByText('Codex')).toBeTruthy();
       } else {
-        expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('gpt-5.6-sol Extra high');
+        expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('GPT-5.6-Sol Extra high');
         expect(rendered.getByRole('img', { name: 'Codex' })).toBeTruthy();
       }
       expect(rendered.queryByText('orca.rolePill.deviceUnreachable')).toBeNull();
@@ -146,7 +147,9 @@ describe('RolePillDropdown worker effort label', () => {
       agentDeviceId: mode === 'managed' || mode === 'remote' ? 'mac-mini' : undefined,
       modelGroupRouteName: mode === 'managed' ? 'QA route' : undefined,
     }));
-    const row = screen.getByRole('button', { name: /^开发\s*gpt-5\.6-sol/ });
+    const modelName = 'GPT';
+    const row = await screen.findByRole('button', { name: new RegExp(`^开发\\s*${modelName}`) });
+    expect(within(row).getByText(modelName, { selector: '[data-worker-model-name]' })).toBeTruthy();
     const source = row.querySelector('[data-worker-source-mark]')!;
     const triggerSource = screen.getByRole('button', { name: '开发' }).querySelector('[data-worker-source-mark]')!;
     const reference = render(createElement(OpenAIMark, { size: 13 }));
@@ -168,24 +171,76 @@ describe('RolePillDropdown worker effort label', () => {
     });
   });
 
+  it.each([
+    { kind: 'merged route', model: 'byok-openai-codex/gpt-6.2-sol', route: 'OpenAI', name: 'GPT-6.2 Sol' },
+    { kind: 'custom route', model: 'gpt-6.2-sol', route: '专家', name: 'GPT-6.2 Sol' },
+    { kind: 'direct model', model: 'gpt-6.2-sol', route: undefined, name: 'GPT-6.2 Sol' },
+    { kind: 'uncatalogued model', model: 'custom-provider/review-v2', route: '专家', name: 'custom-provider/review-v2' },
+    { kind: 'unresolved route', model: undefined, route: '专家', name: '专家' },
+  ])('shows the model and source in the dropdown and tooltip for a $kind', async ({ model, route, name }) => {
+    const current = worker({ model, modelGroupRouteName: route, effort: 'high' });
+    const menu = renderDropdown(current);
+    const row = screen.getAllByRole('button').find(button => button.querySelector('[data-worker-model-name]'))!;
+    expect(within(row).getByText(name, { selector: '[data-worker-model-name]' })).toBeTruthy();
+    expect(within(row).getByText('高')).toBeTruthy();
+    expect(Boolean(row.querySelector('[data-route-source-mark]'))).toBe(Boolean(route));
+    if (route && route !== name) expect(within(row).queryByText(route)).toBeNull();
+    menu.unmount();
+
+    render(createElement(WorkerListToolbar, {
+      worker: current, workers: [current], selectedWorkerId: current.workerId, activeWorkerCount: 1,
+      softLimit: 5, hardLimit: 8, onSwitchFocus: vi.fn(), onArchiveWorker: vi.fn(), onOpenCreate: vi.fn(),
+    }));
+    const tab = screen.getByRole('button', { name: '开发' });
+    expect(Boolean(tab.querySelector('[data-route-source-mark]'))).toBe(Boolean(route));
+    vi.useFakeTimers();
+    try {
+      fireEvent(tab, Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' }));
+      act(() => vi.advanceTimersByTime(250));
+    } finally {
+      vi.useRealTimers();
+    }
+    const detail = await screen.findByRole('dialog', { name: '开发' });
+    expect(detail.textContent?.replace(/\s+/g, ' ')).toContain(`${name} · 高`);
+    if (route && route !== name) expect(within(detail).queryByText(route)).toBeNull();
+  });
+
+  it('preserves a custom provider name for a known model in the sidebar', async () => {
+    const owner = getDataOwnerGeneration();
+    const providerId = 'custom-astra';
+    const modelId = 'gpt-6.3-astra';
+    const customName = 'Astra Review Gateway';
+    const providers = [{
+      id: providerId, name: 'Review Gateway', source: 'user', connected: true,
+      agents: ['codex'], auth: { method: 'none' }, routing: { codex: {} },
+      models: { codex: [{ id: modelId, name: customName, contextWindow: 272000, efforts: [], defaultEffort: null }] },
+    }] as unknown as ProviderView[];
+    commitProvidersSnapshot(beginProvidersRefresh(), {
+      dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation, providerOrder: [providerId], providers,
+    });
+    renderDropdown(worker({ model: modelId, providerId }));
+    const row = await screen.findByRole('button', { name: /^开发\s*Astra Review Gateway\s*Codex\s*Extra high$/ });
+    expect(within(row).getByText(customName, { selector: '[data-worker-model-name]' })).toBeTruthy();
+  });
+
   it.each([null, 'unknown'])('shows the model without a fallback effort for %s', (effort) => {
     const current = worker({ effort });
     renderDropdown(current);
-    const row = screen.getByRole('button', { name: /^开发\s*gpt-5\.6-sol\s*Codex$/ });
-    expect(within(row).getByText('gpt-5.6-sol')).toBeTruthy();
+    const row = screen.getByRole('button', { name: /^开发\s*GPT-5\.6-Sol\s*Codex$/ });
+    expect(within(row).getByText('GPT-5.6-Sol')).toBeTruthy();
     expect(within(row).queryByLabelText(/^effort /)).toBeNull();
   });
 
   it('keeps the full model and effort available to assistive technology in the list', () => {
     renderDropdown(worker({ model: 'custom-provider/an-unreasonably-long-model-identifier-that-would-overflow' }));
     expect(screen.getByRole('button', {
-      name: /^开发\s*an-unreasonably-long-model-identifier-that-would-overflow\s*Codex\s*Extra high$/,
+      name: /^开发\s*custom-provider\/an-unreasonably-long-model-identifier-that-would-overflow\s*Codex\s*Extra high$/,
     })).toBeTruthy();
   });
 });
 
 function renderDropdown(current: WorkerInfo) {
-  render(createElement(RolePillDropdown, {
+  const menu = render(createElement(RolePillDropdown, {
     worker: current,
     workers: [current],
     selectedWorkerId: null,
@@ -194,4 +249,5 @@ function renderDropdown(current: WorkerInfo) {
     onArchiveWorker: vi.fn(),
   }));
   fireEvent.click(screen.getByRole('button', { name: '开发' }));
+  return menu;
 }

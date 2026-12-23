@@ -1,18 +1,18 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { useCCSessions } from '@/hooks/useCCSessions';
-import { useMinuteClock } from '@/hooks/useMinuteClock';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useLocalSessionDisplayActivity } from '@/features/cc-agent/hooks/useLocalSessionDisplayActivity';
-import { useSessionAttentionKindsWithOrcaLeads } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
+import { useOrcaLeadWorkerAttention } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
+import { useSessionAttentionKinds } from '@/lib/sessionAttentionStore';
 import { usePublishedAutomationScheduleSessionIndex } from '@/features/cc-agent/hooks/useAutomationScheduleSessionIndex';
 import { makerChatStore, type AgentSwitchIntentRecord } from '@/lib/makerChatStore';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import type { ProviderView } from '@cindy/model-providers';
 import { modelGroupSourceKey, type ModelGroupSourceRoute } from '../../../shared/modelGroups';
-import { localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, providerTaskKey, providerTaskAutoRouteSelection, providerTaskPendingLocalRouteSelection, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
+import { localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, currentTaskRouteSelection, providerTaskKey, providerTaskPendingLocalRouteSelection, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
 
 interface ProviderTaskLocalDetails {
   pendingIssueConfirm: boolean;
@@ -49,7 +49,8 @@ function useProviderTaskUsages(
   const { sessions } = useCCSessions({ includeArchived: 'active' });
   const selfDeviceId = useCurrentAuthDeviceId();
   const { displayRunningSessionIds, localActivities } = useLocalSessionDisplayActivity(sessions);
-  const attention = useSessionAttentionKindsWithOrcaLeads();
+  const attention = useSessionAttentionKinds();
+  const workerAttention = useOrcaLeadWorkerAttention();
   const schedules = usePublishedAutomationScheduleSessionIndex();
   const shown = useWindowShown();
   const currentIndex = useMemo(() => index ? { ...index, selfDeviceId }
@@ -62,8 +63,11 @@ function useProviderTaskUsages(
     for (const session of sessions) {
       if (providerKey === null) {
         const binding = session.modelGroupBinding;
-        if (!binding || (binding.selection.deviceId && binding.selection.deviceId !== selfDeviceId)) continue;
-        if ((binding.parentId ?? binding.selection.id) !== route?.id) continue;
+        const current = session.modelGroupCurrentBinding;
+        const selection = currentTaskRouteSelection(session);
+        if (!selection || (selection.deviceId && selection.deviceId !== selfDeviceId)) continue;
+        const parentId = current ? current.parentId : binding?.pendingSwitch ? undefined : binding?.parentId;
+        if ((parentId ?? selection.id) !== route?.id) continue;
       }
       const attribution = attributeProviderTask(session, currentIndex, routeSources);
       if (!attribution || (providerKey !== null && attribution.key !== providerKey)) continue;
@@ -72,10 +76,8 @@ function useProviderTaskUsages(
     }
     return { candidates, attributions };
   }, [sessions, providerKey, route?.id, routeSources, selfDeviceId, currentIndex]);
-  const watchRoutes = shown && candidates.some(session => providerTaskAutoRouteSelection(session, selfDeviceId)
-    || providerTaskPendingLocalRouteSelection(session, selfDeviceId));
+  const watchRoutes = shown && candidates.some(session => providerTaskPendingLocalRouteSelection(session, selfDeviceId));
   const { config } = useModelGroups(watchRoutes, { includeHidden: true });
-  const routeTime = useMinuteClock(watchRoutes && config.routes.some(route => route.exceptions?.some(exception => exception.when.type === 'hours')));
   const getLocalDetails = useMemo(() => {
     let previous = new Map<string, ProviderTaskLocalDetails>();
     return () => {
@@ -101,10 +103,10 @@ function useProviderTaskUsages(
   const { rowsByProvider, rows } = useMemo(() => {
     const rowsByProvider = new Map<string, ProviderTaskRow[]>();
     const rows: ProviderTaskRow[] = [];
-    for (const row of rankProviderTasks(candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails)) {
+    for (const row of rankProviderTasks(candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails, workerAttention)) {
       const attribution = attributions.get(row.session.id);
       if (!attribution) continue;
-      const nextTurn = resolveProviderTaskNextTurn(row.session, currentIndex, config, localDetails.get(row.session.id)?.switchIntent ?? null, routeTime || undefined);
+      const nextTurn = resolveProviderTaskNextTurn(row.session, currentIndex, config, localDetails.get(row.session.id)?.switchIntent ?? null);
       const entry: ProviderTaskRow = {
         ...row, pluginEngine: attribution.pluginEngine,
         ...(routeSources ? { routeSourceKey: attribution.key } : {}),
@@ -116,7 +118,7 @@ function useProviderTaskUsages(
       else rowsByProvider.set(attribution.key, [entry]);
     }
     return { rowsByProvider, rows };
-  }, [candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails, attributions, currentIndex, config, routeTime, routeSources]);
+  }, [candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails, workerAttention, attributions, currentIndex, config, routeSources]);
   const truncated = sessionsStore.isAtLimit('active');
   const usages = useMemo(() => new Map<string, ProviderTaskUsage>(
     Array.from(rowsByProvider, ([key, rows]) => [key, { rows, summary: providerTaskSummary(rows, truncated) }]),

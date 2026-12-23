@@ -207,6 +207,34 @@ describe('sessionImageInputCore', () => {
     ).toThrow('[MODEL_IMAGE_INPUT_UNSUPPORTED]');
   });
 
+  it.each<[string, Partial<CatalogModel>, boolean]>([
+    ['unspecified', {}, true],
+    ['enabled', { supportsImageInput: true }, true],
+    ['disabled', { supportsImageInput: false }, false],
+    ['text only', { modalities: { input: ['text'], output: ['text'] } }, false],
+  ])('checks the legacy Flash alias on custom Codex routes with %s image input', (_, metadata, allowed) => {
+    const model = 'deepseek/deepseek-v4-flash';
+    const catalog = makeCatalog([
+      makeProvider({
+        id: 'custom-relay',
+        source: 'user',
+        models: { codex: [makeModel({ id: model, ...metadata })] },
+      }),
+    ]);
+    const sendImage = () => assertSessionImageInputSupported(
+      { id: 'sess-codex', agentKind: 'codex', model },
+      IMAGE_MESSAGE,
+      {
+        getCatalog: () => catalog,
+        getSessionProvider: () => 'custom-relay',
+        resolveContextProviderId: () => 'custom-relay',
+      },
+    );
+
+    if (allowed) expect(sendImage).not.toThrow();
+    else expect(sendImage).toThrow(expect.objectContaining({ code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE }));
+  });
+
   it('blocks known non-vision models via fallback classification when catalog entry is absent', () => {
     const emptyCatalog = makeCatalog([]);
 

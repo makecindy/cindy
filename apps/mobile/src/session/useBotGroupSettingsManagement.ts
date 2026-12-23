@@ -7,7 +7,7 @@ import { useChatClient } from '@/chat/useChatServer';
 import { canManageBotGroup } from './botGroupRemote';
 
 export type GroupSettingsActionId = BotGroupRemoteActionId | 'set-member-role' | 'archive' | 'transfer' | 'nickname' | 'avatar' | 'group-avatar' | 'bot-access';
-const SELF_ACTIONS = new Set<GroupSettingsActionId>(['nickname', 'avatar', 'bot-access', 'add-member', 'notifications', 'assistantDevice']);
+const SELF_ACTIONS = new Set<GroupSettingsActionId>(['nickname', 'avatar', 'bot-access', 'add-member', 'notifications', 'assistantDevice', 'withdraw-join-request']);
 type Settings = { group: BotGroupRemoteChatData; managerId?: string };
 
 export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, enabled: boolean) {
@@ -39,7 +39,8 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
       if (valid() && sequence.current === run) setState({ binding, loading: false, failed: true });
     }
   }, [api, binding, groupId, valid]);
-  const sourceVersion = JSON.stringify([source.revision, source.archived, source.dissolvedAt, source.notificationMode, source.notificationModeInherited, source.assistantDeviceId, source.chatMode, source.topicPostPermission, source.botReplyInThread,
+  const sourceVersion = JSON.stringify([source.revision, source.archived, source.dissolvedAt, source.notificationMode, source.notificationModeInherited, source.assistantDeviceId, source.chatMode, source.topicPostPermission, source.botReplyInThread, source.slowmodeSeconds, source.topicPostSlowmodeSeconds,
+    source.joinScope, source.joinVerification, source.memberInvitePermission, source.botInvitePermission, source.pendingJoinRequestCount,
     source.members.map(member => [member.actorId, member.role, member.status])]);
   useEffect(() => { void refresh(); }, [refresh, sourceVersion]);
 
@@ -94,10 +95,45 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
         if (typeof input.allowMentionAllBots === 'boolean') action.allowMentionAllBots = input.allowMentionAllBots;
         if (input.chatMode === 'standard' || input.chatMode === 'topic') action.chatMode = input.chatMode;
         if (input.topicPostPermission === 'all' || input.topicPostPermission === 'managers') action.topicPostPermission = input.topicPostPermission;
+        if (typeof input.slowmodeSeconds === 'number' && Number.isInteger(input.slowmodeSeconds) && input.slowmodeSeconds >= 0) action.slowmodeSeconds = input.slowmodeSeconds;
+        if (typeof input.topicPostSlowmodeSeconds === 'number' && Number.isInteger(input.topicPostSlowmodeSeconds) && input.topicPostSlowmodeSeconds >= 0) action.topicPostSlowmodeSeconds = input.topicPostSlowmodeSeconds;
+        if (input.joinScope === 'any' || input.joinScope === 'org_only') action.joinScope = input.joinScope;
+        if (input.joinVerification === 'open' || input.joinVerification === 'external_approval' || input.joinVerification === 'approval_required' || input.joinVerification === 'closed') {
+          action.joinVerification = input.joinVerification;
+        }
+        if (input.memberInvitePermission === 'managers_only' || input.memberInvitePermission === 'org_members' || input.memberInvitePermission === 'all_members') {
+          action.memberInvitePermission = input.memberInvitePermission;
+        }
+        if (input.botInvitePermission === 'managers_only' || input.botInvitePermission === 'org_members' || input.botInvitePermission === 'all_members') {
+          action.botInvitePermission = input.botInvitePermission;
+        }
+        if (typeof input.disablePublicAddress === 'boolean') action.disablePublicAddress = input.disablePublicAddress;
         if (input.replyMode === 'all' || input.replyMode === 'mentioned') action.responseMode = input.replyMode;
         if (input.speakingMode === 'auto' || input.speakingMode === 'sequential') action.speakingMode = input.speakingMode;
         if (typeof input.organizerBotId === 'string' || input.organizerBotId === null) action.organizerId = input.organizerBotId;
       }
+    } else if (actionId === 'list-join-requests') {
+      const listed = await api.client.manageGroup(groupId, current.managerId, {
+        type: 'listJoinRequests',
+        status: 'pending',
+        ...(typeof input.before === 'string' && input.before ? { before: input.before } : {}),
+        ...(typeof input.limit === 'number' && Number.isInteger(input.limit) ? { limit: input.limit } : {}),
+      }, randomUUID());
+      if (!valid()) throw new Error('OWNER_CHANGED');
+      return { result: listed, effects: [] };
+    } else if (actionId === 'withdraw-join-request') {
+      action = { type: 'withdrawJoinRequest' };
+    } else if (actionId === 'decide-join-request') {
+      if (typeof input.requestId !== 'string' || !input.requestId
+        || (input.decision !== 'approve' && input.decision !== 'reject' && input.decision !== 'reject_and_ban')) {
+        throw new Error('INVALID_PARAMS');
+      }
+      action = {
+        type: 'decideJoinRequest',
+        requestId: input.requestId,
+        decision: input.decision,
+        ...(typeof input.reason === 'string' ? { reason: input.reason } : {}),
+      };
     } else if (actionId === 'add-member' || actionId === 'remove-member' || actionId === 'set-member-role') {
       action = { type: 'member', actorId: String(input.actorId ?? input.botId ?? ''),
         action: actionId === 'add-member' ? 'invite' : actionId === 'remove-member' ? (ownCompanion ? 'leave' : 'remove') : 'role' };

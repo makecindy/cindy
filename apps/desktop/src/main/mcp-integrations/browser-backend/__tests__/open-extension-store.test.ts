@@ -5,6 +5,7 @@ import { RealProfileError } from '../../browser-real-profile/types.js';
 import {
   classifyChromiumProcessEntries,
   classifyChromiumProcesses,
+  classifyMacBrowserWindows,
   inspectUserBrowserProcesses,
   isUserBrowserRunning,
   openExtensionStoreInUserBrowser,
@@ -285,6 +286,121 @@ describe('startUserBrowser', () => {
         ],
       }),
     ).toBe(true);
+  });
+
+  it('wakes a macOS browser with no visible windows via open -g -a without -n and skips visible windows', async () => {
+    const launch = vi.fn(async () => undefined);
+    const resolveBrowser = () => ({
+      kind: 'chrome' as const,
+      executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      userDataDir: '/Users/alice/Library/Application Support/Google/Chrome',
+    });
+    await startUserBrowser({
+      platform: 'darwin',
+      launch,
+      inspectProcesses: async () => ({
+        normalRunning: true,
+        customProfileRunning: true,
+        normalPids: [1672],
+        hasWindow: true,
+        hasVisibleWindow: true,
+      }),
+      resolveBrowser,
+    });
+    expect(launch).not.toHaveBeenCalled();
+
+    await startUserBrowser({
+      platform: 'darwin',
+      launch,
+      inspectProcesses: async () => ({
+        normalRunning: true,
+        customProfileRunning: true,
+        normalPids: [1672],
+        hasWindow: true,
+        hasVisibleWindow: false,
+      }),
+      resolveBrowser,
+    });
+    expect(launch).toHaveBeenCalledWith('/usr/bin/open', [
+      '-g',
+      '-a',
+      '/Applications/Google Chrome.app',
+    ]);
+  });
+
+  it('ignores macOS AppKit 500x500 hidden offscreen windows while preserving real minimized and visible windows', () => {
+    expect(
+      classifyMacBrowserWindows(
+        [
+          { onScreen: false, name: '', x: 0, y: 0, width: 1, height: 1 },
+          { onScreen: false, name: '', x: 0, y: 0, width: 2560, height: 30 },
+          { onScreen: false, name: '', x: 0, y: 940, width: 500, height: 500 },
+        ],
+        1440,
+      ),
+    ).toEqual({ hasWindow: false, hasVisibleWindow: false });
+
+    expect(
+      classifyMacBrowserWindows(
+        [{ onScreen: false, name: null, x: 0, y: 940, width: 500, height: 500 }],
+        1440,
+      ),
+    ).toEqual({ hasWindow: false, hasVisibleWindow: false });
+
+    expect(
+      classifyMacBrowserWindows(
+        [
+          { onScreen: false, name: '', x: 0, y: 940, width: 500, height: 500 },
+          { onScreen: false, name: '[Cindy] Example', x: 135, y: 74, width: 1560, height: 1160 },
+        ],
+        1440,
+      ),
+    ).toEqual({ hasWindow: true, hasVisibleWindow: false });
+
+    expect(
+      classifyMacBrowserWindows(
+        [
+          { onScreen: false, name: null, x: 0, y: 940, width: 500, height: 500 },
+          { onScreen: false, name: null, x: 135, y: 74, width: 1560, height: 1160 },
+        ],
+        1440,
+      ),
+    ).toEqual({ hasWindow: true, hasVisibleWindow: false });
+
+    expect(
+      classifyMacBrowserWindows(
+        [
+          { onScreen: false, name: '', x: 0, y: 940, width: 500, height: 500 },
+          { onScreen: true, name: 'Google Chrome', x: 113, y: 52, width: 1560, height: 1160 },
+        ],
+        1440,
+      ),
+    ).toEqual({ hasWindow: true, hasVisibleWindow: true });
+  });
+
+  it('propagates inspectBrowserWindows summary through inspectUserBrowserProcesses on macOS', async () => {
+    const browser = {
+      kind: 'chrome' as const,
+      executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      userDataDir: '/Users/alice/Library/Application Support/Google/Chrome',
+    };
+    const inspectBrowserWindows = vi.fn(async () => ({ hasWindow: true, hasVisibleWindow: false }));
+    const macState = await inspectUserBrowserProcesses({
+      platform: 'darwin',
+      resolveBrowser: () => browser,
+      listProcesses: async () => [
+        { pid: 10388, commandLine: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' },
+      ],
+      inspectBrowserWindows,
+    });
+    expect(inspectBrowserWindows).toHaveBeenCalledWith([10388], browser, 'darwin');
+    expect(macState).toEqual({
+      normalRunning: true,
+      customProfileRunning: false,
+      normalPids: [10388],
+      hasWindow: true,
+      hasVisibleWindow: false,
+    });
   });
 
   it('reports launch failure instead of claiming the extension connected', async () => {
