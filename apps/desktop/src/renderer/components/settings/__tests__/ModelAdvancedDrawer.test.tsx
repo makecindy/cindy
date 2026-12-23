@@ -5,7 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import type { PluginEngineView } from '../../../../shared/pluginEngines';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUNDLED_CATALOG, buildUserProvider, parseModelsListResponse, resolveModelMetadata } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, parseModelsListResponse, providerPresetOAuth, providerPresetOAuthRuntimes, resolveModelMetadata } from '@cindy/model-providers';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 
 const mocks = vi.hoisted(() => ({
@@ -633,6 +633,133 @@ describe('model advanced editor', () => {
     expect(within(context).getByText('1,000,000')).toBeTruthy();
     expect(screen.getByText('384,000')).toBeTruthy();
     result.unmount();
+  });
+
+  it.each([
+    ['minimax-cn', 'MiniMax-M2.7', true, undefined, undefined, true],
+    ['minimax-cn', 'MiniMax-M2.7-highspeed', true, 'anthropic-messages', undefined, true],
+    ['minimax-global', 'MiniMax-M2.7', true, undefined, undefined, false],
+    ['minimax-cn', 'MiniMax-M2.7', false, undefined, undefined, false],
+    ['minimax-cn', 'MiniMax-M2.7', true, undefined, '/custom', false],
+  ] as const)('shows M3.1 Flash specs only on the China subscription alias (%s, %s, OAuth: %s, API: %s, path: %s)', (id, modelId, oauth, api, requestPath, expected) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+    const runtime = providerPresetOAuthRuntimes(preset).codex!;
+    const providerWithMetadata = (discoveredMetadata?: { maxOutputTokens: number; supportsToolCalls: boolean }) => ({
+      ...buildUserProvider({
+        id: 'minimax', name: 'MiniMax',
+        auth: oauth ? { method: 'oauth', oauth: providerPresetOAuth(id)! } : { method: 'apiKey' },
+        runtimes: { codex: { ...runtime, requestPath, models: [{ id: modelId, name: modelId, api, discoveredMetadata }] } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }),
+      connected: true,
+    });
+    const source = providerWithMetadata();
+    const model = source.models.codex![0];
+    if (expected) {
+      expect(model).toMatchObject({
+        contextWindow: 1_000_000, contextWindowMax: 1_000_000, maxOutput: 524_288,
+        supportsImageInput: true, supportsToolCalls: true, supportsFastMode: false,
+      });
+    } else {
+      expect(model.contextWindow).not.toBe(1_000_000);
+    }
+    const view = render(drawer(model, model.defaultEffort, model.efforts, source));
+    expect(Boolean(screen.queryByText('1,000,000', { exact: true }))).toBe(expected);
+    expect(Boolean(screen.queryByText('524,288', { exact: true }))).toBe(expected);
+    expect(Boolean(screen.queryByText(/modalities\.image/))).toBe(expected);
+    if (expected) {
+      const fast = screen.getByText('Fast', { exact: true }).parentElement!;
+      expect(within(fast).getByText('settings.providers.models.advanced.unsupported')).toBeTruthy();
+      const updated = providerWithMetadata({ maxOutputTokens: 16_384, supportsToolCalls: false });
+      const configured = updated.models.codex![0];
+      expect(configured).toMatchObject({ maxOutput: 16_384, supportsToolCalls: false });
+      view.rerender(drawer(configured, configured.defaultEffort, configured.efforts, updated));
+      expect(screen.queryByText('524,288', { exact: true })).toBeNull();
+      expect(screen.getByText('16,384', { exact: true })).toBeTruthy();
+    }
+  });
+
+  it('uses server interface specs ahead of the bundled MiniMax subscription fallback', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const registry = BUNDLED_CATALOG.modelRegistry!;
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { codex: {
+        ...providerPresetOAuthRuntimes(preset).codex!,
+        models: [{ id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' }],
+      } },
+    }, { modelRegistry: { ...registry, interfaceProfiles: registry.interfaceProfiles!.map(profile =>
+      profile.id === 'minimax-cn-openai-responses'
+        ? { ...profile, defaults: { maxOutputTokens: 131_072, supportsImageInput: false } }
+        : profile,
+    ) } }), connected: true };
+    const model = source.models.codex![0];
+    expect(model).toMatchObject({ contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false });
+    render(drawer(model, model.defaultEffort, model.efforts, source));
+    expect(screen.getByText('131,072', { exact: true })).toBeTruthy();
+    expect(screen.queryByText(/modalities\.image/)).toBeNull();
+  });
+
+  it.each([
+    ['claude-code', undefined, 131_072, false],
+    ['codex', undefined, 131_072, false],
+    ['codex', 'minimax-cn-anthropic-messages', 524_288, true],
+  ] as const)('applies MiniMax server preset specs only on the matching %s route (%s)', (agent, interfaceId, maxOutput, imageInput) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const runtime = providerPresetOAuthRuntimes(preset)[agent]!;
+    const id = 'MiniMax-M2.7';
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: { ...runtime, models: [{ id, name: id, interfaceId }] } },
+    }, {
+      modelRegistry: BUNDLED_CATALOG.modelRegistry,
+      publishedPresets: [{ ...preset, runtimes: { ...preset.runtimes, [agent]: {
+        ...preset.runtimes[agent]!,
+        models: [{ id, name: id, discoveredMetadata: { maxOutputTokens: 131_072, supportsImageInput: false } }],
+      } } }],
+    }), connected: true };
+    const model = source.models[agent]![0];
+    expect(model).toMatchObject({ contextWindow: 1_000_000, maxOutput, supportsImageInput: imageInput });
+    render(<ModelAdvancedDrawer
+      provider={source} row={{ id, name: model.name, avail: [agent], byAgent: { [agent]: model } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false}
+    />);
+    expect(screen.getByText(maxOutput.toLocaleString('en-US'), { exact: true })).toBeTruthy();
+    expect(Boolean(screen.queryByText(/modalities\.image/))).toBe(imageInput);
+  });
+
+  it.each(['explicit Messages path', 'legacy per-model route'] as const)('shows Claude Code subscription specs with a %s', (routeKind) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const agent = 'claude-code';
+    const runtime = providerPresetOAuthRuntimes(preset)[agent]!;
+    const legacy = routeKind === 'legacy per-model route';
+    const id = 'MiniMax-M2.7';
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: {
+        ...runtime,
+        requestPath: legacy ? undefined : '/v1/messages',
+        models: [{ id, name: id, ...(legacy ? { route: {
+          baseUrl: runtime.baseUrl, wireProtocol: 'openai-chat' as const,
+        } } : {}) }],
+      } },
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }), connected: true };
+    const model = source.models[agent]![0];
+    expect(source.routing[agent]?.wireProtocol).toBeUndefined();
+    if (legacy) {
+      expect(model.userModelConfig?.route?.wireProtocol).toBe('openai-chat');
+      expect(model.route?.wireProtocol).toBe('anthropic-messages');
+    }
+    render(<ModelAdvancedDrawer
+      provider={source} row={{ id: model.id, name: model.name, avail: [agent], byAgent: { [agent]: model } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false}
+    />);
+    expect(screen.getByText('524,288', { exact: true })).toBeTruthy();
+    expect(screen.getByText('1,000,000', { exact: true })).toBeTruthy();
   });
 
   describe('configured windows on a subscription plan', () => {
@@ -1578,6 +1705,29 @@ describe('model advanced editor', () => {
     } finally {
       Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
     }
+  });
+
+  it.each([true, false])('labels the MiniMax subscription catalog image default %s despite a local override', async (baseline) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { codex: {
+        ...providerPresetOAuthRuntimes(preset).codex!,
+        models: [{ id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' }],
+      } },
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }), connected: true };
+    const configured = { ...source.models.codex![0], supportsImageInput: !baseline, imageInputDefault: { supportsImageInput: baseline } };
+    mocks.imageValue = !baseline;
+    render(drawer(configured, configured.defaultEffort, configured.efforts, source));
+    const trigger = screen.getByRole('combobox', { name: 'settings.providers.models.advanced.imageInput' });
+    expect(trigger.textContent).toBe(`settings.providers.models.advanced.${baseline ? 'unsupported' : 'supported'}`);
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const label = `settings.providers.models.advanced.imageInputDefault settings.providers.models.advanced.${baseline ? 'supported' : 'unsupported'}`;
+    const resetOption = await screen.findByRole('option', { name: label });
+    expect(resetOption.getAttribute('aria-selected')).toBe('false');
+    fireEvent.click(resetOption);
+    expect(mocks.imageSet).toHaveBeenLastCalledWith(null);
   });
 
   it.each([true, false])('offers only two image-input choices with catalog default %s', async (catalogDefault) => {

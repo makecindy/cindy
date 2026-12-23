@@ -237,6 +237,8 @@
     "statusStopped": "Stopped",
     "toolUseCount": "{{n}} tool calls",
     "subagentTaskTitle": "Subagent task",
+    "subagentRequestedCount_one": "{{count}} item requested",
+    "subagentRequestedCount_other": "{{count}} items requested",
     "subagentStarted": "Subagent {{name}} started",
     "recentTool": "Latest tool: {{name}}",
     "outputFile": "Output: {{file}}",

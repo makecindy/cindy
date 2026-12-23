@@ -237,6 +237,8 @@
     "statusStopped": "Angehalten",
     "toolUseCount": "{{n}} Tool-Aufrufe",
     "subagentTaskTitle": "Subagent-Aufgabe",
+    "subagentRequestedCount_one": "{{count}} Punkt angefordert",
+    "subagentRequestedCount_other": "{{count}} Punkte angefordert",
     "subagentStarted": "Subagent {{name}} gestartet",
     "recentTool": "Letztes Tool: {{name}}",
     "outputFile": "Ausgabe: {{file}}",

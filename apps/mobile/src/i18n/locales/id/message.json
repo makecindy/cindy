@@ -237,6 +237,8 @@
     "statusStopped": "Dihentikan",
     "toolUseCount": "{{n}} pemanggilan alat",
     "subagentTaskTitle": "Tugas Subagent",
+    "subagentRequestedCount_one": "{{count}} item diminta",
+    "subagentRequestedCount_other": "{{count}} item diminta",
     "subagentStarted": "Subagent {{name}} dimulai",
     "recentTool": "Alat terakhir: {{name}}",
     "outputFile": "Output: {{file}}",

@@ -330,6 +330,20 @@ export function applyCadenceToScheduleDraft(
   };
 }
 
+export function applyScheduleDesktopNotificationCapability(
+  payload: RemoteScheduleWriteInput,
+  supportsScheduleDesktopNotification?: boolean,
+): RemoteScheduleWriteInput {
+  if (supportsScheduleDesktopNotification !== false || !payload.notify?.desktop) return payload;
+  return {
+    ...payload,
+    notify: {
+      ...payload.notify,
+      desktop: false,
+    },
+  };
+}
+
 export function buildValidatedAutomationWriteInput(input: {
   draft: MobileScheduleDraft;
   cadence: AutomationCadenceState;
