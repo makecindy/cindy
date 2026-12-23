@@ -8819,7 +8819,7 @@
       "title": "Enlace de dispositivo",
       "description": "Los dispositivos que hayan iniciado sesión con la misma cuenta de Feishu pueden detectarse entre sí. Al activar “Permitir control”, tus otros dispositivos podrán controlar {{appName}} de forma remota en esta computadora.",
       "allowControl": "Permitir que los dispositivos de la misma cuenta controlen esta computadora",
-      "allowControlHint": "Cuando está activado, otros dispositivos con la misma cuenta pueden controlar esta computadora sin aprobación por conexión. Se muestra un indicador visible mientras se controla y puedes desconectarla en cualquier momento.",
+      "allowControlHint": "Este ajuste se guarda en esta computadora y no cambia al cambiar de cuenta. Cuando está activado, otros dispositivos de la cuenta actual pueden controlar esta computadora sin aprobación por conexión. Se muestra un indicador visible mientras se controla y puedes desconectarla en cualquier momento.",
       "keepAwake": "Mantener la computadora activa",
       "linkStatus": {
         "stopped": "No conectado",
