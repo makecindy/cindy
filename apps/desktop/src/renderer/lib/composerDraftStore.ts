@@ -1560,6 +1560,7 @@ export function appendBrowserCommentToDraft(
   saveDraft(
     sessionId,
     {
+      ...existing,
       text: existing?.text ?? null,
       attachments: existing?.attachments ?? [],
       quotes: existing?.quotes ?? [],

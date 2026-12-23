@@ -1572,6 +1572,7 @@ describe('官方渠道预设契约', () => {
         'gemini-4-neon',
         'gemini-4-carbon',
         'gemini-4-argon',
+        'gemini-helium',
         'gemini-4-hydrogen',
         'gemini-3.8-flash',
         'gemini-3.6-flash',
@@ -1580,6 +1581,10 @@ describe('官方渠道预设契约', () => {
       const models = gemini?.runtimes[agent]?.models;
       expect(models?.find(model => model.id === 'gemini-3.5-flash')?.defaultEnabled).toBe(false);
       expect(models?.find(model => model.id === 'gemini-4-argon')?.defaultEnabled).toBe(false);
+      const helium = models?.find(model => model.id === 'gemini-helium');
+      expect(helium).toBeDefined();
+      expect(helium?.defaultEnabled).not.toBe(false);
+      expect(models?.find(model => model.id === 'gemini-4-hydrogen')?.defaultEnabled).toBe(false);
       expect(models?.filter(model => model.defaultEnabled !== false).map(model => model.id))
         .toEqual(expect.arrayContaining(['gemini-4-carbon', 'gemini-3.6-flash']));
     }

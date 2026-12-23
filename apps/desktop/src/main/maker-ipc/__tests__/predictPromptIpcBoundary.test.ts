@@ -525,6 +525,42 @@ describe('maker:predict-prompt — DB 防御纵深(远程会话拒绝)', () => {
 });
 
 describe('maker:predict-prompt — 多窗口同轮幂等', () => {
+  it.each(['desktop', 'bot'])('%s 同轮落盘期间更新时间变化，稳定后只生成一次建议', async source => {
+    const request = { ...VALID_REQUEST, agentKind: 'codex' };
+    h.sessionRow = { ...h.sessionRow!, source, agentKind: 'codex' };
+    h.drainPersistQueue.mockImplementationOnce(async () => {
+      h.sessionRow = { ...h.sessionRow!, updatedAt: 3 };
+    });
+
+    const pending = await invokePredict(request);
+    expect(h.regenerateMaterial).not.toHaveBeenCalled();
+    expect(h.predict).not.toHaveBeenCalled();
+    const retries = await Promise.all([invokePredict(request), invokePredict(request)]);
+    expect(retries).toEqual([{ prompt: '下一步做什么' }, { prompt: '下一步做什么' }]);
+    expect(pending).toEqual({ prompt: null, retryable: true });
+    expect(h.predict).toHaveBeenCalledTimes(1);
+    expect(h.predict).toHaveBeenCalledWith(expect.objectContaining({ materialDrainUpdatedAt: 3 }));
+  });
+
+  it.each([
+    { userSendAt: 3 }, { clearedAt: 3 }, { activeTurnStartedAt: 3 }, { lastTurnEndedAt: 4 },
+    { workingDir: '/other' }, { agentKind: 'codex' }, { providerId: 'other' }, { status: 'deleted' },
+  ])('落盘期间会话发生变更 %j 时不重试旧轮', async change => {
+    h.drainPersistQueue.mockImplementationOnce(async () => {
+      h.sessionRow = { ...h.sessionRow!, ...change, updatedAt: 3 };
+    });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).not.toHaveBeenCalled();
+  });
+
+  it('等待同轮落盘重试时关闭建议，迟到的重试不会发起预测', async () => {
+    h.sessionRowAfterDrain = { ...h.sessionRow!, updatedAt: 3 };
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null, retryable: true });
+    await invokePredict({ sessionId: 'session-1', completionRevision: 2, cancel: true });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).not.toHaveBeenCalled();
+  });
+
   it.each(['before-read', 'during-drain'])('reports an unsealed host completion as retryable: %s', async phase => {
     let pending = phase === 'before-read';
     registerMakerTitleIpc({ isSessionTurnPendingCompletion: () => pending });

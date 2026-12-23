@@ -728,6 +728,37 @@ describe('mobileRealtimeAudio', () => {
     }
   });
 
+  it('stops an aborted native call startup before allowing the next capture', async () => {
+    const started = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const native = {
+      start: vi.fn<() => Promise<void>>().mockResolvedValue(undefined).mockReturnValueOnce(started.promise),
+      stop: vi.fn<() => Promise<void>>().mockResolvedValue(undefined).mockReturnValueOnce(stopped.promise),
+      enqueuePlayback: vi.fn(async () => true),
+      stopPlayback: vi.fn(async () => ({ itemId: null, playedMs: 0 })),
+      addListener: vi.fn(() => ({ remove: vi.fn() })),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileVoiceCallAudio } = await import('@/session/mobileRealtimeAudio');
+    const abort = new AbortController();
+    const first = startMobileVoiceCallAudio({ signal: abort.signal, onChunk: vi.fn() });
+    await Promise.resolve();
+    expect(native.start).toHaveBeenCalledOnce();
+    const next = startMobileVoiceCallAudio({ onChunk: vi.fn() });
+    abort.abort();
+    await vi.waitFor(() => expect(native.stop).toHaveBeenCalledOnce());
+    for (const { value } of native.addListener.mock.results) expect(value.remove).toHaveBeenCalledOnce();
+    expect(native.start).toHaveBeenCalledOnce();
+    stopped.resolve();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    const handle = await next;
+    started.resolve();
+    await Promise.resolve();
+    expect(native.start).toHaveBeenCalledTimes(2);
+    expect(native.stop).toHaveBeenCalledOnce();
+    await handle.stop();
+  });
+
   it('rechecks a queued voice call after prior capture releases and scopes allowBackground', async () => {
     const native = {
       start: vi.fn(async (_options?: unknown) => undefined),

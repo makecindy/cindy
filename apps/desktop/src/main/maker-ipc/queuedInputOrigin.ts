@@ -1,4 +1,8 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import {
+  evaluateCapabilityPolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 import { isAsyncQuestionReplyClientId, parseAsyncQuestionReplyWireText } from '@cindy/maker-shared/interaction';
 import { isHookSchedulerOrigin, type MessageSourceDevice } from '@cindy/maker-shared/message-source';
 import {
@@ -88,7 +92,15 @@ function isExactPiPackageCommand(text: string): boolean {
 
 function canTrustDesktopPiCommand(item: AgentInputQueuedMessage): boolean {
   const semanticOrigin = item.origin as { kind?: unknown } | undefined;
-  return isExactPiPackageCommand(item.text)
+  const subject = resolveHostExecutionSubject({
+    accountScopeActive: !item.sourcePlugin,
+    outlet: 'desktop',
+    sharedTaskGuest: Boolean(item.sharedTaskAuthor),
+    channelGuest: Boolean(item.feishuGuestScope || item.channelGuestInput),
+    peerInboxGuest: Boolean(item.peerInbox),
+  });
+  return evaluateCapabilityPolicy(subject, 'plugins').allowed
+    && isExactPiPackageCommand(item.text)
     && extractPlainText(item.persistedContent) === item.text
     && (item.files?.length ?? 0) === 0
     && (item.mentions?.length ?? 0) === 0

@@ -257,6 +257,9 @@ export class HistoryDiskStore {
     }).catch(() => undefined).finally(guard.leave);
   }
   read(key: string, current: () => boolean): Promise<string | null> {
+    return this.readWithFile(key, current).then(result => result?.text ?? null);
+  }
+  readWithFile(key: string, current: () => boolean): Promise<{ text: string; file: string } | null> {
     const guard = this.enterKey(key);
     return this.runAfterPendingWrite(key, async () => {
       await this.init();
@@ -269,14 +272,14 @@ export class HistoryDiskStore {
         delete this.entries![key];
         this.writtenDigests.delete(key);
         await this.persist();
-      } else {
-        if (!this.writtenDigests.has(key)) this.writtenDigests.set(key, this.tryDigest(text));
-        const now = Date.now();
-        const staleAccess = now - entry.accessed >= INDEX_ACCESS_FLUSH_INTERVAL_MS;
-        entry.accessed = now;
-        this.scheduleReadMaintenance(key, entry.file, text, Number.isFinite(this.budget) && staleAccess);
+        return null;
       }
-      return text;
+      if (!this.writtenDigests.has(key)) this.writtenDigests.set(key, this.tryDigest(text));
+      const now = Date.now();
+      const staleAccess = now - entry.accessed >= INDEX_ACCESS_FLUSH_INTERVAL_MS;
+      entry.accessed = now;
+      this.scheduleReadMaintenance(key, entry.file, text, Number.isFinite(this.budget) && staleAccess);
+      return { text, file: entry.file };
     }).catch(() => null).finally(guard.leave);
   }
   write(key: string, text: string, current: () => boolean): Promise<boolean> {
