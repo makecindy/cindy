@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  needsUpgrade: true, upToDate: false,
+  needsUpgrade: true,
   quit: undefined as undefined | (() => void),
   install: vi.fn<(input: { signal: AbortSignal; artifact: { version: string } }) => Promise<string>>(),
   expose: vi.fn(),
@@ -14,14 +14,12 @@ vi.mock('../managed-tools/installer.js', () => ({ installTool: mocks.install }))
 vi.mock('../git-context/ghArtifact.js', () => ({ GH_VERSION: '2.108.0', ghArtifact: () => ({ id: 'gh', version: '2.108.0' }) }));
 vi.mock('../git-context/ghBinary.js', () => ({
   managedGhRoot: () => '/managed', managedGhNeedsUpgrade: async () => mocks.needsUpgrade, exposeManagedGhOnPath: mocks.expose,
-  resolveGhBinary: async () => '/existing/gh',
 }));
-vi.mock('../git-context/githubSetup.js', () => ({ checkGhBinary: vi.fn(), isGhUpToDate: async () => mocks.upToDate }));
+vi.mock('../git-context/githubSetup.js', () => ({ checkGhBinary: vi.fn() }));
 
-import { currentGhBinary, scheduleManagedGhUpgrade } from '../git-context/ghInstall.desktop';
+import { scheduleManagedGhUpgrade } from '../git-context/ghInstall.desktop';
 
 beforeEach(() => {
-  mocks.upToDate = false;
   vi.useFakeTimers();
   vi.clearAllMocks();
   mocks.needsUpgrade = true;
@@ -43,27 +41,21 @@ it('downloads nothing when there is no older managed gh', async () => {
   expect(mocks.install).not.toHaveBeenCalled();
 });
 
-it('reuses a recent gh and otherwise installs the current one', async () => {
-  mocks.upToDate = true;
-  expect(await currentGhBinary()).toBe('/existing/gh');
-  expect(mocks.install).not.toHaveBeenCalled();
-  mocks.upToDate = false;
-  expect(await currentGhBinary()).toBe('/managed/gh');
+it('keeps the installed gh and logs once when the upgrade fails', async () => {
+  mocks.install.mockRejectedValue(new Error('/private/path'));
+  scheduleManagedGhUpgrade();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(mocks.log.warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), { version: '2.108.0' });
 });
 
-it('shares one download between listeners and aborts it on quit', async () => {
-  let finish!: (binary: string) => void;
-  mocks.install.mockImplementation(() => new Promise<string>((resolve) => { finish = resolve; }));
-  const both = Promise.all([currentGhBinary(), currentGhBinary()]);
-  await vi.advanceTimersByTimeAsync(0);
+it('aborts the upgrade on quit without reporting a failure', async () => {
+  mocks.install.mockImplementation(({ signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('aborted')));
+  }));
+  scheduleManagedGhUpgrade();
+  await vi.advanceTimersByTimeAsync(30_000);
   expect(mocks.install).toHaveBeenCalledOnce();
   mocks.quit!();
-  expect(mocks.install.mock.calls[0]![0].signal.aborted).toBe(true);
-  finish('/managed/gh');
-  expect(await both).toEqual(['/managed/gh', '/managed/gh']);
-  mocks.install.mockRejectedValue(new Error('aborted'));
-  scheduleManagedGhUpgrade();
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(mocks.install).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(0);
   expect(mocks.log.warn).not.toHaveBeenCalled();
 });

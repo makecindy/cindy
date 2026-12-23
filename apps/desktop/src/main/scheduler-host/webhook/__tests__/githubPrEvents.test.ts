@@ -2,13 +2,14 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { GhEventListenerDeps } from '../ghEventListenerCore';
 
 const mocks = vi.hoisted(() => ({
-  quit: undefined as undefined | (() => void),
+  upToDate: true, quit: undefined as undefined | (() => void),
   close: vi.fn<(url: string) => void>(),
   listen: vi.fn<(url: string, deps: GhEventListenerDeps) => () => void>(),
 }));
 vi.mock('../../../lifecycle.js', () => ({ onQuit: (_name: string, stop: () => void) => { mocks.quit = stop; } }));
 vi.mock('../../../git-context/ghCliTokenSource.js', () => ({ ghAccountEnv: () => ({}) }));
-vi.mock('../../../git-context/ghInstall.desktop.js', () => ({ currentGhBinary: vi.fn() }));
+vi.mock('../../../git-context/ghBinary.js', () => ({ resolveGhBinary: async () => '/existing/gh' }));
+vi.mock('../../../git-context/githubSetup.js', () => ({ isGhUpToDate: async () => mocks.upToDate }));
 vi.mock('../ghEventListenerCore.js', () => ({ listenToGithubPr: mocks.listen }));
 
 import { stopGithubPrListeners, syncGithubPrListeners } from '../githubPrEvents.desktop';
@@ -28,6 +29,14 @@ it('keeps one listener per PR and closes only the one that is dropped', () => {
   sync('b', 'c');
   expect(listened()).toEqual(['a', 'b', 'c']);
   expect(mocks.close.mock.calls).toEqual([['a']]);
+});
+
+it('listens only with a gh that supports events', async () => {
+  sync('a');
+  const { binary } = mocks.listen.mock.calls[0]![1];
+  expect(await binary()).toBe('/existing/gh');
+  mocks.upToDate = false;
+  await expect(binary()).rejects.toThrow('GH_OUTDATED');
 });
 
 it('logs each failure code once, without details', () => {

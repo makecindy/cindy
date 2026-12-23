@@ -3,8 +3,8 @@ import { onQuit } from '../lifecycle.js';
 import { createLogger } from '../logger.js';
 import { installTool } from '../managed-tools/installer.js';
 import { GH_VERSION, ghArtifact } from './ghArtifact.js';
-import { exposeManagedGhOnPath, managedGhNeedsUpgrade, managedGhRoot, resolveGhBinary } from './ghBinary.js';
-import { checkGhBinary, isGhUpToDate } from './githubSetup.js';
+import { exposeManagedGhOnPath, managedGhNeedsUpgrade, managedGhRoot } from './ghBinary.js';
+import { checkGhBinary } from './githubSetup.js';
 
 const UPGRADE_DELAY_MS = 30_000;
 const log = createLogger('git-context/gh-install');
@@ -24,18 +24,9 @@ export async function installManagedGh(signal: AbortSignal, onProgress: InstallP
   return binary;
 }
 
-let installing: Promise<string> | undefined;
-const installInBackground = () => installing ??= installManagedGh(lifetime.signal, () => undefined)
-  .finally(() => { installing = undefined; });
-
-export async function currentGhBinary(): Promise<string> {
-  const existing = await resolveGhBinary();
-  return await isGhUpToDate(existing) ? existing : installInBackground();
-}
-
 async function upgradeManagedGh(): Promise<void> {
   try {
-    if (await managedGhNeedsUpgrade()) await installInBackground();
+    if (await managedGhNeedsUpgrade()) await installManagedGh(lifetime.signal, () => undefined);
   } catch {
     if (!lifetime.signal.aborted) log.warn('managed gh upgrade failed, keeping the installed version', { version: GH_VERSION });
   }
