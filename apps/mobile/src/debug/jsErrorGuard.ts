@@ -11,7 +11,7 @@ import { recordJsErrorDiagnostic } from "./structuredDiagnosticEvents";
 export const LAUNCH_WINDOW_MS = 20_000;
 const MAX_FRAMES = 3;
 const FRAME_POSITION =
-  /^(?:\s*at\s.*:|(?:\s*(?:(?:global|eval|module)\s+code|[^\s@]*))@(?:.*:)?)(\d{1,9}):(\d{1,9})\)?\s*$/;
+  /^(?:\s*at\s.*:|(?:\s*(?:(?:global|eval|module)\s+code|(?:get|set|bound|async)\s+[^\s@]+|[^\s@]*))@(?:.*:)?)(\d{1,9}):(\d{1,9})\)?\s*$/;
 const MINIFIED_REACT_ERROR_RE = /\bMinified React error #([1-9]\d{0,3})\b/;
 const UPDATE_UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const REASON_PATTERNS: readonly (readonly [RegExp, string])[] = [

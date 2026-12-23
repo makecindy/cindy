@@ -145,7 +145,7 @@ describe("describeJsError", () => {
     error.stack = [
       "RangeError: Invalid time value for user@example.com:9:9",
       "p@1:132161",
-      "renderRow@index.ios.bundle:13494:97",
+      "get foo@index.ios.bundle:13494:97",
       "global code@main.jsbundle:1:10",
     ].join("\n");
     tagRenderErrorBoundary(error, "session-messages");
