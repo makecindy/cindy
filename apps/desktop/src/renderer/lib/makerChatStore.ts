@@ -6676,10 +6676,16 @@ export function handleStreamEvent(
         : [...keys].some((key) => clear?.finishedTaskKeys?.has(key)))) {
         if (clear && update.createdAt) {
           const finished = clear.finishedTaskKeys ??= new Map();
-          const sequence = Math.max(0, ...[...keys].map(key => finished.get(key) ?? 0)) ||
-            ++clearedTaskFinishSequence;
+          const newPiCompletion = reportedRunStart && ![...keys].some(
+            (key) => clear.finishedPiRuns?.has(piRunKey(key, reportedRunStart)),
+          );
+          // A list already in flight must see the first completion of each Pi run.
+          const previousSequence = Math.max(0, ...[...keys].map(key => finished.get(key) ?? 0));
+          const sequence = newPiCompletion || !previousSequence
+            ? ++clearedTaskFinishSequence
+            : previousSequence;
           for (const key of keys) {
-            if (!finished.has(key)) rememberFinishedTask(finished, key, sequence);
+            if ((finished.get(key) ?? 0) < sequence) rememberFinishedTask(finished, key, sequence);
             if (reportedRunStart) rememberFinishedPiRun(clear, key, reportedRunStart);
           }
         }

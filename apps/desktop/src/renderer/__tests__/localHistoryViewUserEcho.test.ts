@@ -677,6 +677,54 @@ describe('local history during clear', () => {
         }))).not.toContain('data-agent-task-stop="true"');
       }));
 
+      it.each(['before', 'during', 'after'])('uses a Pi completion received %s the list read', timing => inSession(s => {
+        const aliases = { parentToolUseId: 'pi-tool' };
+        const tasks = [{ taskId: 'pi-task', toolUseId: 'pi-tool', taskType: 'pi_subagent', provider: 'pi' as const }];
+        const capture = () => makerChatStore.captureRunningClaudeTaskIds(s);
+        const restore = (staleRunningCandidates: ReadonlySet<string>) =>
+          makerChatStore.seedBackgroundTaskSnapshots(s, tasks, { staleRunningCandidates });
+        const complete = () => run(s, 'completed', 100, aliases);
+        const reportOld = () => run(s, 'completed', -500, { ...aliases, updatedAt: at(250) });
+        const hasStop = () => renderToStaticMarkup(createElement(AgentTaskCard, {
+          sessionId: s, sessionAgentKind: 'pi', update: row(s),
+        })).includes('data-agent-task-stop="true"');
+
+        run(s, 'completed', -500, aliases);
+        clearAt(s, 0);
+        clearAt(s, 200);
+        if (timing === 'before') complete();
+        const freshRead = capture();
+        if (timing !== 'after') complete();
+        reportOld();
+        restore(freshRead);
+        if (timing === 'after') {
+          expect(state(s).rows).toEqual(['pi-task:running']);
+          expect(hasStop()).toBe(true);
+          complete();
+        }
+        if (timing === 'before') {
+          expect(state(s).rows).toEqual(['pi-task:running']);
+          expect(hasStop()).toBe(true);
+        } else {
+          expect(state(s)).toEqual(quiet);
+          expect(hasStop()).toBe(false);
+          expect(makerChatStore.getSnapshot(s).taskUpdates?.has('pi-tool')).toBe(false);
+        }
+
+        const laterRead = capture();
+        complete();
+        reportOld();
+        restore(laterRead);
+        expect(row(s)?.status).toBe('running');
+        expect(makerChatStore.getSnapshot(s).taskUpdates?.get('pi-tool')).toBe(row(s));
+        expect(hasStop()).toBe(true);
+        run(s, 'running', 300, aliases);
+        complete();
+        reportOld();
+        expect(row(s)).toMatchObject({ status: 'running', createdAt: at(300) });
+        expect(hasStop()).toBe(true);
+      }));
+
       it.each(['before', 'after'])('uses the reported start over a restored activity time %s the clear', when => inSession(s => {
         vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(at(200)) });
         try {
