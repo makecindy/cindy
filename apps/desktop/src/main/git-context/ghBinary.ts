@@ -8,6 +8,9 @@ let managedRoot: string | undefined;
 export function configureManagedGhRoot(root: string): void {
   managedRoot = root;
 }
+export function managedGhRoot(): string | undefined {
+  return managedRoot;
+}
 
 export function systemGhBinary(
   platform: string = process.platform,

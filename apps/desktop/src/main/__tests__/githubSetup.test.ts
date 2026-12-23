@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { GithubSetupStartOptions, GithubSetupState } from '../../shared/githubSetup';
 import { GithubSetup, deviceCodeFromOutput } from '../git-context/githubSetup';
 import { exposeManagedGhOnPath, systemGhBinary } from '../git-context/ghBinary';
-import { ghArtifact } from '../git-context/ghArtifact';
+import { GH_EVENT_VERSION, ghArtifact } from '../git-context/ghArtifact';
 import { createGhCliTokenSource } from '../git-context/ghCliTokenSource';
 import { PrStatusService } from '../git-context/prStatusService';
 
@@ -138,6 +138,18 @@ describe('GitHub setup', () => {
         expect(ghArtifact(os, arch)?.sha256).toMatch(/^[a-f0-9]{64}$/);
       }
     expect(ghArtifact('linux', 'ia32')).toBeUndefined();
+  });
+  it('pins a separate event release for macOS and Linux without moving the default one', () => {
+    for (const [os, arch] of [['darwin', 'arm64'], ['darwin', 'x64'], ['linux', 'arm64'], ['linux', 'x64']]) {
+      const main = ghArtifact(os!, arch!)!;
+      const event = ghArtifact(os!, arch!, GH_EVENT_VERSION)!;
+      expect(main.version).toBe('2.101.0');
+      expect(event.version).toBe('2.108.0');
+      expect(event.sha256).not.toBe(main.sha256);
+      expect(event.url).toContain('/v2.108.0/gh_2.108.0_');
+      expect(event.executable).toContain('gh_2.108.0_');
+    }
+    expect(ghArtifact('win32', 'x64', GH_EVENT_VERSION)).toBeUndefined();
   });
   it('invalidates negative token reads without letting an old flight re-poison the cache', async () => {
     const callbacks: Array<(err: Error | null, stdout: string, stderr: string) => void> = [];

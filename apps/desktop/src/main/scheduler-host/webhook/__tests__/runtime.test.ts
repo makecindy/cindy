@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Scheduler } from '@cindy/maker-scheduler';
 
 const mocks = vi.hoisted(() => ({
+  startPrEvents: vi.fn(), stopPrEvents: vi.fn(),
   construct: vi.fn(), start: vi.fn(async () => {}), stop: vi.fn(async () => {}), unwatch: vi.fn(),
 }));
 vi.mock('electron', () => ({ app: { isPackaged: true }, BrowserWindow: {}, Notification: {} }));
@@ -11,6 +12,9 @@ vi.mock('../index.js', () => ({ ScheduleWebhookHost: class {
   stop = mocks.stop;
   receiver = () => 'cloud';
 } }));
+vi.mock('../githubPrEvents.desktop.js', () => ({
+  startGithubPrEvents: (deps: unknown) => { mocks.startPrEvents(deps); return mocks.stopPrEvents; },
+}));
 vi.mock('../../../device-link/deviceName.js', () => ({ deviceName: () => 'fixture' }));
 vi.mock('../../../authManager.js', () => ({
   getAuthState: () => ({ ownerGeneration: 1 }), onAuthStateChange: () => mocks.unwatch,
@@ -97,4 +101,21 @@ it('preserves the startup error if cleanup also fails', async () => {
   expect(scheduleWebhookReceiver()).toBe('unavailable');
   expect(mocks.unwatch).toHaveBeenCalledOnce();
   expect(warn).toHaveBeenCalledWith(expect.any(String), { error: String(stopError) });
+});
+
+it('watches PR events only for a host that finished starting, and stops with it', async () => {
+  let finish!: () => void;
+  mocks.start.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  const cancelled = startScheduleWebhooks({} as Scheduler, {});
+  await vi.waitFor(() => expect(mocks.start).toHaveBeenCalledOnce());
+  await stopScheduleWebhooks();
+  finish();
+  await cancelled;
+  expect(mocks.startPrEvents).not.toHaveBeenCalled();
+
+  await startScheduleWebhooks({} as Scheduler, {});
+  expect(mocks.startPrEvents).toHaveBeenCalledOnce();
+  expect(mocks.stopPrEvents).not.toHaveBeenCalled();
+  await stopScheduleWebhooks();
+  expect(mocks.stopPrEvents).toHaveBeenCalledOnce();
 });

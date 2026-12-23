@@ -1,0 +1,101 @@
+import { EventEmitter } from 'node:events';
+import type { Schedule, Scheduler } from '@cindy/maker-scheduler';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  supported: true, installed: undefined as string | undefined,
+  install: vi.fn<(input: { signal: AbortSignal; artifact: { version: string } }) => Promise<string>>(async () => '/managed/gh-2.108'),
+  source: vi.fn<(url: string, onSignal: unknown) => () => void>(() => () => undefined),
+  binary: undefined as undefined | (() => Promise<string>),
+}));
+vi.mock('../../../downloader/transport.desktop.js', () => ({}));
+vi.mock('../../../git-context/ghArtifact.js', () => ({
+  GH_EVENT_VERSION: '2.108.0',
+  ghArtifact: (_platform: string, _arch: string, version: string) => mocks.supported ? { id: 'gh', version } : undefined,
+}));
+vi.mock('../../../git-context/ghBinary.js', () => ({ managedGhRoot: () => '/managed' }));
+vi.mock('../../../git-context/githubSetup.js', () => ({ checkGhBinary: vi.fn() }));
+vi.mock('../../../git-context/ghCliTokenSource.js', () => ({ ghAccountEnv: () => ({}) }));
+vi.mock('../../../managed-tools/installer.js', () => ({ installTool: mocks.install, installedTool: async () => mocks.installed }));
+vi.mock('../ghEventSourceCore.js', () => ({
+  createGhEventSource: (deps: { binary(): Promise<string> }) => { mocks.binary = deps.binary; return mocks.source; },
+}));
+
+import { startGithubPrEvents } from '../githubPrEvents.desktop';
+
+const url = 'https://github.com/acme/app/pull/1';
+const follow = (id: string, status: Schedule['status'] = 'active') =>
+  ({ id, status, recurring: true, prTrigger: { url, change: 'any' } }) as Schedule;
+
+class FakeScheduler extends EventEmitter {
+  schedules: Schedule[] = [];
+  async list() { return this.schedules; }
+}
+
+let stop: (() => void) | undefined;
+function start(schedules: Schedule[], covered = { value: false }) {
+  const scheduler = new FakeScheduler();
+  scheduler.schedules = schedules;
+  stop = startGithubPrEvents({
+    scheduler: scheduler as unknown as Scheduler, logger: {}, coveredByApp: () => covered.value, notify: async () => {},
+  });
+  return { scheduler, covered };
+}
+
+beforeEach(() => { vi.useFakeTimers(); mocks.supported = true; mocks.installed = undefined; });
+afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); vi.clearAllMocks(); });
+
+it('restores followed PRs on start and shares one listener between tasks', async () => {
+  start([follow('a'), follow('b')]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(mocks.source).toHaveBeenCalledExactlyOnceWith(url, expect.any(Function));
+});
+
+it('leaves PRs to a healthy GitHub App and takes over when it stops delivering', async () => {
+  const { covered } = start([follow('a')], { value: true });
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(mocks.source).not.toHaveBeenCalled();
+  covered.value = false;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(mocks.source).toHaveBeenCalledOnce();
+});
+
+it('picks up a newly followed PR and closes its listener when the follow is paused', async () => {
+  const close = vi.fn();
+  mocks.source.mockReturnValueOnce(close);
+  const { scheduler } = start([]);
+  scheduler.schedules = [follow('a')];
+  scheduler.emit('changed');
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(mocks.source).toHaveBeenCalledOnce();
+  scheduler.schedules = [follow('a', 'paused')];
+  scheduler.emit('changed');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('downloads the event release once for concurrent listeners and aborts it on stop', async () => {
+  start([]);
+  let finish!: (binary: string) => void;
+  mocks.install.mockImplementationOnce(() => new Promise<string>((resolve) => { finish = resolve; }));
+  const both = Promise.all([mocks.binary!(), mocks.binary!()]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.install).toHaveBeenCalledOnce();
+  const { signal, artifact } = mocks.install.mock.calls[0]![0];
+  expect(artifact.version).toBe('2.108.0');
+  stop!();
+  expect(signal.aborted).toBe(true);
+  finish('/managed/gh-2.108');
+  await both;
+  mocks.installed = '/managed/gh-2.108';
+  await mocks.binary!();
+  expect(mocks.install).toHaveBeenCalledOnce();
+});
+
+it('does nothing on platforms without an event release', async () => {
+  mocks.supported = false;
+  const { scheduler } = start([follow('a')]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(mocks.source).not.toHaveBeenCalled();
+  expect(scheduler.listenerCount('changed')).toBe(0);
+});

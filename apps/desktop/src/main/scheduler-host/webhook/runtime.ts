@@ -3,6 +3,8 @@ import { app, BrowserWindow, Notification } from 'electron';
 import type { Scheduler } from '@cindy/maker-scheduler';
 import { ScheduleWebhookHost, type ScheduleWebhookReceiver } from './index.js';
 import type { RemoteWebhookQuota } from './remote.js';
+import type { GithubPrRefresh } from './github.js';
+import { startGithubPrEvents } from './githubPrEvents.desktop.js';
 import { deviceName } from '../../device-link/deviceName.js';
 import { showLocalDesktopNotification } from '../../localDesktopNotification.js';
 
@@ -11,6 +13,12 @@ type Logger = ConstructorParameters<typeof ScheduleWebhookHost>[1];
 let host: ScheduleWebhookHost | null = null;
 let generation = 0;
 let stopWatchingAuth: (() => void) | null = null;
+let stopGithubPrEvents: (() => void) | null = null;
+
+async function notifyGithubPrs(urls: readonly string[], isCurrent: () => boolean, refresh: GithubPrRefresh): Promise<void> {
+  const { notifyGithubPrEvents } = await import('../../git-context/ipc.js');
+  await notifyGithubPrEvents(urls, isCurrent, refresh);
+}
 
 function localIngressEnabled(): boolean {
   return !app.isPackaged && process.env.XDT_SCHEDULE_WEBHOOK_LOCAL === '1';
@@ -62,10 +70,7 @@ export async function startScheduleWebhooks(scheduler: Scheduler, logger: Logger
         const { githubPrHeads } = await import('../../git-context/ipc.js');
         return githubPrHeads(urls);
       },
-      onGithubPrs: async (urls, isCurrent, refresh) => {
-        const { notifyGithubPrEvents } = await import('../../git-context/ipc.js');
-        await notifyGithubPrEvents(urls, isCurrent, refresh);
-      },
+      onGithubPrs: notifyGithubPrs,
       deviceName,
       isSignedIn,
       baseUrl: () => getClientEndpoint('webhookApiBaseUrl'),
@@ -102,6 +107,13 @@ export async function startScheduleWebhooks(scheduler: Scheduler, logger: Logger
     }
     throw error;
   }
+  if (host !== next) return;
+  stopGithubPrEvents = startGithubPrEvents({
+    scheduler,
+    logger,
+    coveredByApp: (url) => next.githubEventsHealthy(url),
+    notify: notifyGithubPrs,
+  });
 }
 
 export async function stopScheduleWebhooks(): Promise<void> {
@@ -110,6 +122,8 @@ export async function stopScheduleWebhooks(): Promise<void> {
   host = null;
   stopWatchingAuth?.();
   stopWatchingAuth = null;
+  stopGithubPrEvents?.();
+  stopGithubPrEvents = null;
   await current?.stop();
 }
 

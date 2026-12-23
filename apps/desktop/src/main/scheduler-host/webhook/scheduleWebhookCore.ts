@@ -39,7 +39,7 @@ import {
   type ScheduleWebhookRemoteDeps,
 } from './remote.js';
 
-function runDetached<T>(work: () => T): T {
+export function runDetached<T>(work: () => T): T {
   return withoutScheduleReplyOrigin(() =>
     runOutsideTaskActionContext(() =>
       runOutsideDeviceLinkInvokeContext(work)));
