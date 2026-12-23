@@ -18,7 +18,7 @@ import { setHostClientMode } from '../../host-client-mode';
 import { retiredWriterPath, sharedRetirementBinder, withSharedRetirement } from '../../sharedTaskRetirementProofCore';
 import * as directLink from '../directLink';
 import { openLinkWebSocket } from '../linkWebSocket.desktop';
-import { createSqliteExclusiveFileLock, DeviceLinkOwnershipArbiter } from '../ownership';
+import { createSqliteExclusiveFileLock, DEFAULT_LOCK_RETRY_MS, DeviceLinkOwnershipArbiter } from '../ownership';
 import { bindSharedTaskCommands, registerSharedTaskIpc } from '../sharedTaskIpc';
 import {
   createDesktopSharedTaskWiring, captureDesktopSharedTaskCommand, retireDeviceLinkForSharedTasks,
@@ -493,5 +493,36 @@ it('refuses retirement and retains the writer lock when a socket lacks executorC
   } finally {
     for (const ws of server.clients) ws.terminate();
     await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+it.each(['host', 'account'])('reports local standby if the writer is lost while %s awaits the relay', async kind => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const f = fixture();
+  const started = Promise.withResolvers<void>();
+  const relay = Promise.withResolvers<void>();
+  bindSharedTaskCommands(f.wiring.run, () => f.wiring.allowed() && f.arbiter.isStandby());
+  registerSharedTaskIpc(() => false, () => f.arbiter.isOwner(), async () => {
+    started.resolve();
+    await relay.promise;
+  });
+  const result = kind === 'host'
+    ? invoke(SHARED_TASK_HOST_CHANNEL, command)
+    : invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'owned' });
+  const receipt = Promise.allSettled([result]);
+  try {
+    await started.promise;
+    expect(f.arbiter.isOwner()).toBe(true);
+    expect(f.arbiter.isStandby()).toBe(false);
+    f.writer.release();
+    vi.advanceTimersByTime(DEFAULT_LOCK_RETRY_MS);
+    expect(f.arbiter.isOwner()).toBe(false);
+    expect(f.arbiter.isStandby()).toBe(true);
+    relay.resolve();
+    expect((await receipt)[0]).toMatchObject({ status: 'rejected', reason: { code: 'DEVICE_LINK_STANDBY' } });
+  } finally {
+    relay.resolve();
+    await f.arbiter.stop();
+    vi.useRealTimers();
   }
 });

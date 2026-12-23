@@ -3,6 +3,7 @@ import type {
   HookCallbackMatcher,
   HookEvent,
   PreToolUseHookInput,
+  SyncHookJSONOutput,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { Logger } from '@cindy/maker-core';
 import {
@@ -16,28 +17,26 @@ export interface MacosHeadlessChromeShellGuardOptions {
   platform?: NodeJS.Platform;
 }
 
-export function createMacosHeadlessChromeShellGuardHooks(
+export function createMacosHeadlessChromeShellGuardEvaluator(
   logger?: Logger,
   options?: MacosHeadlessChromeShellGuardOptions,
-): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+): (input: PreToolUseHookInput) => SyncHookJSONOutput | undefined {
   const platform = options?.platform ?? process.platform;
-  const guard: HookCallback = async (input) => {
-    if (platform !== 'darwin') return { continue: true };
-    if (input.hook_event_name !== 'PreToolUse') return { continue: true };
-    const pre = input as PreToolUseHookInput;
-    if (pre.tool_name !== BASH_TOOL_NAME) return { continue: true };
+  return (pre) => {
+    if (platform !== 'darwin') return undefined;
+    if (pre.tool_name !== BASH_TOOL_NAME) return undefined;
     let command: string | undefined;
     try {
       const value = (pre.tool_input as { command?: unknown } | undefined)?.command;
       command = typeof value === 'string' ? value : undefined;
       if (!command || !isMacosHeadlessChromeBundleCommand(command, platform)) {
-        return { continue: true };
+        return undefined;
       }
     } catch (err) {
       logger?.warn('macos headless chrome shell guard skipped', {
         error: err instanceof Error ? err.message : String(err),
       });
-      return { continue: true };
+      return undefined;
     }
     logger?.warn(
       'shell macos headless chrome bundle invocation denied to prevent Dock pollution',
@@ -54,6 +53,17 @@ export function createMacosHeadlessChromeShellGuardHooks(
         permissionDecisionReason: SHELL_MACOS_HEADLESS_CHROME_DENIAL_REASON,
       },
     };
+  };
+}
+
+export function createMacosHeadlessChromeShellGuardHooks(
+  logger?: Logger,
+  options?: MacosHeadlessChromeShellGuardOptions,
+): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+  const evaluate = createMacosHeadlessChromeShellGuardEvaluator(logger, options);
+  const guard: HookCallback = async (input) => {
+    if (input.hook_event_name !== 'PreToolUse') return { continue: true };
+    return evaluate(input as PreToolUseHookInput) ?? { continue: true };
   };
   return { PreToolUse: [{ matcher: BASH_TOOL_NAME, hooks: [guard] }] };
 }
