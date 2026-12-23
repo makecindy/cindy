@@ -123,6 +123,14 @@ export const CROSS_APP_HOST_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/host/src/test-support/**",
 ]);
 
+const CROSS_APP_DESKTOP_SCRIPTS_TO_HOST_PATTERNS = Object.freeze([
+	"apps/desktop/scripts/mcp-apps-mock.*",
+	"apps/desktop/scripts/mcp-apps-raw-fixture.*",
+	"apps/desktop/scripts/ci/**",
+	"apps/desktop/scripts/native-abi-host-probe.mts",
+	"apps/desktop/scripts/release-regions.json",
+]);
+
 export const CROSS_APP_DESKTOP_TO_REMOTE_DAEMON_PATTERNS = Object.freeze([
 	"apps/desktop/src/main/remote-desktop/**",
 	"apps/desktop/native/remote-desktop/**",
@@ -245,7 +253,12 @@ export function hostMatrix({ macos }) {
 	return JSON.stringify({ include });
 }
 
+function isDesktopOnlyScript(file) {
+	return file.startsWith("apps/desktop/scripts/") && !matchesAny(file, CROSS_APP_DESKTOP_SCRIPTS_TO_HOST_PATTERNS);
+}
+
 export function needsMacosHost(file) {
+	if (isDesktopOnlyScript(file)) return false;
 	return (
 		FULL_CI_ROOT_FILES.has(file) ||
 		/^apps\/[^/]+-bin\//.test(file) ||
@@ -438,6 +451,7 @@ export function classifyCiChanges(files, options = {}) {
 	let mobileUnit = false;
 	let mobileTypecheck = false;
 	let host = false;
+	let fullClient = false;
 
 	const packageWorkspacesNeeded = new Set();
 	const guardWorkspacesNeeded = new Set();
@@ -471,6 +485,10 @@ export function classifyCiChanges(files, options = {}) {
 
 	for (const file of runtimeFiles) {
 		if (isChannelInventory(file)) { host = true; continue; }
+		if (file.startsWith("apps/harmony/") || file.startsWith("scripts/__tests__/")) {
+			fullClient = true;
+			continue;
+		}
 		if (isFullCiTriggerPath(file)) {
 			return { ...fullCiChanges(), host_matrix: affectedHostMatrix };
 		}
@@ -552,7 +570,7 @@ export function classifyCiChanges(files, options = {}) {
 			if (!isRendererSubtree) {
 				gitIntegration = true;
 				windowsGitChecks = true;
-				host = true;
+				if (!isDesktopOnlyScript(file)) host = true;
 			} else if (matchesAny(file, CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS)) {
 				host = true;
 			}
@@ -652,6 +670,8 @@ export function classifyCiChanges(files, options = {}) {
 			}
 		}
 	}
+
+	if (fullClient) return { ...fullCiChanges(), host, host_matrix: affectedHostMatrix };
 
 	const uniqueDesktopFiles = [...new Set(desktopChangedFiles)].sort();
 	let desktopUnitMode = "none";

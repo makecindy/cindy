@@ -341,6 +341,28 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	);
 });
 
+test("Host skips independent client tooling but keeps shared inputs in mixed PRs", () => {
+	const fixture = "apps/desktop/scripts/fixtures/agent-message/ui-page.mjs";
+	const ui = classifyCiChanges([fixture, "apps/desktop/scripts/ui-page/registry.mjs", "apps/desktop/src/renderer/lib/imageRef.ts"]);
+	assert.equal(ui.host, false);
+	assert.equal(ui.desktop_unit_mode, "full");
+	assert.equal(ui.runner_full, true);
+	assert.equal(ui.windows_runner_checks, true);
+
+	for (const file of ["apps/harmony/entry/src/main/ets/pages/Index.ets", "scripts/__tests__/check-dco.test.mjs"]) {
+		assert.deepEqual(classifyCiChanges([file]), { ...fullCiChanges(), host: false, host_matrix: hostMatrix({ macos: false }) });
+	}
+	const shared = [
+		"apps/desktop/scripts/mcp-apps-mock.mjs", "apps/desktop/scripts/mcp-apps-raw-fixture.mjs",
+		"apps/host/src/main.ts", "packages/maker-shared/src/index.ts", "docs/host/channel-coverage.md",
+	];
+	for (const file of shared) {
+		assert.equal(classifyCiChanges([file, fixture, "scripts/__tests__/check-dco.test.mjs"]).host, true, file);
+	}
+	assert.deepEqual(classifyCiChanges([fixture, "pnpm-lock.yaml"]), fullCiChanges());
+	assert.deepEqual(classifyCiChanges([fixture, "unknown/new.ts"]), fullCiChanges());
+});
+
 test("Pull requests run macOS Host shards only for macOS-specific or dependency changes", () => {
 	const usesMacos = (...files) => {
 		const changes = classifyCiChanges(files);
@@ -360,6 +382,7 @@ test("Pull requests run macOS Host shards only for macOS-specific or dependency 
 		"apps/host/src/main.ts", "apps/desktop/src/main/index.ts", "packages/maker-core/src/index.ts",
 		"apps/desktop/native/windows-process-job/src/lib.rs", "scripts/host-channel-coverage.mjs",
 	]) assert.equal(usesMacos(file), false, file);
+	assert.equal(usesMacos("apps/host/src/main.ts", "apps/desktop/scripts/benchmark-macos-live-capture.mjs"), false);
 	assert.equal(JSON.parse(fullCiChanges().host_matrix).include.some((leg) => leg.os === "macos-latest"), true);
 });
 
