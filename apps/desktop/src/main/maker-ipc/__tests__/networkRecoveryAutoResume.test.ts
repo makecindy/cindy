@@ -1988,6 +1988,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'authority remote provider queued input wakeup',
     'authority remote provider queued input Continue',
     'authority remote provider queued input replay',
+    'authority remote provider queued input image',
     'authority capture failure',
     'local shared-provider reachable',
     'local shared-provider unreachable',
@@ -2054,6 +2055,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const inputWakeup = placement.endsWith('input wakeup');
     const inputContinue = placement.endsWith('input Continue');
     const inputReplay = placement.endsWith('input replay');
+    const inputImage = placement.endsWith('input image');
     const initialGate = Promise.withResolvers<void>();
     const initialGateReached = Promise.withResolvers<void>();
     const blockBatch = async () => {
@@ -2258,6 +2260,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
             inputContinue ? CONTINUE_AFTER_APP_EXIT_PROMPT : 'new user input',
           );
           if (inputScheduler) newInput.origin = { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Scheduled input' };
+          if (inputImage) {
+            newInput.files = [{
+              id: 'fixture', name: 'fixture.png', category: 'image', ext: '.png',
+              path: 'clipboard://fixture', mimeType: 'image/png', size: 3, base64: 'AAAA',
+            }];
+          }
+          const enqueueCalls = inputImage ? vi.spyOn(coordinator, 'enqueue') : undefined;
           const prepare = async () => {
             preparing.resolve();
             await ready.promise;
@@ -2272,10 +2281,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
             },
           });
           const enqueue = createInputEnqueueHarness(coordinator, {
-            remote: providerWait,
+            remote: providerWait && !inputImage,
+            codexImageRoute: inputImage
+              ? { model: { id: 'fixture-model' }, row: { orcaRole: 'worker' }, beforeRead: prepare }
+              : undefined,
             wasPersisted: (_id, clientId) => inputReplay && clientId === newInput.clientId,
             noteStartupUserInput: entry.noteStartupUserInput,
-            prepareAutoTitle: async () => { await prepare(); return () => {}; },
+            prepareAutoTitle: async () => { if (!inputImage) await prepare(); return () => {}; },
             assertBotDmThreadInputAllowed: async () => {
               if (inputDenied) throw new Error('input permission denied');
             },
@@ -2301,6 +2313,10 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           else if (inputReplay) await expect(result).resolves.toMatchObject({ value: { accepted: true } });
           else await preparing.promise;
           if (noCandidates) expect(readSession).toHaveBeenCalledTimes(readsBeforeSend);
+          if (inputImage) {
+            expect(runner.isCovering(sessionId)).toBe(false);
+            expect(enqueueCalls).not.toHaveBeenCalled();
+          }
 
           online = true;
           peerRestored = true;
@@ -2348,7 +2364,12 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
             await vi.waitFor(() => expect(dispatched).toHaveBeenCalledTimes(2));
             expect(dispatched.mock.calls[1]?.[0].content).toBe(newInput.text);
           } else if (!preservesStartup && !failPreparation) {
-            await vi.waitFor(() => expect(dispatched.mock.calls.map(([wire]) => wire.content)).toEqual([newInput.text]));
+            if (inputImage) await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+            else await vi.waitFor(() => expect(dispatched.mock.calls.map(([wire]) => wire.content)).toEqual([newInput.text]));
+          }
+          if (inputImage) {
+            expect(enqueueCalls).toHaveBeenCalledExactlyOnceWith(sessionId,
+              expect.objectContaining({ clientId: newInput.clientId }), expect.anything());
           }
           runner.cancel();
           return;

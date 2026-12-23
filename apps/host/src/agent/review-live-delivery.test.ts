@@ -143,7 +143,7 @@ async function replay(
       isAutoResumeEnabled: () => readInterruptedTurnAutoResumeSettingsFrom(root).enabled,
       listCandidates: () => listInterruptedResumeCandidateRows(() => false),
       isEligible: async () => true, isStillEligible: async () => true, isAutoResumeStopped: async () => false,
-      probeConnectivity: async () => true, resumeSessionNow: entry.online, parkForNetworkRecovery: entry.offline,
+      probeConnectivity: async () => true, resumeSessionNow: id => entry.online(id), parkForNetworkRecovery: entry.offline,
       now: () => Date.now(),
       setTimer: setTimeout, clearTimer: handle => clearTimeout(handle as NodeJS.Timeout), log() {},
     });

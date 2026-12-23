@@ -265,6 +265,7 @@ export function createRemoteCompactHarness(
 export interface CodexImageRoute {
   model: Partial<CatalogModel> & { id: string };
   pinnedImageInput?: boolean;
+  beforeRead?: () => Promise<void>;
   row?: Record<string, unknown>;
   switching?: 'control' | 'agent' | 'restored-agent' | 'during-check';
   modelGroupBound?: boolean;
@@ -286,9 +287,12 @@ function createImageGateBindings(route: CodexImageRoute | undefined) {
       { ...route.model, selectedInterface: selection } as CatalogModel);
   }
   return {
-    getSessionRowSnapshot: async () => route
-      ? { source: 'desktop', status: 'active', agentKind: 'codex', providerId, model: route.model.id, ...route.row }
-      : null,
+    getSessionRowSnapshot: async () => {
+      await route?.beforeRead?.();
+      return route
+        ? { source: 'desktop', status: 'active', agentKind: 'codex', providerId, model: route.model.id, ...route.row }
+        : null;
+    },
     getSessionRuntimeControlSnapshot: () => ({ generation, pending: route?.switching === 'control' }),
     agentSwitchPending: {
       get: (id: string) => pendingSwitches.get(id),
