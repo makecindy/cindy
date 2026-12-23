@@ -994,6 +994,13 @@
     "child": {
       "openA11y": "開啟自動化生成的任務 {{title}}"
     },
+    "earlierTasks": {
+      "load": "載入更早的任務",
+      "loading": "正在載入更早的任務…",
+      "retry": "載入失敗，點此重試",
+      "update": "如需載入更早的任務，請更新電腦版。",
+      "moreOnDevice": "這台電腦上還有更早的任務"
+    },
     "viewAllRuns": "檢視全部 {{count}} 次執行"
   },
   "companions": {

@@ -5,6 +5,7 @@ import { isTeammateTask } from './teammateTaskSource';
 import { cacheConfirmedHomeSessionStatus, getHomeDeviceDirectoryScopeKey } from './mobileHomeListCache';
 import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import type { RemoteTaskPages } from './remoteTaskPages';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
 import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
@@ -133,6 +134,7 @@ interface DeviceShard {
   deviceName: string;
   sessions: RemoteSession[];
   activeListSubscription?: number;
+  pages?: RemoteTaskPages;
 }
 
 export interface RemoteNewMakerWorktreePreference {
@@ -4119,6 +4121,13 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
   let changed = false;
   const idSet = new Set(deviceIds);
   if (idSet.size === 0) return false;
+  for (const deviceId of idSet) {
+    const shard = shards.get(deviceId);
+    if (shard?.pages) {
+      delete shard.pages;
+      changed = true;
+    }
+  }
   for (const [sessionId, batch] of [...pendingTextDeltaBatches]) {
     if (batch.deviceId === undefined || !idSet.has(batch.deviceId)) continue;
     changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
@@ -4418,11 +4427,39 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
+  getDeviceTaskPages(deviceId: string): RemoteTaskPages | undefined {
+    return shards.get(deviceId)?.pages;
+  },
+
+  appendDeviceTaskPage(
+    deviceId: string, expected: RemoteTaskPages, pages: RemoteTaskPages, rows: readonly RemoteSession[],
+  ): boolean {
+    const shard = shards.get(deviceId);
+    if (!shard || shard.pages !== expected) return false;
+    const ids = new Set(shard.sessions.map(row => row.id));
+    const additions: RemoteSession[] = [];
+    for (const row of rows) {
+      if (ids.has(row.id) || sessionPendingWrites.pendingFields(row.id).length) continue;
+      ids.add(row.id);
+      additions.push(stamp(row, deviceId, shard.deviceName));
+    }
+    shard.pages = pages;
+    if (additions.length) {
+      shard.sessions = [...shard.sessions, ...additions];
+      sessionCatalogNotifyPending = true;
+      recomputeSessions();
+    } else {
+      emit();
+    }
+    return true;
+  },
+
   setDeviceSessions(
     deviceId: string,
     deviceName: string,
     rawSessions: readonly RemoteSession[],
     list?: { status: 'active' | 'archived' | 'all'; subscription: number | null | undefined },
+    pages?: RemoteTaskPages,
   ): void {
     const activeListSubscription = list?.status === 'archived' ? undefined : list?.subscription ?? undefined;
     if (!sessionListRefreshSeen.has(deviceId) || sessionListRefreshArmed.has(deviceId)) {
@@ -4479,9 +4516,13 @@ export const remoteSessionStore = {
       && existing.activeListSubscription === activeListSubscription
       && remoteSessionListsEqual(existing.sessions, nextSessions)
     ) {
+      if (existing.pages !== pages) {
+        existing.pages = pages;
+        emit();
+      }
       return;
     }
-    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, activeListSubscription });
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, activeListSubscription, pages });
     if (existing?.activeListSubscription !== activeListSubscription) bumpHomeStatusVersion();
     sessionCatalogNotifyPending = true;
     recomputeSessions();
@@ -8057,6 +8098,10 @@ export function useRemoteSessionStoreVisibility(): {
     isActive: () => (gate ? gate.enabled : true),
     onResume: (callback: () => void) => (gate ? gate.subscribe(NOOP_SUBSCRIBE, callback) : () => undefined),
   }), [gate]);
+}
+
+export function useDeviceTaskPages(deviceId: string) {
+  return usePausableRemoteSessionStoreSnapshot(deviceId, () => remoteSessionStore.getDeviceTaskPages(deviceId));
 }
 
 function usePausableRemoteSessionStoreSnapshot<T>(

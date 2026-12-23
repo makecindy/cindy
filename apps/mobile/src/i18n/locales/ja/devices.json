@@ -994,6 +994,13 @@
     "child": {
       "openA11y": "自動化タスク {{title}} を開く"
     },
+    "earlierTasks": {
+      "load": "以前のタスクを読み込む",
+      "loading": "以前のタスクを読み込み中…",
+      "retry": "タスクを読み込めませんでした。タップして再試行",
+      "update": "以前のタスクを読み込む場合は、パソコンのCindyを更新してください。",
+      "moreOnDevice": "このコンピューターにはさらに古いタスクがあります"
+    },
     "viewAllRuns": "すべての実行 {{count}} 回を表示"
   },
   "companions": {

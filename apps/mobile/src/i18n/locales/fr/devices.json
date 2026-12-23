@@ -1002,6 +1002,13 @@
     "child": {
       "openA11y": "Ouvrir la tâche d'automatisation {{title}}"
     },
+    "earlierTasks": {
+      "load": "Charger les tâches précédentes",
+      "loading": "Chargement des tâches précédentes…",
+      "retry": "Échec du chargement des tâches. Touchez pour réessayer",
+      "update": "Si vous avez besoin de charger des tâches précédentes, mettez Cindy à jour sur votre ordinateur.",
+      "moreOnDevice": "Il y a des tâches plus anciennes sur cet ordinateur"
+    },
     "viewAllRuns": "Voir les {{count}} exécutions"
   },
   "companions": {
