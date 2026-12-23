@@ -959,7 +959,8 @@ export function createHostServer(input) {
           const owner = event.ownerStamp;
           const scopedEvent = isOwnerScopedHostEvent(event);
           const scopedWebEvent = scopedEvent && !native;
-          const preference = event.type === 'plugin_push' && isHostPreferencePush(event.channel);
+          const preference = (event.type === 'plugin_push' && isHostPreferencePush(event.channel))
+            || event.type === 'new_maker_worktree_branch_changed';
           const privateEvent = preference || scopedEvent || deps.requiresNativeOwnerEvent?.(event) === true
             || (event.type === 'plugin_push' && event.channel === 'maker:companion-cloud:changed');
           const sessionEvent = event.sessionAction === true && (event.type === 'session_changed' || event.type === 'message_created');
