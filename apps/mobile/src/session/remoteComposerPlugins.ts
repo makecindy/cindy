@@ -115,9 +115,7 @@ function queueDiskOperation(operation: (file: File) => Promise<void>): Promise<v
   diskQueue = diskQueue.then(async () => {
     const { File, Paths } = await import('expo-file-system');
     await operation(new File(Paths.cache, 'composer-plugin-icons.v1.json'));
-  }).catch(() => {
-    // Disk cache failures leave the in-memory cache available.
-  });
+  }).catch(() => undefined);
   return diskQueue;
 }
 
@@ -129,7 +127,8 @@ async function readDiskCache(file: File) {
       if (parsed.success) return parsed.data;
     }
   } catch {
-    // A partial write can leave invalid JSON.
+    file.delete();
+    return null;
   }
   file.delete();
   return null;
@@ -182,7 +181,7 @@ function persistComposerIcons(owner: MobileAuthOwnerGeneration): void {
       diskFile.delete();
     }
   } catch {
-    // An unavailable cache directory only affects the next cold start.
+    return;
   }
 }
 
@@ -448,7 +447,6 @@ subscribeSelfHostedRelayRoute?.(() => {
   activeRelayKey = coldStartRelayKey(getActiveSelfHostedRelay());
   if (previousRelayKey !== activeRelayKey) {
     void queueDiskOperation(async (file) => {
-      // Initial relay restoration can arrive after the account is restored.
       if ((await readDiskCache(file))?.relayKey === previousRelayKey) file.delete();
     });
   }
