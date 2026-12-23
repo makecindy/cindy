@@ -1,87 +1,29 @@
 appId: ${APP_ID}
+env:
+  QUEUE_CLIENT_ID: mock-queue-1
 ---
 - assertVisible:
     id: "session.screen"
-# 排队消息是消息流中的 pending_send 项:轻点包含状态徽标的气泡展开操作行。
 - extendedWaitUntil:
     visible:
       id: "pendingSend.bubble.mock-queue-1"
     timeout: 10000
-- tapOn:
-    id: "pendingSend.bubble.mock-queue-1"
-- extendedWaitUntil:
-    visible:
-      id: "pendingSend.actions.mock-queue-1"
-    timeout: 10000
-- tapOn:
-    id: "pendingSend.edit.mock-queue-1"
-- extendedWaitUntil:
-    visible:
-      id: "session.queueEditBar"
-    timeout: 10000
-- tapOn:
-    id: "session.composerInput"
-- eraseText
-- inputText: "First queue edit"
-- hideKeyboard
-- tapOn:
-    id: "session.sendButton"
-- extendedWaitUntil:
-    notVisible:
-      id: "session.queueEditBar"
-    timeout: 10000
-- tapOn:
-    id: "pendingSend.bubble.mock-queue-1"
-- extendedWaitUntil:
-    visible:
-      id: "pendingSend.actions.mock-queue-1"
-    timeout: 10000
-- tapOn:
-    id: "pendingSend.edit.mock-queue-1"
-- extendedWaitUntil:
-    visible:
-      id: "session.queueEditBar"
-    timeout: 10000
-- tapOn:
-    id: "session.composerInput"
-- eraseText
-- inputText: "Second queue edit"
-- hideKeyboard
-- tapOn:
-    id: "session.sendButton"
-- extendedWaitUntil:
-    visible: "Second queue edit"
-    timeout: 10000
-- extendedWaitUntil:
-    notVisible:
-      id: "session.queueEditBar"
-    timeout: 10000
-- tapOn:
-    id: "pendingSend.bubble.mock-queue-1"
-- extendedWaitUntil:
-    visible:
-      id: "pendingSend.actions.mock-queue-1"
-    timeout: 10000
-- tapOn:
-    id: "pendingSend.edit.mock-queue-1"
-- extendedWaitUntil:
-    visible:
-      id: "session.queueEditBar"
-    timeout: 10000
-- tapOn:
-    id: "session.queueEditCancel"
-- extendedWaitUntil:
-    notVisible:
-      id: "session.queueEditBar"
-    timeout: 10000
-- tapOn:
-    id: "pendingSend.badge.queued"
-- extendedWaitUntil:
-    visible:
-      id: "pendingSend.actions.mock-queue-1"
-    timeout: 10000
-- tapOn:
-    id: "pendingSend.steer.mock-queue-1"
+- runFlow:
+    file: queue_save_edit.yaml
+    env:
+      ORIGINAL_TEXT: 'Review the fixture queue item before sending[.]'
+      QUEUED_TEXT: First queue edit
+- runFlow:
+    file: queue_save_edit.yaml
+    env:
+      ORIGINAL_TEXT: First queue edit
+      QUEUED_TEXT: Second queue edit
+- runFlow:
+    file: queue_cancel_edit.yaml
+    env:
+      QUEUED_TEXT: Second queue edit
+- runFlow: queue_menu.yaml
+- tapOn: "^(Interject|插话)$"
 - extendedWaitUntil:
     notVisible:
       id: "pendingSend.bubble.mock-queue-1"

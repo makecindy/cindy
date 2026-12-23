@@ -21,7 +21,7 @@ const acceptedScreenshotNames = [
   'visual-device-detail',
   'visual-device-detail-filters',
   'visual-device-detail-automation-group',
-  'visual-device-detail-selection',
+  'visual-device-detail-swipe',
   'visual-session',
   'visual-session-controls',
   'visual-session-controls-session',
