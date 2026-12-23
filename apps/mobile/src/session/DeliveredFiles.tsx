@@ -20,7 +20,7 @@ export function DeliveredFiles({ files, open, resolve }: {
   const { colors } = useTheme();
   const focused = useMessageHistoryActive();
   const request = useRef<AbortController | null>(null);
-  const [progress, setProgress] = useState('');
+  const [progress, setProgress] = useState<string | null>(null);
   const [failed, setFailed] = useState('');
   const [expanded, setExpanded] = useState(false);
   useEffect(() => () => request.current?.abort(), []);
@@ -30,17 +30,22 @@ export function DeliveredFiles({ files, open, resolve }: {
     request.current = controller;
     setFailed('');
     let current = 0;
+    let presenting = false;
     try {
       const { shareDeliveredFiles } = await import('./shareDeliveredFiles');
       await shareDeliveredFiles(selection, resolve, controller.signal, (index, fraction) => {
+        if (request.current !== controller || controller.signal.aborted || presenting) return;
         current = index;
-        if (!controller.signal.aborted) setProgress((index + 1) + '/' + selection.length +
+        setProgress((index + 1) + '/' + selection.length +
           (fraction === undefined ? '' : ' · ' + Math.round(100 * fraction) + '%'));
+      }, () => {
+        presenting = true;
+        if (!controller.signal.aborted) setProgress('');
       });
     } catch {
       if (!controller.signal.aborted) setFailed(selection[current]?.name ?? selection[current]?.title ?? '');
     } finally {
-      if (!controller.signal.aborted) setProgress('');
+      if (!controller.signal.aborted) setProgress(null);
       request.current = null;
     }
   };
@@ -71,7 +76,7 @@ export function DeliveredFiles({ files, open, resolve }: {
           </View>
         </MessageContentOpenButton>
         {resolve && <MessageContentOpenButton accessibilityLabel={t('files.browser.exportShare') + ' ' + name}
-          disabled={!!progress} busy={!!progress} style={styles.share} onPress={() => void share([file])}>
+          disabled={progress !== null} busy={progress !== null} style={styles.share} onPress={() => void share([file])}>
           <Share color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
         </MessageContentOpenButton>}
       </View>;
@@ -83,7 +88,7 @@ export function DeliveredFiles({ files, open, resolve }: {
     {!!failureText && <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.errorText }]}>{failureText}</Text>}
     {progress ? <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.textSecondary }]}>
       {t('files.browser.exporting')} {progress}
-    </Text> : batch ? <MessageContentOpenButton accessibilityLabel={label}
+    </Text> : batch && progress === null ? <MessageContentOpenButton accessibilityLabel={label}
       style={[styles.action, { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]} onPress={() => void share(files)}>
       <Share color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
       <Text style={[styles.name, { color: colors.textPrimary }]}>{label}</Text>

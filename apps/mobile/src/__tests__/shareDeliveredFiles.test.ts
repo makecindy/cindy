@@ -88,3 +88,16 @@ it('cancels the whole share on account change and discards staged files', async 
   expect(mock.release).toHaveBeenCalledOnce();
   expect(mock.remove).toHaveBeenCalledOnce();
 });
+
+it.each(['single', 'multiple', 'zip'])('reports the %s handoff only after all files are staged', async mode => {
+  mock.module = mode !== 'zip';
+  const selection = mode === 'single' ? files.slice(0, 1) : files;
+  const present = vi.fn(() => {
+    expect(mock.files.size).toBe(selection.length + (mode === 'zip' ? 1 : 0));
+    expect(mock.native).not.toHaveBeenCalled();
+    expect(mock.single).not.toHaveBeenCalled();
+  });
+  await shareDeliveredFiles(selection, resolve, new AbortController().signal, vi.fn(), present);
+  expect(present).toHaveBeenCalledOnce();
+  expect(mode === 'multiple' ? mock.native : mock.single).toHaveBeenCalledOnce();
+});

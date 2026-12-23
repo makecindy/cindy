@@ -258,3 +258,26 @@ it('makes no announcement when the card unmounts before the share settles', asyn
   await act(async () => {});
   expect(announced()).toEqual([]);
 });
+
+it('hides file transfer progress at native handoff without allowing a duplicate, even after a late progress event', async () => {
+  let handoff!: () => void;
+  let finish!: () => void;
+  mocks.share.mockImplementation((_files, _resolve, _signal, progress, present) => {
+    progress(0, 0.5);
+    handoff = () => { present(); progress(0, 1); };
+    return new Promise<void>(done => { finish = done; });
+  });
+  show();
+  fireEvent.click(screen.getByRole('button', { name: shareAll }));
+  await screen.findByText(exporting + ' · 50%');
+  act(handoff);
+  expect(screen.queryByText(en.browser.exporting, { exact: false })).toBeNull();
+  expect(screen.queryByRole('button', { name: shareAll })).toBeNull();
+  for (const button of rowShareButtons()) {
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(button);
+  }
+  expect(mocks.share).toHaveBeenCalledOnce();
+  await act(async () => { finish(); });
+  expect(await screen.findByRole('button', { name: shareAll })).toBeDefined();
+});
