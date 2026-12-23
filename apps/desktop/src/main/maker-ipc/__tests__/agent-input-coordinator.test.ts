@@ -24229,7 +24229,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(adopted).toHaveBeenCalledWith(1);
   });
 
-  it('leaves an ended remote run unclaimed only while no coordinator turn, pause or user input owns the task', async () => {
+  it('leaves an ended remote run unclaimed only while no coordinator turn, pause or queued input owns the task', async () => {
     const h = createHarness();
     const sid = 'direct-remote-run';
     expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(true);
@@ -24241,7 +24241,9 @@ describe('usage-limit wait (ordinary tasks)', () => {
     h.coordinator.enqueue(sid, makeItem('automatic', 'scheduled work', {
       origin: { kind: 'scheduler', scheduleId: 'sch', scheduleName: 'Check', runId: 'run' },
     }));
-    expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(true);
+    // Queued automatic work also keeps the run claimed: direct-input recovery needs an empty queue, so
+    // calling it unclaimed would drop the remembered message instead of leaving manual recovery.
+    expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(false);
     h.coordinator.enqueue(sid, makeItem('typed', 'new instruction'));
     expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(false);
 

@@ -9972,7 +9972,10 @@ export class AgentInputCoordinator {
 
   isUnclaimedRemoteTurn(sessionId: string): boolean {
     const state = this.states.get(sessionId);
-    return !state?.activeTurn && !hasPendingUserInput(state)
+    // Must mirror the direct-input recovery gate in onTurnEvent: any queued item (even an automatic one),
+    // a pause, a pending abort or an existing recovery means someone else owns the next step.
+    return !state?.activeTurn && !state?.pendingQueue.length && !state?.recovery
+      && !state?.queuePaused && !state?.queueAbortPending
       && !state?.queueInteractionLocks.includes('execution-pause');
   }
 
