@@ -122,5 +122,55 @@ describe('applyCustomModelEdit', () => {
       id: 'MiniMax-M2.7', name: 'MiniMax-M2.7', interfaceId: 'auto',
       contextWindow: 204_800, supportsImageInput: false,
     });
+
+    const piRuntime = providerPresetOAuthRuntimes(preset).pi!;
+    const makePiConfig = (model: Record<string, unknown>): CustomProviderConfig => ({
+      id: 'minimax-cn-oauth',
+      name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { pi: { ...piRuntime, models: [model] } },
+    }) as unknown as CustomProviderConfig;
+
+    const piManual = makePiConfig({
+      id: 'MiniMax-M2.7', name: 'MiniMax-M2.7', interfaceId: 'auto',
+      contextWindow: 204_800, supportsImageInput: false,
+    });
+    expect(applyCustomModelEdit(piManual, 'pi', 'MiniMax-M2.7', {
+      kind: 'interface', api: 'openai-completions', profile: false,
+    })).toBe(true);
+    expect(piManual.runtimes.pi!.models[0]).toEqual({
+      id: 'MiniMax-M2.7', name: 'MiniMax-M2.7',
+      api: 'openai-completions', piApi: 'openai-completions',
+      contextWindow: 204_800, supportsImageInput: false,
+    });
+    expect(applyCustomModelEdit(piManual, 'pi', 'MiniMax-M2.7', {
+      kind: 'interface', api: 'anthropic-messages', profile: false,
+    })).toBe(true);
+    expect(piManual.runtimes.pi!.models[0]).toEqual({
+      id: 'MiniMax-M2.7', name: 'MiniMax-M2.7',
+      api: 'anthropic-messages', piApi: 'anthropic-messages',
+      route: { baseUrl: piRuntime.baseUrl, wireProtocol: 'anthropic-messages' },
+      contextWindow: 204_800, supportsImageInput: false,
+    });
+    expect(applyCustomModelEdit(piManual, 'pi', 'MiniMax-M2.7', {
+      kind: 'interface', api: 'auto', profile: true,
+    })).toBe(true);
+    expect(piManual.runtimes.pi!.models[0]).toEqual({
+      id: 'MiniMax-M2.7', name: 'MiniMax-M2.7', interfaceId: 'auto',
+      contextWindow: 204_800, supportsImageInput: false,
+    });
+
+    const piLegacy = makePiConfig({
+      id: 'MiniMax-M2.7', name: 'MiniMax-M2.7',
+      api: 'anthropic-messages', piApi: 'anthropic-messages',
+      contextWindow: 204_800, supportsImageInput: false,
+    });
+    expect(applyCustomModelEdit(piLegacy, 'pi', 'MiniMax-M2.7', {
+      kind: 'interface', api: 'anthropic-messages', profile: false,
+    })).toBe(true);
+    expect(piLegacy.runtimes.pi!.models[0]).toEqual({
+      id: 'MiniMax-M2.7', name: 'MiniMax-M2.7',
+      api: 'anthropic-messages', piApi: 'anthropic-messages',
+    });
   });
 });

@@ -280,6 +280,53 @@ describe('active-catalog discovered augment', () => {
           expect(planModel('claude-code')).toMatchObject({ contextWindow: manualWindow, supportsImageInput: false });
         }
       }
+
+      setActiveCatalog({
+        ...BUNDLED_CATALOG,
+        modelRegistry: {
+          ...BUNDLED_CATALOG.modelRegistry!,
+          interfaceProfiles: (BUNDLED_CATALOG.modelRegistry?.interfaceProfiles ?? [])
+            .filter(profile => profile.providerId !== 'minimax-cn'),
+        },
+      });
+      const piManual = { ...config, runtimes: { pi: {
+        ...runtimes.pi!,
+        models: [{ id, name: id, interfaceId: 'auto', contextWindow: 204_800, supportsImageInput: false }],
+      } } };
+      expect(applyCustomModelEdit(piManual, 'pi', id, {
+        kind: 'interface', api: 'openai-completions', profile: false,
+      })).toBe(true);
+      expect(applyCustomModelEdit(piManual, 'pi', id, {
+        kind: 'interface', api: 'anthropic-messages', profile: false,
+      })).toBe(true);
+      setCustomProviderConfigs([piManual]);
+      expect(planModel('pi')).toMatchObject({
+        contextWindow: 204_800,
+        contextWindowExplicit: true,
+        supportsImageInput: false,
+        maxOutput: 524_288,
+        efforts: ['minimal', 'low', 'medium', 'high'],
+        defaultEffort: 'high',
+      });
+      expect(applyCustomModelEdit(piManual, 'pi', id, {
+        kind: 'interface', api: 'auto', profile: true,
+      })).toBe(true);
+      setCustomProviderConfigs([piManual]);
+      expect(planModel('pi')).toMatchObject({
+        contextWindow: 204_800,
+        contextWindowExplicit: true,
+        supportsImageInput: false,
+      });
+
+      const piLegacyEdited = structuredClone(legacyConfig);
+      expect(applyCustomModelEdit(piLegacyEdited, 'pi', id, {
+        kind: 'interface', api: 'anthropic-messages', profile: false,
+      })).toBe(true);
+      setCustomProviderConfigs([piLegacyEdited]);
+      expect(planModel('pi')).toMatchObject({
+        contextWindow: 1_000_000,
+        supportsImageInput: true,
+      });
     } finally {
       setCustomProviders([]);
       setActiveCatalog(BUNDLED_CATALOG);

@@ -63,7 +63,9 @@ export function applyCustomModelEdit(
     (edit.api === 'anthropic-messages' ||
       ((edit.api === 'openai-completions' || edit.api === 'openai-responses' || edit.api === 'google-generative-ai') &&
         providerBaseUrlForApi(runtime.baseUrl, edit.api) === runtime.baseUrl));
-  if (!inheritPiEndpoint) {
+  const matchesLegacyMiniMaxPlanSeed =
+    config.auth?.method === 'oauth' && isLegacyMiniMaxPlanSeed(agent, config.auth.oauth, runtime, model);
+  if (!inheritPiEndpoint || matchesLegacyMiniMaxPlanSeed) {
     model.route = {
       baseUrl: providerBaseUrlForApi(model.route?.baseUrl ?? runtime.baseUrl, edit.api),
       wireProtocol: wire,
