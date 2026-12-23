@@ -2964,6 +2964,11 @@ describe('remoteSessionStore', () => {
         type: 'thinking',
         data: { stage: 'final', blockId: 'empty-think-mobile', text: '   ', durationMs: 0 },
       });
+      remoteSessionStore.applyMakerEvent('s1', {
+        type: 'compact_boundary',
+        turnScope: 'background',
+        data: { boundaryId: 'clear-mobile-1', trigger: 'auto', preTokens: 320_000, postTokens: 80_000 },
+      });
       expect(remoteSessionStore.getSessionRunStatus('s1').status).toBe('Compacting...');
     } finally {
       vi.useRealTimers();

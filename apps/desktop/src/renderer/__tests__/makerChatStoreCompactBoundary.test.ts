@@ -330,5 +330,27 @@ describe('handleStreamEvent compact boundary identity', () => {
     });
     expect(afterIgnoredPlanSnapshot.agentStatus.status).toBe('Compacting...');
     expect(afterIgnoredPlanSnapshot.agentStatus.manualCompact).toBe(true);
+
+    const compactingWithPriorBoundary = {
+      ...compactingWithHistory,
+      messages: [
+        {
+          clientId: 'compact:old-boundary-1',
+          role: 'assistant' as const,
+          content: '',
+          isStreaming: false,
+          systemCardType: 'compact' as const,
+          isLocalSystemCard: true,
+        },
+        ...compactingWithHistory.messages,
+      ],
+    };
+    const afterReplayedBoundary = handleStreamEvent(compactingWithPriorBoundary, {
+      ...compactEvent('old-boundary-1'),
+      turnScope: 'background',
+    });
+    expect(afterReplayedBoundary).toBe(compactingWithPriorBoundary);
+    expect(afterReplayedBoundary.agentStatus.status).toBe('Compacting...');
+    expect(afterReplayedBoundary.agentStatus.manualCompact).toBe(true);
   });
 });

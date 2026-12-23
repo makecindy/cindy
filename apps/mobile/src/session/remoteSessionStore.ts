@@ -6485,18 +6485,12 @@ export const remoteSessionStore = {
         thinkingStage === 'start'
         || ((thinkingStage === 'delta' || thinkingStage === 'final') && Boolean(readString(event.data, 'text')?.trim()))
       );
-    const compactingFallbackStatus = !stateSourceAllowed
-      ? null
-      : type === 'compact_boundary'
-        ? 'Thinking...'
-        : event.turnScope === 'background' || isSubagentProgressEvent
-          ? null
-          : isActiveThinkingEvent
-            ? 'Thinking...'
-            : null;
     const compactingCleared =
-      compactingFallbackStatus !== null
-      && clearSessionCompactingStatus(sessionId, compactingFallbackStatus);
+      stateSourceAllowed
+      && event.turnScope !== 'background'
+      && !isSubagentProgressEvent
+      && isActiveThinkingEvent
+      && clearSessionCompactingStatus(sessionId, 'Thinking...');
     const fullMessageWriteAllowed = fromList || messageWriteAllowed(sessionId);
     if (type === 'text') {
       if (!fullMessageWriteAllowed) {
@@ -6695,10 +6689,6 @@ export const remoteSessionStore = {
       return;
     }
     if (type === 'compact_boundary') {
-      if (!fullMessageWriteAllowed) {
-        if (reconnectCleared || compactingCleared) emit();
-        return;
-      }
       const data = isRecord(event.data) ? event.data : {};
       const boundaryId = readString(data, 'boundaryId');
       const clientId = boundaryId
@@ -6706,8 +6696,18 @@ export const remoteSessionStore = {
         : `mobile-system-compact:fallback:${compactBoundaryFingerprint(data)}`;
       const existing = messages.get(sessionId) ?? [];
       if (existing.some((message) => messageKey(message) === clientId)) {
-        if (textFlushed || reconnectCleared || compactingCleared) emit();
+        if (textFlushed || reconnectCleared) emit();
         return;
+      }
+      const canClearBoundaryCompacting = stateSourceAllowed && !isSubagentProgressEvent;
+      if (!fullMessageWriteAllowed) {
+        const boundaryCompactingCleared =
+          canClearBoundaryCompacting && clearSessionCompactingStatus(sessionId, 'Thinking...');
+        if (textFlushed || reconnectCleared || boundaryCompactingCleared) emit();
+        return;
+      }
+      if (canClearBoundaryCompacting) {
+        clearSessionCompactingStatus(sessionId, 'Thinking...');
       }
       const backgroundCompact = readString(event, 'turnScope') === 'background';
       if (!backgroundCompact) {

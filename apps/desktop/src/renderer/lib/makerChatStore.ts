@@ -6258,15 +6258,19 @@ export function handleStreamEvent(
   const isSubagentProgressEvent =
     typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid.length > 0;
   const compactingFallbackStatus =
-    event.turnScope === 'background' || isSubagentProgressEvent
+    isSubagentProgressEvent
       ? null
-      : event.type === 'text'
-        ? 'Generating...'
-        : event.type === 'thinking'
-          ? 'Thinking...'
-          : event.type === 'tool_use'
-            ? 'Working...'
-            : null;
+      : event.type === 'compact_boundary'
+        ? 'Thinking...'
+        : event.turnScope === 'background'
+          ? null
+          : event.type === 'text'
+            ? 'Generating...'
+            : event.type === 'thinking'
+              ? 'Thinking...'
+              : event.type === 'tool_use'
+                ? 'Working...'
+                : null;
   const phaseData = event.data as { phase?: unknown; runtimeRecovery?: boolean } | undefined;
   const assistantPhase = phaseData?.runtimeRecovery === true
     ? 'commentary'
@@ -7374,25 +7378,24 @@ export function handleStreamEvent(
       };
       const boundaryId =
         typeof data.boundaryId === 'string' && data.boundaryId ? data.boundaryId : undefined;
-      const stateWithoutCompacting = clearCompactingAgentStatus(state, 'Thinking...');
       let clientId: string;
       if (boundaryId) {
         clientId = `compact:${boundaryId}`;
-        if (stateWithoutCompacting.messages.some((message) => message.clientId === clientId)) {
-          return stateWithoutCompacting;
+        if (state.messages.some((message) => message.clientId === clientId)) {
+          return state;
         }
       } else {
         const fingerprint = compactBoundaryFingerprint(data as unknown as Record<string, unknown>);
         const fallbackPrefix = `compact:fallback:${fingerprint}`;
-        if (hasTrailingFallbackCompactBoundary(stateWithoutCompacting.messages, fallbackPrefix)) {
-          return stateWithoutCompacting;
+        if (hasTrailingFallbackCompactBoundary(state.messages, fallbackPrefix)) {
+          return state;
         }
         clientId = `${fallbackPrefix}:${crypto.randomUUID()}`;
       }
       const nextState =
         event.turnScope === 'background'
-          ? stateWithoutCompacting
-          : finalizeStreamingInState(stateWithoutCompacting);
+          ? state
+          : finalizeStreamingInState(state);
       return {
         ...nextState,
         messages: [
