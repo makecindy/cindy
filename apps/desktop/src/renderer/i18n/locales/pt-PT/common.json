@@ -14133,6 +14133,9 @@
     "backToSessions": "Voltar às tarefas",
     "taskAttentionCount": "Tarefas que precisam de atenção: {{count}}",
     "teammateUnreadCount": "Conversas não lidas: {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} mensagem não lida",
+    "teammateUnreadMessageCount_other": "{{count}} mensagens não lidas",
+    "teammateUnreadMessageCount_many": "{{count}} mensagens não lidas",
     "vendorReadiness": {
       "loading": "A verificar a disponibilidade",
       "ready": "Pronto",

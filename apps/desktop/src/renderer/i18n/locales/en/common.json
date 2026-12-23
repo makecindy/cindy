@@ -14015,6 +14015,8 @@
     "backToSessions": "Back to sessions",
     "taskAttentionCount": "Sessions needing attention: {{count}}",
     "teammateUnreadCount": "Unread chats: {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} unread message",
+    "teammateUnreadMessageCount_other": "{{count}} unread messages",
     "vendorReadiness": {
       "loading": "Checking availability",
       "ready": "Ready",

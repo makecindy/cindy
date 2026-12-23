@@ -13999,6 +13999,7 @@
     "backToSessions": "Kembali ke tugas",
     "taskAttentionCount": "{{count}} tugas perlu perhatian",
     "teammateUnreadCount": "{{count}} obrolan belum dibaca",
+    "teammateUnreadMessageCount_other": "{{count}} pesan belum dibaca",
     "vendorReadiness": {
       "loading": "Memeriksa ketersediaan",
       "ready": "Siap",

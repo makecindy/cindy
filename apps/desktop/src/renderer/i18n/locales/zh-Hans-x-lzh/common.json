@@ -13948,6 +13948,7 @@
     "backToSessions": "归差事",
     "taskAttentionCount": "{{count}} 件差事待顾",
     "teammateUnreadCount": "{{count}} 段言谈未读",
+    "teammateUnreadMessageCount_other": "{{count}} 则未读之讯",
     "vendorReadiness": {
       "loading": "方察可用与否",
       "ready": "已备",
