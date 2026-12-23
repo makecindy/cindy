@@ -142,7 +142,12 @@ test('the Host broker reads subscription usage from another computer through the
     },
   };
   const base = { plugins: () => null, listProviders: async () => [], restoreArchivedSessionForSend: async () => {} };
-  const wired = createHostSchedulerScriptBroker({ ...base, usage: {
+  const wired = createHostSchedulerScriptBroker({ ...base, residentLeaseStore: {
+    read: async () => null,
+    takeover: async () => { throw new Error('Unexpected resident takeover'); },
+    update: async () => { throw new Error('Unexpected resident update'); },
+    deleteForSchedule: async () => { throw new Error('Unexpected resident deletion'); },
+  }, scriptStateDir: '', usage: {
     deviceLink: () => deviceLink, held: () => false, holdGeneration: () => 0, selfDeviceId: () => 'host-self',
   } });
   const granted = new Set(['usage.read'] as const);
@@ -153,7 +158,12 @@ test('the Host broker reads subscription usage from another computer through the
   await assert.rejects(wired.call({ method: 'usage.get_provider_group', params: { providerId: 'anthropic', device: 'desk-2' } },
     granted, context), (error: { code?: string }) => error.code === 'UNSUPPORTED_CAPABILITY');
   assert.equal(sent.length, 1);
-  const unlinked = createHostSchedulerScriptBroker({ ...base, usage: {
+  const unlinked = createHostSchedulerScriptBroker({ ...base, residentLeaseStore: {
+    read: async () => null,
+    takeover: async () => { throw new Error('Unexpected resident takeover'); },
+    update: async () => { throw new Error('Unexpected resident update'); },
+    deleteForSchedule: async () => { throw new Error('Unexpected resident deletion'); },
+  }, scriptStateDir: '', usage: {
     deviceLink: () => null, held: () => false, holdGeneration: () => 0, selfDeviceId: () => 'host-self',
   } });
   await assert.rejects(unlinked.call({ method: 'usage.get_subscription_usage', params: { device: 'desk-2' } }, granted, context),
