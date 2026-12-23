@@ -1,6 +1,6 @@
 import { open } from 'node:fs/promises';
 import { createLogger } from '../logger.js';
-import { readWin32NativeMachine } from '../utils/win32NativeProbe.js';
+import { readWin32NativeMachine, type Win32NativeMachineFailure } from '../utils/win32NativeProbe.js';
 
 export const IMAGE_FILE_MACHINE_AMD64 = 0x8664;
 export const IMAGE_FILE_MACHINE_ARM64 = 0xaa64;
@@ -17,12 +17,14 @@ export function machineArch(machine: number | null | undefined): 'arm64' | 'x64'
 export interface LocalRuntimeArchHost {
   platform: NodeJS.Platform;
   arch: NodeJS.Architecture;
-  readNativeMachine: () => number | null;
+  readNativeMachine: (onFailure: (failure: Win32NativeMachineFailure) => void) => number | null;
+  warn: (message: string, fields: Win32NativeMachineFailure) => void;
 }
 
 export function resolveLocalRuntimeArch(host: LocalRuntimeArchHost): NodeJS.Architecture {
   if (host.platform !== 'win32' || host.arch !== 'x64') return host.arch;
-  return machineArch(host.readNativeMachine()) === 'arm64' ? 'arm64' : host.arch;
+  const machine = host.readNativeMachine((failure) => host.warn('native machine probe call failed', failure));
+  return machineArch(machine) === 'arm64' ? 'arm64' : host.arch;
 }
 
 let cachedArch: NodeJS.Architecture | undefined;
@@ -32,7 +34,8 @@ export function localRuntimeArch(): NodeJS.Architecture {
   const arch = resolveLocalRuntimeArch({
     platform: process.platform,
     arch: process.arch,
-    readNativeMachine: readWin32NativeMachine,
+    readNativeMachine: (onFailure) => readWin32NativeMachine(onFailure),
+    warn: (message, fields) => log.warn(message, { ...fields }),
   });
   if (arch !== process.arch) {
     log.info('local model runtimes use the native machine architecture', {
