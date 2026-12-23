@@ -179,6 +179,8 @@ vi.mock('react-native', () => {
       },
       style: { minHeight: Object.assign({}, ...[style].flat()).minHeight,
         alignItems: Object.assign({}, ...[style].flat()).alignItems,
+        flexWrap: Object.assign({}, ...[style].flat()).flexWrap,
+        columnGap: Object.assign({}, ...[style].flat()).columnGap,
         paddingTop: Object.assign({}, ...[style].flat()).paddingTop,
         flexShrink: Object.assign({}, ...[style].flat()).flexShrink,
         paddingBottom: [style].flat().filter(Boolean).findLast((item: any) => item.paddingBottom !== undefined)?.paddingBottom,
@@ -8042,9 +8044,9 @@ describe('Topic Mode interactive UI flows', () => {
     expect(bar?.getAttribute('aria-label')).toBe(countLabel ? translate('groupChat.thread.open') : reply);
     expect(bar?.getAttribute('aria-valuetext')).toBe(countLabel);
     if (countLabel) {
-      const style = JSON.parse(byId('botGroup.topicCard.replyHeader')!.getAttribute('data-style')!);
+      const style = byId('botGroup.topicCard.replyHeader')!.style;
       expect(style.flexWrap).toBe('wrap');
-      expect(style.columnGap).toBeGreaterThan(0);
+      expect(parseFloat(style.columnGap)).toBeGreaterThan(0);
     }
     await click('botGroup.topicCard.replyBar');
     expect(h.push).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: 'root' } });
