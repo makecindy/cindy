@@ -278,9 +278,11 @@ function toVendorKey(agentKind: string | null): 'cc' | 'codex' | 'pi' {
 export function WorkspacePrefsEditor({
   alias,
   state,
+  modelOnly = false,
 }: {
   alias: string;
   state: HookWorkspacePrefsState;
+  modelOnly?: boolean;
 }) {
   const { t } = useTranslation();
   const { deviceId: targetDeviceId } = useSettingsTarget();
@@ -462,8 +464,8 @@ export function WorkspacePrefsEditor({
               ? state.applyPatch(alias, patch, providerId, targetDevice, null)
               : state.applyPatch(alias, patch, providerId, targetDevice);
           }}
-          modelId={eff.model.id ?? ''}
-          effort={eff.effort.id ?? ''}
+          modelId={(modelOnly ? prefs.model : eff.model.id) ?? ''}
+          effort={(modelOnly && !prefs.model ? null : eff.effort.id) ?? ''}
           vendorKey={vendorKey}
           triggerVariant="field"
           popoverSide="bottom"
@@ -511,7 +513,7 @@ export function WorkspacePrefsEditor({
           }}
         />
       </PrefsField>
-      <PrefsField label={t('settings.tina.prefs.permissionLabel')} className="basis-[148px]">
+      {modelOnly ? null : <PrefsField label={t('settings.tina.prefs.permissionLabel')} className="basis-[148px]">
         <PermissionSelector
           permissionMode={eff.permissionMode.id ?? HOOK_DEFAULT_PERMISSION_MODE}
           vendorKey={vendorKey}
@@ -528,7 +530,7 @@ export function WorkspacePrefsEditor({
             if (next !== prefs.permissionMode) state.applyPatch(alias, { permissionMode: next });
           }}
         />
-      </PrefsField>
+      </PrefsField>}
     </div>
   );
 }

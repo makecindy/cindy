@@ -97,6 +97,15 @@ const chatSettingsPatch = object({
   memberLimit: optional(integer),
 });
 
+const existingTasks = list(object({
+  sessionId: string,
+  title: string,
+  'channel': string,
+  personal: flag,
+  workspace: nullable,
+  followsDefault: flag,
+}));
+
 const lanesPayload = object({
   connectionId: string,
   lanes: list(object({
@@ -160,6 +169,18 @@ export const IM_COLD_SETTINGS_IPC = [
     channel: 'maker:im-chat-settings:set',
     params: [imChannel, imChatKey, chatSettingsPatch, nullable],
     result: chatSettingsView,
+  },
+  {
+    ...write,
+    channel: 'maker:im-existing-tasks:follow-default',
+    params: [object({ sessionIds: { ...list(sessionId), maxItems: 500 } })],
+    result: object({ tasks: existingTasks, changed: integer }),
+  },
+  {
+    ...read,
+    channel: 'maker:im-existing-tasks:list',
+    params: [],
+    result: object({ tasks: existingTasks }),
   },
   {
     ...write,

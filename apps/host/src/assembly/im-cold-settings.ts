@@ -5,7 +5,13 @@ import type {
 } from '../../../desktop/src/shared/botImConnection.js';
 import type { TelegramPersonaConfig } from '../../../desktop/src/main/im/telegram/behaviorStore.js';
 import type { ImChatRoute, ImChatSettingsList, ImChatSettingsView } from '../../../desktop/src/shared/imChatSettings.js';
+import type {
+  ImExistingTask,
+  ImExistingTasksFollowResult,
+  ImExistingTasksView,
+} from '../../../desktop/src/shared/imExistingTasks.js';
 import { createImChatSettingsCore } from '../agent/imChatSettingsCore.js';
+import { createImExistingTasksCore } from '../agent/imExistingTasksCore.js';
 import {
   createImColdSettingsCore,
   type DiscordLifecycleSetResult,
@@ -124,6 +130,15 @@ const chatListFields = {
   'result.channelProject.config.route': chatRouteFields,
 };
 
+const existingTaskFields = {
+  sessionId: required,
+  title: required,
+  channel: required,
+  personal: required,
+  workspace: required,
+  followsDefault: required,
+} satisfies ResultFields<ImExistingTask>;
+
 export const imColdSettingsFamily = {
   family: 'im-cold-settings',
   ports: { captureImColdSettings: 'lazy' },
@@ -140,6 +155,14 @@ export const imColdSettingsFamily = {
     'maker:im-chat-settings:list': chatListFields,
     'maker:im-chat-settings:resume-members': chatViewFields,
     'maker:im-chat-settings:set': chatViewFields,
+    'maker:im-existing-tasks:follow-default': {
+      result: { tasks: required, changed: required } satisfies ResultFields<ImExistingTasksFollowResult>,
+      'result.tasks[]': existingTaskFields,
+    },
+    'maker:im-existing-tasks:list': {
+      result: { tasks: required } satisfies ResultFields<ImExistingTasksView>,
+      'result.tasks[]': existingTaskFields,
+    },
     'telegramBot:set-behavior': telegramBehaviorFields,
     'telegramBot:set-group-activation': telegramBehaviorFields,
     'telegramBot:set-persona': telegramPersonaSetFields,
@@ -147,6 +170,7 @@ export const imColdSettingsFamily = {
   bind(ctx) {
     const core = createImColdSettingsCore();
     const chats = createImChatSettingsCore();
+    const existingTasks = createImExistingTasksCore();
     const bind = <T>(run: (scope: ReturnType<Source['captureImColdSettings']>, payload: unknown) => Promise<T>): HostIpcBinding =>
       ([payload], caller) => run(ctx.captureImColdSettings(caller), payload);
     const bindArgs = <T>(run: (scope: ReturnType<Source['captureImColdSettings']>, args: readonly unknown[]) => Promise<T>): HostIpcBinding =>
@@ -160,6 +184,8 @@ export const imColdSettingsFamily = {
       'maker:im-chat-settings:list': bindArgs((scope, args) => chats.list(scope, args)),
       'maker:im-chat-settings:resume-members': bindArgs((scope, args) => chats.resumeMembers(scope, args)),
       'maker:im-chat-settings:set': bindArgs((scope, args) => chats.set(scope, args)),
+      'maker:im-existing-tasks:follow-default': bind((scope, payload) => existingTasks.followDefault(scope, payload)),
+      'maker:im-existing-tasks:list': bind((scope) => existingTasks.list(scope)),
       'telegramBot:set-behavior': bind((scope, payload) => core.setTelegramBehavior(scope, payload)),
       'telegramBot:set-group-activation': bind((scope, payload) => core.setTelegramGroupActivation(scope, payload)),
       'telegramBot:set-persona': bind((scope, payload) => core.setTelegramPersona(scope, payload)),

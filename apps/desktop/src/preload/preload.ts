@@ -286,6 +286,7 @@ import type {
   ImChatSettingsPatch,
   ImChatSettingsView,
 } from '../shared/imChatSettings';
+import type { ImExistingTasksFollowResult, ImExistingTasksView } from '../shared/imExistingTasks';
 import type {
   SubagentModelSettingsPatch,
   SubagentModelSettingsState,
@@ -8123,6 +8124,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       name: string | null,
     ): Promise<ImChatSettingsView> =>
       ipcRenderer.invoke('maker:im-chat-settings:resume-members', channel, chatId, name),
+    imExistingTasksList: (): Promise<ImExistingTasksView> =>
+      ipcRenderer.invoke('maker:im-existing-tasks:list'),
+    imExistingTasksFollowDefault: (sessionIds: string[]): Promise<ImExistingTasksFollowResult> =>
+      ipcRenderer.invoke('maker:im-existing-tasks:follow-default', { sessionIds }),
 
     subagentModelSettingsGet: (): Promise<SubagentModelSettingsState> =>
       ipcRenderer.invoke('maker:subagent-model-settings:get'),

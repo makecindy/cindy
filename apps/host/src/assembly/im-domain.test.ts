@@ -103,12 +103,12 @@ function personalPorts(admission: ReturnType<typeof lease> | null, withLiveTrans
   return { ports, calls, archive, runtime };
 }
 
-test('the 58 IM keys split into 30 core keys served by the Host and 28 paused advanced keys, with no overlap', () => {
+test('the 60 IM keys split into 30 core keys served by the Host and 30 paused advanced keys, with no overlap', () => {
   const core = [...IM_OFFICIAL_CHANNELS, ...IM_PERSONAL_CHANNELS];
   const cold = [...IM_COLD_SETTING_READS, ...IM_COLD_SETTING_WRITES];
   assert.equal(new Set(core).size, 30);
-  assert.equal(new Set(cold).size, 28);
-  assert.equal(new Set([...core, ...cold]).size, 58);
+  assert.equal(new Set(cold).size, 30);
+  assert.equal(new Set([...core, ...cold]).size, 60);
 });
 
 test('every core IM key refuses before touching settings while Desktop still owns the profile', async () => {

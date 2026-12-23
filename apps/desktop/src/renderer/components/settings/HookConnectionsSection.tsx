@@ -37,6 +37,7 @@ import {
 
 type NeutralCardProvider = 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
 import { useHookWorkspacePrefs, WorkspacePrefsEditor } from './HookWorkspacePrefsEditor';
+import { ImExistingTasksNote, useImExistingTasks } from './ImExistingTasksNote';
 import { HOOK_DEFAULT_PERMISSION_MODE } from './hookWorkspacePrefsLogic';
 import { ImChannelSettingsCard } from './ImChannelSettingsCard';
 import { ImProjectModelLinkRow } from './ImBotPageParts';
@@ -476,6 +477,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   };
 
   const projectPrefsState = useHookWorkspacePrefs();
+  const existingTasks = useImExistingTasks();
 
   const handleCopyLink = async () => {
     const url = hook?.binding?.authorizeUrl;
@@ -931,9 +933,12 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
           : undefined
       }
       hint={
-        <span className="line-clamp-2 [overflow-wrap:anywhere]" title={hint}>
-          {hint}
-        </span>
+        <>
+          <span className="line-clamp-2 [overflow-wrap:anywhere]" title={hint}>
+            {hint}
+          </span>
+          <ImExistingTasksNote state={existingTasks} covers={(task) => task.workspace === alias} className="mt-1.5 block" />
+        </>
       }
       trailing={
         <div className="min-w-0 max-w-[560px] flex-[2_1_440px]">
