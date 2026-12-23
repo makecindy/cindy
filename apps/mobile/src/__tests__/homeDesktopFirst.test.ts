@@ -366,7 +366,8 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain("if (status === 'connecting') return t('devices.list.connection.connecting');");
     expect(source).toContain("if (status === 'stopped') return t('devices.list.connection.disconnected');");
     expect(source).toContain('styles.connectionIconButton');
-    expect(source).toContain('const [deviceMenuOpen, setDeviceMenuOpen]');
+    expect(source).toContain('const [deviceMenuOpen, setDeviceMenuOpen] = useHomePopupState(false);');
+    expect(source).toContain('const [chromeMenuOpen, setChromeMenuOpen] = useHomePopupState(false);');
     expect(source).toContain('const [groupByProject, setGroupByProject]');
     expect(source).toContain('testID="home.deviceMenu"');
     expect(source).toContain('testID="home.chromeMenu"');
@@ -472,7 +473,8 @@ describe('mobile home desktop-first surface', () => {
 
     expect(searchBar).toContain('<NativePullDownMenu');
     expect(source).toContain('<HomeSearchBar');
-    expect(source).toContain('onOpenFilter={() => setSearchFilterOpen(true)}');
+    expect(source).toContain('const openSearchFilter = useStableCallback(() => setSearchFilterOpen(true));');
+    expect(source).toContain('onOpenFilter={openSearchFilter}');
     expect(source).not.toContain('onOpenFilter={openDisplaySettings}');
     expect(source).toContain('<ConversationSearchFilterSheet');
     expect(searchBar).toMatch(/testID=\{testIDs\?\.filter \?\? ['"]home\.searchFilterButton['"]\}/);
