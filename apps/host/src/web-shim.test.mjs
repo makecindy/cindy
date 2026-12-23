@@ -957,13 +957,18 @@ test('repeated failures to apply account data are registered once until one is a
   };
   const applyFailure = { path: 'ownerData.apply', error: 'REQUEST_FAILED' };
   await page.switchTo('owner-b', 2);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, noSidebar));
   await readAgain(unusable, 4);
   assert.equal(reads, 5);
   assert.deepEqual(failuresOf(page), [applyFailure]);
-  await readAgain(sidebarOf('b'), 1);
+  sidebar = sidebarOf('b');
+  page.announce();
+  await page.settle();
+  assert.equal(reads, 6);
   assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
-  await readAgain(unusable, 2);
+  await readAgain({ ...sidebarOf('malformed'), hiddenMainViewGhostIds: 'not-an-array' }, 2);
   assert.deepEqual(failuresOf(page), [applyFailure, applyFailure]);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
 });
 
 test('a reconnect that lost Host events reads the same account again', async () => {

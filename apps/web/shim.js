@@ -89,17 +89,29 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     ownerGeneration,
   });
   const pinnedOrder = () => Array.from(settingsMirror.sidebar.pinnedOrder ?? []);
-  function publishSidebar() {
-    const { pinnedOrder: order, hiddenProjectKeys, hiddenMainViewGhostIds } = settingsMirror.sidebar;
-    emit('sidebarSettings.onPinnedOrderChanged', Array.from(order ?? []), ownerStamp());
-    emit('sidebarSettings.onHiddenProjectKeysChanged', Array.from(hiddenProjectKeys ?? []), ownerStamp());
-    emit('sidebarSettings.onHiddenMainViewGhostIdsChanged', Array.from(hiddenMainViewGhostIds ?? []), ownerStamp());
+  function copySidebar({ pinnedOrder: order, hiddenProjectKeys, hiddenMainViewGhostIds }) {
+    return {
+      pinnedOrder: Array.from(order ?? []),
+      hiddenProjectKeys: Array.from(hiddenProjectKeys ?? []),
+      hiddenMainViewGhostIds: Array.from(hiddenMainViewGhostIds ?? []),
+    };
+  }
+  function publishSidebar({ pinnedOrder: order, hiddenProjectKeys, hiddenMainViewGhostIds } = copySidebar(settingsMirror.sidebar)) {
+    emit('sidebarSettings.onPinnedOrderChanged', order, ownerStamp());
+    emit('sidebarSettings.onHiddenProjectKeysChanged', hiddenProjectKeys, ownerStamp());
+    emit('sidebarSettings.onHiddenMainViewGhostIdsChanged', hiddenMainViewGhostIds, ownerStamp());
   }
   const sameOwner = (a, b) => a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
   function adoptOwnerData(profile) {
-    settingsMirror.sidebar = profile.sidebar;
+    const { sidebar } = profile;
+    if (!Array.isArray(sidebar.pinnedOrder) || !Array.isArray(sidebar.hiddenProjectKeys) ||
+        !Array.isArray(sidebar.hiddenMainViewGhostIds)) {
+      throw new Error('Invalid sidebar settings');
+    }
+    const publication = copySidebar(sidebar);
+    settingsMirror.sidebar = sidebar;
     ownerDataStale = false;
-    publishSidebar();
+    publishSidebar(publication);
     if (settingsMirror.voiceInput || !profile.voiceInput?.settings) return;
     settingsMirror.voiceInput = profile.voiceInput;
     syncSnapshots.delete('voiceInput.getDataSnapshot\u0000[]');
