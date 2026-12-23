@@ -52,6 +52,7 @@ import {
   listInstalledGhostsForOwner,
 } from '../ghostAvailability.js';
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
+import { invalidateAgentSkillListCache } from '../../maker-ipc/agentSkillListCacheCore.js';
 
 const productionIdentityDeps = {
   onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents,
@@ -108,6 +109,7 @@ const productionIdentityDeps = {
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
   createTrustedBundledIdMatcher,
+  invalidateAgentSkillListCache,
   libraryRestartRequiredReason: (): string | null => null,
   clearStalePluginPageActivityOnKeyChange,
   getPluginSessionCleanupKey: (): string | undefined => undefined,
