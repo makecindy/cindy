@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use anyhow::{anyhow, Context, Result};
 use base64::Engine as _;
 use bytes::Bytes;
@@ -35,11 +36,15 @@ use webrtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
 use webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 use webrtc::rtcp::transport_feedbacks::transport_layer_cc::TransportLayerCc;
 use webrtc::rtp::extension::{playout_delay_extension::PlayoutDelayExtension, HeaderExtension};
+use webrtc::rtp::header::Header as RtpHeader;
+use webrtc::rtp::packet::Packet as RtpPacket;
 use webrtc::rtp_transceiver::rtp_codec::RTCRtpHeaderExtensionCapability;
-use webrtc::rtp_transceiver::rtp_codec::{RTCRtpCodecCapability, RTPCodecType};
+use webrtc::rtp_transceiver::rtp_codec::{
+    RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType,
+};
 use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
-use webrtc::track::track_local::TrackLocal;
+use webrtc::track::track_local::{TrackLocal, TrackLocalContext, TrackLocalWriter};
 
 use crate::capture_clock::CaptureClock;
 use crate::encoder::{H264Encoder, H264StreamFramer, SyntheticFrameGenerator};
@@ -649,6 +654,124 @@ struct OfferedOpusCodec {
     fmtp: String,
 }
 
+#[derive(Clone)]
+struct ForcedOpusBinding {
+    sender_id: String,
+    ssrc: u32,
+    writer: Arc<dyn TrackLocalWriter + Send + Sync>,
+    paused: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+struct ForcedOpusTrack {
+    capability: RTCRtpCodecCapability,
+    payload_type: u8,
+    id: String,
+    stream_id: String,
+    bindings: Mutex<Vec<ForcedOpusBinding>>,
+    sequence_number: AtomicU64,
+    timestamp: AtomicU64,
+}
+
+impl ForcedOpusTrack {
+    fn new(payload_type: u8, fmtp: String) -> Self {
+        Self {
+            capability: RTCRtpCodecCapability {
+                mime_type: MIME_TYPE_OPUS.to_owned(),
+                clock_rate: crate::audio_encoder::AUDIO_SAMPLE_RATE,
+                channels: crate::audio_encoder::AUDIO_CHANNELS as u16,
+                sdp_fmtp_line: fmtp,
+                ..Default::default()
+            },
+            payload_type,
+            id: "cindy-desktop-audio".to_owned(),
+            stream_id: "cindy-desktop-stream".to_owned(),
+            bindings: Mutex::new(Vec::new()),
+            sequence_number: AtomicU64::new(0),
+            timestamp: AtomicU64::new(0),
+        }
+    }
+
+    async fn write_sample(&self, sample: &Sample) -> webrtc::error::Result<()> {
+        let bindings = self.bindings.lock().await.clone();
+        for binding in &bindings {
+            if (binding.paused)() {
+                continue;
+            }
+            let packet = RtpPacket {
+                header: RtpHeader {
+                    version: 2,
+                    payload_type: self.payload_type,
+                    sequence_number: self.sequence_number.fetch_add(1, Ordering::Relaxed) as u16,
+                    timestamp: self.timestamp.fetch_add(
+                        (sample.duration.as_secs_f64()
+                            * crate::audio_encoder::AUDIO_SAMPLE_RATE as f64)
+                            as u64,
+                        Ordering::Relaxed,
+                    ) as u32,
+                    ssrc: binding.ssrc,
+                    ..Default::default()
+                },
+                payload: sample.data.clone(),
+            };
+            binding.writer.write_rtp(&packet).await?;
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl TrackLocal for ForcedOpusTrack {
+    async fn bind(&self, context: &TrackLocalContext) -> webrtc::error::Result<RTCRtpCodecParameters> {
+        if !context
+            .codec_parameters()
+            .iter()
+            .any(|codec| codec.payload_type == self.payload_type)
+        {
+            return Err(webrtc::error::Error::ErrUnsupportedCodec);
+        }
+        let mut bindings = self.bindings.lock().await;
+        bindings.retain(|binding| binding.sender_id != context.id());
+        let paused = context.paused();
+        bindings.push(ForcedOpusBinding {
+            sender_id: context.id(),
+            ssrc: context.ssrc(),
+            writer: context.write_stream(),
+            paused: Arc::new(move || paused.load(Ordering::SeqCst)),
+        });
+        Ok(RTCRtpCodecParameters {
+            capability: self.capability.clone(),
+            payload_type: self.payload_type,
+            ..Default::default()
+        })
+    }
+
+    async fn unbind(&self, context: &TrackLocalContext) -> webrtc::error::Result<()> {
+        let mut bindings = self.bindings.lock().await;
+        bindings.retain(|binding| binding.sender_id != context.id());
+        Ok(())
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn rid(&self) -> Option<&str> {
+        None
+    }
+
+    fn stream_id(&self) -> &str {
+        &self.stream_id
+    }
+
+    fn kind(&self) -> RTPCodecType {
+        RTPCodecType::Audio
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
 fn offered_opus_codec(description: &RTCSessionDescription) -> Option<OfferedOpusCodec> {
     let sdp = description.unmarshal().ok()?;
     for media in sdp
@@ -1136,18 +1259,10 @@ impl MediaHost {
 
         let audio_packets_sent = Arc::new(AtomicU64::new(0));
         let audio_track = if let Some(codec) = offered_opus.as_ref() {
-            let track = Arc::new(TrackLocalStaticSample::new(
-                RTCRtpCodecCapability {
-                    mime_type: MIME_TYPE_OPUS.to_owned(),
-                    clock_rate: crate::audio_encoder::AUDIO_SAMPLE_RATE,
-                    channels: crate::audio_encoder::AUDIO_CHANNELS as u16,
-                    sdp_fmtp_line: codec.fmtp.clone(),
-                    ..Default::default()
-                },
-                "cindy-desktop-audio".to_owned(),
-                "cindy-desktop-stream".to_owned(),
-            ));
-            Some(track)
+            Some(Arc::new(ForcedOpusTrack::new(
+                codec.payload_type,
+                codec.fmtp.clone(),
+            )))
         } else {
             None
         };
@@ -1730,9 +1845,27 @@ impl MediaHost {
                     .as_ref()
                     .and_then(|codec| codec.mid.as_deref())
                     .ok_or_else(|| anyhow!("usable Opus audio section is missing a MID"))?;
+                let selected_codec = offered_opus
+                    .as_ref()
+                    .map(|codec| RTCRtpCodecParameters {
+                        capability: RTCRtpCodecCapability {
+                            mime_type: MIME_TYPE_OPUS.to_owned(),
+                            clock_rate: crate::audio_encoder::AUDIO_SAMPLE_RATE,
+                            channels: crate::audio_encoder::AUDIO_CHANNELS as u16,
+                            sdp_fmtp_line: codec.fmtp.clone(),
+                            ..Default::default()
+                        },
+                        payload_type: codec.payload_type,
+                        ..Default::default()
+                    })
+                    .ok_or_else(|| anyhow!("selected Opus codec is missing"))?;
                 let mut selected_sender = None;
                 for transceiver in audio_transceivers {
                     if transceiver.mid().as_deref() == Some(selected_mid) {
+                        transceiver
+                            .set_codec_preferences(vec![selected_codec.clone()])
+                            .await
+                            .context("constrain Opus codec to selected MID")?;
                         let sender = transceiver.sender().await;
                         sender
                             .replace_track(Some(
@@ -4288,6 +4421,7 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
         first_mid: String,
         second_mid: String,
         received_packets: usize,
+        received_payload_types: Vec<u8>,
         max_rms: f32,
     }
 
@@ -4318,7 +4452,10 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
         sdp.replace_range(begin..begin + from.len(), to);
     }
 
-    async fn fb1353_multiaudio_case(first_mode: &str) -> Result<Fb1353AudioLoopback> {
+    async fn fb1353_multiaudio_case(
+        first_mode: &str,
+        first_opus_payload_type: Option<u8>,
+    ) -> Result<Fb1353AudioLoopback> {
         let (events_tx, _events_rx) = mpsc::unbounded_channel();
         let (failure_tx, _failures) = mpsc::unbounded_channel();
         let mut host = MediaHost::new(events_tx, failure_tx);
@@ -4367,8 +4504,20 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                 }),
             )
             .await?;
-        first_audio
-            .set_codec_preferences(vec![RTCRtpCodecParameters {
+        let first_codec = if let Some(payload_type) = first_opus_payload_type {
+            RTCRtpCodecParameters {
+                capability: RTCRtpCodecCapability {
+                    mime_type: MIME_TYPE_OPUS.to_owned(),
+                    clock_rate: crate::audio_encoder::AUDIO_SAMPLE_RATE,
+                    channels: crate::audio_encoder::AUDIO_CHANNELS as u16,
+                    sdp_fmtp_line: "minptime=10;useinbandfec=1".to_owned(),
+                    ..Default::default()
+                },
+                payload_type,
+                ..Default::default()
+            }
+        } else {
+            RTCRtpCodecParameters {
                 capability: RTCRtpCodecCapability {
                     mime_type: webrtc::api::media_engine::MIME_TYPE_PCMU.to_owned(),
                     clock_rate: 8_000,
@@ -4376,8 +4525,9 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                 },
                 payload_type: 0,
                 ..Default::default()
-            }])
-            .await?;
+            }
+        };
+        first_audio.set_codec_preferences(vec![first_codec]).await?;
         second_audio
             .set_codec_preferences(vec![RTCRtpCodecParameters {
                 capability: RTCRtpCodecCapability {
@@ -4400,7 +4550,7 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                 .await;
         }
 
-        let (audio_tx, mut audio_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (audio_tx, mut audio_rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
         viewer_pc.on_track(Box::new(move |track, _, _| {
             let audio_tx = audio_tx.clone();
             Box::pin(async move {
@@ -4410,7 +4560,7 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                 let mut buf = vec![0u8; 4096];
                 for _ in 0..8 {
                     if let Ok((pkt, _)) = track.read(&mut buf).await {
-                        let _ = audio_tx.send(pkt.payload.to_vec());
+                        let _ = audio_tx.send((pkt.header.payload_type, pkt.payload.to_vec()));
                     }
                 }
             })
@@ -4429,7 +4579,7 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
             .sdp;
         match first_mode {
             "port0" => fb1353_replace_first_audio(&mut offer_sdp, "m=audio 9", "m=audio 0"),
-            "sendonly" | "inactive" => {}
+            "sendonly" | "inactive" | "recvonly" => {}
             _ => return Err(anyhow!("unknown first audio mode: {first_mode}")),
         }
         let audio_mids = fb1353_audio_mids(&offer_sdp);
@@ -4497,10 +4647,11 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
         )?;
         let mut pcm = vec![0.0_f32; crate::audio_encoder::AUDIO_FRAME_FLOATS];
         let mut received_packets = 0usize;
+        let mut received_payload_types = Vec::new();
         let mut max_rms = 0.0_f32;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
         while received_packets < 5 && tokio::time::Instant::now() < deadline {
-            if let Ok(Some(payload)) =
+            if let Ok(Some((payload_type, payload))) =
                 tokio::time::timeout(Duration::from_millis(500), audio_rx.recv()).await
             {
                 let samples = decoder.decode(
@@ -4511,6 +4662,7 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                 assert_eq!(samples, crate::audio_encoder::AUDIO_FRAME_SAMPLES);
                 let energy: f32 = pcm.iter().map(|sample| sample * sample).sum();
                 max_rms = max_rms.max((energy / pcm.len() as f32).sqrt());
+                received_payload_types.push(payload_type);
                 received_packets += 1;
             }
         }
@@ -4523,14 +4675,15 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
             first_mid,
             second_mid,
             received_packets,
+            received_payload_types,
             max_rms,
         })
     }
 
     #[tokio::test]
     async fn handle_offer_uses_later_usable_audio_section() -> Result<()> {
-        for first_mode in ["port0", "inactive", "sendonly"] {
-            let result = fb1353_multiaudio_case(first_mode).await?;
+        for first_mode in ["port0", "inactive", "sendonly", "recvonly"] {
+            let result = fb1353_multiaudio_case(first_mode, None).await?;
             assert_eq!(result.answer_sections.len(), 2, "{first_mode}");
             assert_eq!(
                 result
@@ -4610,7 +4763,58 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
                 "{first_mode} received a silent tone with max_rms {}",
                 result.max_rms
             );
+            assert!(
+                result
+                    .received_payload_types
+                    .iter()
+                    .all(|payload_type| *payload_type == 111),
+                "{first_mode} received unexpected RTP payload types: {:?}",
+                result.received_payload_types
+            );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn handle_offer_keeps_selected_opus_payload_type() -> Result<()> {
+        let result = fb1353_multiaudio_case("inactive", Some(109)).await?;
+        assert_eq!(result.answer_sections.len(), 2);
+        let first_answer = result
+            .answer_sections
+            .iter()
+            .find(|section| section.contains(&format!("a=mid:{}", result.first_mid)))
+            .expect("first audio answer section");
+        let second_answer = result
+            .answer_sections
+            .iter()
+            .find(|section| section.contains(&format!("a=mid:{}", result.second_mid)))
+            .expect("second audio answer section");
+        assert!(
+            first_answer.contains("a=inactive") || first_answer.contains(" 0 UDP"),
+            "first audio section must not send: {first_answer}"
+        );
+        assert!(second_answer.contains("a=sendonly"), "{second_answer}");
+        assert!(second_answer.starts_with(" 9 UDP/TLS/RTP/SAVPF 111"), "{second_answer}");
+        assert!(!second_answer.contains(" 109"), "{second_answer}");
+        assert_eq!(
+            result
+                .bindings
+                .iter()
+                .filter(|binding| binding.contains("sender_track=cindy-desktop-audio"))
+                .count(),
+            1,
+            "{:?}",
+            result.bindings
+        );
+        assert!(result.received_packets >= 5, "{}", result.received_packets);
+        assert!(
+            result
+                .received_payload_types
+                .iter()
+                .all(|payload_type| *payload_type == 111),
+            "received unexpected RTP payload types: {:?}",
+            result.received_payload_types
+        );
         Ok(())
     }
 
