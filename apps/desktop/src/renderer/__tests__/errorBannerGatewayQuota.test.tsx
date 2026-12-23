@@ -18,7 +18,7 @@ const { useCodexRuntimeRouteMock } = vi.hoisted(() => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { exists: () => true } }),
 }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
@@ -110,6 +110,7 @@ describe('ErrorBanner — Cindy AI 余额不足导流', () => {
       onChooseComputer: vi.fn(),
     }));
 
+    expect(screen.getByText('chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA')).toBeTruthy();
     expect(screen.queryByText('sharedTaskRecovery.reason.budget')).toBeNull();
     expect(screen.queryByText('sharedTaskRecovery.choose')).toBeNull();
   });
