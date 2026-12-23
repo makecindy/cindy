@@ -36,6 +36,10 @@ import { createHostCompanionRemoval } from './companion-removal.js';
 import type { CompanionApi } from '../../../desktop/src/main/companion-cloud/types.js';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 
+export interface CompanionProfileSyncOptions {
+  preserveCloudAvatar?: boolean;
+}
+
 type InputOptions = { clientId: string; text: string; files?: Array<{ name: string; mimeType: string; path?: string; url?: string }> };
 
 export function createHostCompanionProjectNamer(owner: { client: DbClient; assertCurrent(): void }, changed: () => void) {
@@ -290,18 +294,31 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
       owner.assertCurrent();
       return chain;
     },
-    syncProfile: ports.coordination ? async (actor: CompanionRuntimeActor, api: CompanionApi, assertCurrent: () => void, settle?: () => Promise<void>) => {
+    syncProfile: ports.coordination ? async (
+      actor: CompanionRuntimeActor,
+      api: CompanionApi,
+      assertCurrent: () => void,
+      settle?: () => Promise<void>,
+      options?: CompanionProfileSyncOptions,
+    ) => {
       const saved = await readCompanionActorProfile(actor.externalId);
       await settle?.();
       assertCurrent();
       if (saved.profile.status !== 'active') throw new Error('PROFILE_UNAVAILABLE');
-      await publishCompanionActorProfile({ actor, ...saved, api, assertCurrent, ...(settle ? { settle } : {}),
+      await publishCompanionActorProfile({
+        actor,
+        ...saved,
+        keepCloudAvatar: saved.keepCloudAvatar || options?.preserveCloudAvatar === true,
+        api,
+        assertCurrent,
+        ...(settle ? { settle } : {}),
         readAvatar: hostBlobStore.readFile,
         uploadAvatar: async image => {
           await settle?.();
           assertCurrent();
           return ports.coordination!.uploadAvatar(image, assertCurrent, settle);
-        } });
+        },
+      });
     } : undefined,
     deliverClaimed: (home: HostCompanionHome, botId: string, message: string, clientId: string, files?: BotGroupAttachment[]) =>
       deliverToCanonical(botId, message, clientId, files, home),

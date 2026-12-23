@@ -40,6 +40,17 @@ export function parseServiceAction([action, ...rest]: string[]) {
   } else if (action === 'plugins') {
     try { parsePluginsCommand(rest); }
     catch { usage(); }
+  } else if (action === 'teammates') {
+    const sub = rest[0] ?? 'list';
+    if (sub === 'list') {
+      if (!rest.slice(1).every(flag => flag === '--json')) usage();
+    } else if (sub === 'rename') {
+      const positional = rest.slice(1).filter(arg => arg !== '--json');
+      if (positional.length !== 2) usage();
+    } else if (sub === 'sync') {
+      const positional = rest.slice(1).filter(arg => arg !== '--json' && arg !== '--name-only');
+      if (positional.length !== 1) usage();
+    } else usage();
   } else if (!['serve', 'open', 'status'].includes(action) || rest.length) usage();
   return action;
 }

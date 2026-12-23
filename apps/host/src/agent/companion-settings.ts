@@ -58,8 +58,10 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { hostBlobStore } from '../media-store.js';
 import {
   createHostCompanionProfileWriter,
+  type CompanionProfileSyncOptions,
   type HostCompanionProfilePorts,
 } from './companion-local.js';
+import type { CompanionProfileSyncResult } from './companion-runtime.js';
 
 export const HOST_REMOTE_AVATAR_BASE64_MAX_CHARS = 80_000;
 
@@ -227,7 +229,9 @@ const storeAvatar: NonNullable<Parameters<typeof setBotProfileAvatarCore>[2]['st
   return written;
 };
 
-export interface HostCompanionSettingsServicePorts extends HostCompanionProfilePorts {
+export interface HostCompanionSettingsServicePorts extends Omit<HostCompanionProfilePorts, 'onChanged'> {
+  onChanged(botId: string, change?: { nameOnly?: boolean }): void;
+  syncCloudProfile?(botId: string, options?: CompanionProfileSyncOptions): Promise<CompanionProfileSyncResult>;
   isBotVisible(botId: string): Promise<boolean>;
   isTurnRunning(sessionId: string): boolean;
   isProfileHeld(): boolean;
@@ -465,20 +469,45 @@ export function createHostCompanionSettingsService(ports: HostCompanionSettingsS
     return false;
   }
 
+  type UpdateProfileOptions = {
+    assertBeforeCommit?: (rawDb?: Database.Database) => void;
+    beforeWrite?: () => Promise<void>;
+    skipReadBack?: boolean;
+    skipImmediateCloudSync?: boolean;
+  };
+  type ProjectedBotProfile = Awaited<ReturnType<typeof readProfile>>;
+
+  function updateProfile(
+    input: Record<string, unknown>,
+    expectedVersion: number | undefined,
+    assertExternal: (() => void) | undefined,
+    options: UpdateProfileOptions & { skipReadBack: true },
+  ): Promise<ProjectedBotProfile | undefined>;
+  function updateProfile(
+    input: Record<string, unknown>,
+    expectedVersion?: number,
+    assertExternal?: () => void,
+    options?: Omit<UpdateProfileOptions, 'skipReadBack'> & { skipReadBack?: false },
+  ): Promise<ProjectedBotProfile>;
+  function updateProfile(
+    input: Record<string, unknown>,
+    expectedVersion?: number,
+    assertExternal?: () => void,
+    options?: UpdateProfileOptions,
+  ): Promise<ProjectedBotProfile | undefined>;
   async function updateProfile(
     input: Record<string, unknown>,
     expectedVersion?: number,
     assertExternal?: () => void,
-    options?: {
-      assertBeforeCommit?: (rawDb?: Database.Database) => void;
-      beforeWrite?: () => Promise<void>;
-      skipReadBack?: boolean;
-    },
-  ) {
+    options?: UpdateProfileOptions,
+  ): Promise<ProjectedBotProfile | undefined> {
     const owner = captureOwner(true, assertExternal);
     const botId = typeof input.id === 'string' ? input.id : '';
     if (!botId) throwIpcError('INVALID_PARAMS', 'Buddy required');
     const alsoNeedsProfileRefresh = hasNonModelProfileFields(input);
+    const touchesName = typeof input.name === 'string' && input.name.trim().length > 0;
+    const touchesAvatar = input.avatar !== undefined || input.avatarImageBase64 !== undefined;
+    const nameOnly = touchesName && !touchesAvatar;
     return withBotProfileLocks([botId], async () => {
       owner.assertCurrent();
       options?.assertBeforeCommit?.();
@@ -540,6 +569,7 @@ export function createHostCompanionSettingsService(ports: HostCompanionSettingsS
 
       const writer = createHostCompanionProfileWriter({
         ...ports,
+        onChanged: id => ports.onChanged(id, nameOnly ? { nameOnly: true } : undefined),
         captureOwner: () => writerOwner,
         readProfile: options?.skipReadBack
           ? async () => undefined
@@ -553,8 +583,16 @@ export function createHostCompanionSettingsService(ports: HostCompanionSettingsS
       });
       try {
         const updated = await writer.updateBotProfile(input, expectedVersion);
-        if (options?.skipReadBack) return updated;
+        if (options?.skipReadBack) {
+          if (!options?.skipImmediateCloudSync && (touchesName || touchesAvatar) && ports.syncCloudProfile) {
+            await ports.syncCloudProfile(botId, { preserveCloudAvatar: nameOnly }).catch(() => undefined);
+          }
+          return updated;
+        }
         owner.assertCurrent();
+        if (!options?.skipImmediateCloudSync && (touchesName || touchesAvatar) && ports.syncCloudProfile) {
+          await ports.syncCloudProfile(botId, { preserveCloudAvatar: nameOnly }).catch(() => undefined);
+        }
         return updated ?? readProfile(botId, owner.assertCurrent);
       } catch (error) {
         if (committed && options?.skipReadBack) return undefined;
@@ -661,6 +699,9 @@ export function createHostCompanionSettingsService(ports: HostCompanionSettingsS
         try {
           owner.assertCurrent();
           ports.onChanged(botId);
+          if (ports.syncCloudProfile) {
+            await ports.syncCloudProfile(botId, { preserveCloudAvatar: false }).catch(() => undefined);
+          }
         } catch {
           if (!options.skipReadBack) throwIpcError('PRECONDITION_FAILED', 'Account changed');
         }
@@ -677,6 +718,9 @@ export function createHostCompanionSettingsService(ports: HostCompanionSettingsS
       );
       owner.assertCurrent();
       ports.onChanged(botId);
+      if (ports.syncCloudProfile) {
+        await ports.syncCloudProfile(botId, { preserveCloudAvatar: false }).catch(() => undefined);
+      }
       if (options?.skipReadBack) return undefined;
       return readProfile(botId, owner.assertCurrent);
     });

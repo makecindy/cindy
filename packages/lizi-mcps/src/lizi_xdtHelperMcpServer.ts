@@ -579,7 +579,7 @@ export interface XdtHelperMcpDeps {
   botMessaging?: BotMessagingCallbacks;
   botDmThreads?: BotDmThreadCallbacks;
   botProfiles?: CreateTeammateCallbacks;
-  teammateManagement?: TeammateManagementCallbacks;
+  teammateManagement?: Partial<TeammateManagementCallbacks>;
   botSkills?: BotSkillCallbacks;
   teammateProjects?: TeammateProjectsCallback;
   appSettings?: AppSettingsCallbacks;

@@ -13,7 +13,19 @@ import {
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import {
+  createLiziMcpProviders,
+  createSendToSessionCreateBreaker,
+  createSendToSessionCreateDeduplicator,
+  isTeammateManagementWriteAction,
+  type HostDiagnosticsToolCallbacks,
+  type OrcaMcpDeps,
+  type SchedulerMcpDeps,
+  type TeammateManagementCallbacks,
+  type ToolCallAuthorizer,
+  type TurnNotificationCallbacks,
+  type XdtHelperMcpDeps,
+} from '@cindy/mcps';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import type { AutoReviewHistoryMessage } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.js';
@@ -37,6 +49,17 @@ import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHo
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
+import {
+  assertTaskActionCurrent,
+  captureTaskActionSyncGuard,
+} from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
+import { readExplicitBotModelChain } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
+import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
+import { readBotProjectMode } from '../../../desktop/src/shared/botProjectMode.js';
+import type { CompanionCloudSnapshot } from '../../../desktop/src/shared/companionCloud.js';
+import { extractIpcError } from '../../../desktop/src/shared/ipcError.js';
+import type { CompanionProfileSyncOptions } from './companion-local.js';
+import type { CompanionProfileSyncResult } from './companion-runtime.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
 import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
@@ -178,6 +201,33 @@ interface Options {
   botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
   companionSelfProfile?: HostCompanionSelfProfileExternalPorts;
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
+  teammateProfile?: {
+    readProfile(botId: string): Promise<{
+      id: string;
+      name: string;
+      description: string;
+      identitySource: string;
+      userContextSource?: string;
+      avatar: string;
+      avatarColor: string;
+      status: string;
+      currentVersion: number;
+      canonicalSessionId?: string | null;
+      skills: string[];
+      capabilities: Record<string, unknown>;
+    } | null>;
+    updateProfile(
+      input: Record<string, unknown>,
+      expectedVersion?: number,
+      assertExternal?: () => void,
+      options?: { skipImmediateCloudSync?: boolean },
+    ): Promise<{ id: string; currentVersion: number }>;
+    readEffectiveModelChain(config: Record<string, unknown>): Promise<BotModelRoute[]>;
+    cloudSnapshot(): CompanionCloudSnapshot;
+    isShadowed(botId: string): boolean;
+    isLocalOnly(botId: string): boolean;
+    syncCloudProfile?(botId: string, options?: CompanionProfileSyncOptions): Promise<CompanionProfileSyncResult>;
+  };
   t(key: string): string;
 }
 
@@ -295,7 +345,7 @@ export function createHostToolService(options: Options) {
       && HOST_READ_ONLY_SCHEDULER_TOOLS.has(call.tool)
       && isRemoteDeviceArg(argsObj?.device);
     const writesProfile = (call.server === 'cindy_scheduler' && !isRemoteSchedulerReadOnly)
-      || (call.server === 'cindy_helper' && PROFILE_WRITE_TOOLS.has(call.tool));
+      || (call.server === 'cindy_helper' && (PROFILE_WRITE_TOOLS.has(call.tool) || isTeammateManagementWriteAction(call.tool, argsObj)));
     const profileHold = () => writesProfile ? options.profileHold?.() : null;
     let held = profileHold();
     if (held) {
@@ -970,6 +1020,207 @@ export function createHostToolService(options: Options) {
         return options.groupTasks(params);
       }
     : undefined;
+  const teammateProfilePorts = options.teammateProfile;
+  const teammateManagement: Partial<TeammateManagementCallbacks> | undefined = teammateProfilePorts
+    ? {
+        manageProfile: async params => {
+          const isWrite = params.operation.action !== 'get';
+          const stringList = (value: unknown) =>
+            Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+          try {
+            return await withAccountDataAccess(params.callerSessionId, async (assertAccountCurrent, assertAccountSync) => {
+              if (isSessionBlocked(params.callerSessionId)) {
+                return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'Current task is not authorized to manage teammates.' };
+              }
+              const liveSession = options.getSession(params.callerSessionId);
+              if (params.callerSessionInstanceId && liveSession && liveSession.instanceId !== params.callerSessionInstanceId) {
+                return { ok: false as const, errorCode: 'PRECONDITION_FAILED', message: 'Current task instance changed; retry.' };
+              }
+              const actionGuard = isWrite ? captureTaskActionSyncGuard() : undefined;
+              let assertGroupCurrent: (() => void) | undefined;
+              const db = tryGetDbClient();
+              const [link] = db
+                ? await db.drizzle
+                    .select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
+                    .from(botSessionLinks)
+                    .where(and(eq(botSessionLinks.sessionId, params.callerSessionId), isNull(botSessionLinks.archivedAt)))
+                    .limit(1)
+                : [];
+              await assertAccountCurrent();
+              if (link?.role === 'group') {
+                const auth = await options.companionHistory?.authorizeGroupOwner?.(params.callerSessionId, link.botId);
+                if (!auth) {
+                  return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'Only authorized account owners may manage teammates from a group.' };
+                }
+                assertGroupCurrent = auth.assertCurrent;
+              }
+              const assertSync = () => {
+                assertAccountSync();
+                actionGuard?.();
+                assertGroupCurrent?.();
+                if (isSessionBlocked(params.callerSessionId)) {
+                  throw new Error('PERMISSION_DENIED');
+                }
+                if (isWrite) {
+                  const held = options.profileHold?.();
+                  if (held) throw holdError(held);
+                }
+              };
+              const assertCurrent = async () => {
+                await assertAccountCurrent();
+                assertSync();
+                if (isWrite) await assertTaskActionCurrent();
+              };
+              await assertCurrent();
+              let profile: Awaited<ReturnType<typeof teammateProfilePorts.readProfile>> = null;
+              try {
+                profile = await teammateProfilePorts.readProfile(params.teammateId);
+              } catch (error) {
+                if (extractIpcError(error)?.code !== 'NOT_FOUND') throw error;
+              }
+              await assertCurrent();
+              if (!profile || profile.status === 'deleting') {
+                return { ok: false as const, errorCode: 'NOT_FOUND', message: 'Teammate was not found on this Host.' };
+              }
+              if (teammateProfilePorts.isShadowed(params.teammateId)) {
+                return { ok: false as const, errorCode: 'HOME_CONFLICT', message: 'Teammate home is on another computer.' };
+              }
+              if (params.operation.action === 'get') {
+                const explicit = readExplicitBotModelChain(profile.capabilities);
+                const effective = await teammateProfilePorts.readEffectiveModelChain(profile.capabilities);
+                await assertCurrent();
+                const snapshot = teammateProfilePorts.cloudSnapshot();
+                const actor = snapshot.actors.find(item => item.externalId === profile.id);
+                const localOnly = teammateProfilePorts.isLocalOnly(profile.id);
+                return {
+                  ok: true as const,
+                  teammate_id: profile.id,
+                  profile: {
+                    id: profile.id,
+                    name: profile.name,
+                    description: profile.description,
+                    identity_source: profile.identitySource,
+                    user_context_source:
+                      typeof profile.capabilities.userContextSource === 'string'
+                        ? profile.capabilities.userContextSource
+                        : (profile.userContextSource ?? ''),
+                    avatar: profile.avatar,
+                    avatar_color: profile.avatarColor,
+                    status: profile.status,
+                    version: profile.currentVersion,
+                    canonical_session_id: profile.canonicalSessionId ?? null,
+                  },
+                  model: {
+                    source: explicit === null ? 'default' : 'override',
+                    candidates: effective,
+                  },
+                  memory: { enabled: profile.capabilities.memory !== false },
+                  input_handoff: profile.capabilities.inputHandoff !== false,
+                  capabilities: {
+                    project_mode: readBotProjectMode(profile.capabilities),
+                    skill_mode: profile.capabilities.skillMode ?? 'allowlist',
+                    skills: profile.skills,
+                    mcp_mode: profile.capabilities.mcpMode ?? 'inherit',
+                    mcp_servers: stringList(profile.capabilities.mcpServers),
+                    toolset_mode: profile.capabilities.toolsetMode ?? 'inherit',
+                    toolsets: stringList(profile.capabilities.toolsets),
+                  },
+                  cloud_sync: {
+                    cloud_enabled: snapshot.enabled,
+                    synced: snapshot.enabled && !localOnly && Boolean(actor),
+                    local_only: localOnly,
+                    home_device_id: actor?.homeDeviceId ?? null,
+                  },
+                };
+              }
+
+              const op = params.operation;
+              if (op.expected_version !== profile.currentVersion) {
+                return {
+                  ok: false as const,
+                  errorCode: 'PRECONDITION_FAILED',
+                  message: `Teammate profile version changed (current ${profile.currentVersion}); call action="get" first.`,
+                };
+              }
+              if (op.wallpaper !== undefined) {
+                return {
+                  ok: false as const,
+                  errorCode: 'UNSUPPORTED_CAPABILITY',
+                  message: 'Headless Host does not support desktop wallpaper settings.',
+                };
+              }
+              if (op.model_chain !== undefined && op.model_chain !== null) {
+                return {
+                  ok: false as const,
+                  errorCode: 'UNSUPPORTED_CAPABILITY',
+                  message: 'Setting model_chain overrides via manage_teammate_profile is unavailable on headless Host.',
+                };
+              }
+              const capabilitiesPatch: Record<string, unknown> = {};
+              let hasModelSelection = false;
+              if (op.model_chain === null) {
+                capabilitiesPatch.modelChainOverride = null;
+                capabilitiesPatch.modelOverride = null;
+                hasModelSelection = true;
+              }
+              if (op.memory_enabled !== undefined) capabilitiesPatch.memory = op.memory_enabled;
+              if (op.input_handoff !== undefined) capabilitiesPatch.inputHandoff = op.input_handoff;
+
+              const touchesName = op.name !== undefined;
+              const touchesAvatar = op.avatar !== undefined;
+              const nameOnly = touchesName && !touchesAvatar;
+              const updated = await teammateProfilePorts.updateProfile(
+                {
+                  id: profile.id,
+                  ...(hasModelSelection ? { acceptSavedModelSelectionVersion: op.expected_version } : {}),
+                  ...(op.name !== undefined ? { name: op.name } : {}),
+                  ...(op.description !== undefined ? { description: op.description } : {}),
+                  ...(op.identity_source !== undefined ? { identitySource: op.identity_source } : {}),
+                  ...(op.user_context_source !== undefined ? { userContextSource: op.user_context_source } : {}),
+                  ...(op.avatar !== undefined ? { avatar: op.avatar } : {}),
+                  ...(op.avatar_color !== undefined ? { avatarColor: op.avatar_color } : {}),
+                  ...(op.expected_avatar !== undefined ? { expectedAvatar: op.expected_avatar } : {}),
+                  ...(Object.keys(capabilitiesPatch).length > 0 ? { capabilities: capabilitiesPatch } : {}),
+                },
+                op.expected_version,
+                assertSync,
+                { skipImmediateCloudSync: true },
+              );
+              await assertCurrent();
+              const cloudSync = (touchesName || touchesAvatar) && teammateProfilePorts.syncCloudProfile
+                ? await teammateProfilePorts
+                    .syncCloudProfile(profile.id, { preserveCloudAvatar: nameOnly })
+                    .catch(() => ({ synced: false as const, reason: 'failed' as const }))
+                : undefined;
+              return {
+                ok: true as const,
+                action: 'updated',
+                teammate_id: profile.id,
+                version: updated.currentVersion,
+                effective: 'next-turn',
+                ...(cloudSync ? { cloud_sync: cloudSync } : {}),
+              };
+            });
+          } catch (error) {
+            const ipc = extractIpcError(error);
+            if (ipc) {
+              return { ok: false as const, errorCode: ipc.code, message: ipc.message.replace(/^\[[A-Z0-9_]+\]\s*/, '') };
+            }
+            const message = error instanceof Error ? error.message : '';
+            if (/TASK_ACTION_AUTHORIZATION/.test(message)) {
+              return { ok: false as const, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED', message: 'Action authorization expired; retry.' };
+            }
+            if (/PERMISSION_DENIED|Account data is unavailable/.test(message)) {
+              return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'Current task is not authorized to access teammate data.' };
+            }
+            if (/OWNER_SCOPE_CHANGED|Account changed/.test(message)) {
+              return { ok: false as const, errorCode: 'HOST_NOT_READY', message: 'Host account changed; retry.' };
+            }
+            return { ok: false as const, errorCode: 'MANAGE_PROFILE_FAILED', message: message || 'Failed to manage teammate profile.' };
+          }
+        },
+      }
+    : undefined;
   const providers = createLiziMcpProviders({
     feishuInteractiveCardEnabled: () => current() && options.hasFeishuConnection?.() === true,
     feishuInteractiveCard: (input, session) => {
@@ -1015,6 +1266,7 @@ export function createHostToolService(options: Options) {
       ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
         () => options.taskModels!(params)) } : {}),
       ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
+      ...(teammateManagement ? { teammateManagement } : {}),
       ...(sendToSessionCallback
         ? {
             sendToSession: sendToSessionCallback,

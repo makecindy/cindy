@@ -630,6 +630,7 @@ export function batchOneSources(s: BatchSource, source: {
       if (!source.current()) missing();
       if (s.publishCompanionProfileChanged) s.publishCompanionProfileChanged(botId, change);
       else source.invalidateBot(botId);
+      if (change === 'updated') s.companionAssembly?.notifyLocalChange(botId);
       s.companionAssembly?.refresh();
     },
   };

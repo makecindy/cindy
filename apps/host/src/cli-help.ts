@@ -41,6 +41,7 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
       ['unattended remote enable | disable | status | rejoin', 'Control access through the signed-in account'],
       ['unattended providers list', 'Check providers for this device'],
       ['unattended plugins list | search | install | enable | disable', 'Search, install, and manage market plugins for this service'],
+      ['unattended teammates list | rename <teammate-id> <new-name> | sync <teammate-id>', 'List, rename, or sync local teammates'],
     ],
     notes: [
       'Quit Cindy Desktop. Use a trusted, administrator-installed Host package matching Desktop. Run these commands from its root directory.',
@@ -159,6 +160,29 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
     ],
     notes: ['Needs a running Host that uses the same data directory.'],
     examples: ['cindy-host remote ssh-key add ~/.ssh/id_ed25519.pub laptop'],
+  },
+  {
+    name: 'teammates',
+    group: 'chat',
+    summary: 'List, rename, and sync teammates on this Host',
+    usage: [
+      ['teammates list [--json]', 'List local teammates and their cloud sync names'],
+      ['teammates rename <teammate-id> <new-name> [--json]', 'Rename a teammate locally and sync the new name to cloud'],
+      ['teammates sync <teammate-id> [--name-only] [--json]', 'Push a teammate profile to cloud immediately'],
+    ],
+    options: [
+      ['--name-only', 'Sync only the display name and keep the current cloud avatar'],
+      ['--json', 'Print the result as JSON'],
+    ],
+    notes: [
+      'Needs a running, signed-in Host that uses the same data directory.',
+      'Renaming preserves avatar, persona, model, and memory without restarting the Host.',
+    ],
+    examples: [
+      'cindy-host teammates list',
+      'cindy-host teammates rename bot_123 "New Name"',
+      'cindy-host teammates sync bot_123 --name-only',
+    ],
   },
   {
     name: 'telegram',

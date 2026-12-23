@@ -112,6 +112,8 @@ import {
   createHostCompanionSettingsService,
   validateHostBotModelRoute,
 } from './agent/companion-settings.js';
+import { createHostTeammatesControl } from './agent/teammates-control.js';
+import { companionHomes } from '../../desktop/src/main/companion-cloud/homes.js';
 import { createHostLocalMediaFetcher } from './agent/host-media-fetch.js';
 import { readModelGroupsConfig } from '../../desktop/src/main/model-groups/store.js';
 import { createHostSessionControl } from './agent/session-control.js';
@@ -536,6 +538,7 @@ import { runDiscordCommand } from './discord-cli.mjs';
 import { formatUnknownCommand } from './cli-help.ts';
 import { runProvidersCommand } from './providers-cli.ts';
 import { runPluginsCommand } from './plugins-cli.ts';
+import { runTeammatesCommand } from './teammates-cli.ts';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 
 const DEFAULT_VOICE_INPUT_SETTINGS = getDefaultVoiceInputSettings();
@@ -606,6 +609,11 @@ if (command === 'providers') {
   });
 } else if (command === 'plugins') {
   process.exitCode = await runPluginsCommand(resolveHostDataDir(), process.argv.slice(3), {
+    stdout: text => console.log(text),
+    stderr: text => console.error(text),
+  });
+} else if (command === 'teammates') {
+  process.exitCode = await runTeammatesCommand(resolveHostDataDir(), process.argv.slice(3), {
     stdout: text => console.log(text),
     stderr: text => console.error(text),
   });
@@ -1146,6 +1154,7 @@ registerPersistedInboxBinding(createPersistedInboxBinding(() => {
 }, dialogueWorkspaceRoots, createLogger('host-inbox')));
 let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
 let companionSettingsService: ReturnType<typeof createHostCompanionSettingsService> | null = null;
+let hostTeammatesControl: ReturnType<typeof createHostTeammatesControl> | null = null;
 let groupEntry: ReturnType<typeof createHostGroupEntry> | null = null;
 let groupTaskHandoff: ReturnType<typeof createHostSessionHandoff> | null = null;
 let refreshCompanionRuntime: ((authChanged?: boolean) => void) | undefined;
@@ -2114,6 +2123,24 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       defaultModelGroups: () => readModelGroupsConfig(),
       previewModelGroup: groupId => hostBotModelGroupSupport.previewModelGroup(groupId),
       profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+    },
+    teammateProfile: {
+      readProfile: async id => {
+        if (!companionSettingsService) throwIpcError('PRECONDITION_FAILED', 'Teammates service is unavailable');
+        return companionSettingsService.readProfile(id);
+      },
+      updateProfile: async (input, version, guard, opts) => {
+        if (!companionSettingsService) throwIpcError('PRECONDITION_FAILED', 'Teammates service is unavailable');
+        const updated = await companionSettingsService.updateProfile(input, version, guard, opts);
+        if (!updated) throwIpcError('PRECONDITION_FAILED', 'Teammates service is unavailable');
+        return updated;
+      },
+      readEffectiveModelChain: config => botModelChainStore.readEffectiveBotModelChain(config),
+      cloudSnapshot: () => companionHomes.snapshot(),
+      isShadowed: id => companionAssembly?.runtime()?.shadowCheck()?.(id) ?? companionHomes.isShadowed(id),
+      isLocalOnly: id => companionAssembly?.runtime()?.isLocalOnly(id) === true,
+      syncCloudProfile: (id, opts) =>
+        companionAssembly?.syncProfileNow(id, opts) ?? Promise.resolve({ synced: false as const, reason: 'unavailable' as const }),
     },
   });
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
@@ -5314,6 +5341,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   stopCompanionRuntime();
   companionAssembly = null;
   companionSettingsService = null;
+  hostTeammatesControl = null;
   hostProviderUse?.stop();
   hostProviderUse = null;
   hostPeerInbox?.dispose();
@@ -5742,6 +5770,10 @@ const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey:
     throw new Error('Unknown remote control command');
   },
   pluginsControl: (body: Record<string, unknown>, scope: HostPluginControlScope) => headlessPluginMarket.control(body, scope),
+  teammatesControl: (body: Record<string, unknown>, scope: { assertWritable(): void }) => {
+    if (!hostTeammatesControl) throwIpcError('PRECONDITION_FAILED', 'Teammates service is unavailable');
+    return hostTeammatesControl(body, scope);
+  },
 });
 
 async function readDeviceLinkDeviceIds(realm: 'cn' | 'global' = account.realm === 'cn' ? 'cn' : 'global'): Promise<string[] | null> {
@@ -6459,14 +6491,16 @@ function startDeviceLink(): void {
   let isHostBotProfileVisible: (botId: string) => Promise<boolean> = async () => false;
   const hostCompanionSettings = createHostCompanionSettingsService({
     ...companionProfilePorts,
-    onChanged(id) {
+    onChanged(id, change) {
       companionEntry.invalidate();
       if (companionAssembly?.runtime()) {
-        companionAssembly.notifyLocalChange(id);
+        companionAssembly.notifyLocalChange(id, change?.nameOnly ? { preserveCloudAvatar: true } : undefined);
       } else {
         publishCompanionProfileChanged(id, 'updated');
       }
     },
+    syncCloudProfile: (id, opts) =>
+      companionAssembly?.syncProfileNow(id, opts) ?? Promise.resolve({ synced: false as const, reason: 'unavailable' as const }),
     isBotVisible: botId => isHostBotProfileVisible(botId),
     isTurnRunning: inputQueue.isTurnRunning,
     isProfileHeld: inputQueue.isHeldForDesktop,
@@ -6624,6 +6658,19 @@ function startDeviceLink(): void {
       peerInbox.noteChanged();
     },
     log: companionLog,
+  });
+  hostTeammatesControl = createHostTeammatesControl({
+    updateProfile: async (input, version, guard, opts) => {
+      const updated = await hostCompanionSettings.updateProfile(input, version, guard, opts);
+      if (!updated) throwIpcError('PRECONDITION_FAILED', 'Teammates service is unavailable');
+      return updated;
+    },
+    syncCloudProfile: (id, opts) =>
+      companionAssembly?.syncProfileNow(id, opts) ?? Promise.resolve({ synced: false as const, reason: 'unavailable' as const }),
+    isShadowed: id => companionAssembly?.runtime()?.shadowCheck()?.(id) ?? companionHomes.isShadowed(id),
+    isLocalOnly: id => companionAssembly?.runtime()?.isLocalOnly(id) === true,
+    invalidateEntry: () => companionEntry.invalidate(),
+    publishProfileChanged: id => publishCompanionProfileChanged(id, 'updated'),
   });
   const refreshCompanionAndDirectory = (authChanged?: boolean) => {
     companionAssembly?.refresh(authChanged);
