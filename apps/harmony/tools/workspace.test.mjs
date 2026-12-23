@@ -1172,6 +1172,97 @@ test('a task desktop drops queued input after release and retires its original l
   } finally { delete globalThis.harmonyPorts; }
 });
 
+test('a task desktop switches remote input source via capability op or platform shortcut fallback', async () => {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#desktop-ime');
+  const app = new Workspace(() => {});
+  app.session = { id: 'owner' };
+  app.show({ device: 'host', task: 'task', linked: true, taskTools: true });
+  const delivered = [];
+  let switchCalls = 0;
+  let caps = {
+    version: 1,
+    enabled: true,
+    canControl: true,
+    autoControl: false,
+    platform: 'darwin',
+    switchInputSource: true,
+    extendedKeys: true,
+    displays: [{ id: 'display', name: 'Main' }],
+  };
+  let switchResult = { switched: true };
+  app.client = {
+    async invoke(_host, { args: [op] }, _timeout, { beforeDispatch }) {
+      beforeDispatch();
+      switch (op.op) {
+        case 'capabilities':
+          return { ok: true, result: caps };
+        case 'start':
+          return { ok: true, result: { lease: 'lease-ime', display: { id: 'display', width: 800, height: 600 }, controlling: false } };
+        case 'control':
+          return { ok: true, result: { controlling: op.enabled } };
+        case 'switchInputSource':
+          switchCalls++;
+          return { ok: true, result: switchResult };
+        case 'input':
+          delivered.push(op.events);
+          return { ok: true, result: {} };
+        case 'stop':
+          return { ok: true, result: {} };
+        default:
+          assert.fail('Unexpected viewer op ' + op.op);
+      }
+    },
+  };
+  try {
+    const viewer = app.taskDesktop();
+    const connection = await viewer.connect();
+    assert.equal(connection.platform, 'darwin');
+    assert.equal(connection.switchInputSourceSupported, true);
+    assert.equal(connection.extendedKeys, true);
+    await assert.rejects(viewer.switchInputSource(), /VIEW_ONLY/);
+    await viewer.control(true);
+    assert.equal(await viewer.switchInputSource(), true);
+    assert.equal(switchCalls, 1);
+    assert.equal(delivered.length, 0);
+
+    switchResult = { switched: false };
+    assert.equal(await viewer.switchInputSource(), true);
+    assert.deepEqual(delivered.at(-1), [
+      { kind: 'key', code: 'ControlLeft', down: true },
+      { kind: 'key', code: 'Space', down: true },
+      { kind: 'key', code: 'Space', down: false },
+      { kind: 'key', code: 'ControlLeft', down: false },
+    ]);
+    await viewer.stop();
+
+    caps = {
+      version: 1,
+      enabled: true,
+      canControl: true,
+      autoControl: false,
+      platform: 'win32',
+      displays: [{ id: 'display', name: 'Main' }],
+    };
+    const legacy = app.taskDesktop();
+    const legacyConn = await legacy.connect();
+    assert.equal(legacyConn.platform, 'win32');
+    assert.equal(legacyConn.switchInputSourceSupported, false);
+    assert.equal(legacyConn.extendedKeys, false);
+    await legacy.control(true);
+    assert.equal(await legacy.switchInputSource(), true);
+    assert.deepEqual(delivered.at(-1), [
+      { kind: 'key', code: 'MetaLeft', down: true },
+      { kind: 'key', code: 'Space', down: true },
+      { kind: 'key', code: 'Space', down: false },
+      { kind: 'key', code: 'MetaLeft', down: false },
+    ]);
+    await legacy.stop();
+  } finally {
+    delete globalThis.harmonyPorts;
+  }
+});
+
 test('the task file browser reuses its name index, supersedes queued scans and disposes a retired preview', async () => {
   globalThis.harmonyPorts = {};
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#task-files');
@@ -5031,7 +5122,27 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
     invoke: async (host, { channel, args }) => {
       peerCalls.push([host, channel, args]);
       if (channel === 'device-link:voice:dictionary:mutate') return { ok: true, result: { ok: true } };
-      if (channel === 'maker:provider:list') return { ok: true, result: [{ id: 'prov-1', name: 'OpenAI', kind: 'openai' }] };
+      if (channel === 'maker:provider:list') {
+        return {
+          ok: true,
+          result: {
+            providers: host === 'mac-empty'
+              ? [
+                  { id: 'prov-disconnected', name: 'Anthropic', source: 'builtin', connected: false, remoteInvocationEnabled: true },
+                  { id: 'prov-no-remote', name: 'Local Only', source: 'builtin', connected: true, remoteInvocationEnabled: false },
+                ]
+              : [
+                  { id: 'prov-1', name: 'OpenAI', source: 'builtin', connected: true, remoteInvocationEnabled: true },
+                  { id: 'prov-disconnected', name: 'Anthropic', source: 'builtin', connected: false, remoteInvocationEnabled: true },
+                  { id: 'prov-suspended', name: 'Suspended', source: 'custom', connected: true, suspended: true, remoteInvocationEnabled: true },
+                  { id: 'prov-removed', name: 'Removed', source: 'custom', connected: true, removed: true, remoteInvocationEnabled: true },
+                  { id: 'prov-no-remote', name: 'Local Only', source: 'builtin', connected: true, remoteInvocationEnabled: false },
+                  { id: 'acp-plugin:gh:claude', name: 'Plugin Engine', source: 'custom', connected: true, remoteInvocationEnabled: true },
+                  { id: 'openai-pool', name: 'Pool Alias', source: 'builtin', connected: true, subscriptionPoolAlias: true, remoteInvocationEnabled: true },
+                ],
+          },
+        };
+      }
       if (channel === 'provider-group:remote') {
         const cmd = args[0]?.command?.action;
         if (cmd === 'owned') {
@@ -5064,7 +5175,14 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   assert.equal(shareGroups.length, 1);
   assert.equal(shareGroups[0].shares[0].shareId, 'sh-1');
   const providers = await app.settings.listShareableProviders('mac-1');
-  assert.equal(providers[0].id, 'prov-1');
+  assert.deepEqual(providers, [{ id: 'prov-1', name: 'OpenAI' }]);
+  app.show({
+    devices: [
+      { id: 'mac-1', title: 'Mac Studio', appVersion: '1.2.3', platform: 'darwin', offline: false },
+      { id: 'mac-empty', title: 'Mac Empty', appVersion: '1.2.3', platform: 'darwin', offline: false },
+    ],
+  });
+  assert.deepEqual(await app.settings.listShareableProviders('mac-empty'), []);
   const link = await app.settings.createProviderShareLink('mac-1', 'prov-1');
   assert.equal(link.link, 'https://cindy.cn/s/abc');
   await app.settings.decideProviderShareRequest('mac-1', 'req-1', 'approve');
@@ -5105,6 +5223,93 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   await app.settings.confirmAccountDeletion(chal.challengeId, chal.receiptToken, '123456');
   assert.equal(loggedOut, true);
   assert.ok(httpCalls.some(([m, u]) => m === 'POST' && u.endsWith('/api/auth/account/deletion/confirm')));
+});
+
+test('schedule writes send project or dialogue workspaceKind and omit it when workingDir is unchanged', async t => {
+  const peerCalls = [];
+  const stored = new Map([
+    ['sch-script', {
+      id: 'sch-script', name: 'Script Check', prompt: 'Run check', cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai', workingDir: '/repo', workspaceKind: 'project',
+      executionMode: 'script', model: '', status: 'active',
+    }],
+    ['sch-agent', {
+      id: 'sch-agent', name: 'Daily Digest', prompt: 'Summarize', cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai', workingDir: '/repo', workspaceKind: 'project',
+      executionMode: 'agent', model: '', status: 'active',
+    }],
+  ]);
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#schedule-workspace-kind');
+  const app = new Workspace(() => {});
+  app.session = { id: 'acct-1' };
+  app.state.devices = [{ id: 'mac-sch', title: 'Mac Studio', offline: false }];
+  app.available = (id) => id === 'mac-sch';
+  app.client = {
+    isLinkReady: () => true,
+    async invoke(peer, { channel, args }) {
+      peerCalls.push([peer, channel, args]);
+      if (channel === 'maker:schedule:list') return { ok: true, result: [...stored.values()] };
+      if (channel === 'maker:schedule:get') return { ok: true, result: stored.get(args[0]) };
+      if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
+      if (channel === 'maker:schedule:create') {
+        const input = args[0];
+        if (input.workspaceKind !== undefined && input.workspaceKind !== 'project' && input.workspaceKind !== 'dialogue') {
+          return { ok: false, error: { code: 'INVALID_PARAMS', message: 'invalid workspaceKind' } };
+        }
+        return { ok: true, result: { id: 'sch-created-' + peerCalls.length } };
+      }
+      if (channel === 'maker:schedule:update') {
+        const [id, patch] = args;
+        const existing = stored.get(id);
+        if (!existing) return { ok: false, error: { code: 'NOT_FOUND', message: 'Schedule not found' } };
+        if (patch.workspaceKind !== undefined && patch.workspaceKind !== 'project' && patch.workspaceKind !== 'dialogue') {
+          return { ok: false, error: { code: 'INVALID_PARAMS', message: 'invalid workspaceKind' } };
+        }
+        const candidate = { ...existing, ...patch };
+        if (candidate.executionMode === 'script' && (candidate.workspaceKind !== 'project' || !String(candidate.workingDir || '').trim())) {
+          return { ok: false, error: { code: 'INVALID_PARAMS', message: 'script execution requires a local project workspace' } };
+        }
+        stored.set(id, candidate);
+        return { ok: true, result: candidate };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const view = app.management.open('schedules', 'mac-sch');
+  await view.list();
+
+  await view.writeSchedule('', { name: 'Repo Job', prompt: 'Check repo', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '/repo', model: '' });
+  await view.writeSchedule('', { name: 'Chat Job', prompt: 'Check chat', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '', model: '' });
+
+  const creates = peerCalls.filter(([, ch]) => ch === 'maker:schedule:create').map(([, , a]) => a[0]);
+  assert.equal(creates.length, 2);
+  assert.equal(creates[0].workingDir, '/repo');
+  assert.equal(creates[0].workspaceKind, 'project');
+  assert.equal(creates[1].workingDir, undefined);
+  assert.equal(creates[1].workspaceKind, 'dialogue');
+
+  await view.writeSchedule('sch-script', { name: 'Script Check', prompt: 'Run check', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '/repo-next', model: '' });
+  await view.writeSchedule('sch-agent', { name: 'Daily Digest Renamed', prompt: 'Summarize', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '/repo', model: '' });
+  await view.writeSchedule('sch-agent', { name: 'Daily Digest Renamed', prompt: 'Summarize', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '', model: '' });
+
+  const updates = peerCalls.filter(([, ch]) => ch === 'maker:schedule:update').map(([, , a]) => a);
+  assert.equal(updates.length, 3);
+  assert.equal(updates[0][0], 'sch-script');
+  assert.equal(updates[0][1].workingDir, '/repo-next');
+  assert.equal(updates[0][1].workspaceKind, 'project');
+
+  assert.equal(updates[1][0], 'sch-agent');
+  assert.equal(updates[1][1].name, 'Daily Digest Renamed');
+  assert.equal('workingDir' in updates[1][1], false);
+  assert.equal('workspaceKind' in updates[1][1], false);
+
+  assert.equal(updates[2][0], 'sch-agent');
+  assert.equal(updates[2][1].workingDir, null);
+  assert.equal(updates[2][1].workspaceKind, 'dialogue');
+  view.close();
 });
 
 test('management view supports peer update, machine status, session import and schedule run details', async t => {
@@ -5226,7 +5431,13 @@ test('management view supports peer update, machine status, session import and s
       if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
       if (channel === 'maker:schedule:create') return { ok: true, result: { id: 'sch-2' } };
       if (channel === 'maker:schedule:list-runs') {
-        return { ok: true, result: [{ id: 'run-1', scheduleId: 'sch-1', status: 'succeeded', startedAt: '2026-12-04T09:00:00Z', finishedAt: '2026-12-04T09:02:00Z', sessionId: 'sess-run-1', summary: 'All green' }] };
+        return {
+          ok: true,
+          result: [
+            { id: 'run-1', scheduleId: 'sch-1', status: 'success', firedAt: 1764838800000, finishedAt: 1764838920000, sessionId: 'sess-run-1', resultText: 'All green' },
+            { id: 'run-2', scheduleId: 'sch-1', status: 'failed', firedAt: 1764842400000, errorMsg: 'Timed out' },
+          ],
+        };
       }
       return { ok: true, result: {} };
     },
@@ -5259,12 +5470,23 @@ test('management view supports peer update, machine status, session import and s
   await schView.writeSchedule('', { name: 'Digest', prompt: 'Summarize PRs', cron: '0 9 * * 1-5', zone: 'Asia/Shanghai', workingDir: '/repo', model: 'gpt-5' });
   const createCall = peerCalls.find(([, ch]) => ch === 'maker:schedule:create');
   assert.equal(createCall[2][0].workingDir, '/repo');
-  assert.equal(createCall[2][0].workspaceKind, 'directory');
+  assert.equal(createCall[2][0].workspaceKind, 'project');
   assert.equal(createCall[2][0].model, 'gpt-5');
 
   const runs = await schView.scheduleAction('history', 'sch-1');
+  assert.equal(runs.length, 2);
+  assert.equal(runs[0].detail, new Date(1764838800000).toLocaleString(app.locale));
+  assert.equal(runs[0].run.status, 'success');
+  assert.equal(runs[0].run.startedAt, new Date(1764838800000).toLocaleString(app.locale));
+  assert.equal(runs[0].run.finishedAt, new Date(1764838920000).toLocaleString(app.locale));
   assert.equal(runs[0].run.sessionId, 'sess-run-1');
   assert.equal(runs[0].run.summary, 'All green');
+  assert.equal(runs[0].run.error, '');
+  assert.equal(runs[1].run.status, 'failed');
+  assert.equal(runs[1].run.startedAt, new Date(1764842400000).toLocaleString(app.locale));
+  assert.equal(runs[1].run.finishedAt, '');
+  assert.equal(runs[1].run.summary, '');
+  assert.equal(runs[1].run.error, 'Timed out');
   schView.close();
 });
 
@@ -5348,7 +5570,18 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
             ref: { collectionId: 'plugins', kind: 'plugin', id: args[0]?.ref?.id },
             blocks: [
               { id: 'about', primitive: 'markdown', fallbackMarkdown: 'GitHub integration' },
-              { id: 'capabilities', primitive: 'plugin-capabilities', data: { readme: true } },
+              {
+                id: 'capabilities',
+                primitive: 'plugin-capabilities',
+                data: {
+                  readme: true,
+                  permissions: [
+                    { kind: 'network', labelKey: 'network', title: 'Access network', description: 'api.github.com' },
+                    { kind: 'ui', labelKey: 'panel', title: '   ', description: '' },
+                    { kind: 'storage', labelKey: 'workspace', title: 'Read workspace files', description: '' },
+                  ],
+                },
+              },
             ],
             actions: [{ id: 'configure', label: { fallback: 'Configure' }, fields: [{ id: 'org', kind: 'text', label: { fallback: 'Org' } }] }],
           },
@@ -5363,7 +5596,13 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
         return { ok: true, result: { effects: [{ kind: 'toast', message: 'Saved' }] } };
       }
       if (channel === 'maker:plugins:list') {
-        return { ok: true, result: [{ id: 'gh-plugin', name: 'GitHub', version: '2.0.0', enabled: true, tools: ['pr_list'] }] };
+        return {
+          ok: true,
+          result: [
+            { id: 'gh-plugin', name: 'GitHub', description: 'PR tools', source: 'hub', essential: false, effectiveEnabled: true, productDefaultEnabled: true },
+            { id: 'cindy-browser', name: 'Browser', description: 'Built-in browser', source: 'builtin', essential: false, effectiveEnabled: false, productDefaultEnabled: true },
+          ],
+        };
       }
       return { ok: true, result: {} };
     },
@@ -5374,7 +5613,7 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   view.snapshot = {
     ghosts: [{
       instanceKey: '_ns__org__gh-plugin', enabled: true, builtin: false,
-      manifest: { id: 'gh-plugin', name: 'GitHub', version: '2.0.0', author: 'Cindy', description: 'PR tools', permissions: ['network'], tools: [{ name: 'pr_list' }] },
+      manifest: { id: 'gh-plugin', name: 'GitHub', version: '2.0.0', author: 'Cindy', description: 'PR tools', tools: [{ name: 'pr_list' }] },
     }],
     market: { items: [] },
   };
@@ -5383,7 +5622,7 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   assert.equal(detail.name, 'GitHub');
   assert.equal(detail.pluginId, '_ns__org__gh-plugin');
   assert.equal(detail.hasReadme, true);
-  assert.deepEqual(detail.permissions, ['network']);
+  assert.deepEqual(detail.permissions, ['Access network', 'Read workspace files']);
   assert.deepEqual(detail.tools, ['pr_list']);
   assert.equal(detail.actions[0].id, 'configure');
 
@@ -5401,9 +5640,72 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   view.close();
 
   const taskPlugins = await app.taskActions().taskPlugins();
-  assert.equal(taskPlugins.length, 1);
+  assert.equal(taskPlugins.length, 2);
   assert.equal(taskPlugins[0].name, 'GitHub');
-  assert.equal(taskPlugins[0].toolCount, 1);
+  assert.equal(taskPlugins[0].enabled, true);
+  assert.equal(taskPlugins[0].toolCount, 0);
+  assert.equal(taskPlugins[1].id, 'cindy-browser');
+  assert.equal(taskPlugins[1].enabled, false);
+});
+
+test('taskPlugins reads effectiveEnabled with enabled fallback and pluginDetail falls back to manifest permissions', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#plugin-fields');
+  const app = new Workspace(() => {});
+  const host = 'mac-plugins-2';
+  app.session = { id: 'u1', token: 'tok' };
+  app.directoryReady = true;
+  app.taskRow = { id: 'task-1', host, workingDir: '/repo' };
+  app.show({
+    account: 'u1', relay: 'online', linked: true, device: host, task: 'task-1', taskTools: true, taskDirectory: '/repo',
+    devices: [{ id: host, title: 'Mac Plugins 2', offline: false }],
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (_host, { channel }) => {
+      if (channel === 'maker:plugins:list') {
+        return {
+          ok: true,
+          result: [
+            { id: 'cindy-browser', name: 'Browser', source: 'builtin', essential: false, effectiveEnabled: false, productDefaultEnabled: true },
+            { id: 'legacy-off', name: 'Legacy Off', enabled: false },
+            { id: 'legacy-on', name: 'Legacy On', enabled: true, tools: ['pr_list'] },
+          ],
+        };
+      }
+      if (channel === 'maker:remote-resources:get') {
+        return {
+          ok: true,
+          result: {
+            ref: { collectionId: 'plugins', kind: 'plugin', id: 'legacy-plugin' },
+            blocks: [{ id: 'capabilities', primitive: 'plugin-capabilities', data: { readme: false } }],
+            actions: [],
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const taskPlugins = await app.taskActions().taskPlugins();
+  assert.deepEqual(
+    taskPlugins.map((p) => [p.id, p.enabled, p.toolCount]),
+    [['cindy-browser', false, 0], ['legacy-off', false, 0], ['legacy-on', true, 1]],
+  );
+
+  const view = app.management.open('plugins', host);
+  view.plugins = { detail: async () => ({}) };
+  view.snapshot = {
+    ghosts: [{
+      instanceKey: 'legacy-plugin', enabled: true, builtin: false,
+      manifest: { id: 'legacy-plugin', name: 'Legacy', version: '1.0.0', permissions: ['network'], tools: [] },
+    }],
+    market: { items: [] },
+  };
+  const detail = await view.pluginDetail('installed:legacy-plugin');
+  assert.deepEqual(detail.permissions, ['network']);
+  view.close();
 });
 
 test('companion details handles profile, memories, import flow and voice call settings', async () => {
@@ -5642,6 +5944,78 @@ test('companion details handles profile, memories, import flow and voice call se
     selection: { mode: 'realtime', providerId: 'xd', modelId: 'cindy/realtime', voice: 'alloy', protocol: 'openai-realtime' },
   });
   assert.equal(vc2.selectedModelId, 'cindy/realtime');
+});
+
+test('runProfileAction determines companion deletion by panel id instead of raw.deleted', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#companion-delete');
+  const app = new Workspace(() => {});
+  const host = 'mac-companion-del';
+  app.session = { id: 'owner' };
+  app.locale = 'zh-CN';
+  app.state.devices = [{ id: host, title: 'Mac Studio', offline: false }];
+  app.available = (id) => id === host;
+  let deleteMode = 'ok';
+  app.client = {
+    isLinkReady: () => true,
+    openLink: async () => {},
+    async invoke(peer, { channel, args }) {
+      assert.equal(peer, host);
+      assert.equal(channel, 'maker:remote-resources:invoke');
+      const actionId = args[0]?.actionId;
+      if (actionId === 'grant-delete') {
+        if (deleteMode === 'rpc-error') {
+          return { ok: false, error: { code: 'PRECONDITION_FAILED', message: 'Buddy settings changed' } };
+        }
+        if (deleteMode === 'soft-error') {
+          return { ok: true, result: { ok: false, message: 'Delete rejected' } };
+        }
+        return {
+          ok: true,
+          result: {
+            effects: [
+              { kind: 'refresh-collection', collectionId: 'teammates' },
+              { kind: 'toast', message: { fallback: 'Buddy deleted', translations: { 'zh-CN': '伙伴已删除' } } },
+            ],
+          },
+        };
+      }
+      if (actionId === 'grant-profile') {
+        return {
+          ok: true,
+          result: {
+            deleted: true,
+            effects: [
+              { kind: 'refresh-collection', collectionId: 'teammates' },
+              { kind: 'refresh-resource', ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' } },
+              { kind: 'toast', message: { fallback: 'Buddy settings saved', translations: { 'zh-CN': '伙伴设置已保存' } } },
+            ],
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const deleted = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete');
+  assert.deepEqual(deleted, { ok: true, message: '伙伴已删除', deleted: true });
+
+  deleteMode = 'rpc-error';
+  await assert.rejects(
+    app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete'),
+    /Buddy settings changed/,
+  );
+
+  deleteMode = 'soft-error';
+  const softFail = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete');
+  assert.deepEqual(softFail, { ok: false, message: 'Delete rejected', deleted: false });
+
+  const renamed = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-profile', { name: 'Ada v2' }, 'rev-1', 'profile');
+  assert.deepEqual(renamed, { ok: true, message: '伙伴设置已保存', deleted: false });
+
+  const untagged = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-profile', { name: 'Ada v3' }, 'rev-1');
+  assert.deepEqual(untagged, { ok: true, message: '伙伴设置已保存', deleted: false });
 });
 
 test('home inbox parity: schedule follow-up, failed run status, worker filtering, muted/silent turns and archivedAt sort', async t => {

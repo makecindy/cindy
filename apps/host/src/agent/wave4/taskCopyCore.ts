@@ -13,6 +13,7 @@ import { migrationScope } from '../../../../desktop/src/main/task-migration/jour
 import { createTaskSourceInspection, estimateTaskSource, type SourceSession } from '../../../../desktop/src/main/task-migration/sourceInspectionCore.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { Wave4Scope } from './runtimeOwners.js';
+import { taskPeerRefusal } from './taskCopyWindowCore.js';
 import { settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
 import { providers } from './taskReceiveCore.js';
 import { captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
@@ -21,7 +22,7 @@ import { readTaskBindings, settleTaskBindings, type TaskBindingOwners } from './
 import { bindingMark, checkMoveSource, finishPeerMove, movableBindings, moveRevision, sameBindingMark } from './taskMoveCore.js';
 import { assertCopyableSource, assertPortableMessages, checkSentImages } from './taskSnapshotCore.js';
 import { openTaskProject } from './taskWorkspaceCore.js';
-import { taskWaitInputs, taskWaitWitness, validTaskWait, type TaskTurns, type Turn } from './taskWaitingCore.js';
+import { taskWaitFailure, taskWaitInputs, taskWaitWitness, validTaskWait, validTaskWaitError, type TaskTurns, type Turn } from './taskWaitingCore.js';
 
 type Source = {
   profile: string;
@@ -33,7 +34,7 @@ type Source = {
   turns?: TaskTurns;
 };
 type Db = NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
-type Observation = { record: PendingCopy; revision: string; members: SourceSession[]; generation: number; db: Db };
+type Observation = { record: PendingCopy; revision?: string; members: SourceSession[]; generation: number; db: Db };
 type Offer = { session: string; generation: number; db: Db; turn: Turn };
 type Grant = { registration: object; signal: AbortSignal; assertCurrent(): void; assertBeforeCommit(): void };
 type Job = { prior: Observation; turn: Turn };
@@ -57,6 +58,11 @@ function sentReceive(record: OutgoingCopy & Pick<PendingCopy, 'peerCleanup'>) {
   return !!record.move && (!record.peerCleanup || !Array.isArray(record.peerCleanup.files));
 }
 
+function localCancellation(record: PendingCopy): OutgoingCopy {
+  const { peerCleanup, error: _error, errorPath: _path, errorSize: _size, ...rest } = record;
+  return { ...rest, stage: peerCleanup?.outcome ?? 'cancelled' };
+}
+
 function directory(dir: string) {
   const info = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
   if (!info) return;
@@ -76,6 +82,7 @@ function snapshot(deviceId: string, record: OutgoingCopy, waiting = false): Task
     supported: true, deviceId, stage: record.stage, targetDeviceId: record.targetDeviceId, targetSessionId: record.targetSessionId,
     ...(record.move && { moving: true }), ...(waiting && record.waitingForTurn && { waitingForTurn: true }),
     ...(record.error && { error: record.error }),
+    ...(!waiting && record.peerWait && record.peerWaitError && { error: record.peerWaitError }),
     ...(!!record.movedBindings?.length && { movedBindings: record.movedBindings }),
     ...(!!record.pausedBindings?.length && { pausedBindings: record.pausedBindings }),
   };
@@ -85,11 +92,12 @@ function validWait(record: OutgoingCopy & Pick<PendingCopy, 'peerCleanup'>) {
   return record.stage === 'preparing' && record.move === true && typeof record.autoContinue === 'boolean' &&
     Number.isSafeInteger(record.waitingForTurn) && validTaskWait(record.peerWait) && !record.peerMove && !record.peerCopyDigest &&
     record.peerBindings === undefined && record.bindingBasis === undefined &&
-    !record.peerCleanup && !record.finalized && !record.error;
+    !record.peerCleanup && !record.finalized && !record.error &&
+    (record.peerWaitError === undefined || validTaskWaitError(record.peerWaitError));
 }
 
 function withoutWait(record: OutgoingCopy): OutgoingCopy {
-  const { waitingForTurn: _since, peerWait: _wait, ...rest } = record;
+  const { waitingForTurn: _since, peerWait: _wait, peerWaitError: _error, ...rest } = record;
   return rest;
 }
 
@@ -102,6 +110,7 @@ export function createTaskCopySource(input: {
 }) {
   const observed = new WeakMap<object, Observation>();
   const offers = new WeakMap<object, Offer>();
+  const uploads = new Map<string, { record: OutgoingCopy; check(): void; cancel(): Promise<TaskMigrationView> }>();
   const watches = new Map<string, { stop(): void }>();
   const link = () => input.taskLink?.();
   const owners = () => input.bindings?.() ?? null;
@@ -144,7 +153,11 @@ export function createTaskCopySource(input: {
       preSend();
       const reply = await peer.link.invokeTaskMigration(id, TASK_MIGRATION_CHANNEL, [{ action: 'caps' }], { preSend });
       preSend();
-      const view = reply.ok ? reply.result as TaskMigrationView : unsupported();
+      if (!reply.ok) {
+        const reason = taskPeerRefusal(reply.error);
+        throw new Error(waitJob && reason === 'MIGRATION_PEER_REJECTED' ? taskWaitFailure(reply.error) : reason);
+      }
+      const view = reply.result as TaskMigrationView;
       if (view?.supported !== true || view.deviceId !== id) unsupported();
       return view;
     };
@@ -231,7 +244,8 @@ export function createTaskCopySource(input: {
         const record = journal.read(id) as PendingCopy | null;
         if (record?.kind !== 'outgoing' || record.sourceDeviceId !== source.device || record.workers ||
             (record.targetProject !== null && (typeof record.targetProject !== 'string' || !record.targetProject)) ||
-            ((record.stage === 'preparing' || record.peerWait !== undefined || record.waitingForTurn !== undefined) && !validWait(record)) ||
+            ((record.stage === 'preparing' || record.peerWait !== undefined || record.waitingForTurn !== undefined ||
+              record.peerWaitError !== undefined) && !validWait(record)) ||
             (record.move ? record.move !== true || typeof record.autoContinue !== 'boolean' ||
               (record.stage === 'complete') !== !!record.finalized
               : record.finalized || record.peerMove || record.peerBindings !== undefined || record.bindingBasis !== undefined) ||
@@ -283,6 +297,7 @@ export function createTaskCopySource(input: {
         return { ...local, moveInfo: { running, bindings, ...(blocked && { blocked }) } };
       }
 
+      let transferJob: Promise<TaskMigrationView>;
       const transfer = async (record: OutgoingCopy, authority: TaskSettlement, original: string | undefined,
         expected: OutgoingCopy | undefined, member: SourceSession) => {
         const move = !!record.move;
@@ -327,21 +342,49 @@ export function createTaskCopySource(input: {
           expected = next;
           if (!isDeepStrictEqual(journal.read(id), next)) denied();
         };
-        const result = await sendTaskCopy({
-          owner, member, root, profile: source.profile, version, db: db.client, bindings,
-          signal: grant.signal, settlement: authority, check: exact, recheck: idle, record, publish,
-          settle: pending => settleTaskCopy({
-            owner, record: pending, settlement: authority, cancel: false, signal: grant.signal, check: exact, publish, finishMove,
-          }),
+        const controller = new AbortController();
+        const upload = {
+          record, check: exact,
+          cancel() {
+            controller.abort(new Error('MIGRATION_CANCELLED'));
+            return transferJob;
+          },
+        };
+        const stopTracking = () => {
+          if (uploads.get(id) === upload) uploads.delete(id);
+        };
+        const settle = (pending: PendingCopy, cancel: boolean) => settleTaskCopy({
+          owner, record: pending, settlement: authority, cancel, signal: grant.signal, check: exact, publish, finishMove,
+        }).catch((error: unknown) => {
+          if (!cancel || !Array.isArray(pending.peerCleanup?.files) || !peerUnavailable(error)) throw error;
+          return localCancellation(pending);
         });
+        let result: OutgoingCopy;
+        try {
+          result = await sendTaskCopy({
+            owner, member, root, profile: source.profile, version, db: db.client, bindings,
+            signal: AbortSignal.any([grant.signal, controller.signal]), settlement: authority, check: exact, recheck: idle,
+            record, publish, settle: pending => settle(pending, false),
+            beginUpload: () => uploads.set(id, upload), beforeReceive: stopTracking,
+          });
+        } catch (error) {
+          if (!controller.signal.aborted) throw error;
+          exact();
+          result = expected?.id === record.id && expected.stage === 'transferring'
+            ? await settle(expected, true)
+            : { ...record, stage: 'cancelled' };
+        } finally {
+          stopTracking();
+        }
         publish(result);
         return snapshot(source.device, result);
       };
-      const locked = <T>(work: () => Promise<T>) => withSessionRouteLocks([id], () => withCrossProcessLock(
-        path.join(root, 'source-' + id + '.lock'), { label: 'task-copy', waitMs: 0, beforeAttempt: current }, async lock => {
-          if (!lock.held) throw new Error('MIGRATION_TASK_BUSY');
-          return work();
-        }, grant.signal));
+      const locked = <T>(work: () => Promise<T>, beforeAttempt = current, signal = grant.signal) =>
+        withSessionRouteLocks([id], () => withCrossProcessLock(
+          path.join(root, 'source-' + id + '.lock'), { label: 'task-copy', waitMs: 0, beforeAttempt }, async lock => {
+            if (!lock.held) throw new Error('MIGRATION_TASK_BUSY');
+            return work();
+          }, signal));
       const keepHere = (waiting: OutgoingCopy, guard: () => void, error: string) => {
         const kept: OutgoingCopy = { ...withoutWait(waiting), stage: 'cancelled', error };
         journal.save(kept, guard);
@@ -352,15 +395,15 @@ export function createTaskCopySource(input: {
       const watch = (waiting: OutgoingCopy, revision: string, turn: Turn, stop: boolean, authority: TaskSettlement) => {
         const controller = new AbortController();
         const signal = AbortSignal.any([input.background.signal, controller.signal]);
-        const valid = () => {
+        const localCurrent = () => {
           signal.throwIfAborted();
           input.background.writable();
           source.check();
-          authority.writable();
           journal.assertCurrent();
           if (generation !== input.holdGeneration() || db !== getCurrentDbClientSnapshot() || db.userId !== owner ||
               !isDeepStrictEqual(pins, dirs.map(directory))) denied();
         };
+        const valid = () => { localCurrent(); authority.checkWaiting(); };
         const waitingStill = () => {
           valid();
           if (fileIdentity(file) !== revision || fileIdentity(file + '.bak')) denied();
@@ -369,13 +412,30 @@ export function createTaskCopySource(input: {
         watches.set(waiting.id, entry);
         const prior = { record: waiting, revision, members, generation, db };
         const waited = withoutDeviceOperation(() => runOutsideDeviceLinkInvokeContext(async () => {
-          if (stop) await turn.stop(waitingStill);
-          await turn.idle(signal, waitingStill);
-          waitingStill();
-          await run(null, { action: 'retry', sessionId: id }, owner,
-            { registration: prior, signal, assertCurrent: valid, assertBeforeCommit: valid }, undefined, { prior, turn });
+          try {
+            if (stop) await turn.stop(waitingStill);
+            await turn.idle(signal, waitingStill);
+            waitingStill();
+            await run(null, { action: 'retry', sessionId: id }, owner,
+              { registration: prior, signal, assertCurrent: valid, assertBeforeCommit: valid }, undefined, { prior, turn });
+          } catch (error) {
+            const sameWait = () => {
+              localCurrent();
+              if (watches.get(waiting.id) !== entry || fileIdentity(file) !== revision || fileIdentity(file + '.bak') ||
+                  !isDeepStrictEqual(journal.read(id), waiting)) denied();
+            };
+            sameWait();
+            const code = taskWaitFailure(error);
+            const failed: OutgoingCopy = validTaskWaitError(code)
+              ? { ...waiting, peerWaitError: code }
+              : { ...withoutWait(waiting), stage: 'cancelled', error: code };
+            await locked(async () => {
+              sameWait();
+              journal.save(failed, sameWait);
+            }, sameWait, signal);
+          }
         }));
-        input.background.track(waited.catch(() => undefined).finally(() => {
+        input.background.track(waited.finally(() => {
           if (watches.get(waiting.id) === entry) watches.delete(waiting.id);
         }));
       };
@@ -426,9 +486,9 @@ export function createTaskCopySource(input: {
           pins[index] = directory(dirs[index]) ?? denied();
         }
         if (!turn) {
-          const job = locked(() => transfer(record, authority, prior?.revision, prior?.record, member));
-          input.background.track(job);
-          return job;
+          transferJob = locked(() => transfer(record, authority, prior?.revision, prior?.record, member));
+          input.background.track(transferJob);
+          return transferJob;
         }
         const running = turn;
         const saved = await locked(async () => {
@@ -462,8 +522,14 @@ export function createTaskCopySource(input: {
         return snapshot(source.device, saved.waiting, true);
       }
 
+      const upload = uploads.get(id);
       if (action.action === 'status') {
         const found = read();
+        if (upload && (!found || found.finished)) {
+          upload.check();
+          observed.set(document, { record: upload.record, members, generation, db });
+          return { ...snapshot(source.device, upload.record), cancellable: true };
+        }
         if (!found) return local;
         const view = snapshot(source.device, found.record, watches.has(found.record.id));
         if (found.transferring || found.waiting) {
@@ -473,9 +539,17 @@ export function createTaskCopySource(input: {
         return view;
       }
 
+      if (action.action === 'cancel' && upload && observation?.record.id === upload.record.id) {
+        if (observation.db !== db || observation.generation !== generation || observation.record.sessionId !== id ||
+            !isDeepStrictEqual(observation.members, members)) denied();
+        current();
+        upload.check();
+        return upload.cancel();
+      }
+
       if (waitJob || observation?.record.peerWait) {
         const prior = waitJob?.prior ?? observation ?? denied();
-        if (prior.generation !== generation || prior.db !== db || prior.record.sessionId !== id || !validWait(prior.record)) denied();
+        if (prior.generation !== generation || prior.db !== db || prior.record.sessionId !== id || !prior.revision || !validWait(prior.record)) denied();
         const waiting = prior.record;
         const keep = () => {
           current();
@@ -486,8 +560,7 @@ export function createTaskCopySource(input: {
         if (action.action === 'cancel') {
           return locked(async () => {
             keep();
-            const { waitingForTurn: _since, peerWait: _wait, ...rest } = waiting;
-            const cancelled: OutgoingCopy = { ...rest, stage: 'cancelled' };
+            const cancelled: OutgoingCopy = { ...withoutWait(waiting), stage: 'cancelled' };
             journal.save(cancelled, keep);
             watches.get(waiting.id)?.stop();
             delivery();
@@ -504,7 +577,7 @@ export function createTaskCopySource(input: {
         settlement = authority;
         authority.writable();
         const rearm: { turn?: Turn } = {};
-        const resumed = locked(async () => {
+        transferJob = locked(async () => {
           const guard = () => { keep(); authority.writable(); };
           guard();
           await source.drain();
@@ -523,8 +596,8 @@ export function createTaskCopySource(input: {
           await assertPortableMessages(db.client, id, guard);
           return transfer({ ...withoutWait(waiting), stage: 'transferring' }, authority, prior.revision, waiting, member);
         });
-        input.background.track(resumed);
-        const view = await resumed;
+        input.background.track(transferJob);
+        const view = await transferJob;
         if (!rearm.turn) return view;
         watch(waiting, prior.revision, rearm.turn, false, authority);
         return snapshot(source.device, waiting, true);
@@ -561,8 +634,7 @@ export function createTaskCopySource(input: {
             settlement = undefined;
             const local = () => { pending(); check(); };
             local();
-            const { peerCleanup, error: _error, errorPath: _path, errorSize: _size, ...rest } = pending();
-            const settled: OutgoingCopy = { ...rest, stage: peerCleanup?.outcome ?? 'cancelled' };
+            const settled = localCancellation(pending());
             journal.save(settled, local);
             delivery();
             return snapshot(source.device, settled);

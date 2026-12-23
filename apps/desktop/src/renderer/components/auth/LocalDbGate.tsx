@@ -1,4 +1,10 @@
 import { isDataOwnerPushStamp } from '../../../shared/dataOwnerPush';
+import {
+  GUEST_ADOPTION_DECISION_REQUIRED,
+  GUEST_ADOPTION_FAILED,
+  GUEST_ADOPTION_OBSERVE,
+  type GuestAdoptionDecision,
+} from '../../../shared/guestAdoption';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -6,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { LocalDbFatalScreen } from '@/components/error/LocalDbFatalScreen';
+import { GuestAdoptionPrompt, type GuestAdoptionView } from '@/components/auth/GuestAdoptionPrompt';
 import { BetaRecoveryStartup } from '@/components/beta-recovery/BetaRecoveryHistory';
 import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
@@ -19,15 +26,27 @@ const shownDbSlimmingResultIds = new Set<string>();
 type GateDecision =
   | { phase: 'checking' }
   | { phase: 'ready' }
+  | { phase: 'guest-adoption'; view: GuestAdoptionView }
   | { phase: 'fatal'; code?: string; message?: string };
 
 const MAX_DECISION_RETRIES = 2;
 const DECISION_RETRY_DELAY_MS = 1_000;
+const GUEST_ADOPTION_WAIT_MS = 1_500;
+const ADOPTION_STARTED: Extract<GuestAdoptionView, { kind: 'adopting' }> = { kind: 'adopting', phase: null, fraction: 0, resumed: false };
+
+function isDerivedWindow(): boolean {
+  return isSecondaryWindow() || isSidebarWindow();
+}
+
+function acceptsAdoptionProgress(decision: GateDecision): boolean {
+  return decision.phase === 'checking'
+    || (decision.phase === 'guest-adoption' && decision.view.kind === 'adopting');
+}
 const CHECKING_DECISION: GateDecision = { phase: 'checking' };
 
 export function LocalDbGate() {
   const { t } = useTranslation();
-  const { dataOwnerId, dataOwnerGeneration, mode, logout, exitLocalMode } = useAuth();
+  const { dataOwnerId, dataOwnerGeneration, mode, logout, exitLocalMode, user } = useAuth();
   const { reportLocalDbGate } = useAppShellCover();
   const navigate = useNavigate();
   const [result, setResult] = useState<{
@@ -42,6 +61,29 @@ export function LocalDbGate() {
   const retryCountRef = useRef(0);
   const recoveryRequestRef = useRef<import('../../../shared/dataOwnerPush').DataOwnerPushStamp | undefined>(undefined);
   const previousOwnerRef = useRef<{ id: string | null; generation: number } | null>(null);
+  const guestAdoptionRequestRef = useRef<GuestAdoptionDecision | undefined>(undefined);
+  const guestAdoptionRanRef = useRef(false);
+
+  useEffect(() => {
+    if (!dataOwnerId || isDerivedWindow()) return undefined;
+    return window.electronAPI.localDb.onGuestAdoptionProgress?.((progress) => {
+      if (progress.dataOwnerId !== dataOwnerId || progress.ownerGeneration !== dataOwnerGeneration) return;
+      guestAdoptionRanRef.current = true;
+      setResult((previous) => {
+        const current = previous && previous.dataOwnerId === dataOwnerId && previous.generation === dataOwnerGeneration
+          ? previous.decision : CHECKING_DECISION;
+        if (!acceptsAdoptionProgress(current)) return previous;
+        return {
+          dataOwnerId,
+          generation: dataOwnerGeneration,
+          decision: {
+            phase: 'guest-adoption',
+            view: { kind: 'adopting', phase: progress.phase, fraction: progress.fraction, resumed: progress.resumed },
+          },
+        };
+      });
+    });
+  }, [dataOwnerId, dataOwnerGeneration]);
 
   useEffect(() => {
     let cancelled = false;
@@ -60,6 +102,8 @@ export function LocalDbGate() {
     previousOwnerRef.current = { id: ownerId, generation: dataOwnerGeneration };
     if (ownerChanged) {
       recoveryRequestRef.current = undefined;
+      guestAdoptionRequestRef.current = undefined;
+      guestAdoptionRanRef.current = false;
       retryCountRef.current = 0;
       setDecision({ phase: 'checking' });
     }
@@ -75,11 +119,31 @@ export function LocalDbGate() {
      try {
       const recovery = recoveryRequestRef.current;
       recoveryRequestRef.current = undefined;
-      const ready = await (recovery
-        ? window.electronAPI.localDb.ensureReady(ownerId, recovery)
-        : window.electronAPI.localDb.ensureReady(ownerId));
+      const guestAdoption = guestAdoptionRequestRef.current ?? (isDerivedWindow() ? GUEST_ADOPTION_OBSERVE : undefined);
+      guestAdoptionRequestRef.current = undefined;
+      const ready = await (guestAdoption
+        ? window.electronAPI.localDb.ensureReady(ownerId, recovery, guestAdoption)
+        : recovery
+          ? window.electronAPI.localDb.ensureReady(ownerId, recovery)
+          : window.electronAPI.localDb.ensureReady(ownerId));
       if (cancelled || runtimeCorrupted) return;
       if (!ready.ready) {
+        const waitingOnGuestAdoption = 'guestAdoption' in ready
+          || ready.error.code === GUEST_ADOPTION_FAILED
+          || ready.error.code === GUEST_ADOPTION_DECISION_REQUIRED;
+        if (waitingOnGuestAdoption && isDerivedWindow()) {
+          retryTimer = setTimeout(() => setRetryNonce((n) => n + 1), GUEST_ADOPTION_WAIT_MS);
+          return;
+        }
+        if ('guestAdoption' in ready) {
+          log.info('guest content adoption needs a decision', { event: 'renderer.local-db-gate.guest-adoption' });
+          setDecision({ phase: 'guest-adoption', view: { kind: 'choose', offer: ready.guestAdoption } });
+          return;
+        }
+        if (ready.error.code === GUEST_ADOPTION_FAILED) {
+          setDecision({ phase: 'guest-adoption', view: { kind: 'failed' } });
+          return;
+        }
         log.error('ensureReady failed', ready.error);
         setDecision({ phase: 'fatal', code: ready.error.code, message: ready.error.message });
         return;
@@ -93,8 +157,12 @@ export function LocalDbGate() {
 
       retryCountRef.current = 0;
       setDecision({ phase: 'ready' });
+      if (guestAdoptionRanRef.current && !isDerivedWindow()) {
+        guestAdoptionRanRef.current = false;
+        toast.success(t('localDbGate.guestAdoption.done'));
+      }
 
-      if (!isSecondaryWindow() && !isSidebarWindow()) {
+      if (!isDerivedWindow()) {
         void window.electronAPI.localDb.maintenance
           ?.getLastResult()
           .then((maintenanceResult) => {
@@ -155,6 +223,8 @@ export function LocalDbGate() {
       reportLocalDbGate('pending');
     } else if (decision.phase === 'fatal') {
       reportLocalDbGate('fatal');
+    } else if (decision.phase === 'guest-adoption') {
+      reportLocalDbGate('decision');
     } else {
       reportLocalDbGate('ready');
     }
@@ -165,6 +235,41 @@ export function LocalDbGate() {
 
   if (!dataOwnerId || decision.phase === 'checking') {
     return null;
+  }
+
+  if (decision.phase === 'guest-adoption') {
+    const resume = (request: GuestAdoptionDecision | undefined, view: GuestAdoptionView) => {
+      guestAdoptionRequestRef.current = request;
+      retryCountRef.current = 0;
+      if (request?.accept !== false) guestAdoptionRanRef.current = true;
+      setDecision({ phase: 'guest-adoption', view });
+      setRetryNonce((n) => n + 1);
+    };
+    return (
+      <GuestAdoptionPrompt
+        user={user}
+        view={decision.view}
+        onDecide={(choice) => {
+          if (choice.accept) {
+            resume(choice, ADOPTION_STARTED);
+          } else {
+            guestAdoptionRanRef.current = false;
+            guestAdoptionRequestRef.current = choice;
+            retryCountRef.current = 0;
+            setDecision({ phase: 'checking' });
+            setRetryNonce((n) => n + 1);
+          }
+        }}
+        onRetry={() => resume(undefined, { ...ADOPTION_STARTED, resumed: true })}
+        onSkip={() => {
+          guestAdoptionRanRef.current = false;
+          guestAdoptionRequestRef.current = { accept: false };
+          retryCountRef.current = 0;
+          setDecision({ phase: 'checking' });
+          setRetryNonce((n) => n + 1);
+        }}
+      />
+    );
   }
 
   if (decision.phase === 'fatal') {
@@ -196,7 +301,7 @@ export function LocalDbGate() {
   return (
     <>
       <Outlet />
-      {!isSecondaryWindow() && !isSidebarWindow() && <BetaRecoveryStartup />}
+      {!isDerivedWindow() && <BetaRecoveryStartup />}
     </>
   );
 }

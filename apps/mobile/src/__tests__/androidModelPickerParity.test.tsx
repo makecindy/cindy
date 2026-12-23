@@ -281,9 +281,6 @@ vi.mock("@/session/SheetSurface", async () => {
 vi.mock("@/session/draftModelMemory", () => ({
   useDraftModelMemoryVersion: () => 0,
 }));
-vi.mock("@/session/sessionModelMirror", () => ({
-  useSessionModelMirrorVersion: () => 0,
-}));
 vi.mock("@/session/permissionPresentation", async () => {
   const { createElement: el } = await import("react");
   const Icon = ({ color }: AnyProps) =>

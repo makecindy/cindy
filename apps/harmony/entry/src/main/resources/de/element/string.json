@@ -1421,6 +1421,14 @@
       "value": "Eingabetaste"
     },
     {
+      "name": "task_desktop_backspace",
+      "value": "Rücktaste"
+    },
+    {
+      "name": "task_desktop_switch_ime",
+      "value": "Entfernte Eingabemethode wechseln"
+    },
+    {
       "name": "task_desktop_text",
       "value": "Auf dem Computer schreiben"
     },
