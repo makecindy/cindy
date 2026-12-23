@@ -8,12 +8,11 @@ import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTyp
 import { buildSelectableMarkdownHtml } from '@/session/selectableMarkdownHtml';
 import {
   isAndroidLargeHtmlAllowedUrl,
-  isAndroidLargeHtmlDocumentUrl,
   isAndroidLargeHtmlOriginUrl,
 } from '@/session/htmlNavigationPolicy';
 import {
-  isAndroidLargeHtmlErrorEvent,
   useAndroidLargeHtmlSource,
+  type AndroidLargeHtmlWebViewLoadEndEvent,
 } from '@/session/androidLargeHtmlSource';
 import {
   MARKDOWN_FILE_PAGER_SCRIPT,
@@ -95,7 +94,15 @@ export function MarkdownFileReader({
     ...(targetLine ? { targetLine } : {}),
   }), [colors, imageSources, interactiveImages, markdown, targetLine]);
 
-  const largeHtml = useAndroidLargeHtmlSource(html, { csp: MARKDOWN_READER_CSP });
+  const renderer = useWebViewLifetime(html);
+  const handleFailure = useCallback(() => {
+    if (renderer.finish()) onFailure();
+  }, [onFailure, renderer]);
+  const largeHtml = useAndroidLargeHtmlSource(html, {
+    csp: MARKDOWN_READER_CSP,
+    isCurrent: renderer.isCurrent,
+    onFailure: handleFailure,
+  });
   const bootstrapUrlRef = useRef<string | undefined>(largeHtml.bootstrapUrl);
   const lastSourceKeyRef = useRef<{ html: string; bootstrapUrl: string | undefined }>({
     html,
@@ -113,7 +120,6 @@ export function MarkdownFileReader({
     () => (largeHtml.origin ? ['about:blank', largeHtml.origin] : ['about:blank']),
     [largeHtml.origin],
   );
-  const renderer = useWebViewLifetime(html);
   const flushResolvedImages = useCallback((forceAll: boolean) => {
     const map = resolvedImagesRef.current;
     const webView = webViewRef.current;
@@ -142,18 +148,15 @@ export function MarkdownFileReader({
     flushResolvedImages(false);
   }, [flushResolvedImages, resolvedImages]);
 
-  const handleLoadEnd = useCallback((event?: { nativeEvent?: { url?: string; code?: unknown } }) => {
-    if (!renderer.isCurrent() || isAndroidLargeHtmlErrorEvent(event)) return;
-    const loadedUrl = event?.nativeEvent?.url;
-    const bootstrapUrl = bootstrapUrlRef.current;
-    if (bootstrapUrl && loadedUrl && !isAndroidLargeHtmlDocumentUrl(loadedUrl, bootstrapUrl)) return;
-    loadedRef.current = true;
-    largeHtml.markLoaded(loadedUrl);
-    if (interactiveImages) {
-      appliedRef.current.clear();
-      flushResolvedImages(true);
-    }
-  }, [flushResolvedImages, interactiveImages, largeHtml.markLoaded, renderer]);
+  const handleLoadEnd = useCallback((event?: AndroidLargeHtmlWebViewLoadEndEvent) => {
+    largeHtml.handleLoadEnd(event, () => {
+      loadedRef.current = true;
+      if (interactiveImages) {
+        appliedRef.current.clear();
+        flushResolvedImages(true);
+      }
+    });
+  }, [flushResolvedImages, interactiveImages, largeHtml.handleLoadEnd]);
 
   const onQuoteSelectionRef = useRef(onQuoteSelection);
   onQuoteSelectionRef.current = onQuoteSelection;
@@ -191,24 +194,10 @@ export function MarkdownFileReader({
           obscuredContentInsets={obscuredContentInsets}
           contentInset={obscuredContentInsets}
           injectedJavaScript={onPageSwipe ? MARKDOWN_FILE_PAGER_SCRIPT : undefined}
-          onRenderProcessGone={() => { if (renderer.finish()) onFailure(); }}
+          onRenderProcessGone={handleFailure}
           onLoadEnd={interactiveImages || largeHtml.bootstrapUrl ? handleLoadEnd : undefined}
-          onError={largeHtml.bootstrapUrl ? (event) => {
-            if (!renderer.isCurrent()) return;
-            largeHtml.markLoadError({
-              url: event?.nativeEvent?.url,
-              code: event?.nativeEvent?.code,
-              description: event?.nativeEvent?.description,
-            });
-          } : undefined}
-          onHttpError={largeHtml.bootstrapUrl ? (event) => {
-            if (!renderer.isCurrent()) return;
-            largeHtml.markLoadError({
-              url: event?.nativeEvent?.url,
-              statusCode: event?.nativeEvent?.statusCode,
-              description: event?.nativeEvent?.description,
-            });
-          } : undefined}
+          onError={largeHtml.bootstrapUrl ? largeHtml.handleError : undefined}
+          onHttpError={largeHtml.bootstrapUrl ? largeHtml.handleHttpError : undefined}
           onMessage={onPageSwipe || onImagePress ? handleMessage : undefined}
           menuItems={quoteEnabled ? quoteMenuItems : undefined}
           onCustomMenuSelection={quoteEnabled ? handleCustomMenuSelection : undefined}

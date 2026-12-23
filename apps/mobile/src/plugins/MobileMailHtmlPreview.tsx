@@ -5,14 +5,8 @@ import { applyMailInlineEdits, mailInlineDocument, mailReadingDocument, mailRead
 import { useTranslation } from 'react-i18next';
 import { WebView } from 'react-native-webview';
 import { useWebViewLifetime } from '@/session/useWebViewLifetime';
-import {
-  interceptHtmlNavigation,
-  isAndroidLargeHtmlDocumentUrl,
-} from '@/session/htmlNavigationPolicy';
-import {
-  isAndroidLargeHtmlErrorEvent,
-  useAndroidLargeHtmlSource,
-} from '@/session/androidLargeHtmlSource';
+import { interceptHtmlNavigation } from '@/session/htmlNavigationPolicy';
+import { useAndroidLargeHtmlSource } from '@/session/androidLargeHtmlSource';
 import { useBotGroupRemoteMedia } from '@/session/useBotGroupRemoteMedia';
 import { MessageListRevealContext } from '@/session/messageListReveal';
 import { useTheme } from '@/theme';
@@ -145,9 +139,23 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
     () => (editable ? mailInlineDocument : mailReadingDocument)(model.current.source, images),
     [revision, editable, attempt],
   );
+  const failMailRecovery = (allowAutomaticRetry: boolean) => {
+    if (!renderer.finish()) return;
+    caret.current = undefined;
+    setHeight(undefined);
+    model.current.source = model.current.emitted;
+    model.current.edits = {};
+    setRecovery(allowAutomaticRetry && attempt === 0 ? { revision, attempt: 1, failed: false } : { revision, attempt, failed: true });
+  };
   const largeHtml = useAndroidLargeHtmlSource(
     currentRecovery?.failed ? '' : documentHtml,
-    { csp: MAIL_PREVIEW_CSP, baseUrl: 'about:blank', reloadKey: `${revision}:${attempt}` },
+    {
+      csp: MAIL_PREVIEW_CSP,
+      baseUrl: 'about:blank',
+      reloadKey: `${revision}:${attempt}`,
+      isCurrent: renderer.isCurrent,
+      onFailure: () => failMailRecovery(false),
+    },
   );
   const settled = useRef(false), lastSource = useRef(largeHtml.source);
   if (lastSource.current !== largeHtml.source) { lastSource.current = largeHtml.source; settled.current = false; }
@@ -169,38 +177,15 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
     keyboardDisplayRequiresUserAction scrollEnabled={false} bounces={false}
     automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
     showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
-    onRenderProcessGone={() => {
-      if (!renderer.finish()) return;
-      caret.current = undefined;
-      setHeight(undefined);
-      model.current.source = model.current.emitted;
-      model.current.edits = {};
-      setRecovery(attempt === 0 ? { revision, attempt: 1, failed: false } : { revision, attempt, failed: true });
-    }}
+    onRenderProcessGone={() => failMailRecovery(true)}
     onLoadEnd={event => {
-      if (!renderer.isCurrent() || isAndroidLargeHtmlErrorEvent(event)) return;
-      const loadedUrl = event?.nativeEvent?.url;
-      if (largeHtml.bootstrapUrl && loadedUrl && !isAndroidLargeHtmlDocumentUrl(loadedUrl, largeHtml.bootstrapUrl)) return;
-      settled.current = true;
-      largeHtml.markLoaded(loadedUrl);
-      web.current?.injectJavaScript(mailInlineBindingScript(revision) + refresh);
+      largeHtml.handleLoadEnd(event, () => {
+        settled.current = true;
+        web.current?.injectJavaScript(mailInlineBindingScript(revision) + refresh);
+      });
     }}
-    onError={largeHtml.bootstrapUrl ? event => {
-      if (!renderer.isCurrent()) return;
-      largeHtml.markLoadError({
-        url: event?.nativeEvent?.url,
-        code: event?.nativeEvent?.code,
-        description: event?.nativeEvent?.description,
-      });
-    } : undefined}
-    onHttpError={largeHtml.bootstrapUrl ? event => {
-      if (!renderer.isCurrent()) return;
-      largeHtml.markLoadError({
-        url: event?.nativeEvent?.url,
-        statusCode: event?.nativeEvent?.statusCode,
-        description: event?.nativeEvent?.description,
-      });
-    } : undefined}
+    onError={largeHtml.bootstrapUrl ? largeHtml.handleError : undefined}
+    onHttpError={largeHtml.bootstrapUrl ? largeHtml.handleHttpError : undefined}
     onMessage={event => {
       if (!renderer.isCurrent() || event.nativeEvent.data.length > 100000) return;
       try {

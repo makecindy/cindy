@@ -73,7 +73,21 @@ vi.mock('@/components/AppText', () => ({
 }));
 
 vi.mock('@/plugins/PluginNotice', () => ({
-  PluginNotice: ({ title }: { title: string }) => createElement('div', { 'data-testid': 'plugin-notice' }, title),
+  PluginNotice: ({
+    title,
+    actions,
+  }: {
+    title: string;
+    actions?: Array<{ label: string; onPress?: () => void }>;
+  }) =>
+    createElement(
+      'div',
+      { 'data-testid': 'plugin-notice' },
+      createElement('span', null, title),
+      ...(actions ?? []).map((action, index) =>
+        createElement('button', { key: index, onClick: action.onPress }, action.label),
+      ),
+    ),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -146,8 +160,10 @@ vi.mock('@/session/webviewRuntimeAssets', () => ({
 
 import {
   ANDROID_LARGE_HTML_MIN_CHARS,
+  createLoopbackTokenPool,
   setAndroidLargeHtmlTestAdapter,
   useAndroidLargeHtmlSource,
+  writeHtmlInChunks,
   type AndroidLargeHtmlResult,
 } from '@/session/androidLargeHtmlSource';
 import {
@@ -209,6 +225,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   setAndroidLargeHtmlTestAdapter(null);
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -242,6 +259,121 @@ describe('android large html navigation policy', () => {
   });
 });
 
+describe('android large html chunked writer and bounded token pool', () => {
+  it('writes HTML in bounded async chunks without splitting surrogate pairs and always closes the handle', async () => {
+    const chunks: Uint8Array[] = [];
+    const close = vi.fn();
+    const open = vi.fn(() => ({
+      writeBytes: async (bytes: Uint8Array) => {
+        chunks.push(bytes);
+      },
+      close,
+    }));
+
+    const html = `${'a'.repeat(7)}😀${'中'.repeat(5)}🚀end`;
+    await writeHtmlInChunks({ open }, html, { mode: 'w', chunkChars: 8 });
+
+    expect(open).toHaveBeenCalledWith('w');
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(close).toHaveBeenCalledTimes(1);
+
+    const totalLength = chunks.reduce((sum, item) => sum + item.byteLength, 0);
+    const merged = new Uint8Array(totalLength);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    expect(new TextDecoder().decode(merged)).toBe(html);
+  });
+
+  it('aborts chunked writing cleanly and closes the handle on abort or write failure', async () => {
+    const controller = new AbortController();
+    const close1 = vi.fn();
+    let written = 0;
+    await expect(
+      writeHtmlInChunks(
+        {
+          open: () => ({
+            writeBytes: async () => {
+              written += 1;
+              if (written === 2) controller.abort();
+            },
+            close: close1,
+          }),
+        },
+        'x'.repeat(100),
+        { signal: controller.signal, chunkChars: 10 },
+      ),
+    ).rejects.toThrow('PREVIEW_CANCELLED');
+    expect(written).toBe(2);
+    expect(close1).toHaveBeenCalledTimes(1);
+
+    const close2 = vi.fn();
+    await expect(
+      writeHtmlInChunks(
+        {
+          open: () => ({
+            writeBytes: async () => {
+              throw new Error('ENOSPC');
+            },
+            close: close2,
+          }),
+        },
+        'x'.repeat(30),
+        { chunkChars: 10 },
+      ),
+    ).rejects.toThrow('ENOSPC');
+    expect(close2).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps pooled loopback tokens across hundreds of sequential loads, queues excess concurrency, and handles abort and retirement', async () => {
+    let minted = 0;
+    const pool = createLoopbackTokenPool(4, () => {
+      minted += 1;
+      return String(minted).padStart(48, '0');
+    });
+
+    const seen = new Set<string>();
+    for (let i = 0; i < 200; i += 1) {
+      const token = await pool.acquire();
+      seen.add(token);
+      pool.release(token);
+    }
+    expect(seen.size).toBe(1);
+    expect(minted).toBe(1);
+
+    const active = await Promise.all([
+      pool.acquire(),
+      pool.acquire(),
+      pool.acquire(),
+      pool.acquire(),
+    ]);
+    expect(new Set(active).size).toBe(4);
+    expect(minted).toBe(4);
+
+    const abortedController = new AbortController();
+    const abortedWait = pool.acquire(abortedController.signal);
+    const queuedWait = pool.acquire();
+
+    abortedController.abort();
+    await expect(abortedWait).rejects.toThrow('PREVIEW_CANCELLED');
+
+    pool.release('nonexistent-token');
+    pool.release(active[0]!);
+    await expect(queuedWait).resolves.toBe(active[0]);
+    pool.release(active[0]!);
+    pool.release(active[0]!);
+
+    pool.release(active[1]!, true);
+    const replacement = await pool.acquire();
+    expect(replacement).toBe(active[0]);
+    const freshReplacement = await pool.acquire();
+    expect(freshReplacement).not.toBe(active[1]);
+    expect(minted).toBe(5);
+  });
+});
+
 describe('useAndroidLargeHtmlSource', () => {
   it('stays inline on iOS, small Android HTML, or when native server is unavailable', () => {
     const start = vi.fn();
@@ -255,6 +387,7 @@ describe('useAndroidLargeHtmlSource', () => {
     act(() => root.render(<Harness html="<p>small</p>" />));
     expect(latest.source).toEqual({ baseUrl: 'about:blank', html: '<p>small</p>' });
     expect(latest.pending).toBe(false);
+    expect(latest.failed).toBe(false);
     expect(start).not.toHaveBeenCalled();
 
     state.os = 'ios';
@@ -284,7 +417,8 @@ describe('useAndroidLargeHtmlSource', () => {
     act(() => root.render(<Harness html={LARGE_TEXT} />));
     expect(latest.source).toBeUndefined();
     expect(latest.pending).toBe(true);
-    expect(start).toHaveBeenCalledWith(LARGE_TEXT, HTML_PREVIEW_CSP);
+    expect(latest.failed).toBe(false);
+    expect(start).toHaveBeenCalledWith(LARGE_TEXT, HTML_PREVIEW_CSP, expect.any(AbortSignal));
 
     await act(async () => {
       deferred.resolve({ url: BOOTSTRAP_URL, close });
@@ -296,6 +430,7 @@ describe('useAndroidLargeHtmlSource', () => {
     expect(latest.bootstrapUrl).toBe(BOOTSTRAP_URL);
     expect(latest.origin).toBe('http://127.0.0.1:43210');
     expect(latest.pending).toBe(false);
+    expect(latest.failed).toBe(false);
 
     act(() => root.render(<Harness html={LARGE_TEXT} />));
     expect(latest.source).toBe(resolvedSource);
@@ -310,10 +445,17 @@ describe('useAndroidLargeHtmlSource', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it('closes late-resolving server when unmounted before startup finishes', async () => {
+  it('closes late-resolving server and aborts signal when unmounted before startup finishes', async () => {
     const deferred = createDeferred<{ url: string; close(): Promise<void> }>();
     const close = vi.fn(async () => undefined);
-    setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start: () => deferred.promise });
+    let capturedSignal: AbortSignal | undefined;
+    setAndroidLargeHtmlTestAdapter({
+      isAvailable: () => true,
+      start: (_html, _csp, signal) => {
+        capturedSignal = signal;
+        return deferred.promise;
+      },
+    });
 
     function Harness() {
       useAndroidLargeHtmlSource(LARGE_TEXT, { csp: HTML_PREVIEW_CSP });
@@ -321,7 +463,9 @@ describe('useAndroidLargeHtmlSource', () => {
     }
 
     act(() => root.render(<Harness />));
+    expect(capturedSignal?.aborted).toBe(false);
     act(() => root.unmount());
+    expect(capturedSignal?.aborted).toBe(true);
 
     await act(async () => {
       deferred.resolve({ url: BOOTSTRAP_URL, close });
@@ -330,15 +474,23 @@ describe('useAndroidLargeHtmlSource', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it('logs a warning and falls back to inline source when foreground startup fails', async () => {
+  it('fails without inline fallback on PREVIEW_DISK_FULL and supports explicit retry', async () => {
+    let shouldFail = true;
+    const close = vi.fn(async () => undefined);
+    const onFailure = vi.fn();
     const start = vi.fn(async () => {
-      throw new Error('PREVIEW_DISK_FULL');
+      if (shouldFail) throw new Error('PREVIEW_DISK_FULL');
+      return { url: BOOTSTRAP_URL, close };
     });
     setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
 
     let latest!: AndroidLargeHtmlResult;
     function Harness() {
-      latest = useAndroidLargeHtmlSource(LARGE_TEXT, { csp: HTML_PREVIEW_CSP, baseUrl: 'about:blank' });
+      latest = useAndroidLargeHtmlSource(LARGE_TEXT, {
+        csp: HTML_PREVIEW_CSP,
+        baseUrl: 'about:blank',
+        onFailure,
+      });
       return null;
     }
 
@@ -347,14 +499,114 @@ describe('useAndroidLargeHtmlSource', () => {
       await Promise.resolve();
     });
 
-    expect(latest.source).toEqual({ baseUrl: 'about:blank', html: LARGE_TEXT });
-    expect(latest.bootstrapUrl).toBeUndefined();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(latest.source).toBeUndefined();
+    expect(latest.failed).toBe(true);
+    expect(latest.pending).toBe(false);
+    expect(onFailure).toHaveBeenCalledTimes(1);
     expect(state.debugLog).toHaveBeenCalledWith(
       'warn',
       'files',
-      'android large html preview fallback',
-      expect.objectContaining({ chars: LARGE_TEXT.length }),
+      'android large html preview failed',
+      expect.objectContaining({ chars: LARGE_TEXT.length, attempts: 1 }),
     );
+
+    await act(async () => {
+      emitAppState('background');
+      emitAppState('active');
+      await Promise.resolve();
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(latest.failed).toBe(true);
+    expect(latest.source).toBeUndefined();
+
+    shouldFail = false;
+    await act(async () => {
+      latest.retry();
+      await Promise.resolve();
+    });
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(latest.failed).toBe(false);
+    expect(latest.source).toEqual({ uri: BOOTSTRAP_URL });
+  });
+
+  it('retries transient startup failures with bounded backoff before failing without inline fallback', async () => {
+    vi.useFakeTimers();
+    const onFailure = vi.fn();
+    const start = vi.fn(async () => {
+      throw new Error('SERVER_BUSY');
+    });
+    setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
+
+    let latest!: AndroidLargeHtmlResult;
+    function Harness() {
+      latest = useAndroidLargeHtmlSource(LARGE_TEXT, {
+        csp: HTML_PREVIEW_CSP,
+        baseUrl: 'about:blank',
+        onFailure,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+      await Promise.resolve();
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(latest.pending).toBe(true);
+    expect(latest.failed).toBe(false);
+    expect(latest.source).toBeUndefined();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(latest.pending).toBe(true);
+    expect(latest.failed).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(start).toHaveBeenCalledTimes(3);
+    expect(latest.failed).toBe(true);
+    expect(latest.source).toBeUndefined();
+    expect(onFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers automatically when a bounded startup retry succeeds', async () => {
+    vi.useFakeTimers();
+    const close = vi.fn(async () => undefined);
+    const onFailure = vi.fn();
+    let attempt = 0;
+    const start = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error('SLOT_BUSY');
+      return { url: BOOTSTRAP_URL, close };
+    });
+    setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
+
+    let latest!: AndroidLargeHtmlResult;
+    function Harness() {
+      latest = useAndroidLargeHtmlSource(LARGE_TEXT, {
+        csp: HTML_PREVIEW_CSP,
+        onFailure,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+      await Promise.resolve();
+    });
+    expect(latest.pending).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(latest.source).toEqual({ uri: BOOTSTRAP_URL });
+    expect(latest.failed).toBe(false);
+    expect(onFailure).not.toHaveBeenCalled();
   });
 
   it('handles background startup and background-before-load by restarting on foreground resume', async () => {
@@ -451,55 +703,31 @@ describe('useAndroidLargeHtmlSource', () => {
     expect(latest.source).toEqual({ uri: url2 });
   });
 
-  it('keeps inline fallback stable across background and foreground transitions', async () => {
-    const start = vi.fn(async () => {
-      throw new Error('PREVIEW_DISK_FULL');
-    });
-    setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
-
-    let latest!: AndroidLargeHtmlResult;
-    function Harness() {
-      latest = useAndroidLargeHtmlSource(LARGE_TEXT, { csp: HTML_PREVIEW_CSP, baseUrl: 'about:blank' });
-      return null;
-    }
-
-    await act(async () => {
-      root.render(<Harness />);
-      await Promise.resolve();
-    });
-
-    const fallbackSource = latest.source;
-    expect(fallbackSource).toEqual({ baseUrl: 'about:blank', html: LARGE_TEXT });
-    expect(start).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      emitAppState('background');
-      await Promise.resolve();
-    });
-    expect(latest.source).toBe(fallbackSource);
-
-    await act(async () => {
-      emitAppState('active');
-      await Promise.resolve();
-    });
-    expect(latest.source).toBe(fallbackSource);
-    expect(start).toHaveBeenCalledTimes(1);
-  });
-
-  it('recovers from Android onReceivedError mid-load during backgrounding and falls back on foreground loopback error', async () => {
-    const close1 = vi.fn(async () => undefined);
-    const close2 = vi.fn(async () => undefined);
-    const url2 = `http://127.0.0.1:43213/__cindy/${TOKEN}`;
+  it('recovers from background onError and exhausts bounded retries on foreground loopback error without inline fallback', async () => {
+    vi.useFakeTimers();
+    const closes = [vi.fn(async () => undefined), vi.fn(async () => undefined), vi.fn(async () => undefined), vi.fn(async () => undefined)];
+    const urls = [
+      BOOTSTRAP_URL,
+      `http://127.0.0.1:43213/__cindy/${TOKEN}`,
+      `http://127.0.0.1:43214/__cindy/${TOKEN}`,
+      `http://127.0.0.1:43215/__cindy/${TOKEN}`,
+    ];
     let count = 0;
+    const onFailure = vi.fn();
     const start = vi.fn(async () => {
+      const idx = count;
       count += 1;
-      return count === 1 ? { url: BOOTSTRAP_URL, close: close1 } : { url: url2, close: close2 };
+      return { url: urls[idx]!, close: closes[idx]! };
     });
     setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
 
     let latest!: AndroidLargeHtmlResult;
     function Harness() {
-      latest = useAndroidLargeHtmlSource(LARGE_TEXT, { csp: HTML_PREVIEW_CSP, baseUrl: 'about:blank' });
+      latest = useAndroidLargeHtmlSource(LARGE_TEXT, {
+        csp: HTML_PREVIEW_CSP,
+        baseUrl: 'about:blank',
+        onFailure,
+      });
       return null;
     }
 
@@ -507,7 +735,7 @@ describe('useAndroidLargeHtmlSource', () => {
       root.render(<Harness />);
       await Promise.resolve();
     });
-    expect(latest.source).toEqual({ uri: BOOTSTRAP_URL });
+    expect(latest.source).toEqual({ uri: urls[0] });
 
     state.appState = 'background';
     act(() => {
@@ -515,45 +743,69 @@ describe('useAndroidLargeHtmlSource', () => {
       expect(latest.markLoadError({ url: DOCUMENT_URL, code: -6, description: 'ERR_CONNECTION_REFUSED' })).toBe(true);
       emitAppState('background');
     });
-    expect(close1).toHaveBeenCalledTimes(1);
+    expect(closes[0]).toHaveBeenCalledTimes(1);
     expect(latest.source).toBeUndefined();
+    expect(latest.failed).toBe(false);
 
     await act(async () => {
       emitAppState('active');
       await Promise.resolve();
     });
     expect(start).toHaveBeenCalledTimes(2);
-    expect(latest.source).toEqual({ uri: url2 });
+    expect(latest.source).toEqual({ uri: urls[1] });
 
     expect(latest.markLoadError({ url: 'https://cdn.example.com/missing.png', statusCode: 404 })).toBe(false);
-    expect(latest.source).toEqual({ uri: url2 });
+    expect(latest.source).toEqual({ uri: urls[1] });
 
     act(() => {
-      expect(latest.markLoadError({ url: url2, code: -6, description: 'ERR_CONNECTION_REFUSED' })).toBe(true);
+      expect(latest.markLoadError({ url: urls[1], code: -6, description: 'ERR_CONNECTION_REFUSED' })).toBe(true);
     });
-    expect(close2).toHaveBeenCalledTimes(1);
-    expect(latest.source).toEqual({ baseUrl: 'about:blank', html: LARGE_TEXT });
+    expect(closes[1]).toHaveBeenCalledTimes(1);
+    expect(latest.pending).toBe(true);
+    expect(latest.source).toBeUndefined();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(latest.source).toEqual({ uri: urls[2] });
+
+    act(() => {
+      expect(latest.markLoadError({ url: urls[2], code: -6, description: 'ERR_CONNECTION_REFUSED' })).toBe(true);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(latest.source).toEqual({ uri: urls[3] });
+
+    act(() => {
+      expect(latest.markLoadError({ url: urls[3], code: -6, description: 'ERR_CONNECTION_REFUSED' })).toBe(true);
+    });
+    expect(closes[3]).toHaveBeenCalledTimes(1);
+    expect(latest.source).toBeUndefined();
+    expect(latest.failed).toBe(true);
+    expect(onFailure).toHaveBeenCalledTimes(1);
     expect(state.debugLog).toHaveBeenCalledWith(
       'warn',
       'files',
-      'android large html load fallback',
-      expect.objectContaining({ chars: LARGE_TEXT.length, code: -6 }),
+      'android large html load failed',
+      expect.objectContaining({ chars: LARGE_TEXT.length, attempts: 3, code: -6 }),
     );
   });
 });
 
 describe('Android large HTML WebView readers integration', () => {
-  it('HtmlFileReader loads large HTML via loopback with CSP and navigation guards', async () => {
+  it('HtmlFileReader loads large HTML via loopback with CSP and navigation guards, and calls onFailure without inline fallback', async () => {
     const close = vi.fn(async () => undefined);
+    const onFailure = vi.fn();
     const start = vi.fn(async () => ({ url: BOOTSTRAP_URL, close }));
     setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
 
     await act(async () => {
-      root.render(<HtmlFileReader html={`<p>${LARGE_TEXT}</p>`} onFailure={() => undefined} />);
+      root.render(<HtmlFileReader html={`<p>${LARGE_TEXT}</p>`} onFailure={onFailure} />);
       await Promise.resolve();
     });
 
-    expect(start).toHaveBeenCalledWith(expect.stringContaining(LARGE_TEXT), HTML_PREVIEW_CSP);
+    expect(start).toHaveBeenCalledWith(expect.stringContaining(LARGE_TEXT), HTML_PREVIEW_CSP, expect.any(AbortSignal));
     const props = state.webviewProps[state.webviewProps.length - 1]!;
     expect(props.source).toEqual({ uri: BOOTSTRAP_URL });
     expect(props.allowFileAccess).toBe(false);
@@ -574,6 +826,21 @@ describe('Android large HTML WebView readers integration', () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect(shouldStart(navRequest(`${DOCUMENT_URL}#section`))).toBe(true);
     expect(shouldStart(navRequest(DOCUMENT_URL))).toBe(false);
+    expect(onFailure).not.toHaveBeenCalled();
+
+    setAndroidLargeHtmlTestAdapter({
+      isAvailable: () => true,
+      start: vi.fn(async () => {
+        throw new Error('PREVIEW_DISK_FULL');
+      }),
+    });
+    state.webviewProps.length = 0;
+    await act(async () => {
+      root.render(<HtmlFileReader html={`<div>${LARGE_TEXT}</div>`} onFailure={onFailure} />);
+      await Promise.resolve();
+    });
+    expect(onFailure).toHaveBeenCalledTimes(1);
+    expect(state.webviewProps).toHaveLength(0);
   });
 
   it('MarkdownFileReader serves large Markdown via loopback without leaking loopback URLs to Linking', async () => {
@@ -588,7 +855,8 @@ describe('Android large HTML WebView readers integration', () => {
 
     expect(start).toHaveBeenCalledWith(
       expect.stringContaining('id="xdt-content"'),
-      expect.stringContaining("img-src data: https: http:"),
+      expect.stringContaining('img-src data: https: http:'),
+      expect.any(AbortSignal),
     );
     const props = state.webviewProps[state.webviewProps.length - 1]!;
     expect(props.source).toEqual({ uri: BOOTSTRAP_URL });
@@ -609,9 +877,13 @@ describe('Android large HTML WebView readers integration', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it('MobileMailHtmlPreview serves large email HTML via loopback and closes server on load', async () => {
+  it('MobileMailHtmlPreview serves large email HTML via loopback, closes on load, and shows retryable notice on failure', async () => {
     const close = vi.fn(async () => undefined);
-    const start = vi.fn(async () => ({ url: BOOTSTRAP_URL, close }));
+    let shouldFail = false;
+    const start = vi.fn(async () => {
+      if (shouldFail) throw new Error('PREVIEW_DISK_FULL');
+      return { url: BOOTSTRAP_URL, close };
+    });
     setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
 
     await act(async () => {
@@ -622,6 +894,7 @@ describe('Android large HTML WebView readers integration', () => {
     expect(start).toHaveBeenCalledWith(
       expect.stringContaining(LARGE_TEXT),
       "default-src 'none'; script-src 'none'; img-src data: cindy-media:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'",
+      expect.any(AbortSignal),
     );
     const props = state.webviewProps[state.webviewProps.length - 1]!;
     expect(props.source).toEqual({ uri: BOOTSTRAP_URL });
@@ -636,6 +909,25 @@ describe('Android large HTML WebView readers integration', () => {
     act(() => onLoadEnd({ nativeEvent: { url: DOCUMENT_URL } }));
     expect(close).toHaveBeenCalledTimes(1);
     expect(state.injectJavaScript).toHaveBeenCalled();
+
+    shouldFail = true;
+    state.webviewProps.length = 0;
+    await act(async () => {
+      root.render(<MobileMailHtmlPreview html={`<div>${LARGE_TEXT}</div>`} deviceId="dev-1" />);
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="plugin-notice"]')).not.toBeNull();
+    expect(host.textContent).toContain('files.preview.readFailed');
+    expect(state.webviewProps).toHaveLength(0);
+
+    shouldFail = false;
+    const retryButton = host.querySelector('button')!;
+    await act(async () => {
+      retryButton.click();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="plugin-notice"]')).toBeNull();
+    expect(state.webviewProps[state.webviewProps.length - 1]!.source).toEqual({ uri: BOOTSTRAP_URL });
   });
 
   it('DiagramDocumentPreview serves large draw.io HTML via loopback with blob CSP and closes on load', async () => {
@@ -659,6 +951,7 @@ describe('Android large HTML WebView readers integration', () => {
     expect(start).toHaveBeenCalledWith(
       expect.stringContaining('GraphViewer.createViewerForElement'),
       "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:",
+      expect.any(AbortSignal),
     );
     const props = state.webviewProps[state.webviewProps.length - 1]!;
     expect(props.source).toEqual({ uri: BOOTSTRAP_URL });
@@ -675,14 +968,19 @@ describe('Android large HTML WebView readers integration', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it('DiagramDocumentPreview resumes on background loopback onError and falls back on foreground loopback onError without trapping readFailed', async () => {
+  it('DiagramDocumentPreview survives both background callback orders and stale-port errors without trapping readFailed', async () => {
     const close1 = vi.fn(async () => undefined);
     const close2 = vi.fn(async () => undefined);
+    const close3 = vi.fn(async () => undefined);
     const url2 = `http://127.0.0.1:43214/__cindy/${TOKEN}`;
+    const url3 = `http://127.0.0.1:43215/__cindy/${TOKEN}`;
+    const pendingThird = createDeferred<{ url: string; close(): Promise<void> }>();
     let count = 0;
-    const start = vi.fn(async () => {
+    const start = vi.fn(() => {
       count += 1;
-      return count === 1 ? { url: BOOTSTRAP_URL, close: close1 } : { url: url2, close: close2 };
+      if (count === 1) return Promise.resolve({ url: BOOTSTRAP_URL, close: close1 });
+      if (count === 2) return Promise.resolve({ url: url2, close: close2 });
+      return pendingThird.promise;
     });
     setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
     state.drawioRuntime = `var GraphViewer = { createViewerForElement: function() {} }; var pad = "${LARGE_TEXT}";`;
@@ -712,62 +1010,168 @@ describe('Android large HTML WebView readers integration', () => {
       emitAppState('active');
       await Promise.resolve();
     });
-    const resumedProps = state.webviewProps[state.webviewProps.length - 1]!;
-    expect(resumedProps.source).toEqual({ uri: url2 });
+    const secondProps = state.webviewProps[state.webviewProps.length - 1]!;
+    expect(secondProps.source).toEqual({ uri: url2 });
 
     act(() => {
-      (resumedProps.onError as (e: { nativeEvent: { url: string; code: number; description: string } }) => void)({
-        nativeEvent: { url: url2, code: -6, description: 'ERR_CONNECTION_REFUSED' },
+      emitAppState('background');
+    });
+    expect(host.querySelector('[data-testid="activity-indicator"]')).not.toBeNull();
+
+    act(() => {
+      (secondProps.onError as (e: { nativeEvent: { url: string; code: number; description: string } }) => void)({
+        nativeEvent: { url: 'http://127.0.0.1:43214/index.html', code: -6, description: 'ERR_CONNECTION_REFUSED' },
+      });
+      (secondProps.onError as (e: { nativeEvent: { code: number; description: string } }) => void)({
+        nativeEvent: { code: -6, description: 'ERR_CONNECTION_REFUSED' },
       });
     });
     expect(host.textContent).not.toContain('files.preview.readFailed');
-    const fallbackProps = state.webviewProps[state.webviewProps.length - 1]!;
-    expect(fallbackProps.source).toEqual({ html: expect.stringContaining('GraphViewer.createViewerForElement') });
 
     act(() => {
-      (fallbackProps.onError as (e: { nativeEvent: { url: string; code: number; description: string } }) => void)({
+      emitAppState('active');
+      (secondProps.onError as (e: { nativeEvent: { code: number; description: string } }) => void)({
+        nativeEvent: { code: -6, description: 'LATE_URL_LESS_FOREGROUND_PENDING_ERROR' },
+      });
+    });
+    expect(host.textContent).not.toContain('files.preview.readFailed');
+
+    await act(async () => {
+      pendingThird.resolve({ url: url3, close: close3 });
+      await pendingThird.promise;
+    });
+    const thirdProps = state.webviewProps[state.webviewProps.length - 1]!;
+    expect(thirdProps.source).toEqual({ uri: url3 });
+
+    act(() => {
+      (secondProps.onError as (e: { nativeEvent: { url: string; code: number; description: string } }) => void)({
+        nativeEvent: { url: 'http://127.0.0.1:43214/index.html', code: -6, description: 'LATE_STALE_ERROR' },
+      });
+    });
+    expect(host.textContent).not.toContain('files.preview.readFailed');
+    expect(state.webviewProps[state.webviewProps.length - 1]!.source).toEqual({ uri: url3 });
+  });
+
+  it('DiagramDocumentPreview shows retryable readFailed after exhausting loopback retries and recovers on Retry without inline fallback', async () => {
+    vi.useFakeTimers();
+    let shouldFail = false;
+    let port = 43220;
+    const start = vi.fn(async () => {
+      if (shouldFail) throw new Error('PREVIEW_DISK_FULL');
+      port += 1;
+      return { url: `http://127.0.0.1:${port}/__cindy/${TOKEN}`, close: vi.fn(async () => undefined) };
+    });
+    setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
+    state.drawioRuntime = `var GraphViewer = { createViewerForElement: function() {} }; var pad = "${LARGE_TEXT}";`;
+
+    await act(async () => {
+      root.render(<DiagramDocumentPreview name="arch.drawio" source="<mxGraphModel />" />);
+      await Promise.resolve();
+    });
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const currentProps = state.webviewProps[state.webviewProps.length - 1]!;
+      const currentUri = (currentProps.source as { uri: string }).uri;
+      act(() => {
+        (currentProps.onError as (e: { nativeEvent: { url: string; code: number; description: string } }) => void)({
+          nativeEvent: { url: currentUri, code: -6, description: 'ERR_CONNECTION_REFUSED' },
+        });
+      });
+      if (attempt < 2) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(attempt === 0 ? 150 : 350);
+        });
+      }
+    }
+
+    expect(host.textContent).toContain('files.preview.readFailed');
+    for (const rendered of state.webviewProps) {
+      expect(rendered.source).not.toHaveProperty('html');
+    }
+
+    const retryButton = host.querySelector('button')!;
+    await act(async () => {
+      retryButton.click();
+      await Promise.resolve();
+    });
+    expect(host.textContent).not.toContain('files.preview.readFailed');
+    expect(state.webviewProps[state.webviewProps.length - 1]!.source).toEqual({
+      uri: expect.stringContaining('http://127.0.0.1:'),
+    });
+
+    shouldFail = true;
+    state.drawioRuntime = 'var GraphViewer = { createViewerForElement: function() {} };';
+    await act(async () => {
+      root.render(<DiagramDocumentPreview key="tiny" name="tiny.drawio" source="<mxGraphModel />" />);
+      await Promise.resolve();
+    });
+    const tinyProps = state.webviewProps[state.webviewProps.length - 1]!;
+    expect(tinyProps.source).toEqual({ html: expect.stringContaining('GraphViewer.createViewerForElement') });
+    act(() => {
+      (tinyProps.onError as (e: { nativeEvent: { url: string; code: number; description: string } }) => void)({
         nativeEvent: { url: 'about:blank', code: -1, description: 'INLINE_FAIL' },
       });
     });
     expect(host.textContent).toContain('files.preview.readFailed');
   });
 
-  it('ignores error onLoadEnd events and external image onHttpError while falling back on loopback onHttpError', async () => {
-    const close = vi.fn(async () => undefined);
-    const start = vi.fn(async () => ({ url: BOOTSTRAP_URL, close }));
+  it('ignores error onLoadEnd events and external image onHttpError while reporting failure after loopback onHttpError retries', async () => {
+    vi.useFakeTimers();
+    const closes = [vi.fn(async () => undefined), vi.fn(async () => undefined), vi.fn(async () => undefined)];
+    let idx = 0;
+    const onFailure = vi.fn();
+    const start = vi.fn(async () => {
+      const current = idx;
+      idx += 1;
+      return { url: `http://127.0.0.1:${43230 + current}/__cindy/${TOKEN}`, close: closes[current]! };
+    });
     setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
 
     await act(async () => {
-      root.render(<MarkdownFileReader markdown={LARGE_TEXT} onFailure={() => undefined} />);
+      root.render(<MarkdownFileReader markdown={LARGE_TEXT} onFailure={onFailure} />);
       await Promise.resolve();
     });
 
-    const props = state.webviewProps[state.webviewProps.length - 1]!;
-    expect(props.source).toEqual({ uri: BOOTSTRAP_URL });
+    const firstProps = state.webviewProps[state.webviewProps.length - 1]!;
+    expect(firstProps.source).toEqual({ uri: `http://127.0.0.1:43230/__cindy/${TOKEN}` });
 
     act(() => {
-      (props.onLoadEnd as (e: { nativeEvent: { url: string; code?: number } }) => void)({
-        nativeEvent: { url: DOCUMENT_URL, code: -6 },
+      (firstProps.onLoadEnd as (e: { nativeEvent: { url: string; code?: number } }) => void)({
+        nativeEvent: { url: 'http://127.0.0.1:43230/index.html', code: -6 },
       });
     });
-    expect(close).not.toHaveBeenCalled();
+    expect(closes[0]).not.toHaveBeenCalled();
 
     act(() => {
-      (props.onHttpError as (e: { nativeEvent: { url: string; statusCode: number } }) => void)({
+      (firstProps.onHttpError as (e: { nativeEvent: { url: string; statusCode: number } }) => void)({
         nativeEvent: { url: 'https://cdn.example.com/missing.png', statusCode: 404 },
       });
     });
-    expect(close).not.toHaveBeenCalled();
-    expect(state.webviewProps[state.webviewProps.length - 1]!.source).toEqual({ uri: BOOTSTRAP_URL });
-
-    act(() => {
-      (props.onHttpError as (e: { nativeEvent: { url: string; statusCode: number; description?: string } }) => void)({
-        nativeEvent: { url: DOCUMENT_URL, statusCode: 403, description: 'Forbidden' },
-      });
-    });
-    expect(close).toHaveBeenCalledTimes(1);
+    expect(closes[0]).not.toHaveBeenCalled();
     expect(state.webviewProps[state.webviewProps.length - 1]!.source).toEqual({
-      html: expect.stringContaining('id="xdt-content"'),
+      uri: `http://127.0.0.1:43230/__cindy/${TOKEN}`,
     });
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const props = state.webviewProps[state.webviewProps.length - 1]!;
+      act(() => {
+        (props.onHttpError as (e: { nativeEvent: { url: string; statusCode: number; description?: string } }) => void)({
+          nativeEvent: { url: `http://127.0.0.1:${43230 + attempt}/index.html`, statusCode: 403, description: 'Forbidden' },
+        });
+      });
+      if (attempt < 2) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(attempt === 0 ? 150 : 350);
+        });
+      }
+    }
+
+    expect(closes[0]).toHaveBeenCalledTimes(1);
+    expect(closes[1]).toHaveBeenCalledTimes(1);
+    expect(closes[2]).toHaveBeenCalledTimes(1);
+    expect(onFailure).toHaveBeenCalledTimes(1);
+    for (const rendered of state.webviewProps) {
+      expect(rendered.source).not.toHaveProperty('html');
+    }
   });
 });

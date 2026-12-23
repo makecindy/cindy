@@ -9,13 +9,9 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import {
   interceptHtmlNavigation,
   interceptSnapshotNavigation,
-  isAndroidLargeHtmlDocumentUrl,
 } from '@/session/htmlNavigationPolicy';
 import { HTML_PREVIEW_CSP, withHtmlPreviewCsp } from '@/session/htmlPreviewCsp';
-import {
-  isAndroidLargeHtmlErrorEvent,
-  useAndroidLargeHtmlSource,
-} from '@/session/androidLargeHtmlSource';
+import { useAndroidLargeHtmlSource } from '@/session/androidLargeHtmlSource';
 import type { MobileHtmlPreview } from '@/session/mobileHtmlPreview';
 import { useHtmlBrowserViewport } from '@/session/useHtmlBrowserViewport';
 import { browserViewportScrollScript } from '@/session/htmlBrowserViewport';
@@ -99,11 +95,16 @@ export function HtmlSnapshotReader({ preview, onError, webViewRef, viewportInset
 
 export function HtmlFileReader({ html, testID, javaScriptEnabled = true, onFailure }: { html: string; onFailure(): void; testID?: string; javaScriptEnabled?: boolean }) {
   const guardedHtml = useMemo(() => withHtmlPreviewCsp(html), [html]);
+  const renderer = useWebViewLifetime(guardedHtml);
+  const handleFailure = useCallback(() => {
+    if (renderer.finish()) onFailure();
+  }, [onFailure, renderer]);
   const largeHtml = useAndroidLargeHtmlSource(guardedHtml, {
     csp: HTML_PREVIEW_CSP,
     baseUrl: 'about:blank',
+    isCurrent: renderer.isCurrent,
+    onFailure: handleFailure,
   });
-  const renderer = useWebViewLifetime(guardedHtml);
   const documentSettledRef = useRef(false);
   const bootstrapUrlRef = useRef<string | undefined>(largeHtml.bootstrapUrl);
   const lastSourceKeyRef = useRef<{ html: string; bootstrapUrl: string | undefined }>({
@@ -131,30 +132,13 @@ export function HtmlFileReader({ html, testID, javaScriptEnabled = true, onFailu
           onShouldStartLoadWithRequest={interceptNavigation}
           onLoadEnd={(event) => {
             if (!renderer.isCurrent()) return;
-            if (isAndroidLargeHtmlErrorEvent(event)) return;
-            const loadedUrl = event?.nativeEvent?.url;
-            const bootstrapUrl = bootstrapUrlRef.current;
-            if (bootstrapUrl && loadedUrl && !isAndroidLargeHtmlDocumentUrl(loadedUrl, bootstrapUrl)) return;
-            documentSettledRef.current = true;
-            largeHtml.markLoaded(loadedUrl);
-          }}
-          onError={(event) => {
-            if (!renderer.isCurrent()) return;
-            largeHtml.markLoadError({
-              url: event?.nativeEvent?.url,
-              code: event?.nativeEvent?.code,
-              description: event?.nativeEvent?.description,
+            largeHtml.handleLoadEnd(event, () => {
+              documentSettledRef.current = true;
             });
           }}
-          onHttpError={(event) => {
-            if (!renderer.isCurrent()) return;
-            largeHtml.markLoadError({
-              url: event?.nativeEvent?.url,
-              statusCode: event?.nativeEvent?.statusCode,
-              description: event?.nativeEvent?.description,
-            });
-          }}
-          onRenderProcessGone={() => { if (renderer.finish()) onFailure(); }}
+          onError={largeHtml.handleError}
+          onHttpError={largeHtml.handleHttpError}
+          onRenderProcessGone={handleFailure}
           originWhitelist={['*']}
           scrollEnabled
           setSupportMultipleWindows={false}
