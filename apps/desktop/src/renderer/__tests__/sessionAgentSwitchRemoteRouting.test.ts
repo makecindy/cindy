@@ -179,7 +179,7 @@ describe('makerChatStore.mirrorAgentSwitchIntent', () => {
 
     makerChatStore.mirrorSessionFields(s, { agentKind: 'acp' } as { fastMode?: unknown });
     expect(makerChatStore.getSnapshot(s).agentSwitchIntent).toBeNull();
-    expect(makerChatStore.getSnapshot(s).agentKind).toBe('claude-code');
+    expect(makerChatStore.getSnapshot(s).agentKind).toBe('acp');
   });
 });
 
