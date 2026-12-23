@@ -129,6 +129,7 @@ const HANDOFF_WINDOW_OPS = new Set([
   'control',
   'presentation',
   'input',
+  'switchInputSource',
   'offer',
   'ice',
   'viewerHidden',
@@ -178,6 +179,7 @@ export interface DesktopControllerDeps {
     displayId?: string,
     lease?: string,
   ): void | Promise<boolean>;
+  switchInputSource?(): Promise<boolean>;
   windowDisplay?: {
     switchInput(displayId: string, lease?: string): Promise<boolean>;
     moveHere(displayId: string): Promise<boolean>;
@@ -407,8 +409,9 @@ export class RemoteDesktopController {
   private pendingPrivacy: { peer: string; current(): boolean; cancel(): void } | null = null;
   private readonly protectedPeers = new Set<string>();
   private privacyGeneration = 0;
-  private privacyOperation: { enabled: boolean; promise: Promise<{ enabled: boolean }> } | null =
+  private privacyInFlight: { enabled: boolean; promise: Promise<{ enabled: boolean }> } | null =
     null;
+  private privacyApplied: boolean | null = null;
   private stopClipboardSync(lease?: ActiveLease): void {
     if (lease) {
       lease.clipboardSync = false;
@@ -424,7 +427,8 @@ export class RemoteDesktopController {
   private async clearSafety(preservePrivacy = false): Promise<void> {
     if (!preservePrivacy) {
       this.privacyGeneration++;
-      this.privacyOperation = null;
+      this.privacyInFlight = null;
+      this.privacyApplied = null;
     }
     this.stopClipboardSync();
     try {
@@ -1423,7 +1427,7 @@ export class RemoteDesktopController {
       throw new Error('DESKTOP_INPUT_UNSUPPORTED');
     const checkAvailable = () => {
       if (this.displayChanging || this.anyInputStarting() || this.clipboardPending ||
-          this.privacyOperation || this.locking || this.starting) throw new Error('DESKTOP_DISPLAY_BUSY');
+          this.privacyInFlight || this.locking || this.starting) throw new Error('DESKTOP_DISPLAY_BUSY');
       for (const item of this.leases.values()) {
         if (item !== active && (item.display.id === request.displayId || item.sourceDisplayId === request.displayId))
           throw new Error('DESKTOP_DISPLAY_BUSY');
@@ -1594,6 +1598,7 @@ export class RemoteDesktopController {
         connectionTakeover: true,
         autoControl: caps.canControl === true,
         ...(editableClick ? { editableClick: true } : {}),
+        ...(this.deps.switchInputSource && caps.canControl ? { switchInputSource: true } : {}),
         ...(this.deps.windowDisplay && caps.canControl && publicDisplays.length > 1 ? { windowDisplay: true } : {}),
         ...(this.deps.multiDisplay && caps.enabled && publicDisplays.length > 1 ? { multiDisplay: true } : {}),
         resolutionRestore: Boolean(
@@ -1732,6 +1737,8 @@ export class RemoteDesktopController {
       }
     }
     const generation = ++this.privacyGeneration;
+    this.privacyInFlight = null;
+    this.privacyApplied = null;
     const deadline = performance.now() + PRIVACY_START_TIMEOUT_MS;
     let cancelled = false;
     let input: Promise<void> | undefined;
@@ -2222,7 +2229,7 @@ export class RemoteDesktopController {
       case 'moveWindowHere': {
         if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
         if (!this.deps.windowDisplay) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
-        if (this.locking || this.starting || this.privacyOperation || this.anyInputStarting())
+        if (this.locking || this.starting || this.privacyInFlight || this.anyInputStarting())
           throw new Error('DESKTOP_DISPLAY_BUSY');
         active.windowTarget = undefined;
         active.windowSequence = undefined;
@@ -2230,6 +2237,16 @@ export class RemoteDesktopController {
         const moved = await this.deps.windowDisplay.moveHere(active.display.id);
         this.require(peer, active.lease);
         return { moved };
+      }
+      case 'switchInputSource': {
+        if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
+        if (!this.deps.switchInputSource) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+        if (this.locking || this.starting || this.privacyInFlight || this.anyInputStarting())
+          throw new Error('DESKTOP_DISPLAY_BUSY');
+        active.lastInputAt = this.idleNow();
+        const switched = await this.deps.switchInputSource();
+        this.require(peer, active.lease);
+        return { switched };
       }
       case 'windowAction': {
         if (!active.controlling) throw new Error('DESKTOP_VIEW_ONLY');
@@ -2260,9 +2277,12 @@ export class RemoteDesktopController {
         }
         if (!this.deps.privacyScreen) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
         active.privacyLockOnExit = request.lockOnExit === true;
-        if (this.privacyOperation?.enabled === request.enabled)
-          return this.privacyOperation.promise;
+        if (this.privacyInFlight?.enabled === request.enabled)
+          return this.privacyInFlight.promise;
+        if (!this.privacyInFlight && this.privacyApplied === request.enabled)
+          return { enabled: request.enabled };
         const generation = ++this.privacyGeneration;
+        this.privacyApplied = null;
         const current = () => {
           this.tick();
           return (
@@ -2275,13 +2295,13 @@ export class RemoteDesktopController {
           .privacyScreen(request.enabled, current)
           .then(() => {
             if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+            this.privacyApplied = request.enabled;
             return { enabled: request.enabled };
           })
-          .catch((error) => {
-            if (generation === this.privacyGeneration) this.privacyOperation = null;
-            throw error;
+          .finally(() => {
+            if (generation === this.privacyGeneration) this.privacyInFlight = null;
           });
-        this.privacyOperation = { enabled: request.enabled, promise };
+        this.privacyInFlight = { enabled: request.enabled, promise };
         return promise;
       }
       case 'clipboardSync': {
