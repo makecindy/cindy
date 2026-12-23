@@ -223,6 +223,41 @@ function useStoredFilter<T>(key: string | null, load: () => T) {
   return [value, setValue] as const;
 }
 
+function useProjectSelection(mode: TaskListMode, ownerId: string | null, scope: ProjectKeyComparisonScope) {
+  const [projects, setProjects] = useState(() => loadProjects(ownerId, mode));
+  const revision = useRef(0);
+  const key = ownerId ? sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, mode), ownerId) : null;
+  useStorageReload(key, () => {
+    const next = loadProjects(ownerId, mode);
+    if (next === projects || (next !== 'all' && projects !== 'all' && sameStringArray(next, projects))) return;
+    revision.current += 1;
+    setProjects(next);
+  });
+
+  const select = (update: (prev: FilterProjects) => FilterProjects) => {
+    revision.current += 1;
+    setProjects((prev) => {
+      const next = update(prev);
+      if (next !== prev) persistProjects(next, ownerId, mode);
+      return next;
+    });
+  };
+
+  const capture = (projectKey: string) => {
+    if (projects === 'all' || !projectFilterIncludes(new Set(projects), projectKey, scope)) return;
+    const captured = revision.current;
+    return () => {
+      if (captured !== revision.current) return;
+      setProjects((prev) => {
+        const next = includeProjectInFilter(prev === 'all' ? [] : prev, projectKey, scope);
+        if (next !== prev) persistProjects(next, ownerId, mode);
+        return next;
+      });
+    };
+  };
+  return { projects, setProjects, select, capture };
+}
+
 function useModeFilterState<T>(
   mode: TaskListMode, load: (mode: TaskListMode) => T, key: (mode: TaskListMode) => string | null,
 ) {
@@ -317,10 +352,10 @@ export function useSidebarFilter(
   );
   const [loadedPinned] = useState(() => loadManualPinnedOrder(initialSnapshot));
   const [status, setStatusState] = useStoredFilter(STATUS_KEY, loadStatus);
-  const [projects, setProjectsState, inboxProjects] = useModeFilterState(
-    mode, scope => loadProjects(ownerId, scope),
-    scope => ownerId ? sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, scope), ownerId) : null,
-  );
+  const taskSelection = useProjectSelection('tasks', ownerId, projectKeyScope);
+  const inboxSelection = useProjectSelection('inbox', ownerId, projectKeyScope);
+  const { projects, setProjects: setProjectsState, select } = mode === 'inbox' ? inboxSelection : taskSelection;
+  const inboxProjects = inboxSelection.projects;
   const [storedCreators, setCreators, inboxStoredCreators] = useModeFilterState(
     mode, scope => loadCreators(ownerId, scope),
     scope => ownerId ? sidebarOwnerStorageKey(sidebarModeKey(CREATORS_KEY, scope), ownerId) : null,
@@ -552,17 +587,9 @@ export function useSidebarFilter(
     persistStatus(s);
   });
 
-  const projectSelectionRevision = useRef<Record<TaskListMode, number>>({ tasks: 0, inbox: 0 });
-
   const toggleProject = useStableCallback((workingDir: string) => {
-      projectSelectionRevision.current[mode] += 1;
-      setProjectsState((prev) => {
-        const next = nextProjectsAfterToggle(prev, workingDir, projectKeyScope);
-        if (next === prev) return prev;
-        persistProjects(next, ownerId, mode);
-        return next;
-      });
-    });
+    select((prev) => nextProjectsAfterToggle(prev, workingDir, projectKeyScope));
+  });
 
   const ensureProjectIncluded = useStableCallback((workingDir: string) => {
       setProjectsState((prev) => {
@@ -574,26 +601,16 @@ export function useSidebarFilter(
     });
 
   const captureProjectFilter = useStableCallback((projectKey: string) => {
-    if (projects === 'all' || !projectFilterIncludes(new Set(projects), projectKey, projectKeyScope)) return;
-    const revision = projectSelectionRevision.current[mode];
+    const restoreTasks = taskSelection.capture(projectKey);
+    const restoreInbox = inboxSelection.capture(projectKey);
+    if (!restoreTasks && !restoreInbox) return;
     return () => {
-      if (revision !== projectSelectionRevision.current[mode]) return;
-      setProjectsState((prev) => {
-        const next = includeProjectInFilter(prev === 'all' ? [] : prev, projectKey, projectKeyScope);
-        if (next !== prev) persistProjects(next, ownerId, mode);
-        return next;
-      });
+      restoreTasks?.();
+      restoreInbox?.();
     };
   });
 
-  const setProjectsAll = useStableCallback(() => {
-    projectSelectionRevision.current[mode] += 1;
-    setProjectsState((prev) => {
-      if (prev === 'all') return prev;
-      persistProjects('all', ownerId, mode);
-      return 'all';
-    });
-  });
+  const setProjectsAll = useStableCallback(() => select(() => 'all'));
 
   const gc = useStableCallback((activeWorkingDirs: readonly string[], loadedRemoteCatalogs?: RemoteProjectCatalogs, remoteOnly = false) => {
       const localPlatform = projectKeyScope;

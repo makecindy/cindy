@@ -4,13 +4,21 @@ import { useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
+import { isIpcError } from '../../../../shared/ipc-errors';
+import { isProjectHidden } from '../lib/sidebarProjectVisibility';
 import type { ProjectNode } from '../lib/projectGrouping';
 import { MENU_ITEM_CLASS } from './menuStyles';
 
 const log = createLogger('HideProjectMenuItem');
+
+function projectVisibilityErrorCode(error: unknown) {
+  if (isIpcError(error)) return error.code;
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  return typeof code === 'string' && /^HTTP_[45]\d{2}$/.test(code) ? code : 'REQUEST_FAILED';
+}
 
 export const ProjectFilterUndoContext = createContext<((key: string) => (() => void) | undefined) | null>(null);
 
@@ -44,17 +52,28 @@ export function HideProjectMenuItem({ project, compact = false }: { project: Pro
           label: t('ccAgent.sidebar.projectAction.undoHide'),
           onClick: async () => {
             if (!isDataOwnerGenerationCurrent(owner)) return;
+            let stage = 'unhide';
             try {
-              const restored = await window.electronAPI.sidebarSettings.setProjectHidden(project.projectKey, false, stamp);
-              if (restored && isDataOwnerGenerationCurrent(owner)) restoreFilter?.();
-            } catch {
+              const settings = window.electronAPI.sidebarSettings;
+              const changed = await settings.setProjectHidden(project.projectKey, false, stamp);
+              if (!isDataOwnerGenerationCurrent(owner) || !restoreFilter) return;
+              if (!changed) {
+                stage = 'verifyVisibility';
+                const snapshot = settings.loadSnapshot();
+                if (!isDataOwnerPushStampCurrent(snapshot) ||
+                    isProjectHidden(project.projectKey, new Set(snapshot.hiddenProjectKeys), window.electronAPI.platform)) return;
+              }
+              stage = 'restoreFilter';
+              restoreFilter();
+            } catch (error) {
+              log.warn('undoHideProject', stage, projectVisibilityErrorCode(error));
               if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ipcError.INTERNAL'));
             }
           },
         },
       });
     } catch (error) {
-      log.warn('Could not hide project', error);
+      log.warn('hideProject', 'hide', projectVisibilityErrorCode(error));
       if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ccAgent.sidebar.projectAction.hideProjectFailed'));
     }
   };

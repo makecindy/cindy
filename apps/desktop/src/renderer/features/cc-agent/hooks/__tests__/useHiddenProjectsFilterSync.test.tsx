@@ -3,6 +3,8 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useTaskListMode } from '@/hooks/useTaskListMode';
+import { sidebarModeKey } from '@/hooks/sidebarModeKey';
 import { PROJECTS_KEY, useSidebarFilter } from '../useSidebarFilter';
 import { useHiddenProjects } from '../useHiddenProjects';
 import { useNewMakerWorkspaceVisibility } from '../useNewMakerWorkspaceVisibility';
@@ -163,6 +165,62 @@ describe('hidden-project filter synchronization', () => {
     act(() => { undo?.(); });
     expect(view.result.current.projects).toEqual(after);
     expect(JSON.parse(window.localStorage.getItem(OWNER_PROJECTS_KEY) ?? 'null')).toEqual(after);
+  });
+
+  it.each(['all', 'local:/workspace/c'])('preserves a newer project filter from another window: %s', (selection) => {
+    window.localStorage.setItem(OWNER_PROJECTS_KEY, JSON.stringify([PROJECT_A, PROJECT_B]));
+    const view = renderHook(useSyncedSidebarFilter);
+    const undo = view.result.current.captureProjectFilter(PROJECT_A);
+    act(() => hiddenProjectsListeners[0]?.([PROJECT_A], OWNER_STAMP));
+    const next = selection === 'all' ? selection : [selection];
+    window.localStorage.setItem(OWNER_PROJECTS_KEY, JSON.stringify(next));
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: OWNER_PROJECTS_KEY })); });
+    act(() => hiddenProjectsListeners[0]?.([], OWNER_STAMP));
+    act(() => { undo?.(); });
+    expect(view.result.current.projects).toEqual(next);
+    expect(window.localStorage.getItem(OWNER_PROJECTS_KEY)).toBe(JSON.stringify(next));
+  });
+
+  it.each([
+    { tasks: 'all', editInbox: false },
+    { tasks: [PROJECT_A, PROJECT_B], editInbox: false },
+    { tasks: [PROJECT_A, PROJECT_B], editInbox: true },
+  ])('restores each mode independently from $tasks with inbox edit $editInbox', ({ tasks, editInbox }) => {
+    const inboxKey = sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, 'inbox'), 'owner-a');
+    const other = 'local:/workspace/c';
+    window.localStorage.setItem(OWNER_PROJECTS_KEY, JSON.stringify(tasks));
+    window.localStorage.setItem(inboxKey, JSON.stringify([PROJECT_A, other]));
+    const mode = renderHook(useTaskListMode);
+    act(() => mode.result.current.setMode('tasks'));
+    const view = renderHook(useSyncedSidebarFilter);
+    const undo = view.result.current.captureProjectFilter(PROJECT_A);
+    act(() => hiddenProjectsListeners[0]?.([PROJECT_A], OWNER_STAMP));
+    act(() => mode.result.current.setMode('inbox'));
+    expect(view.result.current.projects).toEqual([other]);
+    if (editInbox) act(() => view.result.current.setProjectsAll());
+    act(() => hiddenProjectsListeners[0]?.([], OWNER_STAMP));
+    act(() => { undo?.(); });
+    const inbox = view.result.current.projects;
+    act(() => mode.result.current.setMode('tasks'));
+    expect(inbox).toEqual(editInbox ? 'all' : [other, PROJECT_A]);
+    expect(window.localStorage.getItem(inboxKey)).toBe(JSON.stringify(inbox));
+    expect(view.result.current.projects).toEqual(tasks === 'all' ? 'all' : [PROJECT_B, PROJECT_A]);
+  });
+
+  it('restores Tasks after hiding from unfiltered Inbox and receiving the same pruned filter', () => {
+    window.localStorage.setItem(OWNER_PROJECTS_KEY, JSON.stringify([PROJECT_A, PROJECT_B]));
+    const mode = renderHook(useTaskListMode);
+    act(() => mode.result.current.setMode('inbox'));
+    const view = renderHook(useSyncedSidebarFilter);
+    const undo = view.result.current.captureProjectFilter(PROJECT_A);
+    act(() => hiddenProjectsListeners[0]?.([PROJECT_A], OWNER_STAMP));
+    act(() => mode.result.current.setMode('tasks'));
+    expect(view.result.current.projects).toEqual([PROJECT_B]);
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: OWNER_PROJECTS_KEY })); });
+    act(() => hiddenProjectsListeners[0]?.([], OWNER_STAMP));
+    act(() => { undo?.(); });
+    expect(view.result.current.projects).toEqual([PROJECT_B, PROJECT_A]);
+    expect(view.result.current.inbox.projects).toBe('all');
   });
 
   function hideBothProjects() {
