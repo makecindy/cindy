@@ -3003,6 +3003,41 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return urls.some((u) => typeof u === "string" && /^turns?:/.test(u));
     });
   }
+  function stereoOpusOffer(sdp) {
+    if (typeof sdp !== "string") return sdp;
+    return sdp
+      .split(/(?=^m=)/m)
+      .map((section) => {
+        if (!/^m=audio (?!0 )/.test(section)) return section;
+        const eol = section.includes("\r\n") ? "\r\n" : "\n";
+        const lines = section.split(eol);
+        for (const line of [...lines]) {
+          const type = /^a=rtpmap:(\d+) opus\/48000\/2\s*$/i.exec(line)?.[1];
+          if (!type) continue;
+          const prefix = `a=fmtp:${type} `;
+          const index = lines.findIndex((value) => value.startsWith(prefix));
+          if (index < 0) lines.splice(lines.indexOf(line) + 1, 0, prefix + "stereo=1");
+          else if (!/[ ;]stereo\s*=/i.test(lines[index])) {
+            const parameters = lines[index].slice(prefix.length).replace(/[;\s]+$/, "");
+            lines[index] = prefix + (parameters ? parameters + ";" : "") + "stereo=1";
+          }
+        }
+        return lines.join(eol);
+      })
+      .join("");
+  }
+  async function setLocalOffer(rtc) {
+    const offer = await rtc.createOffer();
+    const sdp = stereoOpusOffer(offer.sdp);
+    if (sdp !== offer.sdp) {
+      try {
+        await rtc.setLocalDescription({ type: "offer", sdp });
+        return;
+      } catch {
+      }
+    }
+    await rtc.setLocalDescription(offer);
+  }
   async function startRtc(g, servers, transportPolicy, configTimedOut = false) {
     useRelayRetries = serversIncludeTurn(servers) || (!config.desktop && configTimedOut ? null : false);
     try {
@@ -3227,7 +3262,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (videoPresented) post({ type: "streaming", attemptId });
         }
       };
-      await rtc.setLocalDescription(await rtc.createOffer());
+      await setLocalOffer(rtc);
       if (!trickleIce)
         await new Promise((resolve) => {
           if (rtc.iceGatheringState === "complete") return resolve();
