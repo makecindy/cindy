@@ -14,6 +14,7 @@ export const hostEntryOptions = {
   format: 'esm',
   splitting: true,
   minifyWhitespace: true,
+  lineLimit: 1024,
   write: false,
   banner: { js: 'import { createRequire as hostCreateRequire } from "node:module"; const require = hostCreateRequire(import.meta.url);' },
 } as const;

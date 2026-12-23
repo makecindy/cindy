@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -51,4 +52,20 @@ test('Host release keeps its launcher and loads the encoded feature chunk on dem
   for (const file of outputFiles) assert.doesNotMatch(await readFile(file.path, 'utf8'), /[^\x00-\x7f]/);
   const { load } = await import(pathToFileURL(entry).href);
   assert.equal((await load()).text, 'b');
+});
+
+test('Host release keeps uncaught startup errors readable through piped stderr', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'host-error-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const contents = 'globalThis.ready = true;'.repeat(8192) + 'throw new Error(process.argv[2]);';
+  const { outputFiles } = await build({
+    ...hostEntryOptions, absWorkingDir: dir, platform: 'node', target: 'node22',
+    bundle: true, stdin: { contents }, outdir: dir,
+  });
+  await writeHostEntry(outputFiles);
+  const child = spawnSync(process.execPath, [path.join(dir, 'host.mjs'), 'Cindy Host profile is busy'], { encoding: 'utf8' });
+  assert.ifError(child.error);
+  assert.equal(child.status, 1);
+  assert.ok(Buffer.byteLength(child.stderr) < 8192, 'Host startup errors must not dump the minified bundle');
+  assert.match(child.stderr, /^Error: Cindy Host profile is busy$/m);
 });
