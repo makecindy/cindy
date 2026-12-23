@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { z } from 'zod';
 import { applyTemplateParams, BUILTIN_TEMPLATES, type CreateScheduleInput } from '@cindy/maker-scheduler';
-import { assertProjectRootSync, captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { assertProjectRootSync, captureProjectRoot, resolvePersistedProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 
@@ -151,7 +151,8 @@ export async function prepareTemplate(raw: unknown, authority: TemplateAuthority
     const project = registered.find(p => path.isAbsolute(p) && path.relative(p, dir) === '');
     if (!path.isAbsolute(dir) || !project || dir.split(/[\\/]/).includes('..')) return denied();
     input.workingDir = project;
-    root = resources.projectIdentity?.(project) ?? await captureProjectRoot(project);
+    const persisted = resources.projectIdentity?.(project);
+    root = persisted ? await resolvePersistedProjectRoot(persisted) : await captureProjectRoot(project);
     authority.check();
     assertProjectRootSync(root);
   }
