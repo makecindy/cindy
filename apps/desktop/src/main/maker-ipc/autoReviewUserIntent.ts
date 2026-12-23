@@ -53,26 +53,21 @@ export async function restoreAutoReviewSteerIntent(
   if (typeof text !== 'string') return undefined;
   const history = await readHistory().catch(() => []);
   options.signal?.throwIfAborted();
-  const current = {
-    clientId: '',
-    authoredText: text,
-    content: typeof content === 'string' || content.every((block) => block.type === 'text')
-      ? { text } : [],
-  };
+  const thirdPartyInput = Boolean(
+    options.sourcePlugin || options.feishuGuestScope || options.channelGuestInput,
+  );
+  const attachments = typeof content === 'string' || thirdPartyInput
+    ? [] : content.filter((block) => block.type === 'image' || block.type === 'file');
+  const current = { clientId: '', authoredText: text, content: { text, files: attachments } };
   if ('messages' in history && history.activeTurnInterrupted === true) {
-    if (
-      options.sourcePlugin ||
-      options.feishuGuestScope ||
-      options.channelGuestInput
-    ) {
-      return restoreInterruptedContinuationIntent(history);
-    }
+    if (thirdPartyInput) return restoreInterruptedContinuationIntent(history);
     return restoreInterruptedContinuationIntent(history, current);
   }
   return restoreAutoReviewUserIntent(history, current);
 }
 
 export const readAutoReviewUserText = intentProjection.readText;
+export const isAttachmentOnlyContent = intentProjection.isAttachmentOnlyContent;
 
 function parsePersistedResourceEnvelope(content: unknown): Record<string, unknown> | null {
   if (typeof content === 'string') {

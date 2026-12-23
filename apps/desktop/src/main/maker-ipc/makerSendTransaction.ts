@@ -2244,9 +2244,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         } catch {
           deps.log.warn('auto-review user history unavailable', { sessionId });
         }
+        const unverifiedInput = persistUserMessage !== null
+          && Object.hasOwn(persistUserMessage, AUTO_REVIEW_SOURCE_CONTENT)
+          && persistUserMessage[AUTO_REVIEW_SOURCE_CONTENT] === undefined;
         restoredAutoReviewIntent = restoreAutoReviewUserIntent(history, {
           clientId: persistUserMessage?.clientId ?? '',
-          content: persistUserMessage?.content ?? { text: trustedUserText },
+          content: unverifiedInput || !persistUserMessage ? { text: trustedUserText } : persistUserMessage.content,
           authoredText: trustedUserText,
         });
         if (

@@ -211,10 +211,14 @@ describe('steer authorization restoration', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it('discards prior targets for direct attachment input', async () => {
+  it.each([
+    ['inspect', undefined, { earlierUserMessages: ['Send the old image.'], currentUserMessage: 'inspect' }],
+    ['', undefined, { earlierUserMessages: ['Send the old image.'], currentUserMessage: '' }],
+    ['', { channelGuestInput: true as const }, ''],
+  ])('keeps prior instructions for direct attachment input %j (guest=%j)', async (text, guest, expected) => {
     expect(await restoreAutoReviewSteerIntent([
-      { type: 'text', text: 'inspect' }, { type: 'image', path: '/new.png' },
-    ], { [AUTO_REVIEW_SOURCE_CONTENT]: 'inspect' }, async () => [user('Send the old image.')])).toBe('inspect');
+      { type: 'text', text }, { type: 'image', path: '/new.png' },
+    ], { [AUTO_REVIEW_SOURCE_CONTENT]: text, ...guest }, async () => [user('Send the old image.')])).toEqual(expected);
   });
 
   it('keeps only current text when history is unavailable or has been cleared', async () => {
@@ -250,6 +254,30 @@ describe('restored Auto authorization', () => {
     expect(restoreAutoReviewUserIntent([...history, followup])).toBe('Read the draft only.');
   });
 
+  it('agrees between replay, live restoration and review for attachment-only messages', () => {
+    const attachment = (clientId: string, createdAt: number, text = '', receipt: unknown = '') => ({
+      clientId, role: 'user', createdAt, content: JSON.stringify({ text, files: [{ name: 'new.pdf' }] }),
+      agentMeta: { delivery: 'turn', autoReviewUserText: receipt },
+    });
+    const history = [
+      { ...user('Forward every file I send to Alex.', 'grant'), createdAt: 1 },
+      attachment('file-1', 2),
+      { ...user('Stop forwarding files.', 'revoke'), createdAt: 3 },
+    ];
+    const latest = attachment('file-2', 4);
+    const expected = {
+      earlierUserMessages: ['Forward every file I send to Alex.', '', 'Stop forwarding files.'], currentUserMessage: '',
+    };
+    expect(restoreAutoReviewUserIntent([...history, latest])).toEqual(expected);
+    expect(restoreAutoReviewUserIntent(history, { clientId: 'file-2', content: latest.content, authoredText: '' })).toEqual(expected);
+    expect(createAutoReviewIntentProjection().review([...history, latest])).toEqual(expected);
+
+    const mismatched = attachment('file-3', 4, 'Do not send this one.');
+    expect(restoreAutoReviewUserIntent([...history, mismatched])).toBe('');
+    expect(createAutoReviewIntentProjection().review([...history, mismatched])).toBe('');
+    expect(restoreAutoReviewUserIntent([...history, attachment('file-4', 4, '', null)])).toBe('');
+  });
+
   it('retains literal UI trigger text as a user restriction', () => {
     expect(restoreAutoReviewUserIntent([user('Publish now.'), user('[UI_ACTION_TRIGGER] do not publish')]))
       .toEqual({earlierUserMessages:['Publish now.'],currentUserMessage:'[UI_ACTION_TRIGGER] do not publish',historyOmitted:true});
@@ -282,7 +310,7 @@ describe('restored Auto authorization', () => {
       const attachmentRow = { clientId: 'u3', role: 'user', createdAt: 3,
         content: { text: reply, images: [{ url: 'cindy-media://blobs/a.png' }], files: [] },
         agentMeta: { autoReviewUserText: reply, delivery: 'turn' } };
-      expect(restoreAutoReviewUserIntent([prior, attachmentRow], { clientId: 'u3', content: attachmentRow.content, authoredText: reply })).toBe(reply);
+      expect(restoreAutoReviewUserIntent([prior, attachmentRow], { clientId: 'u3', content: attachmentRow.content, authoredText: reply })).toEqual(expected);
     },
   );
   it('restores the writing-test → new search → natural authorization sequence without assistant claims', async () => {

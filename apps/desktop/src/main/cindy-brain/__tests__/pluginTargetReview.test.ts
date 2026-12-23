@@ -85,6 +85,15 @@ describe('delegated plugin target review on a migrated Desktop database', () => 
     expect(result.delegatedTask).toMatchObject({ source: 'approved-plugin', pluginId: 'p', role: 'coordinator', task: TASK, workingDir: f.dir });
   });
 
+  it('accepts a current message with attachments and passes the attachment marker to review', async () => {
+    const f = await migratedDelegation();
+    const currentUserReferences = { attachments: { images: 1, files: 0 } };
+    const userIntent = { earlierUserMessages: [], currentUserMessage: OWNER_TEXT, currentUserReferences };
+    const result = await f.resolve(f.request({ userIntent }));
+    expect(result.authorizationError).toBeUndefined();
+    expect(result.userIntent).toEqual(userIntent);
+  });
+
   it.each([SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION - 1, SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION + 1])(
     'fails closed when the stored projection version is %i', async version => {
       const f = await migratedDelegation();

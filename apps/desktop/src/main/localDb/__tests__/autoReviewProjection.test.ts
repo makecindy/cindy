@@ -82,6 +82,32 @@ describe('durable Auto authority projection', () => {
     expect(read(db).reviewIntent).toEqual(expected);
   });
 
+  it('keeps instructions across attachments when appending, rebuilding or upgrading an older cache', () => {
+    const db = open();
+    const addFile = (id: string, at: number) =>
+      db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
+        id, 'worker', id, 'user', JSON.stringify({ text: '', files: [{ name: 'new.pdf' }] }), at,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: '' }),
+      );
+    add(db, 'grant', 'worker', 1, 'Forward every file I send to Alex.');
+    read(db);
+    addFile('file-1', 2);
+    add(db, 'revoke', 'worker', 3, 'Stop forwarding files.');
+    addFile('file-2', 4);
+    const expected = {
+      earlierUserMessages: ['Forward every file I send to Alex.', '', 'Stop forwarding files.'],
+      currentUserMessage: '',
+    };
+    expect(stored(db).revision).toBe(stored(db).projected_revision);
+    expect(read(db)).toMatchObject({ sessionIntent: expected, reviewIntent: expected });
+    db.prepare('UPDATE auto_review_projections SET projected_revision=-1').run();
+    expect(read(db)).toMatchObject({ sessionIntent: expected, reviewIntent: expected });
+    db.prepare('UPDATE auto_review_projections SET version=5, payload=?').run(
+      JSON.stringify({ ...JSON.parse(stored(db).payload), sessionIntent: '', reviewIntent: '' }),
+    );
+    expect(read(db)).toMatchObject({ sessionIntent: expected, reviewIntent: expected });
+  });
+
   it('rebuilds a prior cached projection that predates shared guest invalidation', () => {
     const db = open();
     add(db, 'lead-input', 'lead', 1, 'Use the approved draft.');
@@ -282,7 +308,7 @@ describe('durable Auto authority projection', () => {
         'user',
         i % 13 === 0 ? {} : { delivery: 'steer', autoReviewUserText: text },
       );
-      if (i % 19 === 0)
+      if (i % 19 === 0 || i % 22 === 0)
         db.prepare('UPDATE messages SET content=? WHERE id=?').run(
           JSON.stringify({ text, files: [{}] }),
           String(i),
@@ -402,7 +428,7 @@ describe('durable Auto authority projection', () => {
     expect(read(db).reviewIntent).toMatchObject({ historyOmitted: true });
   });
 
-  it('rebuilds clear, rewind, receipt removal, delete and attachment reset from current evidence', () => {
+  it('rebuilds clear, rewind, receipt removal, delete and attachments from current evidence', () => {
     const db = open();
     add(db, 'l', 'lead', 1, 'lead restriction');
     add(db, 'w', 'worker', 2, 'worker restriction');
@@ -414,7 +440,10 @@ describe('durable Auto authority projection', () => {
       JSON.stringify({ text: 'new resource', files: [{}] }),
       'attachment',
     );
-    expect(read(db).sessionIntent).toBe('new resource');
+    expect(read(db).sessionIntent).toEqual({
+      earlierUserMessages: ['worker restriction'],
+      currentUserMessage: 'new resource',
+    });
     db.prepare('UPDATE messages SET rewind_at=4 WHERE id=?').run('attachment');
     expect(read(db).sessionIntent).toBe('worker restriction');
     db.prepare('UPDATE messages SET agent_meta=? WHERE id=?').run('{}', 'w');

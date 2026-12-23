@@ -13074,7 +13074,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(projection.steeringQueueClientIds).toEqual([]);
   });
 
-  it('clears an earlier deictic grant when a new attachment arrives through steer', async () => {
+  it('keeps earlier instructions for a verified attachment steer and resets an unverified one', async () => {
     const h = createHarness();
     h.coordinator.enqueue('resource-steer', makeItem('first', 'Send this.'));
     await flush();
@@ -13085,8 +13085,14 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(item.autoReviewUserText).toBe('Inspect the new image.');
     await h.coordinator.steer('resource-steer', item);
     const opts = h.steerToAgent.mock.calls[0][2];
-    expect(opts[AUTO_REVIEW_USER_INTENT]).toBe('Inspect the new image.');
-    expect(appendAutoReviewUserIntent('Send this.', 'decorated', opts)).toBe('Inspect the new image.');
+    expect(opts[AUTO_REVIEW_USER_INTENT]).toBeUndefined();
+    expect(appendAutoReviewUserIntent('Send this.', 'decorated', opts))
+      .toEqual({ earlierUserMessages: ['Send this.'], currentUserMessage: 'Inspect the new image.' });
+    const files = JSON.stringify({ text: '', files: [{ name: 'new.pdf' }] });
+    for (const [clientId, autoReviewUserText, expected] of [['verified', '', undefined], ['unverified', undefined, '']] as const) {
+      await h.coordinator.steer('resource-steer', { ...makeItem(clientId, '', { persistedContent: files }), autoReviewUserText });
+      expect(h.steerToAgent.mock.calls.at(-1)![2][AUTO_REVIEW_USER_INTENT]).toBe(expected);
+    }
   });
 
   it('keeps delegated steer distinct from an empty human resource replacement', async () => {
@@ -18881,7 +18887,7 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
       persistUserMessage:{clientId:'new-resource',content:JSON.stringify({text:'',files:[{name:'new.txt'}]}),delivery:'turn'},
     });
     expect(history.at(-1)?.agentMeta?.autoReviewUserText).toBe('');
-    expect(restoreAutoReviewUserIntent(history)).toBe('');
+    expect(restoreAutoReviewUserIntent(history)).toEqual({ earlierUserMessages: ['Do not modify files'], currentUserMessage: '' });
   });
 
   it('编辑保留主机接收时间,清空边界后的条目崩溃恢复时不会被误删', async () => {
