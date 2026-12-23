@@ -24,3 +24,7 @@ When adding a remote project, if the window asks for access to an existing proje
 For `SSH_AGENT_UNAVAILABLE`, run `ssh-add -l` in the computer's terminal to list loaded keys. If the host key changed, verify the new fingerprint from the server console before updating trust. [Look up an error code](/docs/en/reference/errors/)
 
 If starting a Claude Code task reports `ENOTEMPTY (rename)`, the installer quarantines stale Claude package directories and retries the install once. Files still in use are left in the quarantine directory so existing sessions can finish. If the retry still fails, ask the administrator to check the remote runtime directory and running sessions, then retry installation from the host details. Automatic task starts can reuse the same error for up to one minute.
+
+## Device terminal
+
+The standalone device terminal window keeps its SSH connection alive while idle by default. If your own SSH configuration already sets `ServerAliveInterval` (including `0` to turn it off), Cindy respects your setting instead of adding its own. Refreshing the terminal window keeps the session for about 60 seconds for the same account and device, restoring the original connection and recent output; closing the window, waiting longer, or switching accounts does not restore it. The "Keep session (tmux)" switch at the top of the window is off by default. When it is on and tmux is installed on the device, reconnecting returns to the same tmux session; if tmux is missing, the window says the session can't be kept.

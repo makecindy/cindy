@@ -5,13 +5,16 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { IPty } from 'node-pty';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { tmuxSessionName } from '../../../desktop/src/main/device-terminal-window/sshCommand.js';
 import { createDeviceTerminalOwner, type TerminalServices } from '../agent/m10/deviceTerminalOwnerCore.js';
 import { createHostSshPool } from '../ssh/pool.js';
 import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import { createRequestDocumentRegistry } from './request-document.js';
 import { deviceTerminalFamily } from './device-terminal.js';
 
-async function fixture(t: TestContext) {
+const SSH = ['-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=3', 'cindy-studio'];
+
+async function fixture(t: TestContext, options: { recoveryGraceMs?: number } = {}) {
   const profileDir = await realpath(await mkdtemp(path.join(tmpdir(), 'terminal-owner-')));
   t.after(() => rm(profileDir, { recursive: true, force: true }));
   const file = ownerScopedPath(profileDir, 'account', 'ssh-device-access.json');
@@ -36,7 +39,7 @@ async function fixture(t: TestContext) {
     const registration = { connection: Symbol(), document: id, signal: controller.signal, owner: { ...owner } };
     return { controller, registration };
   }
-  const source = document('source'), target = document('target'), other = document('other');
+  const source = document('source'), target = document('target'), nextTarget = document('next-target'), other = document('other');
   const stop = new Set<() => void>();
   const subscribe = (fn: () => void) => { stop.add(fn); return () => stop.delete(fn); };
   const calls: unknown[] = [];
@@ -64,10 +67,10 @@ async function fixture(t: TestContext) {
       onExit() { return { dispose() {} }; },
     } satisfies IPty;
   }, ctx => {
-    const doc = [target, source, other].find(d => d.registration.document === (ctx as HostIpcHandlerContext).callerDocument)!;
+    const doc = [target, nextTarget, source, other].find(d => d.registration.document === (ctx as HostIpcHandlerContext).callerDocument)!;
     return { signal: doc.controller.signal, assertCurrent: () => doc.controller.signal.throwIfAborted(),
       streamId: 'stream', deliver: output => calls.push([doc.registration.document, output]) };
-  });
+  }, options);
   const bindings = deviceTerminalFamily.bind({ deviceTerminal } as Parameters<typeof deviceTerminalFamily.bind>[0]);
   async function run(doc: typeof source, op: string, ...args: unknown[]) {
     const finished: Array<() => void> = [];
@@ -81,8 +84,9 @@ async function fixture(t: TestContext) {
   t.after(() => source.controller.abort());
   const ticket = await run(source, 'open', { deviceId: 'peer', name: 'Studio' });
   assert.deepEqual(calls, []);
-  const start = (doc = target) => run(doc, 'start', ticket, 7, 80, 24);
-  return { source, target, other, calls, start, run, emit: (chunk: string) => emit(chunk),
+  const start = (doc = target, epoch = 7, tmuxRetain?: boolean) =>
+    run(doc, 'start', ticket, epoch, 80, 24, ...(tmuxRetain === undefined ? [] : [tmuxRetain]));
+  return { source, target, nextTarget, other, calls, start, run, emit: (chunk: string) => emit(chunk),
     async replace() { await writeFile(file + '.new', metadata); await rename(file + '.new', file); },
     rotate() { owner.ownerGeneration++; }, loseLease() { permitted = false; },
     hold() { hold++; for (const fn of stop) fn(); } };
@@ -99,24 +103,85 @@ test('registered terminal routes pin both documents, epoch and PTY instance acro
   await f.run(f.target, 'write', 7, id, 'original');
   await f.run(f.target, 'resize', 7, id, 90, 32);
   f.emit('private');
-  assert.deepEqual(f.calls, [['cindy-studio'], 'original', [90, 32], ['target', { generation: 7, instance: id, chunk: 'private' }]]);
+  assert.deepEqual(f.calls, [SSH, 'original', [90, 32], ['target', { generation: 7, instance: id, chunk: 'private' }]]);
   const next = await f.start();
   assert.notEqual(next, id);
   await f.run(f.target, 'write', 7, id, 'replayed');
   await f.run(f.target, 'write', 7, next, 'next');
-  assert.deepEqual(f.calls.slice(4), ['kill', ['cindy-studio'], 'next']);
+  assert.deepEqual(f.calls.slice(4), ['kill', SSH, 'next']);
 });
 
-for (const reason of ['source', 'target', 'hold', 'rotate', 'loseLease', 'replace'] as const) {
+for (const reason of ['source', 'hold', 'rotate', 'loseLease', 'replace'] as const) {
   test('device terminal refuses late writes and resizes after ' + reason, async t => {
     const f = await fixture(t);
     const id = await f.start();
-    if (reason === 'source' || reason === 'target') f[reason].controller.abort();
+    if (reason === 'source') f[reason].controller.abort();
     else await f[reason]();
-    if (reason === 'source' || reason === 'target' || reason === 'hold') assert.deepEqual(f.calls, [['cindy-studio'], 'kill']);
+    if (reason === 'source' || reason === 'hold') assert.deepEqual(f.calls, [SSH, 'kill']);
     await assert.rejects(f.run(f.target, 'write', 7, id, 'late'));
     await assert.rejects(f.run(f.target, 'resize', 7, id, 110, 36));
     f.emit('late');
-    assert.deepEqual(f.calls, [['cindy-studio'], 'kill']);
+    assert.deepEqual(f.calls, [SSH, 'kill']);
   });
 }
+
+test('device terminal detaches on terminal document retirement and drops input', async t => {
+  const f = await fixture(t);
+  const id = await f.start();
+  f.target.controller.abort();
+  assert.deepEqual(f.calls, [SSH]);
+  await assert.rejects(f.run(f.target, 'write', 7, id, 'late'));
+  await assert.rejects(f.run(f.target, 'resize', 7, id, 110, 36));
+  f.emit('late');
+  assert.deepEqual(f.calls, [SSH]);
+});
+
+test('device terminal rebinds a refreshed document within grace and replays buffered output', async t => {
+  const f = await fixture(t);
+  const id = await f.start();
+  f.emit('before');
+  f.target.controller.abort();
+  f.emit('buffered');
+  const again = await f.start(f.nextTarget);
+  assert.equal(again, id);
+  assert.deepEqual(f.calls, [SSH, ['target', { generation: 7, instance: id, chunk: 'before' }],
+    ['next-target', { generation: 7, instance: id, chunk: 'beforebuffered' }]]);
+  await assert.rejects(f.run(f.target, 'write', 7, id, 'old'));
+  await f.run(f.nextTarget, 'write', 7, id, 'fresh');
+  f.emit('after');
+  assert.deepEqual(f.calls.slice(3), ['fresh', ['next-target', { generation: 7, instance: id, chunk: 'after' }]]);
+});
+
+test('device terminal ends a detached session after the grace window expires', async t => {
+  const f = await fixture(t, { recoveryGraceMs: 20 });
+  await f.start();
+  f.target.controller.abort();
+  // real-wait: grace timer is a real 20ms timer; wait past expiry to observe retire
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.deepEqual(f.calls, [SSH, 'kill']);
+  await assert.rejects(f.start(f.nextTarget));
+  assert.deepEqual(f.calls, [SSH, 'kill']);
+});
+
+test('device terminal ends a detached session on epoch change or account boundary', async t => {
+  const epoch = await fixture(t);
+  await epoch.start();
+  epoch.target.controller.abort();
+  await assert.rejects(epoch.start(epoch.nextTarget, 8));
+  assert.deepEqual(epoch.calls, [SSH, 'kill']);
+  const account = await fixture(t);
+  await account.start();
+  account.target.controller.abort();
+  account.hold();
+  assert.deepEqual(account.calls, [SSH, 'kill']);
+  await assert.rejects(account.start(account.nextTarget));
+});
+
+test('device terminal forwards tmux retention to the Host ssh command', async t => {
+  const f = await fixture(t);
+  await f.start(f.target, 7, true);
+  const args = f.calls[0] as string[];
+  assert.deepEqual(args.slice(0, 5), SSH);
+  assert.equal(args.length, 6);
+  assert.match(args[5]!, new RegExp('exec tmux new-session -A -s ' + tmuxSessionName('peer') + '$'));
+});

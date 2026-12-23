@@ -5,7 +5,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import type { IPty } from 'node-pty';
-import { createM10TerminalHandoff, terminalInputEvents, type TerminalOutput } from '../../../../desktop/src/main/host-window-adapters/m10TerminalHandoff.js';
+import { terminalInputEvents, type TerminalDocument, type TerminalOutput } from '../../../../desktop/src/main/host-window-adapters/m10TerminalHandoff.js';
 import { resolveTerminalTarget, startDeviceTerminal } from '../../../../desktop/src/main/device-terminal-window/deviceTerminalCommandsCore.js';
 import { createHostSshPool } from '../../ssh/pool.js';
 import { createTerminalDocumentHandoff, type TerminalHandoffPorts } from './terminalDocumentHandoff.js';
@@ -13,7 +13,12 @@ import { createTerminalDocumentHandoff, type TerminalHandoffPorts } from './term
 const controlledTerminal: TerminalHandoffPorts['executor'] = ports => {
   let window: Awaited<ReturnType<typeof ports.handoff>>;
   let child: IPty | undefined;
-  const dispose = () => { child?.kill(); child = undefined; };
+  let active: { generation: number; instance: string } | undefined;
+  const dispose = () => {
+    child?.kill();
+    child = undefined;
+    active = undefined;
+  };
   return {
     async open(sender, raw) {
       const origin = ports.captureOpener(sender);
@@ -29,11 +34,26 @@ const controlledTerminal: TerminalHandoffPorts['executor'] = ports => {
       await startDeviceTerminal(cols, rows, window.assertCurrent,
         async () => (await ports.captureDevice(window.deviceId)).alias, alias => alias, dispose,
         (alias, width, height) => {
+          active = { generation, instance };
           child = ports.spawn('controlled', [alias], { cols: width, rows: height });
-          child.onData(chunk => window.deliver({ generation, instance, chunk }));
-          child.onExit(({ exitCode }) => window.deliver({ generation, instance, exit: { code: exitCode, signal: null } }));
+          child.onData(chunk => {
+            if (active?.instance !== instance || window.signal.aborted) return;
+            window.deliver({ generation, instance, chunk });
+          });
+          child.onExit(({ exitCode }) => {
+            if (active?.instance !== instance || window.signal.aborted) return;
+            window.deliver({ generation, instance, exit: { code: exitCode, signal: null } });
+          });
         });
       return instance;
+    },
+    reattach(previousDocument, nextWindow, generation, cols, rows) {
+      if (!active || !child || active.generation !== generation || window.document !== previousDocument) {
+        throw new Error('STALE');
+      }
+      window = nextWindow;
+      child.resize(Number(cols), Number(rows));
+      return active.instance;
     },
     write(_sender, _epoch, _instance, data) { child?.write(String(data)); },
     resize(_sender, _epoch, _instance, cols, rows) { child?.resize(Number(cols), Number(rows)); },
@@ -41,7 +61,7 @@ const controlledTerminal: TerminalHandoffPorts['executor'] = ports => {
   };
 };
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { recoveryGraceMs?: number } = {}) {
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'terminal-leaf-')));
   t.after(() => fs.rm(profile, { recursive: true, force: true }));
   const user = path.join(profile, 'config');
@@ -58,8 +78,9 @@ async function fixture(t: TestContext) {
     requestWindow: async () => assert.fail('unexpected connection'),
     logger: { debug() {}, error() {}, info() {}, warn() {} },
   });
-  const opener = {}, destination = {}, rival = {};
-  const source = new AbortController(), target = new AbortController(), leaseLife = new AbortController();
+  const opener = {}, destination = {}, rival = {}, nextDestination = {};
+  const source = new AbortController(), target = new AbortController();
+  const nextTarget = new AbortController(), leaseLife = new AbortController();
   const lease = { profile, signal: leaseLife.signal, assertCurrent() { if (!state.valid) throw Error('expired'); } };
   const effects = { spawns: 0, kills: 0, writes: [] as string[], sizes: [] as number[][] };
   const output: TerminalOutput[] = [];
@@ -69,13 +90,57 @@ async function fixture(t: TestContext) {
     assertCurrent() { target.signal.throwIfAborted(); },
     deliver(event: TerminalOutput) { output.push(event); },
   };
-  const windows = createM10TerminalHandoff({
-    select: async () => terminal,
-    async present(document, ticket) {
-      attempts.push(windows.claim(rival, ticket));
-      if (state.candidate) attempts.push(windows.claim(document, ticket), windows.claim(document, ticket));
+  const nextTerminal = {
+    document: nextDestination, owner: 'owner', ownerGeneration: 2, signal: nextTarget.signal,
+    assertCurrent() { nextTarget.signal.throwIfAborted(); },
+    deliver(event: TerminalOutput) { output.push(event); },
+  };
+  const selection = { current: terminal };
+  let boundGeneration: number | undefined;
+  let sequence = 0;
+  const pending = new Map<string, { document: object; generation: number }>();
+  const windows = {
+    claim(document: object, ticket: { id: string; deviceId: string; generation: number }) {
+      const expected = pending.get(ticket.id);
+      if (!expected || document !== expected.document || ticket.generation !== expected.generation) return false;
+      pending.delete(ticket.id);
+      return true;
     },
-  });
+    async handoff(openerDoc: TerminalDocument, deviceId: string, lifetime: AbortSignal) {
+      const selected = selection.current;
+      lifetime.throwIfAborted();
+      openerDoc.signal.throwIfAborted();
+      openerDoc.assertCurrent();
+      selected.signal.throwIfAborted();
+      selected.assertCurrent();
+      if (boundGeneration === undefined) boundGeneration = ++sequence;
+      const ticket = { id: randomUUID(), deviceId, generation: boundGeneration };
+      pending.set(ticket.id, { document: selected.document, generation: ticket.generation });
+      attempts.push(windows.claim(rival, ticket));
+      if (state.candidate) {
+        attempts.push(windows.claim(selected.document, ticket), windows.claim(selected.document, ticket));
+      }
+      if (pending.has(ticket.id)) {
+        pending.delete(ticket.id);
+        throw new Error('Terminal document changed');
+      }
+      const signal = AbortSignal.any([openerDoc.signal, selected.signal, lifetime]);
+      return {
+        owner: selected.owner,
+        ownerGeneration: selected.ownerGeneration,
+        document: selected.document,
+        deviceId,
+        generation: ticket.generation,
+        signal,
+        assertCurrent() {
+          signal.throwIfAborted();
+          openerDoc.assertCurrent();
+          selected.assertCurrent();
+        },
+        deliver(event: TerminalOutput) { selected.deliver(event); },
+      };
+    },
+  };
   const data: ((chunk: string) => void)[] = [];
   const exits: (() => void)[] = [];
   const host = createTerminalDocumentHandoff({
@@ -90,6 +155,7 @@ async function fixture(t: TestContext) {
       assertCurrent() { state.registration.signal.throwIfAborted(); },
     }),
     refresh: () => state.refresh(),
+    recoveryGraceMs: options.recoveryGraceMs,
     spawn(_command, args) {
       assert.deepEqual(args, ['studio']);
       effects.spawns++;
@@ -108,11 +174,17 @@ async function fixture(t: TestContext) {
     },
   });
   t.after(async () => { host.dispose(); await ssh.close(); });
-  const open = () => host.open(opener, { name: 'Studio', deviceId: 'work' });
-  const start = (generation: number) => host.start(destination, generation, 80, 24);
-  const input = (generation: number, instance: string) => terminalInputEvents(terminal, generation, instance, host);
-  return { open, start, input, host, terminal, destination, rival, source, target, leaseLife,
-    state, effects, output, data, exits, attempts, user };
+  const open = () => {
+    boundGeneration = undefined;
+    return host.open(opener, { name: 'Studio', deviceId: 'work' });
+  };
+  const refresh = () => { selection.current = nextTerminal; };
+  const start = (generation: number, document: object = destination, cols = 80, rows = 24) =>
+    host.start(document, generation, cols, rows);
+  const input = (generation: number, instance: string, terminalDoc = selection.current) =>
+    terminalInputEvents(terminalDoc, generation, instance, host);
+  return { open, refresh, start, input, host, terminal, nextTerminal, destination, nextDestination, rival,
+    source, target, leaseLife, state, effects, output, data, exits, attempts, user };
 }
 
 test('terminal ticket grants exactly one document the ability to start', async t => {
@@ -194,7 +266,63 @@ test('terminal events stay on one PTY across restarts, replacement windows and n
   await Promise.resolve();
   assert.equal(f.effects.writes.join(''), '文\r');
   assert.deepEqual(f.effects.sizes, [[90, 24]]);
+  assert.equal(f.effects.kills, 2);
+  f.host.dispose();
   assert.equal(f.effects.kills, 3);
+});
+
+test('terminal refresh within grace reattaches the same PTY and rejects old documents', async t => {
+  const f = await fixture(t);
+  const generation = await f.open();
+  const id = await f.start(generation);
+  f.data[0]('before');
+  assert.deepEqual(f.output, [{ generation, instance: id, chunk: 'before' }]);
+  f.output.length = 0;
+  const oldEvents = f.input(generation, id, f.terminal);
+  f.target.abort();
+  assert.equal(f.effects.kills, 0);
+  assert.equal(f.effects.spawns, 1);
+  oldEvents.write(f.destination, generation, 'stale');
+  await assert.rejects(f.start(generation + 100, f.nextDestination));
+  f.refresh();
+  const again = await f.start(generation, f.nextDestination, 100, 30);
+  assert.equal(again, id);
+  assert.equal(f.effects.spawns, 1);
+  assert.equal(f.effects.kills, 0);
+  assert.deepEqual(f.effects.sizes, [[100, 30]]);
+  f.host.write(f.destination, generation, id, 'old-document');
+  oldEvents.write(f.destination, generation, 'old-document');
+  f.host.write(f.nextDestination, generation, id, 'fresh');
+  await Promise.resolve();
+  assert.deepEqual(f.effects.writes, ['fresh']);
+  f.data[0]('after');
+  assert.deepEqual(f.output, [{ generation, instance: id, chunk: 'after' }]);
+});
+
+test('terminal ends a detached session once the refresh grace expires', async t => {
+  const f = await fixture(t, { recoveryGraceMs: 20 });
+  const generation = await f.open();
+  await f.start(generation);
+  f.target.abort();
+  assert.equal(f.effects.kills, 0);
+  // real-wait: grace timer is real; wait past expiry to observe retire
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(f.effects.kills, 1);
+  f.refresh();
+  await assert.rejects(f.start(generation, f.nextDestination));
+  assert.equal(f.effects.spawns, 1);
+});
+
+test('terminal ends a detached session on account change', async t => {
+  const f = await fixture(t);
+  const generation = await f.open();
+  await f.start(generation);
+  f.target.abort();
+  f.state.ownerGeneration = 3;
+  f.refresh();
+  await assert.rejects(f.start(generation, f.nextDestination));
+  assert.equal(f.effects.kills, 1);
+  assert.equal(f.effects.spawns, 1);
 });
 
 test('terminal exits on opener, device and profile retirement', async t => {

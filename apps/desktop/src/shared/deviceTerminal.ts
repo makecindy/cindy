@@ -12,6 +12,10 @@ export const DEVICE_TERMINAL = {
   EXIT: 'device-terminal:exit',
 } as const;
 
+export const DEVICE_TERMINAL_RECOVERY_GRACE_MS = 60_000;
+export const DEVICE_TERMINAL_OUTPUT_BUFFER_BYTES = 256 * 1024;
+export const DEVICE_TERMINAL_TMUX_MISSING_MARKER = '\u001b]777;CINDY_TMUX_MISSING\u0007';
+
 export interface DeviceTerminalTarget {
   deviceId: string;
   name: string;
@@ -33,7 +37,7 @@ export interface DeviceTerminalApi {
   state(): Promise<DeviceTerminalSnapshot>;
   rendererReady(): Promise<void>;
   presentationReady(): Promise<void>;
-  start(generation: number, cols: number, rows: number): Promise<void>;
+  start(generation: number, cols: number, rows: number, tmuxRetain?: boolean): Promise<void>;
   write(generation: number, data: string): void;
   resize(generation: number, cols: number, rows: number): void;
   onActive(cb: (snapshot: DeviceTerminalSnapshot) => void): () => void;

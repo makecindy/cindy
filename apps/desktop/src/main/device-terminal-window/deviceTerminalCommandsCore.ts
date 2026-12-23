@@ -13,7 +13,7 @@ function parseTarget(raw: unknown): DeviceTerminalTarget | null {
   return { deviceId, name };
 }
 
-const isDimension = (value: unknown): value is number =>
+export const isTerminalDimension = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= MAX_DIMENSION;
 
 export async function resolveTerminalTarget(
@@ -33,7 +33,7 @@ export async function startDeviceTerminal<T>(
   cols: unknown, rows: unknown, check: () => void, loadAlias: () => Promise<string | null | undefined>,
   resolveProgram: (alias: string) => T | null, end: () => void, spawn: (program: T, cols: number, rows: number) => void,
 ) {
-  if (!isDimension(cols) || !isDimension(rows)) throwIpcError('INVALID_PARAMS', 'Invalid terminal size');
+  if (!isTerminalDimension(cols) || !isTerminalDimension(rows)) throwIpcError('INVALID_PARAMS', 'Invalid terminal size');
   check();
   const alias = await loadAlias();
   check();
@@ -57,6 +57,6 @@ export function writeDeviceTerminal(target: PtyTarget, generation: unknown, data
 
 export function resizeDeviceTerminal(target: PtyTarget, generation: unknown, cols: unknown, rows: unknown,
   resize: (id: string, cols: number, rows: number) => void) {
-  if (!target?.ptyId || target.generation !== generation || !isDimension(cols) || !isDimension(rows)) return;
+  if (!target?.ptyId || target.generation !== generation || !isTerminalDimension(cols) || !isTerminalDimension(rows)) return;
   resize(target.ptyId, cols, rows);
 }
