@@ -130,7 +130,7 @@ import { createUserInputEnqueue } from './user-input.ts';
 import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.ts';
 import { createHostMessageStore, createHostMessageRecovery } from '../message-store.ts';
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
-import { listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
+import { beginSessionTurnEndedSuppression, listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { AgentStartupStoppedError, Maker, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { RemoteAgentRemoteError } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
@@ -9600,7 +9600,7 @@ test('real send transaction: cancelled TurnDispatchRejectedError closes an ordin
 });
 
 test('real send transaction: active user stop after onProviderDispatch with an unknown error still closes the marker', async t => {
-  for (const timing of ['sync-abort', 'async-after-abort']) {
+  for (const timing of ['sync-abort', 'async-after-abort', 'stop-then-shutdown']) {
     for (const resumed of [false, true]) {
       const id = `real-tx-user-stop-mid-send-${timing}-${resumed}`;
       const task = await undispatchedMarkerTask(id, { previousStart: resumed ? Date.now() - 60_000 : null });
@@ -9632,6 +9632,17 @@ test('real send transaction: active user stop after onProviderDispatch with an u
       if (timing === 'async-after-abort') {
         releaseSend.resolve();
         await sendSettled.promise;
+      }
+      if (timing === 'stop-then-shutdown') {
+        const quitting = beginSessionTurnEndedSuppression();
+        try {
+          const disposed = h.queue.dispose();
+          releaseSend.resolve();
+          await sendSettled.promise;
+          await disposed;
+        } finally {
+          quitting();
+        }
       }
       await settle();
       assert.equal(handles[0]?.sent.length ?? 0, 0);

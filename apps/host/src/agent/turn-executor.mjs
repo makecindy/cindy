@@ -1906,6 +1906,12 @@ export function createTurnExecutor(deps) {
         if (turn && !deps.isStoppingRuntime()) turn.userAbortSettled = true;
         if (turn && session?.isTurnRunning?.() !== true &&
             !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
+        else if (turn?.userAbortSettled && turn.markerWritten && !turn.terminal && !turn.endDurable
+          && !turn.assertMarkerCurrent && turns.get(id) === turn && deps.isCurrent()) {
+          turn.endedAt ??= Date.now();
+          try { await markOrdinaryTurnEnded(id, turn); }
+          catch (failure) { log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) }); }
+        }
         if (session) confirmLearnDrain(turn, session, histories.get(id));
       };
       if (!learn) return stop();
