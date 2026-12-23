@@ -114,6 +114,10 @@ async function startControlledRelay(t: test.TestContext, ownerId: string): Promi
         }));
         return;
       }
+      if (env.kind === 'ping') {
+        ws.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+        return;
+      }
       frames.push({ src: deviceId, dst: env.dst, env });
       if (env.kind === 'invoke' && env.id && env.dst) {
         const payload = unwrapPayload(env.payload);
@@ -1787,6 +1791,7 @@ test('private relay simultaneous uploads in both directions do not invalidate ea
   assert.ok(alphaRef);
   assert.ok(reverse.transfer);
   const betaRef = await reverse.transfer;
+  assert.equal(countOfficialAttachmentFrames(env.relay.frames), 0);
   const alphaParsed = parsePeerAttachmentRef(alphaRef);
   const betaParsed = parsePeerAttachmentRef(betaRef);
   assert.ok(alphaParsed);
