@@ -8,12 +8,12 @@ import { createTransientTopicSubscriptionCoordinator } from '@/device-link/trans
 import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowledgements';
 import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSnapshotSingleFlight, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
-import type { PendingInteraction } from '@/session/types';
+import type { PendingInteraction, RemoteSession } from '@/session/types';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldClearOperationErrorAfterSync } from '@/session/sessionSyncErrorRecovery';
 import { createLatestWriteGuard } from '@/session/swipeRowRegistry';
-import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
+import { SESSION_CONTROL_FIELDS, SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
 import {
   bridgeLatestMessagePage,
@@ -128,7 +128,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     remoteHistoryAvailable,
     deviceId: 'd1', deviceName: 'test', sessionId: 's1',
     historyView: { snapshot: { ready: false }, view: { refreshLatest: async (): Promise<unknown> => undefined, getSnapshot: (): { ready: boolean; error: unknown } => ({ ready: false, error: new Error('[CHANNEL_NOT_ALLOWED] legacy host') }) } },
-    remoteSessionStore: store, sessionMetaWriteGuard: createLatestWriteGuard(), SESSION_MODEL_SELECTION_FIELDS, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
+    remoteSessionStore: store, sessionMetaWriteGuard: createLatestWriteGuard(), SESSION_CONTROL_FIELDS, SESSION_MODEL_SELECTION_FIELDS, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
     readAckEpochRef: { current: 1 }, readAckGateGenRef: { current: 1 },
     sessionSubscriptionIdentityRef: { current: JSON.stringify(['d1', 's1', 1]) },
     createRemoteSyncReopenCoordinator: () => ({ captureVersion: () => 0 }),
@@ -786,6 +786,48 @@ describe('production session recovery callbacks', () => {
     expect(f.maker.listMessages).toHaveBeenLastCalledWith('s1', { limit: 20, before: 'before-m1' });
   });
 
+  describe('earlier pages of the history view', () => {
+    const open = async () => {
+      const f = fixture(true);
+      const viewPage = (id: number, hasMore = true) => ({ version: 1 as const, hasMore, nextCursor: hasMore ? `m${id}` : null,
+        items: projectHistoryView([{ id: `m${id}`, clientId: `m${id}`, role: 'user', content: `m${id}`,
+          createdAt: new Date(Date.parse(session.updatedAt) + id * 1000).toISOString() }], false) });
+      const read = vi.fn(async (before?: string) => before ? viewPage(1, false) : viewPage(2));
+      const view = new HistoryViewController({ page: read, refreshOnResume: false,
+        details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }), expanded: async () => undefined });
+      await view.refresh();
+      const requestSync = vi.fn(async () => undefined);
+      const earlier = pageCallback('loadEarlierMessages', { ...f.bindings, requestSync,
+        historyView: { snapshot: view.getSnapshot(), view }, findRemoteHistoryView: () => view });
+      return { f, read, view, requestSync, earlier };
+    };
+
+    it('keeps the loaded messages when the computer cannot page further back, and loads them on retry', async () => {
+      const { f, read, view, requestSync, earlier } = await open();
+      const loaded = view.getSnapshot().items;
+      read.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] History page would split tool context'));
+      await earlier();
+      expect(view.getSnapshot().items).toBe(loaded);
+      expect(view.getSnapshot().ready).toBe(true);
+      expect(f.state.historyError).toContain('UNSUPPORTED_CAPABILITY');
+      expect(requestSync).not.toHaveBeenCalled();
+      await earlier();
+      expect(view.getSnapshot().items).toHaveLength(2);
+      expect(f.state.historyError).toBeNull();
+      expect(requestSync).not.toHaveBeenCalled();
+    });
+
+    it('switches to plain messages when the latest read finds the view unavailable', async () => {
+      const { f, read, view, requestSync, earlier } = await open();
+      read.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] History view is unavailable'));
+      const latest = view.refresh();
+      await earlier();
+      await latest;
+      expect(f.state.historyError).toBeNull();
+      expect(requestSync).toHaveBeenCalledExactlyOnceWith({ reason: 'manual', replaceMessages: true });
+    });
+  });
+
   it('does not let an old page failure clear a new request loading state', async () => {
     const f = fixture();
     const old = deferred<typeof page>();
@@ -837,6 +879,209 @@ describe('production session recovery callbacks', () => {
       session,
       { preserveFields: ['model', 'providerId', 'modelGroupBinding'] },
     );
+  });
+
+  it('fences stale in-flight getSession metadata against permission, plan mode, and extraDirs writes', async () => {
+    const f = fixture();
+    const pendingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(pendingMeta.promise);
+    const run = f.sync();
+    await tick();
+    f.bindings.sessionMetaWriteGuard.begin('s1', ['permissionMode', 'planModeEnabled', 'extraDirs']).markSettled();
+    pendingMeta.resolve(session);
+    await run;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith(
+      'd1',
+      'test',
+      session,
+      { preserveFields: ['permissionMode', 'planModeEnabled', 'extraDirs'] },
+    );
+  });
+
+  it('protects permission mode and plan mode writes against stale snapshots and recovers authoritative state on rejection', async () => {
+    const {
+      recoverOptimisticControlPatch,
+      refreshAuthoritativeSessionModelState,
+    } = await import('@/session/sessionModelSwitchControl');
+    const {
+      sessionMetaWriteGuard,
+      sessionPendingWrites,
+    } = await import('@/session/remoteSessionStore');
+    const baseRow: RemoteSession = {
+      id: 's-perm',
+      userId: 'u-1',
+      title: 'Task',
+      status: 'active',
+      workingDir: '/work',
+      workspaceKind: 'project',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      effort: 'medium',
+      fastMode: false,
+      createdAt: '2026-09-06T00:00:00Z',
+      updatedAt: '2026-09-06T00:00:00Z',
+      userSendAt: null,
+      permissionMode: 'bypassPermissions',
+      planModeEnabled: false,
+      extraDirs: [],
+    };
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('d-perm', 'Mac', [baseRow]);
+    const setPerm = deferred<void>();
+    const pendingPermRefetch = deferred<RemoteSession>();
+    const maker = {
+      setPermissionMode: vi.fn(() => setPerm.promise),
+      setPlanMode: vi.fn<() => Promise<void>>(async () => undefined),
+      getSession: vi.fn<() => Promise<RemoteSession>>(() => pendingPermRefetch.promise),
+      getSessionAgentSwitchIntent: vi.fn(async () => null),
+    };
+    const setError = vi.fn();
+    let busy = false;
+    const baseBindings = {
+      controlBusy: false,
+      canUseRemoteSessionControls: true,
+      setControlBusy: (next: boolean) => { busy = next; },
+      outboxConnectionDispatchBlocked: false,
+      setError,
+      deviceId: 'd-perm',
+      sessionId: 's-perm',
+      currentSession: baseRow,
+      maker,
+      remoteSessionStore,
+      sessionPendingWrites,
+      sessionMetaWriteGuard,
+      recoverOptimisticControlPatch,
+      requestPostSettleModelSync: vi.fn((deviceId: string, sessionId: string, extraFields?: readonly string[]) => {
+        remoteSessionStore.requestReseed(deviceId);
+        void refreshAuthoritativeSessionModelState({
+          deviceId,
+          sessionId,
+          maker,
+          store: remoteSessionStore,
+          guard: sessionMetaWriteGuard,
+          pendingWrites: sessionPendingWrites,
+          extraFields,
+        });
+      }),
+      formatRemoteError: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    };
+    const runControlAction = pageCallback('runControlAction', baseBindings);
+    const selectSessionPermissionMode = pageCallback('selectSessionPermissionMode', {
+      currentSession: baseRow,
+      maker,
+      runControlAction,
+      sessionId: 's-perm',
+    });
+
+    const epochBefore = remoteSessionStore.captureDeviceSessionListMutationEpoch('d-perm');
+    selectSessionPermissionMode('acceptEdits');
+    await tick();
+
+    expect(busy).toBe(true);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('acceptEdits');
+    expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('d-perm', epochBefore)).toBe(false);
+
+    remoteSessionStore.setDeviceSessions('d-perm', 'Mac', [{ ...baseRow, permissionMode: 'bypassPermissions' }]);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('acceptEdits');
+
+    setPerm.reject(new Error('permission policy denied'));
+    await vi.waitFor(() => {
+      expect(busy).toBe(false);
+    });
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('bypassPermissions');
+    expect(setError).toHaveBeenCalledWith('permission policy denied');
+    expect(maker.getSession).toHaveBeenCalledWith('s-perm');
+
+    pendingPermRefetch.resolve({ ...baseRow, permissionMode: 'ask' });
+    await vi.waitFor(() => {
+      expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('ask');
+    });
+
+    const fallbackRow = { ...baseRow, permissionMode: 'ask' };
+    const setPlan = deferred<void>();
+    const pendingPlanRefetch = deferred<RemoteSession>();
+    maker.setPlanMode.mockReturnValueOnce(setPlan.promise);
+    maker.getSession.mockReturnValueOnce(pendingPlanRefetch.promise);
+    const runPlan = pageCallback('runControlAction', { ...baseBindings, currentSession: fallbackRow });
+    const togglePlanMode = pageCallback('togglePlanMode', {
+      canUseRemoteSessionControls: true,
+      currentSession: fallbackRow,
+      maker,
+      planModeCapability: true,
+      prePlanPermissionModeRef: { current: null },
+      runControlAction: runPlan,
+      runtimeOptions: { permissionOptions: [{ id: 'ask' }, { id: 'plan' }] },
+      sessionId: 's-perm',
+    });
+    togglePlanMode(true);
+    await tick();
+    expect(busy).toBe(true);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(true);
+    remoteSessionStore.setDeviceSessions('d-perm', 'Mac', [{ ...fallbackRow, planModeEnabled: false }]);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(true);
+
+    setPlan.reject(new Error('plan mode rejected'));
+    await vi.waitFor(() => {
+      expect(busy).toBe(false);
+    });
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(false);
+    expect(setError).toHaveBeenCalledWith('plan mode rejected');
+
+    pendingPlanRefetch.resolve({ ...fallbackRow, planModeEnabled: true });
+    await vi.waitFor(() => {
+      expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(true);
+    });
+
+    const setLegacyPlan = deferred<void>();
+    const pendingLegacyPlanRefetch = deferred<RemoteSession>();
+    maker.setPermissionMode.mockReturnValueOnce(setLegacyPlan.promise);
+    maker.getSession.mockReturnValueOnce(pendingLegacyPlanRefetch.promise);
+    const runLegacyPlan = pageCallback('runControlAction', { ...baseBindings, currentSession: fallbackRow });
+    const toggleLegacyPlan = pageCallback('togglePlanMode', {
+      canUseRemoteSessionControls: true,
+      currentSession: fallbackRow,
+      maker,
+      planModeCapability: false,
+      prePlanPermissionModeRef: { current: null },
+      runControlAction: runLegacyPlan,
+      runtimeOptions: { permissionOptions: [{ id: 'ask' }, { id: 'plan' }] },
+      sessionId: 's-perm',
+    });
+    toggleLegacyPlan(true);
+    await tick();
+    expect(busy).toBe(true);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('plan');
+    remoteSessionStore.setDeviceSessions('d-perm', 'Mac', [{ ...fallbackRow, permissionMode: 'ask' }]);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('plan');
+
+    setLegacyPlan.reject(new Error('legacy plan rejected'));
+    await vi.waitFor(() => {
+      expect(busy).toBe(false);
+    });
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('ask');
+    expect(setError).toHaveBeenCalledWith('legacy plan rejected');
+
+    pendingLegacyPlanRefetch.resolve({ ...fallbackRow, permissionMode: 'plan' });
+    await vi.waitFor(() => {
+      expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('plan');
+    });
+
+    maker.getSession.mockClear();
+    maker.setPermissionMode.mockResolvedValueOnce(undefined);
+    const okRow = { ...fallbackRow, permissionMode: 'plan' };
+    const runOk = pageCallback('runControlAction', { ...baseBindings, currentSession: okRow });
+    const selectOk = pageCallback('selectSessionPermissionMode', {
+      currentSession: okRow,
+      maker,
+      runControlAction: runOk,
+      sessionId: 's-perm',
+    });
+    selectOk('default');
+    await tick();
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('default');
+    expect(maker.getSession).not.toHaveBeenCalled();
+
+    remoteSessionStore.clear();
   });
 });
 

@@ -92,9 +92,10 @@ async function refreshAssetsCache(
   first: number,
   permissionMs: number,
   seq: number,
+  isCurrent?: () => boolean,
 ): Promise<void> {
   const assets = await queryAssets(kind, first, permissionMs);
-  if (seq < (cacheReadSeq.get(kind) ?? 0)) return;
+  if (isCurrent?.() === false || seq < (cacheReadSeq.get(kind) ?? 0)) return;
   cacheReadSeq.set(kind, seq);
   assetsCache.set(kind, assets);
   for (const listener of [...cacheListeners]) listener();
@@ -145,12 +146,13 @@ export function useContextSheetMediaAssets(input: {
     try {
       let readSeq = ++lastReadSeq;
       const { permission: current, permissionMs } = await readPhotoPermission();
+      if (seq !== loadSeqRef.current) return;
       let permission = current;
       if (!permission.granted && permission.canAskAgain && requestIfNeeded) {
         permission = await MediaLibrary.requestPermissionsAsync(false, ['photo']);
+        if (seq !== loadSeqRef.current) return;
         readSeq = ++lastReadSeq;
       }
-      if (seq !== loadSeqRef.current) return;
       setLibraryReadable(permission.granted);
       if (!permission.granted) {
         clearAssetsCache(readSeq);
@@ -158,7 +160,7 @@ export function useContextSheetMediaAssets(input: {
         return;
       }
       setReadStatus((previous) => (previous === 'ready' ? previous : 'loading'));
-      await refreshAssetsCache(input.kind, first, permissionMs, readSeq);
+      await refreshAssetsCache(input.kind, first, permissionMs, readSeq, () => seq === loadSeqRef.current);
       if (seq !== loadSeqRef.current) return;
       setReadStatus('ready');
     } catch {
@@ -167,9 +169,15 @@ export function useContextSheetMediaAssets(input: {
     }
   }, [first, input.kind]);
 
+  const enabledLoadRef = useRef<typeof load | null>(null);
   useEffect(() => {
     if (!input.enabled) return;
+    enabledLoadRef.current = load;
     void load(true);
+    return () => {
+      enabledLoadRef.current = null;
+      loadSeqRef.current += 1;
+    };
   }, [input.enabled, load]);
 
   useEffect(() => {
@@ -178,6 +186,7 @@ export function useContextSheetMediaAssets(input: {
     let refreshing = false;
     let changedWhileRefreshing = false;
     const refresh = async () => {
+      if (!active) return;
       if (refreshing) {
         changedWhileRefreshing = true;
         return;
@@ -197,16 +206,19 @@ export function useContextSheetMediaAssets(input: {
   }, [input.enabled, libraryReadable, load]);
 
   const requestPermission = useCallback(() => {
+    if (enabledLoadRef.current !== load) return;
+    const seq = loadSeqRef.current;
     void (async () => {
       try {
         const permission = await MediaLibrary.getPermissionsAsync(false, ['photo']);
+        if (seq !== loadSeqRef.current) return;
         if (!permission.granted && !permission.canAskAgain) {
           await Linking.openSettings();
           return;
         }
       } catch {
       }
-      void load(true);
+      if (seq === loadSeqRef.current) void load(true);
     })();
   }, [load]);
 
