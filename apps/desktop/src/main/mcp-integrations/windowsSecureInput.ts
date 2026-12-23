@@ -4,6 +4,9 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
+const refusalReasons = ['focus-unconfirmed', 'password-property-unsupported', 'control-type-unsupported'] as const;
+export type WindowsInputRefusalReason = typeof refusalReasons[number] | 'unavailable';
+
 const focusProbe = String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -70,7 +73,7 @@ public static class InputTarget {
 }
 '@
 $focus = [InputTarget]::Resolve($targetPid, $window)
-if ($focus -eq [IntPtr]::Zero) { exit 1 }
+if ($focus -eq [IntPtr]::Zero) { 'focus-unconfirmed'; exit 1 }
 $native = [InputTarget]::NativeEdit($focus)
 if ($native -eq 'password') { 'password'; exit }
 if ($native -eq 'unavailable') { exit 1 }
@@ -79,11 +82,12 @@ if ($element.Current.ProcessId -ne $targetPid -or $element.Current.NativeWindowH
 $password = $element.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::IsPasswordProperty, $true)
 if ($password -is [bool] -and $password) { 'password'; exit }
 if ($native -ne 'ordinary') {
-  if ($password -isnot [bool] -or !$element.Current.HasKeyboardFocus) { exit 1 }
+  if ($password -isnot [bool]) { 'password-property-unsupported'; exit 1 }
+  if (!$element.Current.HasKeyboardFocus) { 'focus-unconfirmed'; exit 1 }
   $type = $element.Current.ControlType
-  if ($type -ne [Windows.Automation.ControlType]::Edit -and $type -ne [Windows.Automation.ControlType]::Document) { exit 1 }
+  if ($type -ne [Windows.Automation.ControlType]::Edit -and $type -ne [Windows.Automation.ControlType]::Document) { 'control-type-unsupported'; exit 1 }
 }
-if ([InputTarget]::Resolve($targetPid, $window) -ne $focus) { exit 1 }
+if ([InputTarget]::Resolve($targetPid, $window) -ne $focus) { 'focus-unconfirmed'; exit 1 }
 'ordinary'
 `;
 
@@ -91,7 +95,7 @@ export async function probeWindowsInputTarget(
   pid: number,
   windowId: number,
   signal?: AbortSignal,
-): Promise<'password' | 'ordinary' | 'unavailable'> {
+): Promise<'password' | 'ordinary' | WindowsInputRefusalReason> {
   if (![pid, windowId].every(id => Number.isSafeInteger(id) && id > 0 && id <= 0xffff_ffff)) return 'unavailable';
   const powershell = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = `$targetPid = ${pid}\n$window = [IntPtr]${windowId}\n${focusProbe}`;
@@ -101,8 +105,13 @@ export async function probeWindowsInputTarget(
     });
     const result = stdout.trim();
     if (result === 'password' || result === 'ordinary') return result;
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    const failure = error as { code?: unknown; killed?: unknown; stdout?: unknown } | null;
+    if (failure?.code === 1 && failure.killed !== true && typeof failure.stdout === 'string') {
+      const output = failure.stdout.trim();
+      return refusalReasons.find(reason => reason === output) ?? 'unavailable';
+    }
   }
   return 'unavailable';
 }

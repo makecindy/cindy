@@ -50,6 +50,7 @@ import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskE
 import type { PluginPageBinding, PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createHostPluginPipeQueryCore, type HostPluginPipeQueries } from './pluginPipeQueryCore.js';
 import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
+import { createHostPluginCapabilityConsent, type HostPluginCapabilityConsentPorts } from './pluginCapabilityConsentCore.js';
 
 export interface HostPluginPipeQueryAssemblyDeps {
   taskOrigins?: PluginTaskOrigins;
@@ -67,6 +68,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
   readOrgImLane?: typeof readRegisteredOrgImLane;
   hostRequests: HostPluginHostRequestPorts;
+  capabilityConsent?: Omit<HostPluginCapabilityConsentPorts, 'getGhost'>;
   pageViews?(): ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
 }
 
@@ -509,6 +511,9 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     readOrgImLane: deps.readOrgImLane ?? readRegisteredOrgImLane,
     sendToPlugin: deps.sendToPlugin,
     hostRequests: createHostPluginHostRequests(deps.hostRequests),
+    ...(deps.capabilityConsent
+      ? { consent: createHostPluginCapabilityConsent({ ...deps.capabilityConsent, getGhost: deps.getGhost }) }
+      : {}),
     observe: {
       async projectTasks(project, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
@@ -712,6 +717,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         };
       },
       canCreate: () => Boolean(availableExecution()),
+      canAutoTitle: () => Boolean(availableExecution()?.scheduleAutoTitle),
       canDispatch: () => Boolean(availableExecution()?.tasks && unbind),
       dispatch(pluginId, request, assertWritable) {
         const execution = deps.execution();
@@ -726,6 +732,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           request, pluginId, client, check, queue: execution.tasks.queue(),
           readSession: id => readPluginTaskSession(client, id, check),
           readLiveSession: deps.getSession, modelRouteSources: deps.modelRouteSources,
+          getGhost: deps.getGhost, scheduleAutoTitle: execution.scheduleAutoTitle,
         });
         return serializeWrite(async () => {
           const result = await run();
@@ -750,6 +757,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           opened: request.callId ? permissions.begin(pluginId, request, check) : undefined,
           modelRouteSources: deps.modelRouteSources,
           readSession: id => readPluginTaskSession(client, id, check),
+          getGhost: deps.getGhost,
         });
         return serializeWrite(run);
       },

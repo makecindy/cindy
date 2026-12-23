@@ -171,7 +171,6 @@ import { BotGroupSettingsSheet } from './BotGroupSettingsSheet';
 import { MessageScrollToBottomButton } from './MessageScrollToBottomButton';
 import { BotGroupWorkArea } from './BotGroupWorkArea';
 import { botGroupActionErrorText } from './botGroupCopy';
-import { keyboardAvoidingBehaviorForPlatform } from './mobileNativeShellLayout';
 import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { useBotGroupChat } from './useBotGroupChat';
 import { useBotGroupRemoteMedia } from './useBotGroupRemoteMedia';
@@ -1783,9 +1782,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     body = <KeyboardAvoidingView
       style={styles.flex}
       enabled={Platform.OS === 'android'}
-      behavior={keyboardAvoidingBehaviorForPlatform(
-        Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web',
-      )}
+      behavior={Platform.OS === 'android' || Platform.OS === 'ios' ? 'padding' : undefined}
     >
       {floatingHeader ? null : offlineNote}
       {group.dissolvedAt || group.archived ? (
@@ -2520,7 +2517,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
     displayMessages.map((message) => ({
       clientId: message.id,
       createdAt: message.createdAt,
-      conversational: (message.kind === 'message' || message.kind === 'plan') && message.authorKind !== 'system',
+      conversational: message.kind === 'plan' || (message.kind === 'message' && message.authorKind !== 'system'),
     })),
     {
       allowDateDividers: !threadRootId,
