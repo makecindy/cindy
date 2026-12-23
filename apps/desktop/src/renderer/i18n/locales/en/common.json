@@ -4450,6 +4450,8 @@
         "modelFilterAll": "All models",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Next turn → {{target}}",
+        "nextTurnDisabledSource": "Source disabled · Switches automatically on next turn",
+        "nextTurnDisabledModel": "Model disabled · Switches automatically on next turn",
         "count": {
           "running_one": "{{count}} running",
           "running_other": "{{count}} running",
@@ -6785,6 +6787,15 @@
       "options": {
         "sidebar": "Built-In Browser",
         "external": "System Default Browser"
+      },
+      "preview": {
+        "label": "Media and files",
+        "description": "Default view for images, videos, audio, documents, spreadsheets, PDFs, diagrams, and 3D models.",
+        "ariaLabel": "Choose default view for media and files",
+        "options": {
+          "modal": "Popup preview",
+          "sidebar": "Sidebar"
+        }
       }
     },
     "streamFade": {
@@ -11491,7 +11502,19 @@
         "stars_other": "{{count}} stars",
         "textOptional": "Review text (optional)",
         "howWasIt": "How did it go?",
-        "experiencePrompt": "What did you use it for? What worked well or got in the way? (optional)",
+        "addExperience": "Add a note about your experience…",
+        "experiencePrompt": "Took me a bit to set up, but it’s easy to use now.",
+        "sharePrompt": "I used to switch between three windows for this.",
+        "uninstallPrompt": "I wanted to do it all at once, but I had to go one by one.",
+        "quick": "Rate this plugin",
+        "writeOne": "Add a note",
+        "pickStars": "Pick a star rating first",
+        "publicNote": "Text goes public after review",
+        "uninstallNote": "Submitted on uninstall. Comments on public plugins are moderated.",
+        "submitFailed": "Couldn’t submit your review.",
+        "sent": "Submitted",
+        "tabWithCount": "Reviews ({{count}})",
+        "textOnly": "Written reviews only ({{count}})",
         "submit": "Submit review",
         "update": "Update review",
         "cancel": "Cancel",
@@ -18424,6 +18447,7 @@
       "waitingForDevice": "Not sent · Will send when the other computer reconnects",
       "stopping": "Stopping…",
       "queued": "Queued",
+      "workdirMissing": "Not sent – working directory missing",
       "editingInComposer": "Editing in the input box below…",
       "moveUp": "Move earlier",
       "moveDown": "Move later",
@@ -20337,6 +20361,10 @@
       "openLink": "Open link",
       "anchorNotFound": "Heading not found",
       "openInSidebarBrowser": "Open in sidebar",
+      "openInPopupPreview": "Open in popup",
+      "openInSidebarBrowserTip": "Open in sidebar (default changeable in Settings)",
+      "sidebarPreviewSettingHint": "Set sidebar as the default for media and files in Settings",
+      "openPreviewSettings": "Open Settings",
       "openInSidebarFileBrowser": "Locate in file list",
       "openInSidebarFileBrowserFailed": "Failed to open in sidebar file browser",
       "openInSidebarFileBrowserOutsideWorkdir": "This file is outside the current session working directory and cannot be located in the sidebar file browser",
@@ -25420,6 +25448,7 @@
       "enableBotCollabDescription": "Create a dedicated collaboration session led by {{name}}, and pick a buddy or Worker to join.",
       "companionLeadDefaultTitle": "{{name}} · Collaboration",
       "companionGoalLabel": "What should we work on together?",
+      "companionGoalRequired": "Enter what you want to work on together.",
       "carrySourceContext": "Include recent chat with {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Describe the goal or assignment (leave blank to continue from recent chat with {{name}})",
       "companionGoalPlaceholderNoContext": "Describe what you want to work on together or assign…",
@@ -28919,8 +28948,10 @@
     "turnSwitch": {
       "alignment": "Switched from {{from}} to {{to}} to match the route ratio",
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
-      "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
-      "sourceDisabledCredits": "You turned off {{source}} in Smart routing; switched to another source automatically. This session is using credits",
+      "sourceDisabled": "{{source}} is disabled. Switched to another source automatically",
+      "sourceDisabledCredits": "{{source}} is disabled. Switched to another source automatically. This session is using credits",
+      "modelDisabled": "The model {{source}} is disabled. Switched to another source automatically",
+      "modelDisabledCredits": "The model {{source}} is disabled. Switched to another source automatically. This session is using credits",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Session resumed after a long break; re-selected source by route"
     },
