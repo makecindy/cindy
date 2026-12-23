@@ -176,6 +176,34 @@ describe('projectHistoryWorkLines', () => {
     expect(JSON.stringify(lines)).not.toContain('exit code 2');
   });
 
+  it('prefers explicit tool result failure state over literal error tags and keeps legacy fallback', () => {
+    const literal = 'example output with <tool_use_error> mentioned in prose';
+    for (const explicitIsError of [false, true] as const) {
+      const use = tool('Inspect', {});
+      const resultRow = { ...result(use, literal), agentMeta: { toolResultIsError: explicitIsError } };
+      const reopened = projectHistoryWorkLines([use, resultRow], false);
+      expect(reopened[0]).toMatchObject({ kind: 'tool', key: use.clientId });
+      if (explicitIsError) expect(reopened[0]).toMatchObject({ hasError: true });
+      else expect(reopened[0]).not.toHaveProperty('hasError');
+      expect(summarizeWorkPhase(reopened).failedCount).toBe(explicitIsError ? 1 : 0);
+
+      const live = projectLiveWorkPreview([{
+        kind: 'tools',
+        key: 'seg',
+        resultMap: new Map([[use.clientId, literal]]),
+        resultIsErrorMap: new Map([[use.clientId, explicitIsError]]),
+        toolCalls: [{ clientId: use.clientId, content: '', toolName: 'Inspect', toolInput: {} }],
+      }], false).activities;
+      expect(live[0]).toMatchObject({ kind: 'tool', key: use.clientId, toolResultIsError: explicitIsError });
+      expect(projectWorkTimeline(live, false).get(use.clientId)?.state)
+        .toBe(explicitIsError ? 'error' : 'completed');
+    }
+
+    const legacyUse = tool('Inspect', {});
+    const legacy = projectHistoryWorkLines([legacyUse, result(legacyUse, literal)], false);
+    expect(legacy[0]).toMatchObject({ kind: 'tool', hasError: true });
+  });
+
   it('collapses and caps a thought, and drops older lines before exceeding the window budget', () => {
     const thought = row('thinking', `first\n\n   second ${'word '.repeat(100)}`);
     const [line] = projectHistoryWorkLines([thought], true);

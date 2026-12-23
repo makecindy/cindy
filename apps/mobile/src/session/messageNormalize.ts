@@ -27,6 +27,7 @@ import {
   buildMessageToolResultPairing,
   messageNormalizeKey,
   parseMessageToolUse,
+  readExplicitToolResultIsError,
   shouldHideToolResult,
   sortMessagesByCreatedAt,
   type MessageNormalizeToolUse,
@@ -129,6 +130,7 @@ export interface NormalizedRemoteMessage {
   agentReferences?: AgentInputReference[];
   replyQuote?: ChatReplyQuote;
   secondaryBody?: string;
+  toolResultIsError?: boolean;
   voiceCall?: VoiceCallRecord;
   authorization?: Record<string, unknown>;
   systemCardData?: MobileSystemCardData;
@@ -406,6 +408,7 @@ export function normalizeRemoteMessages(
       }
       const receipt = dispatchTool ? undefined : repeatedReceipts.get(message);
       const secondaryBody = receipt ? receipt.body : toolResultContentFor(message, tool, toolResultPairing);
+      const toolResultIsError = receipt ? receipt.isError : toolResultPairing.resultIsErrorFor(message, tool);
       const projection = projectToolResult(message, tool, secondaryBody, identity.mcpToolName ?? identity.toolName);
       result.push({
         key: messageNormalizeKey(message),
@@ -415,6 +418,7 @@ export function normalizeRemoteMessages(
         label: tool.toolName || 'tool_use',
         body: interactionTool ? contentToPreview(tool.input) : tool.summary,
         secondaryBody,
+        ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
         ...(orcaDispatchEvidence && { orcaDispatchEvidence }),
         media: projection.media,
         files: projection.files,
@@ -838,6 +842,7 @@ interface ReusedToolPresentation {
   settled: boolean;
   exact: boolean;
   body?: string;
+  isError?: boolean;
   at?: string;
 }
 
@@ -887,16 +892,25 @@ function repeatedToolReceipts(rows: readonly RemoteMessage[]): Map<RemoteMessage
         && parent(next) === parent(row) && idFor(next) !== id) {
         const text = toolResultContentToPreview(next.content);
         view.settled = true;
-        if (!shouldHideToolResult(name, text)) view.body = text;
+        if (!shouldHideToolResult(name, text)) {
+          view.body = text;
+          view.isError = readExplicitToolResultIsError(next.agentMeta);
+        }
       }
     } else if (previous) {
       const view = previous.view;
-      if (!view.exact) delete view.body;
+      if (!view.exact) {
+        delete view.body;
+        delete view.isError;
+      }
       view.exact = true;
       view.settled = true;
       if (row.createdAt) view.at = row.createdAt;
       const text = toolResultContentToPreview(row.content);
-      if (!shouldHideToolResult(previous.name, text)) view.body = text;
+      if (!shouldHideToolResult(previous.name, text)) {
+        view.body = text;
+        view.isError = readExplicitToolResultIsError(row.agentMeta);
+      }
     }
   }
   return receipts;
