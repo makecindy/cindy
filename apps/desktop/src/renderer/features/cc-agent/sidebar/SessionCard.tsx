@@ -548,7 +548,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
 
   const handleClick = useCallback(
     (e: ReactMouseEvent<HTMLDivElement>) => {
-      if (isEditing) return;
+      if (isEditing || isNestedSessionRowAction(e.target, e.currentTarget)) return;
       trackPointerNavigation(e);
       onClick(session.id, {
         shiftKey: e.shiftKey,

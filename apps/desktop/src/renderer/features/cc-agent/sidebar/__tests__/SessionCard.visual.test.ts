@@ -1740,6 +1740,51 @@ describe('SessionCard visual cases', () => {
       );
 
     it.each(['text', 'list', 'card'] as const)(
+      '%s: ignores a nested interactive target while keeping the row click active',
+      (variant) => {
+        const onClick = vi.fn();
+        const { container } = renderVariant(variant, { onClick });
+        const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        const nestedAction = document.createElement('div');
+        nestedAction.setAttribute('role', 'button');
+        const nestedLabel = document.createElement('span');
+        nestedAction.append(nestedLabel);
+        row.append(nestedAction);
+
+        fireEvent.click(nestedLabel);
+        expect(onClick).not.toHaveBeenCalled();
+
+        fireEvent.click(row);
+        expect(onClick).toHaveBeenCalledTimes(1);
+        expect(onClick).toHaveBeenLastCalledWith(
+          pinnedProjectTask.id,
+          expect.objectContaining({ session: pinnedProjectTask }),
+        );
+      },
+    );
+
+    it.each(['text', 'list', 'card'] as const)(
+      '%s: keeps a prior row activation when a nested action is clicked afterward',
+      (variant) => {
+        const onClick = vi.fn();
+        const { container } = renderVariant(variant, { onClick });
+        const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        const nestedAction = document.createElement('button');
+        nestedAction.type = 'button';
+        row.append(nestedAction);
+
+        fireEvent.click(row);
+        fireEvent.click(nestedAction);
+
+        expect(onClick).toHaveBeenCalledTimes(1);
+        expect(onClick).toHaveBeenLastCalledWith(
+          pinnedProjectTask.id,
+          expect.objectContaining({ session: pinnedProjectTask }),
+        );
+      },
+    );
+
+    it.each(['text', 'list', 'card'] as const)(
       '%s: hovering project settings opened from the task menu does not show the row tooltip',
       async (variant) => {
         const { container } = renderVariant(variant);
