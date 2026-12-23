@@ -15,6 +15,7 @@ import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { playHaptic } from '@/platform/haptics';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { MobileVoiceCallBar } from '@/voice-call/MobileVoiceCallBar';
 import {
@@ -1210,6 +1211,12 @@ const EMPTY_SETTLING_BASELINE: {
   steeringClientIds: ReadonlySet<string>;
 } = { sessionId: '', queue: [], steeringSource: [], steeringClientIds: new Set() };
 
+function recoveryClientId(recovery: unknown): string | null {
+  const rec = recovery as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } } | null | undefined;
+  const clientId = rec?.kind === 'active-turn' ? rec.item?.clientId : rec?.kind === 'queue-head' ? rec.clientId : undefined;
+  return typeof clientId === 'string' && clientId.trim().length > 0 ? clientId.trim() : null;
+}
+
 function isRemoteSessionMissing(row: RemoteSession | null | undefined): boolean {
   return !row || row.pendingLocalCreation === true;
 }
@@ -1555,13 +1562,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const makerTurnRunning = useSessionMakerTurnRunning(sessionId);
   const recommendationSession = currentSession;
   const remoteSessionRunStatus = useSessionRunStatus(sessionId);
-  const readCurrentRecoveryClientId = useCallback((): string | null => {
-    const rec = inputProjection.recovery as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } } | null | undefined;
-    const rawRecoveryClientId = rec?.kind === 'active-turn' ? rec.item?.clientId : rec?.kind === 'queue-head' ? rec.clientId : undefined;
-    return typeof rawRecoveryClientId === 'string' && rawRecoveryClientId.trim().length > 0
-      ? rawRecoveryClientId.trim()
-      : null;
-  }, [inputProjection.recovery]);
+  const currentRecoveryClientId = recoveryClientId(inputProjection.recovery);
 
   const activeError = useMemo(() => {
     const message = inputProjection.error;
@@ -1570,11 +1571,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return {
       message,
       reason: inputProjection.errorReason,
-      targetClientId: inputProjection.tailRecovery?.targetClientId ?? readCurrentRecoveryClientId(),
+      targetClientId: inputProjection.tailRecovery?.targetClientId ?? currentRecoveryClientId,
       clientId: inputProjection.errorPersistId ?? (terminal?.message === message ? terminal.clientId : null),
     };
   }, [inputProjection.error, inputProjection.errorReason, inputProjection.errorPersistId, remoteSessionRunStatus.terminalError,
-    inputProjection.tailRecovery?.targetClientId, readCurrentRecoveryClientId]);
+    inputProjection.tailRecovery?.targetClientId, currentRecoveryClientId]);
   const taskUpdates = useSessionTaskUpdates(sessionId);
   const activeComposerDraftScopeKey = composerDraftScopeKey(sessionId, routeDraft);
   const preservesTeammateDraftEdits = Platform.OS === 'ios' && readRouteParam(params.resourceKind) === 'bot'
@@ -5398,21 +5399,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setSettlingQueueItems,
     settlingBaseline,
   ]);
-  const settlingRetired = useCallback(
-    (clientId: string) => confirmedUserClientIds.has(clientId)
-      || inputsThatDidNotDispatch.has(clientId),
+  const settledClientIds = useMemo(
+    () => new Set([...confirmedUserClientIds, ...inputsThatDidNotDispatch]),
     [inputsThatDidNotDispatch, confirmedUserClientIds],
   );
   useLayoutEffect(() => {
     setSettlingQueueItems((current) => {
-      const next = current.filter((item) => !settlingRetired(item.clientId));
+      const next = current.filter((item) => !settledClientIds.has(item.clientId));
       if (next.length === current.length) return current;
       for (const item of current) {
-        if (settlingRetired(item.clientId)) settlingAddedAtRef.current.delete(item.clientId);
+        if (settledClientIds.has(item.clientId)) settlingAddedAtRef.current.delete(item.clientId);
       }
       return next;
     });
-  }, [setSettlingQueueItems, settlingRetired]);
+  }, [setSettlingQueueItems, settledClientIds]);
   const derivedSettlingItems = useMemo(
     () => computeVanishedQueueItems({
       previous: settlingBaseline.queue,
@@ -5432,10 +5432,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   const settlingItemsForRender = useMemo(
     () => mergeSettlingItems(
-      settlingQueueItems.filter((item) => !settlingRetired(item.clientId)),
+      settlingQueueItems.filter((item) => !settledClientIds.has(item.clientId)),
       derivedSettlingItems,
     ),
-    [derivedSettlingItems, settlingQueueItems, settlingRetired],
+    [derivedSettlingItems, settlingQueueItems, settledClientIds],
   );
 
   useEffect(() => {
@@ -9796,7 +9796,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const confirmedRecoveryClientId = (
       typeof capturedRecoveryClientId === 'string' || capturedRecoveryClientId === null
         ? capturedRecoveryClientId
-        : readCurrentRecoveryClientId()
+        : currentRecoveryClientId
     ) ?? undefined;
     invalidateHistoryRecoveryNavigation();
     const expectedTailRecoveryId = capturedRecoveryClientId === undefined ? inputProjection.tailRecovery?.id : capturedTailRecoveryId;
@@ -10498,7 +10498,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       cancelled = true;
     };
   }, [appStateActive, connectionEpoch, contextSheetOpen, contextSheetView, creationBlocksReads, deviceId, maker, remoteHistoryAvailable, sessionId]));
-  const runGoalAction = useCallback(async (
+  const runGoalAction = async (
     action: () => Promise<void>,
     optimistic?: MobileGoalStatusPayload | null,
   ) => {
@@ -10524,8 +10524,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       setGoalBusy(false);
     }
-  }, [goalBusy, goalStatus, maker, sessionId]);
-  const handleSetGoal = useCallback((input: { objective: string; limits?: MobileGoalLimitsInput }) => {
+  };
+  const handleSetGoal = useStableCallback((input: { objective: string; limits?: MobileGoalLimitsInput }) => {
     void (async () => {
       if (goalBusy) return;
       setGoalBusy(true);
@@ -10558,22 +10558,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         setGoalBusy(false);
       }
     })();
-  }, [goalBusy, goalStatus, maker, requestMessageListFollowLatest, router, sessionId, setComposerDraft, t]);
-  const handlePauseGoal = useCallback(() => {
+  });
+  const handlePauseGoal = useStableCallback(() => {
     void runGoalAction(
       () => maker.goal.pause(sessionId),
       goalStatus ? { ...goalStatus, status: 'paused' } : undefined,
     );
-  }, [goalStatus, maker, runGoalAction, sessionId]);
-  const handleResumeGoal = useCallback(() => {
+  });
+  const handleResumeGoal = useStableCallback(() => {
     void runGoalAction(
       () => maker.goal.resume(sessionId),
       goalStatus ? { ...goalStatus, status: 'active' } : undefined,
     );
-  }, [goalStatus, maker, runGoalAction, sessionId]);
-  const handleClearGoal = useCallback(() => {
+  });
+  const handleClearGoal = useStableCallback(() => {
     void runGoalAction(() => maker.goal.clear(sessionId), null);
-  }, [maker, runGoalAction, sessionId]);
+  });
 
   const showRemoteModelWindowUnsupported = useCallback((
     targetContextWindow: number | undefined,
@@ -11025,10 +11025,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [boundByokEngines, canUseRemoteSessionControls, controlBusy, currentSession, deviceId, maker, noteSafetyRefusalModelSwitched, pluginEngineSwitchEligible,
     currentPluginEngineIsRemote, pluginEngineTask, requestPostSettleModelSync, runControlAction, sessionAgentSwitchSupported, sessionId, showTransientNotice, t]);
-  const refreshSessionPluginEngines = useCallback(() => {
+  const refreshSessionPluginEngines = useStableCallback(() => {
     pluginEngines.refresh();
     remotePluginEngines.refresh();
-  }, [pluginEngines.refresh, remotePluginEngines.refresh]);
+  });
   const composerPluginEngineOptions = useMemo(() => {
     if (!pluginEngineSwitchEligible && !pluginEngineTask) return undefined;
     if (!currentSession || allSessionPluginEngines.length === 0) return undefined;
@@ -11818,7 +11818,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const accountGeneration = auth.accountGeneration;
     try {
       updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
-      const capturedRecoveryClientId = readCurrentRecoveryClientId();
+      const capturedRecoveryClientId = currentRecoveryClientId;
       const capturedTailRecoveryId = inputProjection.tailRecovery?.id;
       const applied = offer.agentKind === 'acp'
         ? await selectComposerPluginEngine({
@@ -11858,7 +11858,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         await continueTailBanner();
       } else if (inputProjection.errorRetryText) {
         retryQueueErrorWithRecovery(
-          capturedRecoveryClientId ?? readCurrentRecoveryClientId(),
+          capturedRecoveryClientId ?? currentRecoveryClientId,
           capturedTailRecoveryId ?? inputProjection.tailRecovery?.id,
         );
       } else if (canContinueError) {
@@ -11868,7 +11868,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       switchOfferApplyingRef.current = false;
       if (source === 'tail') setTailBannerBusy(false);
     }
-  }, [currentSession, canConfigureSessionModel, controlBusy, updateSafetyRefusalEpisode, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
+  }, [currentSession, canConfigureSessionModel, controlBusy, updateSafetyRefusalEpisode, currentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
     auth.accountGeneration, switchOfferScope, tailBannerBusy,
     continueTailBanner, inputProjection.errorRetryText, inputProjection.tailRecovery?.id, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
   const stagedSafetySelectionKey = activeSessionModelGroupBinding?.pendingSwitch
@@ -11901,7 +11901,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (active.surface === 'live') {
       if (inputProjection.errorRetryText) {
         retryQueueErrorWithRecovery(
-          pending.capturedRecoveryClientId ?? readCurrentRecoveryClientId(),
+          pending.capturedRecoveryClientId ?? currentRecoveryClientId,
           pending.capturedTailRecoveryId ?? inputProjection.tailRecovery?.id,
         );
       } else if (canContinueError) {
@@ -11918,7 +11918,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     continueTailBanner,
     inputProjection.errorRetryText,
     inputProjection.tailRecovery?.id,
-    readCurrentRecoveryClientId,
+    currentRecoveryClientId,
     retryQueueErrorWithRecovery,
     canContinueError,
     continueQueueError,
@@ -11965,7 +11965,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     triggerPendingSafetySwitchRetry,
     updateSafetyRefusalEpisode,
   ]);
-  const openSafetySwitchModelPicker = useCallback((source: 'queue' | 'tail') => {
+  const openSafetySwitchModelPicker = useStableCallback((source: 'queue' | 'tail') => {
     const active = activeSafetyRefusalRef.current;
     if (!sessionId || !active || !canConfigureSessionModel) return;
     updateSafetyRefusalEpisode((prev) =>
@@ -11973,21 +11973,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         sessionId,
         active,
         fallbackRefusedCanonicalModel: sessionPersistedSafetyCanonicalModelRef.current,
-        capturedRecoveryClientId: source === 'queue' ? readCurrentRecoveryClientId() : null,
+        capturedRecoveryClientId: source === 'queue' ? currentRecoveryClientId : null,
         capturedTailRecoveryId: source === 'queue' ? inputProjection.tailRecovery?.id : undefined,
       }),
     );
     setModelSheetAgentKind(agentSwitchIntent?.targetAgentKind ?? sessionAgentKind);
     setModelSheetOpen(true);
-  }, [
-    sessionId,
-    canConfigureSessionModel,
-    updateSafetyRefusalEpisode,
-    readCurrentRecoveryClientId,
-    inputProjection.tailRecovery?.id,
-    agentSwitchIntent?.targetAgentKind,
-    sessionAgentKind,
-  ]);
+  });
   const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => {
     const model = formatHostModelGroupSwitchOfferModel(
       offer,
