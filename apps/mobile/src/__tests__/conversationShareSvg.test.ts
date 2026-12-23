@@ -35,6 +35,62 @@ const colors = {
 };
 
 describe("ConversationShareSvg", () => {
+  it.each([true, false])(
+    "keeps unjoined emoji together while budgeting each glyph (Intl.Segmenter: %s)",
+    (native) => {
+      if (!native) {
+        vi.stubGlobal("Intl", Object.create(Intl, { Segmenter: { value: undefined } }));
+      }
+      try {
+        const pair = "😀\u200D😀";
+        const body = pair.repeat(25);
+        const expected = [pair.repeat(8), pair.repeat(8), pair.repeat(8), pair];
+        expect(wrapSvgText(body, 263, 15)).toEqual(expected);
+        for (const content of [body, "`" + body + "`"]) {
+          const rich = layoutConversationShareRichBody(
+            { clientId: "m", kind: "assistant", body: content },
+            colors,
+            0,
+            0,
+            typeScale.bodyLarge * 17.3,
+          );
+          expect(rich.textBlocks.flatMap((block) => block.lines)).toEqual(expected);
+        }
+        expect(conservativeArialGlyphWidthEm("👩‍💻")).toBe(1);
+        expect(conservativeArialGlyphWidthEm("😀\u200D😀\u200D😀")).toBe(3);
+        expect(conservativeArialGlyphWidthEm("😀\u200D")).toBe(1);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each([["கௌ", 3], ["😀\u200D😀", 2]] as const)(
+    "fits the entire %s grapheme in narrow header and body cells",
+    (cluster, units) => {
+      const row = (value: string) => "|" + (value + "|").repeat(30);
+      const rich = layoutConversationShareRichBody(
+        {
+          clientId: "m",
+          kind: "assistant",
+          body: [row(cluster), row("---"), row(cluster)].join("\n"),
+        },
+        colors,
+        20,
+        0,
+        240,
+      );
+      expect(rich.textBlocks).toHaveLength(60);
+      for (const [index, block] of rich.textBlocks.entries()) {
+        const cell = rich.rectangles[index]!;
+        expect(block.lines).toEqual([cluster]);
+        expect(block.fontSize).toBeGreaterThan(0);
+        const advance = units * block.fontSize * (index < 30 ? 1.08 : 1);
+        expect(block.x + advance).toBeLessThanOrEqual(cell.x + cell.width - 1 + 0.001);
+      }
+    },
+  );
+
   it.each(["1️⃣", "#\u20e3", "W\u0302"])(
     "measures the full width of %s when wrapping repeated graphemes",
     (cluster) => {
