@@ -1,7 +1,6 @@
 appId: ${APP_ID}
 ---
 - runFlow: login_mock_no_clear.yaml
-# 设备详情从左侧菜单的设备管理进入；标题下拉只负责筛选。
 - tapOn:
     id: "home.chromeMenu"
 - tapOn:
@@ -16,63 +15,8 @@ appId: ${APP_ID}
     visible:
       id: "deviceInformation.screen"
     timeout: 15000
-- scrollUntilVisible:
-    element:
-      id: "deviceInformation.tasks"
-    direction: DOWN
 - tapOn:
-    id: "deviceInformation.tasks"
-- extendedWaitUntil:
-    visible:
-      id: "deviceDetail.screen"
-    timeout: 15000
-- assertVisible:
-    id: "deviceDetail.toolbarActions"
+    id: "deviceInformation.back"
 - tapOn:
-    id: "deviceDetail.filtersToggleButton"
-- assertVisible:
-    id: "deviceDetail.statusFilter.active"
-- assertVisible:
-    id: "deviceDetail.statusFilter.archived"
-- assertVisible:
-    id: "deviceDetail.statusFilter.all"
-- takeScreenshot:
-    path: visual-device-detail-filters
-- tapOn:
-    id: "deviceDetail.statusFilter.automation"
-- extendedWaitUntil:
-    visible:
-      id: "deviceDetail.automationGroupRow"
-    timeout: 10000
-- tapOn:
-    id: "deviceDetail.automationGroupRow"
-- assertVisible:
-    id: "deviceDetail.automationGroupChildren"
-- assertVisible:
-    id: "deviceDetail.automationGroupChild"
-- takeScreenshot:
-    path: visual-device-detail-automation-group
-- tapOn:
-    id: "deviceDetail.statusFilter.active"
-- extendedWaitUntil:
-    visible:
-      id: "deviceDetail.sessionRow"
-    timeout: 10000
-- longPressOn:
-    id: "deviceDetail.sessionRow"
-- assertVisible:
-    id: "deviceDetail.selectionBar"
-- assertVisible:
-    id: "deviceDetail.selectionHeaderActions"
-- assertVisible:
-    id: "deviceDetail.bulkPrimaryActions"
-- assertVisible:
-    id: "deviceDetail.bulkDangerActions"
-- tapOn:
-    id: "deviceDetail.bulkArchiveButton"
-- assertVisible:
-    id: "deviceDetail.bulkConfirmCard"
-- assertVisible:
-    id: "deviceDetail.bulkConfirmActions"
-- takeScreenshot:
-    path: visual-device-detail-selection
+    id: "deviceManagement.back"
+- runFlow: project_list_controls.yaml
