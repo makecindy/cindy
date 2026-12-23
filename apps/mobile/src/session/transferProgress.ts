@@ -14,7 +14,7 @@ export function createTransferProgressMeter(
   return (loaded: number, total: number): TransferProgress => {
     const at = now();
     const last = samples[samples.length - 1];
-    if (last && loaded < last.loaded) samples = [];
+    if (last && (loaded < last.loaded || at - last.at > windowMs)) samples = [];
     samples.push({ at, loaded });
     while (samples.length > 2 && at - samples[1].at >= windowMs)
       samples.shift();
@@ -42,5 +42,6 @@ export function transferPercent(
 export function formatTransferProgress(progress: TransferProgress): string {
   const percent = `${transferPercent(progress)}%`;
   if (progress.bytesPerSecond === null) return percent;
-  return `${percent} · ${formatByteSize(Math.round(progress.bytesPerSecond))}/s`;
+  const speed = formatByteSize(Math.round(progress.bytesPerSecond));
+  return speed ? `${percent} · ${speed}/s` : percent;
 }

@@ -62,7 +62,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     parseGoalCommand, parseMobileDesktopCommand,
     firstMessageRef: { current: text }, slashCommands: [], pendingGoalSkillRef: { current: null as string | null },
     creatingRef: { current: false }, mainCheckoutBusyRef: { current: false }, voiceIsBusy: false, attachmentsRef: { current: [] as unknown[] }, pendingUploads: [] as unknown[],
-    createMessageSession: vi.fn(), createGoalSession: vi.fn(),
+    createMessageSession: vi.fn(), createGoalSession: vi.fn(), hasAttachmentInput: vi.fn(() => false),
     setError: vi.fn(), setGoalError: vi.fn(), setContextSheetView: vi.fn(), setContextSheetOpen: vi.fn(), t: (key: string) => key,
     leaveForeignOutboxRecovery: () => false, goalBusy: false, runtimePendingRef: { current: false },
     selectedDeviceId: 'host', selectedDeviceName: 'Host', selectedDeviceRef: { current: 'host' },
@@ -81,7 +81,8 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
       goal: { set: vi.fn(async () => {}) }, getSession: vi.fn(async () => ({ id: 'new-goal-task', title: 'Goal task' })) },
     collabDraft: null, remoteSessionStore: { upsertDeviceSession: noop, setPendingTitlePreview: noop },
     isDefaultDraftSessionTitle: () => false, waitForPendingUploads: noop,
-    setAttachments: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop, composerAnnotationsRef: { current: null },
+    setAttachments: vi.fn(), setMediaAssetAttachments: noop, setAttachmentPreviews: noop, composerAnnotationsRef: { current: null },
+    discardMobileUploadedAttachment: vi.fn(),
     patchDraft: vi.fn(), router: { replace: vi.fn() }, humanizeRemoteError,
     navigation: { isFocused: () => true }, replaceCreatedSessionRoute,
     modelGroupDraftEffort: null,
@@ -99,8 +100,9 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     confirmAgentUnauthenticated: vi.fn(async () => ({ unauthenticated: false, fresh: null })),
   };
   overrides(bindings);
-  bindings.createGoalSession = vi.fn(goalCreate(bindings));
-  return { bindings, run: newCreate(bindings) as () => Promise<void> };
+  const submitGoal = vi.fn(goalCreate(bindings) as (input: { objective: string }) => Promise<void>);
+  bindings.createGoalSession = submitGoal;
+  return { bindings, run: newCreate(bindings) as () => Promise<void>, submitGoal };
 }
 
 function existingHarness(args = 'target') {
@@ -294,6 +296,63 @@ describe('new task /goal page callback', () => {
     expect(h.bindings.firstMessageRef.current).toBe('/goal target');
     expect(h.bindings.setError).toHaveBeenCalledWith('session.screen.goalCommandAttachments');
     expect(h.bindings.maker.createSession).not.toHaveBeenCalled();
+  });
+  it('keeps the first-message draft and its ready attachment when the Goal sheet submits', async () => {
+    const h = newHarness('Ordinary draft');
+    const draft = { id: 'draft-file', name: 'draft.txt', category: 'file' };
+    h.bindings.attachmentsRef.current = [draft];
+
+    await h.submitGoal({ objective: 'Separate goal' });
+
+    expect(h.bindings.discardMobileUploadedAttachment).not.toHaveBeenCalled();
+    expect(h.bindings.maker.createSession).not.toHaveBeenCalled();
+    expect(h.bindings.maker.goal.set).not.toHaveBeenCalled();
+    expect(h.bindings.setGoalError).toHaveBeenLastCalledWith('session.screen.goalCommandAttachments');
+    expect(h.bindings.setAttachments).not.toHaveBeenCalled();
+    expect(h.bindings.patchDraft).not.toHaveBeenCalled();
+    expect(h.bindings.router.replace).not.toHaveBeenCalled();
+    expect(h.bindings.attachmentsRef.current).toEqual([draft]);
+    expect(h.bindings.firstMessageRef.current).toBe('Ordinary draft');
+
+    h.bindings.attachmentsRef.current = [];
+    await h.submitGoal({ objective: 'Separate goal' });
+
+    expect(h.bindings.maker.createSession).toHaveBeenCalledOnce();
+    expect(h.bindings.maker.goal.set).toHaveBeenCalledExactlyOnceWith({ sessionId: 'new-goal-task', objective: 'Separate goal' });
+    expect(h.bindings.discardMobileUploadedAttachment).not.toHaveBeenCalled();
+  });
+  it('keeps the Goal sheet from creating a task while the latest attachment input is still pending', async () => {
+    const h = newHarness('Ordinary draft');
+    h.bindings.hasAttachmentInput.mockReturnValue(true);
+
+    await h.submitGoal({ objective: 'Separate goal' });
+
+    expect(h.bindings.maker.createSession).not.toHaveBeenCalled();
+    expect(h.bindings.waitForPendingUploads).not.toHaveBeenCalled();
+    expect(h.bindings.setGoalError).toHaveBeenLastCalledWith('session.screen.goalCommandAttachments');
+    expect(h.bindings.firstMessageRef.current).toBe('Ordinary draft');
+  });
+  it('creates a text-only Goal once for two quick form submissions', async () => {
+    const h = newHarness('Ordinary draft');
+    const first = h.submitGoal({ objective: 'Intentional goal' });
+    const repeated = h.submitGoal({ objective: 'Intentional goal' });
+    await Promise.all([first, repeated]);
+
+    expect(h.bindings.maker.createSession).toHaveBeenCalledOnce();
+    expect(h.bindings.maker.goal.set).toHaveBeenCalledExactlyOnceWith({ sessionId: 'new-goal-task', objective: 'Intentional goal' });
+    expect(h.bindings.discardMobileUploadedAttachment).not.toHaveBeenCalled();
+    expect(h.bindings.router.replace).toHaveBeenCalledOnce();
+  });
+  it('keeps /goal from sending while native attachment input precedes a visible upload', async () => {
+    const h = newHarness();
+    h.bindings.hasAttachmentInput.mockReturnValue(true);
+
+    await h.run();
+
+    expect(h.bindings.setError).toHaveBeenLastCalledWith('session.screen.goalCommandAttachments');
+    expect(h.submitGoal).not.toHaveBeenCalled();
+    expect(h.bindings.setContextSheetOpen).not.toHaveBeenCalled();
+    expect(h.bindings.firstMessageRef.current).toBe('/goal target');
   });
   it('preserves an explicit same-name Skill selection', async () => {
     const h = newHarness(); h.bindings.pendingGoalSkillRef.current = 'goal'; await h.run();

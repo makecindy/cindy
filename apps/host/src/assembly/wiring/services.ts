@@ -74,6 +74,7 @@ import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeO
 import { hostWindowKey } from '../wave4-contribution-live.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
+import { taskBindingOwners, type TaskBindingSources } from '../task-bindings.js';
 import type { HostPluginWindowPrompts } from '../../agent/wave4/pluginConfirmationsCore.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
 import type { createHostModelAccess } from '../../agent/model-access.js';
@@ -756,7 +757,7 @@ export function batchOneSources(s: BatchSource, source: {
   };
 }
 
-export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & SetupTransferServices & {
+export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & SetupTransferServices & TaskBindingSources & {
   readonly hostSessionStop?: {
     readonly busy?: {
       readonly forArchive?: (sessionId: string) => boolean;
@@ -786,6 +787,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     s.eventHub.publish({ ...event, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
   };
   const getMaker = () => { check(); return graph?.maker ?? missing(); };
+  const taskBindings = taskBindingOwners(s, check);
   const model = graph && { userDataDir: profileDir, getMaker, providerConfig: source.config,
     gateway: s.currentGateway(), auxiliary: source.auxiliary, logger: s.hostLog };
   const busy = (id: string) => queue.isTurnRunning(id) || queue.hasPendingQueuedWork(id)
@@ -803,6 +805,15 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       if (ids.length) publish({ type: 'message_deleted', sessionId: session.id, clientId: ids[0], clientIds: ids });
     },
   };
+  const setupSources = hostSetupExecutionSources(s, {
+    maker: () => { check(); return graph?.maker; },
+    managedRoots: () => {
+      check();
+      if (plugins !== s.plugins) missing();
+      return plugins?.manager.managedRootDirs() ?? [];
+    },
+    prepare: () => { check(); return graph?.ensureSharedGlobalSkills(); },
+  });
   function original() {
     check();
     if (!telegram || s.telegram !== telegram) missing();
@@ -819,19 +830,17 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
     setupLink: source.setupLink,
-    setupExecution: createSetupHostExecution({ ...hostSetupExecutionSources(s, {
-      maker: () => { check(); return graph?.maker; },
-      managedRoots: () => {
-        check();
-        if (plugins !== s.plugins) missing();
-        return plugins?.manager.managedRootDirs() ?? [];
-      },
-      prepare: () => { check(); return graph?.ensureSharedGlobalSkills(); },
-    }), transfer: hostSetupTransfer(s, () => source.config), ownerSettingsGroups: execution => hostSetupOwnerSettingsGroups(execution,
-      { memory: s.hostMemorySettings, auxiliary: source.auxiliary }) }),
+    setupPreviewSkills: wanted => setupSources.previewSkills(wanted),
+    setupExecution: createSetupHostExecution({
+      ...setupSources,
+      transfer: hostSetupTransfer(s, () => source.config),
+      ownerSettingsGroups: execution => hostSetupOwnerSettingsGroups(execution,
+        { memory: s.hostMemorySettings, auxiliary: source.auxiliary }),
+    }),
     taskLink: source.taskLink, taskVersion: () => s.layout.version,
     drainTaskHistories() { check(); return queue.drainHistories(); },
-    taskArrival: taskArrival(queue, check, readHostDeviceName),
+    taskArrival: taskArrival(queue, check, readHostDeviceName, taskBindings),
+    taskBindings,
     taskTurns: taskTurns(queue, () => { check(); return graph?.maker; }),
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,

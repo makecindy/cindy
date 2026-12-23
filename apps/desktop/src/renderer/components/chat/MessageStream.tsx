@@ -2428,6 +2428,14 @@ export function buildMessageStreamRenderProjection({
   if (historyView && historySnapshot?.ready) {
     const buildHistory = (): RenderProjection => {
       const results = new Map<string, string>();
+      const sourceIds = (item: RenderItem): readonly string[] =>
+        item.type === 'message'
+          ? [item.message.clientId]
+          : item.type === 'tool_segment'
+            ? item.toolCalls.map((tool) => tool.clientId)
+            : item.type === 'agent_task' && item.toolCall
+              ? [item.toolCall.clientId]
+              : [];
       let orderedOverlayTail: HistoryChatMessage | undefined;
       const liveAnsweredAskByClientId = new Map<string, HistoryChatMessage>();
       const liveAnsweredAskByRequestId = new Map<string, HistoryChatMessage>();
@@ -2456,7 +2464,7 @@ export function buildMessageStreamRenderProjection({
           (row.isPendingPersist === true ||
             !!row.blockedByGhost ||
             !!row.localSendPrecedingClientIds),
-        build: (rows, _streaming, historyArtifacts) => {
+        build: (rows, _streaming, historyArtifacts, partialWorkBySourceId) => {
           const overlaidRows = liveAnsweredAskByClientId.size > 0
             ? rows.map((row) => {
                 if (row.role !== 'ask_user' || row.askUserStatus !== 'expired') return row;
@@ -2482,7 +2490,19 @@ export function buildMessageStreamRenderProjection({
             historyArtifacts,
           });
           for (const [key, value] of chunk.singleResultMap) results.set(key, value);
-          return groupWorkRuns(chunk.items, isSessionStreaming);
+          if (!partialWorkBySourceId.size) return groupWorkRuns(chunk.items, isSessionStreaming);
+          const rangeEnds = new Map<RenderItem, number>();
+          const seenRanges = new Set<string>();
+          for (let index = chunk.items.length - 1; index >= 0; index--) {
+            const item = chunk.items[index];
+            for (const id of sourceIds(item)) {
+              const range = partialWorkBySourceId.get(id);
+              if (!range || seenRanges.has(range.key)) continue;
+              seenRanges.add(range.key);
+              rangeEnds.set(item, Math.max(rangeEnds.get(item) ?? range.endedAtMs, range.endedAtMs));
+            }
+          }
+          return groupWorkRuns(chunk.items, isSessionStreaming, rangeEnds);
         },
         structure: {
           placeholder: (summary) => ({
@@ -2496,14 +2516,7 @@ export function buildMessageStreamRenderProjection({
             isStreaming: summary.isStreaming,
           }),
           children: (item) => (item.type === 'work_group' ? item.children : undefined),
-          sourceIds: (item) =>
-            item.type === 'message'
-              ? [item.message.clientId]
-              : item.type === 'tool_segment'
-                ? item.toolCalls.map((tool) => tool.clientId)
-                : item.type === 'agent_task' && item.toolCall
-                  ? [item.toolCall.clientId]
-                  : [],
+          sourceIds,
           rebuild: (item, children, deferred) => {
             if (item.type !== 'work_group') return item;
             const nextChildren = children as WorkGroupChildItem[];
@@ -2754,7 +2767,7 @@ export function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; se
   );
 }
 
-function ShareableToolMedia({
+const ShareableToolMedia = memo(function ShareableToolMedia({
   shareId,
   renderItemKey,
   items,
@@ -2786,7 +2799,7 @@ function ShareableToolMedia({
       )) : <ToolMediaList items={items} sessionId={sessionId} />}
     </div>
   );
-}
+});
 
 function renderWorkGroupChild(
   item: Exclude<WorkChildItem, ToolSegmentRenderItem>,
@@ -3029,6 +3042,7 @@ function sameGalleryImage(
     a.scope === b.scope &&
     a.target === b.target &&
     a.name === b.name &&
+    a.caption === b.caption &&
     a.occurrence?.section === b.occurrence?.section &&
     a.occurrence?.index === b.occurrence?.index &&
     (a.workspace === b.workspace ||

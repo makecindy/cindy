@@ -106,6 +106,8 @@ export interface McpToolApprovalContext {
   serverName: string;
   toolName?: string;
   toolParams?: unknown;
+  sessionId?: string;
+  toolUseId?: string;
 }
 
 export type McpToolApprovalPolicy =
@@ -144,6 +146,7 @@ export interface PiExtraSpawnConfig {
     token: string;
     servers: PiMcpServerRef[];
     botMemoryFacade?: boolean;
+    directGhostCall?: boolean;
   } | null;
   mcpEnv?: Record<string, string>;
   disposeSessionCtx?: () => void;
@@ -922,6 +925,7 @@ export interface AgentDeps {
   makerMemory?: MakerMemoryManager;
 
   getGhostRosterPrompt?: (ctx: { workingDir?: string }) => string;
+  getGhostRosterSnapshot?: (ctx: { workingDir?: string }) => { prompt: string; visibleCount: number | null };
 
   getMcpToolApprovalPolicy?: (context: McpToolApprovalContext) => McpToolApprovalPolicy;
   getMcpToolApprovalEvidence?: (context: McpToolApprovalContext) => unknown;
@@ -953,7 +957,7 @@ export interface AgentDeps {
   }) => void;
 
   armCodexStreamFallback?: (sessionId: string, threadId: string, turnId: string) => (() => void) | undefined;
-  getCodexBudgetRequestId?: (sessionId: string, threadId: string, turnId: string) => string | undefined;
+  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true } | undefined;
   hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 
@@ -991,6 +995,8 @@ export interface AgentDeps {
 
   claudeHooks?: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
 
+  claudeCommandGate?: ClaudeCommandGateAdapter;
+
   toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
   nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
 
@@ -1016,6 +1022,22 @@ export interface AgentDeps {
     providerId?: string | null;
     model: string;
   }) => Promise<RemoteClaudeRoute | null>;
+}
+
+export interface ClaudeQueryCommandGateBinding {
+  readonly hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
+  releaseTool(toolUseId: string, reason: string): void;
+  releaseScope(
+    reason: string,
+    options?: { mainThreadOnly?: boolean; subagentId?: string },
+  ): void;
+}
+
+export interface ClaudeCommandGateAdapter {
+  bindQuery(scope: {
+    readonly scopeId: string;
+    readonly signal: AbortSignal;
+  }): ClaudeQueryCommandGateBinding;
 }
 
 export interface RemoteClaudeRoute {
@@ -1306,7 +1328,12 @@ export interface StartSessionOptions {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
-  }) => 'standard' | 'priority' | { priceVariant?: 'standard' | 'priority'; model?: string } | undefined;
+  }) =>
+    | 'standard'
+    | 'priority'
+    | { priceVariant?: 'standard' | 'priority'; model?: string; requestedAt?: number }
+    | undefined;
+  resolveRequestStartedAt?: (messageId: string) => number | undefined;
   thinkingEnabled?: boolean;
   userPrompt?: string;
   pluginEngineBriefing?: string;

@@ -25,6 +25,8 @@ import {
   PLUGIN_ENGINES_INVOKE,
   PLUGIN_ENGINES_PUSH,
   isPureHostRoutedPluginEngine,
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
   pluginEngineProviderId,
   isPluginEngineEffort,
   type PluginEnginePermissionMode,
@@ -35,8 +37,9 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
+import { getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
 
-function engineModels(harness: PluginHarness): PluginEngineView['models'] {
+function engineModels(harness: PluginHarness, key = harness.key): PluginEngineView['models'] {
   if (harness.models?.length) {
     return harness.models.map((model) => ({
       id: model.id,
@@ -47,7 +50,10 @@ function engineModels(harness: PluginHarness): PluginEngineView['models'] {
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
     }));
   }
-  return getCachedPluginHarnessModels(harness.key).map((model) => ({
+  const cached = harness.accounts?.methods.length && accountProvidersAccess
+    ? accountProvidersAccess.models(pluginEngineProviderId(key))
+    : getCachedPluginHarnessModels(harness.key);
+  return cached.map((model) => ({
     id: model.id,
     displayName: model.displayName,
     ...(model.description ? { description: model.description } : {}),
@@ -56,8 +62,8 @@ function engineModels(harness: PluginHarness): PluginEngineView['models'] {
   }));
 }
 
-export function pluginEngineModelsOf(harness: PluginHarness): PluginEngineView['models'] {
-  return engineModels(harness);
+export function pluginEngineModelsOf(harness: PluginHarness, key = harness.key): PluginEngineView['models'] {
+  return engineModels(harness, key);
 }
 
 function withoutSettingsDetails(view: PluginEngineView): PluginEngineView {
@@ -129,6 +135,7 @@ let settingsAccess: PluginEngineSettingsAccess | null = null;
 
 export interface PluginEngineAccountProvidersAccess {
   list(engineKey: string): Array<{ suffix: string; identity?: string }>;
+  models(providerId: string, pending?: Promise<unknown>[]): PluginEngineView['models'];
   onChange(listener: () => void): () => void;
 }
 let accountProvidersAccess: PluginEngineAccountProvidersAccess | null = null;
@@ -155,7 +162,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     iconDataUrl: harness.iconDataUrl,
   };
   const iconDataUrl = pluginEngineProviderIconDataUrl(branding);
-  const listed = engineModels(harness).map(model => {
+  const listed = engineModels(harness, key).map(model => {
     const effort = settings.modelEfforts?.[model.id];
     return effort && model.efforts?.includes(effort)
       ? { ...model, defaultEffort: effort, declaredDefaultEffort: model.defaultEffort ?? null }
@@ -238,6 +245,41 @@ function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
 
 export function listPluginEngineViews(): PluginEngineView[] {
   return getPluginHarnessRegistry().list().flatMap((harness) => [toView(harness), ...separateProviderViews(harness)]);
+}
+
+export function refreshPluginEngineModelsForAdmission(providerId: string | null | undefined): Promise<void> | undefined {
+  const key = pluginEngineKeyFromProviderId(providerId);
+  const accounts = accountProvidersAccess;
+  if (!key || !accounts || pluginEngineHostProviderIdFromProviderId(providerId)) return;
+  const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
+  const harness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
+  if (!harness?.accounts?.methods.length || harness.models?.length || harness.availability.state === 'unavailable') return;
+  const owner = getDataOwnerLifetime();
+  const pending: Promise<unknown>[] = [];
+  accounts.models(pluginEngineProviderId(key), pending);
+  if (!pending.length) return;
+  return Promise.all(pending).then(() => {
+    if (owner !== getDataOwnerLifetime() || isAppSessionBoundaryPending() || accounts !== accountProvidersAccess) {
+      throwIpcError('PERMISSION_DENIED', 'The account changed while checking plugin engine models');
+    }
+  });
+}
+
+function refreshListedPluginEngines(engines: readonly PluginEngineView[]): Promise<PluginEngineView[]> | undefined {
+  const pending = engines.filter(engine => engine.accounts && !engine.boundByokModels)
+    .map(engine => refreshPluginEngineModelsForAdmission(engine.providerId))
+    .filter(Boolean);
+  return pending.length ? Promise.all(pending).then(() => listPluginEngineViews()) : undefined;
+}
+
+export async function listPluginEngineViewsForAdmission(providerId?: string | null): Promise<PluginEngineView[]> {
+  if (providerId === undefined) {
+    const engines = listPluginEngineViews();
+    return refreshListedPluginEngines(engines) ?? engines;
+  }
+  const refresh = refreshPluginEngineModelsForAdmission(providerId);
+  if (refresh) await refresh;
+  return listPluginEngineViews();
 }
 
 function withReportedModelDetails(view: PluginEngineView): PluginEngineView {
@@ -371,14 +413,32 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   remoteUseAccess = opts.remoteUse ?? null;
   settingsAccess = opts.settings ?? null;
   accountProvidersAccess = opts.accountProviders ?? null;
+  let lastWindowPayload = '';
+  let lastPayload = '';
+  let lastRemotePayload = JSON.stringify(remotePluginEngineViews(listPluginEngineViews(), true));
   opts.handle(PLUGIN_ENGINES_INVOKE.LIST, (event, input) => {
     if (remote()) {
       const omitIcons = input && typeof input === 'object' && !Array.isArray(input)
         && (input as { includeIcons?: unknown }).includeIcons === false;
-      return remotePluginEngineViews(listPluginEngineViews(), !omitIcons);
+      const engines = listPluginEngineViews();
+      if (omitIcons) {
+        const pending = refreshListedPluginEngines(engines);
+        if (pending) return pending.then(updated => remotePluginEngineViews(updated, false));
+      }
+      const views = remotePluginEngineViews(engines, true);
+      if (lastRemotePayload && JSON.stringify(views) !== lastRemotePayload) {
+        lastPayload = '';
+        lastRemotePayload = '';
+      }
+      return omitIcons ? remotePluginEngineViews(engines, false) : views;
     }
     opts.assertTrusted(event);
-    return listPluginEngineViewsWithDetails();
+    const views = listPluginEngineViewsWithDetails();
+    if (lastWindowPayload && JSON.stringify(views) !== lastWindowPayload) {
+      lastPayload = '';
+      lastWindowPayload = '';
+    }
+    return views;
   });
   opts.handle(PLUGIN_ENGINES_INVOKE.REFRESH, (event, targetGhostId) => {
     if (remote()) {
@@ -441,17 +501,24 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
     }
     const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
-    const harness = getPluginHarnessRegistry().list().find((item) => item.key === engineKey);
+    if (patch.models?.disabled || patch.modelEffort?.effort) {
+      const refresh = refreshPluginEngineModelsForAdmission(pluginEngineProviderId(key));
+      if (refresh) await refresh;
+      if (settingsAccess !== access || (ownerStamp && !opts.isCurrentOwner?.(ownerStamp))) {
+        throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
+      }
+    }
+    const harness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
     const sets = typeof patch.name === 'string' || patch.hidden === true || patch.suspended === true
       || patch.models?.disabled === true || Boolean(patch.modelEffort?.effort);
     if (sets && !harness) throwIpcError('NOT_FOUND', 'The plugin that provides this engine is disabled or removed');
     if (harness && patch.models?.disabled) {
-      const listed = new Set(engineModels(harness).map((model) => model.id));
+      const listed = new Set(engineModels(harness, key).map((model) => model.id));
       if (patch.models.ids.some((id) => !listed.has(id))) throwIpcError('INVALID_PARAMS', 'Unknown plugin engine model');
     }
     if (harness && patch.modelEffort?.effort) {
       const { id, effort } = patch.modelEffort;
-      if (!engineModels(harness).find(model => model.id === id)?.efforts?.includes(effort)) {
+      if (!engineModels(harness, key).find(model => model.id === id)?.efforts?.includes(effort)) {
         throwIpcError('INVALID_PARAMS', 'The plugin does not offer this level for the model');
       }
     }
@@ -465,7 +532,6 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     const updated = harness ? listPluginEngineViews().find((view) => view.key === key) : undefined;
     return updated ? withReportedModelDetails(updated) : null;
   });
-  let lastWindowPayload = '';
   const publishToWindows = (engines: PluginEngineView[]): void => {
     const views = engines.map(withReportedModelDetails);
     const payload = JSON.stringify(views);
@@ -473,8 +539,6 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     lastWindowPayload = payload;
     opts.broadcast(PLUGIN_ENGINES_PUSH.CHANGED, views);
   };
-  let lastPayload = '';
-  let lastRemotePayload = JSON.stringify(remotePluginEngineViews(listPluginEngineViews(), true));
   const publish = (): void => {
     const engines = listPluginEngineViews();
     const payload = JSON.stringify(engines);

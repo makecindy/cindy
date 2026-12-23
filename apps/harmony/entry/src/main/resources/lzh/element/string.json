@@ -1421,6 +1421,14 @@
       "value": "回車"
     },
     {
+      "name": "task_desktop_backspace",
+      "value": "退格"
+    },
+    {
+      "name": "task_desktop_switch_ime",
+      "value": "切遠端輸入法"
+    },
+    {
       "name": "task_desktop_text",
       "value": "輸字於主機"
     },

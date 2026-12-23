@@ -334,7 +334,7 @@ export function createHostCodexRuntime(options: {
     },
     getCodexSubagentIdentity: ({ childThreadId }) => proxy.getObservedCodexSubagentIdentity(childThreadId),
     armCodexStreamFallback: proxy.armCodexStreamFallback,
-    getCodexBudgetRequestId: proxy.getCodexBudgetRequestId,
+    getCodexBudgetResponse: proxy.getCodexBudgetResponse,
     hasCodexUpstreamServerError: proxy.hasCodexUpstreamServerError,
     getRejectedCodexDownshiftModel: proxy.getRejectedCodexDownshiftModel,
     getObservedCodexUpstreamCapacity: proxy.getObservedCodexUpstreamCapacity,

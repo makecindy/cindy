@@ -789,7 +789,9 @@
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
         "teammates": "Tareas de amigos",
-        "im": "Tareas de IM"
+        "im": "Tareas de IM",
+        "taskSuggestions": "Sugerencias de tareas",
+        "inboxClearedHint": "Aviso de bandeja de entrada vacía"
       },
       "taskInfoSection": {
         "identity": "Identificadores de la tarea",
@@ -862,6 +864,7 @@
     },
     "viewAllConversations": "Ver las {{count}} tareas",
     "viewAllRuns": "Ver las {{count}} ejecuciones",
+    "viewAllRunsEntry": "Ver todas las ejecuciones",
     "preview": {
       "needAttention": "{{count}} necesitan atención",
       "waiting": "{{count}} esperando",
@@ -1160,6 +1163,7 @@
     "artifacts": "Artefactos",
     "direct": "Mensajes de amigos",
     "settings": "Modelos y permisos",
+    "confirmToggleOff": "Desactivar",
     "search": "Buscar mensajes",
     "models": "Cadena de modelos",
     "permissions": "Permisos de operación",
