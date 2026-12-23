@@ -5943,15 +5943,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (isScheduleDetail) return;
     if (!remoteHistoryAvailable) return;
     if (historyView.snapshot.ready) {
-      await historyView.view.refresh(true);
+      const failure = await historyView.view.loadOlder();
       if (!historyView.view.isActive() || findRemoteHistoryView(deviceId, sessionId) !== historyView.view) return;
-      const error = historyView.view.getSnapshot().error;
-      if (isHistoryViewUnavailable(error)) {
+      if (isHistoryViewUnavailable(historyView.view.getSnapshot().error)) {
         setHistoryError(null);
         await requestSync({ reason: 'manual', replaceMessages: true });
         return;
       }
-      setHistoryError(error ? formatRemoteError(error) : null);
+      setHistoryError(failure ? formatRemoteError(failure) : null);
       return;
     }
     if (!deviceId || !sessionId || loadingEarlier || historyRequestInFlightRef.current !== null || !hasOlderMessages) return;
