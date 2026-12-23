@@ -35,7 +35,7 @@ function isPluginCatalogRefusal(error: unknown): boolean {
 
 export async function readRemotePluginEngines(
   deviceId: string,
-  options: { live?: boolean; preSend?: () => void; catalog?: boolean } = {},
+  options: { live?: boolean; preSend?: () => void; catalog?: boolean; forAdmission?: boolean } = {},
 ) {
   const { remoteBackgroundInvoke } = await import('../../device-link');
   const invokeOptions: NonNullable<Parameters<typeof remoteBackgroundInvoke>[3]> = {
@@ -43,11 +43,12 @@ export async function readRemotePluginEngines(
     ...(options.preSend ? { preSend: options.preSend } : {}),
     ...(options.catalog ? { emptyPluginListOnShareRefusal: true } : {}),
   };
+  const args = options.forAdmission ? [{ includeIcons: false }] : [];
   let reply;
   try {
     reply = Object.keys(invokeOptions).length > 0
-      ? await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [], invokeOptions)
-      : await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
+      ? await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, args, invokeOptions)
+      : await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, args);
   } catch (error) {
     if (options.catalog && isPluginCatalogRefusal(error)) return [];
     throw error;

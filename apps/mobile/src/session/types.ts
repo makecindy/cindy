@@ -118,7 +118,12 @@ export interface RemoteSession {
   cacheSeeded?: boolean;
   pendingLocalCreation?: boolean;
   creationPreviewOnly?: boolean;
-  sideChatCreationError?: 'session.sideChat.unsupported' | 'session.sideChat.waitForReply' | 'session.sideChat.createFailed';
+  sideChatCreationError?:
+    | 'session.sideChat.unsupported'
+    | 'session.sideChat.waitForReply'
+    | 'session.sideChat.unavailable'
+    | 'message.queue.codexResumeNotReady'
+    | 'session.sideChat.createFailed';
 }
 
 export interface RemoteSessionModelGroupBinding {
