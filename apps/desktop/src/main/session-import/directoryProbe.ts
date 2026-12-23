@@ -1,3 +1,4 @@
+import { isWindowsPathLike } from '../../shared/workingDir.js';
 import { importRuntime } from './sessionImportOwnership.js';
 import type { DirectoryInfo } from './importDirectoryProcess.js';
 import type { ScanContext, SourceListResult } from './types.js';
@@ -8,9 +9,12 @@ const RESCAN_EXTRA_MS = 3000;
 type ProbeRequest = string | { encodedProject: string };
 type ProbeResponse<Request> = Request extends string ? DirectoryInfo : string;
 
+class DirectoryProbeTimeout extends Error {}
+
 export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
   run: (probe: (request: Request) => Promise<ProbeResponse<Request> | null>) => Promise<Result>,
   waitForSlowDirectory = false,
+  onMissingTimeout?: () => void,
 ): Promise<Result> {
   const runtime = importRuntime();
   let child: ReturnType<typeof runtime.startProbe> | undefined;
@@ -44,9 +48,13 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
           finish();
           reject(new Error('Directory probe unavailable'));
         };
+        const timedOut = () => {
+          finish();
+          reject(new DirectoryProbeTimeout());
+        };
         let timer = setTimeout(() => {
-          if (waitForSlowDirectory && partial === null) timer = setTimeout(failed, RESCAN_EXTRA_MS);
-          else failed();
+          if (waitForSlowDirectory && partial === null) timer = setTimeout(timedOut, RESCAN_EXTRA_MS);
+          else timedOut();
         }, DIRECTORY_TIMEOUT_MS);
         current.once('error', failed);
         current.once('exit', failed);
@@ -57,8 +65,12 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
           failed();
         }
       });
-    } catch {
+    } catch (error) {
       await closeChild();
+      if (error instanceof DirectoryProbeTimeout && partial === null && typeof request === 'string' && isWindowsPathLike(request)) {
+        onMissingTimeout?.();
+        return { exists: false, worktreeRoot: null } as ProbeResponse<Request>;
+      }
       return partial;
     }
   }
