@@ -8,11 +8,14 @@ interface ReviewState {
   review?: MyPluginReview | null;
   authorPreview?: PluginReview['author'];
   summary?: PluginRatingSummary;
-  page?: PluginReviewsPage;
+  page?: Omit<PluginReviewsPage, 'textCount'>;
+  textCount?: number;
+  textOnly: boolean;
+  filterRevision: number;
   revision: number;
   busy: boolean;
 }
-const EMPTY: ReviewState = { revision: 0, busy: false };
+const EMPTY: ReviewState = { revision: 0, busy: false, textOnly: true, filterRevision: 0 };
 const states = new Map<string, ReviewState>();
 const listeners = new Map<string, Set<() => void>>();
 const flights = new Map<string, Promise<unknown>>();
@@ -94,6 +97,7 @@ export function usePluginReviews(
   const loadedReview = useRef<{ scope: string; key: string; canReadMine: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [publicError, setPublicError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
   const pageFlight = useRef<object | null>(null);
@@ -104,7 +108,7 @@ export function usePluginReviews(
   const canWrite = Boolean(target?.installedVersion && target.canReadOwnReview !== false);
   const key = target ? pluginReviewKey(target) : null;
   const state = useSyncExternalStore(useCallback(cb => subscribe(key, cb), [key]), useCallback(() => snapshot(key), [key]));
-  const { busy } = state;
+  const { busy, textOnly } = state;
 
   useEffect(() => {
     const owner = getDataOwnerGeneration();
@@ -114,6 +118,7 @@ export function usePluginReviews(
     if (!previous) setLoading(true);
     setLoaded(false);
     setError(null);
+    setPublicError(null);
     const current = () => active && isDataOwnerGenerationCurrent(owner);
     void (async () => {
       try {
@@ -123,7 +128,9 @@ export function usePluginReviews(
         const key = pluginReviewKey(next);
         const canReadMine = next.canReadOwnReview !== false && Boolean(next.installedVersion || (includePublic && next.canReadOwnReview));
         const sameReview = previous?.key === key && previous.canReadMine === canReadMine;
-        if (includePublic && !sameReview) publish(next, { page: undefined }, owner);
+        if (includePublic && !sameReview) publish(next, {
+          page: undefined, textCount: undefined, textOnly: reload ? snapshot(key).textOnly : true,
+        }, owner);
         setResolved({ requestKey, target: next, owner, installedVersion });
         if (!sameReview) {
           if (canReadMine) {
@@ -131,7 +138,7 @@ export function usePluginReviews(
             const mine = await readOnce(`mine:${key}:${revision}`, () => window.electronAPI.pluginMarket.myReview(next));
             if (!current()) return;
             if (snapshot(key).revision === revision) publish(next, { review: mine.review, authorPreview: mine.authorPreview }, owner);
-          } else {
+          } else if (includePublic) {
             publish(next, { review: null, authorPreview: undefined }, owner);
           }
         }
@@ -147,14 +154,24 @@ export function usePluginReviews(
     setLoadingMore(false);
     setPageError(null);
     return () => { pageFlight.current = null; };
-  }, [key, ownerGeneration, state.revision]);
+  }, [key, ownerGeneration, state.revision, textOnly]);
+
+  function setTextOnly(checked: boolean) {
+    if (!target || !resolved || busy || checked === textOnly) return;
+    setPublicError(null);
+    publish(target, { textOnly: checked, page: undefined, filterRevision: snapshot(key).filterRevision + 1 }, resolved.owner);
+  }
 
   const loadPublic = useCallback(async (next: PluginReviewTarget, cursor: string | null = null) => {
     const owner = getDataOwnerGeneration();
-    const revision = snapshot(pluginReviewKey(next)).revision;
-    const page = await readOnce(`page:${pluginReviewKey(next)}:${revision}:${cursor ?? ''}`, () => window.electronAPI.pluginMarket.reviews(next, cursor));
-    if (!isDataOwnerGenerationCurrent(owner) || snapshot(pluginReviewKey(next)).revision !== revision) return;
-    const previous = snapshot(pluginReviewKey(next)).page;
+    const key = pluginReviewKey(next);
+    const { revision, filterRevision } = snapshot(key);
+    const { textCount, ...page } = await readOnce(`page:${key}:${revision}:${filterRevision}:${textOnly}:${cursor ?? ''}`,
+      () => window.electronAPI.pluginMarket.reviews(next, cursor, textOnly));
+    const latest = snapshot(key);
+    if (!isDataOwnerGenerationCurrent(owner) || latest.revision !== revision ||
+        latest.filterRevision !== filterRevision || latest.textOnly !== textOnly) return;
+    const previous = latest.page;
     if (cursor && previous?.nextCursor !== cursor) return;
     const items = cursor && previous ? [...previous.items] : [];
     const ids = new Set(items.map(item => item.id));
@@ -164,16 +181,17 @@ export function usePluginReviews(
       items.push(item);
     }
     publish(next, { page: { ...page, items, nextCursor: page.nextCursor === cursor ? null : page.nextCursor },
-      summary: page.summary }, owner);
-  }, []);
+      summary: page.summary, textCount }, owner);
+  }, [textOnly]);
 
   useEffect(() => {
-    if (!includePublic || !target || state.page) return;
+    if (!includePublic || !target || !resolved || state.page) return;
     let active = true;
-    const owner = getDataOwnerGeneration();
-    void loadPublic(target).catch(err => { if (active && isDataOwnerGenerationCurrent(owner)) setError(pluginReviewErrorKey(err)); });
+    const { owner } = resolved;
+    setPublicError(null);
+    void loadPublic(target).catch(err => { if (active && isDataOwnerGenerationCurrent(owner)) setPublicError(pluginReviewErrorKey(err)); });
     return () => { active = false; };
-  }, [includePublic, target, state.revision, state.page, loadPublic]);
+  }, [includePublic, target, resolved, state.revision, state.page, loadPublic]);
 
   async function save(stars: PluginReviewStars, text: string, anonymous: boolean): Promise<boolean> {
     if (!target || !canWrite || !resolved || !isDataOwnerGenerationCurrent(resolved.owner) || !ready) return false;
@@ -185,7 +203,7 @@ export function usePluginReviews(
     try {
       const result = await window.electronAPI.pluginMarket.putMyReview(target, { anonymous, stars, text });
       if (!isDataOwnerGenerationCurrent(owner)) return false;
-      publish(target, { review: result.review, summary: result.summary, page: undefined, revision: snapshot(key).revision + 1 }, owner);
+      publish(target, { review: result.review, summary: result.summary, page: undefined, textCount: undefined, revision: snapshot(key).revision + 1 }, owner);
       onChanged?.();
       return true;
     } catch (err) { if (isDataOwnerGenerationCurrent(owner)) setError(pluginReviewErrorKey(err)); return false; }
@@ -210,6 +228,6 @@ export function usePluginReviews(
     }
   }, [target, nextCursor, busy, loadPublic]);
 
-  return { target, ...state, loading, ready, canWrite, error, loadingMore, pageError, save, loadMore,
+  return { target, ...state, textOnly, setTextOnly, loading, ready, canWrite, error: error ?? publicError, loadingMore, pageError, save, loadMore,
     retry: () => setReload(value => value + 1) };
 }
