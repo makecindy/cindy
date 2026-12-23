@@ -422,7 +422,7 @@ class ManagementView {
       if (old.zone !== timezone) patch.timezone = timezone;
       if (old.workingDir !== workingDir) {
         patch.workingDir = workingDir || null;
-        patch.workspaceKind = workingDir ? 'directory' : 'dialogue';
+        patch.workspaceKind = workingDir ? 'project' : 'dialogue';
       }
       if (old.model !== model) patch.model = model || null;
       return this.peer('maker:schedule:update', [id, patch]);
@@ -458,7 +458,7 @@ class ManagementView {
           recurring: true,
           agentKind: defaults.selectedAgentKind || 'codex',
           useWorktree: false,
-          workspaceKind: workingDir ? 'directory' : 'dialogue',
+          workspaceKind: workingDir ? 'project' : 'dialogue',
           ...(workingDir ? { workingDir } : {}),
           ...(model ? { model } : {}),
           notify: { desktop: true },
