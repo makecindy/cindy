@@ -1,4 +1,5 @@
 import { omittedImageName } from './omittedImageName';
+import { readSucceededBackgroundCommandIds } from './backgroundCommandWakeup';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
@@ -130,7 +131,13 @@ import type {
   AgentInputReference,
 } from '../../shared/agentInputQueue';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit } from '../../shared/manualQueueEdit';
-import { normalizeAgentInputClearBoundaryMs, queueDispatchRow, queueRowAtFront } from '../../shared/agentInputQueue';
+import {
+  getAgentInputAttachmentBlockType,
+  normalizeAgentInputClearBoundaryMs,
+  queueDispatchRow,
+  queueRowAtFront,
+} from '../../shared/agentInputQueue';
+import { isModelImageInputUnsupportedError } from '../../shared/inputError';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
 import { sharedProviderCredentialTrustInfo, type SharedProviderCredentialTrustInfo } from '../../shared/providerShareCredentialConsent';
@@ -198,7 +205,7 @@ import { setMirrorEffort, setMirrorFast } from '@/state/deviceLinkModelMirror';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort } from '@/lib/userPreferences.types';
 import { emitAutoTitlePreview, emitAutoTitlePreviewCleared, emitPatch } from '@/lib/sessionsBus';
-import { clearSessionStarting, markSessionStarting, noteStartingTerminal } from '@/lib/sessionStartingStore';
+import { clearSessionStarting, getStartingInputClientId, markSessionStarting, noteStartingTerminal } from '@/lib/sessionStartingStore';
 import { createLogger } from '@/lib/logger';
 import {
   traceRemoteSendAccepted,
@@ -621,6 +628,7 @@ export interface ChatMessage {
   diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
   isContinuationTrigger?: boolean;
+  succeededBackgroundCommandIds?: string;
   images?: Array<ImageRef | { base64: string; mimeType: string; originalName?: string }>;
   files?: Array<{ name: string; path: string }>;
   retryFiles?: AttachedFile[];
@@ -5655,6 +5663,7 @@ function hydratePersistedMessage(
   for (const field of [
     'automationOrigin', 'sourceDevice', 'sourcePlugin', 'sourceGroup', 'dispatchRoute',
     'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId', 'sharedAuthorAccountId',
+    'succeededBackgroundCommandIds',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
   }
@@ -15825,9 +15834,11 @@ async function sendMessageCore(
     }
     maybeAutoNameUnnamedSession(sessionId, autoTitleSeed, current.agentKind);
   };
+  const deferImageAutoTitle = !deviceLinkRemote && queued.createOpts.agentKind === 'codex' &&
+    queued.files?.some((file) => getAgentInputAttachmentBlockType(file.category, file.ext) === 'image');
   if (materializationPending && remoteRecord) {
     remoteRecord.onMaterializationReady = commitAutoTitle;
-  } else {
+  } else if (!deferImageAutoTitle) {
     commitAutoTitle();
   }
 
@@ -15852,7 +15863,10 @@ async function sendMessageCore(
         }));
       }
       const applied = applyInputProjectionOperationResponse(sessionId, operation, projection);
-      if (applied) markSessionHasUserMessage(sessionId);
+      if (applied) {
+        markSessionHasUserMessage(sessionId);
+      }
+      if (deferImageAutoTitle && isDataOwnerGenerationCurrent(operation.dataOwner)) commitAutoTitle();
       if (
         projection.pendingQueue.some((item) => item.clientId === queued.clientId)
         && (projection.queuePaused
@@ -15865,24 +15879,30 @@ async function sendMessageCore(
       return true;
     })
     .catch((err) => {
-      const message = remoteErrorMessageForBanner(err);
+      const imageUnsupported = isModelImageInputUnsupportedError(err);
+      if (imageUnsupported) {
+        if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
+        toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+      }
       setState(sessionId, (s) => ({
         ...s,
-        error: message,
+        ...(!imageUnsupported && {
+          error: remoteErrorMessageForBanner(err),
+          usageLimitRecovery: null,
+          errorReason: null,
+          recoverableError: null,
+          errorRetryText: null,
+        }),
         pendingQueue: s.pendingQueue.filter(
           (item) => !(item.clientId === queued.clientId && item.isPendingEnqueue === true),
         ),
         messages: s.messages.filter(
           (item) => !(item.clientId === queued.clientId && item.isPendingPersist === true),
         ),
-        usageLimitRecovery: null,
-        errorReason: null,
-        recoverableError: null,
-        errorRetryText: null,
       }));
       if (opts?.onLocalInputRejected && !operation.origin) {
         const code = extractIpcError(err)?.code;
-        if (code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
+        if (imageUnsupported || code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
           opts.onLocalInputRejected();
         }
       }
@@ -19962,6 +19982,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             systemCardData: { ...handoffRecord },
           };
         }
+        const succeededBackgroundCommandIds = readSucceededBackgroundCommandIds(m.clientId, m.content);
         return {
           clientId: m.clientId,
           role: m.role,
@@ -19969,6 +19990,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           isStreaming: false,
           isSyntheticTrigger: true,
           isContinuationTrigger: isContinuationMessage(m),
+          ...(succeededBackgroundCommandIds ? { succeededBackgroundCommandIds } : {}),
           ...(m.agentMeta?.autoResume === true
             ? {
                 systemCardType: 'auto-resume' as const,

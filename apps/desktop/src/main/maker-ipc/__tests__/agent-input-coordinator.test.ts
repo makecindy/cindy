@@ -35,7 +35,8 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
-import { createSchedulerDispatchRecoveryHarness, createInputEnqueueHarness, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
+import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
+import { createSchedulerDispatchRecoveryHarness, createDirectSendHarness, createInputEnqueueHarness, type CodexImageRoute, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import { beginInteractionRoute, installDesktopInteractionHandler, requestHostInteraction } from '../interactionRouter.js';
@@ -1115,6 +1116,127 @@ describe('private topic input admission', () => {
       clearCurrentDbClient();
       sqlite.close();
     }
+  });
+});
+
+describe('new images for a text-only local Codex task', () => {
+  const sid = 'local-codex';
+  const textOnly = { id: 'fixture-model', supportsImageInput: false };
+  const alternate = {
+    ...textOnly,
+    selectedInterface: { profileId: 'chat' },
+    availableInterfaces: [
+      { profileId: 'chat', defaults: { supportsImageInput: false } },
+      { profileId: 'responses', defaults: {} },
+    ],
+  } as unknown as CodexImageRoute['model'];
+  const unsupported = {
+    code: 'PRECONDITION_FAILED', message: expect.stringContaining('[MODEL_IMAGE_INPUT_UNSUPPORTED]'),
+  };
+  const imageItem = (clientId: string, ext = '.png', model = 'fixture-model') => {
+    const item = makeItem(clientId, 'Look at this');
+    item.createOpts = { ...item.createOpts, agentKind: 'codex', providerId: 'fixture-codex', model };
+    item.files = [{ id: 'fixture', name: 'test' + ext, category: 'image', ext, path: 'clipboard://fixture',
+      mimeType: ext === '.gif' ? 'image/gif' : 'image/png', size: 3, base64: 'AAAA' }];
+    return item;
+  };
+  const imageMessage = { type: 'user', content: [{ type: 'text', text: 'Look' }, { type: 'image', path: 'fixture.png' }] };
+
+  it.each<[string, CodexImageRoute]>([
+    ['catalog says text only', { model: textOnly }],
+    ['catalog modalities list text only', {
+      model: { id: 'fixture-model', modalities: { input: ['text'], output: ['text'] } },
+    }],
+    ['pinned interface is text only', { model: alternate, pinnedImageInput: false }],
+    ['scheduled baseline is corrupt', { model: textOnly, row: { scheduledModelBaseline: '{invalid' } }],
+  ])('stops the image before the queue and direct send when the %s', async (_name, codexImageRoute) => {
+    const h = createHarness();
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false, codexImageRoute });
+    await expect(enqueue({}, sid, imageItem('fresh'))).rejects.toMatchObject(unsupported);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({ pendingQueue: [], error: null, recovery: null });
+
+    const send = vi.fn(async () => 'sent');
+    await expect(createDirectSendHarness(codexImageRoute, { send })(sid, imageMessage)).rejects.toMatchObject(unsupported);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, CodexImageRoute]>([
+    ['the model supports images', { model: { id: 'fixture-model', supportsImageInput: true } }],
+    ['the capability is unknown', { model: { id: 'fixture-model' } }],
+    ['only the model name suggests text only', { model: { id: 'deepseek/deepseek-v4-pro' } }],
+    ['another interface may support images', { model: alternate }],
+    ['the pinned interface supports images', { model: alternate, pinnedImageInput: true }],
+    ['a model group is bound', { model: textOnly, modelGroupBound: true }],
+    ['a scheduled run baseline will restore the permanent model', {
+      model: textOnly,
+      row: {
+        scheduledModelBaseline: JSON.stringify({
+          scopeId: 'sched-1', agentKind: 'codex', model: 'vision-model', providerId: 'fixture-codex', effort: null, fastMode: false,
+        }),
+      },
+    }],
+    ['a model switch is pending', { model: textOnly, switching: 'control' }],
+    ['an agent switch is pending', { model: textOnly, switching: 'agent' }],
+    ['a persisted manual switch restores on cold start', { model: textOnly, switching: 'restored-agent' }],
+    ['the route changes during the check', { model: textOnly, switching: 'during-check' }],
+    ['the task runs on another computer', { model: textOnly, row: { agentDeviceId: 'other-computer' } }],
+    ['the task runs on a remote host', { model: textOnly, row: { remoteHostId: 'remote-host' } }],
+  ])('leaves the image to the normal send when %s', async (_name, codexImageRoute) => {
+    const h = createHarness();
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false, codexImageRoute });
+    await enqueue({}, sid, imageItem('fresh', '.png', codexImageRoute.model.id));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+    const send = vi.fn(async () => 'sent');
+    await createDirectSendHarness(codexImageRoute, { send })(sid, imageMessage);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('does not stop GIF files, text, a requested route change or input from another device', async () => {
+    const codexImageRoute = { model: textOnly };
+    for (const [item, remote] of [
+      [imageItem('gif', '.gif'), false],
+      [{ ...imageItem('text'), files: undefined }, false],
+      [imageItem('other-route', '.png', 'another-model'), false],
+      [imageItem('other-device'), true],
+    ] as const) {
+      const h = createHarness();
+      const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote, codexImageRoute });
+      await enqueue({}, sid, item);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+    }
+    const send = vi.fn(async () => 'sent');
+    await createDirectSendHarness(codexImageRoute, { send })(sid, { type: 'user', content: 'text' });
+    await createDirectSendHarness(codexImageRoute, { send, remote: true })(sid, imageMessage);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps one recoverable message when dispatch rejects an image the early check allowed', async () => {
+    const h = createHarness();
+    const codexImageRoute: CodexImageRoute = { model: { id: 'fixture-model' } };
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false, codexImageRoute });
+    h.sendToAgent.mockRejectedValueOnce(createModelImageInputUnsupportedError());
+    const item = imageItem('same-message');
+    await enqueue({}, sid, item);
+    await flush();
+    const rejected = h.coordinator.getProjection(sid);
+    expect(rejected.pendingQueue.map(({ clientId }) => clientId)).toEqual(['same-message']);
+    expect(rejected.recovery).toEqual({ kind: 'queue-head', clientId: 'same-message' });
+
+    codexImageRoute.model.supportsImageInput = false;
+    await expect(enqueue({}, sid, item)).resolves.toMatchObject({
+      error: rejected.error, recovery: rejected.recovery, pendingQueue: [{ clientId: 'same-message' }],
+    });
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({ pendingQueue: [], error: null, recovery: null });
   });
 });
 
