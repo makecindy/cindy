@@ -884,6 +884,121 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
   });
 
+  it('stamps imessageDirectReply only for canonical iMessage owner DMs in accepted and early persistence', async () => {
+    const id = 'mimi-main';
+    const h = makeSessionHarness(id);
+    harnesses.set(id, h);
+    const commitFinal = vi.fn(async () => undefined);
+    const imessageIm = {
+      ...mocks.im,
+      connectedOrigin: 'http://127.0.0.1:1234',
+    } as unknown as ChannelIM;
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        im: imessageIm,
+        output: { kind: 'chunked-text', im: imessageIm, commitFinal },
+        companionLane: (userId) => {
+          if (userId.startsWith('g/')) return { kind: 'group', chatId: userId, threadId: '' };
+          return userId === OWNER ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
+        },
+      },
+      fakeRepo,
+      fakeCards,
+      { companion: companion as unknown as ImCompanionRouteDeps },
+    );
+
+    await runTurn(OWNER, 'owner-task');
+    expect(mocks.persistUserMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: id,
+        source: expect.objectContaining({
+          im: 'imessage',
+          imessageDirectReply: {
+            botContextId: BOT_CONTEXT,
+            companionId: 'bot-mimi',
+            userId: OWNER,
+            origin: 'http://127.0.0.1:1234',
+          },
+        }),
+      }),
+    );
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+
+    mocks.persistUserMessage.mockClear();
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      userMessageId: 'non-owner-canonical',
+      text: 'spoofed',
+      attachments: [],
+      requesterIsOwner: false,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(2));
+
+    mocks.persistUserMessage.mockClear();
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT,
+      userId: 'g/-100123',
+      userMessageId: 'group-msg',
+      text: 'group task',
+      attachments: [],
+      requesterIsOwner: true,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+    const groupSessionId = mocks.persistUserMessage.mock.calls[0]![0].sessionId as string;
+    harnesses.get(groupSessionId)!.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(3));
+
+    mocks.persistUserMessage.mockClear();
+    await runner.persistInboundUserMessageEarly!({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      text: 'early owner task',
+      requesterIsOwner: true,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: id,
+        source: expect.objectContaining({
+          im: 'imessage',
+          imessageDirectReply: {
+            botContextId: BOT_CONTEXT,
+            companionId: 'bot-mimi',
+            userId: OWNER,
+            origin: 'http://127.0.0.1:1234',
+          },
+        }),
+      }),
+    );
+
+    mocks.persistUserMessage.mockClear();
+    await runner.persistInboundUserMessageEarly!({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      text: 'early non-owner',
+      requesterIsOwner: false,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+
+    mocks.persistUserMessage.mockClear();
+    await runner.persistInboundUserMessageEarly!({
+      botContextId: BOT_CONTEXT,
+      userId: 'g/-100123',
+      text: 'early group',
+      requesterIsOwner: true,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+  });
+
   it.each([
     { userId: OWNER, warm: false },
     { userId: 'g/-100123', warm: false },

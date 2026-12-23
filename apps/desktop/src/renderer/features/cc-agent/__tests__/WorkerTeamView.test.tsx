@@ -2132,6 +2132,31 @@ describe('team favorites', () => {
     expect(canvas.getByText('Existing worker')).toBeTruthy();
   });
 
+  it('restores the pending members cleared from an append plan', async () => {
+    setUpFavoriteStorage();
+    const user = userEvent.setup();
+    const scope = workerTeamAppendDraftScope(getDataOwnerGeneration(), 'cleared-append-team')!;
+    render(<Planner onSubmit={vi.fn()} limits={{ ...limitsWithRoom, activeCount: 1 }} initiallyEmpty
+      draftMemoryScope={scope} favoritesContext={localFavoriteContext}
+      existingMembers={[{ id: 'existing', name: 'Existing worker', executionDeviceId: null }]} />);
+    await user.click(screen.getByRole('button', { name: 'Open planner' }));
+    const device = within(screen.getByTestId('worker-team-local-device'));
+    await user.click(device.getByRole('button', { name: 'orca.teamView.addMember' }));
+    const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+    await user.click(picker.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+    expect(screen.getByText(/orca\.teamView\.appendCount 1/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'orca.teamView.existingEdit.clearPendingMembers' }));
+    expect(canvas.queryByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'orca.teamView.existingEdit.clearPendingMembers' })).toBeNull();
+    expect(canvas.getByText('Existing worker')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'orca.teamView.favorites.restoreDraft' }));
+    expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+    expect(screen.getByText(/orca\.teamView\.appendCount 1/)).toBeTruthy();
+    expect(canvas.getByText('Existing worker')).toBeTruthy();
+  });
+
   it('hides favorites in a production build with team mode disabled even when the host supports them', async () => {
     vi.stubEnv('DEV', false);
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '0');

@@ -166,6 +166,7 @@ const builtinAgentOf = (kind: Exclude<ModelGroupCandidate['agentKind'], 'acp'>):
 
 export interface ModelGroupResolveLimits {
   autoSwitchCandidate?: (candidate: ModelGroupCandidate) => boolean;
+  excludeCandidate?: (candidate: ModelGroupCandidate) => boolean;
   readOnlyLocal?: boolean;
   acceptLocalModel?: NonNullable<ModelGroupResolverDeps['localCandidateAvailable']>;
 }
@@ -883,11 +884,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const augmented = !request.sshHostId && !limits?.readOnlyLocal && !request.remoteInvocableOnly && deps.augmentFailoverRoute
       ? deps.augmentFailoverRoute(target.route, config)
       : { route: target.route, failoverCovers: undefined };
-    const route = location || acceptLocalModel || autoSwitchCandidate
+    const excludeCandidate = limits?.excludeCandidate;
+    const route = location || acceptLocalModel || autoSwitchCandidate || excludeCandidate
       ? {
           ...augmented.route,
           candidates: augmented.route.candidates.map(candidate => {
-            if ((autoSwitchCandidate && !autoSwitchCandidate(candidate))
+            if (excludeCandidate?.(candidate) || (autoSwitchCandidate && !autoSwitchCandidate(candidate))
               || (location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId)
               || (limits?.readOnlyLocal && candidate.agentKind === 'acp')) return { ...candidate, off: true };
             if (!acceptLocalModel || candidate.agentDeviceId || candidate.agentKind === 'acp') return candidate;
