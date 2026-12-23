@@ -4184,6 +4184,7 @@ export function ChatInput({
   });
   const [piRuntimeCommandStatus, setPiRuntimeCommandStatus] =
     useState<PiPackageCommandRuntimeStatus | null>(null);
+  const [piRuntimeLoadRevision, setPiRuntimeLoadRevision] = useState(0);
   const reuseSlashCommandRoster = canReuseSlashCommandRoster(
     slashCommandLoadState,
     slashCommandReuseKey,
@@ -4245,6 +4246,7 @@ export function ChatInput({
                 slashCommandReuseKey,
               ),
             );
+            if (paletteAgentKind === 'pi') setPiRuntimeLoadRevision((revision) => revision + 1);
           }
         })
         .catch(() => {
@@ -4252,6 +4254,7 @@ export function ChatInput({
             setSlashCommandLoadState((current) =>
               failSlashCommandRosterLoad(current, slashCommandContextKey),
             );
+            if (paletteAgentKind === 'pi') setPiRuntimeLoadRevision((revision) => revision + 1);
           }
         });
     },
@@ -4775,6 +4778,7 @@ export function ChatInput({
     mergedCommands,
     paletteAgentKind,
     piRuntimeCommandStatus,
+    piRuntimeLoadRevision,
     reloadSlashCommands,
     sessionId,
     slashOpen,

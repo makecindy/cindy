@@ -3792,7 +3792,7 @@ describe('plan mode composer entries', () => {
 });
 
 describe('ChatInput real component slash command switch reuse and isolation', () => {
-  const makeSkill = (name: string): UnifiedCommand => ({
+  const makeSkill = (name: string): Extract<UnifiedCommand, { kind: 'agent-skill' }> => ({
     kind: 'agent-skill',
     name,
     description: `${name} desc`,
@@ -3896,5 +3896,73 @@ describe('ChatInput real component slash command switch reuse and isolation', ()
       pending.splice(0).forEach((p) => p.resolve([makeSkill('host-fresh-skill')]));
     });
     await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['host-fresh-skill']));
+  });
+
+  it('continues Pi runtime retries when pending refreshes reuse the same command list', async () => {
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner-pi-retry', 1);
+    const pendingSkill: UnifiedCommand = {
+      ...makeSkill('pi-runtime-skill'),
+      scope: 'repo',
+      runtimeStatus: 'discovered',
+    };
+    const readySkill: UnifiedCommand = {
+      ...pendingSkill,
+      runtimeStatus: 'loaded',
+    };
+    const calls: Array<{
+      opts: { onPiRuntimeStatus?: (status: 'pending' | 'loaded' | 'failed') => void };
+      resolve: (commands: UnifiedCommand[]) => void;
+    }> = [];
+    roster.loader = (...args: unknown[]) => new Promise((resolve) => {
+      calls.push({
+        opts: args[2] as typeof calls[number]['opts'],
+        resolve: resolve as (commands: UnifiedCommand[]) => void,
+      });
+    });
+    const flush = async () => {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+    const settle = async (index: number, status: 'pending' | 'loaded', commands: UnifiedCommand[]) => {
+      await act(async () => {
+        calls[index]!.opts.onPiRuntimeStatus?.(status);
+        calls[index]!.resolve(commands);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    render(<ChatInput {...props} sessionId="pi-retry" deviceLinkDeviceId={null}
+      runtimeAgentKind="pi" vendorKey="pi" onSend={vi.fn().mockResolvedValue(true)} />);
+    expect(calls).toHaveLength(1);
+    await settle(0, 'pending', [pendingSkill]);
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+    await flush();
+    expect(calls).toHaveLength(2);
+
+    await settle(1, 'pending', [pendingSkill]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(249); });
+    expect(calls).toHaveLength(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(calls).toHaveLength(3);
+
+    await settle(2, 'pending', [pendingSkill]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(499); });
+    expect(calls).toHaveLength(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(calls).toHaveLength(4);
+
+    await settle(3, 'loaded', [readySkill]);
+    const finalCommand = roster.paletteCommands[0];
+    expect(finalCommand?.kind).toBe('agent-skill');
+    expect(finalCommand?.kind === 'agent-skill' ? finalCommand.runtimeStatus : undefined).toBe('loaded');
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(calls).toHaveLength(4);
   });
 });
