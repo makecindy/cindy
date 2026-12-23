@@ -235,8 +235,6 @@ export function createPromptRecommendationCore(ports: {
           latestSessionRow.status !== sessionRow.status ||
           latestSessionRow.workingDir !== sessionRow.workingDir ||
           latestSessionRow.providerId !== sessionRow.providerId ||
-          latestSessionRow.agentKind !== sessionRow.agentKind ||
-          latestSessionRow.scheduledModelBaseline !== sessionRow.scheduledModelBaseline ||
           latestSessionRow.activeTurnStartedAt !== sessionRow.activeTurnStartedAt ||
           latestSessionRow.userSendAt !== sessionRow.userSendAt ||
           latestSessionRow.clearedAt !== sessionRow.clearedAt ||

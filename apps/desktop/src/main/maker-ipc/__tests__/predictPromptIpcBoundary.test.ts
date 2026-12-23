@@ -689,7 +689,7 @@ describe('maker:predict-prompt — DB 防御纵深(远程会话拒绝)', () => {
     await expect(inFlight).resolves.toEqual({ prompt: null });
   });
 
-  it('drain 期间 scheduledModelBaseline 变化伴随 updatedAt 变化时不重试', async () => {
+  it('drain 期间 scheduledModelBaseline 仅改模型且投影引擎不变、updatedAt 变化时保留重试', async () => {
     const baselineA = JSON.stringify({
       scopeId: 'sched-1',
       agentKind: 'claude-code',
@@ -715,8 +715,9 @@ describe('maker:predict-prompt — DB 防御纵深(远程会话拒绝)', () => {
     h.drainPersistQueue.mockImplementationOnce(async () => {
       h.sessionRow = { ...h.sessionRow!, scheduledModelBaseline: baselineB, updatedAt: 2 };
     });
-    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
-    expect(h.predict).not.toHaveBeenCalled();
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null, retryable: true });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: '下一步做什么' });
+    expect(h.predict).toHaveBeenCalledTimes(1);
   });
 
   it('drain 期间 scheduledModelBaseline 未变仅 updatedAt 变化时保留重试', async () => {

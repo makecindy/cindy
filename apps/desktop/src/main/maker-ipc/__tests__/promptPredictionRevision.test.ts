@@ -233,7 +233,7 @@ describe('prompt prediction completion revision guard', () => {
     expect(paidDispatch).not.toHaveBeenCalled();
   });
 
-  it('存在 scheduledModelBaseline 时 beforeDispatch 按投影引擎放行，基线变更或清除后中止', async () => {
+  it('存在 scheduledModelBaseline 时 beforeDispatch 按投影引擎放行，基线清除致投影引擎变化后中止，投影引擎不变的基线改动仍放行', async () => {
     const ccBaseline = JSON.stringify({
       scopeId: 'sched-1',
       agentKind: 'claude-code',
@@ -262,6 +262,14 @@ describe('prompt prediction completion revision guard', () => {
       { ...VALID_ROW, agentKind: 'cc', scheduledModelBaseline: acpBaseline },
     ];
     await expect(predict('acp')).resolves.toBe('继续补测试');
+
+    h.dbReads = 0;
+    const ccBaselineOtherModel = ccBaseline.replace('claude-sonnet', 'claude-opus');
+    h.rows = [
+      { ...VALID_ROW, agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', scheduledModelBaseline: ccBaseline },
+      { ...VALID_ROW, agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', scheduledModelBaseline: ccBaselineOtherModel },
+    ];
+    await expect(predict('claude-code')).resolves.toBe('继续补测试');
 
     h.dbReads = 0;
     const paidDispatch = vi.fn();

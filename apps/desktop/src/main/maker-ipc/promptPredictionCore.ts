@@ -278,10 +278,7 @@ export async function generatePromptPredictionCore(
           .where(eq(sessions.id, params.sessionId))
           .limit(1);
         if (!sessionStillEligibleForPrediction(finalRow, params)) return false;
-        if (
-          finalRow.providerId !== row.providerId
-          || finalRow.scheduledModelBaseline !== row.scheduledModelBaseline
-        ) return false;
+        if (finalRow.providerId !== row.providerId) return false;
         if (
           beforeDispatchDrainUpdatedAt
           && finalRow.updatedAt !== beforeDispatchDrainUpdatedAt
