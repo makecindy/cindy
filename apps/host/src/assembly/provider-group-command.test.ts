@@ -14,14 +14,17 @@ import { HOST_IPC_ENTRIES, hostIpcFingerprint, type HostIpcEntry, type HostIpcHa
 import type { ProviderView } from '@cindy/model-providers';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { apiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
-import { defaultPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { accountOwnerPrefix, defaultPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { PROVIDER_GROUP_IPC, type ProviderGroupConfig, type ProviderGroupView } from '../../../desktop/src/shared/providerGroup.js';
+import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -33,7 +36,9 @@ import { admitHostProfile } from '../agent/handover-admission.js';
 import { hostProviderGroupMemberLocator, PROVIDER_GROUP_COMMAND_CHANNEL, PROVIDER_GROUP_COMMAND_IPC } from '../ipc-bindings/provider-group.js';
 import type { ProviderGroupSessionRow } from '../../../desktop/src/main/provider-group/sessionGroupCore.js';
 import { readProviderGroupSessionPrefs } from '../agent/wave4/providerGroup/accountActions.js';
+import { createProviderGroupHostQuotaRefresh, hostCodexQuotaTargets } from '../agent/wave4/providerGroup/quotaRefreshCore.js';
 import { createProviderGroupHostRebalance } from '../agent/wave4/providerGroup/rebalanceCore.js';
+import { createHostUsageService } from '../agent/usage-service.js';
 import { createHostProviderGroupRuntime } from '../agent/provider-group-runtime.js';
 import { createHostGroupFastPolicy, createHostProviderGroupCommand, type HostProviderGroupCommandSources } from './provider-group-command.js';
 import { createHostGroupStorage, type HostGroupWriterPolicy } from './provider-group-storage.js';
@@ -51,6 +56,9 @@ const claude = (): ProviderView => ({ id: 'anthropic', name: 'Claude', source: '
 const LOCAL_MEMBER = { key: 'local', kind: 'local' as const, agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false };
 const save = { action: 'save', providerId: 'anthropic', config: { strategy: 'expiring', autoSwitch: true, members: [LOCAL_MEMBER] } };
 const refused = (op: string): never => throwIpcError('UNSUPPORTED_CAPABILITY', op + ' belongs to the cutover package');
+const refreshQuota = { action: 'account-quota', providerId: 'openai', accountId: 'openai' };
+type QuotaRow = { id: string; identity?: string; usage?: { codex?: { buckets: Record<string, { primary: { usedPercent: number } | null }> } } };
+const quotaOf = (rows: unknown) => Object.fromEntries((rows as QuotaRow[]).map(row => [row.id, row.usage?.codex?.buckets.codex?.primary?.usedPercent ?? null]));
 
 async function fixture(t: TestContext) {
   const cleanup = lifoCleanup(t), tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-assembly-')));
@@ -76,6 +84,7 @@ async function fixture(t: TestContext) {
   configureHostOwner({ userDataDir: profile, ownerId, mode: 'cloud' });
   cleanup.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));
   const handle = new Database(path.join(profile, 'owner-a.sqlite'));
+  handle.exec('CREATE TABLE account_usage_snapshots (agent_kind TEXT PRIMARY KEY, snapshot TEXT NOT NULL, updated_at INTEGER NOT NULL)');
   const client = createDbClientForHandle({ db: handle, drizzle: drizzle(handle, { schema }) });
   setCurrentDbClient(client, ownerId);
   cleanup.after(() => { clearCurrentDbClient(client); handle.close(); });
@@ -91,6 +100,8 @@ async function fixture(t: TestContext) {
     writable: true, beforeMutation: () => {}, onSelf: () => {}, locks: [] as boolean[], effects: [] as string[], remote: [] as string[],
     policy: null as HostGroupWriterPolicy | null,
     rows: new Map<string, ProviderGroupSessionRow>(), patches: [] as string[], moves: true, live: true,
+    codexReads: [] as string[], codexLocks: [] as boolean[], onCodexRead: (_providerId?: string) => {},
+    pooledLogin: { email: 'pooled@example.com', accountId: 'acct-pooled999999' },
   };
   const policy: HostGroupWriterPolicy = {
     check() { if (!state.writable) throwIpcError('PRECONDITION_FAILED', 'Host provider group writer retired'); },
@@ -130,8 +141,29 @@ async function fixture(t: TestContext) {
     readSessionRow: id => reads.readSessionRow(id), readPrefs: readProviderGroupSessionPrefs,
     live: () => state.live, now: () => Date.now(), warn: code => state.effects.push(code),
   });
+  const ownerCurrent = () => owner().dataOwnerId === ownerId && !isAppSessionBoundaryPending();
+  const usage = createHostUsageService({
+    current: ownerCurrent, assertCurrent: () => { if (!ownerCurrent()) throwIpcError('PRECONDITION_FAILED', 'Account scope changed'); },
+    refuseWhileHeld: () => { if (held) throwIpcError('PRECONDITION_FAILED', 'Profile held'); }, isProfileHeld: () => held, emitScoped: () => {},
+    usage: { codexRateLimits: {
+      readRateLimits: async providerId => {
+        state.codexReads.push(providerId ?? 'openai');
+        state.codexLocks.push(fs.existsSync(ownerScopedUserDataPath('subscription-dispatch.lock')));
+        state.onCodexRead(providerId);
+        return { rateLimits: { limitId: 'codex', limitName: 'Codex', primary: { usedPercent: 42, windowMinutes: 300, resetsAt: 1_900_000_000 }, secondary: null, planType: 'plus' } } as never;
+      },
+      consumeResetCredit: async () => refused('reset'),
+      readAccountIdentity: async providerId => providerId?.startsWith('openai-account:')
+        ? state.pooledLogin : { email: 'owner@example.com', accountId: 'acct-1234567890' },
+    } },
+  });
+  const ownerHold = holdGen;
+  const quota = createProviderGroupHostQuotaRefresh({
+    live: () => state.live && !held && holdGen === ownerHold, now: Date.now, targets: hostCodexQuotaTargets, warn: code => state.effects.push(code),
+    readCodexRateLimits: id => usage.readCodexRateLimits(id), readPoolView: id => readDefaultSubscriptionPoolView(id, { localView: true }),
+  });
   const sources: HostProviderGroupCommandSources = {
-    profileDir: profile, storage, runtime, reads, rebalance,
+    profileDir: profile, storage, runtime, reads, rebalance, quota,
     accounts: {
       keyChecks: () => [{ providerId: 'work-key', checks: [{ agent: 'pi' }] }],
       accountResult: () => ({ checks: [{ agent: 'codex' }] }),
@@ -150,7 +182,6 @@ async function fixture(t: TestContext) {
     cutover: {
       reshare: { summary: () => null, refreshIfStale: () => {}, kick: reason => state.effects.push('reshare ' + reason) },
       notifyShareCatalogChanged: id => state.effects.push('catalog ' + id),
-      accounts: { refreshAccountQuota: async () => refused('quota') },
       remote: {
         shareGuest, lifetime: lifetime.signal, deviceLink: () => null, revocation: () => null, localDeviceId: () => 'here',
         captureRemoteAccess: () => null, readDeviceCatalog: async () => refused('remote'), onApprovalWatchRegistered: () => refused('remote'),
@@ -206,8 +237,9 @@ async function fixture(t: TestContext) {
     apiKeyMembers: ownerScopedUserDataPath('subscription-api-key-members.json'), bindings: ownerScopedUserDataPath('provider-group-bindings.json'),
     sessionPrefs: ownerScopedUserDataPath('provider-group-session-prefs.json') };
   const snapshot = () => Object.fromEntries(Object.entries(files).map(([key, file]) => [key, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null]));
+  const usageRows = () => (handle.prepare('SELECT agent_kind FROM account_usage_snapshots ORDER BY agent_kind').all() as { agent_kind: string }[]).map(row => row.agent_kind);
   return {
-    open, state, storage, sources, rebalance, profile, ownerId, files, snapshot, groupsFile,
+    open, state, storage, sources, rebalance, profile, ownerId, files, snapshot, groupsFile, usageRows,
     hold: () => { held = true; holdGen++; }, unhold: () => { held = false; holdGen++; },
     switchOwner: () => configureHostOwner({ userDataDir: profile, ownerId: 'owner-b', mode: 'cloud' }),
   };
@@ -264,9 +296,71 @@ test('the dormant Host assembly answers every read and runs the main write path 
   const accounts = await w.invoke({ action: 'account-list', providerId: 'openai' }) as { id: string; included: boolean }[];
   assert.equal(accounts.find(account => account.id === 'work-key')?.included, true);
   assert.deepEqual((await w.invoke({ action: 'account-detail', providerId: 'openai' }) as { accounts: unknown }).accounts, accounts);
-  await assert.rejects(w.invoke({ action: 'account-quota', providerId: 'openai', accountId: 'openai' }), /UNSUPPORTED_CAPABILITY: quota belongs to the cutover package/);
+  const mergedKey = apiKeyPoolMembers('openai').find(member => member.connectionId === 'work-key')!.id;
+  assert.deepEqual(quotaOf(await w.invoke(refreshQuota)), { default: null, [mergedKey]: null });
+  assert.deepEqual(f.state.codexReads, []);
   assert.deepEqual(await w.invoke({ action: 'rebalance-preference', sessionId: 's1', enabled: false }), { ok: false });
   assert.equal(fs.existsSync(ownerScopedUserDataPath('subscription-dispatch.lock')), false);
+});
+
+test('a quota refresh reads each signed-in account of the subscription provider through the Host usage service while holding the Host writer, and answers with the fresh reads over older saved quota', async t => {
+  const f = await fixture(t), w = await f.open();
+  const account = (n: number) => `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-0000000000${n}`;
+  const work = account(42), imported = account(43);
+  await updatePool('openai', pool => ({
+    ...pool, legacyCodexAccounts: { 'codex-imported': imported },
+    accounts: [...pool.accounts, ...[work, imported].map(id => ({ id, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'pooled@example.com' }))],
+  }));
+  const savedByDesktop = { appServerBuckets: { codex: { limitId: 'codex', limitName: 'Codex', updatedAt: 1_700_000_000_000, primary: { usedPercent: 10, windowMinutes: 300, resetsAt: 1_900_000_000 }, secondary: null } }, accountFingerprint: 'desktop-saved', updatedAt: 1_700_000_000_000 };
+  await writeStoredAccountUsage('openai', 'default', savedByDesktop);
+  await writeStoredAccountUsage('openai', imported, savedByDesktop);
+  assert.deepEqual(quotaOf(await w.invoke(refreshQuota)), { default: 10, [work]: 42, [imported]: 42 });
+  assert.deepEqual(f.state.codexReads.sort(), ['codex-imported', `openai-account:${work}`]);
+  bindNativeProviderAuth('openai', { sharedSystem: true });
+  const rows = await w.invoke(refreshQuota) as QuotaRow[];
+  assert.deepEqual(quotaOf(rows), { default: 42, [work]: 42, [imported]: 42 });
+  assert.deepEqual(f.state.codexReads.slice(2).sort(), ['codex-imported', 'openai', `openai-account:${work}`]);
+  assert.deepEqual(f.state.codexLocks, [true, true, true, true, true]);
+  assert.deepEqual(f.state.effects.filter(effect => effect.startsWith('PROVIDER_GROUP')), []);
+  assert.ok(rows.every(row => Object.keys(row).every(key => ['id', 'identity', 'usage'].includes(key))), JSON.stringify(rows));
+  assert.equal(fs.existsSync(ownerScopedUserDataPath('subscription-dispatch.lock')), false);
+  await assert.rejects(w.invoke({ ...refreshQuota, accountId: 'work-key' }), /Subscription account unavailable/);
+  await assert.rejects(w.invoke({ ...refreshQuota, providerId: 'work-key', accountId: 'work-key' }), /Subscription account unavailable/);
+  assert.deepEqual([hostCodexQuotaTargets('anthropic'), hostCodexQuotaTargets('work-key'), hostCodexQuotaTargets('missing')], [null, null, null]);
+  assert.equal(f.state.codexReads.length, 5);
+});
+
+for (const [name, raise, refusal, stored] of [
+  ['the Host writer is revoked', (f: Awaited<ReturnType<typeof fixture>>) => { f.state.writable = false; }, /^Error: 409 owner_scope_changed: Active account changed$/, true],
+  ['the group owner retires', (f: Awaited<ReturnType<typeof fixture>>) => { f.state.live = false; }, /^Error: 409 PRECONDITION_FAILED: Provider group owner retired$/, true],
+  ['the account switches', (f: Awaited<ReturnType<typeof fixture>>) => f.switchOwner(), /^Error: 409 owner_scope_changed: Active account changed$/, false],
+  ['a profile hold starts', (f: Awaited<ReturnType<typeof fixture>>) => f.hold(), /^Error: 409 PRECONDITION_FAILED: Provider group owner retired$/, false],
+] as const) {
+  test(`${name} while the quota is read: the refresh is refused${stored ? '' : ' and no snapshot is stored'}`, async t => {
+    const f = await fixture(t), w = await f.open();
+    bindNativeProviderAuth('openai', { sharedSystem: true });
+    let raised = 0;
+    f.state.onCodexRead = () => { raised++; raise(f); };
+    await assert.rejects(w.invoke(refreshQuota), refusal);
+    assert.equal(raised, 1);
+    assert.equal(f.usageRows().length > 0, stored);
+    assert.equal(fs.existsSync(ownerScopedUserDataPath('subscription-dispatch.lock')), false);
+  });
+}
+
+test('a pooled account signing in to another ChatGPT login while its quota is read refuses the refresh instead of answering the earlier login\'s saved quota', async t => {
+  const f = await fixture(t), w = await f.open();
+  const work = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000042`;
+  await updatePool('openai', pool => ({ ...pool, accounts: [...pool.accounts, { id: work, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'pooled@example.com' }] }));
+  await writeStoredAccountUsage('openai', work, { appServerBuckets: { codex: { limitId: 'codex', limitName: 'Codex', updatedAt: 1_700_000_000_000, primary: { usedPercent: 10, windowMinutes: 300, resetsAt: 1_900_000_000 }, secondary: null } }, accountFingerprint: 'earlier-login', updatedAt: 1_700_000_000_000 });
+  f.state.onCodexRead = providerId => {
+    if (providerId === `openai-account:${work}`) f.state.pooledLogin = { email: 'other@example.com', accountId: 'acct-other99999999' };
+  };
+  await assert.rejects(w.invoke(refreshQuota), /^Error: 409 PRECONDITION_FAILED: ACCOUNT_CHANGED: Codex account changed while reading rate limits; retry after the account settles$/);
+  assert.deepEqual(f.state.codexReads, [`openai-account:${work}`]);
+  assert.equal(fs.existsSync(ownerScopedUserDataPath('subscription-dispatch.lock')), false);
+  f.state.onCodexRead = () => {};
+  assert.deepEqual(quotaOf(await w.invoke(refreshQuota)), { default: null, [work]: 42 });
 });
 
 test('rebalance preference and decision go through the Host writer into the session prefs file, and the turn takes an accepted decision once', async t => {
@@ -311,6 +405,7 @@ test('a Desktop process holding the subscription writer keeps every Host write o
   await w.invoke(save);
   await f.storage.bindings.writeProviderGroupBinding('s1', { providerId: 'anthropic', memberKey: 'local' });
   f.state.rows.set('s1', { agentKind: 'claude-code', model: 'claude-fable-5-2', providerId: 'anthropic', agentDeviceId: null, remoteHostId: null, sdkSessionId: null });
+  bindNativeProviderAuth('openai', { sharedSystem: true });
   const desktop = holdDesktopWriter(t, f.profile, f.ownerId);
   await desktop.held();
   const before = f.snapshot(), effects = f.state.effects.join();
@@ -320,6 +415,8 @@ test('a Desktop process holding the subscription writer keeps every Host write o
   await assert.rejects(w.invoke({ action: 'account-merge', providerId: 'work-key', targetProviderId: 'openai' }), /Subscription writer unavailable/);
   await assert.rejects(w.invoke({ action: 'rebalance-preference', sessionId: 's1', enabled: false }), /Subscription writer unavailable/);
   await assert.rejects(w.invoke({ action: 'rebalance-decision', sessionId: 's1', memberKey: 'local', remember: true, clientId: 'm1' }), /Subscription writer unavailable/);
+  await assert.rejects(w.invoke(refreshQuota), /Subscription writer unavailable/);
+  assert.deepEqual([f.state.codexReads, f.usageRows()], [[], []]);
   assert.deepEqual(f.snapshot(), before);
   assert.equal(f.state.effects.join(), effects);
   assert.deepEqual(f.state.patches, []);
@@ -327,6 +424,7 @@ test('a Desktop process holding the subscription writer keeps every Host write o
   await desktop.release();
   assert.deepEqual(await w.invoke({ action: 'rebalance-preference', sessionId: 's1', enabled: false }), { ok: true });
   assert.deepEqual(readProviderGroupSessionPrefs('s1'), { autoRebalance: false, rebalanceDisabled: true });
+  assert.deepEqual(quotaOf(await w.invoke(refreshQuota)), { default: 42 });
 });
 
 test('a Host writer that is lost, missing or replaced before the call refuses it before anything is written', async t => {
@@ -401,13 +499,19 @@ test('the provider group command assembly stays dormant until the cutover packag
     path.join('agent', 'wave4', 'providerGroup', 'hostRuntimeCore.ts'),
     path.join('agent', 'wave4', 'providerGroup', 'hostOwnerCore.ts'),
     path.join('agent', 'wave4', 'providerGroup', 'rebalanceCore.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'quotaRefreshCore.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'hostInputsCore.ts'),
+    path.join('assembly', 'provider-group-inputs.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'ownerLoadCore.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'schedulingCore.ts'),
+    path.join('assembly', 'provider-group-scheduling.ts'),
   ];
   const users = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
     .filter(file => !dormant.includes(file))
     .filter(file => {
       const text = fs.readFileSync(path.join(hostSrc, file), 'utf8');
-      return /(provider-group-command|provider-group-wiring|hostRuntimeCore|hostOwnerCore|rebalanceCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b/.test(text);
+      return /(provider-group-command|provider-group-wiring|provider-group-inputs|provider-group-scheduling|hostRuntimeCore|hostOwnerCore|rebalanceCore|quotaRefreshCore|hostInputsCore|ownerLoadCore|schedulingCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b|createProviderGroupHostInputs|hostProviderGroupInputs\b|hostProviderGroupScheduling\b|createProviderGroupScheduling\b|createProviderGroupLocalLoad\b|createProviderGroupRebalanceEligibility\b/.test(text);
     });
   assert.deepEqual(users, []);
 });

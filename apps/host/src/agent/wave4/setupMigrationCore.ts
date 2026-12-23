@@ -4,6 +4,7 @@ import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { captureProfileDirectory } from '../../../../desktop/src/main/product-token-usage/revocationCore.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createSetupMigrationReader, type SetupDeviceFact } from '../../../../desktop/src/main/setup-migration/service.js';
+import type { SetupPreviewSkill } from '../../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { projectProvider, type SourceProviderFact } from '../../../../desktop/src/main/setup-migration/snapshot.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
@@ -55,7 +56,7 @@ export function createSetupMigrationHost(input: {
   device(): string | null;
   link?(): SetupLink | null;
   holdGeneration(): number;
-  previewSkills(): Promise<ReadonlyMap<string, { enabled: boolean }>>;
+  previewSkills(wanted: readonly SetupPreviewSkill[]): Promise<ReadonlyMap<string, { enabled: boolean }>>;
   execute?: SetupHostExecutor;
 }) {
   const running = new WeakMap<object, Plan>();
@@ -218,7 +219,7 @@ export function createSetupMigrationHost(input: {
           admission();
           pin = link.captureRemoteAgentAccess(id, true);
         };
-        const reply = await link.invokeRemoteWorker(id, SETUP_SNAPSHOT_CHANNEL, [request], before, true);
+        const reply = await link.invokeRemoteWorker(id, SETUP_SNAPSHOT_CHANNEL, [request], before, true, registration.signal);
         const sent = pin ?? expired();
         if (request.action === 'caps') guards.set(id, sent);
         write();
@@ -240,7 +241,7 @@ export function createSetupMigrationHost(input: {
     const target: { targetSkillsV1?: (boolean | null)[] | null } = {};
     if (targetSkillsVersion === 1 && snapshot.skills.length) {
       write();
-      const local = await input.previewSkills().catch(() => null);
+      const local = await input.previewSkills(snapshot.skills).catch(() => null);
       write();
       target.targetSkillsV1 = local && snapshot.skills.map(skill => local.get(skill.name)?.enabled ?? null);
     }

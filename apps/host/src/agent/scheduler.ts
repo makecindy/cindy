@@ -16,7 +16,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
-import { BUILTIN_TEMPLATES, type CreateScheduleInput, type Schedule, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
+import { BUILTIN_TEMPLATES, type CreateScheduleInput, type Schedule, type Scheduler, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
 import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
@@ -30,7 +30,7 @@ import { resolveTeammateScheduleModel } from '../../../desktop/src/main/schedule
 import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { FeishuScheduleStorage as DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/feishuScheduleStorage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
-import { createFromScheduleTemplate, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
+import { createFromScheduleTemplate, createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, settleMovedSchedule, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { getSessionRuntimeStartOverride, resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
@@ -757,8 +757,30 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
   };
 
+  const taskMoveWrite = createWithScheduler(true);
+  const taskMoveBindings = {
+    async restore(input: CreateScheduleInput, move: Parameters<Scheduler['restoreMovedSchedule']>[1], check: () => void) {
+      check();
+      const notify = input.notify?.desktop ? { ...input.notify, desktop: supportsScheduleDesktopNotification } : input.notify;
+      const saved = await createSchedule({
+        withScheduler: taskMoveWrite, isRemoteInvoke: () => false, captureRequestGuard: () => check, hookPathDeps: hookScript,
+      }, { ...input, notify }, move);
+      check();
+      return saved;
+    },
+    async settle(id: string, decide: (current: Schedule | null) => 'delete' | 'pause' | 'keep', check: () => void) {
+      check();
+      const settled = await settleMovedSchedule(taskMoveWrite, {
+        broadcast: ports.publish, warn: message => ports.logger.warn?.(message),
+      }, id, current => { check(); return decide(current); });
+      check();
+      return settled;
+    },
+  };
+
   return {
     operations,
+    taskMoveBindings,
     createFromTemplate(raw: unknown, authority: TemplateAuthority) {
       const scheduler = host.getSchedulerIfInitialized();
       const hold = ports.profileHoldGeneration?.();

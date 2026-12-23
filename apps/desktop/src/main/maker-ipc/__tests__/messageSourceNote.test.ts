@@ -32,7 +32,8 @@ describe('buildWireMessageSourceNote', () => {
       .toContain('用户对本任务的请求');
     expect(verified).not.toContain('不是用户本人输入');
     const unverified = buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request } });
-    expect(unverified).toContain('未核实为用户本人');
+    expect(unverified).toContain('由发送方宿主原样保留');
+    expect(unverified).not.toContain('未核实为用户本人');
     expect(unverified).not.toContain('用户对本任务的请求');
     expect(buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request: { userText: null } } }))
       .toBe(buildWireMessageSourceNote({ origin }));

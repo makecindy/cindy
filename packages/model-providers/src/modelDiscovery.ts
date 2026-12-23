@@ -1,3 +1,4 @@
+import { categorize } from './classification.js';
 import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { discoveredMagpieSource } from './modelSource.js';
 import { MODEL_ACCESS_EFFORTS, type ModelEffort } from './modelAccessBean.js';
@@ -127,6 +128,16 @@ export function isOpenHubsModelsUrl(value: string): boolean {
       && !url.search && !url.hash && !url.username && !url.password;
   } catch { return false; }
 }
+
+const openCodeModelGroups = new Map([
+  ['decision', 'decision'],
+  ['embedding', 'embedding'],
+  ['image', 'image'],
+  ['realtime', 'realtime'],
+  ['speech', 'tts'],
+  ['transcription', 'stt'],
+  ['video', 'video'],
+]);
 
 function openCodeModelsChannel(value: string | undefined): "zen" | "go" | undefined {
   if (!value) return;
@@ -364,6 +375,9 @@ export function parseModelsListResponse(
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
+    const openCodeGroup = openCode && typeof record.type === 'string'
+      ? record.type === 'chat' ? categorize(id) : openCodeModelGroups.get(record.type)
+      : undefined;
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
@@ -378,7 +392,7 @@ export function parseModelsListResponse(
         ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),
       officialDocs: record.officialDocs,
       description: record.description,
-      group: record.group,
+      group: record.group ?? openCodeGroup,
       contextWindow:
         rawWindow ?? contextTokens(info.max_input_tokens) ?? contextTokens(record.contextWindow),
       contextWindowMax,
