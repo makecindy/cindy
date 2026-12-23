@@ -703,23 +703,26 @@ describe('model advanced editor', () => {
     });
   });
 
-  it('does not display metered model specs or prices for a Kimi Code connection', () => {
-    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
-    const endpoint = preset.runtimes.codex!;
-    const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
-      codex: { ...endpoint, catalogPresetId: preset.id, models: [{ id: 'k3.1-pro', name: 'K3.1 Pro' }] },
-    } }), connected: true } as ProviderView;
-    const published = { ...source.models.codex![0], maxOutput: 987_654, contextWindowMax: 1_987_654,
-      supportsFastMode: true, status: 'alpha' as const };
-    render(drawer(published, published.defaultEffort, published.efforts, source));
-    expect(screen.getByText('settings.providers.models.subscription')).toBeTruthy();
-    expect(screen.queryByText('987,654')).toBeNull();
-    expect(screen.queryByText('1,987,654')).toBeNull();
-    expect(screen.getByText('1,048,576')).toBeTruthy();
-    expect(screen.getByText(/modalities\.video/)).toBeTruthy();
-    expect(screen.queryByText('settings.providers.models.advanced.lifecycle.alpha')).toBeNull();
-    expect(mocks.priceProps.mock.lastCall?.[0].subscriptionPricing('codex')).toBe(true);
-  });
+  it.each(['k3.1-pro', 'k3.2-flash'] as const)(
+    'does not display metered model specs or prices for a Kimi Code %s connection',
+    (modelId) => {
+      const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
+      const endpoint = preset.runtimes.codex!;
+      const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
+        codex: { ...endpoint, catalogPresetId: preset.id, models: [{ id: modelId, name: modelId }] },
+      } }), connected: true } as ProviderView;
+      const published = { ...source.models.codex![0], maxOutput: 987_654, contextWindowMax: 1_987_654,
+        supportsFastMode: true, status: 'alpha' as const };
+      render(drawer(published, published.defaultEffort, published.efforts, source));
+      expect(screen.getByText('settings.providers.models.subscription')).toBeTruthy();
+      expect(screen.queryByText('987,654')).toBeNull();
+      expect(screen.queryByText('1,987,654')).toBeNull();
+      expect(screen.getAllByText('1,048,576').length).toBeGreaterThan(0);
+      expect(screen.getByText(/modalities\.video/)).toBeTruthy();
+      expect(screen.queryByText('settings.providers.models.advanced.lifecycle.alpha')).toBeNull();
+      expect(mocks.priceProps.mock.lastCall?.[0].subscriptionPricing('codex')).toBe(true);
+    },
+  );
 
   it.each([
     'aliyun-bailian-coding', 'aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn',
