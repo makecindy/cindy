@@ -5485,6 +5485,14 @@ it('reports the images a finished command names, once and only for a successful 
   expect(finish('read-image', '/tmp/a.png')).not.toHaveProperty('commandImages');
 });
 
+it('still reports command images when the summary already stored the same text', () => {
+  onToolUseEvent(SESSION, { toolUseId: 'summary-first-shot', toolName: 'Bash', input: { command: 'shoot /tmp/a.png' } }, null);
+  onToolResultEvent(SESSION, { toolUseIds: ['summary-first-shot'], summary: 'saved /tmp/a.png' }, null);
+  const result = onToolResultFullEvent(SESSION, { toolUseId: 'summary-first-shot', fullText: 'saved /tmp/a.png' }, null);
+  expect(result?.commandImages?.paths).toEqual(['/tmp/a.png']);
+  expect(onToolResultFullEvent(SESSION, { toolUseId: 'summary-first-shot', fullText: 'saved /tmp/a.png' }, null)).toBeNull();
+});
+
 it.each([[null, true], ['ssh-host', false]] as const)('attaches new command images to their step for local files only (SSH host: %s)', async (remoteHostId, attached) => {
   const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
   const persistence = await import('../messagePersistBroadcaster.desktop.js');

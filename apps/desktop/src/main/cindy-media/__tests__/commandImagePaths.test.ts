@@ -12,10 +12,13 @@ const PNG = Buffer.from(
 );
 const STARTED_AT = 1_800_000_000_000;
 
+// Windows resolves '/tmp/a.png' to 'D:\\tmp\\a.png'; compare the posix shape on every platform.
+const portable = (value: string) => value.replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/)/, '');
+
 function pathsFor(command: string, output = '', workdir = '/work', input: Record<string, unknown> = {}) {
   const scope = readCommandImageScope('Bash', { command, ...input });
   const source = scope && commandImageSource(scope, output, STARTED_AT);
-  return source ? commandImageItems(source, workdir).map((item) => item.path) : [];
+  return source ? commandImageItems(source, workdir).map((item) => portable(item.path ?? '')) : [];
 }
 
 describe('image paths named by a command step', () => {
@@ -26,7 +29,7 @@ describe('image paths named by a command step', () => {
       expect.arrayContaining(['/tmp/run/a.png', '/tmp/run/b.jpg']),
     );
     expect(pathsFor("python3 - <<'PY'\nimg.save('/tmp/plot.png')\nPY")).toContain('/tmp/plot.png');
-    expect(pathsFor('shoot ~/shots/a.png')).toContain(path.join(os.homedir(), 'shots/a.png'));
+    expect(pathsFor('shoot ~/shots/a.png')).toContain(portable(path.join(os.homedir(), 'shots/a.png')));
   });
 
   it('resolves relative paths against cd targets and the reported working directory', () => {

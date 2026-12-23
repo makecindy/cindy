@@ -2216,7 +2216,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         prevMeta.fullHash !== '' &&
         prevMeta.fullLength === fullText.length &&
         prevMeta.fullHash === hashToolResultText(fullText));
-    if (isSameContent) return null;
+    if (isSameContent) {
+      // The summary already stored this exact text, but the step's new images
+      // were only computed now: still report them so they get attached.
+      return commandImages
+        ? {
+            persistId: target,
+            content: contentWithProcessMedia(contentMap, target, fullText),
+            commandImages,
+          }
+        : null;
+    }
     const cappedPrev =
       prevMeta?.capped ?? (prev === undefined ? undefined : capToolResultTextForPersist(prev));
     const capped = persistableToolResultContent(sessionId, fullText);
