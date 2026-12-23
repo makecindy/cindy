@@ -51,17 +51,15 @@ export function rememberSessionZeroUsageFailure(
   sdkSessionId: string | null | undefined,
   usage: Pick<UsageSnapshot, 'contextTokens'> | undefined | null,
   eventUsage?: unknown,
+  canRecord = true,
 ): void {
-  if (!sessionId || !sdkSessionId || !usage) return;
-  const contextTokens = positiveOrZero(usage.contextTokens);
-  if (contextTokens !== 0) {
-    if (contextTokens !== null && contextTokens > 0) zeroUsageFailureBySession.delete(sessionId);
-    return;
-  }
-  if (hasPositiveTokenUsage(eventUsage)) {
+  if (!sessionId || !sdkSessionId) return;
+  const contextTokens = positiveOrZero(usage?.contextTokens);
+  if ((contextTokens !== null && contextTokens > 0) || hasPositiveTokenUsage(eventUsage)) {
     zeroUsageFailureBySession.delete(sessionId);
     return;
   }
+  if (!canRecord || contextTokens !== 0) return;
   const previous = lastLiveUsageBySession.get(sessionId);
   if (previous && previous.contextTokens > 0) return;
   zeroUsageFailureBySession.set(sessionId, {

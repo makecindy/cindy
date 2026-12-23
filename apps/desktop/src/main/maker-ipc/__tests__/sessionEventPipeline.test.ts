@@ -1083,6 +1083,14 @@ describe('production Session event pipeline', () => {
       h.emit(event('error', { message: '403 Forbidden', errorStatus: 403, isTerminal: true }, { source: 'pi' }));
       expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(true);
 
+      h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => true);
+      h.emit(event('error', {
+        message: 'Provider failed after producing output',
+        isTerminal: true,
+        usage: { inputTokens: 120_000 },
+      }, { source: 'pi' }));
+      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(false);
+
       _resetSessionLastLiveUsageForTests();
       Object.defineProperty(h.session, 'resumedFromNativeSession', { value: true, configurable: true });
       h.emit(event('error', { message: '403 Forbidden', errorStatus: 403, isTerminal: true }, { source: 'pi' }));

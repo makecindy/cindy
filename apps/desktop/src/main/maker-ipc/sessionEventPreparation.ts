@@ -480,7 +480,6 @@ export function prepareSessionEvent(
       session.sdkSessionId &&
       event.turnScope !== 'background' &&
       !event.runtimeRecovery &&
-      !hasRecoverableSessionContext &&
       !isPlannedUpgradeClose &&
       errData?.reason !== 'remote_daemon_closed'
     ) {
@@ -489,6 +488,7 @@ export function prepareSessionEvent(
         session.sdkSessionId,
         session.getUsageSnapshot?.(),
         (errData as { usage?: unknown } | undefined)?.usage,
+        !hasRecoverableSessionContext,
       );
     }
     if (errData?.reason !== ACP_ACTION_REQUIRED_REASON) {

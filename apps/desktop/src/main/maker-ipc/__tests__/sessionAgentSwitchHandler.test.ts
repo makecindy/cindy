@@ -1958,7 +1958,7 @@ describe('same-engine selection at send', () => {
     expect(h.apply).toHaveBeenCalledTimes(1);
   });
 
-  it('clears a stale failed pending choice during restart so reselecting a smaller model dispatches once', async () => {
+  it('clears a stale failed pending choice during restart so a new selection can apply', async () => {
     const choices = testModelChoiceStore(() => 'owner-1');
     const pending = createPendingAgentSwitchRegistry(choices);
     const h = selectionHarness();
@@ -1968,7 +1968,6 @@ describe('same-engine selection at send', () => {
       return currentRow ? { ...currentRow, agentKind: 'pi', agentDeviceId: null, remoteHostId: null } : null;
     };
     h.deps.pendingSwitches = pending;
-    const send = vi.fn(async () => {});
     const onPendingCleared = vi.fn();
     const onClosed = vi.fn();
     const prepareNativeSessionRecovery = vi.fn(async (_id: string) => {});
@@ -2022,9 +2021,7 @@ describe('same-engine selection at send', () => {
       rememberLocalSelection: true,
     });
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
-    await send();
     expect(h.apply).toHaveBeenCalledTimes(2);
-    expect(send).toHaveBeenCalledTimes(1);
     expect(h.row()).toMatchObject({ model: 'small-b', providerId: 'B' });
     expect(pending.get('s1')).toBeUndefined();
   });
@@ -2047,7 +2044,6 @@ describe('same-engine selection at send', () => {
       return currentRow ? { ...currentRow, agentKind: 'pi', agentDeviceId: null, remoteHostId: null } : null;
     };
     h.deps.pendingSwitches = pending;
-    const send = vi.fn(async () => {});
     const onPendingCleared = vi.fn();
     const onClosed = vi.fn();
     const prepareNativeSessionRecovery = vi.fn(async (_id: string) => {});
@@ -2093,7 +2089,6 @@ describe('same-engine selection at send', () => {
     await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
       .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
     expect(h.apply).toHaveBeenCalledTimes(1);
-    expect(send).not.toHaveBeenCalled();
 
     failClear = false;
     await restart();
@@ -2111,9 +2106,7 @@ describe('same-engine selection at send', () => {
       rememberLocalSelection: true,
     });
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
-    await send();
     expect(h.apply).toHaveBeenCalledTimes(2);
-    expect(send).toHaveBeenCalledTimes(1);
     expect(h.row()).toMatchObject({ model: 'small-b', providerId: 'B' });
   });
 

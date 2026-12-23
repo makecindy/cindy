@@ -721,8 +721,14 @@ export function createTurnExecutor(deps) {
         const hasRecoverableContext =
           session.resumedFromNativeSession === true ||
           autoResumeStepDeps()?.interruptedTurnAutoResumeGuard.hasObservedProgress?.(sessionId) === true;
-        if (session.sdkSessionId && !event.runtimeRecovery && !hasRecoverableContext && event.data?.reason !== 'remote_daemon_closed') {
-          rememberSessionZeroUsageFailure(sessionId, session.sdkSessionId, session.getUsageSnapshot?.(), event.data?.usage);
+        if (session.sdkSessionId && !event.runtimeRecovery && event.data?.reason !== 'remote_daemon_closed') {
+          rememberSessionZeroUsageFailure(
+            sessionId,
+            session.sdkSessionId,
+            session.getUsageSnapshot?.(),
+            event.data?.usage,
+            !hasRecoverableContext,
+          );
         }
         const data = typeof event.data === 'object' && event.data ? event.data : { message: event.message ?? event.data };
         event = { ...event, data: { ...data, errorInstanceId: errorReceipts.observe(session), hostProjectionVersion: nextHostProjectionVersion() } };
