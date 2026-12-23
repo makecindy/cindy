@@ -69,7 +69,6 @@ export interface BotCapabilityCallbacks {
       efforts: string[];
       supportsFastMode?: boolean;
       supportsUltrafastMode?: boolean;
-      teammateOnly?: true;
       engine?: string;
       displayName?: string;
     }[];

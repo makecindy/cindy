@@ -9,6 +9,7 @@ import {
   attachedSourceRouteForPluginEngine,
   filterRemoteDeviceModelGroupsConfig,
   implicitSourceRouteSelection,
+  isLocalCustomModelGroupSelection,
   resolveDraftPluginSourceRoute,
   sourceRouteMembersShow,
   sourceRouteRowMember,
@@ -956,6 +957,11 @@ describe('modelSelectorSmartRouting', () => {
     expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: poisoned, sourceRoutesImplicit: true, pluginEngine: agySharedNeon })).toEqual(agyRoute);
     expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: poisoned, sourceRoutesImplicit: true, pluginEngine: agyDirect })).toBeNull();
     expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: agyRoute, sourceRoutesImplicit: false, pluginEngine: agyNeon })).toBeNull();
+
+    expect(isLocalCustomModelGroupSelection(mixedCfg, { type: 'route', id: 'custom:expert' }, false)).toBe(true);
+    expect(isLocalCustomModelGroupSelection(mixedCfg, { type: 'route', id: 'custom:expert' }, true)).toBe(false);
+    expect(isLocalCustomModelGroupSelection(mixedCfg, { type: 'route', id: 'custom:expert', deviceId: 'other-mac' }, false)).toBe(false);
+    expect(isLocalCustomModelGroupSelection(mixedCfg, agyRoute, false)).toBe(false);
 
     const t = ((key: string) => key) as unknown as import('i18next').TFunction;
     const baseInput = {
