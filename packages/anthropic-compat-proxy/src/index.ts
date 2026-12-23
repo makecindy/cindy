@@ -11,6 +11,7 @@ export {
   readInlineImageBase64Hint,
   requestSizeBudgetAfterRejection,
   requestSizeModelFamily,
+  summarizeInlineRequestImages,
   hashImageBytes,
   routeInfoFor,
   DEFAULT_QUICK_PATH_BYTES,
@@ -20,6 +21,7 @@ export {
 } from './request-size-control.js';
 export type {
   ImageRouteInfo,
+  InlineImageSourceStats,
   InlineImagePrepareInput,
   InlineImagePreprocessor,
   PreparedImage,
