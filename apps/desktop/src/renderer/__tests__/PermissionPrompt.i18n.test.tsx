@@ -181,7 +181,7 @@ describe('PermissionPrompt i18n', () => {
     expect(screen.queryByText('Automatic review could not finish, so this action needs your confirmation.')).toBeNull();
   });
 
-  it('explains quota exhaustion instead of suggesting Full access, and keeps the reason', () => {
+  it('explains quota exhaustion instead of suggesting Full access', () => {
     render(
       <PermissionPrompt
         permission={{
@@ -200,6 +200,6 @@ describe('PermissionPrompt i18n', () => {
     expect(screen.getByText(
       '自动审批模型网关配额已耗尽，暂时无法自动判断。请检查用量或计费，再确认这次操作。',
     )).toBeTruthy();
-    expect(screen.getByText(/自动审批需要你决定：.*quota is exhausted/)).toBeTruthy();
+    expect(screen.queryByText(/自动审批需要你决定：.*quota is exhausted/)).toBeNull();
   });
 });
