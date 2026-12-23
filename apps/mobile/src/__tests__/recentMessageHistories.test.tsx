@@ -6,6 +6,7 @@ import { act, createContext, createElement, useEffect, useImperativeHandle, useR
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 const state = vi.hoisted(() => ({ focused: true, onTask: true, width: 390, height: 844, native: false, upgrade: false,
   sheetParams: {} as Record<string, string> }));
 const paper = vi.hoisted(() => ({ selected: 'none', appearance: { visibility: 100 } }));
@@ -96,6 +97,7 @@ vi.mock('@/session/SessionPaneDivider', () => ({ useSessionPaneDivider: () => ({
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: { releaseIdleMessageCaches: trim.release },
+  countRemoteSessionStoreSubscribers: () => 5,
   RemoteSessionStoreSubscriptionGate: ({ children, enabled }: { children: ReactNode; enabled: boolean }) =>
     <div data-store-gate={String(enabled)}>{children}</div>,
 }));
@@ -315,6 +317,44 @@ describe('resident five-task message lists outside route lifetimes', () => {
     notify({ id: 4 });
     expect(trim.consumeTrim).toHaveBeenCalledTimes(3);
     active();
+  });
+
+  it('reports heap signals with the lists and windows held before any release', async () => {
+    const sink = vi.fn();
+    let usedBytes = 100 * 1024 * 1024;
+    const reported = () => sink.mock.calls.map(([event]) => ({ code: event.code, meta: event.meta }));
+    vi.stubGlobal('HermesInternal', { getInstrumentedStats: () => ({
+      js_allocatedBytes: usedBytes, js_heapSize: usedBytes + 200 * 1024 * 1024, js_externalBytes: 30 * 1024 * 1024,
+    }) });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    setStructuredDiagnosticSink(sink);
+    try {
+      state.native = true;
+      await show('a');
+      const leave = mountHistory('a', 'old');
+      await show('b');
+      const active = mountHistory('b', 'current');
+      await act(async () => leave());
+      usedBytes = 900 * 1024 * 1024;
+      await act(async () => vi.advanceTimersByTime(300_000));
+      expect(reported()).toEqual([{ code: 'MOBILE_HEAP_GROWTH', meta: {
+        appState: 'active', heapGrowthMiBTotal: 800, heapMiBTotal: 900, foregroundElapsedMs: 300_000,
+        openedTaskCount: 1, heapSizeMiBTotal: 1_100, externalMiBTotal: 30,
+        historyConsumerCount: 1, detachedCount: 1, historyMessageCount: 2, storeSubscriberCount: 5,
+      } }]);
+      sink.mockClear();
+      usedBytes = 1_600 * 1024 * 1024;
+      await act(async () => vi.advanceTimersByTime(30_000));
+      expect(reported()).toEqual([{ code: 'MOBILE_HEAP_HIGH', meta: expect.objectContaining({
+        heapMiBTotal: 1_600, heapSizeMiBTotal: 1_800, historyConsumerCount: 1, detachedCount: 1, historyMessageCount: 2,
+      }) }]);
+      expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+      active();
+    } finally {
+      setStructuredDiagnosticSink(null);
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('runs registered memory pressure releasers and isolates failures without skipping session cache cleanup', async () => {

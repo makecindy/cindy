@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { AppState } from 'react-native';
 import type { ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { getActiveMobileSessionRealm } from '@/config/env';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   peekCachedCloudHome,
   subscribeRemoteResourceCache,
@@ -59,6 +60,8 @@ export function useMobileHomeFilterContext(input: {
       });
       return;
     }
+    const owner = getMobileAuthOwner();
+    const deviceOwnerKey = owner.accountId === accountId ? owner.accountKey : '';
     let cancelled = false;
     let requestSeq = 0;
     let retryOnActive = false;
@@ -75,7 +78,7 @@ export function useMobileHomeFilterContext(input: {
     const load = () => {
       const seq = ++requestSeq;
       retryOnActive = false;
-      void readHomeViewPreferences(preferenceOwner).then(
+      void readHomeViewPreferences(preferenceOwner, deviceOwnerKey).then(
         (preferences) => {
           if (seq === requestSeq) apply(preferences);
         },
@@ -89,7 +92,7 @@ export function useMobileHomeFilterContext(input: {
     const unsubscribe = subscribeHomeViewPreferences(preferenceOwner, (preferences) => {
       requestSeq++;
       apply(preferences);
-    });
+    }, deviceOwnerKey);
     const appStateListener = AppState.addEventListener('change', (state) => {
       if (state === 'active' && retryOnActive) load();
     });
