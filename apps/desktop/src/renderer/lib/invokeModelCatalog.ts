@@ -155,6 +155,16 @@ export function invalidateModelCatalogTransportProbe(): void {
   transportProbeEpoch += 1;
 }
 
+export function captureModelCatalogTransportProbeStamp(): { epoch: number; revoked: ReadonlySet<string> } {
+  return { epoch: transportProbeEpoch, revoked: revokedDevicesStore.getSnapshot() };
+}
+
+export function isModelCatalogTransportProbeStampCurrent(
+  stamp: { epoch: number; revoked: ReadonlySet<string> },
+): boolean {
+  return stamp.epoch === transportProbeEpoch && stamp.revoked === revokedDevicesStore.getSnapshot();
+}
+
 const catalogTransportProbes = new WeakMap<Pick<ModelCatalogLinkShape, 'getState'>, {
   owner: DataOwnerGeneration;
   revokedSnapshot: ReadonlySet<string>;

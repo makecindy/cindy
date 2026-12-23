@@ -33,7 +33,7 @@ import {
   useDevicesPluginEngines,
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
-import { MODEL_CATALOG_TARGET_ACCESS_REVOKED } from '@/lib/invokeModelCatalog';
+import { invalidateModelCatalogTransportProbe, MODEL_CATALOG_TARGET_ACCESS_REVOKED } from '@/lib/invokeModelCatalog';
 import { requestRemoteDeviceProviderModelsAutoRefresh } from '@/lib/remoteProviderModelAutoRefresh';
 import zhCN from '@/i18n/locales/zh-CN/common.json';
 import {
@@ -1121,6 +1121,36 @@ describe('remote peer revocation fail-fast, routed settlement, and per-peer reco
     expect(getCachedCapabilities('claude-code', 'peer-late')).toBeNull();
     expect(events).not.toContain('ready');
     expect(events).toContain('error');
+    unsubscribe();
+  });
+
+  it('keeps a capabilities read made after access is restored when a stale revoked probe resolves late', async () => {
+    const staleProbe = deferred<LinkStatePayload>();
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'online', directDataDeviceIds: [], disabledControlDeviceIds: [], revokedByRemoteDeviceIds: [] },
+      invoke: async () => sampleCapabilities,
+    });
+    h.getState.mockReturnValueOnce(staleProbe.promise);
+    const events: string[] = [];
+    const unsubscribe = subscribeDeviceCapabilities('peer-restored', 'claude-code', (event) => {
+      events.push(event.status);
+    });
+
+    const staleRead = prefetchDeviceCapabilities('peer-restored', ['claude-code']);
+    await flushMicrotasks();
+    invalidateModelCatalogTransportProbe();
+    staleProbe.resolve({
+      linkStatus: 'online',
+      directDataDeviceIds: [],
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: ['peer-restored'],
+    });
+    await staleRead;
+    await flushMicrotasks();
+
+    expect(getCachedCapabilities('claude-code', 'peer-restored')).not.toBeNull();
+    expect(events).toContain('ready');
+    expect(events).not.toContain('error');
     unsubscribe();
   });
 

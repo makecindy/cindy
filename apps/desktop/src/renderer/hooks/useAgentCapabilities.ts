@@ -8,6 +8,8 @@ import {
   MODEL_CATALOG_TARGET_OFFLINE,
   modelCatalogTransportErrorMessage,
   probeModelCatalogTransportReady,
+  captureModelCatalogTransportProbeStamp,
+  isModelCatalogTransportProbeStampCurrent,
   type ModelCatalogLinkShape,
 } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
@@ -429,9 +431,14 @@ async function fetchCapabilities(
     if (!dl) throw new Error('device-link IPC not available');
     if (canProbeModelCatalogTransport(dl, deviceId)) {
       const startOwner = getDataOwnerGeneration();
+      const probeStamp = captureModelCatalogTransportProbeStamp();
       const status = await probeModelCatalogTransportReady(dl, deviceId);
       if (!isDataOwnerGenerationCurrent(startOwner)) {
         return null;
+      }
+      if (status === 'access-revoked' && !isModelCatalogTargetRevoked(deviceId)
+        && !isModelCatalogTransportProbeStampCurrent(probeStamp)) {
+        return fetchCapabilities(agentKind, deviceId);
       }
       const refreshedCache = expiry.valid(key) ? cache.get(key) : undefined;
       if (status !== 'access-revoked' && refreshedCache && refreshedCache !== cached) return refreshedCache;
