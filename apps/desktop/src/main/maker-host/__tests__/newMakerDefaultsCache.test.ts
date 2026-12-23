@@ -748,6 +748,56 @@ it('reads a shared ACP app default without a separate plugin draft', () => {
   });
 });
 
+it('reflects updated providerModelMemory effort and fastMode in getRemoteNewMakerDefaults without hijacking other models', () => {
+  seed({
+    lastByVendor: {
+      cc: { model: 'claude-opus-4-6', effort: 'medium', providerId: 'anthropic' },
+      codex: { model: 'gpt-5.4', effort: 'medium', providerId: 'openai' },
+    },
+    effortByModel: { 'claude-opus-4-6': 'medium' },
+    fastModeByModel: { 'claude-opus-4-6': false },
+  });
+  setProviderModelMemoryCache({
+    'claude-code:anthropic': {
+      effortByModel: { 'claude-opus-4-6': 'max', 'claude-sonnet-4-6': 'low' },
+      fastByModel: { 'claude-opus-4-6': true },
+    },
+    'codex:openai': {
+      effortByModel: { 'gpt-5.5': 'xhigh' },
+      fastByModel: { 'gpt-5.5': 'ultrafast' },
+    },
+  });
+
+  const claudeDefaults = getRemoteNewMakerDefaults('claude-code');
+  expect(claudeDefaults.model).toBe('claude-opus-4-6');
+  expect(claudeDefaults.providerId).toBe('anthropic');
+  expect(claudeDefaults.effort).toBe('max');
+  expect(claudeDefaults.fastMode).toBe(true);
+
+  const codexDefaults = getRemoteNewMakerDefaults('codex');
+  expect(codexDefaults.model).toBe('gpt-5.4');
+  expect(codexDefaults.providerId).toBe('openai');
+  expect(codexDefaults.effort).toBe('medium');
+  expect(codexDefaults.fastMode).toBe(false);
+
+  setProviderModelMemoryCache({
+    'claude-code:*': {
+      effortByModel: { 'claude-opus-4-6': 'low' },
+      fastByModel: { 'claude-opus-4-6': false },
+    },
+    'claude-code:anthropic': {
+      effortByModel: { 'claude-opus-4-6': 'max' },
+      fastByModel: { 'claude-opus-4-6': true },
+    },
+  });
+  expect(getRemoteNewMakerDefaults('claude-code').effort).toBe('low');
+  expect(getRemoteNewMakerDefaults('claude-code').fastMode).toBe(false);
+
+  setProviderModelMemoryCache({});
+  expect(getRemoteNewMakerDefaults('claude-code').effort).toBe('medium');
+  expect(getRemoteNewMakerDefaults('claude-code').fastMode).toBe(false);
+});
+
 it('keeps local built-in fallback isolated from remote app default even when providerId and model match across computers', () => {
   const owner = { dataOwnerId: 'D', ownerGeneration: 5 };
   const localFallback = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'low', fastMode: false };

@@ -898,6 +898,11 @@ export function pickAgentDefaultRuntime(args: {
   catalogReady: boolean;
   visibilityOverrides?: Record<string, boolean> | null;
   flatModels?: readonly MobileModelOption[];
+  readRememberedEffort?: (
+    agentKind: NewSessionAgentKind,
+    providerId: string,
+    model: string,
+  ) => string | undefined;
 }): NewSessionRuntime {
   const { agentKind, modelRows, currentEffort, catalogReady } = args;
   let flatModel: MobileModelOption | undefined;
@@ -926,12 +931,17 @@ export function pickAgentDefaultRuntime(args: {
     model = '';
     providerId = null;
   }
+  const rememberedEffort =
+    providerId && model
+      ? args.readRememberedEffort?.(agentKind, providerId, model)
+      : undefined;
+  const preferredEffort = rememberedEffort || baseEffort;
   const sectionModel = catalogReady ? findSectionModelRow(modelRows, model, providerId)?.model : undefined;
   const effort = sectionModel
-    ? reconcileEffortForModel(sectionModel, baseEffort)
+    ? reconcileEffortForModel(sectionModel, preferredEffort)
     : flatModel
-      ? reconcileEffortForModel(flatModel, baseEffort)
-      : catalogReady && !modelNeedsReselection(args.visibilityOverrides, agentKind, model, providerId) ? '' : baseEffort;
+      ? reconcileEffortForModel(flatModel, preferredEffort)
+      : catalogReady && !modelNeedsReselection(args.visibilityOverrides, agentKind, model, providerId) ? '' : preferredEffort;
   return { agentKind, model, effort, providerId };
 }
 
@@ -1004,6 +1014,11 @@ export function resolveNewSessionAutoDefault(input: {
   providersUnsupported?: boolean;
   availableModels?: readonly MobileModelOption[];
   currentEffort: string;
+  readRememberedEffort?: (
+    agentKind: NewSessionAgentKind,
+    providerId: string,
+    model: string,
+  ) => string | undefined;
 }): { patch: Partial<NewSessionDraft>; appliedDeviceId: string; source: 'host-default' | 'catalog-default' } | null {
   const {
     userTouched,
@@ -1031,6 +1046,11 @@ export function resolveNewSessionAutoDefault(input: {
       input.providers,
       input.visibilityOverrides,
     );
+    const rememberedEffort =
+      providerId && model
+        ? input.readRememberedEffort?.(rowsAgentKind, providerId, model)
+        : undefined;
+    const preferredEffort = rememberedEffort || recent.effort || currentEffort;
     const sectionModel = findSectionModelRow(modelRows, model, providerId)?.model;
     return {
       appliedDeviceId: selectedDeviceId,
@@ -1038,8 +1058,8 @@ export function resolveNewSessionAutoDefault(input: {
       patch: {
         model,
         effort: sectionModel
-          ? reconcileEffortForModel(sectionModel, recent.effort || currentEffort)
-          : recent.effort || currentEffort,
+          ? reconcileEffortForModel(sectionModel, preferredEffort)
+          : preferredEffort,
         providerId,
       },
     };
@@ -1051,13 +1071,17 @@ export function resolveNewSessionAutoDefault(input: {
     : providersUnsupported ? pickRegionalNewSessionDefault(availableModels, rowsAgentKind) : undefined;
   const defaultModel = providerRow?.model ?? flatDefault;
   if (!defaultModel) return null;
+  const providerId = providerRow ? providerRow.provider.id : null;
+  const rememberedEffort = providerId
+    ? input.readRememberedEffort?.(rowsAgentKind, providerId, defaultModel.id)
+    : undefined;
   return {
     appliedDeviceId: selectedDeviceId,
     source: 'catalog-default',
     patch: {
       model: defaultModel.id,
-      effort: reconcileEffortForModel(defaultModel, currentEffort),
-      providerId: providerRow ? providerRow.provider.id : null,
+      effort: reconcileEffortForModel(defaultModel, rememberedEffort || currentEffort),
+      providerId,
     },
   };
 }

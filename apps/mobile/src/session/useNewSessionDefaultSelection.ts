@@ -85,7 +85,7 @@ export function useNewSessionDefaultSelection({
   catalogReadyRef: MutableRefObject<boolean>;
   flatModelsForUnsupportedHost: (deviceId: string, agent: NewSessionAgentKind, unsupported: boolean) => readonly MobileModelOption[] | undefined;
   targetAgentHasFast: (deviceId: string, agent: NewSessionAgentKind) => boolean;
-  draftMemory: MobileModelMemoryAccessors;
+  draftMemory: Pick<MobileModelMemoryAccessors, 'getEffort' | 'getFast'> & Partial<MobileModelMemoryAccessors>;
   autoDefaultDeviceRef: MutableRefObject<string | null>;
   setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
   settleRuntime: (source: string, deviceId: string) => void;
@@ -103,6 +103,8 @@ export function useNewSessionDefaultSelection({
   hostRuntimeForRef.current = hostRuntimeFor;
   const hostDraftDefaultsRef = useRef(hostDraftDefaults);
   hostDraftDefaultsRef.current = hostDraftDefaults;
+  const draftMemoryRef = useRef(draftMemory);
+  draftMemoryRef.current = draftMemory;
   const pendingStoredRestoreRef = useRef<PendingStoredRestoreConfirmation | null>(null);
   const pendingAutoDefaultRef = useRef<PendingAutoDefaultConfirmation | null>(null);
 
@@ -222,9 +224,11 @@ export function useNewSessionDefaultSelection({
         catalogReady: catalogReadyRef.current,
         visibilityOverrides: deviceProvidersRef.current.modelVisibilityOverrides,
         flatModels: flatModelsForUnsupportedHost(selectedDeviceId, storedAgentKind, deviceProvidersRef.current.unsupported),
+        readRememberedEffort: (agentKind, providerId, model) =>
+          draftMemoryRef.current.getEffort(agentKind, providerId, model),
       });
       const rememberedFast = next.providerId
-        ? draftMemory.getFast(next.agentKind, next.providerId, next.model) ?? false
+        ? draftMemoryRef.current.getFast(next.agentKind, next.providerId, next.model) ?? false
         : false;
       return {
         model: next.model,
@@ -406,6 +410,8 @@ export function useNewSessionDefaultSelection({
         ? capabilities?.availableModels
         : undefined,
       currentEffort: draft.effort,
+      readRememberedEffort: (agentKind, providerId, model) =>
+        draftMemoryRef.current.getEffort(agentKind, providerId, model),
     });
     const cancelPendingAutoDefault = () => {
       const pending = pendingAutoDefaultRef.current;

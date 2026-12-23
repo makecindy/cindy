@@ -1,6 +1,9 @@
 import type { Dispatch, SetStateAction } from "react";
 import type { DeviceProvidersPayload } from "@/device-link/deviceProvidersCache";
 import { isCindyAutoModelId } from "@cindy/model-providers/provider-identity";
+import type { HostExpandedRoute, HostModelGroupsPayload } from "./coldStartProjectionTypes";
+import { memoryForModelSource, type ModelSource } from "./mergedModelMemory";
+import type { MobileModelMemoryAccessors, ModelMemoryAgent } from "./modelMemoryStore";
 import { modelNeedsReselection } from "./modelReselection";
 import {
   assertSubmitModelResolved,
@@ -14,9 +17,11 @@ import {
   buildMobileModelSections,
   flattenProviderSections,
   isFastRestorable,
+  reconcileEffortForModel,
   type ProviderModelRow,
 } from "./providerModelSections";
 import type { draftModelMemoryFor } from "./draftModelMemory";
+import { implicitMobileSourceRouteSelection } from "./sourceRouteProviders";
 
 type HiddenModelText = (key: string, options: { model: string }) => string;
 
@@ -266,6 +271,133 @@ export function restoreNewSessionFastPreference({
     current.model === draft.model &&
     current.providerId === draft.providerId
       ? { ...current, fastMode: rememberedFast }
+      : current,
+  );
+}
+
+export function createDraftModelMemoryReader({
+  draftMemory,
+  activeDraftSourceRoute,
+  effectiveModelGroupId,
+  sourcePinned,
+  hostModelGroupsPayload,
+  remoteMemoryFor,
+}: {
+  draftMemory: MobileModelMemoryAccessors;
+  activeDraftSourceRoute: HostExpandedRoute | null;
+  effectiveModelGroupId: string | null;
+  sourcePinned: boolean;
+  hostModelGroupsPayload: HostModelGroupsPayload | null;
+  remoteMemoryFor: (deviceId: string) => MobileModelMemoryAccessors;
+}): Pick<MobileModelMemoryAccessors, "getEffort" | "getFast"> {
+  const memoryAt = (agentDeviceId: string | null) =>
+    agentDeviceId ? remoteMemoryFor(agentDeviceId) : draftMemory;
+  const routeFor = (
+    providerId: string,
+    modelId: string,
+  ): HostExpandedRoute | null => {
+    if (activeDraftSourceRoute) {
+      const matched = activeDraftSourceRoute.candidates.some(
+        (candidate) =>
+          !candidate.off &&
+          candidate.providerId === providerId &&
+          candidate.model === modelId &&
+          (candidate.agentDeviceId ?? null) === null,
+      );
+      if (matched) return activeDraftSourceRoute;
+    }
+    if (effectiveModelGroupId || sourcePinned || !hostModelGroupsPayload) {
+      return null;
+    }
+    const implicit = implicitMobileSourceRouteSelection(
+      hostModelGroupsPayload,
+      {
+        providerId,
+        model: modelId,
+        agentDeviceId: null,
+      },
+    );
+    return implicit
+      ? (hostModelGroupsPayload.expandedRoutes.find(
+          (route) => route.id === implicit.id,
+        ) ?? null)
+      : null;
+  };
+  const accessFor = (
+    agent: ModelMemoryAgent,
+    providerId: string,
+    modelId: string,
+  ) => {
+    const source: ModelSource = {
+      agent,
+      providerId,
+      modelId,
+      agentDeviceId: null,
+    };
+    return memoryForModelSource(source, routeFor(providerId, modelId), memoryAt);
+  };
+  return {
+    getEffort: (agent, providerId, modelId) =>
+      accessFor(agent, providerId, modelId)?.getEffort(
+        agent,
+        providerId,
+        modelId,
+      ),
+    getFast: (agent, providerId, modelId) =>
+      accessFor(agent, providerId, modelId)?.getFast(
+        agent,
+        providerId,
+        modelId,
+      ),
+  };
+}
+
+export function restoreNewSessionEffortPreference({
+  selectedDeviceId,
+  userTouchedRuntime,
+  disabled = false,
+  draft,
+  activeSourceId,
+  catalogReady,
+  modelRows,
+  draftMemory,
+  setDraft,
+}: {
+  selectedDeviceId: string;
+  userTouchedRuntime: boolean;
+  disabled?: boolean;
+  draft: NewSessionDraft;
+  activeSourceId: string | null;
+  catalogReady: boolean;
+  modelRows: readonly ProviderModelRow[];
+  draftMemory: Pick<MobileModelMemoryAccessors, "getEffort">;
+  setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
+}): void {
+  if (!selectedDeviceId || userTouchedRuntime || disabled || !draft.model) return;
+  const pid = draft.providerId ?? activeSourceId;
+  if (!pid) return;
+  const rememberedEffort = draftMemory.getEffort(
+    draft.agentKind,
+    pid,
+    draft.model,
+  );
+  if (!rememberedEffort) return;
+  const matchedRow =
+    modelRows.find(
+      (row) => row.provider.id === pid && row.model.id === draft.model,
+    ) ?? modelRows.find((row) => row.model.id === draft.model);
+  const nextEffort = matchedRow
+    ? reconcileEffortForModel(matchedRow.model, rememberedEffort)
+    : catalogReady
+      ? ""
+      : rememberedEffort;
+  if (!nextEffort || nextEffort === draft.effort) return;
+  setDraft((current) =>
+    current.agentKind === draft.agentKind &&
+    current.model === draft.model &&
+    current.providerId === draft.providerId &&
+    current.effort !== nextEffort
+      ? { ...current, effort: nextEffort }
       : current,
   );
 }

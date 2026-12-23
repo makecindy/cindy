@@ -88,7 +88,7 @@ import {
   type MobileModelConfiguration,
   type MobileModelFavorite,
 } from "./unifiedMobileModels";
-import { useDraftModelMemoryVersion } from "./draftModelMemory";
+import { hydrateDraftModelMemory, useDraftModelMemoryVersion } from "./draftModelMemory";
 import { mergedModelMemory, modelSourceOf } from "./mergedModelMemory";
 import type { MobileModelMemoryAccessors } from "./modelMemoryStore";
 import {
@@ -683,6 +683,7 @@ function UnifiedModelPickerSheetBody(
   }, []);
   useEffect(() => {
     if (!p.visible) return;
+    void hydrateDraftModelMemory();
     if (rememberRemote) void hydrateRemoteAgentModelMemory();
     opening.current += 1;
     loadedCapabilityAgentsRef.current.clear();

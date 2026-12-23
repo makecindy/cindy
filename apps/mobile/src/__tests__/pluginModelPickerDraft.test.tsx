@@ -54,7 +54,10 @@ vi.mock('@/session/useRemoteMobileFavorites', () => ({
 }));
 vi.mock('@/session/useMobileModelQuotas', () => ({ useMobileModelQuotas: () => ({ quotas: {}, now: 0, quotaOf: () => undefined }) }));
 vi.mock('@/session/providerModelSections', () => ({ buildMobileModelSections: () => ({ activeSourceId: 'account' }) }));
-vi.mock('@/session/draftModelMemory', () => ({ useDraftModelMemoryVersion: () => 0 }));
+vi.mock('@/session/draftModelMemory', () => ({
+  hydrateDraftModelMemory: vi.fn(async () => undefined),
+  useDraftModelMemoryVersion: () => 0,
+}));
 vi.mock('@/session/modelPickerRows', () => ({ budgetRowDisabled: () => false, presentPickerPrice: () => null }));
 vi.mock('@/session/unifiedMobileModels', async (original) => ({
   ...await original<any>(),

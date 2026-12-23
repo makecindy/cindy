@@ -377,3 +377,41 @@ test('persists standalone and combined permissionMode across restarts and applie
   assert.equal((await getHostNewMakerDefaults('codex')).permissionMode, 'ask');
   assert.equal((await getHostNewMakerDefaults('pi')).permissionMode, undefined);
 });
+
+test('active=false task effort update refreshes matching draft default without hijacking other models', async () => {
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: 'anthropic',
+    modelId: 'claude-opus-4-6',
+    active: true,
+    effort: 'medium',
+  });
+  assert.equal((await getHostNewMakerDefaults('claude-code')).effort, 'medium');
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: 'anthropic',
+    modelId: 'claude-opus-4-6',
+    active: false,
+    effort: 'max',
+  });
+  assert.equal((await getHostNewMakerDefaults('claude-code')).model, 'claude-opus-4-6');
+  assert.equal((await getHostNewMakerDefaults('claude-code')).effort, 'max');
+
+  resetHostDraftPreferencesReadCacheForTest();
+  const restarted = await getHostNewMakerDefaults('claude-code');
+  assert.equal(restarted.model, 'claude-opus-4-6');
+  assert.equal(restarted.providerId, 'anthropic');
+  assert.equal(restarted.effort, 'max');
+
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: 'anthropic',
+    modelId: 'claude-sonnet-4-6',
+    active: false,
+    effort: 'low',
+  });
+  const afterOtherModel = await getHostNewMakerDefaults('claude-code');
+  assert.equal(afterOtherModel.model, 'claude-opus-4-6');
+  assert.equal(afterOtherModel.effort, 'max');
+});

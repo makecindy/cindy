@@ -383,10 +383,24 @@ export function getRemoteNewMakerDefaults(
     return fallbackVendorPermission ? { ...base, permissionMode: fallbackVendorPermission } : base;
   }
   const model = prefs.model;
+  const memory = providerMemoryCache ?? cache.providerModelMemory;
+  const presetMemory = memory?.[`${agentKind}:*`];
+  const providerMemory = prefs.providerId ? memory?.[`${agentKind}:${prefs.providerId}`] : undefined;
+  const rememberedEffort =
+    presetMemory?.effortByModel?.[model] ?? providerMemory?.effortByModel?.[model];
+  const rememberedFast =
+    presetMemory?.fastByModel?.[model] ?? providerMemory?.fastByModel?.[model];
   return {
     model,
-    effort: prefs.effort ?? cache.effortByModel[model],
-    fastMode: (cache.fastModeByModel[model] ?? false),
+    effort:
+      (typeof rememberedEffort === 'string' && rememberedEffort ? rememberedEffort : undefined) ??
+      prefs.effort ??
+      cache.effortByModel[model],
+    fastMode:
+      (typeof rememberedFast === 'boolean' || rememberedFast === 'ultrafast'
+        ? rememberedFast
+        : undefined) ??
+      (cache.fastModeByModel[model] ?? false),
     permissionMode: resolveRemoteVendorPermissionMode(vendor, prefs.permissionMode) ?? fallbackVendorPermission,
     providerId: prefs.providerId ?? null,
     effortByModel: cache.effortByModel,

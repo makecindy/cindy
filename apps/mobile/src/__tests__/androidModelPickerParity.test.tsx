@@ -279,6 +279,7 @@ vi.mock("@/session/SheetSurface", async () => {
   };
 });
 vi.mock("@/session/draftModelMemory", () => ({
+  hydrateDraftModelMemory: vi.fn(async () => undefined),
   useDraftModelMemoryVersion: () => 0,
 }));
 vi.mock("@/session/permissionPresentation", async () => {

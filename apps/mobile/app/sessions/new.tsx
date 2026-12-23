@@ -24,9 +24,11 @@ import { ComposerAttachmentPreview } from "@/session/ComposerAttachmentPreview";
 import { PluginUiEnablePrompt } from '@/plugins/PluginUiEnablePrompt';
 import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
 import {
+  createDraftModelMemoryReader,
   reconcileNewSessionCatalogDraft,
   reconcileNewSessionSubmitDraft,
   revalidateNewSessionDraftAfterAuth,
+  restoreNewSessionEffortPreference,
   restoreNewSessionFastPreference,
 } from '@/session/newSessionRuntimeReconciliation';
 import { useNewSessionWorktreeSync } from '@/session/useNewSessionWorktreeSync';
@@ -551,7 +553,11 @@ import {
 import { useNewSessionRemotePluginEngines } from '@/session/useNewSessionRemotePluginEngines';
 import { PluginEngineMark } from '@/session/PluginEngineMark';
 import { ComposerModelEffortPill, type ComposerEffortShortcut } from '@/session/ComposerModelEffortPill';
-import { remoteAgentModelMemoryFor } from '@/session/remoteAgentModelMemory';
+import {
+  hydrateRemoteAgentModelMemory,
+  remoteAgentModelMemoryFor,
+  useRemoteAgentModelMemoryVersion,
+} from '@/session/remoteAgentModelMemory';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
 import { NativePermissionSheet } from '@/session/NativePermissionSheet';
 import { SheetModal } from '@/session/SheetModal';
@@ -597,7 +603,11 @@ import {
 } from '@/session/remoteRecentWorkdirs';
 import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitch';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
-import { draftModelMemoryFor, hydrateDraftModelMemory } from '@/session/draftModelMemory';
+import {
+  draftModelMemoryFor,
+  hydrateDraftModelMemory,
+  useDraftModelMemoryVersion,
+} from '@/session/draftModelMemory';
 import { rememberModelChoice, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
 import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
@@ -1565,7 +1575,20 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     openLink,
     getCapabilities: (kind) => collabForm.maker.getCapabilities(kind as AgentKind),
   }), [collabForm.maker, collabWorkerDeviceId, openLink]);
+  const draftMemoryVersion = useDraftModelMemoryVersion();
+  const remoteMemoryVersion = useRemoteAgentModelMemoryVersion();
   const draftMemory = useMemo(() => draftModelMemoryFor(selectedDeviceId), [selectedDeviceId]);
+  const effectiveDraftMemory = useMemo(
+    () => createDraftModelMemoryReader({
+      draftMemory,
+      activeDraftSourceRoute,
+      effectiveModelGroupId,
+      sourcePinned,
+      hostModelGroupsPayload,
+      remoteMemoryFor: remoteAgentModelMemoryFor,
+    }),
+    [draftMemory, activeDraftSourceRoute, effectiveModelGroupId, sourcePinned, hostModelGroupsPayload],
+  );
   const rememberDraftChoice = useCallback((source: ModelSource, choice: ModelChoice) => {
     rememberModelChoice(
       source,
@@ -1576,7 +1599,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [activeDraftSourceRoute, draftMemory]);
   useEffect(() => {
     void hydrateDraftModelMemory();
-  }, []);
+    void hydrateRemoteAgentModelMemory();
+  }, [outboxOwner.accountKey]);
   const modelSections = useMemo(
     () => buildMobileModelSections({
       providers: deviceProviders.providers,
@@ -1832,7 +1856,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     catalogReadyRef,
     flatModelsForUnsupportedHost,
     targetAgentHasFast,
-    draftMemory,
+    draftMemory: effectiveDraftMemory,
     autoDefaultDeviceRef,
     setDraft,
     settleRuntime,
@@ -1878,20 +1902,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     ) return;
     const remembered = newSessionPreferences?.runtimeByDevice?.[selectedDeviceId];
     if (!remembered?.model?.trim()) return;
+    const rememberedEffort = remembered.providerId
+      ? effectiveDraftMemory.getEffort(remembered.agentKind, remembered.providerId, remembered.model)
+      : undefined;
+    const rememberedFast = remembered.providerId
+      ? effectiveDraftMemory.getFast(remembered.agentKind, remembered.providerId, remembered.model)
+      : undefined;
     setDraft((current) => {
       if (current.model.trim()) return current;
       return {
         ...current,
         agentKind: remembered.agentKind,
         model: remembered.model,
-        effort: remembered.effort,
+        effort: rememberedEffort || remembered.effort,
         providerId: remembered.providerId,
-        fastMode: remembered.fastMode ?? false,
+        fastMode: rememberedFast ?? remembered.fastMode ?? false,
       };
     });
     settleRuntime('offline-preference', selectedDeviceId);
   }, [
     deviceProviders.ready,
+    effectiveDraftMemory,
     newSessionPreferences?.runtimeByDevice,
     newSessionPreferencesLoaded,
     pluginEnginePick,
@@ -2754,15 +2785,26 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [availableAgentRefreshNonce, selectedDeviceId, draft.agentKind, maker, openLink, setCapabilities]);
 
   useEffect(() => {
+    restoreNewSessionEffortPreference({
+      selectedDeviceId,
+      userTouchedRuntime: userTouchedRuntimeRef.current,
+      disabled: Boolean(effectiveModelGroupId || pluginEnginePick || remoteAgentPick),
+      draft,
+      activeSourceId: activeSourceIdRef.current,
+      catalogReady: catalogReadyRef.current,
+      modelRows: modelRowsRef.current,
+      draftMemory: effectiveDraftMemory,
+      setDraft,
+    });
     restoreNewSessionFastPreference({
       selectedDeviceId, draft, activeSourceId: activeSourceIdRef.current,
       capabilitiesKnown: getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(selectedDeviceId, draft.agentKind)) !== null,
       catalogReady: catalogReadyRef.current, modelRows: modelRowsRef.current,
       hasFast: () => targetAgentHasFast(selectedDeviceId, draft.agentKind),
-      draftMemory, setDraft,
+      draftMemory: effectiveDraftMemory, setDraft,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [capabilities, draft.agentKind, draft.model, draft.providerId, draft.fastMode, selectedDeviceId, draftMemory, modelRows, deviceProviders.ready]);
+  }, [capabilities, draft.agentKind, draft.model, draft.providerId, draft.effort, draft.fastMode, selectedDeviceId, effectiveDraftMemory, draftMemoryVersion, remoteMemoryVersion, effectiveModelGroupId, pluginEnginePick, remoteAgentPick, modelRows, deviceProviders.ready]);
 
   useEffect(() => {
     if (!selectedDeviceId) {
@@ -4825,9 +4867,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           catalogReady: catalogReadyRef.current,
           visibilityOverrides: deviceProvidersRef.current.modelVisibilityOverrides,
           flatModels: flatModelsForUnsupportedHost(selectedDeviceId, nextKind, deviceProvidersRef.current.unsupported),
+          readRememberedEffort: (agentKind, providerId, model) =>
+            effectiveDraftMemory.getEffort(agentKind, providerId, model),
         });
         const rememberedFast = next.providerId
-          ? (draftMemory.getFast(next.agentKind, next.providerId, next.model) ?? false)
+          ? (effectiveDraftMemory.getFast(next.agentKind, next.providerId, next.model) ?? false)
             : false;
         return {
           ...current,
@@ -4843,7 +4887,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         };
       });
     });
-  }, [activePluginEngine, draft.agentKind, draft.permissionMode, deviceProviders.providers, deviceProviders.modelVisibilityOverrides, hostRuntimeFor, newSessionPreferences, selectedDeviceId, waitHostDraftDefaults]);
+  }, [activePluginEngine, draft.agentKind, draft.permissionMode, deviceProviders.providers, deviceProviders.modelVisibilityOverrides, effectiveDraftMemory, hostRuntimeFor, newSessionPreferences, selectedDeviceId, waitHostDraftDefaults]);
 
   useEffect(() => {
     if (!availableAgentKinds) return;

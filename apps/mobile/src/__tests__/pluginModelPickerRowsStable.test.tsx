@@ -90,7 +90,10 @@ vi.mock('@/session/useRemoteMobileFavorites', () => ({
 }));
 vi.mock('@/session/useMobileModelQuotas', () => ({ useMobileModelQuotas: () => QUOTAS }));
 vi.mock('@/session/mobileModelPreferences', () => ({ useMobileModelPreferences: () => PREFS }));
-vi.mock('@/session/draftModelMemory', () => ({ useDraftModelMemoryVersion: () => 0 }));
+vi.mock('@/session/draftModelMemory', () => ({
+  hydrateDraftModelMemory: vi.fn(async () => undefined),
+  useDraftModelMemoryVersion: () => 0,
+}));
 vi.mock('@/session/modelPickerRows', () => ({ budgetRowDisabled: () => false, presentPickerPrice: () => null }));
 vi.mock('@/session/sourceRouteProviders', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/session/sourceRouteProviders')>();

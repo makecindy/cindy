@@ -3223,7 +3223,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   useEffect(() => {
     void hydrateDraftModelMemory();
-  }, []);
+  }, [outboxOwner.accountKey]);
   const modelSheetUsesIntent = Boolean(
     agentSwitchIntent?.targetAgentKind
       && (agentSwitchIntent.targetAgentKind === modelSheetAgentKind
@@ -11552,7 +11552,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const canUltrafastBuiltin = canFastBuiltin
       && composerDisplayAgentKind === 'codex'
       && composerCatalogModel?.supportsUltrafastMode === true;
-    const shownProviderId = composerDisplaySession?.providerId ?? composerActiveSourceProvider?.id;
+    const shownProviderId = composerDisplaySession?.providerId || composerActiveSourceProvider?.id;
     const shownSource: ModelSource | null = composerDisplaySession && shownProviderId
       ? {
           agent: composerDisplayAgentKind,

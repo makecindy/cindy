@@ -3302,7 +3302,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const requested =
           unknownEffortTable && seedEffort !== undefined
             ? seedEffort
-            : seedEffort ?? rememberedEffort ?? perModelEffort ?? localDraftEffort;
+            : seedEffort ?? perModelEffort ?? rememberedEffort ?? localDraftEffort;
         const effort =
           targetModel.effortsUnknown === true ||
             (targetModel.efforts.length === 0 && targetModel.effortsUnknown !== false)

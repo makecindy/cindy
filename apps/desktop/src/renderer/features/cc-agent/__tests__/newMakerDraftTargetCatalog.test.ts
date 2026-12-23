@@ -1706,6 +1706,22 @@ describe('the effort follows the final provider and model', () => {
     });
     expect(effort).toBe('high');
   });
+
+  it('prefers updated providerModelMemory over stale recalled effort on the same model', () => {
+    const providers = [provider('chosen', ['low', 'medium', 'high'])];
+    const effort = effortOf({
+      agentCatalogProviders: providers,
+      chatInitialProviderId: 'chosen',
+      effectiveAgentDeviceId: null,
+      deviceDraftDefaults: {
+        model: 'shared-model',
+        effort: 'medium',
+        providerModelMemory: { 'pi:chosen': { effortByModel: { 'shared-model': 'high' } } },
+      },
+      localDraftEffort: 'low',
+    });
+    expect(effort).toBe('high');
+  });
 });
 
 describe('the remote draft holder follows the displayed model', () => {

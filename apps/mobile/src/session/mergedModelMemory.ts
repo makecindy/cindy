@@ -110,17 +110,25 @@ export function mergedModelMemory(
   };
 }
 
+export function memoryForModelSource(
+  source: ModelSource,
+  route: HostExpandedRoute | null | undefined,
+  memoryAt: ModelMemoryAt,
+): MobileModelMemoryAccessors | undefined {
+  const key = sourceKey(source);
+  const merged = route?.candidates.some((candidate) => !candidate.off && sourceKey(modelSourceOf(candidate)) === key);
+  return merged
+    ? mergedModelMemory(() => ({ current: source, route: route! }), memoryAt)
+    : memoryAt(source.agentDeviceId);
+}
+
 export function rememberModelChoice(
   source: ModelSource,
   route: HostExpandedRoute | null | undefined,
   memoryAt: ModelMemoryAt,
   { effort, fast }: ModelChoice,
 ): void {
-  const key = sourceKey(source);
-  const merged = route?.candidates.some((candidate) => !candidate.off && sourceKey(modelSourceOf(candidate)) === key);
-  const memory = merged
-    ? mergedModelMemory(() => ({ current: source, route: route! }), memoryAt)
-    : memoryAt(source.agentDeviceId);
+  const memory = memoryForModelSource(source, route, memoryAt);
   if (effort) memory?.setEffort(source.agent, source.providerId, source.modelId, effort);
   if (fast !== undefined) memory?.setFast(source.agent, source.providerId, source.modelId, fast);
 }
