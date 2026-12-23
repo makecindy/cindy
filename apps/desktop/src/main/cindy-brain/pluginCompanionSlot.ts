@@ -5,6 +5,7 @@ import type {
 } from '../../shared/pluginCompanions.js';
 
 export interface PluginCompanionAdapter {
+  model?(companionId: string, guard: () => void): Promise<import('../../shared/pluginTasks.js').PluginTaskRoute>;
   list(guard: () => void): Promise<PluginCompanion[]>;
   avatar(companionId: string, guard: () => void): Promise<PluginCompanionAvatar>;
   reply(companionId: string, guard: () => void): Promise<PluginCompanionReply | null>;
@@ -68,6 +69,15 @@ export async function handlePluginCompanionRequest(
         const companions = await adapter.list(ctx.assertAuthorized);
         ctx.assertAuthorized();
         return { ok: true as const, data: { companions, observedAt: Date.now() } };
+      }
+      case 'model': {
+        const id = idParam(request.companionId);
+        if (!id) return fail('INVALID_PARAMS');
+        if (!adapter.model) return fail('HOST_NOT_READY');
+        ctx.assertAuthorized();
+        const route = await adapter.model(id, ctx.assertAuthorized);
+        ctx.assertAuthorized();
+        return { ok: true as const, data: { route } };
       }
       case 'avatar': {
         const companionId = idParam(request.companionId);

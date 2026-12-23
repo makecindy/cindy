@@ -479,6 +479,10 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
 
   return {
     ...adapter,
+    async localIdentity(id: string, guard: () => void) {
+      const source = (await localSources(guard)).find(item => item.id === id) ?? unavailable();
+      return { id: source.canonicalSessionId ?? unavailable(), name: source.name };
+    },
     serveRemote: createCompanionLiveReadCore({ localView, localReply, localHistory, invalid }),
   };
 }

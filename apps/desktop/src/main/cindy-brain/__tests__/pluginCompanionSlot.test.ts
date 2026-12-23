@@ -31,6 +31,21 @@ const hub = () => createCompanionWatchHub({ send: () => true, approved: () => tr
 
 afterEach(() => { vi.useRealTimers(); });
 
+it('requires a companion ID and rechecks approval before releasing the active model', async () => {
+  const a = adapter();
+  const route = { agentKind: 'codex' as const, model: 'demo', providerId: 'demo', effort: 'high', fastMode: false };
+  a.model = vi.fn(async () => route);
+  const req = { kind: 'model', companionId: 'b1' };
+  await expect(handlePluginCompanionRequest(a, hub(), { kind: 'model' }, ctx()))
+    .resolves.toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } });
+  expect(a.model).not.toHaveBeenCalled();
+  await expect(handlePluginCompanionRequest(a, hub(), req, ctx())).resolves.toEqual({ ok: true, data: { route } });
+  expect(a.model).toHaveBeenCalledWith('b1', expect.any(Function));
+  const guard = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw Error('PERMISSION_DENIED'); });
+  await expect(handlePluginCompanionRequest(a, hub(), req, ctx({ assertAuthorized: guard })))
+    .resolves.toMatchObject({ ok: false, error: { code: 'PERMISSION_DENIED' } });
+});
+
 it('lists companions, reads the latest reply and opens through the guarded adapter', async () => {
   const a = adapter();
   const h = hub();

@@ -466,3 +466,10 @@ it('reads the conversation of a companion on another computer from there, and no
   const older = createPluginCompanionHost(deps(laptop(() => { throw Object.assign(new Error('x'), { code: 'INVALID_PARAMS' }); })));
   expect(await older.history('far', 20, () => {})).toBeNull();
 });
+
+it('only resolves canonical sessions for visible local companions', async () => {
+  mocks.sources = [source('ada')];
+  const host = createPluginCompanionHost(deps());
+  expect(await host.localIdentity('ada', vi.fn())).toMatchObject({ id: 'ada-main' });
+  await expect(host.localIdentity('far', vi.fn())).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
+});
