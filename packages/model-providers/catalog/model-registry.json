@@ -2814,6 +2814,54 @@
       "modelRef": "moonshotai/kimi-k3"
     },
     {
+      "id": "moonshot-kimi-code/k3.2-flash",
+      "name": "Kimi K3.2 Flash",
+      "sortOrder": 38,
+      "routes": [
+        {
+          "providerId": "moonshot-kimi-code",
+          "modelId": "k3.2-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "defaults": {
+            "contextWindow": 1048576
+          },
+          "interfaces": [
+            {
+              "profileId": "moonshot-kimi-code-anthropic-messages"
+            },
+            {
+              "profileId": "moonshot-kimi-code-openai-completions"
+            },
+            {
+              "profileId": "moonshot-kimi-code-openai-responses"
+            }
+          ],
+          "preferredInterfaces": {
+            "claude-code": [
+              "moonshot-kimi-code-anthropic-messages"
+            ],
+            "codex": [
+              "moonshot-kimi-code-openai-responses",
+              "moonshot-kimi-code-openai-completions"
+            ],
+            "pi": [
+              "moonshot-kimi-code-anthropic-messages"
+            ]
+          }
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "moonshotai/kimi-k3.2-flash",
+      "nativeApis": [
+        "anthropic-messages",
+        "openai-responses",
+        "openai-completions"
+      ]
+    },
+    {
       "id": "moonshotai/kimi-k3.1-pro",
       "name": "Kimi K3.1 Pro",
       "sortOrder": 39,
@@ -22477,6 +22525,37 @@
       ]
     },
     {
+      "id": "moonshotai/kimi-k3.2-flash",
+      "aliases": [
+        "kimi-k3.2-flash",
+        "k3.2-flash"
+      ],
+      "defaults": {
+        "name": "Kimi K3.2 Flash",
+        "group": "china",
+        "contextWindow": 1048576,
+        "maxOutputTokens": 1048576,
+        "supportsImageInput": true,
+        "modalities": {
+          "input": [
+            "text",
+            "image",
+            "video"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "officialDocs": "https://www.kimi.com/code/docs/en/kimi-code/models.html"
+      }
+    },
+    {
       "id": "moonshotai/kimi-k3.1-pro",
       "aliases": [
         "kimi-k3.1-pro",
@@ -25782,6 +25861,7 @@
         "chat-image-v1"
       ],
       "modelIds": [
+        "k3.2-flash",
         "k3.1-pro",
         "k3.1-pro-highspeed",
         "k3",

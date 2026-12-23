@@ -375,6 +375,17 @@ export function ModelAdvancedDrawer({
     : planDetails ? planDetails.contextWindowMax ?? 0
       : (contextModel ?? primaryModel)?.contextWindowMax
       ?? (primaryModel?.contextWindowVerified === true ? primaryModel.contextWindow : 0);
+  const savedWindowsDiffer = ctx.mixed && !isLocalRuntimeBetaProviderId(provider.id) && (() => {
+    if (!chatAgents.some((agent) => row!.byAgent[agent]!.contextWindowOverride !== undefined)) return false;
+    if (chatAgents.some((agent) => subscriptionPlanModelDetails(provider, agent, row!.byAgent[agent]!) !== undefined)) return false;
+    const windows = chatAgents.flatMap((agent) => {
+      const model = row!.byAgent[agent]!;
+      if (agent === 'codex' && model.contextWindowOverride === undefined) return [];
+      const window = model.contextWindowOverride ?? model.contextWindow;
+      return Number.isFinite(window) && window > 0 ? [window] : [];
+    });
+    return new Set(windows).size > 1;
+  })();
   const engineWindowReference = routeWindow > 0 ? routeWindow : defaultWindow;
   const effectiveLimit = ctx.limit ?? (defaultWindow > 0 ? defaultWindow : null);
   useEffect(() => {
@@ -825,7 +836,9 @@ export function ModelAdvancedDrawer({
                           const engineFast = details ? details.fast : model.supportsFastMode;
                           if (!supportsMillionContext && (ctx.limit === null || ctx.mixed) &&
                               engineWindow > 0 && (ctx.mixed || engineWindow !== engineWindowReference)) {
-                            notes.push(approxTokens(engineWindow));
+                            const approx = approxTokens(engineWindow);
+                            notes.push(savedWindowsDiffer && parseContextTokenInput(approx) !== engineWindow
+                              ? formatExactTokens(engineWindow, locale) : approx);
                           }
                           if (
                             engineFast === false && fastSupport === true
@@ -1145,7 +1158,7 @@ export function ModelAdvancedDrawer({
                               )}
                             >
                               {planDetails && displayedLimit === null ? '-' : t('settings.providers.models.advanced.contextLimitRoute', {
-                                tokens: formatExactTokens(
+                                tokens: savedWindowsDiffer && (!ctxDirtyRef.current || ctxInvalid) ? '—' : formatExactTokens(
                                   !ctxInvalid ? (displayedLimit ?? 0) : (effectiveLimit ?? 0),
                                   locale,
                                 ),
