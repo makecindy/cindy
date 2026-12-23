@@ -1762,6 +1762,47 @@ describe('automatic Markdown image fetch scope', () => {
 });
 
 describe('groupMobileMarkdownSelectableBlocks', () => {
+
+  const compactQuoteOptions = {
+    includeBlockquotes: true,
+    keepCompactQuotedTextTogether: true,
+    maxTextRunBlocks: 12,
+    maxTextRunInlineFragments: 20,
+    maxTextRunUtf16Length: 1800,
+  };
+  const quoteWords = ['甲一', '甲二', '甲三', '甲四', '甲五', '甲六', '甲七', '甲八', '甲九', '甲十', '甲末'];
+  const spacedQuote = '> ' + quoteWords.map(word => '**' + word + '**').join(' ');
+  const numberedParagraphs = Array.from({ length: 12 }, (_, i) => '正文第' + (i + 1) + '段');
+  const compactGroups = (text: string, options = compactQuoteOptions) =>
+    groupMobileMarkdownSelectableBlocks(parseMobileMarkdown(text), options);
+
+  it('keeps all eleven styled words inside a short Android quote in the same selectable container', () => {
+    const groups = compactGroups(spacedQuote + '\n\n独立尾文');
+    const first = groups[0];
+    expect(first?.type).toBe('text_run');
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks[0].inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+    expect(first.blocks[0].textRunContinuation).toBeUndefined();
+  });
+
+  it('keeps the last two short paragraphs after a leading quote in the same selectable container', () => {
+    const groups = compactGroups(['> 引导引用', ...numberedParagraphs].join('\n\n'));
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ type: 'text_run', blocks: [{type:'blockquote'}, ...numberedParagraphs.map(text => ({
+      type: 'paragraph', inlines: [{text}],
+    }))] });
+  });
+
+  it('keeps ordinary grouping and large or complex quoted replies bounded', () => {
+    const body = ['> 引用', ...numberedParagraphs].join('\n\n');
+    expect(compactGroups(body, { ...compactQuoteOptions, keepCompactQuotedTextTogether: false }).length).toBeGreaterThan(1);
+    expect(compactGroups(numberedParagraphs.concat('尾段').join('\n\n')).length).toBeGreaterThan(1);
+    expect(compactGroups(body + '长'.repeat(260)).length).toBeGreaterThan(1);
+    expect(compactGroups('> ' + Array.from({length:35}, () => '**词**').join(' ') + '\n\n尾段').length).toBeGreaterThan(1);
+    expect(compactGroups(['> 引用', ...Array.from({length:20}, () => '段')].join('\n\n')).length).toBeGreaterThan(1);
+    expect(compactGroups('> 引用\n\n![图](https://example.com/a.png)\n\n正文').map(g => g.type)).toEqual(['text_run','single','text_run']);
+  });
+
   it('joins text across quotes only when requested and keeps preview and table boundaries', () => {
     const blocks = parseMobileMarkdown('前段\n换行\n\n> 引用\n> **第二行**\n\n- 尾项');
     expect(groupMobileMarkdownSelectableBlocks(blocks).map(group => group.type))
