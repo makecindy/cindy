@@ -37,7 +37,7 @@ function v8CodeSpaces(codeSize: number, codeUsed: number, largeSize: number, lar
 }
 
 function sampleCounter(line: string, key: string): number | undefined {
-  const match = new RegExp(` ${key}=(-?\\d+)(?= )`).exec(line);
+  const match = new RegExp(` ${key}=([^ ]*)(?= )`).exec(line);
   return match ? Number(match[1]) : undefined;
 }
 
