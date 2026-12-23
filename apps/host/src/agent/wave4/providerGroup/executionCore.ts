@@ -267,11 +267,14 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         write();
         if (fresh.agentKind !== agentKind || fresh.model !== model || fresh.remoteHostId
           || (move.moved && (fresh.providerId !== move.route.providerId || fresh.agentDeviceId !== move.route.agentDeviceId))) refused();
+        const before = expected;
         row = { ...fresh };
         nativeId = row.sdkSessionId;
         original = expected = bindings.readProviderGroupBinding(id);
-        if (move.moved && !isDeepStrictEqual(original, move.binding)) refused();
+        if (move.moved ? !isDeepStrictEqual(original, move.binding)
+          : !isDeepStrictEqual(routeRow(fresh), confirmed) || !sameMember(original, before)) refused();
         located();
+        if (move.moved) confirmed = routeRow(fresh);
       }
       const turn = config && relocate ? continuity.open({
         sessionId: id, providerId, config, agentKind, model, pick: { reservePercent, ...scoped },
