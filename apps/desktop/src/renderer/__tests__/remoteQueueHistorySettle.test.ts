@@ -387,4 +387,33 @@ describe('unconfirmed remote queue head confirmed by device history', () => {
     expect(aroundReads).toBe(t.before + 2);
     makerChatStore.purgeSession(t.sessionId);
   });
+
+  async function holdManualRead() {
+    const t = await failedRead();
+    let resolve!: () => void;
+    around = (row) => new Promise((done) => { resolve = () => done(row ? [row] : []); });
+    const retry = makerChatStore.retryRemotePendingMessage(t.sessionId, t.head);
+    await vi.waitFor(() => expect(aroundReads).toBe(t.before + 2));
+    return { ...t, release: async () => { resolve(); await retry; await flush(); } };
+  }
+
+  it('does not restore the deleted head from an in-flight manual retry', async () => {
+    const t = await holdManualRead();
+    rows = [];
+    remove(t.sessionId, t.head);
+    await t.release();
+    expect(shown(t.sessionId, t.head)).toHaveLength(0);
+    expect(t.queue()[0]).toMatchObject({ clientId: t.head, remoteDelivery: { state: 'unconfirmed' } });
+    expect(t.queue()[0]?.remoteDelivery).toEqual({ state: 'unconfirmed' });
+    expect(sent).toEqual([t.head]);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('still accepts a current manual read and dispatches its follower once', async () => {
+    const t = await holdManualRead();
+    await t.release();
+    await vi.waitFor(() => expect(sent).toEqual([t.head, t.follower]));
+    expect(shown(t.sessionId, t.head)).toHaveLength(1);
+    makerChatStore.purgeSession(t.sessionId);
+  });
 });
