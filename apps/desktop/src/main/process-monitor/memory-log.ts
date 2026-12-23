@@ -1,4 +1,5 @@
 import { getHeapStatistics } from 'node:v8';
+import { readV8CodeSpace } from './v8-code-space.js';
 import { sampleWorkerMemory } from './worker-memory.js';
 
 export interface MemoryLogMetric {
@@ -92,12 +93,15 @@ export function startMemoryLog(deps: MemoryLogDeps): () => void {
       const metrics = deps.getMetrics?.();
       const heap = getHeapStatistics();
       const counters = deps.counters?.();
+      const codeSpace = readV8CodeSpace();
       const workers = await sampleWorkerMemory(deps.getProcessMemoryInfo);
       if (stopped) return;
       deps.log.info(formatMemorySample(main, metrics, {
         ...counters,
         mainHeapPhysicalBytes: heap.total_physical_size,
         mainV8MallocBytes: heap.malloced_memory,
+        mainCodeSpaceUsedBytes: codeSpace.usedBytes,
+        mainCodeSpaceCommittedBytes: codeSpace.committedBytes,
         ...workers,
       }));
     } catch (err) {

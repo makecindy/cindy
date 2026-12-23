@@ -523,6 +523,149 @@ describe('本机这份用不了：可明确选择另一台电脑上的同一供�
   });
 });
 
+describe('已有对话绑定一台电脑的 Anthropic：三台电脑的来源按订阅身份列出并可改选', () => {
+  const trio = [
+    { deviceId: 'device-a', name: 'A' },
+    { deviceId: 'device-b', name: 'B' },
+    { deviceId: 'device-c', name: 'C' },
+  ];
+  const anthropicOn = (accountKey?: string) => ({
+    id: 'anthropic',
+    name: 'Anthropic',
+    source: 'builtin',
+    agents: ['claude-code'],
+    auth: { method: 'oauth' },
+    routing: { 'claude-code': {} },
+    connected: true,
+    remoteInvocationEnabled: true,
+    models: {
+      'claude-code': [{ id: 'fable-5-2', name: 'Fable 5.2', contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' }],
+    },
+    ...(accountKey ? { subscriptionAccountKeys: [accountKey] } : {}),
+  });
+  const localReconnect = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    source: 'builtin',
+    agents: ['claude-code'],
+    auth: { method: 'oauth' },
+    routing: { 'claude-code': {} },
+    connected: false,
+    models: { 'claude-code': [] },
+    subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+  };
+  const localUnconfigured = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    source: 'builtin',
+    agents: ['claude-code'],
+    auth: { method: 'oauth' },
+    routing: { 'claude-code': {} },
+    connected: false,
+    models: { 'claude-code': [] },
+    subscriptionAccount: { source: 'unknown' },
+  };
+  const seed = (localAnthropic: object, accounts: readonly (string | undefined)[]) => {
+    const prevLocal = [...catalogs.local];
+    const prevByDevice = { ...catalogs.byDevice };
+    catalogs.local = [prevLocal[0]!, localAnthropic];
+    trio.forEach(({ deviceId }, index) => {
+      catalogs.byDevice[deviceId] = [anthropicOn(accounts[index])];
+    });
+    onTestFinished(() => {
+      catalogs.local = prevLocal;
+      catalogs.byDevice = prevByDevice;
+    });
+  };
+  const renderExisting = (computers = trio) => {
+    const onRelocate = vi.fn<(selection: { providerId: string; modelId: string; agentDevice?: unknown }) => Promise<boolean>>().mockResolvedValue(true);
+    render(
+      <ConfirmDialogProvider>
+        <ModelSelectorContent purpose="chat"
+          modelId="fable-5-2" effort="high" onModelChange={vi.fn()} onEffortChange={vi.fn()}
+          currentProviderId="anthropic" onProviderChange={vi.fn()} vendorKey="cc" actualRoute
+          remoteAgent={{ devices: computers, selectedDeviceId: 'device-a', onRelocate }}
+        />
+      </ConfirmDialogProvider>,
+    );
+    return onRelocate;
+  };
+  const renderNewChat = (computers = trio) => {
+    const onUnifiedSelect = vi.fn<(selection: { agentDevice?: unknown }) => Promise<boolean>>().mockResolvedValue(true);
+    render(
+      <ConfirmDialogProvider>
+        <ModelSelectorContent purpose="chat"
+          modelId="a-model" effort="high" onModelChange={vi.fn()} onEffortChange={vi.fn()}
+          currentProviderId="a-local" onProviderChange={vi.fn()} vendorKey="cc"
+          onUnifiedSelect={onUnifiedSelect} remoteAgent={{ devices: computers, selectedDeviceId: null }}
+        />
+      </ConfirmDialogProvider>,
+    );
+    return onUnifiedSelect;
+  };
+  const anthropicRail = () =>
+    ['device-a', 'device-b', 'device-c'].filter((deviceId) =>
+      document.querySelector(`[data-rail-item="remote:${deviceId}:anthropic"]`) !== null);
+  const pressed = (deviceId: string) =>
+    document.querySelector(`[data-rail-item="remote:${deviceId}:anthropic"]`)?.getAttribute('aria-pressed');
+  const pickFable = async (deviceId: string) => {
+    await act(async () => fireEvent.click(document.querySelector(`[data-rail-item="remote:${deviceId}:anthropic"]`)!));
+    await act(async () => fireEvent.click(rowOf(list(), 'Fable 5.2')));
+  };
+
+  it('不同订阅：本机 Anthropic 需重连时，已有对话与新对话一样列出 A/B/C，选 B 回传 B', async () => {
+    seed(localReconnect, ['acct-a', 'acct-b', 'acct-c']);
+    renderNewChat();
+    expect(anthropicRail()).toEqual(['device-a', 'device-b', 'device-c']);
+    cleanup();
+
+    const onRelocate = renderExisting();
+    expect(pressed('device-a')).toBe('true');
+    expect(anthropicRail()).toEqual(['device-a', 'device-b', 'device-c']);
+    await pickFable('device-b');
+    expect(onRelocate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      providerId: 'anthropic', modelId: 'fable-5-2', agentDevice: { deviceId: 'device-b', name: 'B' },
+    }));
+  });
+
+  it('不同订阅：本机从未配置 Anthropic 时，已有对话同样列出 A/B/C，选 C 回传 C', async () => {
+    seed(localUnconfigured, ['acct-a', 'acct-b', 'acct-c']);
+    const onRelocate = renderExisting();
+    expect(pressed('device-a')).toBe('true');
+    expect(anthropicRail()).toEqual(['device-a', 'device-b', 'device-c']);
+    await pickFable('device-c');
+    expect(onRelocate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      providerId: 'anthropic', modelId: 'fable-5-2', agentDevice: { deviceId: 'device-c', name: 'C' },
+    }));
+  });
+
+  it.each([
+    ['同一订阅', ['acct-same', 'acct-same', 'acct-same']],
+    ['订阅身份未知', [undefined, undefined, undefined]],
+  ] as const)('%s：等价来源只列一次，已有对话保留当前 A，新对话同样只列一份', async (_label, accounts) => {
+    seed(localReconnect, accounts);
+    renderNewChat();
+    expect(anthropicRail()).toHaveLength(1);
+    cleanup();
+
+    renderExisting();
+    expect(anthropicRail()).toEqual(['device-a']);
+    expect(pressed('device-a')).toBe('true');
+  });
+
+  it('只有当前电脑提供 Anthropic：已有对话与新对话都只列 A', async () => {
+    seed(localReconnect, ['acct-a', 'acct-b', 'acct-c']);
+    const onlyA = trio.slice(0, 1);
+    renderNewChat(onlyA);
+    expect(anthropicRail()).toEqual(['device-a']);
+    cleanup();
+
+    renderExisting(onlyA);
+    expect(anthropicRail()).toEqual(['device-a']);
+    expect(pressed('device-a')).toBe('true');
+  });
+});
+
 describe('被控电脑上的任务:收藏读写被控电脑那一份', () => {
   it('浏览第三台电脑时点 ☆ 经设备互联写进被控电脑的收藏,回到被控电脑目录照样列出', async () => {
     renderPanel(

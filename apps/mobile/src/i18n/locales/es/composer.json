@@ -15,6 +15,10 @@
     "removeFailed": "Eliminar archivo adjunto fallido {{name}}",
     "cancelUpload": "Cancelar carga de {{name}}",
     "uploadFailed": "{{name}} · Error en la carga",
+    "preparing": "Preparando…",
+    "uploadingPercent": "Cargando {{percent}} %",
+    "uploadPercent": "{{percent}} %",
+    "processing": "Procesando…",
     "collapsedBadge": "{{count}} archivos adjuntos; toca para expandir",
     "imageNotAnnotatable": "Esta imagen no se puede anotar ni reenviar.",
     "downloadOriginalFailed": "No se pudo descargar la imagen original. Vuelve a intentarlo más tarde (HTTP {{status}}).",
@@ -133,6 +137,9 @@
     "releaseToEdit": "Suelta para editar",
     "secondsLeft": "Quedan {{seconds}} s",
     "tapToSend": "Cuando termines, toca «Enviar»",
+    "minimize": "Contraer",
+    "expand": "Expandir",
+    "listeningInComposer": "Escuchando…",
     "tapLimitReached": "Llegaste a {{seconds}} s. Toca «Enviar»",
     "cancel": "Cancelar",
     "edit": "Editar",
@@ -141,7 +148,6 @@
     "preparing": "Preparando el reconocimiento de voz…",
     "accessibilityAction": "Mantener pulsado para hablar",
     "notice": {
-      "notHeard": "No se entendió. Inténtalo de nuevo",
       "micDenied": "Primero permite el acceso al micrófono",
       "unsupported": "El reconocimiento de voz en el dispositivo no está disponible aquí",
       "failed": "No se pudo empezar a escuchar. Mantén pulsado de nuevo"

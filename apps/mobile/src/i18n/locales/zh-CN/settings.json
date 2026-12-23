@@ -54,8 +54,6 @@
     "reset": "恢复默认"
   },
   "appearance": {
-    "chatSnow": "对话飘雪",
-    "chatSnowSaveFailed": "未能保存对话飘雪设置，请稍后重试。",
     "title": "外观",
     "modeLabel": "显示模式",
     "options": {

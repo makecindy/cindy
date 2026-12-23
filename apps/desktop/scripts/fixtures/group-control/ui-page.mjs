@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { origin } from '../../ui-page/run.mjs';
 
 const members = [
   { botId: 'a', name: 'Aster' },
@@ -80,9 +81,21 @@ export default {
       about: 'Mac send flicker regression: real composer/outbox/timeline, controlled slow receipt; row geometry stays stable and failed sends remain retryable',
       data: { ...base, messages: 40, sendStatus: true },
     },
+    'composer-lists': {
+      about: 'Group lists recognize markers, continue and exit on Shift+Enter, and roundtrip through plain-text copy and paste',
+      data: { ...base, sidebar: false },
+    },
+    'reply-composer-lists': {
+      about: 'Topic reply lists share group list continuation and Markdown clipboard behavior',
+      data: { ...base, sidebar: false, replyComposer: true },
+    },
     'human-line-breaks': {
       about: 'Send numbered multiline prose through the group composer and read it after its receipt',
       data: { ...base, messages: 0, sendStatus: true, sidebar: false },
+    },
+    'effort-recovery': {
+      about: 'A local buddy cannot start a group topic with the saved reasoning effort',
+      data: { ...base, sidebar: false, topicMode: 'open', effortFailure: true, members: [{ botId: 'b', name: 'Nova', actorKind: 'bot' }] },
     },
     'model-recovery': {
       about: 'Recovery for a group assistant, a same-name buddy and an unidentified historical notice',
@@ -154,6 +167,10 @@ export default {
     'reaction-colors': {
       about: 'The picker replaces message actions without moving the bubble; keyboard focus and full-color emoji are preserved',
       data: { ...base, bubbles: true, reactionMotion: true },
+    },
+    'reaction-hover': {
+      about: 'Four names, a truncated scrollable list, and a names card inside the expanded reaction details',
+      data: { ...base, name: 'Cindy 发布讨论', sidebar: false, bubbles: true, reactionHover: true },
     },
     arrangement: {
       about: 'Single-speaker server group, nobody named: the queue card stands on its own, Aster answered and Nova is speaking next by itself',
@@ -430,6 +447,60 @@ export default {
       assert.equal(await anchor.count(), 0, 'reduced motion skips the flight and sprite');
       return;
     }
+    if (ui.case === 'reaction-hover') {
+      const key = name => `bots.groupChat.server.${name}`;
+      const badge = id => page.locator(`[data-bot-group-message-id="${id}"] [data-message-reactions] > button`);
+      const four = badge('hover-four');
+      await four.hover();
+      const tooltip = page.getByRole('tooltip').filter({ hasText: 'Elena Park' });
+      await tooltip.getByText(await ui.t(key('reactionPeople'), { count: 4 }), { exact: true }).waitFor();
+      assert.equal(await four.textContent(), '🎉4');
+      assert.equal(await four.getAttribute('aria-expanded'), null);
+      assert.equal(await four.isVisible(), true);
+      assert.equal(await tooltip.evaluate(node => getComputedStyle(node).textAlign), 'center');
+      await ui.capture('four-names');
+      await page.keyboard.press('Escape');
+      await tooltip.waitFor({ state: 'detached' });
+
+      const many = badge('hover-many');
+      await many.hover();
+      const large = page.getByRole('region', { name: await ui.t(key('reactionPeople'), { count: 128 }), exact: true });
+      const remainder = large.getByText(await ui.t(key('reactorsRemaining'), { count: 28 }), { exact: true });
+      await remainder.waitFor();
+      const list = large.locator('[tabindex="-1"]');
+      assert.ok(await list.evaluate(node => node.scrollHeight > node.clientHeight));
+      await ui.capture('first-page-and-remainder');
+      await list.hover();
+      await page.mouse.wheel(0, 90);
+      await page.waitForFunction(() => document.querySelector('[role="region"] [tabindex="-1"]')?.scrollTop > 0);
+      assert.equal(await remainder.isVisible(), true);
+      await page.keyboard.press('Escape');
+      await large.waitFor({ state: 'detached' });
+
+      const stacked = badge('hover-stacked');
+      await stacked.click();
+      const dialog = page.getByRole('dialog', { name: await ui.t(key('reactionTotal'), { emoji: '🎉 👍', count: 15 }), exact: true });
+      const childBadge = dialog.getByRole('button', { name: await ui.t(key('reactionCount'), { emoji: '🎉', count: 12 }), exact: true });
+      const avatars = dialog.getByTestId('reaction-avatars');
+      await avatars.getByText('E', { exact: true }).waitFor();
+      assert.equal(await avatars.textContent(), 'EMT');
+      await childBadge.hover();
+      await tooltip.getByText(await ui.t(key('reactionPeople'), { count: 12 }), { exact: true }).waitFor();
+      const names = await tooltip.textContent();
+      assert.ok(names.includes('林小满'));
+      assert.ok(!names.includes(await ui.t(key('reactorFormer'), { name: '林小满' })));
+      assert.equal(await childBadge.getAttribute('aria-expanded'), null);
+      assert.equal(await childBadge.isVisible(), true);
+      assert.equal(await dialog.isVisible(), true);
+      await ui.capture('expanded-with-names');
+      await page.keyboard.press('Escape');
+      await tooltip.waitFor({ state: 'detached' });
+      assert.equal(await dialog.isVisible(), true);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await stacked.isVisible(), true);
+      return;
+    }
     if (ui.case === 'reaction-colors') {
       const row = page.locator('[data-bot-group-message-id="a1"]');
       const corner = row.locator('[data-message-reactions]');
@@ -666,6 +737,65 @@ export default {
       await ui.capture('share-pending');
       return;
     }
+    if (ui.case === 'composer-lists' || ui.case === 'reply-composer-lists') {
+      const input = page.locator('[data-bot-group-composer]').getByRole('textbox');
+      const copyPlainText = () => input.evaluate(async element => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const data = new DataTransfer();
+        element.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: data }));
+        return data.getData('text/plain');
+      });
+      const pastePlainText = text => input.evaluate((element, value) => {
+        const data = new DataTransfer();
+        data.setData('text/plain', value);
+        element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+      }, text);
+      for (const [marker, nextMarker, tag, style, lines] of [
+        ['7. ', '8. ', 'ol', 'decimal', ['第一项', '第二项']],
+        ['- ', '- ', 'ul', 'disc', ['无序第一项', '无序第二项']],
+      ]) {
+        await input.pressSequentially(marker);
+        const items = input.locator(`${tag} > li`);
+        await items.first().waitFor();
+        assert.equal(await input.evaluate(element => element === document.activeElement), true);
+        await page.keyboard.insertText(lines[0]);
+        await input.press('Shift+Enter');
+        await page.keyboard.insertText(lines[1]);
+        assert.deepEqual(await items.allTextContents(), lines);
+        assert.equal(await items.first().evaluate(item => getComputedStyle(item).listStyleType), style);
+        if (tag === 'ol') {
+          await input.press('Shift+ArrowLeft');
+          assert.equal(await copyPlainText(), lines[1].slice(-1));
+        }
+        await items.last().locator('p').evaluate(element => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        });
+        const itemText = await copyPlainText();
+        assert.equal(itemText, `${nextMarker}${lines[1]}`);
+        await pastePlainText(itemText);
+        assert.deepEqual(await items.allTextContents(), lines);
+        await pastePlainText('\n\n续行');
+        await input.press('ControlOrMeta+A');
+        const copied = await copyPlainText();
+        const indent = ' '.repeat(nextMarker.length);
+        const listText = `${marker}${lines[0]}\n${nextMarker}${lines[1]}\n${indent}\n${indent}续行`;
+        const previousList = tag === 'ul' ? '7. 第一项\n8. 第二项\n   \n   续行\n' : '';
+        assert.equal(copied, previousList + listText);
+        await pastePlainText(copied);
+        assert.deepEqual(await items.allTextContents(), [lines[0], `${lines[1]}续行`]);
+        assert.equal(await items.last().locator('br').count(), 2);
+        if (tag === 'ol') assert.equal(await input.locator('ol').getAttribute('start'), '7');
+        await input.press('Shift+Enter');
+        await input.press('Shift+Enter');
+        assert.equal(await items.count(), 2);
+      }
+      await ui.capture('ordered-and-bulleted');
+      return;
+    }
     if (ui.case === 'human-line-breaks') {
       const input = page.locator('textarea');
       await input.fill('一、甲\n二、乙\n\n三、丙\n\n\n**四、丁**');
@@ -724,6 +854,18 @@ export default {
       await receipt('ok');
       await outbox.waitFor({ state: 'detached' });
       assert.equal(await input.inputValue(), 'Keep this new draft');
+      return;
+    }
+    if (ui.case === 'effort-recovery') {
+      const trigger = page.getByTestId('bot-group-inline-failure');
+      await page.getByTestId('bot-group-topic-card').waitFor();
+      await trigger.click();
+      const details = page.getByTestId('bot-group-inline-failure-popover');
+      await details.waitFor();
+      await ui.capture('effort-recovery');
+      const [summary, recovery] = (await ui.t('bots.groupChat.notice.effortRecovery.buddy')).replace('{{name}}', 'Nova').split('\n');
+      assert.equal(await trigger.innerText(), summary);
+      assert.ok((await details.innerText()).includes(recovery));
       return;
     }
     if (ui.case === 'model-recovery') {
@@ -811,7 +953,7 @@ export default {
       for (const kind of ['video', 'audio']) {
         const media = timeline.locator(kind);
         assert.equal(await media.count(), 1, `${kind} keeps a native media control`);
-        assert.ok((await media.getAttribute('src'))?.startsWith('http://cindy-ui.test/assets/'));
+        assert.ok((await media.getAttribute('src'))?.startsWith(`${origin}/assets/`));
       }
       return;
     }
@@ -1156,19 +1298,21 @@ export default {
       const q2CountLabel = await ui.t('bots.groupChat.server.replyCount', { count: 1 });
       const hitTarget = await page.evaluate((label) => {
         const row = document.querySelector('[data-bot-group-message-id="a1"]');
-        const article = row.querySelector('article').getBoundingClientRect();
         const bubble = row.querySelector('[data-testid="bot-group-bubble"]').getBoundingClientRect();
         const preview = row.querySelector('[data-thread-preview]');
         const previewBox = preview.getBoundingClientRect();
-        const time = preview.querySelector('time').getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+        const body = row.querySelector('[data-testid="bot-group-bubble"] p')?.getBoundingClientRect();
         const count = [...preview.children].find(el => el.textContent === label);
-        const x = Math.round(article.right - 16);
+        const x = Math.round(previewBox.left + previewBox.width / 2);
         const y = Math.round(previewBox.top + previewBox.height / 2);
         const hitEl = document.elementFromPoint(x, y);
         return {
-          leftGap: previewBox.left - bubble.left,
-          rightGap: article.right - previewBox.right,
-          blankSpace: article.right - time.right,
+          inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarAlignDiff: avatars && body ? Math.abs(avatars.left - body.left) : null,
+          compactWidth: previewBox.width < bubble.width - 80,
+          hasTime: preview.querySelectorAll('time').length,
           x,
           y,
           hitInside: Boolean(hitEl && preview.contains(hitEl)),
@@ -1181,13 +1325,15 @@ export default {
       await page.mouse.move(hitTarget.x, hitTarget.y);
       await ui.capture('row-hover');
       if (ui.role === 'after') {
-        assert.ok(hitTarget.blankSpace > 120, 'test exercises blank space right of the timestamp');
-        assert.ok(Math.abs(hitTarget.leftGap) <= 1, `thread entry aligns with bubble left (${hitTarget.leftGap}px)`);
-        assert.ok(Math.abs(hitTarget.rightGap) <= 1, `thread entry spans full row to article right (${hitTarget.rightGap}px)`);
-        assert.equal(hitTarget.hitInside, true, 'right-side blank coordinate hits the thread button');
-        assert.equal(hitTarget.hitCursor, 'pointer', 'blank area shows pointer cursor');
-        assert.equal(hitTarget.hasChevron, 0, 'thread entry omits trailing chevron');
-        assert.equal(hitTarget.bgBefore, 'rgba(0, 0, 0, 0)', 'resting row stays transparent');
+        assert.equal(hitTarget.inBubble, true, 'thread entry attaches inside the message bubble');
+        assert.equal(hitTarget.insideBubble, true, 'compact thread entry stays inside the bubble bounds');
+        assert.ok(hitTarget.avatarAlignDiff !== null && hitTarget.avatarAlignDiff <= 1.5, `avatars align with body left edge (${hitTarget.avatarAlignDiff}px)`);
+        assert.equal(hitTarget.compactWidth, true, 'wide bubble keeps thread entry compact rather than stretching empty space');
+        assert.equal(hitTarget.hasTime, 0, 'in-bubble thread entry omits inline timestamp');
+        assert.equal(hitTarget.hitInside, true, 'coordinate hits the thread button');
+        assert.equal(hitTarget.hitCursor, 'pointer', 'thread entry shows pointer cursor');
+        assert.equal(hitTarget.hasChevron, 1, 'in-bubble thread entry shows trailing chevron');
+        assert.equal(hitTarget.bgBefore, 'rgba(0, 0, 0, 0)', 'resting entry stays transparent');
         assert.equal(hitTarget.decoBefore, 'none', 'resting label has no underline');
         const readState = (id, label) => page.evaluate(([rowId, text]) => {
           const preview = document.querySelector(`[data-thread-preview="${rowId}"]`);
@@ -1202,13 +1348,10 @@ export default {
         }, [id, label]);
 
         const hovered = await readState('a1', a1CountLabel);
-        assert.equal(hovered.bg, 'rgba(0, 0, 0, 0)', 'hovered row stays transparent (no grey fill)');
-        assert.equal(hovered.deco, 'underline', 'hovering blank space underlines reply count');
+        assert.notEqual(hovered.bg, 'rgba(0, 0, 0, 0)', 'hovered in-bubble entry shows subtle surface hover');
+        assert.equal(hovered.deco, 'none', 'in-bubble entry does not underline reply count on hover');
 
         await page.mouse.down();
-        const pressed = await readState('a1', a1CountLabel);
-        assert.equal(pressed.bg, 'rgba(0, 0, 0, 0)', 'pressed row stays transparent (no grey fill)');
-        assert.equal(pressed.deco, 'underline', 'pressing blank space underlines reply count');
         await page.mouse.up();
         await page.locator('aside.thread-panel').waitFor();
         await page.keyboard.press('Escape');
@@ -1216,9 +1359,7 @@ export default {
 
         await page.mouse.move(0, 0);
         const focused = await readState('a1', a1CountLabel);
-        assert.equal(focused.focused, true, 'Escape returns focus to the thread row button');
-        assert.equal(focused.bg, 'rgba(0, 0, 0, 0)', 'focused row stays transparent (no grey fill)');
-        assert.equal(focused.deco, 'underline', 'focused row underlines reply count');
+        assert.equal(focused.focused, true, 'Escape returns focus to the thread entry button');
         assert.notEqual(focused.boxShadow, 'none', 'keyboard focus renders a visible focus ring');
         await page.keyboard.press('Enter');
         await page.locator('aside.thread-panel').waitFor();
@@ -1227,33 +1368,33 @@ export default {
 
         const selfRow = page.locator('[data-bot-group-message-id="q2"]');
         await selfRow.scrollIntoViewIfNeeded();
-        const selfHit = await selfRow.evaluate(row => {
+        const selfHit = await selfRow.evaluate((row) => {
           const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
           const preview = row.querySelector('[data-thread-preview]');
           const previewBox = preview.getBoundingClientRect();
-          const time = preview.querySelector('time').getBoundingClientRect();
-          const x = Math.round(bubble.right - 12);
+          const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+          const body = row.querySelector('[data-testid="bot-group-self-bubble"] p')?.getBoundingClientRect();
+          const x = Math.round(previewBox.left + previewBox.width / 2);
           const y = Math.round(previewBox.top + previewBox.height / 2);
           const hitEl = document.elementFromPoint(x, y);
           return {
-            leftGap: previewBox.left - bubble.left,
-            rightGap: bubble.right - previewBox.right,
-            blankSpace: bubble.right - time.right,
+            inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+            insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+            avatarAlignDiff: avatars && body ? Math.abs(avatars.left - body.left) : null,
             x,
             y,
             hitInside: Boolean(hitEl && preview.contains(hitEl)),
             hitCursor: hitEl ? getComputedStyle(hitEl).cursor : null,
           };
         });
-        assert.ok(selfHit.blankSpace > 40, 'self bubble has clickable blank space right of timestamp');
-        assert.ok(Math.abs(selfHit.leftGap) <= 1, `self thread entry aligns with bubble left (${selfHit.leftGap}px)`);
-        assert.ok(Math.abs(selfHit.rightGap) <= 1, `self thread entry spans bubble right (${selfHit.rightGap}px)`);
-        assert.equal(selfHit.hitInside, true, 'self blank coordinate hits the thread button');
-        assert.equal(selfHit.hitCursor, 'pointer', 'self blank area shows pointer cursor');
+        assert.equal(selfHit.inBubble, true, 'self bubble attaches thread entry inside the bubble');
+        assert.equal(selfHit.insideBubble, true, 'self thread entry stays inside bubble bounds');
+        assert.ok(selfHit.avatarAlignDiff !== null && selfHit.avatarAlignDiff <= 1.5, `self thread avatars align with body left edge (${selfHit.avatarAlignDiff}px)`);
+        assert.equal(selfHit.hitInside, true, 'self coordinate hits the thread button');
+        assert.equal(selfHit.hitCursor, 'pointer', 'self thread entry shows pointer cursor');
         await page.mouse.move(selfHit.x, selfHit.y);
         const selfHovered = await readState('q2', q2CountLabel);
-        assert.equal(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self row stays transparent');
-        assert.equal(selfHovered.deco, 'underline', 'hovering self blank space underlines reply count');
+        assert.notEqual(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self in-bubble entry shows subtle hover fill');
         await page.mouse.click(selfHit.x, selfHit.y);
         await page.locator('aside.thread-panel').waitFor();
         await page.keyboard.press('Escape');
@@ -1328,15 +1469,25 @@ export default {
       const shortThread = await page.evaluate(() => {
         const row = document.querySelector('[data-bot-group-message-id="q3"]');
         const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
-        const preview = row.querySelector('[data-thread-preview]').getBoundingClientRect();
+        const preview = row.querySelector('[data-thread-preview]');
+        const previewBox = preview.getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
         const article = row.querySelector('article').getBoundingClientRect();
         const text = document.createRange();
         text.selectNodeContents(row.querySelector('[data-testid="bot-group-self-bubble"] p'));
-        return { offset: preview.left - bubble.left, right: article.right - bubble.right,
-          entryWiderThanText: preview.width > text.getBoundingClientRect().width };
+        const textBox = text.getBoundingClientRect();
+        return {
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarOffset: avatars ? avatars.left - textBox.left : null,
+          right: article.right - bubble.right,
+          entryWiderThanText: previewBox.width > textBox.width,
+        };
       });
+      if (ui.role === 'after') {
+        assert.equal(shortThread.insideBubble, true, 'short self thread entry stays inside bubble bounds');
+        assert.ok(shortThread.avatarOffset !== null && Math.abs(shortThread.avatarOffset) <= 1.5, `short self thread avatars align with text left (${shortThread.avatarOffset}px)`);
+      }
       assert.ok(shortThread.entryWiderThanText, 'short root exercises an entry wider than its text');
-      assert.ok(Math.abs(shortThread.offset) <= 1, `short self thread entry aligns with bubble left (${shortThread.offset}px)`);
       assert.ok(Math.abs(shortThread.right) <= 1, `short self bubble stays right-aligned (${shortThread.right}px)`);
       for (const id of ['q4', 'q5']) {
         const shared = page.locator(`[data-bot-group-message-id="${id}"]`);
@@ -1367,18 +1518,23 @@ export default {
         const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
         const preview = row.querySelector('[data-thread-preview]');
         const previewBox = preview.getBoundingClientRect();
-        const time = preview.querySelector('time').getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+        const body = row.querySelector('[data-testid="bot-group-self-bubble"] p')?.getBoundingClientRect();
         const article = row.querySelector('article').getBoundingClientRect();
         return {
-          offset: previewBox.left - bubble.left,
-          previewRight: previewBox.right - bubble.right,
+          inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarOffset: avatars && body ? avatars.left - body.left : null,
+          compactWidth: previewBox.width < bubble.width - 40,
           right: article.right - bubble.right,
-          room: bubble.right - time.right,
         };
       });
-      assert.ok(thread.room > 10, 'self bubble is wider than its thread label');
-      assert.ok(Math.abs(thread.offset) <= 1, `self thread entry aligns with bubble left (${thread.offset}px)`);
-      if (ui.role === 'after') assert.ok(Math.abs(thread.previewRight) <= 1, `self thread entry spans bubble width (${thread.previewRight}px)`);
+      if (ui.role === 'after') {
+        assert.equal(thread.inBubble, true, 'self bubble uses in-bubble thread entry');
+        assert.equal(thread.insideBubble, true, 'self thread entry stays inside bubble bounds');
+        assert.ok(thread.avatarOffset !== null && Math.abs(thread.avatarOffset) <= 1.5, `self thread avatars align with body left (${thread.avatarOffset}px)`);
+        assert.equal(thread.compactWidth, true, 'self wide bubble keeps thread entry compact');
+      }
       assert.ok(Math.abs(thread.right) <= 1, `self message stays right-aligned (${thread.right}px)`);
       const mention = await page.evaluate(() => {
         const text = [...document.querySelectorAll('[data-bot-group-message-id="q2"] [data-testid="bot-group-self-bubble"] p')]

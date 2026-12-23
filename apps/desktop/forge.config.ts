@@ -27,6 +27,7 @@ import {
   resolveCindyRegion,
 } from '@cindy/maker-shared/brand-identity';
 import { preparePackagedNodePty } from './forge-node-pty';
+import { stageBetaRecoveryMetadata } from './forge-beta-recovery';
 import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-prune-runtime';
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
@@ -718,6 +719,7 @@ function isMacForgePlatform(platform: ForgePlatform): boolean {
 }
 
 const MACOS_VOICE_HELPER_DEPLOYMENT_TARGET = 'macos10.15';
+const MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET = 'macos12.0';
 const MACOS_AGENT_ISLAND_HELPER_DEPLOYMENT_TARGET = 'macos14.0';
 const MACOS_COMPUTER_PERMISSION_GUIDE_HELPER_DEPLOYMENT_TARGET = 'macos13.0';
 const MACOS_SESSION_DRAG_RELEASE_HELPER_DEPLOYMENT_TARGET = 'macos10.15';
@@ -1067,6 +1069,8 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
         'IOKit',
         '-weak_framework',
         'ScreenCaptureKit',
+        '-framework',
+        'CoreAudio',
         '-framework',
         'CoreMedia',
         '-framework',
@@ -1535,6 +1539,50 @@ function buildMacVoiceInputModifierShortcutListener(
   );
 }
 
+function buildMacVoiceInputSpeechRecognitionHelper(
+  platform: ForgePlatform,
+  arch: ForgeArch,
+): void {
+  if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
+  const src = path.join(
+    __dirname,
+    'native',
+    'voice-input',
+    'macos-speech-recognition-helper.swift',
+  );
+  const destDir = path.join(__dirname, 'resources', 'tools', 'voice-input');
+  const dest = path.join(destDir, 'xdt-macos-speech-recognition-helper');
+  if (!fs.existsSync(src)) {
+    throw new Error(
+      `[forge] macOS voice input speech recognition helper source missing at ${src}`,
+    );
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  buildSwiftHelperForForgeArch(
+    src,
+    dest,
+    arch,
+    MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET,
+    [
+      '-O',
+      '-framework',
+      'Foundation',
+      '-framework',
+      'Speech',
+      '-framework',
+      'AVFoundation',
+      '-framework',
+      'CoreMedia',
+    ],
+    'voice input speech recognition helper',
+  );
+  fs.chmodSync(dest, 0o755);
+  const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
+  console.log(
+    `[forge:prePackage] macOS voice input speech recognition helper (${swiftArchLabel(arch, MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
+  );
+}
+
 function buildWindowsVoiceInputFunctionKeyListener(
   targetPlatform: string,
   targetArch: string,
@@ -1839,6 +1887,8 @@ const config: ForgeConfig = {
     ],
     extendInfo: {
       NSMicrophoneUsageDescription: 'Cindy uses the microphone for voice input and screen recordings.',
+      NSSpeechRecognitionUsageDescription:
+        'Cindy uses on-device speech recognition for fast voice input preview and offline fallback.',
       NSAudioCaptureUsageDescription: 'Cindy captures computer audio for screen recordings and your connected remote desktop.',
       NSDesktopFolderUsageDescription:
         "Cindy's AI agent needs access to read and write files on your Desktop.",
@@ -1890,6 +1940,8 @@ const config: ForgeConfig = {
     },
     extendHelperInfo: {
       NSMicrophoneUsageDescription: 'Cindy uses the microphone for voice input and screen recordings.',
+      NSSpeechRecognitionUsageDescription:
+        'Cindy uses on-device speech recognition for fast voice input preview and offline fallback.',
       NSAudioCaptureUsageDescription: 'Cindy captures computer audio for screen recordings and your connected remote desktop.',
       NSDesktopFolderUsageDescription:
         "Cindy's AI agent needs access to read and write files on your Desktop.",
@@ -1903,9 +1955,11 @@ const config: ForgeConfig = {
     afterCopyExtraResources: [
       (buildPath, _electronVersion, platform, _arch, callback) => {
         try {
-          prunePackagedMigrationSnapshots(packagedResourcesPath(buildPath, platform));
+          const resources = packagedResourcesPath(buildPath, platform);
+          prunePackagedMigrationSnapshots(resources);
+          stageBetaRecoveryMetadata(resources);
           if (platform === 'darwin' || platform === 'mas') {
-            stageMacPermissionLocales(packagedResourcesPath(buildPath, platform));
+            stageMacPermissionLocales(resources);
           }
           callback();
         } catch (err) {
@@ -2006,6 +2060,14 @@ const config: ForgeConfig = {
         );
         if (trackpadBuild.error || trackpadBuild.status !== 0)
           throw new Error('Native trackpad build failed');
+        const macCaptureBuild = spawnSync(
+          process.execPath,
+          [path.join(__dirname, 'native/remote-desktop/build-macos-gpu.mjs'),
+            path.join(__dirname, 'resources/tools/remote-desktop/cindy-macos-gpu.node'), arch],
+          { stdio: 'inherit' },
+        );
+        if (macCaptureBuild.error || macCaptureBuild.status !== 0)
+          throw new Error('Mac desktop texture capture build failed');
         runAgentActivityBuild([
           'addon',
           path.join(__dirname, 'resources/tools/agent-island/cindy-agent-activity.node'),
@@ -2018,6 +2080,7 @@ const config: ForgeConfig = {
         ]);
       }
       buildMacVoiceInputModifierShortcutListener(platform, arch);
+      buildMacVoiceInputSpeechRecognitionHelper(platform, arch);
       buildLinuxVoiceInputHelper(platform);
       stageLinuxWaylandShortcutsHelper(platform);
       buildMacAgentIslandHelper(platform, arch);
@@ -2081,6 +2144,11 @@ const config: ForgeConfig = {
         },
         {
           entry: 'src/main/localDb/dbSlimmingMaintenanceProcess.ts',
+          config: 'vite.db-slimming-worker.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/main/localDb/betaProbeProcess.ts',
           config: 'vite.db-slimming-worker.config.ts',
           target: 'preload',
         },

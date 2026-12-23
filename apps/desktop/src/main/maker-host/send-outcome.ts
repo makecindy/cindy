@@ -1,4 +1,4 @@
-import type { byokModelRelayErrorReason } from '@cindy/maker-shared/error-redaction';
+import type { AcpActionRequiredDetails, byokModelRelayErrorReason } from '@cindy/maker-shared/error-redaction';
 import type { SessionSendResult } from '@cindy/maker-core';
 import {
   assertSendDispatched,
@@ -37,6 +37,7 @@ export type HostSendOutcome = {
   [HOST_STARTUP_ERROR_REASON]?: ReturnType<typeof byokModelRelayErrorReason>;
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   busySessionIds?: string[];
+  actionRequired?: AcpActionRequiredDetails;
   startupAdmission?: 'subscription-account-limited' | 'subscription-account-unavailable' | 'model-not-found' | 'no-automatic-replay';
   startupReplayScope?: 'full-bootstrap' | 'none';
   remoteAgentDeviceId?: string;
@@ -88,7 +89,7 @@ export interface SanitizedSendOutcomeError {
 export function createHostSendFailure(
   code: HostSendFailureCode,
   message: string,
-  extra?: Pick<HostSendOutcome, 'busySessionIds' | 'startupAdmission' | 'startupReplayScope' | 'remoteAgentDeviceId' | 'accountReadRetryAt'>,
+  extra?: Pick<HostSendOutcome, 'busySessionIds' | 'startupAdmission' | 'startupReplayScope' | 'remoteAgentDeviceId' | 'accountReadRetryAt' | 'actionRequired'>,
 ): HostSendOutcome {
   return {
     kind: 'host-send',
@@ -96,6 +97,7 @@ export function createHostSendFailure(
     code,
     message,
     ...(extra?.accountReadRetryAt !== undefined ? { accountReadRetryAt: extra.accountReadRetryAt } : {}),
+    ...(extra?.actionRequired ? { actionRequired: extra.actionRequired } : {}),
     ...(extra?.startupAdmission ? { startupAdmission: extra.startupAdmission } : {}),
     ...(extra?.startupReplayScope ? { startupReplayScope: extra.startupReplayScope } : {}),
     ...(extra?.remoteAgentDeviceId ? { remoteAgentDeviceId: extra.remoteAgentDeviceId } : {}),

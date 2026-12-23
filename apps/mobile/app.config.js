@@ -148,7 +148,7 @@ function resolveAppStoreId(region) {
       'testflight',
       'production-global',
       'testflight-global',
-    ].includes(process.env.EAS_BUILD_PROFILE || '');
+    ].includes((process.env.EAS_BUILD_PROFILE || '').replace(/-watch$/, ''));
   if (requiresId && !/^\d+$/.test(value)) {
     throw new Error(
       `Missing numeric ${regionKey} for ${region} App Store build`,

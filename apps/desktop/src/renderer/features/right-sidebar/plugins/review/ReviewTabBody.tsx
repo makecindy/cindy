@@ -105,6 +105,10 @@ import { openFileInSidebarFileBrowser } from '../../lib/openInSidebarFileBrowser
 import { toWorkdirRel } from '../../../../../shared/workdirPath';
 import { buildCappedDiffData } from '../../../../../shared/gitReviewCapped';
 import { capabilitiesFor, type ReviewSourceDescriptor } from '../../../../../shared/reviewSource';
+import {
+  hasTurnChangeCaptureFailure,
+  type TurnChangeIncompleteReason,
+} from '../../../../../shared/turnChangeSet';
 import type { TabKindHostContext } from '../../types';
 import type { ReviewState } from './index';
 import { getReviewDiffsExpanded, setReviewDiffsExpanded } from './diffExpansionPreference';
@@ -644,7 +648,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     maybeCappedLoadedDiff?.id === selectedCappedSummaryDiff?.id ? maybeCappedLoadedDiff : null;
   const lastTurnHydrating =
     source === 'last-turn' && sourceState.loading && sourceState.diffs.length === 0;
-  const lastTurnHydrationError = source === 'last-turn' ? sourceState.error : null;
+  const incompleteEmpty = source === 'last-turn' && sourceState.isPartial && visibleDiffs.length === 0;
   const expansionAction = useMemo(
     () =>
       getReviewDiffExpansionAction(
@@ -1462,6 +1466,11 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           : t('rightSidebar.review.moreMenu.copyGitApplyDisabledEmpty')
         : undefined;
 
+  const partialNotice =
+    !loading && !error && sourceState.isPartial && !incompleteEmpty
+      ? getTurnReviewPartialNotice(source, sourceState.partialReasons)
+      : null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
       <header
@@ -1610,10 +1619,17 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         )}
       </header>
 
-      {!loading && !error && sourceState.isPartial && (
-        <div className="flex shrink-0 items-start gap-2 border-b border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-3 py-2 text-11 leading-relaxed text-[var(--text-secondary)]">
-          <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
-          <span>{t('rightSidebar.review.turn.partialNotice')}</span>
+      {partialNotice && (
+        <div
+          className={cn(
+            'flex shrink-0 items-start gap-2 border-b border-[var(--border-default)] px-3 py-2 text-11 leading-relaxed text-[var(--text-secondary)]',
+            partialNotice.isWarning ? 'bg-[var(--warning-bg-soft)]' : 'bg-[var(--surface)]',
+          )}
+        >
+          {partialNotice.isWarning && (
+            <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
+          )}
+          <span>{t(partialNotice.key)}</span>
         </div>
       )}
 
@@ -1830,21 +1846,13 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           title={t('rightSidebar.review.loadingTitle')}
           desc={t('rightSidebar.review.loadingDesc')}
         />
-      ) : source === 'last-turn' && lastTurnHydrationError ? (
-        <CenteredState
-          icon={<AlertTriangle size={24} />}
-          title={t('rightSidebar.review.errorTitle')}
-          desc={localizeReviewError(lastTurnHydrationError)}
-          actionLabel={t('rightSidebar.review.refresh')}
-          onAction={refreshAll}
-        />
-      ) : source === 'last-turn' && sourceState.rawDiffCount === 0 ? (
-        <CenteredState
-          icon={<FileDiffIcon size={24} />}
-          title={t('rightSidebar.review.lastTurnEmpty.title')}
-          desc={t('rightSidebar.review.lastTurnEmpty.desc')}
-          actionLabel={t('rightSidebar.review.lastTurnEmpty.action')}
-          onAction={() => setSource('branch')}
+      ) : source === 'last-turn' && (error || incompleteEmpty || sourceState.rawDiffCount === 0) ? (
+        <LastTurnEmptyState
+          error={localizeReviewError(error)}
+          partial={sourceState.isPartial}
+          outsideWorkspace={sourceState.lastTurnOutsideWorkspace}
+          onRefresh={refreshAll}
+          onBranch={() => setSource('branch')}
         />
       ) : !hasAnyDiff ? (
         <CenteredState
@@ -4551,6 +4559,56 @@ function branchWarningText(
     default:
       return warning.message;
   }
+}
+
+export function getTurnReviewPartialNotice(
+  source: ReviewSource | 'turn',
+  reasons: readonly TurnChangeIncompleteReason[],
+): {
+  key: 'chat.turnChanges.partial' | 'chat.turnChanges.outsideWorkingDirectory' | 'rightSidebar.review.turn.partialNotice';
+  isWarning: boolean;
+} {
+  if (source === 'last-turn') {
+    return { key: 'chat.turnChanges.partial', isWarning: true };
+  }
+  const isWarning = hasTurnChangeCaptureFailure(reasons);
+  if (reasons.includes('opaque-tool')) {
+    return { key: 'rightSidebar.review.turn.partialNotice', isWarning };
+  }
+  if (reasons.includes('outside-workspace') && !isWarning) {
+    return { key: 'chat.turnChanges.outsideWorkingDirectory', isWarning: false };
+  }
+  return { key: 'chat.turnChanges.partial', isWarning };
+}
+
+export function LastTurnEmptyState({
+  error, partial, outsideWorkspace = false, onRefresh, onBranch,
+}: {
+  error: string | null;
+  partial: boolean;
+  outsideWorkspace?: boolean;
+  onRefresh: () => void;
+  onBranch: () => void;
+}) {
+  const { t } = useTranslation();
+  const retry = Boolean(error) || partial;
+  return (
+    <CenteredState
+      icon={retry ? <AlertTriangle size={24} /> : <FileDiffIcon size={24} />}
+      title={t(retry ? 'rightSidebar.review.source.lastTurn' : 'rightSidebar.review.lastTurnEmpty.title')}
+      desc={
+        error || t(
+          partial
+            ? 'rightSidebar.review.errorTitle'
+            : outsideWorkspace
+              ? 'chat.turnChanges.outsideWorkingDirectory'
+              : 'rightSidebar.review.lastTurnEmpty.desc',
+        )
+      }
+      actionLabel={t(retry ? 'rightSidebar.review.refresh' : 'rightSidebar.review.lastTurnEmpty.action')}
+      onAction={retry ? onRefresh : onBranch}
+    />
+  );
 }
 
 function CenteredState({

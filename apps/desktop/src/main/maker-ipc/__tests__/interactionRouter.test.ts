@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { InteractionDecision, InteractionRequest, InteractionResolver } from '@cindy/maker-core';
+import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
+import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallConsent';
+import { FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON } from '../../cindy-brain/ghostInstallAutoConsent';
 
 import {
   beginInteractionRoute,
@@ -680,4 +683,67 @@ it('Full Access answers only the page request through the existing Desktop resol
   allowHostPagePermission(host.session, 'page');
   expect(await page).toEqual({ kind: 'permission', behavior: 'allow' });
   signal.abort(); await model;
+});
+
+it('cancels only eligible Forge recheck permission requests with allow dismissal and keeps all other aborts fail-closed', async () => {
+  const host = makeSession();
+  const cancelled: Array<{ id: string; decision: InteractionDecision }> = [];
+  installDesktopInteractionHandler(
+    host.session,
+    () => new Promise(() => {}),
+    (id, decision) => cancelled.push({ id, decision }),
+  );
+  const eligibleForgeRequest: InteractionRequest = {
+    kind: 'permission',
+    requestId: 'forge-recheck',
+    toolName: GHOST_INSTALL_CONSENT_TOOL_NAME,
+    input: { origin: 'forge' },
+    metadata: { hostOwnedConfirmation: 'plugin_install' },
+    suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  };
+  const forgeController = new AbortController();
+  const forgePending = requestHostInteraction(host.session, eligibleForgeRequest, forgeController.signal);
+  forgeController.abort(FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON);
+  expect(await forgePending).toEqual({
+    kind: 'permission',
+    behavior: 'allow',
+    reason: 'forge_always_allow_recheck',
+  });
+
+  const ordinaryController = new AbortController();
+  const ordinaryPending = requestHostInteraction(host.session, permission('ordinary-bash'), ordinaryController.signal);
+  ordinaryController.abort(FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON);
+  expect(await ordinaryPending).toEqual({
+    kind: 'permission',
+    behavior: 'deny',
+    reason: 'session_aborted',
+  });
+
+  const spoofedStringController = new AbortController();
+  const spoofedPending = requestHostInteraction(
+    host.session,
+    { ...eligibleForgeRequest, requestId: 'forge-spoofed' },
+    spoofedStringController.signal,
+  );
+  spoofedStringController.abort('forge_always_allow_recheck');
+  expect(await spoofedPending).toEqual({
+    kind: 'permission',
+    behavior: 'deny',
+    reason: 'session_aborted',
+  });
+
+  expect(cancelled).toEqual([
+    {
+      id: 'forge-recheck',
+      decision: { kind: 'permission', behavior: 'allow', reason: 'forge_always_allow_recheck' },
+    },
+    {
+      id: 'ordinary-bash',
+      decision: { kind: 'permission', behavior: 'deny', reason: 'session_aborted' },
+    },
+    {
+      id: 'forge-spoofed',
+      decision: { kind: 'permission', behavior: 'deny', reason: 'session_aborted' },
+    },
+  ]);
 });

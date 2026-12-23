@@ -250,6 +250,7 @@ test('non-native and unadmitted callers are refused before any service runs', as
     ['maker:schedule:webhook-release', ['whk_fixture']], ['maker:schedule:webhook-restore', ['task']],
     ['maker:schedule:webhook-rotate-url', ['task']],
   ];
+  calls.push(['maker:schedule:create-from-template', [{ templateId: 'pr-gatekeeper' }]]);
   assert.equal(calls.length, FAMILY.length);
   for (const [channel, args] of calls) assert.equal((await f.send(false, channel, args)).status, 403, channel);
   assert.equal(f.invoked.size, 0);
@@ -259,7 +260,7 @@ test('non-native and unadmitted callers are refused before any service runs', as
   const untouched = bare.snapshot();
   for (const [channel, args] of calls) {
     const reply = await bare.call(channel, ...args);
-    assert.equal(reply.error?.code, 'PRECONDITION_FAILED', channel);
+    assert.equal(reply.error?.code, channel === 'maker:schedule:create-from-template' ? 'audience_denied' : 'PRECONDITION_FAILED', channel);
   }
   assert.deepEqual(bare.snapshot(), untouched);
 });

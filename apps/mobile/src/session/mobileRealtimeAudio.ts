@@ -58,6 +58,7 @@ type NativeCaptureRouteChange = {
 type NativeRealtimeAudioModule = {
   supportsRouteDiagnostics?(): boolean;
   playDictationStartCue?(captureId: string): Promise<boolean>;
+  playDictationEndCue?(wav: Uint8Array): Promise<'played' | 'unowned' | 'skipped'>;
   start(options?: {
     sampleRate?: number;
     bufferSize?: number;
@@ -199,6 +200,7 @@ export async function startMobileRealtimeAudio(
     onError?: (error: Error) => void;
     sampleRate?: number;
     bufferSize?: number;
+    signal?: AbortSignal;
     enableStartCue?: boolean;
   },
 ): Promise<(stoppedAt?: number) => Promise<void>> {
@@ -226,13 +228,27 @@ async function startCustomNativeRealtimeAudio(
     onError?: (error: Error) => void;
     sampleRate?: number;
     bufferSize?: number;
+    signal?: AbortSignal;
     enableStartCue?: boolean;
   },
 ): Promise<(stoppedAt?: number) => Promise<void>> {
+  if (options.signal?.aborted) {
+    throw createRealtimeAudioAbortError();
+  }
   const previousCapture = customNativeCaptureReleased;
   let releaseCapture!: () => void;
-  customNativeCaptureReleased = new Promise<void>((resolve) => { releaseCapture = resolve; });
-  await previousCapture;
+  const currentCapture = new Promise<void>((resolve) => { releaseCapture = resolve; });
+  customNativeCaptureReleased = previousCapture.then(() => currentCapture);
+  try {
+    await waitForCaptureOrAbort(previousCapture, options.signal);
+  } catch (error) {
+    releaseCapture();
+    throw error;
+  }
+  if (options.signal?.aborted) {
+    releaseCapture();
+    throw createRealtimeAudioAbortError();
+  }
   const subscriptions: EventSubscription[] = [];
   let activeCaptureId = String(++nextCaptureId);
   const enableStartCue = options.enableStartCue === true && typeof binding.module.playDictationStartCue === 'function';
@@ -454,7 +470,11 @@ async function startCustomNativeRealtimeAudio(
       captureId: activeCaptureId,
       ...(enableStartCue ? { enableStartCue } : {}),
     });
-    if (stoppingRequested) {
+    if (stoppingRequested || options.signal?.aborted) {
+      await stopCapture(undefined, false).catch(() => undefined);
+      if (options.signal?.aborted) {
+        throw createRealtimeAudioAbortError();
+      }
       return (stopRequestedAt) => stopCapture(stopRequestedAt);
     }
     readStartCueRoute(input);
@@ -583,6 +603,17 @@ async function startExpoAudioRealtimeAudio(
   return async () => {
     stopStream();
   };
+}
+
+export function requestNativeDictationEndCue(wav: Uint8Array, onDeclined: () => void): boolean {
+  if (isE2eMockRealtimeAudioEnabled()) return false;
+  const native = getNativeBinding()?.module;
+  if (!native?.playDictationEndCue) return false;
+  void native.playDictationEndCue(wav).then(
+    (result) => { if (result === 'unowned') onDeclined(); },
+    () => undefined,
+  );
+  return true;
 }
 
 export function prewarmMobileRealtimeAudio(): void {
@@ -781,6 +812,27 @@ function convertExpoAudioPcm16(
   return output;
 }
 
+function createRealtimeAudioAbortError(): Error {
+  const error = new Error('Realtime audio capture start aborted.');
+  error.name = 'AbortError';
+  return error;
+}
+
+function waitForCaptureOrAbort<T>(
+  capture: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) return capture;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createRealtimeAudioAbortError());
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    void capture.then(resolve, reject).finally(() => {
+      signal.removeEventListener('abort', onAbort);
+    });
+  });
+}
+
 function isE2eMockRealtimeAudioEnabled(): boolean {
   return process.env.EXPO_PUBLIC_XDT_MOBILE_E2E_MOCK_AUDIO === '1';
 }
@@ -846,6 +898,7 @@ export async function startMobileVoiceCallAudio(options: {
   playbackSampleRate?: number;
   allowBackground?: boolean;
   canStart?: () => boolean;
+  signal?: AbortSignal;
   onChunk: (chunk: MobileRealtimeAudioChunk) => void;
   onError?: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
   onPlaybackLevel?: (event: NativePlaybackLevelEvent) => void;
@@ -899,7 +952,7 @@ export async function startMobileVoiceCallAudio(options: {
     releaseCapture = resolve;
   });
   await previousCapture;
-  if (options.canStart && !options.canStart()) {
+  if (options.signal?.aborted || (options.canStart && !options.canStart())) {
     releaseCapture();
     throw new Error('call_ended');
   }
@@ -970,7 +1023,7 @@ export async function startMobileVoiceCallAudio(options: {
         }),
       );
     }
-    const input = await binding.module.start({
+    const nativeStart = binding.module.start({
       sampleRate: options.sampleRate ?? 16_000,
       bufferSize: DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
       captureId,
@@ -978,6 +1031,7 @@ export async function startMobileVoiceCallAudio(options: {
       ...(options.allowBackground ? { allowBackground: true } : {}),
       playbackSampleRate: options.playbackSampleRate ?? 24_000,
     });
+    const input = await waitForCaptureOrAbort(nativeStart, options.signal);
     logMobileVoice('debug', 'voice call capture input', {
       captureId, backend: input?.backend, inputPortTypes: input?.inputPortTypes,
       inputSampleRate: input?.inputSampleRate, inputChannels: input?.inputChannels,
@@ -987,7 +1041,11 @@ export async function startMobileVoiceCallAudio(options: {
   } catch (error) {
     stopped = true;
     try {
-      subscriptions.forEach((subscription) => subscription.remove());
+      try {
+        subscriptions.forEach((subscription) => subscription.remove());
+      } finally {
+        if (options.signal?.aborted) await binding.module.stop().catch(() => undefined);
+      }
     } finally {
       releaseCapture();
     }

@@ -1,24 +1,18 @@
 import type { Plugin } from 'vite';
 
-const ZOD_DEFAULT_LOCALE_ENTRIES = [
-  '/zod/index.js',
-  '/zod/v4/index.js',
-  '/zod/v4/classic/index.js',
-  '/zod/v4/classic/external.js',
-];
-
-function isZodDefaultLocaleEntry(id: string): boolean {
-  const norm = id.replaceAll('\\', '/');
-  return ZOD_DEFAULT_LOCALE_ENTRIES.some((suffix) => norm.endsWith(suffix));
-}
+const ZOD_DEFAULT_LOCALE_ENTRY =
+  /[/\\]zod[/\\](?:index|v4[/\\](?:index|classic[/\\](?:index|external)))\.js$/;
 
 export function zodLocaleSideEffectsPlugin(): Plugin {
   return {
     name: 'cindy-zod-locale-side-effects',
     enforce: 'pre',
-    transform(code, id) {
-      if (!isZodDefaultLocaleEntry(id)) return null;
-      return { code, map: null, moduleSideEffects: true };
+    transform: {
+      filter: { id: ZOD_DEFAULT_LOCALE_ENTRY },
+      handler(code, id) {
+        if (!ZOD_DEFAULT_LOCALE_ENTRY.test(id)) return null;
+        return { code, map: null, moduleSideEffects: true };
+      },
     },
   };
 }

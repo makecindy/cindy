@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Ellipsis } from 'lucide-react-native';
-import { Stack } from 'expo-router';
+import { Stack, useFocusEffect } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
-import { AppState, StyleSheet, View } from 'react-native';
+import { AppState, BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
@@ -20,6 +20,7 @@ import {
 import { SimpleStackHeader, usesNativeStackHeader } from '@/platform/chrome/SimpleStackHeader';
 import { useGuardedBack } from '@/utils/useGuardedBack';
 import { useGuardedPush } from '@/utils/useGuardedPush';
+import { useTaskListNativeBackMatchesHome } from '@/utils/useTaskListBack';
 import { iconSize, iconStroke, useTheme } from '@/theme';
 import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
 import { McpAppCard } from './McpAppCard';
@@ -36,19 +37,28 @@ import { remoteSessionStore } from './remoteSessionStore';
 import { SessionEntryStatus } from './SessionEntryRecovery';
 import type { RemoteSession } from './types';
 
-export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdvance }: {
+export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdvance, onBack, returnsToTaskList = false }: {
   session: RemoteSession;
   deviceId: string;
   prepareSessionRemovalAdvance?: (
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
   ) => SessionRemovalAdvanceHandle | null;
+  onBack?: () => void;
+  returnsToTaskList?: boolean;
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
   const focused = useIsFocused();
   const push = useGuardedPush();
-  const back = useGuardedBack('/devices');
+  const guardedBack = useGuardedBack('/devices');
+  const back = onBack ?? guardedBack;
+  const nativeBackMatchesHome = useTaskListNativeBackMatchesHome(returnsToTaskList);
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS !== 'android' || !returnsToTaskList) return;
+    const sub = BackHandler?.addEventListener?.('hardwareBackPress', () => { back(); return true; });
+    return () => sub?.remove?.();
+  }, [back, returnsToTaskList]));
   const taskActions = useSessionListActions({
     preferredRpcDeviceId: deviceId,
     prepareSessionRemovalAdvance: prepareSessionRemovalAdvance
@@ -72,6 +82,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   const managePlugin = useCallback(() => push('/plugins'), [push]);
   const [ready, setReady] = useState(false);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  const [pageForeground, setPageForeground] = useState(AppState.currentState !== 'background');
   const { status, connectionEpoch, getPresenceAvailability, subscribe, unsubscribe } = useDeviceLink(deviceId);
   const maker = useMobileMakerTransport(deviceId);
   const shared = isSharedTaskPeer(deviceId);
@@ -81,6 +92,13 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   useSharedTaskAccess(deviceId, session.id, foreground);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
+    return () => subscription.remove();
+  }, []);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'inactive') return;
+      setPageForeground(state !== 'background');
+    });
     return () => subscription.remove();
   }, []);
   useEffect(() => {
@@ -155,6 +173,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   const optionsVisible = taskActions.actionSheetSession !== null;
   const renameVisible = taskActions.renameSessionTarget !== null;
   return <View style={[styles.page, { backgroundColor: colors.surface }]}>
+    {returnsToTaskList ? <Stack.Screen options={{ gestureEnabled: nativeBackMatchesHome }} /> : null}
     <SimpleStackHeader title={session.title} onBack={back} rightToolbar={nativeHeader ? (
       <Stack.Toolbar placement="right"><Stack.Toolbar.Button icon="ellipsis"
         accessibilityLabel={detailsLabel} onPress={showOptions} /></Stack.Toolbar>
@@ -164,10 +183,10 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
       </HomeHeaderGlassButton>
     )} />
     {online
-      ? <McpAppCard pageSession key={connectionEpoch} active={focused && foreground} onPageReady={setReady}
+      ? <McpAppCard pageSession key={connectionEpoch} active={focused && pageForeground} onPageReady={setReady}
           onManagePlugin={shared ? undefined : managePlugin}
           title={session.pluginSession?.name ?? session.title} sessionId={session.id} deviceId={deviceId} clientId="session-page" />
-      : <SessionEntryStatus title={session.title} copy={t('mcpApps.sessionOffline')} />}
+      : <SessionEntryStatus title={session.title} copy={t('mcpApps.sessionOffline')} onBack={back} />}
     <MountOnFirstOpen open={optionsVisible}>{() => <SessionOptionsPresenter
       session={taskActions.actionSheetSession}
       sharingOnly={shared} onOpenSharing={openSharing}

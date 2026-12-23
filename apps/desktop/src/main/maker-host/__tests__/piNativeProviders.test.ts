@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { getSupportedThinkingLevels, type Model } from '@earendil-works/pi-ai';
 import { streamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
+import { streamSimple as streamChat } from '@earendil-works/pi-ai/api/openai-completions';
 
 import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, providerPresetOAuthRuntimes, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog } from '@cindy/model-providers';
 import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
@@ -57,8 +58,8 @@ import {
 } from '../pi-host.js';
 import * as gatewayModelCatalog from '../pi-gateway-model-catalog.js';
 import { getActiveCatalog, setActiveCatalog, setCustomProviderConfigs, setCustomProviders, setDiscoveredCodexModels, setXdGatewayModels, setXaiDiscoveredModels, setLocalCatalogOverrides } from '../active-catalog.js';
-import { toPlainRuntimeModel } from '../../local-model-runtime/managedOllamaProvider.js';
-import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
+import { buildEmptyManagedOllamaProvider, toPlainRuntimeModel, toQwenRuntimeModel } from '../../local-model-runtime/managedOllamaProvider.js';
+import { EMPTY_MODEL_CATALOG_OVERRIDES, applyExistingModelLocalPatch, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
 import { deriveAvailableModels, resolvePiRuntimeModelDescriptor } from '../catalog-to-descriptors.js';
 
 it('projects manual levels, automatic levels and a binary Pi toggle from the active catalog', () => {
@@ -96,6 +97,75 @@ it('projects manual levels, automatic levels and a binary Pi toggle from the act
     setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
     setCustomProviders([]);
   }
+});
+
+it.each(['qwen3.8:27b', 'qwen3.8:27b-mlx', 'qwen3.8:27b-mxfp8'])(
+  'honors omit without losing managed Ollama defaults for %s', async id => {
+    const cfg = buildEmptyManagedOllamaProvider();
+    cfg.runtimes.pi!.models = [toQwenRuntimeModel(id, 8192)];
+    const provider = buildUserProvider(cfg, BUNDLED_CATALOG);
+    const resolve = () => buildPiNativeProvidersFromConfigs([cfg], () => null, undefined, undefined,
+      getActiveCatalog()).providers[0].models[0];
+    try {
+      setCustomProviders([provider]);
+      const automatic = resolve();
+      expect(automatic).toMatchObject({
+        reasoning: true, thinkingLevelMap: { off: 'off', xhigh: 'xhigh' },
+        compat: { thinkingFormat: 'qwen-chat-template' },
+      });
+      setLocalCatalogOverrides(sanitizeModelCatalogOverrides({ version: 1, patches: {
+        [encodeURIComponent(provider.id) + ':' + id]: { perAgent: { pi: { reasoningOverride: 'omit' } } },
+      } }).overrides);
+      const omitted = resolve();
+      expect(omitted).toMatchObject({
+        reasoning: false, thinkingLevelMap: { xhigh: null }, input: ['text', 'image'],
+        contextWindow: 8192, maxTokens: 8191, samplingParams: automatic.samplingParams,
+        compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
+      });
+      expect(omitted.compat).not.toHaveProperty('thinkingFormat');
+      const model: Model<'openai-completions'> = {
+        ...omitted, name: id, api: 'openai-completions', provider: provider.id, baseUrl: cfg.runtimes.pi!.baseUrl,
+        reasoning: omitted.reasoning!, input: omitted.input!, contextWindow: omitted.contextWindow!,
+        maxTokens: omitted.maxTokens!, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      };
+      expect(getSupportedThinkingLevels(model)).toEqual(['off']);
+      for (const reasoning of [undefined, 'high'] as const) {
+        const requests: unknown[] = [];
+        const reply = await streamChat(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+          reasoning, apiKey: 'fixture', fetch: async (input, init) => {
+            requests.push(await new Request(input, init).json());
+            const chunks = [{ reasoning_content: 'service default' }, { content: 'answer' }]
+              .map(delta => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n');
+            return new Response(chunks.join('') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+          },
+        }).result();
+        expect(requests).toMatchObject([{ model: id, top_k: 20, top_p: 0.95 }]);
+        for (const field of ['reasoning_effort', 'reasoning', 'thinking', 'think', 'enable_thinking', 'chat_template_kwargs']) {
+          expect(requests[0]).not.toHaveProperty(field);
+        }
+        expect(reply.content).toMatchObject([{ type: 'thinking', thinking: 'service default' }, { type: 'text', text: 'answer' }]);
+      }
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      expect(resolve()).toEqual(automatic);
+    } finally {
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviders([]);
+    }
+  },
+);
+
+it.each([
+  ['custom-ollama', 'qwen3.8:27b'],
+  [buildEmptyManagedOllamaProvider().id, 'qwen3.8:latest'],
+])('leaves %s / %s outside the managed Qwen profile', (providerId, id) => {
+  const cfg = { ...buildEmptyManagedOllamaProvider(), id: providerId };
+  cfg.runtimes.pi!.models = [toPlainRuntimeModel(id, 8192, { kind: 'toggle' })];
+  const provider = buildUserProvider(cfg, BUNDLED_CATALOG);
+  const [model] = buildPiNativeProvidersFromConfigs([cfg], () => null, undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [provider] }).providers[0].models;
+  expect(model.thinkingLevelMap).toMatchObject({ off: 'none', xhigh: 'medium' });
+  expect(model.compat).not.toHaveProperty('thinkingFormat');
+  expect(model.samplingParams).toBeUndefined();
 });
 
 type Cfg = Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];
@@ -801,6 +871,79 @@ describe('resolvePiCindyGatewayModelApi', () => {
 });
 
 describe('buildPiNativeProvidersFromConfigs', () => {
+  it('adds session affinity compat only for confirmed Magpie Chat and Messages routes', () => {
+    const magpieSource = { kind: 'magpie' as const, providerId: 'magpie-fixture', label: 'Magpie' };
+    const configs: Cfg[] = [
+      {
+        id: 'magpie-chat', name: 'Magpie Chat', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-chat',
+          models: [{ id: 'magpie-chat-model', name: 'Magpie Chat Model' }],
+        }) },
+      },
+      {
+        id: 'magpie-messages', name: 'Magpie Messages', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'anthropic-messages',
+          models: [{ id: 'magpie-messages-model', name: 'Magpie Messages Model' }],
+        }) },
+      },
+      {
+        id: 'magpie-responses', name: 'Magpie Responses', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-responses',
+          models: [{ id: 'magpie-responses-model', name: 'Magpie Responses Model' }],
+        }) },
+      },
+      {
+        id: 'plain-relay', name: 'Plain Relay', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-chat',
+          models: [{ id: 'plain-relay-model', name: 'Plain Relay Model' }],
+        }) },
+      },
+    ];
+    const buildCatalogProvider = (config: Cfg) => buildUserProvider({
+      id: config.id,
+      name: config.name,
+      auth: { method: 'apiKey' },
+      runtimes: { pi: {
+        baseUrl: config.runtimes.pi!.baseUrl,
+        wireProtocol: config.runtimes.pi!.wireProtocol,
+        models: config.runtimes.pi!.models.map(model => ({
+          id: model.id,
+          name: model.name ?? model.id,
+          ...(config.id.startsWith('magpie-') ? { discoveredSource: magpieSource } : {}),
+        })),
+      } },
+    });
+    const catalog = {
+      ...BUNDLED_CATALOG,
+      providers: [...BUNDLED_CATALOG.providers, ...configs.map(buildCatalogProvider)],
+    };
+    const { providers } = buildPiNativeProvidersFromConfigs(
+      configs,
+      () => 'fixture-key',
+      undefined,
+      new Map([['fixture', new Map([
+        ['magpie-chat-model', piBundledModel('magpie-chat-model', 'openai-completions', {
+          baseUrl: 'http://127.0.0.1:3425/v1',
+          compat: { supportsDeveloperRole: false, thinkingFormat: 'openai' },
+        })],
+      ])]]),
+      catalog,
+    );
+
+    expect(providers[0].models[0].compat).toEqual({
+      supportsDeveloperRole: false,
+      thinkingFormat: 'openai',
+      sendSessionAffinityHeaders: true,
+    });
+    expect(providers[1].models[0].compat).toEqual({ sendSessionAffinityHeaders: true });
+    expect(providers[2].models[0].compat).toBeUndefined();
+    expect(providers[3].models[0].compat).toEqual({ supportsDeveloperRole: false });
+  });
+
   it('gives a Messages model its own root when an OpenAI /v1 provider also serves Chat models', () => {
     const { providers } = buildPiNativeProvidersFromConfigs([{
       id: 'mixed-gateway', name: 'Mixed Gateway', auth: { method: 'none' },
@@ -949,6 +1092,30 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     },
   );
 
+  it.each(['anthropic-messages', 'openai-completions', 'openai-responses'] as const)(
+    'launches Kimi K3.2 Flash through the selected V6 %s interface with official efforts', (api) => {
+      const config = { id: 'kimi-k32-v6', name: 'Kimi', runtimes: { pi: {
+        catalogPresetId: 'moonshot-kimi-code', baseUrl: 'https://api.kimi.com/coding',
+        wireProtocol: 'anthropic-messages' as const,
+        models: [{ id: 'k3.2-flash', name: 'Kimi K3.2 Flash', interfaceId: `moonshot-kimi-code-${api}` }],
+      } } };
+      const provider = buildUserProvider(config);
+      const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, provider] };
+      const result = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined, catalog);
+      const projected = result.providers[0].models[0];
+      expect(projected.api ?? result.providers[0].api).toBe(api);
+      expect(projected.baseUrl ?? result.providers[0].baseUrl).toBe(api === 'anthropic-messages' ? 'https://api.kimi.com/coding' : 'https://api.kimi.com/coding/v1');
+      expect(projected).toMatchObject({
+        wireId: 'k3.2-flash',
+        contextWindow: 1_048_576,
+        maxTokens: 1_048_576,
+        input: ['text', 'image'],
+        reasoning: true,
+        thinkingLevelMap: { minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
+      });
+    },
+  );
+
   it.each(['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'])(
     'sends the Google Gemini API preset %s to the native /v1beta root', (id) => {
       const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-gemini-api')!;
@@ -970,6 +1137,28 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       pi: piRuntime({ baseUrl, wireProtocol: 'openai-chat', models: [{ id: 'gemini-3.6-flash', name: 'Gemini', piApi: 'google-generative-ai' }] }),
     } }], () => 'fixture-key');
     expect(providers[0].models[0].baseUrl ?? providers[0].baseUrl).toBe(baseUrl);
+  });
+
+  it.each([
+    { wireProtocol: 'openai-chat', api: 'openai-completions' },
+    { wireProtocol: 'openai-responses', api: 'openai-responses' },
+  ] as const)('projects Pi long cache retention compatibility onto $api models', ({ wireProtocol, api }) => {
+    const config = { id: 'long-cache-fixture', name: 'Long cache fixture', runtimes: { pi: {
+      baseUrl: 'https://cache.example/v1', wireProtocol,
+      models: [{ id: 'cache-model', name: 'Cache model' }],
+    } } };
+    const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const { overrides, invalid } = sanitizeModelCatalogOverrides({ patches: {
+      [`${config.id}:cache-model`]: { perAgent: { pi: { supportsLongCacheRetention: false } } },
+    } });
+    expect(invalid).toEqual([]);
+    provider.models.pi = provider.models.pi!.map(model =>
+      applyExistingModelLocalPatch(provider.id, 'pi', model, overrides));
+    const nativeProvider = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined,
+      { ...BUNDLED_CATALOG, providers: [provider] }).providers[0];
+    const native = nativeProvider.models[0];
+    expect(native.api ?? nativeProvider.api).toBe(api);
+    expect(native.compat?.supportsLongCacheRetention).toBe(false);
   });
 
   it.each([
@@ -1258,6 +1447,7 @@ describe('buildPiNativeProvidersFromConfigs', () => {
         ['amazon-ergo-1.0', 'openai-completions'],
         ['gpt-6.3-astra', 'openai-responses'],
         ['deepseek-v4.1-flash-ultra-fast', 'openai-completions'],
+        ['deepseek-v4.1-flash-fast', 'openai-completions'],
         ['tinsel-alpha-free', 'openai-responses'],
         ['muse-ember-1.1-free', 'openai-responses'],
         ['subq-savant-1.4-free', 'openai-responses'],
@@ -4054,4 +4244,129 @@ it.each([
     expect(model?.baseUrl).toBe('https://api.anthropic.com');
     expect(model?.compat).toMatchObject({ supportsMidConvoEffort: true });
   } else expect(model?.compat).not.toHaveProperty('supportsMidConvoEffort');
+});
+
+describe('discovered Seedance video model maxTokens fallback', () => {
+  it('sets maxTokens to 12288 for discovered Volcengine Seedance models without explicit metadata and leaves non-Seedance models unchanged', () => {
+    const discovered = parseModelsListResponse({
+      data: [
+        { id: 'doubao-seedance-2-5-flash-261115' },
+        { id: 'doubao-seedance-2-5-260628' },
+        { id: 'doubao-1-5-pro-32k' },
+      ],
+    })!;
+    const config = {
+      id: 'volcengine-ark-byok',
+      name: 'Volcengine Ark',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          wireProtocol: 'openai-chat' as const,
+          models: mergeDiscoveredRuntimeModels([], discovered),
+        },
+      },
+    };
+    const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const result = buildPiNativeProvidersFromConfigs(
+      [config],
+      () => 'fixture-key',
+      undefined,
+      undefined,
+      { ...BUNDLED_CATALOG, providers: [provider] },
+    );
+    const models = result.providers[0]?.models ?? [];
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-flash-261115')?.maxTokens).toBe(12_288);
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-260628')?.maxTokens).toBe(12_288);
+    expect(models.find((m) => m.id === 'doubao-1-5-pro-32k')?.maxTokens).toBeUndefined();
+  });
+
+  it('prefers explicit catalog or bundled maxTokens over the Seedance fallback and matches wireModelId aliases', () => {
+    const config = {
+      id: 'volcengine-ark-explicit',
+      name: 'Volcengine Ark Explicit',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          wireProtocol: 'openai-chat' as const,
+          models: [
+            { id: 'doubao-seedance-2-5-flash-261115' },
+            { id: 'doubao-seedance-2-5-bundled' },
+            {
+              id: 'custom-ark-endpoint',
+              selectedInterface: {
+                profileId: 'volcengine-ark',
+                providerId: 'volcengine-ark-explicit',
+                revision: '1',
+                api: 'openai-completions' as const,
+                wireModelId: 'doubao-seedance-2-5-flash-261115',
+                route: {
+                  wireProtocol: 'openai-chat' as const,
+                  baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+                },
+                defaults: {},
+                compatibility: [],
+                preferred: true,
+              },
+            },
+          ],
+        },
+      },
+    };
+    const explicitCatalog: Catalog = {
+      ...BUNDLED_CATALOG,
+      providers: [
+        {
+          id: 'volcengine-ark-explicit',
+          name: 'Volcengine Ark Explicit',
+          source: 'user',
+          agents: ['pi'],
+          auth: { method: 'apiKey' },
+          routing: {},
+          models: {
+            pi: [
+              {
+                id: 'doubao-seedance-2-5-flash-261115',
+                name: 'Seedance Explicit',
+                contextWindow: 32_768,
+                maxOutput: 8_192,
+                efforts: [],
+                defaultEffort: null,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const bundledMap = new Map<string, Map<string, PiBundledModelInfo>>([
+      [
+        'volcengine-ark-explicit',
+        new Map<string, PiBundledModelInfo>([
+          [
+            'doubao-seedance-2-5-bundled',
+            {
+              id: 'doubao-seedance-2-5-bundled',
+              api: 'openai-completions',
+              baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+              name: 'Seedance Bundled',
+              reasoning: false,
+              input: ['text', 'image'],
+              contextWindow: 32_768,
+              maxTokens: 16_384,
+            },
+          ],
+        ]),
+      ],
+    ]);
+    const result = buildPiNativeProvidersFromConfigs(
+      [config],
+      () => 'fixture-key',
+      undefined,
+      bundledMap,
+      explicitCatalog,
+    );
+    const models = result.providers[0]?.models ?? [];
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-flash-261115')?.maxTokens).toBe(8_192);
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-bundled')?.maxTokens).toBe(16_384);
+    expect(models.find((m) => m.id === 'custom-ark-endpoint')?.maxTokens).toBe(12_288);
+  });
 });

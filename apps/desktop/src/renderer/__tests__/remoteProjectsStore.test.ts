@@ -715,6 +715,49 @@ describe('remoteProjectsStore', () => {
     expect(remoteProjectsStore.getDeviceIds()).toHaveLength(0);
   });
 
+  it.each(['creating', 'handed-off', 'dispatching', 'failed'] as const)(
+    'keeps the %s creation preview separate from removed device data until explicit cleanup', (phase) => {
+      remoteProjectsStore.clear();
+      const row = { ...mk('pending'), deviceLinkDeviceId: 'dev-B', deviceLinkConnectionStatus: 'connected' as const };
+      const editAfterFailure = phase === 'failed' ? vi.fn() : undefined;
+      remoteProjectsStore.setCreationPreview({
+        row, message: { role: 'user', clientId: 'first', content: 'Unsent draft' },
+        ...(phase === 'handed-off' ? { handedOff: true } : {}),
+        ...(phase === 'dispatching' ? { handedOff: true, dispatching: true } : {}),
+        ...(editAfterFailure ? { editAfterFailure, failureMessage: 'Access denied' } : {}),
+      });
+      remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('existing')]);
+      remoteProjectsStore.removeDevice('dev-B');
+      const preview = remoteProjectsStore.getCreationPreview('pending');
+      expect(preview).toMatchObject({ row: { deviceLinkConnectionStatus: 'disconnected' }, message: { content: 'Unsent draft' } });
+      expect(preview?.editAfterFailure).toBe(editAfterFailure);
+      expect(remoteProjectsStore.getVisibleMergedRemoteSessions().map(session => session.id)).toEqual(['pending']);
+      expect(remoteProjectsStore.getMergedRemoteSessions()).toEqual([]);
+      expect(remoteProjectsStore.getDeviceList()).toEqual([]);
+      remoteProjectsStore.setCreationPreview({ ...preview!, failureMessage: 'Updated failure' });
+      expect(remoteProjectsStore.wasDeviceExplicitlyRemoved('dev-B')).toBe(true);
+      remoteProjectsStore.removeDevice('dev-B');
+      expect(remoteProjectsStore.getCreationPreview('pending')?.failureMessage).toBe('Updated failure');
+      remoteProjectsStore.clearCreationPreview('pending');
+      expect(remoteProjectsStore.getVisibleMergedRemoteSessions()).toEqual([]);
+      expect(remoteProjectsStore.getCreationPreview('pending')).toBeUndefined();
+    },
+  );
+
+  it.each(['device-scope', 'owner', 'deleted-session'] as const)('clears retained previews on %s cleanup', (reason) => {
+    remoteProjectsStore.clear();
+    remoteProjectsStore.setCreationPreview({
+      row: { ...mk('pending'), deviceLinkDeviceId: 'dev-B' },
+      message: { role: 'user', clientId: 'first', content: 'Unsent draft' },
+    });
+    remoteProjectsStore.removeDevice('dev-B');
+    if (reason === 'device-scope') remoteProjectsStore.clear(deviceId => deviceId === 'dev-B');
+    else if (reason === 'owner') remoteProjectsStore.clear();
+    else remoteProjectsStore.applyPatch('dev-B', 'pending', { status: 'deleted' });
+    expect(remoteProjectsStore.getCreationPreview('pending')).toBeUndefined();
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions()).toEqual([]);
+  });
+
   it('markDeviceDisconnected keeps sessions visible but removes the device from the online index', () => {
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1'), mk('s2')]);
     remoteProjectsStore.setDeviceSessions(

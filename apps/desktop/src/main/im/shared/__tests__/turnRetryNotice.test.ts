@@ -13,6 +13,7 @@ import {
   quotaFailureNoticePrefix,
   remoteAgentFailureLogReason,
   subscriptionAccountErrorNotice,
+  terminalErrorNotice,
   terminalErrorText,
   turnRetryNotice,
 } from '../turnRetryNotice';
@@ -199,6 +200,17 @@ describe('overloadFailureNotice', () => {
 });
 
 describe('terminalErrorText', () => {
+  it('attributes action-required to the plugin and selects the IM language before transport heuristics', () => {
+    const data = {
+      reason: 'acp-action-required', message: 'HTTP 529. Link an organization.',
+      actionRequired: { userMessages: { zh: '请关联组织。' } },
+    };
+    const engine = { name: 'Example Worker' };
+    expect(terminalErrorNotice(data, undefined, engine)).toBe('Example Worker：请关联组织。');
+    setMainLocale('en');
+    expect(terminalErrorNotice(data, undefined, engine)).toBe('Example Worker: HTTP 529. Link an organization.');
+  });
+
   it.each([
     ['zh-CN', '消息未发送。请减少本次发送的图片数量，或缩小图片后重试。'],
     ['en', 'Your message was not sent. Send fewer images at once or reduce their size and try again.'],
@@ -423,6 +435,11 @@ describe('额度类终态错误', () => {
     expect(terminalErrorText({ message: 'process exited with code 1' }, { ...PERSONAL, providerLabel: 'OpenAI' })).toBe(
       'process exited with code 1',
     );
+  });
+
+  it('explains a session sign-in mismatch without relaying upstream details', () => {
+    const error = { reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', message: 'private-account' };
+    expect(terminalErrorText(error, PERSONAL)).toBe('当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。');
   });
 
   it('按结构化原因向渠道说明本次请求超出预算', () => {

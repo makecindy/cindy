@@ -5,6 +5,7 @@ import { PR_WATCH_EXPANDED_BLANK_FIXTURE } from '@/__tests__/fixtures/prWatchExp
 import {
   collectMobileMarkdownImages,
   mobileMarkdownListMarkerText,
+  mobileMarkdownTableToTsv,
   isMobileMarkdownImageDirectUrl,
   mobileMarkdownImageTitle,
   mobileMarkdownImageUrlForWorkdir,
@@ -1661,9 +1662,170 @@ describe('automatic Markdown image fetch scope', () => {
     expect(parsed.searchParams.get('baseDir')).toBe('/srv/work');
     expect(mobileMarkdownManagedImagePreviewUrl('a.png', '/srv/work', 'm', 'host')).toBeNull();
   });
+
+  it('allows percent-encoded workspace paths while preserving the raw path for Host fallback', () => {
+    const posixWorkdir = '/Users/demo/Library/Application Support/Cindy/workspace';
+    const posixEncoded = '/Users/demo/Library/Application%20Support/Cindy/workspace/out/preview.png';
+    for (const input of [posixEncoded, pathUrl(posixEncoded)]) {
+      const result = mobileMarkdownManagedImagePreviewUrl(input, posixWorkdir, 'm1');
+      expect(result).not.toBeNull();
+      const parsed = new URL(result!);
+      expect(parsed.searchParams.get('path')).toBe(posixEncoded);
+      expect(parsed.searchParams.getAll('baseDir')).toEqual([posixWorkdir]);
+      expect(parsed.searchParams.get('v')).toBe('m1');
+    }
+
+    const cjkWorkdir = '/Users/demo/图片 工作区';
+    const cjkEncoded = '/Users/demo/%E5%9B%BE%E7%89%87%20%E5%B7%A5%E4%BD%9C%E5%8C%BA/out/shot.png';
+    const cjkResult = mobileMarkdownManagedImagePreviewUrl(cjkEncoded, cjkWorkdir, 'm2', 'ssh-1', 'sess-1');
+    expect(cjkResult).not.toBeNull();
+    const cjkParsed = new URL(cjkResult!);
+    expect(cjkParsed.searchParams.get('path')).toBe(cjkEncoded);
+    expect(cjkParsed.searchParams.get('baseDir')).toBe(cjkWorkdir);
+    expect(cjkParsed.searchParams.get('remoteHostId')).toBe('ssh-1');
+    expect(cjkParsed.searchParams.get('sessionId')).toBe('sess-1');
+
+    const winWorkdir = 'C:\\Users\\demo\\Application Support\\workspace';
+    const winEncoded = 'C:\\Users\\demo\\Application%20Support\\workspace\\out\\preview.png';
+    const winResult = mobileMarkdownManagedImagePreviewUrl(winEncoded, winWorkdir);
+    expect(winResult).not.toBeNull();
+    const winParsed = new URL(winResult!);
+    expect(winParsed.searchParams.get('path')).toBe(winEncoded);
+    expect(winParsed.searchParams.get('baseDir')).toBe(winWorkdir);
+  });
+
+  it('keeps literal percent filenames first and refuses double-decoded workspace prefixes', () => {
+    const posixWorkdir = '/Users/demo/Library/Application Support/Cindy/workspace';
+    const literalFile = `${posixWorkdir}/report%20final.png`;
+    const literalResult = mobileMarkdownManagedImagePreviewUrl(literalFile, posixWorkdir);
+    expect(literalResult).not.toBeNull();
+    expect(new URL(literalResult!).searchParams.get('path')).toBe(literalFile);
+
+    const percentWorkdir = '/tmp/100%20real/workspace';
+    const percentFile = `${percentWorkdir}/shot.png`;
+    const percentResult = mobileMarkdownManagedImagePreviewUrl(percentFile, percentWorkdir);
+    expect(percentResult).not.toBeNull();
+    expect(new URL(percentResult!).searchParams.get('path')).toBe(percentFile);
+
+    const mixedLonePercent = '/Users/demo/Library/Application%20Support/Cindy/workspace/100%.png';
+    const mixedResult = mobileMarkdownManagedImagePreviewUrl(mixedLonePercent, posixWorkdir);
+    expect(mixedResult).not.toBeNull();
+    expect(new URL(mixedResult!).searchParams.get('path')).toBe(mixedLonePercent);
+
+    const doubleEncoded = '/Users/demo/Library/Application%2520Support/Cindy/workspace/preview.png';
+    expect(mobileMarkdownManagedImagePreviewUrl(doubleEncoded, posixWorkdir)).toBeNull();
+  });
+
+  it.each([
+    '/Users/demo/Library/Application%20Support/Cindy/workspace/%2e%2e/secret.png',
+    '/Users/demo/Library/Application%20Support/Cindy/workspace/%2e/preview.png',
+    '/Users/demo/Library/Application%20Support/Cindy/workspace/sub%2f..%2fsecret.png',
+    '/Users/demo/Library/Application%20Support/Cindy/workspace/sub%5c..%5csecret.png',
+    '/Users/demo/Library/Application%20Support/Cindy/workspace/a%00.png',
+    '/Users/demo/Library/Application%20Support/Cindy/workspace/a%3ab.png',
+    '/Users/demo/Library/Application%20Support/Cindy/workspace/%3f/a.png',
+    '/Users/demo/Library/Application%20Support/Cindy/other/secret.png',
+    '/Users/demo/Library/Application%20Support/Cindy/workspace-other/secret.png',
+  ])('rejects unsafe or out-of-scope percent-encoded POSIX path %s', (candidate) => {
+    const workdir = '/Users/demo/Library/Application Support/Cindy/workspace';
+    expect(mobileMarkdownManagedImagePreviewUrl(candidate, workdir)).toBeNull();
+    expect(mobileMarkdownManagedImagePreviewUrl(pathUrl(candidate), workdir)).toBeNull();
+  });
+
+  it.each([
+    'C:\\Users\\demo\\Application%20Support\\workspace\\dir%20\\a.png',
+    'C:\\Users\\demo\\Application%20Support\\workspace\\dir%2e\\a.png',
+    'C:\\Users\\demo\\Application%20Support\\workspace\\a%3astream.png',
+    'C:\\Users\\demo\\Application%20Support\\workspace\\%2e%2e\\secret.png',
+    'C:\\Users\\demo\\Application%20Support\\workspace\\sub%5csecret.png',
+    'C:\\Users\\demo\\Application%20Support\\workspace-other\\a.png',
+  ])('rejects unsafe or out-of-scope percent-encoded Windows path %s', (candidate) => {
+    const workdir = 'C:\\Users\\demo\\Application Support\\workspace';
+    expect(mobileMarkdownManagedImagePreviewUrl(candidate, workdir)).toBeNull();
+    expect(mobileMarkdownManagedImagePreviewUrl(pathUrl(candidate), workdir)).toBeNull();
+  });
+
+  it('handles malformed percent sequences without throwing', () => {
+    const workdir = '/Users/demo/Library/Application Support/Cindy/workspace';
+    const invalidDir = '/Users/demo/Library/Application%E0%A4%ASupport/Cindy/workspace/preview.png';
+    const invalidHex = '/Users/demo/Library/Application%ZZSupport/Cindy/workspace/preview.png';
+    const invalidLeaf = '/Users/demo/Library/Application%20Support/Cindy/workspace/%E0%A4%A.png';
+
+    expect(() => mobileMarkdownManagedImagePreviewUrl(invalidDir, workdir)).not.toThrow();
+    expect(mobileMarkdownManagedImagePreviewUrl(invalidDir, workdir)).toBeNull();
+    expect(() => mobileMarkdownManagedImagePreviewUrl(invalidHex, workdir)).not.toThrow();
+    expect(mobileMarkdownManagedImagePreviewUrl(invalidHex, workdir)).toBeNull();
+    const leafResult = mobileMarkdownManagedImagePreviewUrl(invalidLeaf, workdir);
+    expect(leafResult).not.toBeNull();
+    expect(new URL(leafResult!).searchParams.get('path')).toBe(invalidLeaf);
+  });
 });
 
 describe('groupMobileMarkdownSelectableBlocks', () => {
+
+  const compactQuoteOptions = {
+    includeBlockquotes: true,
+    keepCompactQuotedTextTogether: true,
+    maxTextRunBlocks: 12,
+    maxTextRunInlineFragments: 20,
+    maxTextRunUtf16Length: 1800,
+  };
+  const quoteWords = ['甲一', '甲二', '甲三', '甲四', '甲五', '甲六', '甲七', '甲八', '甲九', '甲十', '甲末'];
+  const spacedQuote = '> ' + quoteWords.map(word => '**' + word + '**').join(' ');
+  const numberedParagraphs = Array.from({ length: 12 }, (_, i) => '正文第' + (i + 1) + '段');
+  const compactGroups = (text: string, options = compactQuoteOptions) =>
+    groupMobileMarkdownSelectableBlocks(parseMobileMarkdown(text), options);
+
+  it('keeps all eleven styled words inside a short Android quote in the same selectable container', () => {
+    const groups = compactGroups(spacedQuote + '\n\n独立尾文');
+    const first = groups[0];
+    expect(first?.type).toBe('text_run');
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks[0].inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+    expect(first.blocks[0].textRunContinuation).toBeUndefined();
+  });
+
+  it('keeps the last two short paragraphs after a leading quote in the same selectable container', () => {
+    const groups = compactGroups(['> 引导引用', ...numberedParagraphs].join('\n\n'));
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ type: 'text_run', blocks: [{type:'blockquote'}, ...numberedParagraphs.map(text => ({
+      type: 'paragraph', inlines: [{text}],
+    }))] });
+  });
+
+  it('keeps ordinary grouping and large or complex quoted replies bounded', () => {
+    const body = ['> 引用', ...numberedParagraphs].join('\n\n');
+    expect(compactGroups(body, { ...compactQuoteOptions, keepCompactQuotedTextTogether: false }).length).toBeGreaterThan(1);
+    expect(compactGroups(numberedParagraphs.concat('尾段').join('\n\n')).length).toBeGreaterThan(1);
+    expect(compactGroups(body + '长'.repeat(260)).length).toBeGreaterThan(1);
+    expect(compactGroups('> ' + Array.from({length:35}, () => '**词**').join(' ') + '\n\n尾段').length).toBeGreaterThan(1);
+    expect(compactGroups(['> 引用', ...Array.from({length:20}, () => '段')].join('\n\n')).length).toBeGreaterThan(1);
+    expect(compactGroups('> 引用\n\n![图](https://example.com/a.png)\n\n正文').map(g => g.type)).toEqual(['text_run','single','text_run']);
+  });
+
+  it('joins text across quotes only when requested and keeps preview and table boundaries', () => {
+    const blocks = parseMobileMarkdown('前段\n换行\n\n> 引用\n> **第二行**\n\n- 尾项');
+    expect(groupMobileMarkdownSelectableBlocks(blocks).map(group => group.type))
+      .toEqual(['text_run', 'single', 'text_run']);
+    const options = { includeBlockquotes: true };
+    expect(groupMobileMarkdownSelectableBlocks(blocks, options)).toMatchObject([
+      { type: 'text_run', blocks: [{ type: 'paragraph' }, { type: 'blockquote' }, { type: 'list_item' }] },
+    ]);
+    const previews = parseMobileMarkdown('开头\n\n> ![图](https://example.com/a.png)\n\n结束\n\n| A | B |\n| --- | --- |\n| a | b |');
+    expect(groupMobileMarkdownSelectableBlocks(previews, options).map(group => group.type))
+      .toEqual(['text_run', 'single', 'text_run', 'single']);
+  });
+
+  it('counts a quote marker once when splitting a long selectable quote', () => {
+    const groups = groupMobileMarkdownSelectableBlocks(parseMobileMarkdown('> 1234567890'), {
+      includeBlockquotes: true, maxTextRunUtf16Length: 6,
+    });
+    expect(groups).toMatchObject([
+      { type: 'text_run', blocks: [{ type: 'blockquote', inlines: [{ text: '1234' }] }] },
+      { type: 'text_run', textRunContinuation: true, blocks: [{ type: 'blockquote', inlines: [{ text: '567890' }] }] },
+    ]);
+  });
+
   it('keeps fallback image chips and surrounding paragraphs in the selectable text run', () => {
     const blocks = parseMobileMarkdown('前段\n\n正文 ![图](shot.png) 结尾\n\n后段');
     for (const imageRendersPreview of [() => false, (image: { url: string }) => mobileMarkdownManagedImagePreviewUrl(image.url) !== null]) {
@@ -2249,4 +2411,44 @@ it('uses rendered nested-prefix offsets when quoting text with an emoji', () => 
   const rendered = prefix + item.inlines.map(i => i.type === 'image' ? i.alt : i.text).join('');
   expect(sliceRenderedSelection([rendered], prefix.length, rendered.length)).toBe('B😀C');
   expect(sliceRenderedSelection([rendered], 0, rendered.length)).toBe('\u2003◦ B😀C');
+});
+
+describe('streaming past a table', () => {
+  const table = '| A | B |\n|---|---|\n| 1 | 2 |\n';
+  it('does not copy the next section into a streaming or reopened table', () => {
+    const prefix = table + '## Cost';
+    const source = prefix + ' | Risk\n- Compare A | B';
+    const streamed = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(prefix));
+    const reopened = parseMobileMarkdownDocument(source);
+    expect(streamed.blocks).toEqual(reopened.blocks);
+    expect(streamed.blocks.map(block => block.type)).toEqual(['table', 'heading', 'list_item']);
+    const first = streamed.blocks[0];
+    if (first.type !== 'table') throw Error('missing table');
+    expect(mobileMarkdownTableToTsv(first)).toBe('A\tB\n1\t2');
+  });
+
+  it('reuses a completed table after an unambiguous line and preserves following list ranges', () => {
+    const old = parseMobileMarkdownIncremental(table + 'Notes\n- first');
+    const next = parseMobileMarkdownIncremental(old.source + '\n- second', old);
+    const full = parseMobileMarkdownDocument(next.source);
+    expect(next.blocks[0]).toBe(old.blocks[0]);
+    expect(next.blocks).toEqual(full.blocks);
+    expect(next.ranges).toEqual(full.ranges);
+    expect(next.parsedSourceUtf16Length).toBe(next.source.length - table.length);
+  });
+
+  it.each(['', 'another', 'another | cell', 'another\r'])('lets a partial line %s extend a table', line => {
+    const old = parseMobileMarkdownIncremental(table + line);
+    const text = old.source + ' | more |\n';
+    const next = parseMobileMarkdownIncremental(text, old);
+    expect(next.reusedBlockCount).toBe(0);
+    expect(next.blocks).toEqual(parseMobileMarkdownDocument(text).blocks);
+  });
+
+  it('keeps parsing the table while an HTML comment continues beyond it', () => {
+    const old = parseMobileMarkdownIncremental(table + '| x | <!-- open |\ntext\nmore');
+    const next = parseMobileMarkdownIncremental(old.source + ' --> after', old);
+    expect(next.reusedBlockCount).toBe(0);
+    expect(next.blocks).toEqual(parseMobileMarkdownDocument(next.source).blocks);
+  });
 });

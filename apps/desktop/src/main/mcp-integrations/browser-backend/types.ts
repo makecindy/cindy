@@ -14,6 +14,7 @@ export interface BrowserBackendCallOptions {
 export interface BrowserBackend {
   readonly kind: BackendKind;
   call(request: BrowserControlRequest, options?: BrowserBackendCallOptions): Promise<BrowserControlResult>;
+  activate?(): void;
   probeControl?(options?: { ensureHost?: boolean }): Promise<void>;
   dispose(): Promise<void>;
 }

@@ -5,7 +5,7 @@ export type Wave4SessionRecordsServices = Pick<SharedWiringServices, 'captureWav
 
 export function wireWave4SessionRecords(ports: Wave4SessionRecordsServices) {
   return {
-    captureComposerDraft(request: HostIpcHandlerContext, channel: string) {
+    captureSessionRecord(request: HostIpcHandlerContext, channel: string) {
       return ports.captureWave4(request)?.operation('records', channel);
     },
   };

@@ -382,6 +382,7 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
       const parts = path.split('/').slice(1).map(decodeURIComponent);
       if (parts[0] !== 'provider-shares') throw notFound();
       const [, group, id, action] = parts;
+      if (group === 'links' && id) scoped('provider-share', (await repositories.providers.findLink(id))?.shareId);
       if (group === 'requests' && id) scoped('provider-share', (await repositories.providers.findRequest(id))?.shareId);
       if ((group === 'members' || group === 'received') && id) scoped('provider-share', (await repositories.providers.findMember(id))?.shareId);
       if (group === 'requests' && parts.length === 3 && method === 'GET') result = await ordinary.providers.getRequest(actor, id);
@@ -391,7 +392,8 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
         else if (group === 'received' && action === 'leave') result = await ordinary.providers.leave(actor, id);
         else {
           const { providers } = await certified();
-          if (group === 'requests' && action === 'approve') result = await providers.approve(actor, id);
+          if (group === 'links' && action === 'revoke') result = await providers.revokeLink(actor, id);
+          else if (group === 'requests' && action === 'approve') result = await providers.approve(actor, id);
           else if (group === 'requests' && action === 'reject') result = await providers.reject(actor, id);
           else if (group === 'members' && (action === 'pause' || action === 'resume' || action === 'remove'))
             result = await providers.setMemberStatus(actor, id, action);
