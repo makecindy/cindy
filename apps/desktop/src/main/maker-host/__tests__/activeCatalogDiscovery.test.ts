@@ -365,11 +365,11 @@ describe('active-catalog discovered augment', () => {
     const config = (supportsImageInput?: boolean) => ({
       id: 'custom-image',
       name: 'Custom image provider',
-      auth: { method: 'apiKey' },
+      auth: { method: 'apiKey' as const },
       runtimes: { pi: {
         baseUrl: 'https://image.example.invalid/v1',
-        imageApi: 'openai-images',
-        models: [{ id: 'openai/gpt-image-2', name: 'GPT Image 2', mode: 'image_generation',
+        imageApi: 'openai-images' as const,
+        models: [{ id: 'openai/gpt-image-2', name: 'GPT Image 2', mode: 'image_generation' as const,
           ...(supportsImageInput !== undefined ? { supportsImageInput } : {}) }],
       } },
     });
