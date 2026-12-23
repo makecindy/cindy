@@ -223,6 +223,41 @@ describe("declarative card forms", () => {
     expect(await pendingGhostCardFormDelivery("task")).toBe(true);
     expect(pendingGhostCardFormDelivery("task")).toBeUndefined();
   });
+  it('waits for a retired delivery without counting its failure against later callers', async () => {
+    let retired = false;
+    let finish!: (ok: boolean) => void;
+    trackGhostCardFormDelivery('retired', 'old', new Promise(resolve => { finish = resolve; }), () => retired);
+    const earlier = pendingGhostCardFormDelivery('retired')!;
+    retired = true;
+    const later = pendingGhostCardFormDelivery('retired')!;
+    let settled = false;
+    void later.then(() => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish(false);
+    expect(await earlier).toBe(false);
+    expect(await later).toBe(true);
+    expect(pendingGhostCardFormDelivery('retired')).toBeUndefined();
+  });
+  it('keeps counting failures of live deliveries beside retired ones', async () => {
+    trackGhostCardFormDelivery('mixed', 'old', Promise.resolve(false), () => true);
+    trackGhostCardFormDelivery('mixed', 'live', Promise.resolve(false), () => false);
+    expect(await pendingGhostCardFormDelivery('mixed', 'live')).toBe(true);
+    expect(pendingGhostCardFormDelivery('mixed', 'live')).toBeUndefined();
+    expect(await pendingGhostCardFormDelivery('mixed')).toBe(false);
+    expect(await pendingGhostCardFormDelivery('mixed')).toBe(false);
+  });
+  it('fails an earlier caller on a queued delivery that retires while it waits', async () => {
+    let retired = false;
+    let finish!: (ok: boolean) => void;
+    const first = new Promise<boolean>(resolve => { finish = resolve; });
+    trackGhostCardFormDelivery('queued', 'card', first, () => retired);
+    const earlier = pendingGhostCardFormDelivery('queued')!;
+    trackGhostCardFormDelivery('queued', 'card', first.then(() => false), () => retired);
+    retired = true;
+    finish(true);
+    expect(await earlier).toBe(false);
+  });
   it("round-trips text, quotes, newlines and markup as inert data", () => {
     const fields = [
       {

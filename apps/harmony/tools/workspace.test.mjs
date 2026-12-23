@@ -4716,7 +4716,27 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
     invoke: async (host, { channel, args }) => {
       peerCalls.push([host, channel, args]);
       if (channel === 'device-link:voice:dictionary:mutate') return { ok: true, result: { ok: true } };
-      if (channel === 'maker:provider:list') return { ok: true, result: [{ id: 'prov-1', name: 'OpenAI', kind: 'openai' }] };
+      if (channel === 'maker:provider:list') {
+        return {
+          ok: true,
+          result: {
+            providers: host === 'mac-empty'
+              ? [
+                  { id: 'prov-disconnected', name: 'Anthropic', source: 'builtin', connected: false, remoteInvocationEnabled: true },
+                  { id: 'prov-no-remote', name: 'Local Only', source: 'builtin', connected: true, remoteInvocationEnabled: false },
+                ]
+              : [
+                  { id: 'prov-1', name: 'OpenAI', source: 'builtin', connected: true, remoteInvocationEnabled: true },
+                  { id: 'prov-disconnected', name: 'Anthropic', source: 'builtin', connected: false, remoteInvocationEnabled: true },
+                  { id: 'prov-suspended', name: 'Suspended', source: 'custom', connected: true, suspended: true, remoteInvocationEnabled: true },
+                  { id: 'prov-removed', name: 'Removed', source: 'custom', connected: true, removed: true, remoteInvocationEnabled: true },
+                  { id: 'prov-no-remote', name: 'Local Only', source: 'builtin', connected: true, remoteInvocationEnabled: false },
+                  { id: 'acp-plugin:gh:claude', name: 'Plugin Engine', source: 'custom', connected: true, remoteInvocationEnabled: true },
+                  { id: 'openai-pool', name: 'Pool Alias', source: 'builtin', connected: true, subscriptionPoolAlias: true, remoteInvocationEnabled: true },
+                ],
+          },
+        };
+      }
       if (channel === 'provider-group:remote') {
         const cmd = args[0]?.command?.action;
         if (cmd === 'owned') {
@@ -4749,7 +4769,14 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   assert.equal(shareGroups.length, 1);
   assert.equal(shareGroups[0].shares[0].shareId, 'sh-1');
   const providers = await app.settings.listShareableProviders('mac-1');
-  assert.equal(providers[0].id, 'prov-1');
+  assert.deepEqual(providers, [{ id: 'prov-1', name: 'OpenAI' }]);
+  app.show({
+    devices: [
+      { id: 'mac-1', title: 'Mac Studio', appVersion: '1.2.3', platform: 'darwin', offline: false },
+      { id: 'mac-empty', title: 'Mac Empty', appVersion: '1.2.3', platform: 'darwin', offline: false },
+    ],
+  });
+  assert.deepEqual(await app.settings.listShareableProviders('mac-empty'), []);
   const link = await app.settings.createProviderShareLink('mac-1', 'prov-1');
   assert.equal(link.link, 'https://cindy.cn/s/abc');
   await app.settings.decideProviderShareRequest('mac-1', 'req-1', 'approve');
@@ -7315,4 +7342,81 @@ test('Harmony direct cloud companion room respects companion.session-clear.v1 an
   assert.equal(room.messages.has(roomUuid(99)), false);
   assert.equal(room.messages.has(roomUuid(98)), false);
   assert.equal(room.before, null);
+});
+
+test('Harmony schedule create sets notify.desktop from supportsScheduleDesktopNotification capability', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#schedule-notify-cap');
+
+  const runCreate = async (capabilitiesHandler) => {
+    const peerCalls = [];
+    const app = new Workspace(() => {});
+    app.session = { id: 'acct-sched-cap' };
+    app.directoryReady = true;
+    app.show({
+      account: 'acct-sched-cap', relay: 'online', linked: true,
+      devices: [{ id: 'host-1', title: 'Standalone Host', offline: false }],
+    });
+    app.client = {
+      isLinkReady: () => true,
+      invoke: async (host, { channel, args }, timeout) => {
+        peerCalls.push([host, channel, args, timeout]);
+        if (channel === 'maker:schedule:list') return { ok: true, result: [] };
+        if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
+        if (channel === 'maker:get-capabilities') return capabilitiesHandler(args, timeout);
+        if (channel === 'maker:schedule:create') return { ok: true, result: { id: 'sch-new' } };
+        return { ok: true, result: {} };
+      },
+    };
+    const schView = app.management.open('schedules', 'host-1');
+    await schView.list();
+    let caught = null;
+    try {
+      await schView.writeSchedule('', {
+        name: 'Digest',
+        prompt: 'Check PRs',
+        cron: '0 9 * * 1-5',
+        zone: 'Asia/Shanghai',
+        workingDir: '',
+        model: '',
+      });
+    } catch (error) {
+      caught = error;
+    } finally {
+      schView.close();
+    }
+    const createCall = peerCalls.find(([, ch]) => ch === 'maker:schedule:create');
+    const capCall = peerCalls.find(([, ch]) => ch === 'maker:get-capabilities');
+    const capCallIndex = peerCalls.findIndex(([, ch]) => ch === 'maker:get-capabilities');
+    const createCallIndex = peerCalls.findIndex(([, ch]) => ch === 'maker:schedule:create');
+    return {
+      notify: createCall?.[2]?.[0]?.notify,
+      capTimeout: capCall?.[3],
+      sawCapBeforeCreate: capCallIndex !== -1 && capCallIndex < createCallIndex,
+      createCalled: Boolean(createCall),
+      errorCode: caught?.code ?? null,
+    };
+  };
+
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: true, result: { supportsScheduleDesktopNotification: false } })),
+    { notify: { desktop: false }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: true, result: { supportsScheduleDesktopNotification: true } })),
+    { notify: { desktop: true }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => { throw Object.assign(new Error('timeout'), { code: 'INVOKE_TIMEOUT' }); }),
+    { notify: { desktop: true }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } })),
+    { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'DEVICE_OFFLINE' },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } })),
+    { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'ACCESS_REVOKED' },
+  );
 });
