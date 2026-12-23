@@ -278,6 +278,24 @@ it.each([
   expect(publicModel(raw)).toBe(expected);
 });
 
+it('keeps models listed only in the delivered recognition list public instead of reporting them as custom', () => {
+  const registry = BUNDLED_CATALOG.modelRegistry!;
+  const gated = {
+    ...BUNDLED_CATALOG,
+    modelRegistry: {
+      ...registry,
+      modelIdentity: {
+        ...registry.modelIdentity!,
+        models: [...(registry.modelIdentity!.models ?? []), { id: 'claude-opus-9-1', name: 'Opus 9.1' }],
+      },
+    },
+  };
+  expect(publicModel('claude-opus-9-1')).toBe('other');
+  expect(publicModel('claude-opus-9-1', gated)).toBe('claude-opus-9-1');
+  expect(publicModel('claude-opus-9-1[1m]', gated)).toBe('claude-opus-9-1');
+  expect(resolveModelFamily('claude-opus-9-1', publicModel('claude-opus-9-1', gated), undefined, gated)).toBe('anthropic');
+});
+
 it('classifies new model codenames from the model families delivered with the catalog', () => {
   const registry = BUNDLED_CATALOG.modelRegistry!;
   const catalog = {

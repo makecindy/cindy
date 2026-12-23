@@ -83,20 +83,6 @@ export function readAccountFirstDay(
   );
 }
 
-const BUILTIN_PUBLIC_MODELS = [
-  'cindy/auto-review',
-  'cindy/web-search',
-  'codex-auto-review',
-  'text-embedding-3-small',
-  'text-embedding-3-large',
-  'gemini-embedding-2-preview',
-  'voyage/voyage-4',
-  'voyage/voyage-4-large',
-  'voyage/voyage-code-3',
-  'voyage/voyage-context-3',
-  'voyage/voyage-context-4',
-] as const;
-
 interface PublicCatalogIndex {
   sources: Set<string>;
   models: Map<string, string>;
@@ -127,6 +113,7 @@ function addCatalogToIndex(catalog: Catalog, index: PublicCatalogIndex) {
     }
   }
   const registry = catalog.modelRegistry;
+  for (const m of registry?.modelIdentity?.models ?? []) models.set(m.id, m.id);
   const baseAliases = new Map<string, string | null>();
   for (const base of registry?.baseModels ?? []) {
     for (const alias of [base.id, ...(base.aliases ?? []), base.id.split('/').at(-1)!]) {
@@ -175,7 +162,6 @@ function getPublicIndex(officialCatalog: Catalog = BUNDLED_CATALOG): PublicCatal
       models.set(provider + '/' + m.id, m.id);
     }
   }
-  for (const id of BUILTIN_PUBLIC_MODELS) models.set(id, id);
   addCatalogToIndex(BUNDLED_CATALOG, index);
   if (officialCatalog !== BUNDLED_CATALOG) {
     addCatalogToIndex(officialCatalog, index);
