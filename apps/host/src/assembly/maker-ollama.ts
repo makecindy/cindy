@@ -1,4 +1,5 @@
 import { createLocalModelService } from '../../../desktop/src/main/local-model-runtime/service.js';
+import { localGpuMemory } from '../../../desktop/src/main/local-model-runtime/localHostGpu.js';
 import { getActiveLocalModelCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createOllamaWindowCore } from '../agent/wave4/ollamaWindowCore.js';
@@ -15,6 +16,7 @@ type Ports = Services & Pick<Parameters<typeof createOllamaWindowCore>[0], 'hasA
 export function createHostOllamaOwner(ports: Ports) {
   const service = (ports.createService ?? createLocalModelService)({
     userDataDir: ports.profileDir, getLocalCatalog: getActiveLocalModelCatalog,
+    gpuMemory: () => localGpuMemory(),
     installTransport: verify => ({
       fetchImpl: (url, init) => hostOutbound.outboundFetch(url, init, verify),
       request: async (url, init) => ({ response: await hostOutbound.outboundFetch(url, init, verify) }),

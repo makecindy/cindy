@@ -51,7 +51,6 @@ import {
 import { detectLocalConnectPresets } from './localConnectDetect.js';
 import { installOfficialSidecar } from './ollamaInstall.js';
 import { supportsManagedOllamaInstall } from './ollamaRelease.js';
-import { localGpuMemory } from './localHostGpu.js';
 import { localRuntimeArch } from './runtimeArch.js';
 import { probeOllamaStatus, startOfficialOllamaApp } from './ollamaRuntime.js';
 import {
@@ -142,7 +141,7 @@ export interface LocalModelServiceDeps {
   platform?: NodeJS.Platform;
   arch?: string;
   totalmem?: () => number;
-  gpuMemory?: () => Promise<LocalGpuMemory | undefined>;
+  gpuMemory: () => Promise<LocalGpuMemory | undefined>;
   fetchImpl?: OllamaFetch;
   installTransport?: (check: () => void) => Pick<NonNullable<Parameters<typeof installOfficialSidecar>[1]>, 'fetchImpl' | 'request' | 'extract'>;
   runtime?: Pick<import('./ollamaRuntime.js').OllamaRuntimeDeps, 'openApp' | 'appExists' | 'spawnSidecar'>;
@@ -187,7 +186,7 @@ export class PullAbortedError extends Error {
   }
 }
 
-export function createLocalModelService(deps: LocalModelServiceDeps = {}): LocalModelService {
+export function createLocalModelService(deps: LocalModelServiceDeps): LocalModelService {
   const platform = deps.platform ?? process.platform;
   const arch = (deps.arch ?? localRuntimeArch()) as NodeJS.Architecture;
   const fetchImpl = deps.fetchImpl ?? ((url, init) => fetch(url, init));
@@ -468,8 +467,12 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
   }
 
   async function refreshGpu(): Promise<void> {
-    const probe = deps.gpuMemory ?? (platform === 'win32' && arch === 'arm64' ? localGpuMemory : undefined);
-    knownGpu = probe ? await probe().catch(() => undefined) : undefined;
+    knownGpu = await deps.gpuMemory().catch((error: unknown) => {
+      log.warn('gpu memory probe rejected', {
+        code: (error as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN',
+      });
+      return undefined;
+    });
   }
 
   function recommend(): RecommendedLocalModel | null {

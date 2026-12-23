@@ -34,6 +34,7 @@ describe('Ollama list refresh convergence', () => {
   };
   const makeService = () =>
     createLocalModelService({
+      gpuMemory: async () => undefined,
       platform: 'darwin',
       arch: 'arm64',
       totalmem: () => 128 * 1024 ** 3,

@@ -77,6 +77,7 @@ async function fixture() {
   const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   const handlers = new Map<string, IpcHandler>();
   const service = createLocalModelService({
+    gpuMemory: async () => undefined,
     platform: 'freebsd', pausedPullStore: store,
     fetchImpl: (url, init) => fetch(base + new URL(url).pathname, init),
     streamPull: async (model, emit, signal) => {

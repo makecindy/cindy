@@ -23,6 +23,7 @@ describe('deleteInstalled', () => {
   it('deletes the Ollama model and removes it from Cindy', async () => {
     const deleteModel = vi.fn(async () => undefined);
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       deleteModel,
       fetchImpl: async () => new Response(JSON.stringify({ models: [] })),
     });
@@ -41,6 +42,7 @@ describe('deleteInstalled', () => {
       throw new Error('ollama /api/delete failed (500)');
     });
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       deleteModel,
       fetchImpl: async () => new Response(JSON.stringify({ models: [] })),
     });
@@ -63,6 +65,7 @@ describe('deleteInstalled', () => {
       });
     });
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       deleteModel,
       streamPull,
       fetchImpl: async () => new Response(JSON.stringify({ models: [] })),
@@ -82,6 +85,7 @@ describe('deleteInstalled', () => {
   it('rejects invalid names before calling Ollama', async () => {
     const deleteModel = vi.fn(async () => undefined);
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       deleteModel,
       fetchImpl: async () => new Response(JSON.stringify({ models: [] })),
     });
@@ -96,6 +100,7 @@ describe('deleteInstalled', () => {
   it('deletes a Hugging Face URL after normalizing the name', async () => {
     const deleteModel = vi.fn(async () => undefined);
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       deleteModel,
       fetchImpl: async () => new Response(JSON.stringify({ models: [] })),
     });

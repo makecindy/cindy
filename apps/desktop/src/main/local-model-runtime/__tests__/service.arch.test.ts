@@ -27,7 +27,7 @@ afterEach(() => {
 
 describe('managed Ollama sidecar architecture', () => {
   it('installs the native ARM64 sidecar when x64 Cindy runs on an ARM64 Windows machine', async () => {
-    const service = createLocalModelService({ platform: 'win32', userDataDir: '/tmp/cindy-test' });
+    const service = createLocalModelService({ gpuMemory: async () => undefined, platform: 'win32', userDataDir: '/tmp/cindy-test' });
     await service.installRuntime();
     expect(mocks.runtimeArch).toHaveBeenCalled();
     expect(mocks.install).toHaveBeenCalledWith(
@@ -38,6 +38,7 @@ describe('managed Ollama sidecar architecture', () => {
 
   it('keeps an explicitly injected architecture', async () => {
     const service = createLocalModelService({
+      gpuMemory: async () => undefined,
       platform: 'win32',
       arch: 'x64',
       userDataDir: '/tmp/cindy-test',

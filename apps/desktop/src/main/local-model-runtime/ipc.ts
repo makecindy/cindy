@@ -79,6 +79,7 @@ export function registerLocalModelHandlers(
       onPullProgress: deps.broadcastPullProgress,
       onInstallProgress: deps.broadcastInstallProgress,
       userDataDir: deps.userDataDir,
+      gpuMemory: () => localGpuMemory(),
     });
   registerManagedSidecarQuitHook((stop) => onQuit('ollama-sidecar', stop, 'sync'));
 
