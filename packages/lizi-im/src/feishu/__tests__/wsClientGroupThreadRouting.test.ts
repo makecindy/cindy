@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
 
 import { pendingTopicLeaseCountForTest, resetDualDeliveryForTest } from '../dualDelivery.js';
 import { feishuEvents } from '../events.js';
@@ -190,6 +191,7 @@ afterEach(async () => {
 });
 
 beforeAll(async () => {
+  await loadFeishuSdk();
   wsClient = await import('../wsClient.js');
 });
 
@@ -241,12 +243,12 @@ describe('feishu group thread routing', () => {
     );
 
     expect(mocks.openThread).not.toHaveBeenCalled();
-    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_existing', 'om_msg1');
+    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_existing', 'om_msg1', 'om_msg1');
     expect(events[0].senderId).toBe('g/oc_chat1/omt_existing');
     expect(events[0].groupContextLane).toBeUndefined();
   });
 
-  it('勾选同时发送到群聊: 不同 message_id 的话题/群副本只派一个话题 turn', async () => {
+  it('双投递只派一次话题轮次', async () => {
     const events = collectMessages();
     await connect();
     const topic = groupTopicMessage('同步回答', 'omt_existing') as {
@@ -260,11 +262,12 @@ describe('feishu group thread routing', () => {
     flat.message.create_time = '1788000000000';
 
     const flatHandling = mocks.eventHandlers['im.message.receive_v1'](flat);
-    await mocks.eventHandlers['im.message.receive_v1'](topic);
-    await flatHandling;
+    const topicHandling = mocks.eventHandlers['im.message.receive_v1'](topic);
+    await Promise.all([flatHandling, topicHandling]);
 
-    expect(events).toHaveLength(1);
-    expect(events[0].senderId).toBe('g/oc_chat1/omt_existing');
+    expect(events.map(event => [event.messageId, event.senderId])).toEqual([
+      ['om_topic_copy', 'g/oc_chat1/omt_existing'],
+    ]);
     expect(mocks.openThread).not.toHaveBeenCalled();
   });
 
@@ -291,6 +294,7 @@ describe('feishu group thread routing', () => {
     expect(mocks.pushReplyAnchor).toHaveBeenCalledTimes(1);
     expect(mocks.pushReplyAnchor).toHaveBeenCalledWith(
       'g/oc_chat1/omt_existing',
+      events[0].messageId,
       events[0].messageId,
     );
   });

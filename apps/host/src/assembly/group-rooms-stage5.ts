@@ -1,3 +1,6 @@
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { createHostGroupEntry } from '../agent/group-entry.js';
+import { ChatOperationReceipts, type RoomAuthority as ChatAuthority } from '../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
 import { asc, desc, eq } from 'drizzle-orm';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { botGroupMembers, botGroupMessages, botGroups, botProfiles } from '../../../desktop/src/main/localDb/schema.js';
@@ -12,12 +15,14 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 interface AdmissionLease {
   readonly profile: string;
   assertCurrent(): void;
+  assertDeliveryCurrent?(): void;
 }
 interface RoomAuthority {
   readonly physicalProfile: string;
   readonly ownerId: string;
   readonly ownerGeneration: number;
   readonly holdGeneration: number;
+  readonly profileHeld?: boolean;
   readonly db: DbClient;
   readonly lease: AdmissionLease | null;
 }
@@ -26,7 +31,7 @@ export interface GroupRoomAuthoritySource {
   assertWritable(): void;
 }
 
-function captureRoomWriter(source: GroupRoomAuthoritySource) {
+function captureRoomWriter(source: GroupRoomAuthoritySource, admission: 'write' | 'receipt' = 'write') {
   const owner = source.current();
   const lease = owner?.lease;
   if (!owner?.ownerId || !lease || lease.profile !== owner.physicalProfile)
@@ -44,21 +49,29 @@ function captureRoomWriter(source: GroupRoomAuthoritySource) {
     source.assertWritable();
     lease.assertCurrent();
   };
+  const checkReceipt = () => {
+    readCurrent();
+    if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+    else lease.assertCurrent();
+  };
   const canFinalize = () => {
-    const { holdGeneration: currentHoldGeneration } = readCurrent();
-    lease.assertCurrent();
-    if (currentHoldGeneration !== holdGeneration) return false;
-    source.assertWritable();
+    const live = readCurrent();
+    if (live.profileHeld || live.holdGeneration !== holdGeneration) {
+      checkReceipt();
+      return false;
+    }
+    check();
     return true;
   };
-  check();
-  return { db, check, canFinalize };
+  if (admission === 'receipt') checkReceipt();
+  else check();
+  return { db, ownerId, ownerGeneration, physicalProfile, check, checkReceipt, canFinalize };
 }
 
 export type LocalRoomRuntime = Omit<LocalGroupRoomPorts, 'db' | 'readGroup' | 'readMembers' | 'latestMessages'>;
 
 export function assembleLocalGroupRooms(source: GroupRoomAuthoritySource, makeRuntime: (check: () => void) => LocalRoomRuntime) {
-  const { db, check } = captureRoomWriter(source);
+  const { db, check, canFinalize } = captureRoomWriter(source);
   return createLocalGroupRoomCommands({
     ...makeRuntime(check), db: () => db,
     async readGroup(room) {
@@ -78,7 +91,7 @@ export function assembleLocalGroupRooms(source: GroupRoomAuthoritySource, makeRu
         .from(botGroupMessages).where(eq(botGroupMessages.groupId, room)).orderBy(desc(botGroupMessages.sequence)).limit(1);
       return { latest };
     },
-  }, check);
+  }, check, canFinalize);
 }
 
 export function assembleGroupBotLifecycle(source: GroupRoomAuthoritySource, makePorts: (check: () => void) => Omit<BotLifecycleCorePorts, 'db'>) {
@@ -132,5 +145,84 @@ export function assembleCloudGroupRounds(source: GroupRoomAuthoritySource,
       return stopRound(room, scope);
     },
     continueRound(room: unknown) { check(); return continueRound(room); },
+  };
+}
+
+type NativeAuthority = ChatAuthority & { readonly revision?: string; assertDeliveryCurrent?(room?: string): void };
+type NativeEntry = Pick<ReturnType<typeof createHostGroupEntry>, 'nativeGroupCommands'>;
+type NativeCommand = Exclude<keyof ReturnType<NativeEntry['nativeGroupCommands']>, 'assertReceipt' | 'hasReceipt'>;
+
+const nativeReceipts = new ChatOperationReceipts();
+
+export function assembleNativeGroupRooms(source: GroupRoomAuthoritySource, getEntry: () => NativeEntry | null | undefined) {
+  function bind(command: NativeCommand) {
+    return async (args: readonly unknown[], ctx: HostIpcHandlerContext, authority: NativeAuthority) => {
+      const document = ctx.callerDocument;
+      if (ctx.caller !== 'local' || !document || !ctx.assertCallerAuthorized)
+        throwIpcError('PERMISSION_DENIED', 'Original group document required');
+      const writer = captureRoomWriter(source, 'receipt');
+      const entry = getEntry();
+      if (!entry) throwIpcError('UNSUPPORTED_CAPABILITY', 'Group service unavailable');
+      const [input, scope] = structuredClone(args);
+      const room = command === 'createGroup' ? undefined : typeof input === 'string' ? input
+        : input && typeof input === 'object' && 'groupId' in input && typeof input.groupId === 'string' ? input.groupId : undefined;
+      const { principal, requestId, receiptLifetime } = authority;
+      const { signal, assertCallerAuthorized } = ctx;
+      const checkReceipt = () => {
+        signal.throwIfAborted();
+        assertCallerAuthorized();
+        if (getEntry() !== entry || ctx.owner.dataOwnerId !== writer.ownerId || ctx.owner.ownerGeneration !== writer.ownerGeneration ||
+          ctx.callerDocument !== document || !principal || !requestId || authority.principal !== principal ||
+          authority.requestId !== requestId || receiptLifetime.aborted || authority.receiptLifetime !== receiptLifetime)
+          throwIpcError('PRECONDITION_FAILED', 'Original group authorization expired');
+        authority.assertReadable(room);
+        if (typeof authority.assertDeliveryCurrent === 'function') authority.assertDeliveryCurrent(room);
+        else authority.assertWritable(room);
+        writer.checkReceipt();
+      };
+      const check = () => {
+        if (typeof authority.assertDeliveryCurrent === 'function') authority.assertWritable(room);
+        writer.check();
+      };
+      const commands = entry.nativeGroupCommands({ ...writer, check, signal, checkReceipt });
+      ctx.registerReplyCheck?.(() => {
+        try { commands.assertReceipt(); return true; } catch { return false; }
+      });
+      const receiptOwner = { ...authority, receiptLifetime, principal: JSON.stringify([writer.physicalProfile,
+        writer.ownerId, writer.ownerGeneration, principal]) };
+      const digestInput = [command, input, scope, document, authority.revision];
+      const byRequest = nativeReceipts.stages(receiptOwner, requestId, 'native-group', digestInput);
+      const stages = command === 'reply' && input && typeof input === 'object' && 'clientId' in input &&
+        typeof input.clientId === 'string' && input.clientId
+        ? nativeReceipts.stages(receiptOwner, input.clientId, 'native-thread-reply', digestInput) : byRequest;
+      let stage = stages.get('result');
+      if (!stage) {
+        const result = Promise.resolve().then(async () => commands[command](input, scope)).catch(error => {
+          if (!commands.hasReceipt()) stages.delete('result');
+          else if (stage) stage.uncertain = true;
+          throw error;
+        });
+        stage = { result, uncertain: false };
+        stages.set('result', stage);
+      }
+      try { return structuredClone(await stage.result); }
+      finally { commands.assertReceipt(); }
+    };
+  }
+  return {
+    'maker:bot-group:create': bind('createGroup'),
+    'maker:bot-group:update': bind('updateGroup'),
+    'maker:bot-group:set-members': bind('setMembers'),
+    'maker:bot-group:delete': bind('deleteGroup'),
+    'maker:bot-group:continue': bind('continueRound'),
+    'maker:bot-group:stop': bind('stopRound'),
+    'maker:bot-group:plan-start': bind('startPlan'),
+    'maker:bot-group:plan-dismiss': bind('dismissPlan'),
+    'maker:bot-group:plan-continue': bind('continuePlan'),
+    'maker:bot-group:plan-retry': bind('retryPlan'),
+    'maker:bot-group:plan-edit': bind('editPlanStep'),
+    'maker:chat-server:followThread': bind('followThread'),
+    'maker:chat-server:reply': bind('reply'),
+    'maker:chat-server:shareToMain': bind('shareToMain'),
   };
 }

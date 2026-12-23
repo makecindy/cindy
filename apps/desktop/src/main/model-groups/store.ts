@@ -1,9 +1,12 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import {
   MODEL_GROUP_SOURCE_PREFERENCE_LIMIT,
   DEFAULT_MODEL_GROUP_TIER,
   MODEL_GROUPS_DEFAULTS,
   SOURCE_ROUTE_METADATA_FIELDS,
   findModelGroupRoute,
+  modelGroupsConfigForRemote,
   modelGroupSourceKey,
   replaceModelGroupSources,
   type ModelGroupSourceRowEdit,
@@ -52,10 +55,29 @@ const ownerScope = () => ownerScopedPath('model-groups.json');
 let catalog: { scope: string; value: SourceCatalog } | null = null;
 let effective: { stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
 let forSelected: { stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
+const remoteCatalogListeners = new Set<() => void>();
 
+export function onModelGroupRemoteCatalogChanged(listener: () => void): () => void {
+  remoteCatalogListeners.add(listener);
+  return () => remoteCatalogListeners.delete(listener);
+}
 
-export function setModelGroupSourceCatalog(value: SourceCatalog): void {
-  catalog = { scope: ownerScope(), value };
+function sameRemoteSources(a?: ReadonlyMap<string, unknown>, b?: ReadonlyMap<string, unknown>): boolean {
+  return a === b || (!a?.size && !b?.size) || isDeepStrictEqual(a, b);
+}
+
+export function setModelGroupSourceCatalog(value: SourceCatalog, retryOnDisplay = false): void {
+  const scope = ownerScope();
+  const previous = catalog?.scope === scope ? catalog.value : null;
+  catalog = { scope, value };
+  if (remoteCatalogListeners.size === 0) return;
+  if (!retryOnDisplay && sameRemoteSources(previous?.remote, value.remote)
+    && sameRemoteSources(previous?.remotePluginEngines, value.remotePluginEngines)) return;
+  for (const listener of remoteCatalogListeners) listener();
+}
+
+export function readModelGroupSourceCatalog(): SourceCatalog | null {
+  return catalog?.scope === ownerScope() ? catalog.value : null;
 }
 
 export function onModelGroupsStoredChanged(listener: () => void): () => void {
@@ -217,6 +239,12 @@ export function inspectModelGroupsRevision(): string | null {
   store.invalidateIfChanged();
   const snapshot = store.inspect();
   return snapshot.status === 'ready' ? snapshot.revision : null;
+}
+
+export function inspectRemoteModelGroupName(id: string): string | undefined {
+  const snapshot = store.inspect();
+  if (snapshot.status !== 'ready') return undefined;
+  return modelGroupsConfigForRemote(snapshot.value).routes.find(route => route.id === id)?.name;
 }
 
 export async function commitModelGroupsConfig(

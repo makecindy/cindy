@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MODEL_REQUEST_USAGE, MODEL_SUBAGENT_USAGE } from '../../shared/tool-lifecycle.js';
 import { findMessageTodoInsertions, getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
 
 import { verifyPiResponsesCompletion } from '../responses-completion.js';
 import { rewriteContextModeDoctorPath } from '../context-mode-doctor-path.js';
 import {
+  beginPiModelRequest,
   createPiTranslateContext,
   disposePiTranslateContext,
   isCurrentTurnHostAbortRequested,
@@ -12,6 +14,7 @@ import {
   PI_DEFAULT_RUNNING_STATUS,
   pushPiTurnStartReset,
   pushPiTurnStartStatus,
+  recordPiRequestStartedAt,
   rollbackPiHostTurnStart,
   translatePiEvent,
   usageSnapshotOf,
@@ -592,6 +595,37 @@ describe('pi translator', () => {
     expect(errors[0]?.data).toMatchObject({ errorStatus: 403, isTerminal: true });
     expect(JSON.stringify(errors)).not.toContain('secret-token');
     expect(events.find(event => event.type === 'done')?.data).toMatchObject({ status: 'failed' });
+    disposePiTranslateContext(ctx);
+  });
+
+  it.each([
+    [404, { code: 'item_not_found', message: "Item with id 'rs_fixture' not found" }, 'item_not_found'],
+    [404, { code: 'route_not_found', message: 'No route found' }, 'route_not_found'],
+    [404, { code: 'model_not_found', message: 'The model does not exist' }, 'model_unavailable'],
+    [404, { type: 'model_not_found', message: 'The model does not exist' }, 'model_unavailable'],
+    [400, { code: 'model_not_found', message: 'The model does not exist' }, 'model_unavailable'],
+    [400, { type: 'model_not_found', message: 'The model does not exist' }, 'model_unavailable'],
+    [400, { code: 'model_not_found', type: 'content_policy_violation', message: 'Blocked' }, 'provider-safety-refusal'],
+    [400, { code: 'model_not_found', type: 'context_length_exceeded', message: 'Too many input tokens' }, 'context-overflow'],
+    [404, { code: 'untrusted_fixture_code', message: 'Not found' }, 'upstream-http-error'],
+    [422, { code: 'untrusted_fixture_code', message: 'Invalid input' }, undefined],
+    [502, { message: 'Bad Gateway' }, undefined],
+    [429, { message: 'Too many concurrent requests' }, 'upstream-overload'],
+  ])('keeps status %i and the safe reason on settled Cindy API errors', (status, body, reason) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', content: [], stopReason: 'error',
+      errorMessage: `cindy API error (${status}): ${JSON.stringify({ ...body, message: body.message + '; Authorization: Bearer fixture-token' })}`,
+      usage: { input: 0, output: 0 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const errors = events.filter(event => event.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.data).toMatchObject({ errorStatus: status, isTerminal: true });
+    expect((errors[0]?.data as { reason?: string }).reason).toBe(reason);
+    expect(JSON.stringify(errors)).not.toContain('fixture-token');
     disposePiTranslateContext(ctx);
   });
 
@@ -2427,6 +2461,42 @@ describe('pi translator', () => {
     expect(usage.turnDurationMs).toEqual(expect.any(Number));
   });
 
+  it('never reuses a payload identity after a retry, an unmetered reply or a new turn', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue } = makeQueue();
+    const reply = (input?: number) => translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], ...(input !== undefined ? { usage: { input, output: 2 } } : {}),
+    } }), queue, ctx);
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'auto_retry_start', attempt: 1 }), queue, ctx);
+      expect(ctx.pendingModelRequest).toBeUndefined();
+      beginPiModelRequest(ctx);
+      reply();
+      reply(10);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toBeUndefined();
+      beginPiModelRequest(ctx);
+      beginPiModelRequest(ctx);
+      reply(11);
+      reply(12);
+      expect(ctx.turnUsageSegments.slice(-2).map(row => row[MODEL_REQUEST_USAGE])).toEqual([undefined, undefined]);
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+      const identity = beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'message_end', message: { role: 'toolResult', content: [] } }), queue, ctx);
+      reply(20);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toEqual(identity);
+      expect(Reflect.has(ctx.usageReceipts.at(-1)!, MODEL_REQUEST_USAGE)).toBe(false);
+      reply(30);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toBeUndefined();
+      beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      expect(ctx.pendingModelRequest).toBeUndefined();
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
   it('queues a price tier only for assistant message starts', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue } = makeQueue();
@@ -3064,7 +3134,7 @@ describe('pi translator', () => {
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       const segments = [
         {
-          id: 'r1',
+          id: 'child-a:1',
           model: 'gpt-5.5',
           input: 100,
           output: 10,
@@ -3073,7 +3143,7 @@ describe('pi translator', () => {
           cost: 0.01,
         },
         {
-          id: 'r2',
+          id: 'child-a:2',
           model: 'gpt-5.5',
           input: 200,
           output: 20,
@@ -3110,6 +3180,12 @@ describe('pi translator', () => {
       ).usage;
       expect(usage.segmentsComplete).toBe(true);
       expect(usage.segments).toHaveLength(2);
+      const rows = usage.segments as Record<symbol, unknown>[];
+      expect(rows.map(row => row[MODEL_SUBAGENT_USAGE])).toEqual(Array(2).fill({
+        childId: JSON.stringify(['sa-1', 'child-a']), includedInTurnTotal: true,
+      }));
+      expect(ctx.usageReceipts).toHaveLength(2);
+      expect(ctx.usageReceipts.every(row => !(MODEL_SUBAGENT_USAGE in row))).toBe(true);
     });
 
     it('falls back to token-only accounting when child segments do not cover the cumulative total', () => {
@@ -3904,4 +3980,157 @@ describe('#10651 DSML output', () => {
       }
     },
   );
+});
+
+describe('Pi request dispatch timestamps', () => {
+  it('stamps each turn usage segment with its recorded request dispatch time across multiple calls', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const firstDispatchedAt = Date.parse('2026-12-21T11:59:58+08:00');
+    const secondDispatchedAt = Date.parse('2026-12-21T12:00:05+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+
+      recordPiRequestStartedAt(ctx, firstDispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'toolUse',
+            content: [],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      recordPiRequestStartedAt(ctx, secondDispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 2000, output: 200 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number; inputTokens: number }> };
+      };
+      expect(done.usage?.segments).toHaveLength(2);
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(firstDispatchedAt);
+      expect(done.usage?.segments?.[1]?.requestedAt).toBe(secondDispatchedAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(firstDispatchedAt);
+      expect(ctx.usageReceipts[1]?.requestedAt).toBe(secondDispatchedAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('prefers post-hook dispatchedAt over earlier controlModelRequest identity timestamp', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const dispatchedAt = Date.parse('2026-12-21T12:00:05+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      const identity = beginPiModelRequest(ctx);
+      expect(identity.requestStartedAt).toBeGreaterThan(0);
+      recordPiRequestStartedAt(ctx, dispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number }> };
+      };
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(dispatchedAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(dispatchedAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('overwrites superseded dispatch timestamps from suppressed retries without contaminating the next call', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const rejectedAttemptAt = Date.parse('2026-12-21T11:59:58+08:00');
+    const retriedAttemptAt = Date.parse('2026-12-21T12:00:05+08:00');
+    const nextRequestAt = Date.parse('2026-12-21T12:01:00+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+
+      recordPiRequestStartedAt(ctx, rejectedAttemptAt);
+      recordPiRequestStartedAt(ctx, retriedAttemptAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'toolUse',
+            content: [],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+      recordPiRequestStartedAt(ctx, nextRequestAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 2000, output: 200 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number }> };
+      };
+      expect(done.usage?.segments).toHaveLength(2);
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(retriedAttemptAt);
+      expect(done.usage?.segments?.[1]?.requestedAt).toBe(nextRequestAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(retriedAttemptAt);
+      expect(ctx.usageReceipts[1]?.requestedAt).toBe(nextRequestAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
 });

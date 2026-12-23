@@ -165,6 +165,7 @@ function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: bo
     runId: string; usageLimitToken: number; providerGroupPending: boolean;
   }>();
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent,
     steerToAgent: vi.fn(async () => {}),
     abortSession: vi.fn(async () => {}),
@@ -318,7 +319,7 @@ function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: bo
       leaseResults.push(lease);
       return lease;
     },
-    isLeaseCurrent: (sessionId: string, lease: object) => coordinator.isUsageLimitRecoveryLeaseCurrent(sessionId, lease),
+    isLeaseCurrent: (sessionId: string, lease: object) => coordinator.isRecoveryLeaseCurrent(sessionId, lease),
     rearmContinue: (sessionId: string, lease: object, resumeAt: number | null) =>
       coordinator.rearmUsageLimitWait(sessionId, lease, resumeAt),
     cancelContinue: (sessionId: string, token: number) => {
@@ -867,6 +868,7 @@ describe('pre-send native-session rebuild during scheduled auto-resume', () => {
 
     let retryAttemptToken = 0;
     coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent,
       steerToAgent: vi.fn(async () => {}),
       abortSession: vi.fn(async () => {}),

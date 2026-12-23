@@ -5,6 +5,7 @@ import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import {
   createFileReadQueue,
+  isScopedPeer,
   createPeerTransferCooldown,
   canUsePeerInvoke,
   type InvokeResultPayload,
@@ -22,7 +23,9 @@ import {
   createFileTransferWatchdog,
   fileTransferPath,
   filePeerReuseMs,
-  filePeerStreamReadsInFlight,
+  createFileStreamReadWindow,
+  FILE_PEER_RANGE_BYTES,
+  isInterruptedFileRead,
   validFileVersion,
   type FileTransferPath,
   FILE_PEER_CHANNEL,
@@ -159,8 +162,14 @@ interface Source {
   openedAt: number;
   chain?: Promise<unknown>;
 }
+interface PendingFileResume {
+  blocks: string[];
+  range?: FilePeerRange;
+  mimeType?: string;
+}
 interface Sink {
   connection: string;
+  savedBlocks?: string[];
   file: FileHandle;
   size: number;
   offset: number;
@@ -176,6 +185,7 @@ interface Outgoing {
   rpc?: boolean;
   attachments?: boolean;
   pluginPackages?: boolean;
+  taskCopy?: boolean;
   largeAttachments?: boolean;
   streamAttachments?: boolean;
   rangeReads?: boolean;
@@ -184,16 +194,20 @@ interface Outgoing {
   rpcActive?: number;
   stream?: boolean;
   closeNotified?: boolean;
+  sessionClosed?: boolean;
 }
 const outgoing = new Map<string, Outgoing>();
 let streamTransport: (peer: string) => boolean = () => false;
+let streamRtt: (peer: string) => number | null = () => null;
 let streamPath: (peer: string) => FileTransferPath | null = () => null;
 function setFilePeerStreamTransport(
   check: (peer: string) => boolean,
   pathOf: (peer: string) => FileTransferPath | null = () => null,
+  rttOf: (peer: string) => number | null = () => null,
 ): void {
   streamTransport = check;
   streamPath = pathOf;
+  streamRtt = rttOf;
 }
 const FILE_PEER_PREVIEW_MIN_SOURCE_BYTES = FILE_PEER_CHUNK_BYTES;
 const previewCache = createImagePreviewCache();
@@ -206,6 +220,7 @@ function refreshPreviewCacheOwner() {
   }
 }
 const cooldown = createPeerTransferCooldown();
+const taskCopyCooldownKey = (peer: string) => `task-copy\u0000${peer}`;
 type ReceivedFile = {
   path: string;
   size: number;
@@ -453,6 +468,7 @@ function stopConnection(id: string, reason: string) {
   if (out?.id === id) {
     outgoing.delete(c.peer);
     if (reason === 'session-closed') {
+      out.sessionClosed = true;
       out.closeNotified = true;
     } else if (out.remote && isDataOwnerBroadcastScopeCurrent(c.owner)) {
       notifyOutgoingClose(out, out.invoke, c.peer, out.remote);
@@ -570,14 +586,22 @@ async function streamReceive(conn: Connection, c: { connection: string; ticket: 
     if (!response.ok || typeof response.result !== 'string') throw new Error('FILE_PEER_BLOCK');
     return response.result;
   });
+  const baseOffset = sinks.get(c.sink)?.offset ?? 0;
+  let window: ReturnType<typeof createFileStreamReadWindow> | undefined;
   const pending: Array<{ offset: number; bytes: number; data: Promise<string> }> = [];
   let next = 0, queuedEnd = false;
   const fill = () => {
     if (conn.abort.signal.aborted) return;
-    const limit = filePeerStreamReadsInFlight(streamPath(conn.peer));
-    while (pending.length < limit && !queuedEnd && !conn.abort.signal.aborted) {
-      const bytes = Math.min(FILE_PEER_WRITE_BATCH_BYTES, c.size - next);
-      const data = read(next, Math.max(1, bytes));
+    const path = streamPath(conn.peer);
+    if (!window || window.path !== path) window = createFileStreamReadWindow(path, streamRtt(conn.peer));
+    const active = window;
+    while (pending.length < active.limit && !queuedEnd && !conn.abort.signal.aborted) {
+      const bytes = Math.min(active.bytes, c.size - next);
+      const started = performance.now();
+      const data = read(next, Math.max(1, bytes)).then(result => {
+        active.observe(bytes, performance.now() - started);
+        return result;
+      });
       data.catch(() => undefined);
       pending.push({ offset: next, bytes, data });
       next += bytes;
@@ -593,7 +617,7 @@ async function streamReceive(conn: Connection, c: { connection: string; ticket: 
       return;
     }
     if (Buffer.byteLength(base64, 'base64') !== block.bytes) throw new Error('FILE_PEER_BLOCK');
-    await writeSink(c.sink, block.offset, base64);
+    await writeSink(c.sink, baseOffset + block.offset, base64);
     fill();
   }
 }
@@ -1036,6 +1060,7 @@ async function writeSink(id: unknown, offset: unknown, base64: unknown, check?: 
     () => { assertCurrent(); s.access?.deliver(); });
   s.access?.deliver();
   assertCurrent();
+  if (s.savedBlocks && typeof base64 === 'string') s.savedBlocks.push(base64);
   s.reportProgress();
   for (const pending of replies.values())
     if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
@@ -1189,7 +1214,8 @@ function tryPeerFile(
         }
       }
       if (!isCurrent()) throw new Error('FILE_PEER_CANCELLED');
-      const result = await receivePeerFile(
+      const resume: PendingFileResume = { blocks: [] };
+      let result = await receivePeerFile(
         peer,
         url,
         invoke,
@@ -1200,7 +1226,12 @@ function tryPeerFile(
         false,
         access,
         normalizedPreview,
+        resume,
       );
+      if (!result && resume.range && isCurrent() && !signal?.aborted && streamTransport(peer)) {
+        access?.write();
+        result = await receivePeerFile(peer, url, invoke, signal, onProgress, undefined, resume.range, false, access, undefined, resume);
+      }
       try { access?.deliver(); } catch (error) { await result?.dispose(); throw error; }
       if (result && !result.preview && cache && metadata && !signal?.aborted && isCurrent() &&
         result.version === metadata.version && result.size === metadata.size)
@@ -1301,9 +1332,10 @@ async function receivePeerFile(
   onProgress?: (received: number, total: number) => void,
   candidate?: Outgoing,
   range?: FilePeerRange,
-  pluginPackage = false,
+  pluginPackage: boolean | 'task-copy' = false,
   access?: ReturnType<typeof captureReceive>,
   preview?: NormalizedFilePeerPreview,
+  resume?: PendingFileResume,
 ) {
   access?.write();
   let stage: Awaited<ReturnType<typeof openTransferStage>> | undefined;
@@ -1318,17 +1350,20 @@ async function receivePeerFile(
   };
   refreshCooldownOwner();
   if (signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
-  const remaining = cooldown.remaining(peer);
+  const taskCopy = pluginPackage === 'task-copy';
+  const coolKey = taskCopy ? taskCopyCooldownKey(peer) : peer;
+  const remaining = cooldown.remaining(coolKey);
   if (remaining && !candidate) {
     log.debug(`fallback peer=${short(peer)} reason=cooldown remainingMs=${remaining}`);
     return null;
   }
   const startedAt = Date.now();
+  let resumeSource: { file: FilePeerFile; sink: Sink } | undefined;
   let step = 'setup';
   const owner = captureDataOwnerBroadcastScope();
   const isCurrent = captureFilePeerScope(peer);
   let out = candidate ?? outgoing.get(peer);
-  if (out?.busy || (out?.pluginPackages && !pluginPackage)) return null;
+  if (out?.busy || (out?.pluginPackages && pluginPackage !== true) || (out?.taskCopy && !taskCopy)) return null;
   if (out && !candidate) out = await reprobeFilePath(peer, out, invoke, signal);
   if (!out) {
     out = { id: randomUUID(), busy: false, invoke };
@@ -1345,18 +1380,19 @@ async function receivePeerFile(
   try {
     signal?.addEventListener('abort', cancel, { once: true });
     if (!remote) {
-      const caps = await invoke(peer, FILE_PEER_CHANNEL, [{ action: 'caps' }]);
+      const caps = await invoke(peer, FILE_PEER_CHANNEL, [{ action: 'caps', ...(taskCopy ? { purpose: 'task-copy' } : {}) }]);
       if (signal?.aborted || !isCurrent())
         throw new Error('FILE_PEER_CANCELLED');
       if (!caps.ok || (caps.result as { version?: unknown })?.version !== 1) {
-        if (!candidate) cooldown.fail(peer);
+        if (!candidate) cooldown.fail(coolKey);
         log.debug(`fallback peer=${short(peer)} reason=unsupported`);
         return null;
       }
       out.rangeReads = (caps.result as { rangeReads?: unknown }).rangeReads === true;
       if (range && !out.rangeReads) return null;
-      out.pluginPackages = (caps.result as { pluginPackages?: unknown }).pluginPackages === true;
-      if (out.pluginPackages && !pluginPackage) return null;
+      out.taskCopy = taskCopy && (caps.result as { purpose?: unknown }).purpose === 'task-copy';
+      out.pluginPackages = !out.taskCopy && (caps.result as { pluginPackages?: unknown }).pluginPackages === true;
+      if (out.pluginPackages && pluginPackage !== true) return null;
       out.rpc = (caps.result as { streaming?: unknown }).streaming === true;
       out.attachments = (caps.result as { attachments?: unknown }).attachments === true;
       out.largeAttachments =
@@ -1366,9 +1402,15 @@ async function receivePeerFile(
       track(id, peer, false);
       const lifetime = caps.result as { idleMs?: unknown; sessionBound?: unknown };
       connections.get(id)!.idleMs = filePeerReuseMs(lifetime.idleMs, lifetime.sessionBound);
-      if ((caps.result as { streamTransport?: unknown }).streamTransport === true && streamTransport(peer)) {
+      const sessionStream = streamTransport(peer);
+      const useStream = (caps.result as { streamTransport?: unknown }).streamTransport === true
+        && (sessionStream || (out.taskCopy && out.rpc && !isScopedPeer(peer)));
+      if (resume?.range && (!useStream || !out.rpc)) return null;
+      if (out.taskCopy && !useStream) return null;
+      if (useStream) {
         const response = await invoke(peer, FILE_PEER_CHANNEL, [{ action: 'stream-open',
-          ...(lifetime.sessionBound === true ? { sessionBound: true } : {}) }]);
+          ...(lifetime.sessionBound === true ? { sessionBound: true } : {}),
+          ...(taskCopy ? { purpose: 'task-copy' } : {}) }]);
         const r = response.result as { connection?: string };
         if (!response.ok || !r || typeof r.connection !== 'string' || !/^[a-f0-9-]{36}$/.test(r.connection))
           throw new Error('FILE_PEER_ANSWER');
@@ -1377,7 +1419,7 @@ async function receivePeerFile(
         out.stream = true;
         Object.assign(connections.get(id)!, { stream: true, remote, send: invoke });
         if (signal?.aborted || !isCurrent()) throw new Error('FILE_PEER_CANCELLED');
-        log.debug(`connected peer=${short(peer)} setupMs=${Date.now() - startedAt} transport=agent-net-session`);
+        log.debug(`connected peer=${short(peer)} setupMs=${Date.now() - startedAt} transport=${sessionStream ? 'agent-net-session' : 'device-link'}`);
       } else {
         const [, servers] = await Promise.all([prepareHost(id), iceServers()]);
         const offer = await command({
@@ -1416,10 +1458,11 @@ async function receivePeerFile(
     });
     if (url === null) {
       complete = true;
-      if (!candidate) cooldown.success(peer);
+      if (!candidate) cooldown.success(coolKey);
       return null;
     }
     if (range && !out.rangeReads) { complete = true; return null; }
+    if (resume?.range && (!out.stream || !out.rpc)) return null;
     const request = {
       action: 'open',
       connection: remote,
@@ -1433,6 +1476,11 @@ async function receivePeerFile(
     const file: FilePeerFile = parseFilePeerFile(opened.result);
     if (range && (file.version !== range.version || file.size !== range.end - range.start + 1))
       throw new Error('FILE_PEER_CHANGED');
+    const transferSize = file.size;
+    if (resume?.range) {
+      if (file.preview || file.mimeType !== resume.mimeType) throw new Error('FILE_PEER_CHANGED');
+      file.size += resume.range.start;
+    }
     touch(id);
     const root = access?.root ?? ports.tempRoot();
     access?.write();
@@ -1459,15 +1507,20 @@ async function receivePeerFile(
       size: file.size,
       busy: false,
       reportProgress: () => {
-        if (signal?.aborted || !isCurrent()) return;
+        if (signal?.aborted || !isCurrent() || (resume?.range && receiving.offset <= resume.range.start)) return;
         try {
           onProgress?.(receiving.offset, receiving.size);
         } catch {
         }
       },
     };
+    if (resume && !range && !preview && !file.preview && out.stream && out.rangeReads && out.rpc
+      && file.version && file.size <= FILE_PEER_RANGE_BYTES) {
+      receiving.savedBlocks = resume.blocks;
+      resumeSource = { file, sink: receiving };
+    }
     sinks.set(sink, receiving);
-    receiving.reportProgress();
+    if (!resume?.range) receiving.reportProgress();
     step = 'receive';
     const transferStartedAt = Date.now();
     const watch = createFileTransferWatchdog(Date.now, { totalBytes: file.size });
@@ -1491,11 +1544,18 @@ async function receivePeerFile(
       return sinks.has(sink);
     });
     try {
+      if (resume?.range) {
+        for (const block of resume.blocks) {
+          if (signal?.aborted || !isCurrent()) throw new Error('FILE_PEER_CANCELLED');
+          await writeSink(sink, receiving.offset, block);
+        }
+        if (receiving.offset !== resume.range.start) throw new Error('FILE_PEER_SIZE');
+      }
       await command({
         action: 'receive',
         connection: id,
         ticket: file.ticket,
-        size: file.size,
+        size: transferSize,
         sink,
       });
       if (
@@ -1537,8 +1597,19 @@ async function receivePeerFile(
   } catch (error) {
     if (signal?.aborted || !isCurrent())
       throw new Error('FILE_PEER_CANCELLED');
+    if (resume && resumeSource?.file.version && step === 'receive'
+      && (isInterruptedFileRead(error) || (out.sessionClosed && error instanceof Error && error.message === 'FILE_PEER_CLOSED'))
+      && streamTransport(peer) && isDataOwnerBroadcastScopeCurrent(owner)) {
+      const { file, sink } = resumeSource;
+      if (!sink.busy && sink.offset > 0 && sink.offset < file.size) {
+        access?.write();
+        resume.range = { start: sink.offset, end: file.size - 1, version: resumeSource.file.version };
+        resume.mimeType = file.mimeType;
+        return null;
+      }
+    }
     if (access) throw error;
-    const delay = candidate || step === 'open' ? 0 : cooldown.fail(peer);
+    const delay = candidate || step === 'open' ? 0 : cooldown.fail(coolKey);
     log.debug(
       `fallback peer=${short(peer)} stage=${step} cooldownMs=${delay} reason=${errorText(error)}`,
     );
@@ -1567,24 +1638,48 @@ function tryPeerFileRange(peer: string, url: string, invoke: Invoke, range: File
 interface PeerAttachmentCaps {
   attachments?: boolean;
   pluginPackages?: boolean;
+  taskCopy?: boolean;
+  taskMaxBytes?: number;
   largeAttachments?: boolean;
 }
 async function peerAttachmentCaps(
   peer: string,
   invoke: Invoke,
+  taskCopy = false,
 ): Promise<PeerAttachmentCaps | undefined> {
   const existing = outgoing.get(peer);
   if (existing?.remote) return existing;
-  const caps = await invoke(peer, FILE_PEER_CHANNEL, [{ action: 'caps' }]);
+  return requestPeerAttachmentCaps(peer, invoke, taskCopy);
+}
+
+async function requestPeerAttachmentCaps(
+  peer: string,
+  invoke: Invoke,
+  taskCopy: boolean,
+): Promise<PeerAttachmentCaps | undefined> {
+  const caps = await invoke(peer, FILE_PEER_CHANNEL, [{ action: 'caps', ...(taskCopy ? { purpose: 'task-copy' } : {}) }]);
   const result = caps.ok
-    ? (caps.result as { version?: unknown; attachments?: unknown; largeAttachments?: unknown; pluginPackages?: unknown })
+    ? (caps.result as { version?: unknown; attachments?: unknown; largeAttachments?: unknown; pluginPackages?: unknown;
+        purpose?: unknown; taskAttachmentMaxBytes?: unknown })
     : undefined;
   if (result?.version !== 1) return undefined;
+  const taskReply = taskCopy && result.purpose === 'task-copy';
+  const taskMaxBytes = taskReply && Number.isSafeInteger(result.taskAttachmentMaxBytes)
+    && (result.taskAttachmentMaxBytes as number) > 0 ? result.taskAttachmentMaxBytes as number : undefined;
   return {
     attachments: result.attachments === true,
-    pluginPackages: result.pluginPackages === true,
+    pluginPackages: !taskReply && result.pluginPackages === true,
+    taskCopy: taskReply,
+    ...(taskMaxBytes ? { taskMaxBytes } : {}),
     largeAttachments: result.largeAttachments === true,
   };
+}
+
+async function taskCopyPeerPartLimit(peer: string, invoke: Invoke, signal?: AbortSignal): Promise<number | null> {
+  refreshCooldownOwner();
+  if (cooldown.remaining(taskCopyCooldownKey(peer))) return null;
+  const caps = await untilAborted(requestPeerAttachmentCaps(peer, invoke, true), signal).catch(() => undefined);
+  return caps?.taskCopy && caps.taskMaxBytes ? caps.taskMaxBytes : null;
 }
 
 function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -1604,7 +1699,7 @@ async function tryUploadPeerAttachment(
   invoke: Invoke,
   onProgress?: (bytes: number) => void,
   signal?: AbortSignal,
-  purpose?: 'plugin-package',
+  purpose?: 'plugin-package' | 'task-copy',
 ): Promise<string | null> {
   refreshCooldownOwner();
   const isCurrent = captureFilePeerScope(peer);
@@ -1617,11 +1712,14 @@ async function tryUploadPeerAttachment(
     check();
     if (signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
   };
+  const coolKey = purpose === 'task-copy' ? taskCopyCooldownKey(peer) : peer;
   const supports = (caps: PeerAttachmentCaps | undefined, size: number) =>
-    (purpose === 'plugin-package' && caps?.pluginPackages) || canSendPeerAttachment(caps, size);
+    (purpose === 'plugin-package' && caps?.pluginPackages)
+    || ((!caps?.taskCopy || (purpose === 'task-copy' && (!caps.taskMaxBytes || size <= caps.taskMaxBytes)))
+      && canSendPeerAttachment(caps, size));
   const upload = async () => {
     checkActive();
-    if (cooldown.remaining(peer)) return null;
+    if (cooldown.remaining(coolKey)) return null;
     let handle: FileHandle | undefined;
     let active: Outgoing | undefined;
     try {
@@ -1631,7 +1729,7 @@ async function tryUploadPeerAttachment(
         ? (await withSourceFileHandleContext(source, () => handle!.stat())).size
         : (source as Buffer).length;
       if (!size) return null;
-      const caps = await untilAborted(peerAttachmentCaps(peer, invoke), signal);
+      const caps = await untilAborted(peerAttachmentCaps(peer, invoke, purpose === 'task-copy'), signal);
       checkActive();
       if (!supports(caps, size)) return null;
       const read = async (offset: number, length: number) => {
@@ -1648,9 +1746,11 @@ async function tryUploadPeerAttachment(
       for (let offset = 0; offset < size; offset += 1024 * 1024)
         hash.update(await read(offset, Math.min(1024 * 1024, size - offset)));
       const sha256 = hash.digest('hex');
-      await untilAborted(receivePeerFile(peer, null, invoke, signal, undefined, undefined, undefined, purpose === 'plugin-package'), signal);
-      checkActive();
+      await untilAborted(receivePeerFile(peer, null, invoke, signal, undefined, undefined, undefined,
+        purpose === 'task-copy' ? 'task-copy' : purpose === 'plugin-package'), signal);
       const out = outgoing.get(peer);
+      if (out?.taskCopy || out?.pluginPackages) active = out;
+      checkActive();
       if (!out?.remote || !supports(out, size)) return null;
       active = out;
       out.busy = true;
@@ -1705,7 +1805,7 @@ async function tryUploadPeerAttachment(
       if (signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       if (access) throw error;
       if (isSourceFileAccessError(error, source)) throw createSourceFileAccessError();
-      cooldown.fail(peer);
+      cooldown.fail(coolKey);
       const failed = outgoing.get(peer);
       if (failed) stopConnection(failed.id, 'upload-failed');
       return null;
@@ -1713,6 +1813,7 @@ async function tryUploadPeerAttachment(
       if (active) {
         active.busy = false;
         if (active.pluginPackages) stopConnection(active.id, 'plugin-upload-finished');
+        else if (active.taskCopy) stopConnection(active.id, 'task-copy-upload-finished');
       }
       await handle?.close();
     }
@@ -1774,6 +1875,7 @@ return {
   copyReceivedFile,
   tryPeerFileRange,
   tryUploadPeerAttachment,
+  taskCopyPeerPartLimit,
   tryPeerInvoke,
   __filePeerTesting,
   ipc: {

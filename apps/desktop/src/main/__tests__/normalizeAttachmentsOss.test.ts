@@ -101,7 +101,7 @@ describe('peer attachment materialization', () => {
       persistedContent: JSON.stringify({ images: [{ url: ref }] }),
     });
     const result = materialized.item as { files: Array<{ url: string }>; persistedContent: string };
-    expect(copyPeerAttachment).toHaveBeenCalledWith(metadata, expect.any(String));
+    expect(copyPeerAttachment).toHaveBeenCalledWith(expect.objectContaining(metadata), expect.any(String), undefined);
     expect(copyPeerAttachment).toHaveBeenCalledTimes(1);
     expect(result.files[0].url).toBe(BLOB_URL);
     expect(JSON.parse(result.persistedContent).images[0].url).toBe(BLOB_URL);
@@ -232,6 +232,45 @@ beforeEach(() => {
 });
 
 describe('normalizeUserMessage — device-link 出方向 OSS 引用物化', () => {
+  it.each([
+    [{ code: 'OSS_DOWNLOAD_STALLED' }, 'download_timeout'],
+    [{ code: 'OSS_DOWNLOAD_FAILED', status: 503 }, 'download_http_503'],
+    [{ code: 'OSS_DOWNLOAD_FAILED', status: '403?private' }, 'download_failed'],
+    [{ code: 'OSS_DOWNLOAD_EMPTY' }, 'download_empty'],
+    [{ name: 'AttachmentIntegrityError' }, 'integrity_mismatch'],
+    [{ message: 'AGENT_NET_MEDIA_SOURCE_UNAVAILABLE' }, 'media_backend_unavailable'],
+    [{ code: 'ENOSPC' }, 'local_storage_failed'],
+    [{ code: 'untrusted-private-code' }, 'unknown'],
+  ] as const)('reports only a safe reason for %j on both send paths', async (fields, reason) => {
+    const ref = buildAttachmentOssRef({ ossKey: 'k/file', size: 3, sha256: ATTACHMENT_SHA256 });
+    const error = Object.assign(new Error('private-path https://example.invalid/?private'), fields);
+    downloadToFile.mockRejectedValue(error);
+    const file = { type: 'file', path: ref };
+    const suffix = reason === 'unknown' ? '' : ` (${reason})`;
+    const failure = {
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+      message: `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed${suffix}`,
+    };
+    await expect(normalizeUserMessage('sess-1', { type: 'user', content: [file] })).rejects.toMatchObject(failure);
+    await expect(materializeQueuedOssAttachmentsDeferred('sess-1', { files: [file] })).rejects.toMatchObject(failure);
+    expect(warn).toHaveBeenCalledWith('materialize queued oss attachment failed', { reason });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+  });
+
+  it.each([
+    ['FILE_PEER_DENIED', 'peer_denied'],
+    ['FILE_PEER_CANCELLED', 'peer_cancelled'],
+    ['FILE_PEER_ATTACHMENT_UNAVAILABLE', 'peer_unavailable'],
+    ['FILE_PEER_INTEGRITY', 'integrity_mismatch'],
+  ])('classifies %s without forwarding the ticket', async (message, reason) => {
+    const ref = buildPeerAttachmentRef({ ticket: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', size: 11, sha256: ATTACHMENT_SHA256, mimeType: 'image/png' });
+    copyPeerAttachment.mockRejectedValueOnce(new Error(message));
+    await expect(materializeQueuedOssAttachmentsDeferred('sess-1', { files: [{ path: ref }] })).rejects.toMatchObject({
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+      message: `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`,
+    });
+  });
+
   it('OSS 引用块 → 流式下载到临时文件 → path 变本地 → 删 OSS', async () => {
     const ref = buildAttachmentOssRef({
       ossKey: 'cindy/device-link/u/x.png',
@@ -489,7 +528,7 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     expect(ingestMedia).toHaveBeenCalledTimes(5);
     readFile.mockRejectedValueOnce(Object.assign(new Error('fixture was removed'), { code: 'ENOENT' }));
     await expect(materializeQueuedOssAttachmentsDeferred('unknown', item)).resolves.toMatchObject({ item });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('materialize local image'), expect.objectContaining({ error: expect.stringContaining('fixture was removed') }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('materialize local image'), { reason: 'source_unavailable' });
     sessionRow.mockResolvedValue({ remoteHostId: 'ssh' });
     readFile.mockClear();
     await expect(materializeQueuedOssAttachmentsDeferred('ssh', item)).resolves.toMatchObject({ item });
@@ -520,7 +559,7 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     const saved = JSON.parse((result.item as typeof item).persistedContent);
     expect(saved).toEqual({ text: 'three images', images: [{ ...images[0], url: blobs[0].url }, images[1], { ...images[2], url: blobs[2].url }] });
     expect(ingestMedia.mock.calls[1][0].buffer).toEqual(Buffer.from('image-bytes'));
-    expect(warn).toHaveBeenCalledWith('materialize local image path failed, leaving ref', { error: String(fault) });
+    expect(warn).toHaveBeenCalledWith('materialize local image path failed, leaving ref', { reason: 'unknown' });
     expect(result.materializedParts?.map(part => part.refs[0])).toEqual([blobs[0].url, blobs[2].url]);
     const failedRefs = stage === 'resolve' ? [['ref-1', mockDb]] : [];
     expect(removeRefById.mock.calls).toEqual(failedRefs);

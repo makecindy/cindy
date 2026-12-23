@@ -49,6 +49,8 @@ export interface SessionRequestOptions {
   id?: string;
   unordered?: boolean;
   onSettled?(result: SessionResult): void;
+  onResultStarted?(): void;
+  onResultProgress?(complete: boolean): void;
 }
 export type SessionOpenOutcome = { opened: unknown } | { error: Error };
 
@@ -59,10 +61,14 @@ interface Pending {
   resolve(result: SessionResult): void; timer: ReturnType<typeof setTimeout> | null; written: boolean;
   sentAt: number;
   progressAt?: number;
+  progressNotifiedAt?: number;
+  onResultStarted?(): void;
+  onResultProgress?(complete: boolean): void;
   complete?: boolean;
 }
 
 export const RESULT_STALL_MS = 15_000;
+export const EXPIRED_BEFORE_DELIVERY = 'request expired before delivery';
 
 const MAX_CANCELLED_REQUESTS = 1024;
 const MAX_RESULT_CLOCK_ANCHOR_RTT_MS = 2_000;
@@ -91,6 +97,10 @@ export class SessionPeer {
       onError: (error) => this.dispose(error.message),
       ...(openBody ? { openBody } : {}),
       onProgress: (id, received, total) => this.progress(id, received >= total),
+      onInlineResult: (id, complete) => {
+        this.resultStarted(id);
+        this.reportResultProgress(id, complete);
+      },
     });
     options.wire.onData((lane, bytes) => { this.receivedAt = performance.now(); this.lanes.receive(lane, bytes); });
     options.wire.onBody?.((key, bytes) => { this.receivedAt = performance.now(); this.lanes.receiveBody(key, bytes); });
@@ -135,7 +145,8 @@ export class SessionPeer {
     return new Promise<SessionResult>((done) => {
       const now = performance.now();
       const resolve = (result: SessionResult) => { options.onSettled?.(result); done(result); };
-      const entry: Pending = { resolve, timer: null, written: false, sentAt: now };
+      const entry: Pending = { resolve, timer: null, written: false, sentAt: now, onResultStarted: options.onResultStarted,
+        onResultProgress: options.onResultProgress };
       const timeoutMs = options.timeoutMs;
       if (timeoutMs !== undefined) {
         entry.timer = setTimeout(() => this.expire(id, entry, `no result within ${timeoutMs}ms`), timeoutMs);
@@ -178,13 +189,37 @@ export class SessionPeer {
     entry.resolve(failure('INVOKE_TIMEOUT', message));
   }
 
+  private resultStarted(id: string, entry = this.pending.get(id)): void {
+    if (!entry?.onResultStarted) return;
+    const notify = entry.onResultStarted;
+    entry.onResultStarted = undefined;
+    queueMicrotask(() => {
+      if (this.pending.get(id) === entry) notify();
+    });
+  }
+
+  private reportResultProgress(id: string, complete: boolean, entry = this.pending.get(id)): void {
+    if (!entry?.onResultProgress) return;
+    const now = performance.now();
+    if (!complete && entry.progressNotifiedAt !== undefined && now - entry.progressNotifiedAt < 500) return;
+    entry.progressNotifiedAt = now;
+    const notify = entry.onResultProgress;
+    if (complete) entry.onResultProgress = undefined;
+    queueMicrotask(() => {
+      if (this.pending.get(id) === entry) notify(complete);
+    });
+  }
+
   private progress(id: string, complete: boolean): void {
     const entry = this.pending.get(id);
     if (!entry) return;
     const first = entry.progressAt === undefined;
     entry.progressAt = performance.now();
     entry.complete ||= complete;
-    if (!first || !entry.timer) return;
+    this.reportResultProgress(id, complete, entry);
+    if (!first) return;
+    this.resultStarted(id, entry);
+    if (!entry.timer) return;
     clearTimeout(entry.timer);
     const check = () => {
       const idle = performance.now() - (entry.complete ? Math.max(entry.progressAt!, this.receivedAt) : entry.progressAt!);
@@ -276,16 +311,32 @@ export class SessionPeer {
             try {
               this.send(arrivedOn, 'result', {
                 t: 'result', id: message.id,
-                result: failure('INVOKE_TIMEOUT', 'request expired before delivery'),
+                result: failure('INVOKE_TIMEOUT', EXPIRED_BEFORE_DELIVERY),
                 at: performance.now(),
               });
             } catch { }
           }
           return;
         }
+        const onRequest = this.options.onRequest;
+        if (!onRequest) return;
         this.inboundLane.set(message.id, arrivedOn);
         const extra = message.x && typeof message.x === 'object' && !Array.isArray(message.x) ? message.x : undefined;
-        return this.options.onRequest?.({ id: message.id, channel: message.channel, args: message.args, lane: arrivedOn, ...(extra ? { extra } : {}) });
+        try {
+          const pending = onRequest({ id: message.id, channel: message.channel, args: message.args, lane: arrivedOn, ...(extra ? { extra } : {}) });
+          if (pending && typeof (pending as PromiseLike<void>).then === 'function') {
+            return Promise.resolve(pending).catch((error) => {
+              this.inboundLane.delete(message.id);
+              this.cancelledInFlight.delete(message.id);
+              throw error;
+            });
+          }
+          return pending;
+        } catch (error) {
+          this.inboundLane.delete(message.id);
+          this.cancelledInFlight.delete(message.id);
+          throw error;
+        }
       }
       case 'result': {
         const entry = this.pending.get(message.id);

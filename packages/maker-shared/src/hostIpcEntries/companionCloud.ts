@@ -40,6 +40,20 @@ export const COMPANION_CLOUD_IPC = [
     homeDeviceId: nullableText, homeName: optionalText, mode: text, reason: optionalText, thisComputer: optionalText,
     targets: array(object(target)),
   }) },
+  { ...entry, channel: 'maker:companion-cloud:profile-snapshot', params: [id], result: object({
+    ok: bool,
+    code: optionalText,
+    snapshot: { ...object({
+      name: text,
+      description: text,
+      identitySource: text,
+      userContextSource: text,
+      avatar: optionalText,
+      avatarImageBase64: optionalText,
+      skills: array(object({ slug: text, name: text, description: text, body: text, enabled: bool })),
+      capabilities: { type: 'json' },
+    }), optional: true },
+  }) },
   { ...write, channel: 'maker:companion-cloud:repair-profile', timeoutMs: actionTimeoutMs,
     params: [id, { type: 'oneOf', variants: [
       object({ action: { ...text, enum: ['read'] } }),

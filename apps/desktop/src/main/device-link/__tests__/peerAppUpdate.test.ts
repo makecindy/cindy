@@ -296,4 +296,67 @@ describe('createPeerAppUpdateHandler', () => {
     });
     ctx.handler.dispose();
   });
+
+  it('reads current policy after awaited status check completes when set-policy runs concurrently', async () => {
+    let policy = {
+      autoRelaunchOnIdle: false,
+      autoUpdateWindow: null as { startHour: number; durationHours: number } | null,
+      unattendedInstallSupported: true,
+      timeZone: 'Asia/Shanghai',
+    };
+    let resolveCheck!: (result: PeerAppUpdateCheckResult) => void;
+    let checkCalls = 0;
+    const ctx = setup({
+      check: vi.fn((options) => {
+        checkCalls += 1;
+        if (options?.refreshChannel) {
+          return new Promise<PeerAppUpdateCheckResult>((resolve) => {
+            resolveCheck = resolve;
+          });
+        }
+        return Promise.resolve({
+          status: 'available',
+          currentVersion: '0.1.143',
+          targetVersion: '0.1.145',
+        });
+      }),
+      readPolicy: () => ({ ...policy }),
+      writePolicy: (patch) => {
+        policy = { ...policy, ...patch };
+      },
+    });
+
+    const slowForceStatus = ctx.handler.handle({ action: 'status', forceRefresh: true }, 'ctrl-1', 'iPhone');
+    expect(checkCalls).toBe(1);
+
+    const saved = await ctx.handler.handle(
+      {
+        action: 'set-policy',
+        autoRelaunchOnIdle: true,
+        autoUpdateWindow: { startHour: 2, durationHours: 3 },
+      },
+      'ctrl-1',
+      'iPhone',
+    );
+    expect(saved).toMatchObject({
+      autoRelaunchOnIdle: true,
+      autoUpdateWindow: { startHour: 2, durationHours: 3 },
+      timeZone: 'Asia/Shanghai',
+    });
+
+    resolveCheck({
+      status: 'available',
+      currentVersion: '0.1.143',
+      targetVersion: '0.1.146',
+      channelChecked: true,
+    });
+    await expect(slowForceStatus).resolves.toMatchObject({
+      state: 'available',
+      targetVersion: '0.1.146',
+      channelChecked: true,
+      autoRelaunchOnIdle: true,
+      autoUpdateWindow: { startHour: 2, durationHours: 3 },
+    });
+    ctx.handler.dispose();
+  });
 });

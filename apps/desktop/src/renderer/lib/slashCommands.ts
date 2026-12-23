@@ -1,4 +1,5 @@
 import type { UnifiedCommand, AgentKind } from '@cindy/maker-core';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -14,6 +15,7 @@ import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 const log = createLogger('SlashCommands');
 const warnedCommandConflicts = new Set<string>();
 const shadowedUnavailableSkillsByCommands = new WeakMap<UnifiedCommand[], Set<string>>();
+const rostersWithUnreadSkills = new WeakSet<UnifiedCommand[]>();
 
 export type { UnifiedCommand } from '@cindy/maker-core';
 
@@ -203,6 +205,7 @@ export function failSlashCommandRosterLoad(
   contextKey: string,
 ): SlashCommandRosterState {
   if (current.contextKey === contextKey && current.status === 'refreshing') {
+    rostersWithUnreadSkills.add(current.commands);
     return { ...current, status: 'ready' };
   }
   return { contextKey, status: 'error', commands: EMPTY_SLASH_COMMANDS };
@@ -285,6 +288,18 @@ function hasShadowedUnavailableSkill(
   commandName: string,
 ): boolean {
   return shadowedUnavailableSkillsByCommands.get(commands)?.has(commandName.toLowerCase()) ?? false;
+}
+
+export function isDesktopCommandConfirmed(
+  state: SlashCommandRosterState,
+  contextKey: string,
+  commandName: string,
+): boolean {
+  return state.contextKey === contextKey
+    && state.status === 'ready'
+    && !rostersWithUnreadSkills.has(state.commands)
+    && !hasShadowedUnavailableSkill(state.commands, commandName)
+    && state.commands.find((command) => command.name.toLowerCase() === commandName.toLowerCase())?.kind === 'desktop';
 }
 
 export function hasUnavailableProjectSkillPreview(commands: UnifiedCommand[]): boolean {
@@ -483,20 +498,22 @@ export async function loadAllCommands(
     runtimeStatus?: PiPackageCommandRuntimeStatus;
   };
 
+  const sharedTaskGuest = isSharedTaskPeer(deviceId);
   const desktopP: Promise<CmdRes> = api.listDesktopCommands(
     deviceId ? { deviceId } : undefined,
   ).catch(() => ({ success: false }));
-  const builtinP: Promise<CmdRes> = opts?.skipAgentCommands ? Promise.resolve({ success: true, commands: [] }) : (
+  const builtinP: Promise<CmdRes> = opts?.skipAgentCommands || sharedTaskGuest ? Promise.resolve({ success: true, commands: [] }) : (
     deviceId
       ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:list-agent-commands', [
           agentKind,
           ...(
-            opts?.sessionId || opts?.allowManagedPiPackagePreview !== undefined
+            opts?.sessionId || opts?.allowManagedPiPackagePreview !== undefined || opts?.forceReload !== undefined
               ? [{
                   ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
                   ...(opts?.allowManagedPiPackagePreview !== undefined
                     ? { allowManagedPiPackagePreview: opts.allowManagedPiPackagePreview }
                     : {}),
+                  ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),
                 }]
               : []
           ),
@@ -506,9 +523,10 @@ export async function loadAllCommands(
           ...(opts?.allowManagedPiPackagePreview !== undefined
             ? { allowManagedPiPackagePreview: opts.allowManagedPiPackagePreview }
             : {}),
+          ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),
         })
   ).catch(() => ({ success: false }));
-  const shouldLoadSkills = !opts?.skipAgentSkills;
+  const shouldLoadSkills = !opts?.skipAgentSkills && !sharedTaskGuest;
   const skillParams = {
     ...(workingDir ? { workingDir } : {}),
     ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),
@@ -547,6 +565,7 @@ export async function loadAllCommands(
     : rawDesktop;
   const agentBuiltin = (builtinRes.success && builtinRes.commands ? builtinRes.commands : []) as UnifiedCommand[];
   const merged = mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
+  if (!skillRes.success) rostersWithUnreadSkills.add(merged);
   if (
     remoteCacheKey
     && isDataOwnerGenerationCurrent(ownerGen)

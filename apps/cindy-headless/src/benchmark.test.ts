@@ -49,6 +49,35 @@ describe('benchmark plan', () => {
     expect(shouldStop([{ ...results('a') }], configured)).toMatchObject({ stop: true, reason: 'cost-unknown' });
     expect(shouldStop([{ ...results('a'), costUsd: 1 }], configured)).toMatchObject({ stop: true, reason: 'cost-limit' });
   });
+  it('does not freeze repeated historical tasks as independent tasks', () => {
+    const first = { taskId: 'a', solveRate: 0.1 };
+    expect(() => freezeHard30(Array.from({ length: 30 }, () => first))).toThrow(/duplicate/i);
+    const history = [first, { taskId: 'b', solveRate: 0.8 }, { taskId: 'a', solveRate: 0.2 }];
+    expect(() => freezeHard30(history, 2)).toThrow(/duplicate/i);
+    expect(() => freezeHard30([first, { taskId: ' ', solveRate: 0.2 }], 2)).toThrow(/task id/i);
+  });
+
+  it.each([undefined, null, '0.2', NaN, Infinity, -0.1, 1.1])('rejects invalid historical solveRate %s before selection', (solveRate) => {
+    const history = Array.from({ length: 30 }, (_, i) => ({ taskId: `task-${i}`, solveRate: 0.5 }));
+    const invalid = solveRate === undefined ? { taskId: 'a' } : { taskId: 'a', solveRate };
+    expect(() => freezeHard30([...history, invalid] as typeof history)).toThrow(/solveRate/);
+  });
+
+  it('accepts both endpoints of the historical solveRate range', () => {
+    const history = [{ taskId: 'easy', solveRate: 1 }, { taskId: 'hard', solveRate: 0 }];
+    expect(freezeHard30(history, 2).taskIds).toEqual(['hard', 'easy']);
+  });
+
+  it('keeps the hardest independent tasks and their digest stable when the input is reordered', () => {
+    const history = [
+      { taskId: 'c', solveRate: 0.2 }, { taskId: 'b', solveRate: 0.1 }, { taskId: 'a', solveRate: 0.1 },
+    ];
+    const frozen = freezeHard30(history, 2);
+    expect(frozen.taskIds).toEqual(['a', 'b']);
+    expect(freezeHard30([...history].reverse(), 2)).toEqual(frozen);
+    expect(history.map((entry) => entry.taskId)).toEqual(['c', 'b', 'a']);
+  });
+
   it('creates an auditable report and freezes hard-30 only from independent history', () => {
     const report = createEvaluationReport(validateManifest(manifest), [{ ...results('a'), reward: 1, resultClass: 'PASSED', benchmark: 'tb' }]);
     expect(report.trialCount).toBe(1);

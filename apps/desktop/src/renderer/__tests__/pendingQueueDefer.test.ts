@@ -230,6 +230,7 @@ function installElectronBridge(): void {
   const w = (globalThis as unknown as { window?: Record<string, unknown> });
   if (!w.window) w.window = {};
   w.window.electronAPI = {
+    remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
     maker: {
       input,
       onInputProjection: vi.fn((cb: (projection: AgentInputProjection) => void) => {
@@ -296,6 +297,95 @@ afterEach(() => {
 });
 
 describe('renderer input queue facade', () => {
+  it.each(['queue', 'steer'] as const)('does not project a %s before its local write succeeds', async (mode) => {
+    setDataOwnerGeneration('projection-write-failure');
+    resetDesktopRemoteOutboxForTest();
+    const sid = `pending-write-projection-${mode}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    makerChatStore.initGlobalListeners();
+    let rejectWrite!: (error: Error) => void;
+    const bridge = (globalThis as unknown as { window: { electronAPI: Record<string, unknown> } }).window.electronAPI;
+    const upsert = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectWrite = reject; }));
+    bridge.remoteOutbox = { list: vi.fn(async () => []), upsert, remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) };
+    const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const sending = send(sid, 'still in the composer', MODEL, EFFORT, PERM, WD);
+    await vi.waitFor(() => expect(upsert).toHaveBeenCalledOnce());
+    projectionHandler?.(projection(sid));
+    expect(makerChatStore.getSnapshot(sid).pendingQueue).toEqual([]);
+    rejectWrite(new Error('ENOSPC'));
+    expect(await sending).toBe(false);
+    projectionHandler?.(projection(sid));
+    expect(makerChatStore.getSnapshot(sid).pendingQueue).toEqual([]);
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    expect(remoteInvoke.mock.calls.some((call) => ['maker:input:enqueue', 'maker:input:steer'].includes(call[1]))).toBe(false);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('does not accept a late outbox write after the sending account changes', async () => {
+    setDataOwnerGeneration('outbox-old-owner');
+    resetDesktopRemoteOutboxForTest();
+    const sid = 'outbox-owner-boundary';
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let finishWrite!: () => void;
+    const bridge = (globalThis as unknown as { window: { electronAPI: { remoteOutbox: { upsert: unknown } } } }).window.electronAPI;
+    bridge.remoteOutbox.upsert = vi.fn(() => new Promise<void>((resolve) => { finishWrite = resolve; }));
+    const sending = makerChatStore.sendMessage(sid, 'private input', MODEL, EFFORT, PERM, WD);
+    await flushPromises();
+    setDataOwnerGeneration('outbox-new-owner');
+    finishWrite();
+    expect(await sending).toBe(false);
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    expect(remoteInvoke).not.toHaveBeenCalled();
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it.each(['queue', 'steer'] as const)('accepts %s only after local persistence without waiting for the remote host', async (deliveryMode) => {
+    setDataOwnerGeneration('outbox-save-gate');
+    resetDesktopRemoteOutboxForTest();
+    const sid = `outbox-save-gate-${deliveryMode}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let finishWrite!: () => void;
+    const write = new Promise<void>((resolve) => { finishWrite = resolve; });
+    const bridge = (globalThis as unknown as { window: { electronAPI: { remoteOutbox: { upsert: unknown } } } }).window.electronAPI;
+    bridge.remoteOutbox.upsert = vi.fn(() => write);
+    remoteInvoke.mockImplementation(() => new Promise(() => {}));
+    let accepted = false;
+    const send = deliveryMode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const sending = send(sid, 'durable input', MODEL, EFFORT, PERM, WD).then((result) => { accepted = result; return result; });
+    await flushPromises();
+    expect(accepted).toBe(false);
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    expect(remoteInvoke).not.toHaveBeenCalled();
+    finishWrite();
+    expect(await sending).toBe(true);
+    expect(makerChatStore.getSnapshot(sid).messages).toMatchObject([{ content: 'durable input' }]);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it.each(['queue', 'steer'] as const)('rejects %s when the local outbox cannot save the message', async (deliveryMode) => {
+    setDataOwnerGeneration('outbox-write-failure');
+    resetDesktopRemoteOutboxForTest();
+    const sid = `outbox-write-failure-${deliveryMode}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    const bridge = (globalThis as unknown as { window: { electronAPI: Record<string, unknown> } }).window.electronAPI;
+    bridge.remoteOutbox = {
+      list: vi.fn(async () => []),
+      upsert: vi.fn(async () => { throw new Error('ENOSPC'); }),
+      remove: vi.fn(async () => {}),
+      removeSession: vi.fn(async () => {}),
+    };
+    remoteInvoke.mockRejectedValue(new Error('[NOT_CONNECTED] offline'));
+    const file: AttachedFile = { id: 'retain', name: 'retain.txt', path: 'cindy-media://blobs/retain.txt', ext: '.txt', size: 1, category: 'file', mimeType: 'text/plain' };
+    const send = deliveryMode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const result = await send(sid, 'retain this input', MODEL, EFFORT, PERM, WD, [file]);
+    expect(result).toBe(false);
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    expect(makerChatStore.getSnapshot(sid).pendingQueue).toEqual([]);
+    expect(remoteInvoke.mock.calls.some((call) => call[1] === 'maker:input:enqueue' || call[1] === 'maker:input:steer')).toBe(false);
+    expect(cleanupStagedChatAttachments).not.toHaveBeenCalled();
+    resetDesktopRemoteOutboxForTest();
+  });
+
   it('shows the reclaimed image row after deletion and resumes it only once', async () => {
     const sid = 'reclaimed-steer-render-projection';
     makerChatStore.initGlobalListeners();
@@ -308,6 +398,7 @@ describe('renderer input queue facade', () => {
     const deletion = new Promise<void>(resolve => { releaseDeletion = resolve; });
     const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async () => ({ kind: 'session-dispatch', source: 'fixture', dispatched: true }));
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: send,
       steerToAgent: async (_id, _message, opts) => { uuid = opts.messageUuid!; },
       abortSession: async () => {},

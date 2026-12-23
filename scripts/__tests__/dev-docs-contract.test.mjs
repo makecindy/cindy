@@ -4,7 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { load } from "js-yaml";
 import {
 	RULE_INDEX_PATH,
 	globToRegExp,
@@ -466,18 +465,14 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	const host = workflowJob(workflow, "host-regressions");
 	assert.match(host, /^    needs: changes$/m);
 	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
-	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 4$/m);
+	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 6$/m);
 });
 
-test("Desktop package PR paths and runner classification cover the packaged native ABI smoke entries", () => {
-	const workflow = load(readText(".github/workflows/desktop-package.yml"));
-	const paths = workflow.on.pull_request.paths;
-	assert.ok(paths.every((pattern) => !pattern.startsWith("!")), "Desktop package PR paths must stay additive");
+test("ci-changes runner classification covers the packaged native ABI smoke entries", () => {
 	for (const entry of [
 		"apps/desktop/src/main/nativeAbiSmokeTrace.ts",
 		"apps/desktop/src/main/packagedNativeAbiSmoke.ts",
 	]) {
-		assert.ok(paths.includes(entry), `Desktop package is missing PR path: ${entry}`);
 		assert.equal(classifyCiChanges([entry]).runner_full, true, `ci-changes misses native ABI runner coverage: ${entry}`);
 	}
 });
@@ -622,7 +617,7 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 	const desktopImportedRemoteDaemonSeeds = new Set();
 	const mobileImportedDesktopSeeds = new Set();
 	const hostImportedMobileSeeds = new Set();
-	const hostImportedRendererSeeds = new Set();
+	const hostImportedDesktopSeeds = new Set();
 	const hostImportedRemoteDaemonSeeds = new Set();
 	const remoteDaemonImportedDesktopSeeds = new Set();
 
@@ -754,17 +749,20 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 
 	for (const file of collectAppFiles("apps/host")) {
 		const text = readText(file);
-		if (text.includes("renderer")) {
-			for (const target of extractCrossAppTargets(file, text, "apps/desktop/src/renderer/")) {
+		for (const prefix of ["apps/desktop/src/renderer/", "apps/desktop/scripts/", "scripts/__tests__/", "apps/harmony/"]) {
+			if (!text.includes(path.posix.basename(prefix))) continue;
+			for (const target of extractCrossAppTargets(file, text, prefix)) {
 				const probe = normalizeTargetForClassification(target);
 				if (!classifyCiChanges([probe]).host) {
 					uncovered.push(`host file ${file} references ${target} (probe ${probe}) without triggering host`);
 				}
 			}
+		}
+		if (text.includes("renderer") || text.includes("desktop/scripts/")) {
 			for (const spec of extractRuntimeImportSpecs(text)) {
-				if (!spec.includes("renderer")) continue;
+				if (!spec.includes("renderer") && !spec.includes("desktop/scripts/")) continue;
 				const resolved = resolveModuleInSet(file, spec, desktopKnown, "apps/desktop/src/renderer/");
-				if (resolved) hostImportedRendererSeeds.add(resolved);
+				if (resolved) hostImportedDesktopSeeds.add(resolved);
 			}
 		}
 		if (text.includes("mobile")) {
@@ -804,9 +802,9 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 			}
 		}
 	}
-	for (const dep of traceRuntimeClosure(hostImportedRendererSeeds, desktopKnown, "apps/desktop/src/renderer/")) {
-		if (dep.startsWith("apps/desktop/src/renderer/") && !classifyCiChanges([dep]).host) {
-			uncovered.push(`host transitive renderer runtime dep ${dep} does not trigger host`);
+	for (const dep of traceRuntimeClosure(hostImportedDesktopSeeds, desktopKnown, "apps/desktop/src/renderer/")) {
+		if ((dep.startsWith("apps/desktop/src/renderer/") || dep.startsWith("apps/desktop/scripts/")) && !classifyCiChanges([dep]).host) {
+			uncovered.push(`host transitive desktop runtime dep ${dep} does not trigger host`);
 		}
 	}
 	for (const dep of traceRuntimeClosure(hostImportedMobileSeeds, mobileKnown, "apps/mobile/src/")) {

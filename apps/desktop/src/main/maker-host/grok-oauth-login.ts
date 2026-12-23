@@ -56,7 +56,7 @@ export interface GrokOAuthLoginResult {
 export function createGrokOAuthService(ports: {
  outboundFetch: typeof fetch;
  openExternal(url: string): Promise<unknown>;
- genericOAuthSecretIo: import('./generic-oauth.js').GenericOAuthStorage;
+ genericOAuthSecretIo: import('./generic-oauth.js').GuardedOAuthStorage;
  getProviderSecretStore(): Pick<import('../secrets/providerSecretStore.js').ProviderSecretStore, 'get' | 'set' | 'remove'>;
 }) {
  const { outboundFetch, openExternal, genericOAuthSecretIo, getProviderSecretStore } = ports;
@@ -560,12 +560,12 @@ function createGrokAccount(providerId: string) {
     return _blobCache;
   }
 
-  function writeBlob(b: GrokTokenBlob): void {
+  function writeBlob(b: GrokTokenBlob, guard?: () => void): void {
     assertScope();
     const saved =
       providerId === 'xai'
         ? getProviderSecretStore().set(SECRET_ID, JSON.stringify(b))
-        : genericOAuthSecretIo.write(providerId, JSON.stringify(b));
+        : genericOAuthSecretIo.write(providerId, JSON.stringify(b), guard);
     if (!saved) throw new Error('Failed to save xAI credentials');
     _blobCache = b;
   }
@@ -600,7 +600,7 @@ function createGrokAccount(providerId: string) {
       }
       return;
     }
-    if (!genericOAuthSecretIo.remove(providerId))
+    if (!genericOAuthSecretIo.remove(providerId, assertCurrent))
       throw new Error('Failed to remove xAI credentials');
     _blobCache = null;
     _lastForcedRefreshAt = 0;
@@ -613,6 +613,7 @@ function createGrokAccount(providerId: string) {
     onDeviceCode?: (code: GrokDeviceCode) => void;
     onProgress?: (msg: string) => void;
     onAuthorizationUrl?: (url: string) => void;
+    openInWindow?: (url: string) => Promise<void>;
     assertCurrent?: () => void;
     beforeCommit?: () => Promise<void>;
     isCurrent?: () => boolean;
@@ -673,7 +674,7 @@ function createGrokAccount(providerId: string) {
         opts?.onProgress?.('opening-browser');
         opts?.onAuthorizationUrl?.(authUrl);
         log.info('opening browser for xai oauth', { port: REDIRECT_PORT });
-        await openManagementAuthorization(authUrl, async (url) => { await openExternal(url); });
+        await openManagementAuthorization(authUrl, opts?.openInWindow ?? (async (url) => { await openExternal(url); }));
 
         const code = await codePromise;
         check();
@@ -710,7 +711,7 @@ function createGrokAccount(providerId: string) {
       check();
       const next = blobFromTokenResponse(tok);
       if (opts?.persist) opts.persist(next);
-      else writeBlob(next);
+      else writeBlob(next, opts?.assertCurrent);
       _blobCache = next;
       if (providerId === 'xai') bindNativeProviderAuth('xai');
       advanceGrokOAuthCredentialGeneration();
@@ -718,7 +719,7 @@ function createGrokAccount(providerId: string) {
       log.info('xai oauth login success', { scope: tok.scope });
       return { ok: true };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = opts?.openInWindow ? 'login_failed' : err instanceof Error ? err.message : String(err);
       listener?.fail(msg);
       log.warn('xai oauth login failed', { error: msg });
       return {

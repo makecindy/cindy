@@ -1,7 +1,7 @@
 import { answeredQuestionPreview, isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, parseOrcaCommunicationContent, promptPreviewLine, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
 import { queuedAsyncQuestionReplyRequestId } from '@cindy/maker-shared/interaction';
 import { sharedTaskAuthorName } from '@cindy/maker-shared';
-import { forwardedRequestPreviewText, sanitizeSourceName } from '@cindy/maker-shared/message-source';
+import { forwardedRequestPreviewText, isRealAutomationOrigin, sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import type { NormalizedRemoteMessage } from './messageNormalize';
 import type { MobileMessageRenderItem } from './messageRenderModel';
 import type { MessageReadingPosition } from './messageReadingPosition';
@@ -17,15 +17,35 @@ export interface MyQuestion {
   source?: Pick<NormalizedRemoteMessage, 'agentSender' | 'orcaCard' | 'sourcePlugin' | 'automationOrigin' | 'sessionOrigin' | 'sharedAuthorName' | 'hookSource'>;
   imSenderName?: string;
   attachmentsOnly?: number;
+  createdAtMs?: number;
+  answerRequestId?: string;
   attachmentKind?: 'image' | 'file';
 }
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
+function isCollapsedAutomationMessage(message: NormalizedRemoteMessage): boolean {
+  const meta = message.source.agentMeta;
+  const rawOrigin = record(meta?.origin);
+  const hasAutomationOrigin = Boolean(message.automationOrigin) || isRealAutomationOrigin(rawOrigin);
+  if (
+    !hasAutomationOrigin ||
+    message.hookSource ||
+    record(meta?.imSource) ||
+    record(meta?.hookSource) ||
+    message.orcaCard
+  ) {
+    return false;
+  }
+  const rawContent = typeof message.source.content === 'string' ? message.source.content : '';
+  return !parseOrcaCommunicationContent(rawContent);
+}
+
 function isVisibleUserMessage(message: NormalizedRemoteMessage): boolean {
   return message.role === 'user' && message.kind === 'user' && !message.isSyntheticTrigger
-    && !message.systemCardType && message.source.agentMeta?.delivery !== 'steer';
+    && !message.systemCardType && message.source.agentMeta?.delivery !== 'steer'
+    && !isCollapsedAutomationMessage(message);
 }
 
 export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): MyQuestion[] {
@@ -42,12 +62,15 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
   for (const item of items) {
     if (item.type !== 'message') continue;
     const m = item.message;
+    const timestamp = Date.parse(m.createdAt);
+    const createdAtMs = Number.isFinite(timestamp) ? timestamp : undefined;
     if (m.kind === 'ask_user' && m.askUserCard?.status === 'answered') {
       const { requestId, classification, answerImageCount } = m.askUserCard;
       if (requestId && (visibleReplies.has(requestId) || addedCards.has(requestId))) continue;
       const answer = answeredQuestionPreview(classification, answerImageCount ?? 0);
       if (!answer) continue;
-      questions.push({ clientId: m.source.clientId, rowKey: item.key, isAnswer: true, ...answer,
+      questions.push({ clientId: m.source.clientId, rowKey: item.key, isAnswer: true, ...answer, createdAtMs,
+        ...(requestId && { answerRequestId: requestId }),
         ...(answer.attachmentsOnly && { attachmentKind: 'image' }) });
       if (requestId) addedCards.add(requestId);
       continue;
@@ -80,8 +103,8 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
     preview = preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
     const attachments = m.attachments?.length ?? 0;
     if (!preview && !attachments) continue;
-    questions.push({ clientId: m.source.clientId, rowKey: item.key, preview, isOwn,
-      ...(requestId && { isAnswer: true }),
+    questions.push({ clientId: m.source.clientId, rowKey: item.key, preview, isOwn, createdAtMs,
+      ...(requestId && { isAnswer: true, answerRequestId: requestId }),
       ...(!isOwn && { source: { agentSender: m.agentSender, orcaCard: m.orcaCard,
         sourcePlugin: m.sourcePlugin, automationOrigin: m.automationOrigin, sessionOrigin: m.sessionOrigin,
         sharedAuthorName: m.sharedAuthorName, hookSource: m.hookSource },
@@ -95,18 +118,45 @@ export function currentMyQuestion(
   questions: readonly MyQuestion[],
   items: readonly MobileMessageRenderItem[],
   position: MessageReadingPosition | undefined,
+  detachedReading = false,
 ): string | undefined {
-  if (position?.atEnd || !position?.anchor) return questions.at(-1)?.clientId;
+  const byRow = new Map(questions.filter(question => question.rowKey).map(question => [question.rowKey, question.clientId]));
+  if (position?.atEnd || !position?.anchor) {
+    if (detachedReading) {
+      const last = items.findLast(item => byRow.has(item.key));
+      if (last) return byRow.get(last.key);
+    }
+    return questions.at(-1)?.clientId;
+  }
   const anchor = position.anchor;
   const key = anchor.identityKey
     ? mobileMessageHistoryRowKeyByIdentity(items, anchor.identityKey) ?? anchor.key
     : anchor.key;
   const index = items.findIndex(item => item.key === key);
   if (index < 0) return questions.at(-1)?.clientId;
-  const byRow = new Map(questions.map(question => [question.rowKey, question.clientId]));
   for (let i = index; i >= 0; i--) {
     const clientId = byRow.get(items[i].key);
     if (clientId) return clientId;
   }
-  return questions[0]?.clientId;
+  const rowKeys = new Set(items.map(item => item.key));
+  const firstLoadedIdx = questions.findIndex(question => question.rowKey && rowKeys.has(question.rowKey));
+  if (firstLoadedIdx >= 0) return questions[Math.max(0, firstLoadedIdx - 1)]?.clientId;
+  if (detachedReading) {
+    const timestamp = (item: MobileMessageRenderItem) =>
+      item.type === 'message' || item.type === 'thinking' ? Date.parse(item.message.createdAt) : NaN;
+    let targetMs = timestamp(items[index]);
+    if (!Number.isFinite(targetMs)) {
+      for (const item of items) {
+        targetMs = timestamp(item);
+        if (Number.isFinite(targetMs)) break;
+      }
+    }
+    if (Number.isFinite(targetMs)) {
+      const previous = questions.findLast(({ createdAtMs }) =>
+        createdAtMs !== undefined && Number.isFinite(createdAtMs) && createdAtMs <= targetMs);
+      if (previous) return previous.clientId;
+      if (questions.some(({ createdAtMs }) => Number.isFinite(createdAtMs))) return questions[0]?.clientId;
+    }
+  }
+  return questions.at(-1)?.clientId;
 }

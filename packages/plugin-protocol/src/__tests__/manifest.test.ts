@@ -16,12 +16,17 @@ import {
   GHOST_MANIFEST_SCHEMA_VERSION,
   GHOST_MAIN_VIEW_ICONS,
   GHOST_NETWORK_MAX_SECRETS,
+  GHOST_SECRET_INJECT_MAX,
   GHOST_SUBSCRIBE_TOPICS,
   GHOST_OAUTH_SCOPES_MAX,
   GHOST_TOOLS_MAX,
   LEGACY_GHOST_SLOTS,
   compareCindyVersions,
   ghostManifestUsesOidcToken,
+  ghostSecretExplicitInjectHosts,
+  ghostSecretInjectHosts,
+  ghostSecretInjections,
+  ghostSecretInjectionScope,
   isSafeGhostRelativePath,
   isValidCindyVersion,
   isValidGhostId,
@@ -615,6 +620,67 @@ describe('Ghost manifest contract', () => {
     expect(validateGhostManifest(manifest(GHOST_NETWORK_MAX_SECRETS + 1))).toMatchObject({
       ok: false,
       reason: expect.stringContaining(`1–${GHOST_NETWORK_MAX_SECRETS} 条`),
+    });
+  });
+
+  describe('network.secrets[].inject as a list of headers', () => {
+    const withInject = (inject: unknown, source?: string) => ({
+      ...validManifest,
+      settingsHtml: 'settings.html',
+      tools: undefined,
+      slots: ['network'],
+      network: {
+        hosts: ['mcp.example.com', 'api.example.com'],
+        secrets: [{ key: 'account', label: 'Account', ...(source ? { source } : {}), inject }],
+      },
+    });
+
+    it('keeps the single object form unchanged and normalizes each list item', () => {
+      const single = validateGhostManifest(withInject({ header: 'Authorization', format: 'Bearer {value}' }));
+      expect(single.ok && single.manifest.network?.secrets?.[0]?.inject).toEqual({ header: 'Authorization', format: 'Bearer {value}' });
+
+      const list = validateGhostManifest(withInject([
+        { header: 'Authorization', format: 'Bearer {value}', hosts: ['MCP.example.com'] },
+        { header: 'x-user-access-token', format: '{value}', hosts: ['mcp.example.com'] },
+        { header: 'x-acs-access-token', format: '{value}', hosts: ['api.example.com'] },
+      ]));
+      expect(list.ok && list.manifest.network?.secrets?.[0]?.inject).toEqual([
+        { header: 'Authorization', format: 'Bearer {value}', hosts: ['mcp.example.com'] },
+        { header: 'x-user-access-token', format: '{value}', hosts: ['mcp.example.com'] },
+        { header: 'x-acs-access-token', format: '{value}', hosts: ['api.example.com'] },
+      ]);
+    });
+
+    it('rejects empty, oversized, duplicate-header and invalid item lists', () => {
+      const item = (header: string) => ({ header, format: '{value}', hosts: ['api.example.com'] });
+      expect(validateGhostManifest(withInject([]))).toMatchObject({ ok: false, reason: expect.stringContaining(`1–${GHOST_SECRET_INJECT_MAX} 项`) });
+      expect(validateGhostManifest(withInject(Array.from({ length: GHOST_SECRET_INJECT_MAX + 1 }, (_, index) => item(`X-Key-${index}`)))))
+        .toMatchObject({ ok: false, reason: expect.stringContaining(`1–${GHOST_SECRET_INJECT_MAX} 项`) });
+      expect(validateGhostManifest(withInject([item('X-Key'), { ...item('x-key'), hosts: ['mcp.example.com'] }])))
+        .toMatchObject({ ok: false, reason: expect.stringContaining('重复请求头') });
+      expect(validateGhostManifest(withInject([item('X-Key'), { header: 'Cookie', format: '{value}' }])))
+        .toMatchObject({ ok: false, reason: expect.stringContaining('协议关键头') });
+      expect(validateGhostManifest(withInject([item('X-Key'), { header: 'X-Other', format: '{value}', hosts: ['other.example.com'] }])))
+        .toMatchObject({ ok: false, reason: expect.stringContaining('逐字取自 network.hosts') });
+      expect(validateGhostManifest(withInject([item('X-Key'), 'X-Other']))).toMatchObject({ ok: false, reason: expect.stringContaining('inject 必填') });
+    });
+
+    it('keeps host-managed sources on the single object form', () => {
+      const list = [{ header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] }];
+      expect(validateGhostManifest(withInject(list, 'oidc-token'))).toMatchObject({ ok: false, reason: expect.stringContaining('只能写单个对象') });
+      expect(validateGhostManifest(withInject(list, 'gh-cli'))).toMatchObject({ ok: false, reason: expect.stringContaining('只能写单个对象') });
+    });
+
+    it('resolves each item scope and the union of injected hosts', () => {
+      const networkHosts = ['mcp.example.com', '*.example.org', 'https://local.example.com:8443'];
+      const items = [
+        { header: 'Authorization', format: 'Bearer {value}', hosts: ['mcp.example.com'] },
+        { header: 'X-Key', format: '{value}' },
+      ];
+      expect(ghostSecretInjections(items[0]!)).toEqual([items[0]]);
+      expect(ghostSecretInjectionScope(items[1]!, networkHosts)).toEqual(['mcp.example.com', '*.example.org']);
+      expect(ghostSecretInjectHosts(items, networkHosts)).toEqual(['mcp.example.com', '*.example.org']);
+      expect(ghostSecretExplicitInjectHosts(items)).toEqual(['mcp.example.com']);
     });
   });
 
@@ -2952,4 +3018,28 @@ describe('readme declarations', () => {
       }),
     ).toMatchObject({ ok: false, reason: expect.stringContaining('readme.en') });
   });
+});
+
+it('accepts a bounded global composer pet and preserves other views in legacy manifests', () => {
+  const view = { id: 'pet', title: 'Buddy', resourceUri: 'ui://pet' };
+  const pet = { view: 'pet', width: 48, height: 64 };
+  const manifest = (composerPet: unknown, scope = 'global') => ({
+    schemaVersion: 3, minCindyVersion: '0.1.180', id: 'test-pet', name: 'Buddy', version: '1.0.0', kind: 'chip', entry: 'main.js',
+    mcpApps: { host: { views: [{ ...view, scope }], composerPet }, ui: { resources: [{ uri: view.resourceUri, file: 'pet.html' }], tools: {} } },
+  });
+  expect(validateGhostManifest(manifest(pet)).ok).toBe(true);
+  const menu = [{ id: 'hide', title: 'Hide' }];
+  const hitArea = [{ x: 0, y: 0 }, { x: 48, y: 10 }, { x: 24, y: 48 }];
+  expect(validateGhostManifest(manifest({ ...pet, overhang: 16, hitArea, menu })).ok).toBe(true);
+  for (const patch of [{ overhang: 25 }, { height: 24, overhang: 13 }, { hitArea: [] }, { hitArea, overhang: 17 },
+    { hitArea: [...hitArea, { x: -1, y: 5 }] }, { menu: [...menu, ...menu] }, { menu: [{ id: 'hide', title: ' ' }] }]) {
+    expect(validateGhostManifest(manifest({ ...pet, ...patch })).ok).toBe(false);
+  }
+  expect(validateGhostManifest(manifest(pet, 'task')).ok).toBe(false);
+  for (const patch of [{ width: 97 }, { height: 0 }, { width: 32.5 }, { view: 'unknown' }, { script: 'no' }]) {
+    const invalid = manifest({ ...pet, ...patch });
+    expect(validateGhostManifest(invalid).ok).toBe(false);
+    expect(getPluginHostUi(invalid)?.composerPet).toBeUndefined();
+    expect(getPluginHostUi(invalid)?.views?.[0].id).toBe('pet');
+  }
 });

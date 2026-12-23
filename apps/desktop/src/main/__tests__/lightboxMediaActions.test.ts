@@ -612,6 +612,26 @@ describe('cacheForSession', () => {
       ).cacheForSession({ url: 'xdt-image://s/i.png', sessionId: 'target' }),
     ).rejects.toThrow(/\[INTERNAL\] cache dir gone/);
   });
+
+  it('falls back to percent-decoded local path on missing literal %20 while enforcing isPathAllowed', async () => {
+    const encoded = path.resolve('/tmp/Application%20Support/shot.png');
+    const decoded = path.resolve('/tmp/Application Support/shot.png');
+    const deps = makeDeps({
+      fileExists: vi.fn((p: string) => p === decoded),
+      realpath: vi.fn(async (p: string) => p),
+    });
+    const handlers = createLightboxMediaHandlers(deps);
+    await handlers.openWithDefaultApp({ url: localFileUrl(encoded) });
+    expect(deps.openPath).toHaveBeenCalledWith(decoded);
+
+    const deniedDeps = makeDeps({
+      fileExists: vi.fn((p: string) => p === decoded),
+      isPathAllowed: vi.fn((p: string) => p !== decoded),
+    });
+    await expect(
+      createLightboxMediaHandlers(deniedDeps).openWithDefaultApp({ url: localFileUrl(encoded) }),
+    ).rejects.toThrow(/\[PERMISSION_DENIED\]/);
+  });
 });
 
 const { windows, handlers, ingestPath, ingestBuffer } = vi.hoisted(() => ({

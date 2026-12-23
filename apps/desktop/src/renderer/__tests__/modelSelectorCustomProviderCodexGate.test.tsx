@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
+import { __resetForTest as resetRecent, recordRecentModel } from '../state/recentModels';
+import { __resetForTest as resetFavorites, addModelFavorite } from '../state/modelFavorites';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -19,7 +21,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.pricing.free': '限时免费',
         'newChat.modelSelector.source.disconnected': '已断开',
       };
-      return translations[key] ?? options?.defaultValue ?? key;
+      return translations[key] ?? options?.defaultValue ?? (options?.model && key.includes('upstreamApplication.description') ? key + ' ' + options.model : key);
     },
   }),
 }));
@@ -312,9 +314,19 @@ it('keeps a paid-model cancellation on the current route, then confirms the bill
   }
 });
 
-it.each(['https://apply.example.test/22', undefined])(
-  'shows a supplier-application lock and opens its apply link (%s)',
-  async (applyUrl) => {
+const upstreamGuide = { hint: 'Complete model training', description: 'Review the training guide.\nThen submit the application.' };
+it.each([
+  ['directory', 'https://apply.example.test/22', undefined],
+  ['provider', undefined, undefined],
+  ['recent', 'https://apply.example.test/22', upstreamGuide],
+  ['favorites', 'https://apply.example.test/22', upstreamGuide],
+  ['favorites', undefined, { hint: undefined, description: upstreamGuide.description }],
+  ['current-in-all', 'https://apply.example.test/22', undefined],
+  ['mixed', 'https://apply.example.test/22', undefined],
+  ['legacy', 'https://apply.example.test/22', upstreamGuide],
+] as const)(
+  'shows the application guide in %s (%s)',
+  async (view, applyUrl, customGuide) => {
     const originalHref = window.location.href;
     const openExternal = vi.fn(async () => ({ success: true }));
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
@@ -336,25 +348,72 @@ it.each(['https://apply.example.test/22', undefined])(
           efforts: ['high'],
           defaultEffort: 'high',
           availability: 'requires_payment',
+          upstreamGuide: customGuide,
           upstreamAccess: {
             state: 'requires_application', reason: 'not_listed', ...(applyUrl ? { applyUrl } : {}),
           },
-        }],
+        }, ...(view === 'mixed' ? [{
+          id: 'codex/gpt-5.6', name: 'Available model', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high',
+        }] : [])],
       },
     }];
+    const opensOnlyDescriptionFromFavorites = view === 'favorites' && !applyUrl && Boolean(customGuide?.description);
+    const saved = { providerId: 'byok-pool', modelId: 'codex/gpt-pool', agent: 'codex' as const };
     try {
-      renderSelector({ onModelChange }, true);
+      if (view === 'recent') recordRecentModel(saved);
+      if (view === 'favorites') addModelFavorite(saved);
+      renderSelector({
+        onModelChange,
+        ...(view === 'legacy' ? { unifiedPanel: false } : {}),
+        ...(opensOnlyDescriptionFromFavorites ? { useMorphPopover: true } : {}),
+        ...(view === 'current-in-all' ? { actualRoute: true, modelId: saved.modelId, currentProviderId: saved.providerId } : {}),
+      }, true);
       await openDropdown();
+      const trigger = opensOnlyDescriptionFromFavorites ? screen.getByRole('button', { name: /Select model/ }) : undefined;
+      if (view === 'provider') fireEvent.click(document.querySelector('[data-rail-item="provider:byok-pool"]')!);
+      if (view === 'recent' || view === 'favorites') fireEvent.click(document.querySelector('[data-picker-sub-tab=":' + view + '"]')!);
+      if (view === 'current-in-all') fireEvent.click(document.querySelector('[data-rail-item="all"]')!);
       const option = screen.getByRole('option', { name: /Pool model/ });
-      expect(option.getAttribute('aria-label')).toContain('newChat.modelSelector.upstreamApplication.unlock');
-      expect(within(option).getByText('newChat.modelSelector.upstreamApplication.badge')
-        .closest('[data-payment-required-badge]')).not.toBeNull();
-      expect(within(option).queryByText('newChat.modelSelector.paymentRequired.badge')).toBeNull();
+      const grouped = view === 'directory' || view === 'provider' || view === 'current-in-all' || view === 'legacy';
+      if (view === 'current-in-all') {
+        const providerGroup = screen.getByRole('group', { name: 'Pool' });
+        expect(within(providerGroup).getByRole('option', { name: /Pool model/ })).toBe(option);
+      }
+      if (view === 'mixed') expect(screen.getByRole('option', { name: /Available model/ })).toBeTruthy();
+      const guide = document.querySelector('[data-upstream-application-guide="' + (grouped ? 'group' : 'row') + '"]') as HTMLElement;
+      expect(guide).toBeTruthy();
+      if (customGuide?.hint) expect(within(guide).getByText(customGuide.hint)).toBeTruthy();
+      if (opensOnlyDescriptionFromFavorites) {
+        expect(within(guide).getByText('newChat.modelSelector.upstreamApplication.customHint')).toBeTruthy();
+      }
+      expect(option.querySelector('[data-upstream-application-guide]') !== null).toBe(!grouped);
+      expect(option.querySelector('[data-payment-required-badge]')).toBeNull();
+      const action = within(guide).queryByRole('button', { name: 'newChat.modelSelector.upstreamApplication.action' });
+      if (applyUrl) {
+        expect(action).toBeTruthy();
+        fireEvent.click(action!);
+        expect(openExternal).toHaveBeenCalledExactlyOnceWith(applyUrl);
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        openExternal.mockClear();
+      } else {
+        expect(action).toBeNull();
+      }
       await act(async () => {
-        fireEvent.click(option);
+        if (opensOnlyDescriptionFromFavorites) fireEvent.click(option);
+        else fireEvent.keyDown(option, { key: 'Enter' });
       });
       const dialog = screen.getByRole('alertdialog');
-      expect(within(dialog).getByText('newChat.modelSelector.upstreamApplication.title')).toBeTruthy();
+      expect(within(dialog).getByText('newChat.modelSelector.upstreamApplication.' + (customGuide ? 'customTitle' : 'title'))).toBeTruthy();
+      const description = customGuide?.description
+        ?? 'newChat.modelSelector.upstreamApplication.' + (applyUrl ? 'description' : 'descriptionNoLink') + ' Pool model';
+      expect(dialog.querySelector('[aria-live]')?.textContent ?? dialog.textContent).toContain(description);
+      if (opensOnlyDescriptionFromFavorites) {
+        const dismiss = within(dialog).getByRole('button', { name: 'newChat.modelSelector.upstreamApplication.dismiss' });
+        await waitFor(() => {
+          expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+          expect(document.activeElement).toBe(dismiss);
+        });
+      }
       const buttons = within(dialog).getAllByRole('button').map((button) => button.textContent);
       expect(buttons).toEqual(applyUrl
         ? ['newChat.modelSelector.upstreamApplication.dismiss', 'newChat.modelSelector.upstreamApplication.action']
@@ -371,6 +430,8 @@ it.each(['https://apply.example.test/22', undefined])(
       expect(onModelChange).not.toHaveBeenCalled();
     } finally {
       cleanup();
+      resetRecent();
+      resetFavorites();
       window.history.replaceState(window.history.state, '', originalHref);
     }
   },

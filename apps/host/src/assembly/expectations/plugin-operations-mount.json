@@ -1,0 +1,8 @@
+{
+  "replyChannels": [
+    "ghosts:acknowledge-retirement",
+    "ghosts:handoff-delete",
+    "ghosts:usage-summary",
+    "maker:companion-payload-plugins"
+  ]
+}

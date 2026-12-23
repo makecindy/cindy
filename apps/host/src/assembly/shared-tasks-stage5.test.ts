@@ -23,7 +23,7 @@ function fixture() {
     CREATE TABLE orca_workers (session_id TEXT,team_id TEXT,execution_device_id TEXT,remote_stop_confirmed_at INTEGER);
     CREATE TABLE sessions (id TEXT PRIMARY KEY,title TEXT,status TEXT,source TEXT,archived_at INTEGER,
       side_chat_close_pending INTEGER,snoozed_until INTEGER,snoozed_at INTEGER,updated_at INTEGER,
-      working_dir TEXT,workspace_kind TEXT,remote_host_id TEXT);
+      working_dir TEXT,workspace_kind TEXT,remote_host_id TEXT,orca_remote_lead TEXT,last_turn_inbox_policy TEXT);
     INSERT INTO sessions (id,title,status,source) VALUES ('session','Task','active',NULL);`);
   const db = createDbClientForHandle({ db: sql, drizzle: drizzle(sql, { schema }) });
   const owner = 'alice', deviceId = 'desktop';
@@ -69,7 +69,7 @@ function fixture() {
     interaction: () => undefined, queue: () => undefined, changed() {}, revoke() {}, refreshFailed(error) { throw error; },
   };
   let active: Awaited<ReturnType<typeof startHostSharedTasks>> | undefined;
-  return { resources, sql, state, doc, profile, async start() { return active = await startHostSharedTasks(resources); },
+  return { resources, settings, sql, state, doc, profile, async start() { return active = await startHostSharedTasks(resources); },
     async close() { try { await active?.stop(); } finally { sql.close(); fs.rmSync(profile, { recursive: true, force: true }); } } };
 }
 function otherProcessCanOwn(profile: string) {
@@ -259,6 +259,36 @@ for (const status of ['deleted', 'archived']) {
   }
 }
 
+test('settings write enforces assertCurrent before publish and assertDeliveryCurrent after publish', async () => {
+  const f = fixture();
+  try {
+    const active = await f.start();
+    let writable = true;
+    let deliverable = true;
+    let flipAfterPublish: (() => void) | undefined;
+    f.settings.onDeviceLinkSettingChanged(() => { flipAfterPublish?.(); });
+    const caller: SharedTaskCaller = {
+      ...f.doc,
+      assertCurrent() { if (!writable) throw Error('write-blocked'); },
+      assertDeliveryCurrent() { if (!deliverable) throw Error('delivery-blocked'); },
+    };
+    flipAfterPublish = () => { writable = false; };
+    assert.deepEqual(await active['shared-task:account'](caller, { action: 'settings', guestDelegation: true }), { guestDelegation: true });
+    assert.equal(f.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation, true);
+    writable = true;
+    flipAfterPublish = () => { deliverable = false; };
+    await assert.rejects(active['shared-task:account'](caller, { action: 'settings', guestDelegation: false }), /delivery-blocked/);
+    assert.equal(f.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation === true, false);
+    deliverable = true;
+    flipAfterPublish = () => { writable = false; };
+    await assert.rejects(active['shared-task:account']({
+      ...f.doc,
+      assertCurrent() { if (!writable) throw Error('fallback-blocked'); },
+    }, { action: 'settings', guestDelegation: true }), /fallback-blocked/);
+    assert.equal(f.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation, true);
+  } finally { await f.close(); }
+});
+
 test('stop retries the actual close and holds the exclusive lock until success', async () => {
   const f = fixture();
   try {
@@ -419,4 +449,95 @@ test('shared-task:account close stays inside the session fence while deletion is
     assert.deepEqual(closeAllWhilePaused, { closed: [], failed: [{ sharedTaskId: 'share' }] });
     assert.equal(f.state.calls.some(url => url.endsWith('/share/close')), false);
   } finally { await f.close(); }
+});
+
+test('shared task archive settles a failed revoke on the production timer without repeating the archive',
+  { timeout: 30000 }, async () => {
+    const f = fixture();
+    const retried = Promise.withResolvers<void>();
+    const failures: unknown[] = [];
+    let attempts = 0;
+    let armed = false;
+    f.resources.revoke = id => {
+      if (id !== 'share' || !armed) return;
+      if (++attempts === 1) throw Error('transient revoke failure');
+      retried.resolve();
+    };
+    f.resources.refreshFailed = error => { failures.push(error); retried.reject(error); };
+    try {
+      const active = await f.start();
+      const peer = sharedTaskGuestPeer('share', 'm', 'phone');
+      assert.ok(captureSharedTaskPeer(peer)?.isCurrent());
+      armed = true;
+      await assert.rejects(active.withSessionDeletion(f.doc, 'session', async check => {
+        check();
+        await f.resources.db.tx('sessions.setStatus', {
+          sessionIds: ['session'], status: 'archived', closeSharedTasks: true,
+        });
+      }), /transient revoke failure/);
+      assert.equal(captureSharedTaskPeer(peer), null);
+      assert.equal(f.sql.prepare("SELECT status FROM sessions WHERE id='session'").pluck().get(), 'archived');
+      let follow = 0;
+      const retry = () => active.withSessionDeletion(f.doc, 'session', async check => { check(); follow++; });
+      await assert.rejects(retry(), /already pending/);
+      // real-wait: Keep the process alive until the unref'ed production reconciliation timer retries.
+      const deadline = setTimeout(() => retried.reject(Error('missing archive retry')), 20000);
+      try { await retried.promise; } finally { clearTimeout(deadline); }
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await retry();
+      assert.equal(follow, 1);
+      assert.deepEqual(failures, []);
+      assert.equal(attempts, 2);
+      assert.equal(captureSharedTaskPeer(peer), null);
+      assert.deepEqual(f.sql.prepare("SELECT terminal FROM shared_task_events WHERE kind='local-close'").pluck().all(), [1]);
+    } finally {
+      armed = false;
+      await f.close();
+    }
+  });
+
+test('paused archive recovery keeps the original connection and waits out a hold', async t => {
+  const f = fixture();
+  let held = false;
+  const lease = f.resources.admission;
+  f.resources.admission = { ...lease, assertCurrent() {
+    lease.assertCurrent();
+    if (held) throw Error('profile held');
+  } };
+  let attempts = 0;
+  const errors: unknown[] = [];
+  f.resources.refreshFailed = error => { errors.push(error); };
+  f.resources.revoke = id => {
+    if (id === 'share' && ++attempts === 1) throw Error('blocked revoke');
+  };
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    const active = await f.start();
+    const peer = sharedTaskGuestPeer('share', 'm', 'phone');
+    const original = captureSharedTaskPeer(peer);
+    assert.ok(original && original.isCurrent());
+    await assert.rejects(active.withSessionDeletion(f.doc, 'session', async check => {
+      check();
+      f.sql.exec("UPDATE sessions SET status='archived'");
+    }), /blocked revoke/);
+    const tick = async () => {
+      t.mock.timers.tick(5000);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    };
+    held = true;
+    await tick();
+    assert.equal(errors.length, 1);
+    assert.equal(attempts, 1);
+    assert.equal(original.isCurrent(), false);
+    held = false;
+    await tick();
+    assert.equal(attempts, 2);
+    assert.equal(errors.length, 1);
+    assert.equal(captureSharedTaskPeer(peer), null);
+    f.state.generation++;
+    await assert.rejects(active.withSessionDeletion(f.doc, 'session', async () => assert.fail('old generation')));
+  } finally {
+    held = false;
+    await f.close();
+  }
 });

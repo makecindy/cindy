@@ -22,6 +22,9 @@ const querySession = vi.hoisted(() => vi.fn());
 vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: () => ({ queryOne: querySession }),
 }));
+vi.mock('../../utility-model/oneShotCandidates.js', () => ({
+  requestExplicitUtilityText: () => { throw new Error('Unexpected utility model request'); },
+}));
 
 function gatewayModel(): RealtimeVoiceModel {
   return {
@@ -1129,7 +1132,7 @@ describe('RemoteVoiceCallBridge', () => {
     const chunk = { pcm: new Uint8Array(4800).buffer, done: true };
     const readSpeech = vi.fn<VoiceConversationService['readSpeech']>().mockResolvedValue(chunk);
     let releaseAudio = () => {};
-    if (withAudio) readSpeech.mockResolvedValueOnce({ ...chunk, done: false });
+    if (withAudio) readSpeech.mockResolvedValueOnce({ pcm: new Uint8Array(4801).fill(3).buffer, done: false });
     if (withAudio || resultPendingAtSettlement) {
       readSpeech.mockImplementationOnce(() => new Promise((resolve) => {
         releaseAudio = () => resolve(chunk);
@@ -1230,6 +1233,10 @@ describe('RemoteVoiceCallBridge', () => {
     if (firstAudio) {
       expect(events.filter((event) => event.type === 'realtime-audio-chunk' &&
         event.itemId === firstAudio.itemId)).toEqual([firstAudio]);
+      expect(firstAudio.pcmBase64).toBe(Buffer.alloc(4800, 3).toString('base64'));
+      expect(events.at(-1)).toMatchObject({
+        type: 'realtime-audio-chunk', pcmBase64: Buffer.from(chunk.pcm).toString('base64'), done: true,
+      });
     }
   });
 

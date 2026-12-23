@@ -2,7 +2,10 @@ import {
   HISTORY_VIEW_VERSION, nextHistoryCacheReceipt, type HistoryCacheReceipt,
   historyNeedsGapFill, readHistoryWorkDetails, readContinuousHistoryPage, retainHistoryViewPrefix, isHistoryViewUnavailable, historyWorkSummaries, historyViewLeaves, type HistoryDetailPage, type HistoryMessageSource,
   type HistoryViewItem, type HistoryViewPage, type HistoryWorkPatch, type HistoryWorkReference, type HistoryWorkSummary,
+  historyViewLimit, type HistoryViewLimit,
 } from './historyView.js';
+
+interface HistoryPageResult { receipt?: HistoryCacheReceipt; failure?: unknown }
 
 export interface HistoryWorkDetailState<T extends HistoryMessageSource> {
   messages: readonly T[];
@@ -29,6 +32,7 @@ export interface HistoryViewSnapshot<T extends HistoryMessageSource> {
 export interface HistoryViewTransport<T extends HistoryMessageSource> {
   refreshOnResume?: boolean;
   maxGapPages?: number;
+  maxCollapsedDetailChars?: number;
   publishLatestBeforeGap?: boolean;
   fallbackOnGapError?: boolean;
   page(before?: string): Promise<HistoryViewPage<T>>;
@@ -61,6 +65,8 @@ const EXPANSION_LOOP_RELEASES = 3;
 const HISTORY_GAP_BRIDGE_MAX_RETRIES = 3;
 const HISTORY_GAP_BRIDGE_RETRY_BASE_MS = 800;
 
+export interface HistoryViewFailure { read: 'latest' | 'older'; code: string; reason?: HistoryViewLimit }
+
 export interface HistoryViewDiagnostic {
   source: 'cache' | 'latest' | 'older' | 'details' | 'fallback' | 'reset' | 'failed';
   previousItemCount: number;
@@ -69,8 +75,8 @@ export interface HistoryViewDiagnostic {
   detailMessageCount: number;
   ready: boolean;
   stale: boolean;
-  failure?: { read: 'latest' | 'older'; code: string };
-  gap?: { pages: number; capped: boolean; fallbackOnError: boolean; errorCode?: string };
+  failure?: HistoryViewFailure;
+  gap?: { pages: number; capped: boolean; fallbackOnError: boolean; errorCode?: string; reason?: HistoryViewLimit };
 }
 
 export function historyViewErrorCode(error: unknown): string {
@@ -80,6 +86,11 @@ export function historyViewErrorCode(error: unknown): string {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return /^(?:Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?)?\[([A-Z][A-Z0-9_]{0,63})\]/
     .exec(message)?.[1] ?? 'UNKNOWN';
+}
+
+export function historyViewFailure(read: HistoryViewFailure['read'], error: unknown): HistoryViewFailure {
+  const reason = historyViewLimit(error);
+  return { read, code: historyViewErrorCode(error), ...(reason ? { reason } : {}) };
 }
 
 function workReference(summary: HistoryWorkSummary): HistoryWorkReference {
@@ -147,6 +158,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
   private active = true;
   private networkAvailable = true;
   private pagePromise: Promise<void> | null = null;
+  private pageResult: HistoryPageResult = {};
   private pageOlder = false;
   private pageErrorOlder = false;
   private pageGeneration = 0;
@@ -279,17 +291,39 @@ export class HistoryViewController<T extends HistoryMessageSource> {
   }
 
   refresh(older = false, fresh = false): Promise<void> {
-    if (/UNSUPPORTED_CAPABILITY/.test(String(this.state.error))) return Promise.resolve();
+    return this.requestPage(older, fresh);
+  }
+
+  refreshLatest(fresh = false): Promise<HistoryCacheReceipt | undefined> {
+    let result: HistoryPageResult | undefined;
+    return this.requestPage(false, fresh, (page) => { result = page; }).then(() => result?.receipt);
+  }
+
+  loadOlder(): Promise<unknown | null> {
+    let result: HistoryPageResult | undefined;
+    return this.requestPage(true, false, (page) => { result = page; }, true)
+      .then(() => result?.failure ?? this.state.error);
+  }
+
+  private requestPage(
+    older: boolean, fresh: boolean, capture?: (page: HistoryPageResult) => void, keepLoaded = false,
+  ): Promise<void> {
+    if (/UNSUPPORTED_CAPABILITY/.test(String(this.state.error))) return Promise.resolve(undefined);
     if (this.pagePromise) {
-      if (!fresh && older === this.pageOlder && this.pageGeneration === this.generation) return this.pagePromise;
+      if (!fresh && older === this.pageOlder && this.pageGeneration === this.generation) {
+        capture?.(this.pageResult);
+        return this.pagePromise;
+      }
       const generation = this.generation;
       return this.pagePromise.then(() => {
-        if (this.isActive() && generation === this.generation && (fresh || !this.state.error)) return this.refresh(older);
+        if (this.isActive() && generation === this.generation && (fresh || !this.state.error)) return this.requestPage(older, false, capture, keepLoaded);
       });
     }
     this.pageOlder = older;
     this.pageGeneration = this.generation;
-    const promise = this.readPage(older);
+    this.pageResult = {};
+    capture?.(this.pageResult);
+    const promise = this.readPage(older, this.pageResult, keepLoaded);
     this.pagePromise = promise;
     void promise.finally(() => { if (this.pagePromise === promise) this.pagePromise = null; });
     return promise;
@@ -323,7 +357,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     }
   }
 
-  private downgradeUnavailable(error: unknown): void {
+  private downgradeUnavailable(error: unknown, read: HistoryViewFailure['read']): void {
     this.generation++;
     this.cacheGeneration++;
     this.cancelGapBridge();
@@ -332,7 +366,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
     this.publish({ items: [], details: new Map(), expanded: new Set(), ready: false,
-      nextCursor: null, hasMore: false, loading: false, error }, 'fallback');
+      nextCursor: null, hasMore: false, loading: false, error }, 'fallback', historyViewFailure(read, error));
   }
 
   private mergePriorDetails(
@@ -351,7 +385,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     return copied ?? this.state.details;
   }
 
-  private async readPage(older: boolean): Promise<void> {
+  private async readPage(older: boolean, result: HistoryPageResult, keepLoaded: boolean): Promise<void> {
     if (!this.isActive() || this.state.loading || (older && !this.state.hasMore)) return;
     const generation = this.generation;
     const savedGapForOlder = older ? this.pendingGap : null;
@@ -416,7 +450,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
             },
           });
       }
-      if (!continuous) return;
+      if (!continuous || generation !== this.generation || !this.active) return;
       const previousFirstKey = this.state.items[0]?.key;
       let retained = older ? continuous : retainHistoryViewPrefix(continuous, this.state);
       let restoredPriorDetails: ReadonlyMap<string, HistoryWorkDetailState<T>> | undefined;
@@ -519,14 +553,17 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       if (startGapBridge) {
         void this.runGapBridge(generation);
       }
+      if (!older) result.receipt = readReceipt;
     } catch (error) {
       if (generation === this.generation && this.active) {
-        if (isHistoryViewUnavailable(error)) {
-          this.downgradeUnavailable(error);
+        const read = older ? 'older' : 'latest';
+        const unavailable = isHistoryViewUnavailable(error);
+        result.failure = error;
+        if (unavailable && !keepLoaded) {
+          this.downgradeUnavailable(error, read);
         } else {
           this.pageErrorOlder = older;
-          this.publish({ loading: false, error }, 'failed',
-            { read: older ? 'older' : 'latest', code: historyViewErrorCode(error) });
+          this.publish({ loading: false, ...(unavailable ? {} : { error }) }, 'failed', historyViewFailure(read, error));
           if (older && this.pendingGap) this.scheduleGapRetry(generation, this.pendingGap);
         }
       }
@@ -635,17 +672,15 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         } catch (error) {
           if (this.gapBridgeFetch?.promise === fetchPromise) this.gapBridgeFetch = null;
           if (!isBridgeCurrent()) return;
-          if (isHistoryViewUnavailable(error)) {
-            this.downgradeUnavailable(error);
-            return;
-          }
           pending.failedAttempts += 1;
           const exhausted = pending.failedAttempts >= HISTORY_GAP_BRIDGE_MAX_RETRIES;
+          const reason = historyViewLimit(error);
           const diag: HistoryViewDiagnostic['gap'] = {
             pages: pending.fetchedPages + 1,
             capped: false,
             fallbackOnError: exhausted,
             errorCode: historyViewErrorCode(error),
+            ...(reason ? { reason } : {}),
           };
           if (exhausted) {
             this.commitGapBridge(pending, diag);
@@ -741,12 +776,13 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const summaries = historyWorkSummaries(items);
     const present = new Set(summaries.map(row => row.key));
     const running = new Set(summaries.filter(row => row.isStreaming).map(row => row.key));
+    const maxCollapsedChars = this.transport.maxCollapsedDetailChars ?? 32 * 1024 * 1024;
     let retained = 0;
     for (const [key, detail] of [...details].reverse()) {
       if (!present.has(key)) { details.delete(key); continue; }
       if (expanded.has(key) || running.has(key) || (detail.loading && this.detailRuns.has(key))) continue;
       const size = detailCharacters(detail.messages);
-      if (size >= 1024 * 1024 || retained + size > 32 * 1024 * 1024) details.delete(key);
+      if (size >= 1024 * 1024 || retained + size > maxCollapsedChars) details.delete(key);
       else retained += size;
     }
     return details.size === baseDetails.size ? baseDetails : details;
@@ -887,11 +923,71 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     return token.promise;
   }
 
-  async locate(clientId: string, createdAt: string): Promise<T | null> {
+  async openReadingWindow(
+    before: string,
+    matches: (row: T) => boolean,
+    isCurrent: () => boolean,
+  ): Promise<HistoryViewController<T> | null> {
+    const generation = this.generation;
+    if (!this.isActive() || !isCurrent()) return null;
+    const page = await this.transport.page(before);
+    if (!this.isActive() || generation !== this.generation || !isCurrent()) return null;
+    if (!historyViewLeaves(page.items).some(item => item.type === 'messages' && item.messages.some(matches))) return null;
+    const section = this.createReadingSection();
+    section.publish({ items: page.items, hasMore: page.hasMore, nextCursor: page.nextCursor, ready: true });
+    return section;
+  }
+
+  private createReadingSection(): HistoryViewController<T> {
+    return new HistoryViewController<T>({
+      page: before => this.transport.page(before),
+      details: (ref, after) => this.transport.details(ref, after),
+      expanded: async () => {},
+      refreshOnResume: false,
+    });
+  }
+
+  async appendFollowingPage(before: string, isCurrent: () => boolean): Promise<boolean> {
+    const generation = this.generation;
+    if (!this.isActive() || !isCurrent()) return false;
+    const page = await this.transport.page(before);
+    if (!this.isActive() || generation !== this.generation || !isCurrent()) return false;
+    const previous = this.state.items;
+    const start = previous.findIndex(item => item.key === page.items[0]?.key);
+    if (start < 0) return false;
+    const overlap = previous.slice(start);
+    if (overlap.length >= page.items.length || !overlap.every((item, index) => {
+      const next = page.items[index];
+      if (item.key !== next.key || item.type !== next.type) return false;
+      if (item.type === 'work') return next.type === 'work' && item.summary.revision === next.summary.revision;
+      return next.type === 'messages' && item.messages.length === next.messages.length
+        && item.messages.every((row, i) => row.id === next.messages[i].id);
+    })) return false;
+    this.publish({ items: [...previous.slice(0, start), ...page.items] });
+    return true;
+  }
+
+  async locate(clientId: string, createdAt: string, isCurrent?: () => boolean): Promise<T | null> {
+    if (!isCurrent) return this.locateInSection(clientId, createdAt, () => true);
+    if (this.pagePromise) await this.pagePromise;
+    if (!isCurrent() || !this.isActive() || this.pendingGap) return null;
+    const start = this.state;
+    const current = () => this.state === start && this.isActive() && isCurrent();
+    const section = this.createReadingSection();
+    section.publish({ items: start.items, details: start.details, hasMore: start.hasMore,
+      nextCursor: start.nextCursor, ready: start.ready });
+    const found = await section.locateInSection(clientId, createdAt, current);
+    if (!current() || !found) return null;
+    const { items, details, hasMore, nextCursor } = section.state;
+    this.publish({ items, details, hasMore, nextCursor }, 'older');
+    return found;
+  }
+
+  private async locateInSection(clientId: string, createdAt: string, isCurrent: () => boolean): Promise<T | null> {
     const generation = this.generation;
     const targetMs = Date.parse(createdAt);
     const tried = new Set<string>();
-    while (this.active && generation === this.generation) {
+    while (this.active && generation === this.generation && isCurrent()) {
       for (const item of historyViewLeaves(this.state.items)) {
         if (item.type === 'messages') {
           const found = item.messages.find((row) => row.clientId === clientId);
@@ -900,7 +996,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         const summary = item.type === 'work' ? item.summary : item.deferred;
         if (summary && !tried.has(summary.key) && targetMs >= summary.startedAtMs && targetMs <= summary.endedAtMs) {
           tried.add(summary.key);
-          const current = () => this.active && generation === this.generation
+          const current = () => this.active && generation === this.generation && isCurrent()
             && historyWorkSummaries(this.state.items).some((value) => value.key === summary.key && value.revision === summary.revision
               && value.firstMessageId === summary.firstMessageId && value.lastMessageId === summary.lastMessageId);
           const cached = this.state.details.get(summary.key);

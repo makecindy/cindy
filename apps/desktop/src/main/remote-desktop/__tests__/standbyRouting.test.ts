@@ -1,0 +1,907 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  RemoteDesktopViewerSession,
+  type RemoteDesktopCapabilities,
+} from '@cindy/device-link';
+import { RemoteDesktopController } from '../controller';
+import {
+  createStandbyRemoteDesktopRouter,
+  mergeStandbyCapabilities,
+  type StandbyRemoteDesktopService,
+} from '../standbyRouting';
+
+function createDaemonCaps(
+  overrides: Partial<RemoteDesktopCapabilities> = {},
+): RemoteDesktopCapabilities {
+  return {
+    version: 1,
+    enabled: true,
+    canControl: true,
+    platform: 'darwin',
+    displays: [{ id: '1', name: 'Display 1', width: 1920, height: 1080 }],
+    automaticReconnect: true,
+    connectionTakeover: true,
+    autoControl: true,
+    ...overrides,
+  };
+}
+
+function createEmbeddedHarness(options: {
+  platform?: NodeJS.Platform;
+  screenPermission?: 'granted' | 'missing';
+  liveScreenState?: 'running' | 'off';
+  handoffAlive?: boolean;
+} = {}) {
+  const platform = options.platform ?? 'darwin';
+  const screenPermission = options.screenPermission ?? 'granted';
+  const liveScreenState = options.liveScreenState ?? 'running';
+  const handoffAlive = options.handoffAlive ?? true;
+  const lockScreen = vi.fn(async () => {});
+  const liveClose = vi.fn();
+  const handoffEnded = vi.fn();
+  const openDeferred: { resolve?: () => void; entered?: () => void } = {};
+  let holdLiveOpen = false;
+  const listedScreen = {
+    plugin: 'sim',
+    pluginName: 'Simulator',
+    id: 'UDID-1',
+    name: 'iPhone 16',
+    platform: 'ios' as const,
+    state: liveScreenState,
+    taskIds: [] as string[],
+  };
+  const controller = new RemoteDesktopController({
+    authorized: () => true,
+    capabilities: async () => ({
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform,
+      displays: [{ id: '1', name: 'Display 1', width: 1920, height: 1080 }],
+      permissions: { screenRecording: screenPermission, accessibility: 'granted' },
+    }),
+    permissions: async () => ({
+      screenRecording: screenPermission,
+      accessibility: 'granted',
+    }),
+    ...(platform === 'darwin'
+      ? {
+          handoffWindow: async (requestId: string) =>
+            handoffAlive
+              ? {
+                  requestId,
+                  windowId: 42,
+                  pid: 100,
+                  app: 'Safari',
+                  title: 'Sign in',
+                  displayId: '1',
+                  width: 800,
+                  height: 600,
+                }
+              : null,
+          handoffEnded,
+        }
+      : {}),
+    liveScreens: {
+      list: async () => [listedScreen],
+      open: async (plugin, id) => {
+        if (holdLiveOpen) {
+          openDeferred.entered?.();
+          await new Promise<void>((resolve) => {
+            openDeferred.resolve = resolve;
+          });
+        }
+        return {
+          screen: {
+            plugin,
+            id,
+            name: listedScreen.name,
+            platform: 'ios' as const,
+            cornerRadius: 0,
+            maxTouches: 5,
+            keyboard: true,
+            buttons: [],
+          },
+          width: 390,
+          height: 844,
+          shape: () => ({ width: 390, height: 844 }),
+          watchShape: () => () => {},
+        };
+      },
+      close: liveClose,
+    },
+    frame: async () => null,
+    startInput: async () => {},
+    input: () => {},
+    stopInput: () => {},
+    offer: async () => 'answer',
+    ice: async () => ({ attemptId: 'a1', candidates: [], complete: true, next: 0 }),
+    stopVideo: () => {},
+    lockScreen,
+    changed: () => {},
+  });
+  return {
+    controller,
+    lockScreen,
+    liveClose,
+    handoffEnded,
+    listedScreen,
+    holdNextLiveOpen() {
+      holdLiveOpen = true;
+      return new Promise<void>((resolve) => {
+        openDeferred.entered = resolve;
+      });
+    },
+    releaseLiveOpen() {
+      holdLiveOpen = false;
+      openDeferred.resolve?.();
+    },
+  };
+}
+
+function createStandbyHarness(options: {
+  platform?: NodeJS.Platform;
+  screenPermission?: 'granted' | 'missing';
+  liveScreenState?: 'running' | 'off';
+  handoffAlive?: boolean;
+  daemonActive?: { lease: string; peer: string } | null;
+  daemonCaps?: RemoteDesktopCapabilities;
+  daemonPermissions?: { capture: boolean; control: boolean };
+  standbyConnected?: boolean;
+} = {}) {
+  const platform = options.platform ?? 'darwin';
+  const embedded = createEmbeddedHarness(options);
+  let daemonActive = options.daemonActive ?? null;
+  let daemonLiveStatus: { lease: string; peer: string } | null = options.daemonActive ?? null;
+  let standbyConnected = options.standbyConnected ?? true;
+  let daemonStartSeq = 0;
+  let clock = 10_000;
+  const revokedPeers = new Set<string>();
+  const overlaySync = vi.fn();
+  const preflightDeferred: { resolve?: () => void; entered?: () => void } = {};
+  let holdScreenPreflight = false;
+  const daemonStartDeferred: { resolve?: () => void; entered?: () => void } = {};
+  let daemonStartEnteredPromise: Promise<void> | null = null;
+  let holdDaemonStart = false;
+  const desktopPermissions = vi.fn(async () => options.daemonPermissions ?? { capture: true, control: true });
+  const fetchStatus = vi.fn(async () => ({ activeRemoteDesktop: daemonLiveStatus }));
+  const daemonCaps = options.daemonCaps ?? createDaemonCaps({ platform });
+  const requestDesktop = vi.fn(async (peer: string, req: unknown) => {
+    const body = req as { op?: string; lease?: string };
+    if (body.op === 'capabilities') return daemonCaps;
+    if (body.op === 'start') {
+      if (holdDaemonStart) {
+        daemonStartDeferred.entered?.();
+        await new Promise<void>((resolve) => {
+          daemonStartDeferred.resolve = resolve;
+        });
+      }
+      daemonStartSeq += 1;
+      const lease = `daemon-lease-${daemonStartSeq}`;
+      daemonLiveStatus = { lease, peer };
+      return {
+        lease,
+        display: daemonCaps.displays[0] ?? { id: '1', name: 'Display 1', width: 1920, height: 1080 },
+        controlling: false,
+      };
+    }
+    if (body.op === 'stop') {
+      if (daemonActive?.lease === body.lease) daemonActive = null;
+      if (daemonLiveStatus?.lease === body.lease) daemonLiveStatus = null;
+      return { ok: true };
+    }
+    return { ok: true, peer };
+  });
+  const service: StandbyRemoteDesktopService = {
+    get isDesktopStandby() {
+      return standbyConnected;
+    },
+    get currentRemoteDesktop() {
+      return daemonActive;
+    },
+    desktopPermissions,
+    requestDesktop,
+    fetchStatus,
+  };
+  const router = createStandbyRemoteDesktopRouter({
+    platform: () => platform,
+    isAuthorized: (peer) => !revokedPeers.has(peer),
+    getStandbyService: () => service,
+    hasEmbeddedState: () => Boolean(embedded.controller.state),
+    embeddedPeer: () => embedded.controller.state?.peer ?? null,
+    hasEmbeddedLease: (lease) => embedded.controller.hasLease(lease),
+    requestEmbedded: (peer, value, source) => embedded.controller.request(peer, value, source),
+    stopEmbeddedForTakeover: async () => {
+      await embedded.controller.stop(undefined, false, 'takeover');
+    },
+    stopEmbeddedForCancel: async (peer) => {
+      await embedded.controller.stop(peer, false, 'peer-closed');
+    },
+    preflightHandoff: async (requestId) => {
+      if (platform !== 'darwin') throw new Error('DESKTOP_HANDOFF_UNAVAILABLE');
+      if (!options.handoffAlive && options.handoffAlive !== undefined) {
+        throw new Error('DESKTOP_HANDOFF_ENDED');
+      }
+      if (!requestId) throw new Error('DESKTOP_HANDOFF_ENDED');
+      if ((options.screenPermission ?? 'granted') !== 'granted') {
+        throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+      }
+    },
+    preflightScreen: async (target) => {
+      if (holdScreenPreflight) {
+        preflightDeferred.entered?.();
+        await new Promise<void>((resolve) => {
+          preflightDeferred.resolve = resolve;
+        });
+      }
+      if (target.plugin !== embedded.listedScreen.plugin || target.id !== embedded.listedScreen.id) {
+        throw new Error('DESKTOP_SCREEN_NOT_FOUND');
+      }
+      if (embedded.listedScreen.state !== 'running') {
+        throw new Error('DESKTOP_SCREEN_NOT_RUNNING');
+      }
+    },
+    onOverlaySync: overlaySync,
+    now: () => clock,
+  });
+  return {
+    embedded,
+    service,
+    route: router.route,
+    cancel: router.cancel,
+    desktopPermissions,
+    requestDesktop,
+    fetchStatus,
+    overlaySync,
+    revokePeer(peer: string) {
+      revokedPeers.add(peer);
+    },
+    setStandbyConnected(next: boolean) {
+      standbyConnected = next;
+    },
+    setDaemonActive(next: { lease: string; peer: string } | null) {
+      daemonActive = next;
+      daemonLiveStatus = next;
+    },
+    setDaemonLiveStatus(next: { lease: string; peer: string } | null) {
+      daemonLiveStatus = next;
+    },
+    holdNextScreenPreflight() {
+      holdScreenPreflight = true;
+      return new Promise<void>((resolve) => {
+        preflightDeferred.entered = resolve;
+      });
+    },
+    releaseScreenPreflight() {
+      holdScreenPreflight = false;
+      preflightDeferred.resolve?.();
+    },
+    holdNextDaemonStart() {
+      holdDaemonStart = true;
+      daemonStartEnteredPromise = new Promise<void>((resolve) => {
+        daemonStartDeferred.entered = resolve;
+      });
+      return daemonStartEnteredPromise;
+    },
+    releaseDaemonStart() {
+      holdDaemonStart = false;
+      daemonStartDeferred.resolve?.();
+    },
+    advanceClock(ms: number) {
+      clock += ms;
+    },
+  };
+}
+
+describe('standby remote desktop routing', () => {
+  it('merges handoffWindow and liveScreens only on enabled v1 capabilities', () => {
+    expect(mergeStandbyCapabilities(createDaemonCaps({ platform: 'darwin' }), 'darwin')).toMatchObject({
+      handoffWindow: true,
+      liveScreens: true,
+    });
+    const linuxCaps = mergeStandbyCapabilities(createDaemonCaps({ platform: 'linux' }), 'linux') as RemoteDesktopCapabilities;
+    expect(linuxCaps.liveScreens).toBe(true);
+    expect(linuxCaps.handoffWindow).toBeUndefined();
+    const disabledCaps = mergeStandbyCapabilities(
+      createDaemonCaps({ enabled: false }),
+      'darwin',
+    ) as RemoteDesktopCapabilities;
+    expect(disabledCaps.handoffWindow).toBeUndefined();
+    expect(disabledCaps.liveScreens).toBeUndefined();
+  });
+
+  it('connects Input Handoff end-to-end through RemoteDesktopViewerSession while standby daemon is ready', async () => {
+    const h = createStandbyHarness({ platform: 'darwin' });
+    const viewer = new RemoteDesktopViewerSession(
+      <T,>(req: unknown) => h.route('phone', req, 'relay') as Promise<T>,
+    );
+    const connected = await viewer.connect({
+      handoff: 'handoff-1',
+      isCurrent: () => true,
+    });
+    expect(connected.caps.handoffWindow).toBe(true);
+    expect(connected.lease.window).toEqual({ app: 'Safari', title: 'Sign in' });
+    expect(h.requestDesktop).toHaveBeenCalledTimes(1);
+    expect(h.requestDesktop).toHaveBeenCalledWith('phone', { op: 'capabilities' });
+    expect(h.embedded.controller.state?.peer).toBe('phone');
+  });
+
+  it('connects plugin Live Screens end-to-end even when main app lacks macOS screen recording permission', async () => {
+    const h = createStandbyHarness({ platform: 'darwin', screenPermission: 'missing' });
+    await expect(h.route('phone', { op: 'screens' }, 'relay')).resolves.toEqual({
+      screens: [h.embedded.listedScreen],
+    });
+    expect(h.requestDesktop).not.toHaveBeenCalled();
+
+    const viewer = new RemoteDesktopViewerSession(
+      <T,>(req: unknown) => h.route('phone', req, 'relay') as Promise<T>,
+    );
+    const connected = await viewer.connect({
+      screen: { plugin: 'sim', id: 'UDID-1' },
+      isCurrent: () => true,
+    });
+    expect(connected.caps.liveScreens).toBe(true);
+    expect(connected.lease.screen).toMatchObject({ plugin: 'sim', id: 'UDID-1', name: 'iPhone 16' });
+    expect(h.requestDesktop).toHaveBeenCalledTimes(1);
+    expect(h.requestDesktop).toHaveBeenCalledWith('phone', { op: 'capabilities' });
+
+    const capsWhileLive = (await h.route('tablet', { op: 'capabilities' }, 'relay')) as RemoteDesktopCapabilities;
+    expect(capsWhileLive.liveScreens).toBe(true);
+    expect(capsWhileLive.handoffWindow).toBe(true);
+    expect(h.requestDesktop).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps permissions and non-darwin handoff rejection on embedded controller', async () => {
+    const h = createStandbyHarness({ platform: 'linux' });
+    await expect(h.route('phone', { op: 'permissions', action: 'check' }, 'relay')).resolves.toEqual({
+      screenRecording: 'granted',
+      accessibility: 'granted',
+    });
+    await expect(
+      h.route('phone', { op: 'start', displayId: '1', handoff: 'req-1' }, 'relay'),
+    ).rejects.toThrow('DESKTOP_HANDOFF_UNAVAILABLE');
+    expect(h.requestDesktop).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed start and permissions payloads before probing daemon permissions', async () => {
+    const h = createStandbyHarness({ platform: 'darwin' });
+    const invalidCases: Array<[unknown, string]> = [
+      [{ op: 'start', displayId: '1', handoff: '' }, 'INVALID_REQUEST'],
+      [{ op: 'start', displayId: '1', handoff: 'bad space' }, 'INVALID_REQUEST'],
+      [{ op: 'start', displayId: '1', screen: null }, 'INVALID_REQUEST'],
+      [{ op: 'start', displayId: '1', screen: {} }, 'INVALID_REQUEST'],
+      [{ op: 'start', displayId: '1', handoff: 'h1', screen: { plugin: 'sim', id: 'UDID-1' } }, 'INVALID_REQUEST'],
+      [{ op: 'start', handoff: 'h1' }, 'INVALID_LEASE'],
+      [{ op: 'permissions', action: 'read' }, 'INVALID_LEASE'],
+    ];
+    for (const [payload, expectedError] of invalidCases) {
+      await expect(h.route('phone', payload, 'relay')).rejects.toThrow(expectedError);
+    }
+    expect(h.desktopPermissions).not.toHaveBeenCalled();
+    expect(h.requestDesktop).not.toHaveBeenCalled();
+  });
+
+  it('enforces mutual exclusion, takeover without locking, and blocks auto-resume of displaced daemon peer', async () => {
+    const h = createStandbyHarness({
+      platform: 'darwin',
+      daemonActive: { lease: 'daemon-active-1', peer: 'viewer-a' },
+    });
+    await expect(h.route('viewer-b', { op: 'screens' }, 'relay')).resolves.toEqual({
+      screens: [h.embedded.listedScreen],
+    });
+    await expect(
+      h.route('viewer-b', { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } }, 'relay'),
+    ).rejects.toThrow('DESKTOP_BUSY');
+    expect(h.requestDesktop).not.toHaveBeenCalled();
+
+    const started = (await h.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    )) as { lease: string };
+    expect(started.lease).toBeTruthy();
+    expect(h.requestDesktop).toHaveBeenCalledWith('viewer-a', { op: 'stop', lease: 'daemon-active-1' });
+    expect(h.overlaySync).toHaveBeenCalled();
+    await expect(
+      h.route('viewer-a', { op: 'heartbeat', lease: 'daemon-active-1' }, 'relay'),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+
+    await h.route('viewer-b', { op: 'stop', lease: started.lease }, 'relay');
+    await expect(
+      h.route('viewer-a', { op: 'start', displayId: '1', resume: true }, 'relay'),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+    await expect(
+      h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay'),
+    ).resolves.toMatchObject({ lease: 'daemon-lease-1' });
+  });
+
+  it('prefers newly issued daemon lease over stale bridge snapshot during takeover', async () => {
+    const h = createStandbyHarness({
+      platform: 'darwin',
+      daemonActive: { lease: 'daemon-old', peer: 'viewer-a' },
+    });
+    const replaced = (await h.route(
+      'viewer-b',
+      { op: 'start', displayId: '1', takeover: true },
+      'relay',
+    )) as { lease: string };
+    expect(replaced.lease).toBe('daemon-lease-1');
+
+    h.requestDesktop.mockClear();
+    await h.route(
+      'viewer-c',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    expect(h.requestDesktop).toHaveBeenCalledWith('viewer-b', { op: 'stop', lease: 'daemon-lease-1' });
+    expect(h.requestDesktop).not.toHaveBeenCalledWith('viewer-a', { op: 'stop', lease: 'daemon-old' });
+  });
+
+  it('cancels pending takeover if requesting peer disconnects during preflight without evicting daemon', async () => {
+    const h = createStandbyHarness({
+      platform: 'darwin',
+      daemonActive: { lease: 'daemon-active-1', peer: 'viewer-a' },
+    });
+    const entered = h.holdNextScreenPreflight();
+    const pending = h.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    await entered;
+    h.cancel('viewer-b');
+    h.releaseScreenPreflight();
+    await expect(pending).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(h.requestDesktop).not.toHaveBeenCalled();
+    expect(h.service.currentRemoteDesktop).toEqual({ lease: 'daemon-active-1', peer: 'viewer-a' });
+    expect(h.embedded.controller.state).toBeNull();
+  });
+
+  it('keeps active daemon session alive when takeover preflight fails', async () => {
+    const h = createStandbyHarness({
+      platform: 'darwin',
+      daemonActive: { lease: 'daemon-active-1', peer: 'viewer-a' },
+      screenPermission: 'missing',
+      liveScreenState: 'off',
+    });
+    await expect(
+      h.route('viewer-b', { op: 'start', displayId: '1', takeover: true, handoff: 'req-1' }, 'relay'),
+    ).rejects.toThrow('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+    await expect(
+      h.route('viewer-b', { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } }, 'relay'),
+    ).rejects.toThrow('DESKTOP_SCREEN_NOT_RUNNING');
+    expect(h.requestDesktop).not.toHaveBeenCalled();
+    expect(h.service.currentRemoteDesktop).toEqual({ lease: 'daemon-active-1', peer: 'viewer-a' });
+  });
+
+  it('hands normal desktop takeover from embedded live screen back to standby daemon and blocks evicted auto-resume', async () => {
+    const h = createStandbyHarness({ platform: 'darwin', screenPermission: 'missing' });
+    const liveLease = (await h.route(
+      'viewer-a',
+      { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    )) as { lease: string };
+
+    await expect(
+      h.route('viewer-b', { op: 'start', displayId: '1' }, 'relay'),
+    ).rejects.toThrow('DESKTOP_BUSY');
+
+    await expect(
+      h.route('viewer-b', { op: 'start', displayId: 'missing-display', takeover: true }, 'relay'),
+    ).rejects.toThrow('DESKTOP_DISPLAY_MISSING');
+    expect(h.embedded.controller.hasLease(liveLease.lease)).toBe(true);
+
+    const daemonLease = (await h.route(
+      'viewer-b',
+      { op: 'start', displayId: '1', takeover: true },
+      'relay',
+    )) as { lease: string };
+    expect(daemonLease.lease).toBe('daemon-lease-1');
+    expect(h.embedded.controller.state).toBeNull();
+    expect(h.embedded.lockScreen).not.toHaveBeenCalled();
+    expect(h.embedded.liveClose).toHaveBeenCalledOnce();
+
+    await expect(
+      h.route('viewer-a', { op: 'heartbeat', lease: liveLease.lease }, 'relay'),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+    expect(h.requestDesktop).not.toHaveBeenCalledWith('viewer-a', { op: 'heartbeat', lease: liveLease.lease });
+
+    await h.route('viewer-b', { op: 'stop', lease: daemonLease.lease }, 'relay');
+    await expect(
+      h.route('viewer-a', { op: 'start', displayId: 'live-screen', resume: true, screen: { plugin: 'sim', id: 'UDID-1' } }, 'relay'),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+    await expect(
+      h.route('viewer-a', { op: 'start', displayId: '1', resume: true }, 'relay'),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+  });
+
+  it('keeps takeover of an active normal embedded desktop session on embedded controller consistent with advertised capabilities', async () => {
+    const h = createStandbyHarness({ platform: 'darwin', standbyConnected: false });
+    const first = (await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay')) as { lease: string };
+    expect(h.embedded.controller.hasLease(first.lease)).toBe(true);
+
+    h.setStandbyConnected(true);
+    await h.route('viewer-b', { op: 'capabilities' }, 'relay');
+    expect(h.requestDesktop).not.toHaveBeenCalled();
+
+    const second = (await h.route(
+      'viewer-b',
+      { op: 'start', displayId: '1', takeover: true },
+      'relay',
+    )) as { lease: string };
+    expect(h.embedded.controller.hasLease(second.lease)).toBe(true);
+    expect(h.requestDesktop).not.toHaveBeenCalled();
+  });
+
+  it('serializes concurrent starts while embedded open is in flight and guards WS lag after daemon start', async () => {
+    const h = createStandbyHarness({ platform: 'darwin' });
+    const entered = h.embedded.holdNextLiveOpen();
+    const first = h.route(
+      'viewer-a',
+      { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    await entered;
+    const second = h.route('viewer-b', { op: 'start', displayId: '1' }, 'relay');
+    expect(h.requestDesktop).not.toHaveBeenCalled();
+    h.embedded.releaseLiveOpen();
+    await expect(first).resolves.toMatchObject({ screen: { plugin: 'sim', id: 'UDID-1' } });
+    await expect(second).rejects.toThrow('DESKTOP_BUSY');
+
+    const firstLease = (await first) as { lease: string };
+    await h.route('viewer-a', { op: 'stop', lease: firstLease.lease }, 'relay');
+
+    await expect(
+      h.route('viewer-b', { op: 'start', displayId: '1' }, 'relay'),
+    ).resolves.toMatchObject({ lease: 'daemon-lease-1' });
+    await expect(
+      h.route('viewer-c', { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } }, 'relay'),
+    ).rejects.toThrow('DESKTOP_BUSY');
+
+    await h.route('viewer-b', { op: 'stop', lease: 'daemon-lease-1' }, 'relay');
+    await expect(
+      h.route('viewer-c', { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } }, 'relay'),
+    ).resolves.toMatchObject({ screen: { plugin: 'sim', id: 'UDID-1' } });
+  });
+
+  it('releases a newly issued daemon lease if requesting peer cancels while daemon start is in flight', async () => {
+    const h = createStandbyHarness({ platform: 'darwin' });
+    const entered = h.holdNextDaemonStart();
+    const pending = h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
+    await entered;
+    h.cancel('viewer-a');
+    h.releaseDaemonStart();
+    await expect(pending).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(h.requestDesktop).toHaveBeenCalledWith('viewer-a', { op: 'stop', lease: 'daemon-lease-1' });
+  });
+
+  it('keeps cancelled daemon lease tracked for reconciliation if stop cleanup fails', async () => {
+    const h = createStandbyHarness({ platform: 'darwin' });
+    const entered = h.holdNextDaemonStart();
+    const pending = h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
+    await entered;
+    h.requestDesktop.mockImplementationOnce(async () => {
+      throw new Error('REMOTE_DAEMON_UNAVAILABLE');
+    });
+    h.cancel('viewer-a');
+    h.releaseDaemonStart();
+    await expect(pending).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    await expect(
+      h.route('viewer-b', { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } }, 'relay'),
+    ).rejects.toThrow('DESKTOP_BUSY');
+  });
+
+  it('reconciles expired pending daemon lease and stale previous bridge snapshot via fetchStatus before embedded start', async () => {
+    const h = createStandbyHarness({
+      platform: 'darwin',
+      daemonActive: { lease: 'daemon-old', peer: 'viewer-old' },
+    });
+    await expect(
+      h.route('viewer-a', { op: 'start', displayId: '1', takeover: true }, 'relay'),
+    ).resolves.toMatchObject({
+      lease: 'daemon-lease-1',
+    });
+    h.advanceClock(3_000);
+    await expect(
+      h.route('viewer-b', { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } }, 'relay'),
+    ).rejects.toThrow('DESKTOP_BUSY');
+    expect(h.fetchStatus).toHaveBeenCalledTimes(1);
+
+    h.requestDesktop.mockClear();
+    await h.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    expect(h.requestDesktop).toHaveBeenCalledWith('viewer-a', { op: 'stop', lease: 'daemon-lease-1' });
+    expect(h.requestDesktop).not.toHaveBeenCalledWith('viewer-old', { op: 'stop', lease: 'daemon-old' });
+
+    const embeddedLease = h.embedded.controller.state ? 'active' : 'none';
+    expect(embeddedLease).toBe('active');
+    await h.embedded.controller.stop(undefined, false, 'user-stop');
+    h.setDaemonActive(null);
+    await h.route('viewer-c', { op: 'start', displayId: '1' }, 'relay');
+    h.setDaemonLiveStatus(null);
+    h.advanceClock(3_000);
+    await expect(
+      h.route('viewer-d', { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } }, 'relay'),
+    ).resolves.toMatchObject({ screen: { plugin: 'sim', id: 'UDID-1' } });
+  });
+
+  it('tracks multi-hop daemon takeovers behind a stale bridge snapshot and immediately clears stopped daemon leases', async () => {
+    const h = createStandbyHarness({
+      platform: 'darwin',
+      daemonActive: { lease: 'daemon-a', peer: 'viewer-a' },
+    });
+    const b = (await h.route('viewer-b', { op: 'start', displayId: '1', takeover: true }, 'relay')) as { lease: string };
+    const c = (await h.route('viewer-c', { op: 'start', displayId: '1', takeover: true }, 'relay')) as { lease: string };
+    expect(b.lease).toBe('daemon-lease-1');
+    expect(c.lease).toBe('daemon-lease-2');
+
+    h.requestDesktop.mockClear();
+    await h.route(
+      'viewer-d',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    expect(h.requestDesktop).toHaveBeenCalledWith('viewer-c', { op: 'stop', lease: 'daemon-lease-2' });
+    expect(h.requestDesktop).not.toHaveBeenCalledWith('viewer-a', { op: 'stop', lease: 'daemon-a' });
+
+    await h.embedded.controller.stop(undefined, false, 'user-stop');
+    const fresh = (await h.route('viewer-e', { op: 'start', displayId: '1' }, 'relay')) as { lease: string };
+    h.setDaemonActive({ lease: fresh.lease, peer: 'viewer-e' });
+    const origImpl = h.requestDesktop.getMockImplementation();
+    h.requestDesktop.mockImplementationOnce(async () => ({ ok: true }));
+    await h.route('viewer-e', { op: 'stop', lease: fresh.lease }, 'relay');
+    if (origImpl) h.requestDesktop.mockImplementation(origImpl);
+    expect(h.service.currentRemoteDesktop).toEqual({ lease: fresh.lease, peer: 'viewer-e' });
+    await expect(
+      h.route('viewer-f', { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } }, 'relay'),
+    ).resolves.toMatchObject({ screen: { plugin: 'sim', id: 'UDID-1' } });
+  });
+
+  it('bounds stalled fetchStatus reconciliation so the start gate never wedges', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createStandbyHarness({ platform: 'darwin' });
+      await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
+      h.advanceClock(3_000);
+      h.fetchStatus.mockImplementationOnce(() => new Promise(() => {}));
+      const blocked = h.route(
+        'viewer-b',
+        { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } },
+        'relay',
+      );
+      const rejection = expect(blocked).rejects.toThrow('DESKTOP_BUSY');
+      await vi.advanceTimersByTimeAsync(2_000);
+      await rejection;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never falls back to embedded for an ordinary start while an unresolved daemon lease remains pending', async () => {
+    const h = createStandbyHarness({ platform: 'darwin' });
+    await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
+    h.advanceClock(3_000);
+    h.fetchStatus.mockRejectedValueOnce(new Error('REMOTE_DAEMON_UNAVAILABLE'));
+    h.desktopPermissions.mockRejectedValueOnce(new Error('REMOTE_DAEMON_UNAVAILABLE'));
+    h.requestDesktop.mockRejectedValueOnce(new Error('DESKTOP_BUSY'));
+    await expect(h.route('viewer-b', { op: 'start', displayId: '1' }, 'relay')).rejects.toThrow('DESKTOP_BUSY');
+    expect(h.embedded.controller.state).toBeNull();
+  });
+
+  it('refuses embedded takeover when stopping a stale daemon lease returns DESKTOP_LEASE_EXPIRED while another daemon lease is active', async () => {
+    const h = createStandbyHarness({
+      platform: 'darwin',
+      daemonActive: { lease: 'daemon-stale', peer: 'viewer-a' },
+    });
+    h.setDaemonLiveStatus({ lease: 'daemon-real', peer: 'viewer-real' });
+    h.requestDesktop.mockRejectedValueOnce(new Error('DESKTOP_LEASE_EXPIRED'));
+    await expect(
+      h.route(
+        'viewer-b',
+        { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+        'relay',
+      ),
+    ).rejects.toThrow('DESKTOP_BUSY');
+    expect(h.embedded.controller.state).toBeNull();
+    expect(h.fetchStatus).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('protected standby startup', () => {
+  const start = { op: 'start', displayId: '1', control: true, privacyScreenOnStart: true };
+  const caps = createDaemonCaps({ platform: 'win32', privacyScreen: true, privacyScreenOnStart: true });
+
+  it.each([{ privacyScreenOnStart: undefined }, { canControl: false }, { platform: 'linux' },
+    { privacyScreen: false }, { enabled: false }])('rejects a stale or unsupported bridge %o', async invalid => {
+    const h = createStandbyHarness({ platform: 'win32', daemonCaps: { ...caps, ...invalid } });
+    expect(await h.route('phone', { op: 'capabilities' })).not.toHaveProperty('privacyScreenOnStart', true);
+    await expect(h.route('phone', start)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(h.requestDesktop.mock.calls.every(([, req]) => (req as { op: string }).op === 'capabilities')).toBe(true);
+  });
+
+  it('ends an unconfirmed daemon lease instead of delivering a view-only session', async () => {
+    const h = createStandbyHarness({ platform: 'win32', daemonCaps: caps });
+    await expect(h.route('phone', start)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(h.requestDesktop).toHaveBeenLastCalledWith('phone', { op: 'stop', lease: 'daemon-lease-1' });
+  });
+});
+
+describe('multi-display standby routing', () => {
+  it('preserves coexisting same-peer daemon leases and stops every lease on takeover', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const first = (await h.route('viewer-a', { op: 'start', displayId: '1', multiDisplay: true }, 'relay')) as { lease: string };
+    const second = (await h.route('viewer-a', { op: 'start', displayId: '2', multiDisplay: true }, 'relay')) as { lease: string };
+    expect(first.lease).not.toBe(second.lease);
+    h.setDaemonActive({ lease: first.lease, peer: 'viewer-a', leases: [first.lease, second.lease] } as never);
+
+    await h.route('viewer-a', { op: 'heartbeat', lease: first.lease }, 'relay');
+    await h.route('viewer-a', { op: 'heartbeat', lease: second.lease }, 'relay');
+
+    await h.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    const stoppedLeases = h.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedLeases).toEqual(expect.arrayContaining([first.lease, second.lease]));
+  });
+
+  it('invalidates queued multi-display starts when cancel is invoked before they run', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const entered = h.holdNextDaemonStart();
+    const first = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    );
+    await entered;
+    const queued = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    );
+
+    h.cancel();
+    h.releaseDaemonStart();
+
+    await expect(first).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    await expect(queued).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    const startedDisplays = h.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'start')
+      .map(([, req]) => (req as { displayId?: string }).displayId);
+    expect(startedDisplays).toEqual(['1']);
+  });
+
+  it('reconciles via fetchStatus when a pending same-peer lease is missing from the stale bridge summary', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const first = (await h.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    h.setDaemonActive({ lease: first.lease, peer: 'viewer-a', leases: [first.lease] } as never);
+
+    const second = (await h.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    expect(second.lease).not.toBe(first.lease);
+    h.setDaemonLiveStatus({ lease: second.lease, peer: 'viewer-a', leases: [second.lease] } as never);
+
+    h.requestDesktop.mockClear();
+    h.fetchStatus.mockClear();
+
+    await h.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    expect(h.fetchStatus).toHaveBeenCalledTimes(1);
+    const stoppedLeases = h.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedLeases).toEqual([second.lease]);
+  });
+
+  it('rejects non-queued or cross-peer starts in the queue handoff gap without failing queued multi-display starts', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const entered = h.holdNextDaemonStart();
+    const first = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    ) as Promise<{ lease: string }>;
+    await entered;
+    const queued = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    ) as Promise<{ lease: string }>;
+
+    let gapNonQueued!: Promise<unknown>;
+    let gapCrossPeer!: Promise<unknown>;
+    const observedGap = first.then(() => {
+      gapNonQueued = h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
+      gapCrossPeer = h.route(
+        'viewer-b',
+        { op: 'start', displayId: '1', multiDisplay: true },
+        'relay',
+      );
+    });
+
+    h.releaseDaemonStart();
+    const firstLease = await first;
+    await observedGap;
+    await expect(gapNonQueued).rejects.toThrow('DESKTOP_BUSY');
+    await expect(gapCrossPeer).rejects.toThrow('DESKTOP_BUSY');
+    const secondLease = await queued;
+    expect(firstLease.lease).toBe('daemon-lease-1');
+    expect(secondLease.lease).toBe('daemon-lease-2');
+  });
+
+  it('tracks all consecutive multiDisplay daemon leases in pendingDaemonSession before bridge updates for takeover and partial stop', async () => {
+    const h1 = createStandbyHarness({ platform: 'win32' });
+    const first = (await h1.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    const second = (await h1.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    expect(h1.service.currentRemoteDesktop).toBeNull();
+
+    h1.requestDesktop.mockClear();
+    await h1.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    const stoppedOnTakeover = h1.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedOnTakeover).toEqual(expect.arrayContaining([first.lease, second.lease]));
+
+    const h2 = createStandbyHarness({ platform: 'win32' });
+    const leaseA = (await h2.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    const leaseB = (await h2.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    )) as { lease: string };
+    expect(h2.service.currentRemoteDesktop).toBeNull();
+
+    await h2.route('viewer-a', { op: 'stop', lease: leaseB.lease }, 'relay');
+    await expect(
+      h2.route(
+        'viewer-b',
+        { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } },
+        'relay',
+      ),
+    ).rejects.toThrow('DESKTOP_BUSY');
+    expect(h2.embedded.controller.state).toBeNull();
+
+    h2.requestDesktop.mockClear();
+    await h2.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    const stoppedAfterPartial = h2.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedAfterPartial).toEqual([leaseA.lease]);
+  });
+});

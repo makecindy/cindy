@@ -241,11 +241,22 @@ test('Feishu status rejects tokens before reading and discards a previous DB rep
   assert.equal((await pending).status, 409);
 });
 
-test('5A-3a: the offer excludes project reconciliation, schedule creation and hooks', () => {
-  for (const channel of [
-    'maker:project-automation:pending-imports', 'maker:project-automation:reconcile',
-    'maker:project-automation:remove-schedule', 'maker:project-automation:revoke-consent',
-    'maker:project-automation:upsert-schedule', 'maker:schedule:create-from-template',
-    'maker:schedule:generate-pre-run-hook', 'maker:schedule:test-pre-run-hook',
-  ]) assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === channel), false, channel);
+test('5A-3a: consent revocation stays unregistered while template creation and pre-run hook test stay connection-bound native writers', () => {
+  assert.equal(
+    HOST_IPC_ENTRIES.some(entry => entry.channel === 'maker:project-automation:revoke-consent'),
+    false,
+    'maker:project-automation:revoke-consent',
+  );
+  const template = HOST_IPC_ENTRIES.filter(entry => entry.channel === 'maker:schedule:create-from-template');
+  assert.equal(template.length, 1);
+  assert.equal(template[0].documentScope, 'connection');
+  assert.equal(template[0].nativeOnly, true);
+  const preRunHookTest = HOST_IPC_ENTRIES.filter(entry => entry.channel === 'maker:schedule:test-pre-run-hook');
+  assert.equal(preRunHookTest.length, 1);
+  assert.equal(preRunHookTest[0].nativeOnly, true);
+  assert.equal(preRunHookTest[0].documentScope, 'connection');
+  assert.equal(preRunHookTest[0].access, 'write');
+  assert.equal(preRunHookTest[0].awaitsAcceptedWork, true);
+  assert.deepEqual(preRunHookTest[0].audience, ['local']);
+  assert.equal(preRunHookTest[0].sender, 'trusted-app-renderer');
 });

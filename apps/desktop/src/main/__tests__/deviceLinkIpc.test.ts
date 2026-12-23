@@ -163,6 +163,7 @@ vi.mock('../appCapabilities.js', () => ({
   }),
 }));
 
+import { rejoinRemovedDevice } from '../device-link/deviceRejoin.js';
 import {
   handleGetState,
   handleSetEnabled,
@@ -186,6 +187,11 @@ import {
   type DeviceLinkIpcDeps,
 } from '../device-link/ipc';
 import { DeviceLinkError, PLUGIN_OAUTH_CHANNEL, PLUGIN_SECRET_LOCAL_CHANNEL } from '@cindy/device-link';
+import {
+  PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
+  isTransientRemoteError,
+  withTransientRemoteRetry,
+} from '@cindy/maker-shared/device-link-contract';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
 import { invokeWithClosedLinkRecovery } from '../device-link/linkRecovery';
 import { ServerApiError } from '../serverApiClient.desktop';
@@ -358,6 +364,26 @@ describe('device-link IPC handlers', () => {
   });
 
   it.each([
+    ['DEVICE_REENROLLMENT_REQUIRES_APPROVAL', 'AGENT_NET_REJOIN_REQUIRES_APPROVAL'],
+    ['DEVICE_REVOKED', 'PRECONDITION_FAILED'],
+  ])('preserves encrypted-only rejection across IPC for %s', async (reason, code) => {
+    const restartConnection = vi.fn();
+    const deps = makeDeps({
+      rejoin: () => rejoinRemovedDevice({
+        selfHostedRelaySelected: () => false,
+        officialFetch: async () => ({}),
+        rejoinAgentNet: async () => { throw Object.assign(new Error('refused'), { code: reason }); },
+        agentNetRequired: () => true,
+        restartConnection,
+        assertCurrent: vi.fn(),
+        warn: vi.fn(),
+      }),
+    });
+    await expect(handleRejoin(deps)).rejects.toMatchObject({ code, message: `[${code}] AGENT_NET_REJOIN_FAILED` });
+    expect(restartConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     ['DEVICE_REJOIN_UNSUPPORTED', 'NOT_FOUND'],
     ['AGENT_NET_REJOIN_FAILED', 'PRECONDITION_FAILED'],
     ['socket hang up', 'INTERNAL'],
@@ -415,6 +441,26 @@ describe('device-link IPC handlers', () => {
       displayBudget: { remainingMs: expect.any(Number) } });
     await handleListDevices(deps);
     expect(apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('only includes rejoin names from a fresh, complete account directory', async () => {
+    const devices = [
+      { deviceId: 'local', isSelf: true, name: 'Studio', platform: 'darwin', online: true },
+      { deviceId: 'mobile', isSelf: false, name: 'Pocket', platform: 'ios', online: true },
+      { deviceId: 'desktop', isSelf: false, name: 'Office', platform: 'win32', online: false },
+    ];
+    const read = (flags: Record<string, boolean>) => {
+      __resetDeviceListCoalescingForTests();
+      return handleListDevices(makeDeps({
+        apiFetch: vi.fn().mockResolvedValue({ devices, ...flags }),
+        hasOfflineDirectPath: id => id === 'desktop',
+      }));
+    };
+    expect((await read({})).rejoinHints).toEqual({
+      target: 'Studio', phones: ['Pocket'], computers: [], uncertain: true,
+    });
+    expect((await read({ encryptedOnly: true })).rejoinHints).toBeUndefined();
+    expect((await read({ partial: true })).rejoinHints).toBeUndefined();
   });
 
   it('does not mark the encrypted-only directory as an account directory', async () => {
@@ -1748,6 +1794,25 @@ describe('device-link controller handlers', () => {
     await expect(handleInvoke(deps, 'dev-2', 'local-db:task-tags:execute', []))
       .rejects.toMatchObject({ code: 'DEVICE_LINK_BUSY' });
   });
+
+  it.each(PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS)(
+    'invoke: keepalive refusal %s while the peer app is away is retried as transient',
+    async (marker) => {
+      const invoke = vi.fn()
+        .mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: marker } })
+        .mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: marker } })
+        .mockResolvedValueOnce({ ok: true, result: ['s1'] });
+      const deps = makeDeps({ invoke });
+      const refusal = await handleInvoke(deps, 'dev-2', 'maker:list-active', []).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(Error);
+      expect(isTransientRemoteError(refusal)).toBe(true);
+      await expect(withTransientRemoteRetry(
+        () => handleInvoke(deps, 'dev-2', 'maker:list-active', []),
+        { sleep: async () => {} },
+      )).resolves.toEqual(['s1']);
+      expect(invoke).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it('invoke: a second peer reset stops retrying and becomes a disconnected IPC error', async () => {
     const reset = new DeviceLinkError('PEER_RESET', 'peer reset during read');

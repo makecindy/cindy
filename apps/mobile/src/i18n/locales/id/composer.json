@@ -15,6 +15,10 @@
     "removeFailed": "Hapus lampiran yang gagal {{name}}",
     "cancelUpload": "Batalkan unggah {{name}}",
     "uploadFailed": "{{name}} · Gagal mengunggah",
+    "preparing": "Menyiapkan…",
+    "uploadingPercent": "Mengunggah {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "Memproses…",
     "collapsedBadge": "{{count}} lampiran, ketuk untuk membuka",
     "imageNotAnnotatable": "Gambar ini belum mendukung anotasi atau penerusan.",
     "downloadOriginalFailed": "Gagal mengunduh gambar asli. Coba lagi nanti (HTTP {{status}}).",
@@ -133,6 +137,9 @@
     "releaseToEdit": "Lepas untuk ubah",
     "secondsLeft": "Sisa {{seconds}} dtk",
     "tapToSend": "Ketuk “Kirim” setelah selesai",
+    "minimize": "Ciutkan",
+    "expand": "Perluas",
+    "listeningInComposer": "Mendengarkan…",
     "tapLimitReached": "Sudah {{seconds}} dtk. Ketuk “Kirim”",
     "cancel": "Batal",
     "edit": "Ubah",
@@ -141,7 +148,6 @@
     "preparing": "Menyiapkan pengenalan suara…",
     "accessibilityAction": "Tahan untuk bicara",
     "notice": {
-      "notHeard": "Kurang jelas. Coba lagi",
       "micDenied": "Izinkan akses mikrofon dulu",
       "unsupported": "Pengenalan suara di perangkat tidak tersedia di sini",
       "failed": "Tidak bisa mulai mendengarkan. Tahan lagi"

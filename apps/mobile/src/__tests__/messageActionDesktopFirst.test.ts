@@ -74,7 +74,7 @@ const mediaPreview = vi.fn(({ media, onOpen }: any) => React.createElement(
 const source = ['ToolActionRow', 'ToolResultPreview', 'WorkToolActivityRow', 'WorkGroupCard', 'WorkLineRow', 'mediaLabel'].map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
 const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkGroupCard, WorkStepText };', {
   useState: React.useState, useRef: React.useRef, useEffect: React.useEffect, useLayoutEffect: React.useLayoutEffect, useMemo: React.useMemo,
-  useCallback: React.useCallback, useContext: React.useContext, ProcessDisclosureViewport: React.createContext(null), CompanionChatContext: React.createContext({ active: false }),
+  useCallback: React.useCallback, useContext: React.useContext, TurnTopAnchorReleaseContext: React.createContext(null), CompanionChatContext: React.createContext({ active: false }),
   GeneratedImagesShownOutsideContext: React.createContext(false), generatedImageStepImages,
   useTranslation, useFoldableExpandedState, summarizeWorkGroupPresentation, summarizeToolRowPresentation, mobileToolRowWording,
   mobilePresentationLocalizer, buildMessageHierarchyLayout, buildMessageContentLayout,

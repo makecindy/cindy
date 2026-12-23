@@ -19,9 +19,11 @@ interface UsageKey {
   outputTokens: number;
   cacheReadTokens: number;
 }
-type ObservedUsage = { priceVariant?: PriceVariant; model?: string };
+type ObservedUsage = { priceVariant?: PriceVariant; model?: string; requestedAt?: number };
 type Receipt = UsageKey & ObservedUsage;
 const sessions = new Map<string, Receipt[]>();
+const claudeRequestStartedAtBySession = new Map<string, Map<string, number>>();
+const MAX_CLAUDE_REQUEST_TIMESTAMPS = 128;
 const MAX_DECOMPRESSED_BYTES = 4 * 1024 * 1024;
 const MAX_COMPRESSED_BUFFER_BYTES = 2 * 1024 * 1024;
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
@@ -45,43 +47,98 @@ export function registerUsagePricing(sessionId: string, includeModel = false) {
     const ambiguous = receipts.filter(matches);
     if (ambiguous.some(other => other.model !== receipt.model)) {
       for (const other of ambiguous) other.model = undefined;
-      return receipt.priceVariant ? { priceVariant: receipt.priceVariant } : {};
+      return {
+        ...(receipt.priceVariant ? { priceVariant: receipt.priceVariant } : {}),
+        ...(receipt.requestedAt !== undefined ? { requestedAt: receipt.requestedAt } : {}),
+      };
     }
     return {
       ...(receipt.priceVariant ? { priceVariant: receipt.priceVariant } : {}),
       ...(receipt.model ? { model: receipt.model } : {}),
+      ...(receipt.requestedAt !== undefined ? { requestedAt: receipt.requestedAt } : {}),
     };
   };
 }
 
-export function clearUsagePricing(sessionId: string): void {
-  sessions.delete(sessionId);
+export function registerClaudeRequestStartedAt(sessionId: string): (messageId: string) => number | undefined {
+  const timestamps = new Map<string, number>();
+  claudeRequestStartedAtBySession.set(sessionId, timestamps);
+  return (messageId: string) => {
+    const startedAt = timestamps.get(messageId);
+    if (startedAt !== undefined) timestamps.delete(messageId);
+    return startedAt;
+  };
 }
 
-export function captureUsagePricing(sessionId: string, priceVariant?: PriceVariant, threadId?: string) {
+export function captureClaudeRequestStartedAt(
+  sessionId: string,
+  messageId: string,
+  requestedAt: number,
+): void {
+  if (!messageId || !Number.isFinite(requestedAt) || requestedAt <= 0) return;
+  const timestamps = claudeRequestStartedAtBySession.get(sessionId);
+  if (!timestamps) return;
+  timestamps.delete(messageId);
+  timestamps.set(messageId, requestedAt);
+  if (timestamps.size > MAX_CLAUDE_REQUEST_TIMESTAMPS) {
+    const oldest = timestamps.keys().next().value;
+    if (oldest !== undefined) timestamps.delete(oldest);
+  }
+}
+
+export function clearUsagePricing(sessionId: string): void {
+  sessions.delete(sessionId);
+  claudeRequestStartedAtBySession.delete(sessionId);
+}
+
+export function readResponseUsage(value: unknown) {
+  const body = recordOf(value);
+  if (!body) return;
+  if (typeof body.type === 'string' && body.type.startsWith('response.')
+    && body.type !== 'response.completed' && body.type !== 'response.incomplete') return;
+  const response = recordOf(body.response) ?? body;
+  const usage = recordOf(response.usage);
+  if (!usage) return;
+  const inputTokens = usage.input_tokens ?? usage.prompt_tokens;
+  const outputTokens = usage.output_tokens ?? usage.completion_tokens;
+  const cacheReadTokens =
+    recordOf(usage.input_tokens_details)?.cached_tokens ??
+    recordOf(usage.prompt_tokens_details)?.cached_tokens ??
+    usage.cache_read_input_tokens ??
+    usage.prompt_cache_hit_tokens ??
+    0;
+  const validCount = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  if (!validCount(inputTokens) || !validCount(outputTokens) || !validCount(cacheReadTokens)) return;
+  return { responseId: response.id, inputTokens, outputTokens, cacheReadTokens, model: response.model };
+}
+
+export function captureUsagePricing(
+  sessionId: string,
+  priceVariant?: PriceVariant,
+  threadId?: string,
+  requestedAt?: number,
+) {
   const receipts = sessions.get(sessionId);
+  const validRequestedAt =
+    typeof requestedAt === 'number' && Number.isFinite(requestedAt) && requestedAt > 0
+      ? requestedAt
+      : undefined;
   return (value: unknown): void => {
-    if (!receipts || !value || typeof value !== 'object') return;
-    const body = recordOf(value);
-    if (!body) return;
-    if (typeof body.type === 'string' && body.type.startsWith('response.')
-      && body.type !== 'response.completed' && body.type !== 'response.incomplete') return;
-    const response = recordOf(body.response) ?? body;
-    const usage = recordOf(response.usage);
+    if (!receipts) return;
+    const usage = readResponseUsage(value);
     if (!usage) return;
-    const inputTokens = usage.input_tokens ?? usage.prompt_tokens;
-    const outputTokens = usage.output_tokens ?? usage.completion_tokens;
-    const cacheReadTokens =
-      recordOf(usage.input_tokens_details)?.cached_tokens ??
-      recordOf(usage.prompt_tokens_details)?.cached_tokens ??
-      usage.cache_read_input_tokens ??
-      usage.prompt_cache_hit_tokens ??
-      0;
-    const validCount = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
-    if (!validCount(inputTokens) || !validCount(outputTokens) || !validCount(cacheReadTokens)) return;
+    const { inputTokens, outputTokens, cacheReadTokens } = usage;
     if (receipts.length >= 64) receipts.shift();
-    const model = typeof response.model === 'string' && response.model.length <= 256 ? response.model.trim() || undefined : undefined;
-    receipts.push({ threadId, inputTokens, outputTokens, cacheReadTokens, priceVariant, model });
+    const model = typeof usage.model === 'string' && usage.model.length <= 256 ? usage.model.trim() || undefined : undefined;
+    receipts.push({
+      threadId,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      priceVariant,
+      model,
+      ...(validRequestedAt !== undefined ? { requestedAt: validRequestedAt } : {}),
+    });
   };
 }
 
@@ -125,6 +182,7 @@ export function createUsagePricingObserver(
   contentType: string,
   record: (value: unknown) => void,
   contentEncoding = '',
+  field: 'usage' | 'id' = 'usage',
 ): ResponseObserverSink {
   const encoding = parseContentEncoding(contentEncoding);
   if (encoding === 'unsupported') return { onData: () => {}, onEnd: () => {} };
@@ -134,7 +192,7 @@ export function createUsagePricingObserver(
   let pending = '';
   let overflow = false;
   const parse = (value: string): void => {
-    if (!value.includes('"usage"')) return;
+    if (!value.includes(`"${field}"`)) return;
     try { record(JSON.parse(value)); } catch { }
   };
   const ingest = (text: string): void => {

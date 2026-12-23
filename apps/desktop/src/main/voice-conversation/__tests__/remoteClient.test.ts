@@ -1027,7 +1027,7 @@ describe('DesktopRemoteVoiceClient', () => {
     expect(callerLease).toBeNull();
   });
 
-  it('streams speech replies and releases both sides after a host synthesis error', async () => {
+  it('streams speech replies across split PCM16 samples and releases both sides after a host synthesis error', async () => {
     let asrSegmentListener: Parameters<NonNullable<AsrProvider['onSegment']>>[0] | null = null;
     const fakeAsr: AsrProvider = {
       start: vi.fn(async () => undefined),
@@ -1040,9 +1040,16 @@ describe('DesktopRemoteVoiceClient', () => {
       },
       onEvent: vi.fn(),
     };
-    const ttsBytes = new Uint8Array([9, 8, 7, 6, 5, 4]);
+    const ttsBytes = Uint8Array.from({ length: 70_184 }, (_, i) => i % 251);
     const fetchSpeech = vi.fn(async () =>
-      new Response(ttsBytes, { headers: { 'content-type': 'audio/pcm' } }),
+      new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(ttsBytes.subarray(0, 65_379));
+          controller.enqueue(ttsBytes.subarray(65_379, 70_179));
+          controller.enqueue(ttsBytes.subarray(70_179));
+          controller.close();
+        },
+      }), { headers: { 'content-type': 'audio/pcm' } }),
     );
     let emitRecord: ((record: import('@cindy/maker-core').VoiceCallRecord) => void) | null = null;
     const fakeDialogue: CompanionCallDialogue = {
@@ -1120,6 +1127,7 @@ describe('DesktopRemoteVoiceClient', () => {
     });
     bridges.push(bridge);
 
+    const frames: { seq: number; bytes: number; done: boolean }[] = [];
     const eventListeners = new Set<(deviceId: string, payload: unknown) => void>();
     const transport: DesktopRemoteVoiceTransport = {
       invoke: async (_deviceId, _channel, args) => {
@@ -1128,6 +1136,10 @@ describe('DesktopRemoteVoiceClient', () => {
             'macbook-m1',
             args[0] as RemoteVoiceCallRequest,
             (_pushChannel, payload) => {
+              const { event } = payload;
+              if (event.type === 'realtime-audio-chunk') {
+                frames.push({ seq: event.seq, bytes: Buffer.from(event.pcmBase64, 'base64').length, done: event.done });
+              }
               for (const listener of eventListeners) {
                 listener('mac-studio', payload as RemoteVoiceCallPushPayload);
               }
@@ -1192,13 +1204,20 @@ describe('DesktopRemoteVoiceClient', () => {
     if (audioEvent.event.type !== 'realtime-audio') throw new Error('expected audio');
     expect(audioEvent.event.sampleRate).toBe(24_000);
 
-    const received: number[] = [];
+    const received: Buffer[] = [];
     for (;;) {
       const part = await caller.readSpeech(1, 'loopback-sp', audioEvent.event.itemId);
-      received.push(...new Uint8Array(part.pcm));
+      received.push(Buffer.from(part.pcm));
       if (part.done) break;
     }
-    expect(received).toEqual([9, 8, 7, 6, 5, 4]);
+    const pcm = Buffer.concat(received);
+    expect(pcm.byteLength).toBe(ttsBytes.byteLength);
+    expect(pcm.equals(ttsBytes)).toBe(true);
+    expect(frames).toEqual([
+      { seq: 0, bytes: 65_378, done: false },
+      { seq: 1, bytes: 4_800, done: false },
+      { seq: 2, bytes: 6, done: true },
+    ]);
     expect(callerEvents.some((e) => e.event.type === 'call-record')).toBe(true);
 
     expect(hostService.isBusy()).toBe(true);

@@ -40,27 +40,24 @@ function reconcileRenderItemList<T extends ReconciledRenderItem>(
     0,
     Math.min(stablePrefixItemCount, previous.length, next.length),
   );
-  const previousByKey = new Map<string, T>();
-  for (let index = trustedPrefixLength; index < previous.length; index += 1) {
-    previousByKey.set(previous[index].key, previous[index]);
-  }
+  let previousByKey: Map<string, T> | undefined;
   const reconciled = next as unknown as T[];
+  let unchanged = previous.length === reconciled.length;
   for (let index = trustedPrefixLength; index < reconciled.length; index += 1) {
     const item = reconciled[index];
-    reconciled[index] = reconcileRenderItem(previousByKey.get(item.key), item) as T;
+    const atIndex = previous[index];
+    if (item === atIndex) continue;
+    if (!previousByKey && atIndex && atIndex.key !== item.key) {
+      previousByKey = new Map<string, T>();
+      for (let i = trustedPrefixLength; i < previous.length; i += 1) {
+        previousByKey.set(previous[i].key, previous[i]);
+      }
+    }
+    const prior = previousByKey ? previousByKey.get(item.key) : atIndex;
+    reconciled[index] = reconcileRenderItem(prior, item) as T;
+    if (reconciled[index] !== atIndex) unchanged = false;
   }
-  let allReconciledItemsUnchanged = previous.length === reconciled.length;
-  for (
-    let index = trustedPrefixLength;
-    allReconciledItemsUnchanged && index < reconciled.length;
-    index += 1
-  ) {
-    if (reconciled[index] !== previous[index]) allReconciledItemsUnchanged = false;
-  }
-  if (allReconciledItemsUnchanged) {
-    return previous;
-  }
-  return reconciled;
+  return unchanged ? previous : reconciled;
 }
 
 function reconcileRenderItem(

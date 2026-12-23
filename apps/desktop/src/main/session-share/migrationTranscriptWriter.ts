@@ -14,7 +14,7 @@ export type TranscriptRewrite = {
 
 const NEWLINE = Buffer.from('\n');
 
-class TranscriptLines extends Transform {
+export class TranscriptLines extends Transform {
   private carry: Buffer[] = [];
   private firstLine = true;
 
@@ -148,29 +148,43 @@ export async function writeMigratedTranscript(
   assertStillValid?.();
   const fs = process.getBuiltinModule('fs');
   const dir = path.resolve(path.dirname(target));
+  const isPinnedFd = (name: string) => process.platform === 'linux' && /^\/proc\/self\/fd\/\d+$/.test(name);
   const named = (name: string) => fs.lstatSync(name, { bigint: true, throwIfNoEntry: false });
+  const namedDir = (name: string) => isPinnedFd(name)
+    ? fs.statSync(name, { bigint: true, throwIfNoEntry: false })
+    : fs.lstatSync(name, { bigint: true, throwIfNoEntry: false });
   const matches = (name: string, expected: BigIntStats) => {
     const current = named(name);
     return expected.ino !== 0n && current?.dev === expected.dev && current.ino === expected.ino;
   };
+  const matchesDir = (name: string, expected: BigIntStats) => {
+    const current = namedDir(name);
+    return expected.ino !== 0n && current?.dev === expected.dev && current.ino === expected.ino;
+  };
   let ancestor = dir;
-  let original = assertStillValid && named(dir);
+  let original = assertStillValid && namedDir(dir);
   while (assertStillValid && !original && path.dirname(ancestor) !== ancestor) {
     ancestor = path.dirname(ancestor);
-    original = named(ancestor);
+    original = namedDir(ancestor);
   }
   if (original && !original.isDirectory()) throw Error('Transcript directory changed');
-  await fsp.mkdir(dir, { recursive: true });
+  if (isPinnedFd(dir)) {
+    if (!namedDir(dir)?.isDirectory()) throw Error('Transcript directory changed');
+  } else {
+    await fsp.mkdir(dir, { recursive: true });
+  }
   assertStillValid?.();
-  if (original && !matches(ancestor, original)) throw Error('Transcript directory changed');
-  const parent = assertStillValid && named(dir);
+  if (original && !matchesDir(ancestor, original)) throw Error('Transcript directory changed');
+  const parent = assertStillValid && namedDir(dir);
   if (assertStillValid && !parent?.isDirectory()) throw Error('Transcript directory changed');
   const check = () => {
     assertStillValid?.();
-    if (parent && !matches(dir, parent)) throw Error('Transcript directory changed');
+    if (parent && !matchesDir(dir, parent)) throw Error('Transcript directory changed');
   };
   const pinned = parent && process.platform === 'darwin' ? `/.vol/${parent.dev}/${parent.ino}` : dir;
-  const anchor = parent && process.platform === 'linux' ? fs.openSync(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW) : undefined;
+  const anchor = parent && process.platform === 'linux'
+    ? fs.openSync(dir, constants.O_DIRECTORY | (isPinnedFd(dir) ? 0 : constants.O_NOFOLLOW))
+    : undefined;
   const base = anchor === undefined ? pinned : `/proc/self/fd/${anchor}`;
   const temp = path.join(base, `.${path.basename(target)}.${randomBytes(6).toString('hex')}.tmp`);
   target = path.join(base, path.basename(target));

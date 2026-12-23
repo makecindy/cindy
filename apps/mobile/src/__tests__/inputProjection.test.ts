@@ -132,6 +132,12 @@ describe('inputProjection', () => {
     }
   });
 
+  it('reads single-message pause support only from an explicit host flag', () => {
+    expect(normalizeInputProjection({ queueHoldPerMessage: true }).queueHoldPerMessage).toBe(true);
+    expect(normalizeInputProjection({ queueHoldPerMessage: 'true' })).not.toHaveProperty('queueHoldPerMessage');
+    expect(normalizeInputProjection({})).not.toHaveProperty('queueHoldPerMessage');
+  });
+
   it('keeps the host tail recovery only when it is well formed', () => {
     expect(normalizeInputProjection({ error: 'x', tailRecovery: { id: 't1', action: 'retry', targetClientId: 'c1' } }).tailRecovery)
       .toEqual({ id: 't1', action: 'retry', targetClientId: 'c1' });

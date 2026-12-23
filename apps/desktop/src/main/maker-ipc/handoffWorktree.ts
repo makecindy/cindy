@@ -171,6 +171,40 @@ async function raceWithAbort<T>(
   });
 }
 
+export async function runCancellableHandoffWorktree<
+  T extends { ok: true } | { ok: false },
+>(
+  prepare: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  discardOrphan: (result: Extract<T, { ok: true }>) => Promise<unknown>,
+): Promise<{ aborted: true } | { aborted: false; result: T }> {
+  if (signal?.aborted) {
+    return { aborted: true };
+  }
+  const task = prepare();
+  if (!signal) {
+    return { aborted: false, result: await task };
+  }
+  const raced = await raceWithAbort(task, signal);
+  if (raced.aborted) {
+    void task
+      .then((late) => {
+        if (late.ok) {
+          return discardOrphan(late as Extract<T, { ok: true }>).catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
+    return { aborted: true };
+  }
+  if (signal.aborted) {
+    if (raced.value.ok) {
+      await discardOrphan(raced.value as Extract<T, { ok: true }>).catch(() => undefined);
+    }
+    return { aborted: true };
+  }
+  return { aborted: false, result: raced.value };
+}
+
 async function resolveDefaultHandoffSource(
   deps: HandoffWorktreeDeps,
   baseRepo: string,

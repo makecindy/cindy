@@ -8,10 +8,10 @@ import { captureImContext } from '../../../shared/imMessageSource';
 import { createLogger } from '../../logger';
 import fs from 'node:fs';
 import type { BlueBubblesIM } from '@cindy/im';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { createImOrchestrator } from '../shared/orchestrator';
-import { channelForceConfirmToolCall } from '../shared/channelToolPolicy';
+import { resolveImBotTurnPermissionPolicy } from '../../policy/executionPolicyBridgeCore.js';
 import { handleDingTalkTextInteraction } from '../dingtalk/interaction';
 import { directDeliveryFile, readDirectDelivery } from './directDelivery';
 import { archiveDirectory, readArchive } from './archive';
@@ -149,13 +149,13 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
         contextAttachments: media.attachments,
         ...(context ? { commit: async () => { await context.commit(); } } : {}) };
     },
-    turnPermissionPolicyFor: event => event.speaker?.isOwner ? undefined : {
+    turnPermissionPolicyFor: event => resolveImBotTurnPermissionPolicy({
+      channel: 'imessage',
+      isOwner: event.speaker?.isOwner === true ? true : false,
+      chatKind: im.isGroup(event.chatId) ? 'group' : 'direct',
+      companion: true,
       origin: { kind: 'im', channel: 'imessage', taskId: event.messageId },
-      autoReviewContext: { requesterAuthority: 'guest', source: im.isGroup(event.chatId) ? 'group' : 'direct' },
-      confirmationSurface: 'desktop',
-      confirmationTimeoutMs: 30 * 60_000,
-      forceConfirmToolCall: channelForceConfirmToolCall,
-    },
+    }),
     turnPolicyOptionalForMode: mode => mode === 'bypassPermissions',
     onUserMessagePersisted: async ({ userMessageId, persisted }) => {
       if (persisted && userMessageId) im.acknowledgeIncoming(userMessageId);
@@ -165,7 +165,11 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
       const target = audience === 'owner' ? im.getOwnerUserId() : userId;
       if (!target) {
         const reason = 'imessage_owner_not_connected';
-        if (request.kind === 'plan_review') return { kind: 'plan_review', behavior: 'deny', dismissed: true, reason };
+        if (request.kind === 'plan_review') {
+          const decision = { kind: 'plan_review', behavior: 'deny', dismissed: true, reason } as const;
+          interactionOptions?.recordPlanSource?.(decision, 'system');
+          return decision;
+        }
         if (request.kind === 'ask_user_question') return { kind: 'ask_user_question', answers: {}, dismissed: true };
         return interactionOptions?.sharedPermission?.result ?? { kind: 'permission', behavior: 'deny', reason };
       }
@@ -179,7 +183,7 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
             if (interaction.cancelled) return Promise.reject(new Error('BLUEBUBBLES_INTERACTION_CANCELLED'));
             return im.requestTextReply(chatId, prompt, parse, timeoutMs, shared, requestKey, audience);
           },
-        }, target, request, interactionOptions);
+        }, target, request, interactionOptions, () => target === im.getOwnerUserId());
       } finally {
         if (textInteractions.get(requestKey) === interaction) textInteractions.delete(requestKey);
       }

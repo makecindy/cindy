@@ -11,6 +11,15 @@ export function coolingScope(model?: string): string {
   return family ? `claude:${family}` : `model:${model}`;
 }
 
+export function activePoolCooldowns(scopes: Record<string, number> | undefined, model: string, now: number) {
+  if (!scopes) return [];
+  const modelScope = coolingScope(model);
+  return (modelScope ? ['', modelScope] : ['']).flatMap(scope => {
+    const retryAt = scopes[scope];
+    return typeof retryAt === 'number' && retryAt > now ? [{ scope, retryAt }] : [];
+  });
+}
+
 export function currentCooling(value: ProviderGroupCooling | undefined, now: number): Record<string, number> {
   const scopes = typeof value === 'number'
     ? { '': Math.min(value, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS) }

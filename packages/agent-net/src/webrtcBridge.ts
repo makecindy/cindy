@@ -49,6 +49,7 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
     writable: boolean;
     ipcCongested: boolean;
     inflightBytes: number;
+    earlyDatagrams: Uint8Array[];
   }>();
   const pending = new Map<
     string,
@@ -104,7 +105,14 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
       if (!transport || sessions.has(connection) || sessions.size >= maxPeers) {
         throw new Error('RTC_RUNTIME_UNAVAILABLE');
       }
-      const entry = { events, open: false, writable: true, ipcCongested: false, inflightBytes: 0 };
+      const entry: {
+        events: AgentNetRtcSessionEvents;
+        open: boolean;
+        writable: boolean;
+        ipcCongested: boolean;
+        inflightBytes: number;
+        earlyDatagrams: Uint8Array[];
+      } = { events, open: false, writable: true, ipcCongested: false, inflightBytes: 0, earlyDatagrams: [] };
       sessions.set(connection, entry);
       return {
         offer: (iceServers) => invoke(connection, { action: 'offer', iceServers: [...iceServers] }),
@@ -173,6 +181,13 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
           entry.inflightBytes = 0;
           const route: AgentNetRtcRoute = e.route === 'turn' ? 'turn' : 'direct';
           entry.events.open({ route });
+          if (entry.earlyDatagrams.length > 0 && sessions.get(e.connection) === entry) {
+            const buffered = entry.earlyDatagrams.splice(0);
+            for (const frame of buffered) {
+              if (sessions.get(e.connection) !== entry || !entry.open) break;
+              entry.events.datagram(frame);
+            }
+          }
         }
       } else if (e.type === 'route') {
         if (entry.open) {
@@ -196,7 +211,12 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
         close(e.connection, false, typeof e.reason === 'string' ? e.reason : 'channel-closed');
       } else if (e.type === 'datagram') {
         const frame = toUint8Array(e.frame);
-        if (!entry.open || !frame || frame.byteLength < 1 || frame.byteLength > AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES) {
+        if (!frame || frame.byteLength < 1 || frame.byteLength > AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES) {
+          return;
+        }
+        if (!entry.open) {
+          if (entry.earlyDatagrams.length >= 16) entry.earlyDatagrams.shift();
+          entry.earlyDatagrams.push(frame);
           return;
         }
         entry.events.datagram(frame);

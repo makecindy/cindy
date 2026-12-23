@@ -41,6 +41,7 @@ export interface AuthorizedProjectImportDirectory {
 }
 
 interface InternalImportEntry {
+  importParent?: string;
   owner: DataOwnerPushStamp;
   job: ProjectImportJob;
   controller: AbortController | null;
@@ -273,6 +274,7 @@ export async function verifyProjectImportRetryAuthorization(input: {
   importId: string;
   owner: DataOwnerPushStamp;
   repositoryUrl: string;
+  importParent?: string;
   requested: readonly ProjectDirectory[];
   projectPaths: readonly string[];
 }): Promise<boolean> {
@@ -282,6 +284,7 @@ export async function verifyProjectImportRetryAuthorization(input: {
     !sameOwner(entry.owner, input.owner) ||
     entry.job.status !== 'failed' ||
     entry.job.repositoryUrl !== input.repositoryUrl ||
+    entry.importParent !== input.importParent ||
     entry.authorizedDirectories.length === 0
   ) {
     return false;
@@ -320,22 +323,21 @@ export async function verifyProjectImportRetryAuthorization(input: {
   return true;
 }
 
-export function getProjectImportRetryIconDraft(input: {
+export function getProjectImportRetryDetails(input: {
   importId: string;
   owner: DataOwnerPushStamp;
   repositoryUrl: string;
-}): string | null {
+}): Pick<InternalImportEntry, 'importParent' | 'pendingIconDraft'> | null {
   const entry = entries.get(input.importId);
   if (
     !entry ||
     !sameOwner(entry.owner, input.owner) ||
     entry.job.status !== 'failed' ||
-    entry.job.repositoryUrl !== input.repositoryUrl ||
-    !entry.pendingIconDraft
+    entry.job.repositoryUrl !== input.repositoryUrl
   ) {
     return null;
   }
-  return entry.pendingIconDraft;
+  return { importParent: entry.importParent, pendingIconDraft: entry.pendingIconDraft };
 }
 
 export function resetProjectImportsForTests(): void {
@@ -345,6 +347,11 @@ export function resetProjectImportsForTests(): void {
   entries.clear();
 }
 
+export interface ProjectImportFinalizeCallbacks {
+  onCommitted?: (createdProjectKey?: string) => void;
+  onPreserveDirectory?: () => void;
+}
+
 export interface StartAsyncProjectImportInput {
   owner: DataOwnerPushStamp;
   reserved: ReservedProjectImport;
@@ -352,6 +359,7 @@ export interface StartAsyncProjectImportInput {
   icon?: string | null;
   pendingIconDraft?: string | null;
   explicitDirectory?: string;
+  importParent?: string;
   directories?: readonly ProjectDirectory[];
   authorizedDirectories?: readonly AuthorizedProjectImportDirectory[];
   notificationsMuted?: boolean;
@@ -359,7 +367,9 @@ export interface StartAsyncProjectImportInput {
   replaceImportId?: string;
   requireReplaceFailed?: boolean;
   assertBackgroundCurrent: () => void;
-  finalize: () => Promise<{ createdProjectKey?: string }>;
+  finalize: (
+    callbacks?: ProjectImportFinalizeCallbacks,
+  ) => Promise<{ createdProjectKey?: string }>;
   deps?: Pick<ProjectCreationDeps, 'git'>;
 }
 
@@ -424,6 +434,7 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
     progress: { phase: 'connecting' },
   };
   const entry: InternalImportEntry = {
+    importParent: input.importParent,
     owner,
     job,
     controller,
@@ -501,21 +512,50 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
       }
       input.assertBackgroundCurrent();
       entry.controller = null;
-      const result = await input.finalize();
-      entry.cleanup = null;
-      entry.pendingIconDraft = null;
-      const createdProjectKey = result.createdProjectKey ?? `local:${reserved.directory}`;
-      const finishedAt = Date.now();
-      entry.job = {
-        ...entry.job,
-        status: 'completed',
-        createdProjectKey,
-        updatedAt: finishedAt,
-        finishedAt,
+      let committedProjectKey: string | null = null;
+      const preserveDirectory = () => {
+        entry.cleanup = null;
       };
-      emitChanged(owner);
-      if (isOwnerStillCurrent(owner)) {
+      const markCommitted = (createdProjectKey?: string) => {
+        committedProjectKey = createdProjectKey ?? `local:${reserved.directory}`;
+        entry.cleanup = null;
+        entry.pendingIconDraft = null;
+      };
+      const finishCommitted = (createdProjectKey: string) => {
+        if (!isOwnerStillCurrent(owner)) {
+          entries.delete(id);
+          return;
+        }
+        const finishedAt = Date.now();
+        entry.job = {
+          ...entry.job,
+          status: 'completed',
+          createdProjectKey,
+          updatedAt: finishedAt,
+          finishedAt,
+        };
+        emitChanged(owner);
         emitRegistered(owner, createdProjectKey);
+      };
+      try {
+        const result = await input.finalize({
+          onCommitted: markCommitted,
+          onPreserveDirectory: preserveDirectory,
+        });
+        entry.cleanup = null;
+        entry.pendingIconDraft = null;
+        finishCommitted(
+          result.createdProjectKey ?? committedProjectKey ?? `local:${reserved.directory}`,
+        );
+      } catch (finalizeError) {
+        if (committedProjectKey !== null) {
+          log.warn('Async project import failed after registration committed', {
+            error: finalizeError instanceof Error ? finalizeError.message : String(finalizeError),
+          });
+          finishCommitted(committedProjectKey);
+          return;
+        }
+        throw finalizeError;
       }
     } catch (error) {
       entry.controller = null;

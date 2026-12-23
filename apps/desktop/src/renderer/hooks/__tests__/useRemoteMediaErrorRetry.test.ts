@@ -74,9 +74,12 @@ describe('useRemoteMediaErrorRetry', () => {
 
   it('手动 retry 与 focus/online 都会重置错误态与重试额度', () => {
     const { result } = renderHook(() => useRemoteMediaErrorRetry(REMOTE_URL));
+    expect(result.current.manualRetryToken).toBeNull();
     for (let attempt = 0; attempt < REMOTE_MEDIA_RETRY_MAX; attempt++) {
       act(() => result.current.onLoadError());
+      expect(result.current.manualRetryToken).toBeNull();
       act(() => vi.advanceTimersByTime(REMOTE_MEDIA_RETRY_BASE_MS * 2 ** attempt));
+      expect(result.current.manualRetryToken).toBeNull();
     }
     act(() => result.current.onLoadError());
     act(() => vi.advanceTimersByTime(60_000));
@@ -84,16 +87,34 @@ describe('useRemoteMediaErrorRetry', () => {
 
     act(() => result.current.retry());
     expect(result.current.errored).toBe(false);
+    const firstToken = result.current.manualRetryToken;
+    expect(firstToken).toBeTruthy();
 
     act(() => result.current.onLoadError());
     expect(result.current.errored).toBe(true);
+    expect(result.current.manualRetryToken).toBeNull();
     act(() => vi.advanceTimersByTime(REMOTE_MEDIA_RETRY_BASE_MS));
     expect(result.current.errored).toBe(false);
+    expect(result.current.manualRetryToken).toBeNull();
 
     act(() => result.current.onLoadError());
     expect(result.current.errored).toBe(true);
     act(() => window.dispatchEvent(new Event('online')));
     expect(result.current.errored).toBe(false);
+    expect(result.current.manualRetryToken).toBeNull();
+
+    act(() => result.current.onLoadError());
+    act(() => result.current.retry());
+    expect(result.current.manualRetryToken).toBeTruthy();
+    expect(result.current.manualRetryToken).not.toBe(firstToken);
+  });
+
+  it('本机 scheme 手动 retry 不附带远程 manualRetryToken', () => {
+    const { result } = renderHook(() => useRemoteMediaErrorRetry(LOCAL_URL));
+    act(() => result.current.onLoadError());
+    act(() => result.current.retry());
+    expect(result.current.errored).toBe(false);
+    expect(result.current.manualRetryToken).toBeNull();
   });
 
   it('disabled 期间不排重试定时器,恢复 enabled 后自动清除错误态', () => {

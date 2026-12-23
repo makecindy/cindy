@@ -5,6 +5,8 @@ import { MAKER_PI_PACKAGES_IPC } from '../hostIpcEntries/makerPiPackages.js';
 import { MAKER_PLUGINS_IPC } from '../hostIpcEntries/makerPlugins.js';
 import { PLUGIN_AUTHOR_IPC } from '../hostIpcEntries/pluginAuthor.js';
 import { PLUGIN_MARKET_IPC } from '../hostIpcEntries/pluginMarket.js';
+import { PLUGIN_UI_IPC } from '../hostIpcEntries/pluginUi.js';
+import { PLUGINS_MOUNT_IPC } from '../hostIpcEntries/pluginsMount.js';
 import { SKILLHUB_IPC } from '../hostIpcEntries/skillhub.js';
 
 export const families = {
@@ -15,5 +17,7 @@ export const families = {
   'maker-plugins': MAKER_PLUGINS_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
+  'plugin-ui': PLUGIN_UI_IPC,
+  'plugins-mount': PLUGINS_MOUNT_IPC,
   'skillhub': SKILLHUB_IPC,
 };

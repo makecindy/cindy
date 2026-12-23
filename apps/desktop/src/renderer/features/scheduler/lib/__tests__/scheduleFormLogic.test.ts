@@ -1168,7 +1168,7 @@ describe('plugin engine selection', () => {
       pluginEngine: { providerId: ENGINE, modelId: 'deepseek-v4', effort: 'max' },
     }));
     expect(input).toMatchObject({ agentKind: 'acp', modelAgentKind: 'acp', providerId: ENGINE, model: 'deepseek-v4',
-      effort: 'max', fastMode: false, useWorktree: true, agentDeviceId: undefined, modelAgentDeviceId: undefined });
+      effort: 'max', fastMode: false, useWorktree: true, agentDeviceId: undefined, modelAgentDeviceId: '' });
     const fields = scheduleEngineFormFields({ ...input, id: 's', status: 'active', createdAt: 1, updatedAt: 1,
       notify: { desktop: true, feishu: false } } as Schedule);
     expect(fields).toMatchObject({ pluginEngine: { providerId: ENGINE, modelId: 'deepseek-v4', effort: 'max' },

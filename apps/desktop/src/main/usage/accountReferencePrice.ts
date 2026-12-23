@@ -9,11 +9,15 @@ import {
   type AgentKind,
   type ModelRegistry,
   type Provider,
+  type ProviderPresetRuntime,
   type ProviderWireProtocol,
 } from '@cindy/model-providers';
 import { baseModelReferencePriceQuote, providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
 import type { ModelPriceQuote } from '../../shared/regionalMoney.js';
-import { resolveSubscriptionPlanPreset } from '../../shared/subscriptionPlanRoute.js';
+import {
+  resolveSubscriptionPlanPreset,
+  type ResolvedSubscriptionPlanPreset,
+} from '../../shared/subscriptionPlanRoute.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { currentLedgerCurrency } from './ledgerCurrency.js';
 
@@ -71,6 +75,11 @@ function verifiedPresets(provider: Provider) {
   let index = providers.get(provider);
   if (index) return index;
   index = new Map();
+  const presetsById = new Map((catalog.presets ?? []).map(preset => [preset.id, preset]));
+  const declaredModelsByRuntime = new Map<
+    ProviderPresetRuntime,
+    Map<string, ProviderPresetRuntime['models'][number]>
+  >();
   for (const [engine, models] of Object.entries(provider.models)) {
     const agent = engine as AgentKind;
     const routing = provider.routing[agent];
@@ -78,8 +87,16 @@ function verifiedPresets(provider: Provider) {
     const defaultWire = agent === 'pi' ? 'openai-chat' : agent === 'codex' ? 'openai-responses' : 'anthropic-messages';
     for (const model of models) {
       const presetId = model.catalogPresetId ?? provider.id;
-      const runtime = catalog.presets?.find(p => p.id === presetId)?.runtimes[agent];
-      const declared = runtime?.models.find(m => m.id === model.id);
+      const runtime = presetsById.get(presetId)?.runtimes[agent];
+      let declaredById = runtime ? declaredModelsByRuntime.get(runtime) : undefined;
+      if (runtime && !declaredById) {
+        declaredById = new Map();
+        for (const candidate of runtime.models) {
+          if (!declaredById.has(candidate.id)) declaredById.set(candidate.id, candidate);
+        }
+        declaredModelsByRuntime.set(runtime, declaredById);
+      }
+      const declared = declaredById?.get(model.id);
       const actualUrl = model.route?.baseUrl ?? routing.upstream;
       const actualWire = model.route?.wireProtocol ?? providerWireProtocolForApi(model.api ?? model.piApi) ?? routing.wireProtocol ?? defaultWire;
       const actualPath = model.route ? model.route.requestPath : routing.requestPath;
@@ -100,6 +117,17 @@ function verifiedPresets(provider: Provider) {
   }
   providers.set(provider, index);
   return index;
+}
+
+export function isOfficialDeepSeekDirectTarget(
+  provider: Provider | undefined,
+  agent: AgentKind,
+  modelId: string,
+): boolean {
+  if (!provider || provider.id === 'xd' || provider.source !== 'user' || provider.auth.method !== 'apiKey') {
+    return false;
+  }
+  return verifiedPresets(provider).get(agent + '\0' + modelId) === 'deepseek';
 }
 
 const tariffProviders = new WeakMap<ModelRegistry, Set<string>>();
@@ -203,12 +231,16 @@ function subscriptionPlanBaseModelPriceQuote(
   registry: ModelRegistry | null | undefined,
   agent: AgentKind,
   at?: string | Date,
+  resolvedPlan?: ResolvedSubscriptionPlanPreset | null,
 ): ModelPriceQuote | undefined {
   if (!registry) return undefined;
-  const model = provider.models[agent]?.find((item) => item.id === modelId);
-  if (!model) return undefined;
-  const plan = resolveSubscriptionPlanPreset(provider, agent, model, getActiveCatalog());
-  if (plan === undefined) return undefined;
+  let plan: ResolvedSubscriptionPlanPreset | null | undefined = resolvedPlan;
+  if (plan === undefined) {
+    const model = provider.models[agent]?.find((item) => item.id === modelId);
+    if (!model) return undefined;
+    plan = resolveSubscriptionPlanPreset(provider, agent, model, getActiveCatalog());
+    if (plan === undefined) return undefined;
+  }
   let baseModelId: string | undefined;
   const matched = plan?.preset
     ? findModelRegistryRoute(registry, plan.preset.id, modelId, undefined)
@@ -276,9 +308,13 @@ export function blocksStaticModelCostFallback(
   registry: ModelRegistry | null | undefined,
   agent: AgentKind,
   at?: string | Date,
+  isSubscriptionPlan?: boolean,
 ): boolean {
   if (provider.access?.kind === 'subscription') return true;
-  if (resolveSubscriptionPlanPreset(provider, agent, model, getActiveCatalog()) !== undefined) {
+  if (
+    isSubscriptionPlan ??
+    resolveSubscriptionPlanPreset(provider, agent, model, getActiveCatalog()) !== undefined
+  ) {
     return true;
   }
   if (model.userModelConfig?.discoveredCost) return false;
@@ -292,17 +328,29 @@ export function providerSnapshotReferencePriceQuote(
   provider: Provider,
   modelId: string,
   registry: ModelRegistry | null | undefined,
-  options?: Parameters<typeof providerReferencePriceQuote>[3],
+  options?: Parameters<typeof providerReferencePriceQuote>[3] & {
+    model?: CatalogModel;
+    subscriptionPlan?: ResolvedSubscriptionPlanPreset | null;
+    hasSubscriptionPlan?: boolean;
+  },
 ) {
-  const agent = options?.agent;
-  const model = agent ? provider.models[agent]?.find((item) => item.id === modelId) : undefined;
-  const isSubscriptionPlan =
-    model !== undefined &&
-    agent !== undefined &&
-    resolveSubscriptionPlanPreset(provider, agent, model, getActiveCatalog()) !== undefined;
-  for (const catalogId of candidateCatalogIds(provider, provider.id, modelId, registry, options?.agent)) {
+  const {
+    model: providedModel,
+    subscriptionPlan: providedSubscriptionPlan,
+    hasSubscriptionPlan,
+    ...quoteOptions
+  } = options ?? {};
+  const agent = quoteOptions.agent;
+  const model = providedModel ?? (agent ? provider.models[agent]?.find((item) => item.id === modelId) : undefined);
+  const subscriptionPlan = hasSubscriptionPlan
+    ? providedSubscriptionPlan
+    : model !== undefined && agent !== undefined
+      ? resolveSubscriptionPlanPreset(provider, agent, model, getActiveCatalog())
+      : undefined;
+  const isSubscriptionPlan = subscriptionPlan !== undefined;
+  for (const catalogId of candidateCatalogIds(provider, provider.id, modelId, registry, agent)) {
     for (const candidateModelId of candidateRegistryModelIds(catalogId, modelId)) {
-      const quote = providerReferencePriceQuote(catalogId, candidateModelId, registry, options);
+      const quote = providerReferencePriceQuote(catalogId, candidateModelId, registry, quoteOptions);
       if (quote) {
         const attributed =
           catalogId !== provider.id || candidateModelId !== modelId
@@ -315,7 +363,7 @@ export function providerSnapshotReferencePriceQuote(
     }
   }
   if (isSubscriptionPlan && agent) {
-    return subscriptionPlanBaseModelPriceQuote(provider, modelId, registry, agent, options?.at);
+    return subscriptionPlanBaseModelPriceQuote(provider, modelId, registry, agent, quoteOptions.at, subscriptionPlan);
   }
   return undefined;
 }

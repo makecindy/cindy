@@ -33,6 +33,16 @@ export function useRemoteProjectAliases(): ProjectAliasesByDevice {
   return useSyncExternalStore(mirror.subscribe, mirror.getSnapshot, mirror.getSnapshot);
 }
 
+export function useRemoteDeviceProjectAliasSnapshot(
+  deviceId: string | null | undefined,
+): ReturnType<ProjectAliasesByDevice['get']> {
+  return useSyncExternalStore(
+    mirror.subscribe,
+    () => (deviceId ? mirror.getSnapshot().get(deviceId) : undefined),
+    () => (deviceId ? mirror.getSnapshot().get(deviceId) : undefined),
+  );
+}
+
 export const REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS = 30_000;
 
 export function refreshRemoteProjectAliases(

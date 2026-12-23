@@ -19,7 +19,7 @@ import { spacing, typeScale, useTheme } from '@/theme';
 import { fontWeight, iconStroke, lineHeight as lineHeights, typeScale as typeScales } from '@/theme/tokens';
 import { NativeSwitch } from '@/platform/chrome/NativeSwitch';
 import { ModelPickerSheet } from './ModelPickerSheet';
-import { normalizeMobileAgentCapabilities } from './agentCapabilities';
+import { loadMobileAgentCapabilities } from './loadMobileAgentCapabilities';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   findPluginEngine,
@@ -58,7 +58,13 @@ export function CompanionModelChain({ deviceId, values, onChange, onPick, disabl
   const remotePluginEngineDeviceIds = chain.flatMap(route => route.harness === 'acp' && route.agentDeviceId ? [route.agentDeviceId] : []);
   const routeCatalogs = useRemoteAgentCatalogs({ enabled: chain.some(route => !!route.agentDeviceId),
     controlledDeviceId: deviceId, keepDeviceIds: chain.flatMap(route => route.agentDeviceId ? [route.agentDeviceId] : []), keepOnly: true });
-  const pluginEngines = usePluginEngines(maker, deviceId, chain.some(route => route.harness === 'acp' && !route.agentDeviceId), pushRefreshActive);
+  const pluginEngines = usePluginEngines(
+    maker,
+    deviceId,
+    chain.some(route => route.harness === 'acp' && !route.agentDeviceId),
+    pushRefreshActive,
+    link.connectionEpoch,
+  );
   const remotePluginEngines = useControlledRemotePluginEngines({
     controlledDeviceId: deviceId,
     enabled: remotePluginEngineDeviceIds.length > 0,
@@ -73,6 +79,7 @@ export function CompanionModelChain({ deviceId, values, onChange, onPick, disabl
     deviceId,
     maker,
     chain.some(route => !!route.modelGroup && !modelGroups?.some(item => item.id === route.modelGroup)),
+    link.connectionEpoch,
   );
   const following = values.followsDefault === true;
   const routeRow = (route: CompanionModelRoute) => {
@@ -163,7 +170,7 @@ export function CompanionModelPicker({
   pushRefreshActive?: boolean;
 }) {
   const { user } = useAuth(); const { t } = useTranslation();
-  const catalog = useDeviceProviders(visible ? deviceId : undefined, visible);
+  const catalog = useDeviceProviders(deviceId, visible, undefined, undefined, visible);
   const link = useDeviceLink();
   const maker = useMobileMakerTransport(deviceId);
   const keepDeviceIds = useMemo(
@@ -172,7 +179,7 @@ export function CompanionModelPicker({
   );
   const remoteCatalogs = useRemoteAgentCatalogs({ enabled: visible, controlledDeviceId: deviceId,
     keepDeviceIds });
-  const pluginEngines = usePluginEngines(maker, deviceId, visible, visible && pushRefreshActive);
+  const pluginEngines = usePluginEngines(maker, deviceId, visible, visible && pushRefreshActive, link.connectionEpoch);
   const pluginKeepDeviceIds = useMemo(
     () => (route?.harness === 'acp' && route.agentDeviceId ? [route.agentDeviceId] : EMPTY_STRING_LIST),
     [route?.harness, route?.agentDeviceId],
@@ -193,7 +200,7 @@ export function CompanionModelPicker({
       : [...pluginEngines.engines, ...remotePluginEngines.engines]),
     [pluginEngines.engines, remotePluginEngines.engines],
   );
-  const { payload: hostModelGroupsPayload } = useHostModelGroupsState(deviceId, maker, visible);
+  const { payload: hostModelGroupsPayload } = useHostModelGroupsState(deviceId, maker, visible, link.connectionEpoch);
   const lastSelectedRouteRef = useRef<CompanionModelRoute | null>(null);
   const agent = route?.harness === 'claude' ? 'claude-code' : route?.harness === 'codex' || route?.harness === 'pi' ? route.harness : 'pi';
   const activePluginEngine = useMemo(
@@ -239,11 +246,13 @@ export function CompanionModelPicker({
     pluginEngines.refresh();
     remotePluginEngines.refresh();
   }, [pluginEngines.refresh, remotePluginEngines.refresh]);
-  const loadCapabilities = useCallback(async (kind: AgentKind) => {
-    const value = normalizeMobileAgentCapabilities(await maker.getCapabilities(kind));
-    if (!value) throw new Error('Capabilities unavailable');
-    return value;
-  }, [maker]);
+  const loadCapabilities = useCallback((kind: AgentKind, isCurrent: () => boolean) => loadMobileAgentCapabilities({
+    isCurrent,
+    deviceId,
+    agentKind: kind,
+    openLink: link.openLink,
+    getCapabilities: (targetKind) => maker.getCapabilities(targetKind as AgentKind),
+  }), [deviceId, link.openLink, maker]);
   const selectGroup = useCallback((id: string) => {
     const group = modelGroups?.find(item => item.id === id);
     const base = route?.model && route.harness !== 'acp'
@@ -315,7 +324,13 @@ export function CompanionModelPicker({
     modelVisibilityOverrides={catalog.modelVisibilityOverrides} providersReady={catalog.ready}
     flatOptions={EMPTY_FLAT_OPTIONS} agentKind={agent} capabilities={null} activeModelId={route?.harness === 'acp' ? '' : (route?.model ?? '')} selectedProviderId={route?.harness === 'acp' ? null : (route?.providerId ?? null)}
     selectedEffort={route?.harness === 'acp' ? '' : (route?.effort ?? '')} selectedFastMode={route?.harness === 'acp' ? false : (route?.fastMode ?? false)} existingSessionRoute
-    disabled={!catalog.ready && allPluginEngines.length === 0} loading={catalog.loading && allPluginEngines.length === 0} emptyHint={catalog.error ?? t('devices.companionProfile.modelsUnavailable')}
+    disabled={
+      !catalog.ready
+      && allPluginEngines.length === 0
+      && !remoteCatalogs.some((item) => item.providers.length > 0)
+      && !onFollowDefault
+      && groupRows.length === 0
+    } loading={catalog.loading && allPluginEngines.length === 0} emptyHint={catalog.error ?? t('devices.companionProfile.modelsUnavailable')}
     unified={unified}
     onSelectFlatModel={NOOP} onSelectProviderRow={NOOP} permissionOptions={EMPTY_PERMISSION_OPTIONS} activePermissionMode="ask" onSelectPermissionMode={NOOP} hidePermissionTrigger keyboardAvoidingBehavior="padding" />;
 }

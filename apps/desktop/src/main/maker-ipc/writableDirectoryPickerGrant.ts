@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/project-root-identity';
-import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_DOCUMENT_POLICY, matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { assertDisjointProjectPaths } from '../projectDirectoryValidation.js';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
@@ -182,9 +182,8 @@ export function clearWritableDirectoryPickerGrantsForTesting(): void {
 export const DOCUMENT_LIFETIME_CONTROL = 'internal:document-lifetime';
 export const DOCUMENT_LIFETIME_MS = 120_000;
 export const PICKER_GRANT_TTL_MS = GRANT_TTL_MS;
-const documentChannels = new Set(['maker:input:set-edit-lock', 'maker:input:set-interaction-lock',
-  'maker:input:update-text', 'maker:input:update-content', 'maker:set-writable-dirs']);
-export const requiresDocumentLifetime = (channel: string) => documentChannels.has(channel);
+export const requiresDocumentConnection = (channel: string) => HOST_IPC_DOCUMENT_POLICY.requiresDocumentConnection(channel);
+export const requiresDocumentLifetime = (channel: string) => HOST_IPC_DOCUMENT_POLICY.requiresDocumentLifetime(channel);
 
 type PickerScope = {
   instance: string;

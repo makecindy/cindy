@@ -55,7 +55,7 @@ function stagingDir(integration: Integration): string {
   return path.resolve(ownerScopedImUserDataPath(ROOT_DIR, integration, STAGING_DIR));
 }
 
-async function sweepStaleStaging(dir: string, now: number): Promise<void> {
+async function sweepStaleStaging(dir: string, now: number, assertWritable?: () => void): Promise<void> {
   const last = lastSweepAt.get(dir) ?? 0;
   if (now - last < SWEEP_INTERVAL_MS) return;
   lastSweepAt.set(dir, now);
@@ -71,6 +71,7 @@ async function sweepStaleStaging(dir: string, now: number): Promise<void> {
       try {
         const stat = await fs.lstat(candidate);
         if (stat.isFile() && now - stat.mtimeMs > STAGING_MAX_AGE_MS) {
+          assertWritable?.();
           await fs.rm(candidate, { force: true });
         }
       } catch {
@@ -83,19 +84,32 @@ export async function stageInboundFile(params: {
   integration: Integration;
   buffer: Uint8Array;
   fileName: string;
-}): Promise<{ absPath: string; discard: () => Promise<void> }> {
+}, assertWritable?: () => void): Promise<{ absPath: string; discard: () => Promise<void> }> {
   const dir = stagingDir(params.integration);
+  assertWritable?.();
   await fs.mkdir(dir, { recursive: true });
-  void sweepStaleStaging(dir, Date.now()).catch(() => undefined);
+  void sweepStaleStaging(dir, Date.now(), assertWritable).catch(() => undefined);
   const absPath = path.join(dir, `${randomUUID()}-${sanitizeInboundFileName(params.fileName)}`);
   if (!isWithin(dir, absPath)) throw new Error('IM_INBOUND_FILE_PATH_OUT_OF_BOUNDS');
-  await fs.writeFile(absPath, params.buffer, { flag: 'wx' });
-  return {
-    absPath,
-    discard: async () => {
-      await fs.rm(absPath, { force: true });
-    },
-  };
+  assertWritable?.();
+  const discard = () => fs.rm(absPath, { force: true });
+  if (!assertWritable) {
+    await fs.writeFile(absPath, params.buffer, { flag: 'wx' });
+    return { absPath, discard };
+  }
+  const file = await fs.open(absPath, 'wx');
+  try {
+    try {
+      assertWritable();
+      await file.writeFile(params.buffer);
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    await discard();
+    throw error;
+  }
+  return { absPath, discard };
 }
 
 export const inboundFileStaging: IMHostFileStaging = { stage: stageInboundFile };

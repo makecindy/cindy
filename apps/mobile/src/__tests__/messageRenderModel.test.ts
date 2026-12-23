@@ -120,16 +120,21 @@ describe('my questions', () => {
       user('worker', 2, { origin: { kind: 'orca' } }, { orcaSource: 'worker', content: 'reply' }),
       user('task', 3, { origin: { kind: 'session', senderSessionId: 'other' } }),
       user('timer', 4, { origin: { kind: 'scheduler' } }),
+      user('named-timer', 4, { origin: { kind: 'scheduler', scheduleId: 'nightly', scheduleName: 'Nightly' } }),
       user('plugin', 5, { sourcePlugin: { pluginId: 'plugin' } }),
       user('shared', 5, { sharedTaskAuthor: { displayName: 'Teammate' } }),
       user('guest', 6, { imSource: { im: 'feishu', userText: 'guest', origin: { sender: { isOwner: false } } } }),
       user('owner', 7, { imSource: { im: 'feishu', userText: '<p>Owner</p>', origin: { sender: { isOwner: true } } } }),
       user('legacy', 8, { hookSource: { im: 'feishu', userText: 'legacy' }, origin: { kind: 'scheduler', scheduleId: 'hook:feishu' } }),
+      user('hook-only', 8, { origin: { kind: 'scheduler', scheduleId: 'hook:slack-1' } }),
+      user('legacy-redacted', 8, { hookSource: { im: 'feishu', userText: 'legacy-redacted' }, origin: { kind: 'scheduler' } }),
       user('phone', 9, { sourceDevice: { deviceId: 'phone', platform: 'mobile' } }),
     ]);
     const all = deriveMyQuestions(items);
     const questions = all.filter(q => q.isOwn);
-    expect(all.filter(q => !q.isOwn).map(q => q.clientId)).toEqual(['worker','task','timer','plugin','shared','guest']);
+    expect(all.filter(q => !q.isOwn).map(q => q.clientId)).toEqual(['worker','task','plugin','shared','guest','hook-only','legacy-redacted']);
+    expect(all.some(q => q.clientId === 'timer' || q.clientId === 'named-timer')).toBe(false);
+    expect(currentMyQuestion(all, items, { atEnd: false, anchor: { key: 'message-timer', viewportOffset: -20 } })).toBe('task');
     expect(currentMyQuestion(all, items, { atEnd: false, anchor: { key: 'message-guest', viewportOffset: -20 } })).toBe('guest');
     expect(questions.map(q => [q.clientId, q.preview])).toEqual([
       ['first', 'first second'], ['owner', 'Owner'], ['legacy', 'legacy'], ['phone', 'phone'],
@@ -182,6 +187,27 @@ describe('my questions', () => {
 });
 
 describe('messageRenderModel', () => {
+  it('shows one ordered delivery after the final message even when the same document is generated and saved', () => {
+    const receipt = (id: string, result: unknown, second: number) => message({
+      id: 'r' + id, role: 'tool_result', toolUseId: id, content: JSON.stringify(result), createdAt: at(second),
+    });
+    const a = { url: 'xdt-file://open?path=%2Fwork%2Fa%281%29.pdf', size: 50 };
+    const b = { url: 'xdt-file://open?path=%2Fwork%2Fb.xlsx', size: 100 };
+    const items = buildMobileMessageRenderItems([
+      message({ id: 'u', role: 'user', content: 'files', createdAt: at(1) }),
+      toolUse('doc', 'mcp__cindy_docs__render_pdf', {}, 2),
+      receipt('doc', { ok: true, path: '/work/a(1).pdf', bytes: 50 }, 3),
+      toolUse('plugin', 'mcp:cindy:ghost_call', {}, 4),
+      receipt('plugin', { ok: true, xdt_saved_files: [b, { url: 'xdt-file://open?path=%2Fwork%2Fc.zip' }] }, 5),
+      toolUse('delivery', 'mcp__cindy__deliver_files', {}, 6),
+      receipt('delivery', { ok: true, xdt_delivered_files: [{ ...b, title: '表格' }, a] }, 7),
+      message({ id: 'answer', role: 'assistant', content: 'done', agentMeta: { turnCompleted: true }, createdAt: at(8) }),
+    ], { isSessionStreaming: false });
+    expect(items.map(item => item.type)).toEqual(['message', 'work_group', 'message', 'tool_media']);
+    const media = expectType(items[3]!, 'tool_media');
+    expect(media.tools.flatMap(t => t.files ?? []).map(file => file.title)).toEqual(['表格', 'a(1).pdf', 'c.zip']);
+  });
+
   it('folds remote failed samples before success and retains their original records', () => {
     const messages = [
       message({ id: 'u', role: 'user', content: 'Start', createdAt: at(1) }),

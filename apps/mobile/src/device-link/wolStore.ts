@@ -19,6 +19,10 @@ import {
 } from '@/auth/authOwnerGeneration';
 import type { MachineStatusInvoker } from './machineStatusStore';
 import { isDesktopDevicePlatform } from './machineStatusPresentation';
+import {
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from './selfHostedRelayRouting';
 
 export type MobileWolProxyEntry =
   | { kind: 'ready'; wakeableDeviceIds: string[]; remotePowerEnabled: boolean; fetchedAt: number }
@@ -97,6 +101,10 @@ subscribeMobileAuthOwner(() => {
   clearAllState();
 });
 
+subscribeSelfHostedRelayRoute(() => {
+  clearAllState();
+});
+
 export const mobileWolStore = {
   subscribe(listener: () => void): () => void {
     listeners.add(listener);
@@ -169,6 +177,9 @@ export async function probeMobileWolProxy(
   if (running) return running;
 
   const owner: MobileAuthOwnerGeneration = getMobileAuthOwner();
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const isScopeCurrent = () =>
+    isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGeneration;
   const atRequest = options.readPeer?.(proxyDeviceId);
   const pending = { revoked: false };
   pendingVerdictProbes.set(proxyDeviceId, pending);
@@ -178,7 +189,7 @@ export async function probeMobileWolProxy(
         background: true,
         noResultCache: true,
       });
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isScopeCurrent()) {
         return { kind: 'unavailable', fetchedAt: now() };
       }
       const parsed = parseWolProbeReply(raw);
@@ -196,7 +207,7 @@ export async function probeMobileWolProxy(
       publish();
       return next;
     } catch (error) {
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isScopeCurrent()) {
         return { kind: 'unavailable', fetchedAt: now() };
       }
       const fetchedAt = now();
@@ -252,7 +263,11 @@ export async function probeMobileWolProxies(
   const unique = [...new Set(proxyDeviceIds.filter(Boolean))];
   if (unique.length === 0) return;
   const owner = getMobileAuthOwner();
-  const canContinue = () => isMobileAuthOwnerCurrent(owner) && (options.shouldContinue?.() ?? true);
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const canContinue = () =>
+    isMobileAuthOwnerCurrent(owner)
+    && getSelfHostedRelayRouteGeneration() === relayGeneration
+    && (options.shouldContinue?.() ?? true);
   let cursor = 0;
   const workerCount = Math.min(MAX_CONCURRENT_WOL_PROBES, unique.length);
   const workers = Array.from({ length: workerCount }, async () => {
@@ -318,6 +333,9 @@ export async function wakeMobileOfflineDevice(
   proxyDeviceIds: readonly string[],
 ): Promise<MobileWolWakeResult> {
   const owner = getMobileAuthOwner();
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const isScopeCurrent = () =>
+    isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGeneration;
   const candidates = [...new Set(proxyDeviceIds.filter(Boolean))];
   if (candidates.length === 0) {
     return { ok: false, errorCode: 'WOL_LAN_MISMATCH' };
@@ -329,7 +347,7 @@ export async function wakeMobileOfflineDevice(
 
   let lastErrorCode: WolErrorCode = 'WOL_UNAVAILABLE';
   for (const proxyId of candidates) {
-    if (!isMobileAuthOwnerCurrent(owner)) {
+    if (!isScopeCurrent()) {
       return { ok: false, errorCode: 'WOL_UNAVAILABLE' };
     }
     try {
@@ -339,7 +357,7 @@ export async function wakeMobileOfflineDevice(
         [{ op: 'wake', targetDeviceId }],
         { background: true, noResultCache: true },
       );
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isScopeCurrent()) {
         return { ok: false, errorCode: 'WOL_UNAVAILABLE' };
       }
       const reply = parseWolWakeReply(raw);
@@ -369,7 +387,7 @@ export async function wakeMobileOfflineDevice(
         packetsSent: reply.packetsSent,
       };
     } catch (error) {
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isScopeCurrent()) {
         return { ok: false, errorCode: 'WOL_UNAVAILABLE' };
       }
       lastErrorCode = extractWolErrorCode(error) ?? 'WOL_UNAVAILABLE';
@@ -379,7 +397,7 @@ export async function wakeMobileOfflineDevice(
     }
   }
 
-  if (isMobileAuthOwnerCurrent(owner)) {
+  if (isScopeCurrent()) {
     wakePhases.delete(targetDeviceId);
     publish();
   }

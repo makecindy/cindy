@@ -89,6 +89,14 @@ export function createSharedImageJobs() {
       job.cancellation.abort();
     },
 
+    activeCount(): number {
+      let count = 0;
+      for (const job of jobs.values()) {
+        if (job.state.status === 'pending') count += 1;
+      }
+      return count;
+    },
+
     dispose(): void {
       for (const job of jobs.values()) {
         clearTimeout(job.timer);

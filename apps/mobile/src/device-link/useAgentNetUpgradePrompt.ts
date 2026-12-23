@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { useDeviceLink } from './DeviceLinkContext';
+import { useDeviceLinkConnectionIssue, useDeviceLinkStatus } from './deviceLinkStateStore';
+import { useDeviceLinkActions } from './useDeviceLinkActions';
 import {
   isMobileAgentNetActive,
   isMobileAgentNetDirectoryPending,
@@ -38,7 +39,9 @@ export function useAgentNetUpgradePrompt(
   peer: AgentNetUpgradePeerSource | null | undefined,
 ): AgentNetUpgradePromptState {
   const auth = useAuth();
-  const { invoke, status, connectionIssue } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
+  const status = useDeviceLinkStatus();
+  const connectionIssue = useDeviceLinkConnectionIssue();
   const [, setTick] = useState(0);
 
   const scope = auth.isAuthenticated

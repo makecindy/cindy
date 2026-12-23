@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 
 import { createLogger } from '@/lib/logger';
 import { pluginEnableStateFor } from '@/lib/makerTransport';
@@ -72,6 +73,15 @@ export function useCollabProjectPolicy(
     if (requestKey == null || requestedWorkingDir == null) {
       setState({ queryKey: null, enabled: false, unavailable: false, unsupported: false });
       return Promise.resolve({ enabled: false, unavailable: false, unsupported: false });
+    }
+
+    if (isSharedTaskPeer(requestedDeviceId)) {
+      setState((previous) =>
+        previous.queryKey === requestKey && previous.enabled === null && previous.unavailable && !previous.unsupported
+          ? previous
+          : { queryKey: requestKey, enabled: null, unavailable: true, unsupported: false },
+      );
+      return Promise.resolve({ enabled: false, unavailable: true, unsupported: false });
     }
 
     let requestPromise!: Promise<PolicyResult>;
