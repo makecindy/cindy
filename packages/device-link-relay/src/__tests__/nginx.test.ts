@@ -856,6 +856,16 @@ it('only scans HTTP-level captures that the rewritten server still inherits', ()
   expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https)');
 });
 
+it('only scans HTTP-level proxy headers when the TLS server inherits them', () => {
+  const config = originalMain.replace('http {', 'http { proxy_set_header X-Tenant $1;');
+  const https = (headers: string) => `server { listen 443 ssl; server_name 203.0.113.10; ${headers} ${siteTenantCapture} ${conditionalRedirect}
+    location / { proxy_pass http://127.0.0.1:8080; } }`;
+  const reused = plan(new Map([[main, config], [site, https('proxy_set_header X-Other fixed;')]]));
+  expect(reused.existingCertificate).toBe(true);
+  expect(reused.patches.find((patch) => patch.file === site)?.after).toContain('if ($cindy_relay_forwarded_proto != https)');
+  expect(() => plan(new Map([[main, config], [site, https('')]]))).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+});
+
 it.each([
   ['default replacement', '', 'add_header X-Site relay;'],
   ['explicit replacement', 'add_header_inherit merge;', 'add_header_inherit on; add_header X-Site relay;'],

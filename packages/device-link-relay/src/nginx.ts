@@ -335,7 +335,7 @@ function readsPriorCaptures(
   for (const node of http) {
     if (node.children || ['log_format', 'limit_req_zone', 'limit_conn_zone'].includes(node.name)) continue;
     if (node.name === 'add_header' && !inheritHeaders) continue;
-    if (['root', 'limit_req', 'limit_conn', 'access_log'].includes(node.name) && local.has(node.name)) continue;
+    if (['root', 'limit_req', 'limit_conn', 'access_log', 'proxy_set_header'].includes(node.name) && local.has(node.name)) continue;
     if (scan(node)) return true;
   }
   for (const name of references) {
