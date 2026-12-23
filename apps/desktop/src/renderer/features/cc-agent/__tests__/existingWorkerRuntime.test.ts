@@ -233,6 +233,11 @@ describe('runtime writes', () => {
     expect(pendingWorkerRoute(read, { routes: [disabled] })).toEqual({ binding, model: undefined });
     const acpOnly = { ...route, candidates: [{ ...candidate, agentKind: 'acp' as const }] };
     expect(pendingWorkerRoute(read, { routes: [acpOnly] })).toEqual({ binding, model: undefined });
+    const acp = { ...candidate, agentKind: 'acp' as const };
+    const mixedEngine = { ...route, candidates: [acp, candidate] };
+    expect(pendingWorkerRoute(read, { routes: [mixedEngine] })).toEqual({ binding, model: undefined });
+    const disabledAcp = { ...route, candidates: [{ ...acp, off: true }, candidate] };
+    expect(pendingWorkerRoute(read, { routes: [disabledAcp] })).toEqual({ binding, model: candidate.model });
   });
 
   it('follows the route effort instead of the previous model effort when no route task effort is chosen', async () => {
