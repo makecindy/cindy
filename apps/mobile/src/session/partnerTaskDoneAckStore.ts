@@ -5,6 +5,7 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
 const STORAGE_PREFIX = 'cindy.partnerTaskDoneAck.v2.';
 const ANON_USER = '__anon__';
 const MAX_ACK_ENTRIES = 500;
+const CONVERSATION_SEEN_PREFIX = '["conversation-seen",';
 const EMPTY_ACK_MAP: Readonly<Record<string, number>> = Object.freeze(Object.create(null));
 
 const memoryByUser = new Map<string, Readonly<Record<string, number>>>();
@@ -23,6 +24,10 @@ function userBucketKey(userId: string): string {
 
 function storageKey(userId: string): string {
   return `${STORAGE_PREFIX}${userId}`;
+}
+
+function conversationSeenKey(deviceId: string, botId: string): string {
+  return JSON.stringify(['conversation-seen', deviceId, botId]);
 }
 
 function normalizeAckMap(value: unknown): Record<string, number> {
@@ -117,18 +122,56 @@ export function acknowledgeMobilePartnerTaskDone(
     if (completion && !current[key]) additions[key] = acknowledgedAt;
   }
   if (Object.keys(additions).length === 0) return false;
-  const nextMap = normalizeAckMap({ ...current, ...additions });
+  commitUserAckMap(userId, bucket, normalizeAckMap({ ...current, ...additions }));
+  return true;
+}
+
+function commitUserAckMap(userId: string, bucket: string, nextMap: Readonly<Record<string, number>>): void {
   memoryByUser.set(bucket, nextMap);
   emit();
-
-  if (userId) {
-    if (loadedUsers.has(bucket)) {
-      void AsyncStorage.setItem(storageKey(userId), JSON.stringify(nextMap)).catch(() => undefined);
-    } else {
-      hydrateUserAckMap(userId);
-    }
+  if (!userId) return;
+  if (loadedUsers.has(bucket)) {
+    void AsyncStorage.setItem(storageKey(userId), JSON.stringify(nextMap)).catch(() => undefined);
+  } else {
+    hydrateUserAckMap(userId);
   }
-  return true;
+}
+
+export function recordMobilePartnerConversationSeen(
+  userId: string,
+  deviceId: string,
+  botId: string,
+  seenAtMs: number,
+): void {
+  if (!userId || !deviceId || !botId || !Number.isFinite(seenAtMs) || seenAtMs <= 0) return;
+  const bucket = userBucketKey(userId);
+  const current = memoryByUser.get(bucket) ?? EMPTY_ACK_MAP;
+  const key = conversationSeenKey(deviceId, botId);
+  const seenAt = Math.floor(seenAtMs);
+  if ((current[key] ?? 0) >= seenAt) return;
+  commitUserAckMap(userId, bucket, normalizeAckMap({ ...current, [key]: seenAt }));
+}
+
+export function getMobilePartnerConversationSeenAt(userId: string, deviceId: string, botId: string): number {
+  return getMobilePartnerTaskDoneAckMap(userId)[conversationSeenKey(deviceId, botId)] ?? 0;
+}
+
+function conversationSeenSignature(userId: string): string {
+  const map = getMobilePartnerTaskDoneAckMap(userId);
+  return Object.keys(map)
+    .filter((key) => key.startsWith(CONVERSATION_SEEN_PREFIX))
+    .sort()
+    .map((key) => `${key}=${map[key]}`)
+    .join('\n');
+}
+
+export function useMobilePartnerConversationSeenSignature(userId: string): string {
+  useEffect(() => {
+    hydrateUserAckMap(userId);
+  }, [userId]);
+
+  const getSnapshot = useCallback(() => conversationSeenSignature(userId), [userId]);
+  return useSyncExternalStore(subscribeMobilePartnerTaskDoneAck, getSnapshot, getSnapshot);
 }
 
 export function subscribeMobilePartnerTaskDoneAck(listener: () => void): () => void {

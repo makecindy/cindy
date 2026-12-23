@@ -675,6 +675,7 @@
     "copyFailed": "Kopieren fehlgeschlagen",
     "deleteConfirmTitle": "Aufgabe löschen?",
     "deleteConfirmBody": "Das kann nicht rückgängig gemacht werden.",
+    "deleteCollabHint": "Das Löschen einer Aufgabe mit Zusammenarbeit beendet die Zusammenarbeit nicht automatisch. Falls sie noch läuft, prüfe zuerst, ob du sie beenden musst.",
     "archiveScheduleConfirmTitle": "Aufgabe archivieren?",
     "archiveScheduleConfirmBody_one": "Die verknüpfte Automatisierung {{names}} läuft weiter und stellt diese Aufgabe wieder her.",
     "archiveScheduleConfirmBody_other": "Die verknüpften Automatisierungen {{names}} laufen weiter und stellen diese Aufgabe wieder her.",
