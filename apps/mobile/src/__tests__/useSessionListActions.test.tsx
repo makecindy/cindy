@@ -26,6 +26,8 @@ import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 import { getMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
+import { HomePopupsDismissedContext } from '@/session/homePopupState';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -50,10 +52,10 @@ vi.mock('react-native', () => ({
   Alert: { alert: vi.fn() }, Platform: { OS: 'ios' },
   AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
 }));
-vi.mock('react-i18next', async (original) => ({
-  ...await original<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock('react-i18next', async (original) => {
+  const translation = { t: (key: string) => key };
+  return { ...await original<typeof import('react-i18next')>(), useTranslation: () => translation };
+});
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
   invoke: mocks.invoke,
   status: 'online',
@@ -300,6 +302,36 @@ describe('home AI rename', () => {
     expect(actions.aiRenameBusy).toBe(true);
     await act(async () => replies[1]!({ title: 'Latest' }));
     expect(actions.renameSessionDraft).toBe('Latest');
+  });
+  it('closes every task popup and drops its draft when the drawer that owns it closes', async () => {
+    let finish!: (value: { title: string }) => void;
+    mocks.invoke.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    function Probe() {
+      actions = useSessionListActions({});
+      return null;
+    }
+    const show = (dismissed: boolean) => act(() => root.render(
+      createElement(HomePopupsDismissedContext.Provider, { value: dismissed }, createElement(Probe)),
+    ));
+    const popups = () => [actions.actionSheetSession, actions.renameSessionTarget, actions.snoozeSessionTarget].map(item => item?.id ?? null);
+    show(false);
+    choose('rename');
+    act(() => actions.generateAiRename!());
+    act(() => actions.showSessionOptions(row));
+    act(() => actions.handleSessionSheetAction('snooze'));
+    act(() => actions.handleSessionSheetClosed());
+    act(() => actions.showSessionOptions(row));
+    expect(popups()).toEqual([row.id, row.id, row.id]);
+    show(true);
+    expect(popups()).toEqual([null, null, null]);
+    expect(actions.aiRenameBusy).toBe(false);
+    choose('rename');
+    expect(popups()).toEqual([null, null, null]);
+    await act(async () => finish({ title: 'Late draft' }));
+    show(false);
+    expect(popups()).toEqual([null, null, null]);
+    choose('rename');
+    expect(actions.renameSessionDraft).toBe(row.title);
   });
   it('writes the menu result to its host even while an unrelated task is edited', async () => {
     let finish!: (value: { title: string }) => void;
@@ -2574,4 +2606,31 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(false);
     unregisterViewed();
   });
+});
+
+it('does not keep earlier renders of the list alive through the actions it returns', async () => {
+  const renders: WeakRef<object>[] = [];
+  let currentTask = '';
+  let animateListChange = (apply: () => void) => apply();
+  function List({ turn }: { turn: number }) {
+    const list = { turn };
+    renders.push(new WeakRef(list));
+    const listActions: ReturnType<typeof useSessionListActions> = useSessionListActions({
+      animateListChange,
+      forkNavigation: { scope: currentTask, open: () => undefined },
+      hasActiveAutomation: () => list.turn < 0 && listActions !== null,
+    });
+    actions = listActions;
+    return null;
+  }
+  const refreshOneInput = [
+    (turn: number) => { currentTask = `task-${turn}`; },
+    () => { animateListChange = (apply) => apply(); },
+  ];
+  for (let turn = 0; turn < 12; turn += 1) {
+    refreshOneInput[turn % refreshOneInput.length]!(turn);
+    act(() => root.render(createElement(List, { turn })));
+  }
+  await collectGarbage();
+  expect(countAlive(renders)).toBeLessThanOrEqual(3);
 });
