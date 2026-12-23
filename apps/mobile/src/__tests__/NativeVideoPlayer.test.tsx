@@ -386,6 +386,114 @@ describe('NativeVideoPlayer', () => {
     },
   );
 
+  it.each(['resume', 'hide preview', 'replace video', 'cancel preference'])(
+    'only samples a hidden pending iOS rate while verification can use it (%s)',
+    (outcome) => {
+      const player = render({ visible: true, preview });
+      const press = (label: string) => act(() => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click());
+      const appState = (state: string) => act(() => {
+        h.appState = state;
+        h.lifecycle.forEach(listener => listener(state));
+      });
+      const tick = (at: number) => act(() => {
+        vi.advanceTimersByTime(250);
+        player.currentTime = at;
+        player.emit('timeUpdate', { currentTime: at });
+      });
+      ready(player);
+      openRates();
+      chooseRate('1.5×');
+      press('files.preview.fullscreenVideo');
+      act(() => h.enterFullscreen());
+      act(() => player.emit('playingChange', { isPlaying: true }));
+      act(() => vi.advanceTimersByTime(3300));
+      expect(rateButton()).toBeNull();
+      expect(player.timeUpdateEventInterval).toBe(0);
+      tick(15);
+      expect(player.rateWrites).not.toHaveBeenCalled();
+      act(() => h.leaveFullscreen());
+      expect(rateButton()).toBeNull();
+      expect.soft(player.timeUpdateEventInterval).toBe(0.25);
+      appState('background');
+      expect(player.timeUpdateEventInterval).toBe(0);
+      tick(15.25);
+      expect(player.rateWrites).not.toHaveBeenCalled();
+      appState('active');
+      expect.soft(player.timeUpdateEventInterval).toBe(0.25);
+      tick(15.5);
+      tick(15.5);
+      expect(player.rateWrites).not.toHaveBeenCalled();
+      if (outcome === 'resume') {
+        tick(15.75);
+        expect.soft(player.rateWrites).toHaveBeenCalledExactlyOnceWith(1.5);
+        expect(rateButton()).toBeNull();
+      } else if (outcome === 'cancel preference') {
+        press('files.preview.videoControls');
+        openRates();
+        chooseRate('1×');
+        press('files.preview.videoControls');
+      } else {
+        render(outcome === 'hide preview' ? { visible: false, preview } : { visible: true, preview, url: 'other.mp4' });
+      }
+      expect(player.timeUpdateEventInterval).toBe(0);
+      tick(16);
+      expect(player.rateWrites).toHaveBeenCalledTimes(outcome === 'resume' ? 1 : 0);
+      expect(player.play).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['silent until buffering recovers', 'frozen until controls are shown'])(
+    'expires hidden iOS verification without dropping the selected rate: %s',
+    (mode) => {
+      const player = render({ visible: true, preview });
+      const press = (label: string) => act(() => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click());
+      ready(player);
+      player.currentTime = 12;
+      openRates();
+      chooseRate('1.5×');
+      press('files.preview.fullscreenVideo');
+      act(() => h.enterFullscreen());
+      act(() => player.emit('playingChange', { isPlaying: true }));
+      act(() => vi.advanceTimersByTime(3300));
+      act(() => h.leaveFullscreen());
+      expect(player.timeUpdateEventInterval).toBe(0.25);
+      act(() => {
+        for (let i = 0; i < 19; i++) {
+          vi.advanceTimersByTime(250);
+          if (mode.startsWith('frozen')) player.emit('timeUpdate', { currentTime: 12 });
+        }
+      });
+      expect(player.timeUpdateEventInterval).toBe(0.25);
+      act(() => vi.advanceTimersByTime(250));
+      expect.soft(player.timeUpdateEventInterval).toBe(0);
+      act(() => {
+        vi.advanceTimersByTime(120000);
+        player.emit('statusChange', { status: 'readyToPlay' });
+        player.emit('playingChange', { isPlaying: true });
+        player.emit('timeUpdate', { currentTime: 12 });
+      });
+      expect.soft(player.timeUpdateEventInterval).toBe(0);
+      expect(player.rateWrites).not.toHaveBeenCalled();
+      if (mode.startsWith('silent')) {
+        act(() => player.emit('statusChange', { status: 'loading' }));
+        expect.soft(player.timeUpdateEventInterval).toBe(0);
+        act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+      } else press('files.preview.videoControls');
+      expect(player.timeUpdateEventInterval).toBe(0.25);
+      act(() => { player.currentTime = 13; player.emit('timeUpdate', { currentTime: 13 }); });
+      expect.soft(player.rateWrites).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(250);
+        player.currentTime = 13.25;
+        player.emit('timeUpdate', { currentTime: 13.25 });
+      });
+      expect(player.rateWrites).toHaveBeenCalledExactlyOnceWith(1.5);
+      expect(player.timeUpdateEventInterval).toBe(mode.startsWith('silent') ? 0 : 0.25);
+      expect(player.play).not.toHaveBeenCalled();
+      expect(player.pause).not.toHaveBeenCalled();
+    },
+  );
+
   it('fences stale iOS playback on foregrounding until live media starts advancing', () => {
     const player = render({ visible: true, preview });
     const appState = (state: string) => act(() => {

@@ -24,20 +24,22 @@ function clock(seconds: number) {
 }
 
 const foreground = darkColors.mediaPlayForeground;
+const HIDDEN_RATE_PROBE_MS = 5000;
 const playbackRates = [1, 1.25, 1.5, 2] as const;
 
 export function VideoPreviewControls({
   player, fullscreen, onControlsVisible, playbackRate, requestedRate, onPlaybackRateChange, onPlaybackIntent,
-  onPlaybackProgress, onPlaybackSeek,
+  onPlaybackProgress, onResetPlaybackClock, verifyPendingRate,
 }: VideoPreviewOptions & {
   player: VideoPlayer;
   fullscreen(): void;
   playbackRate: number;
   requestedRate: number | null;
+  verifyPendingRate: boolean;
   onPlaybackRateChange(rate: number): void;
   onPlaybackIntent(playing: boolean): void;
   onPlaybackProgress(time: number): void;
-  onPlaybackSeek(): void;
+  onResetPlaybackClock(): void;
 }) {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -58,20 +60,32 @@ export function VideoPreviewControls({
   const touch = () => setInteraction(i => i + 1);
   const seek = (value: number) => {
     const target = Math.max(0, Math.min(duration, value));
-    onPlaybackSeek();
+    onResetPlaybackClock();
     setCurrentTime(target);
     player.currentTime = target;
   };
+  const observeProgress = shown || (verifyPendingRate && isPlaying);
   useEffect(() => {
-    if (!shown) return;
-    setCurrentTime(player.currentTime);
+    if (!observeProgress) return;
+    onResetPlaybackClock();
+    if (shown) setCurrentTime(player.currentTime);
+    let observing = true;
     const progress = player.addListener('timeUpdate', event => {
+      if (!observing) return;
       onPlaybackProgress(event.currentTime);
-      setCurrentTime(event.currentTime);
+      if (shown) setCurrentTime(event.currentTime);
     });
     player.timeUpdateEventInterval = 0.25;
-    return () => { progress.remove(); player.timeUpdateEventInterval = 0; };
-  }, [onPlaybackProgress, player, shown]);
+    const stop = () => {
+      if (!observing) return;
+      observing = false;
+      progress.remove();
+      player.timeUpdateEventInterval = 0;
+      onResetPlaybackClock();
+    };
+    const timeout = shown ? undefined : setTimeout(stop, HIDDEN_RATE_PROBE_MS);
+    return () => { clearTimeout(timeout); stop(); };
+  }, [observeProgress, onPlaybackProgress, onResetPlaybackClock, player, shown]);
   useEffect(() => {
     if (!isPlaying || screenReader) setShown(true);
   }, [isPlaying, screenReader]);

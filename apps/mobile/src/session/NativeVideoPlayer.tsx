@@ -25,6 +25,7 @@ import { radius, spacing } from "@/theme/tokens";
 
 const BUFFERING_HINT_DELAY_MS = 400;
 const HINT_SPINNER = "#FFFFFF";
+type RateOwnership = "app" | "external" | "verify";
 const nativePlaybackRates = new Set([0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]);
 
 export function NativeVideoPlayer({
@@ -57,7 +58,12 @@ export function NativeVideoPlayer({
   const [session] = useState(() => ({ id: nextFileTrace(), start: performance.now() }));
   const video = useRef<VideoView>(null);
   const [systemFullscreen, setSystemFullscreen] = useState(false);
-  const iOSRateOwnership = useRef<"app" | "external" | "verify">("app");
+  const iOSRateOwnership = useRef<RateOwnership>("app");
+  const [verifyingRate, setVerifyingRate] = useState(false);
+  const setRateOwnership = useCallback((owner: RateOwnership) => {
+    iOSRateOwnership.current = owner;
+    setVerifyingRate(owner === "verify");
+  }, []);
   const iOSRateFullscreen = useRef<"idle" | "requested" | "entered">("idle");
   const verifyNativeResume = useRef(false);
   const rateClock = useRef<{ currentTime: number; sampledAt: number } | null>(null);
@@ -67,10 +73,10 @@ export function NativeVideoPlayer({
       verifyNativeResume.current = exited && iOSRateFullscreen.current === "entered";
       iOSRateFullscreen.current = "idle";
       clearRateClock();
-      iOSRateOwnership.current = AppState.currentState === "active" ? "verify" : "external";
+      setRateOwnership(AppState.currentState === "active" ? "verify" : "external");
     }
     setSystemFullscreen(false);
-  }, [clearRateClock]);
+  }, [clearRateClock, setRateOwnership]);
   useEffect(() => {
     if (!systemFullscreen) return;
     const frame = requestAnimationFrame(() => {
@@ -123,13 +129,13 @@ export function NativeVideoPlayer({
     if (!rateEnabled) return;
     clearRateClock();
     let lastAppState = AppState.currentState;
-    iOSRateOwnership.current = Platform.OS === "ios" && (iOSRateFullscreen.current !== "idle" || lastAppState !== "active")
-      ? "external" : "app";
+    setRateOwnership(Platform.OS === "ios" && (iOSRateFullscreen.current !== "idle" || lastAppState !== "active")
+      ? "external" : "app");
     const lifecycle = Platform.OS === "ios" ? AppState.addEventListener("change", state => {
       if (state === lastAppState) return;
       lastAppState = state;
       clearRateClock();
-      iOSRateOwnership.current = state !== "active" || iOSRateFullscreen.current !== "idle" ? "external" : "verify";
+      setRateOwnership(state !== "active" || iOSRateFullscreen.current !== "idle" ? "external" : "verify");
     }) : undefined;
     pendingRate.current = player.playbackRate !== 1 ? 1 : null;
     setPlaybackRate(1);
@@ -143,7 +149,7 @@ export function NativeVideoPlayer({
     });
     applyPendingRate();
     return () => { playing.remove(); rate.remove(); lifecycle?.remove(); };
-  }, [applyPendingRate, clearRateClock, player, rateEnabled, url]);
+  }, [applyPendingRate, clearRateClock, player, rateEnabled, setRateOwnership, url]);
   const observeRateClock = useCallback((eventTime: number) => {
     if (iOSRateOwnership.current !== "verify" || ratePause.current === "hidden"
       || (ratePause.current === "transport" && !verifyNativeResume.current)
@@ -160,10 +166,10 @@ export function NativeVideoPlayer({
     if (advanced <= 0.01 || advanced > elapsed * 2 + 0.15) return;
     ratePause.current = null;
     verifyNativeResume.current = false;
-    iOSRateOwnership.current = "app";
+    setRateOwnership("app");
     clearRateClock();
     applyPendingRate();
-  }, [applyPendingRate, clearRateClock, player]);
+  }, [applyPendingRate, clearRateClock, player, setRateOwnership]);
   const selectPlaybackRate = (rate: number) => {
     if (player.playbackRate === rate) {
       pendingRate.current = null;
@@ -308,15 +314,16 @@ export function NativeVideoPlayer({
           ratePause.current = playing ? null : "transport";
           verifyNativeResume.current = false;
           clearRateClock();
-          if (playing && iOSRateOwnership.current === "verify") iOSRateOwnership.current = "app";
+          if (playing && iOSRateOwnership.current === "verify") setRateOwnership("app");
         }}
+        verifyPendingRate={verifyingRate && requestedRate !== null && status === "readyToPlay"}
         onPlaybackProgress={observeRateClock}
-        onPlaybackSeek={clearRateClock}
+        onResetPlaybackClock={clearRateClock}
         fullscreen={() => {
           if (Platform.OS === "ios") {
             iOSRateFullscreen.current = "requested";
             verifyNativeResume.current = false;
-            iOSRateOwnership.current = "external";
+            setRateOwnership("external");
             clearRateClock();
           }
           setSystemFullscreen(true);
