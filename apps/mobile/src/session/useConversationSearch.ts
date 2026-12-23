@@ -22,6 +22,7 @@ import {
 } from '@/session/conversationSearch';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSessionListItem } from '@/session/sessionList';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { useStableValue } from '@/utils/useStableValue';
 import type { ProjectAliasDisplayIndex } from '@cindy/maker-shared/project-alias-sync';
 import type {
@@ -105,7 +106,7 @@ export function useConversationSearch({
     const selected = new Set(physicalProjectSelection);
     return [...projectKeys].filter(([, keys]) => keys.some(key => selected.has(key))).map(([key]) => key);
   }, [physicalProjectSelection, projectKeys]);
-  const setProjectSelection = useCallback((next: ConversationSearchProjectSelection) => {
+  const setProjectSelection = useStableCallback((next: ConversationSearchProjectSelection) => {
     if (next === 'all') return setPhysicalProjectSelection('all');
     setPhysicalProjectSelection(previous => {
       const selected = new Set(previous === 'all' ? [] : previous);
@@ -115,7 +116,7 @@ export function useConversationSearch({
         return retained.length ? retained : keys;
       });
     });
-  }, [projectKeys, setPhysicalProjectSelection]);
+  });
   const lockedDirs = useMemo(
     () => (lockedWorkingDirs?.length ? [...lockedWorkingDirs] : null),
     [lockedWorkingDirs?.join('|') ?? ''],

@@ -31,6 +31,7 @@ import {
   type ConversationSearchDeviceOrigin,
 } from '@/session/conversationSearch';
 import type { ConversationSearchRequest, ConversationSearchResponse } from '@cindy/maker-shared/conversation-search';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
@@ -1028,4 +1029,17 @@ describe('mobile search scope refresh', () => {
     expect(search.status).toBe('idle');
     expect(search.results).toEqual([]);
   });
+});
+
+it('releases earlier renders when projects and device reachability keep changing', async () => {
+  const earlier: WeakRef<object>[] = [];
+  const update = (count: number) => {
+    const projects = [{ deviceId: 'mac', deviceName: 'Mac', key: 'mac:/repo', title: 'Repo', workingDir: '/repo', count }];
+    earlier.push(new WeakRef(projects));
+    act(() => root.render(<Probe projects={projects} reachable={count % 2 === 0} />));
+    act(() => root.render(<Probe projects={projects} reachable={count % 2 !== 0} />));
+  };
+  for (let count = 1; count <= 20; count += 1) update(count);
+  await collectGarbage();
+  expect(countAlive(earlier)).toBeLessThanOrEqual(3);
 });
