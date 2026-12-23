@@ -118,6 +118,95 @@ describe('OS service manager & NativeInputBridge', () => {
     expect(calls[0]?.args).toContain('-File');
   });
 
+  const supervisorRuntimeName = process.platform === 'win32' ? 'node.exe' : 'node';
+
+  async function registerInstalledService(daemonRoot: string, releaseDir: string) {
+    const commands: string[][] = [];
+    await installPlatformService({
+      daemonRoot,
+      platform: 'darwin',
+      homeDir: path.join(tmpRoot, 'home'),
+      release: { version: '0.1.0', sourceDir: releaseDir },
+      runCommand: async (file, args) => {
+        commands.push([file, ...args]);
+        return { stdout: '', stderr: '' };
+      },
+      getUid: () => 501,
+    });
+    return commands;
+  }
+
+  async function createRuntimeRelease(runtimeBytes: string) {
+    const releaseDir = path.join(tmpRoot, 'rel-runtime');
+    await fs.mkdir(path.join(releaseDir, 'native'), { recursive: true });
+    await fs.writeFile(path.join(releaseDir, 'daemon.mjs'), '// v0.1.0\n', 'utf8');
+    await fs.writeFile(path.join(releaseDir, 'native', supervisorRuntimeName), runtimeBytes);
+    return releaseDir;
+  }
+
+  it('keeps the installed supervisor runtime in place when an unchanged service is registered again', async () => {
+    const daemonRoot = path.join(tmpRoot, 'daemon-root');
+    const releaseDir = await createRuntimeRelease('runtime-a');
+    const installed = path.join(daemonRoot, 'state', supervisorRuntimeName);
+
+    await registerInstalledService(daemonRoot, releaseDir);
+    const first = await fs.stat(installed, { bigint: true });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const commands = await registerInstalledService(daemonRoot, releaseDir);
+      expect(commands).toEqual([['launchctl', 'bootstrap', 'gui/501', expect.stringContaining('app.cindy.remote-daemon.plist')]]);
+    }
+    const last = await fs.stat(installed, { bigint: true });
+
+    expect(await fs.readFile(installed, 'utf8')).toBe('runtime-a');
+    expect({ ino: last.ino, mtimeNs: last.mtimeNs }).toEqual({ ino: first.ino, mtimeNs: first.mtimeNs });
+    expect((await fs.readdir(path.join(daemonRoot, 'state'))).filter(name => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it.runIf(process.platform !== 'win32')('reinstalls the supervisor runtime when its bytes or mode no longer match the active release', async () => {
+    const daemonRoot = path.join(tmpRoot, 'daemon-root');
+    const releaseDir = await createRuntimeRelease('runtime-a');
+    const installed = path.join(daemonRoot, 'state', supervisorRuntimeName);
+    const active = path.join(daemonRoot, 'current', 'native', supervisorRuntimeName);
+
+    await registerInstalledService(daemonRoot, releaseDir);
+    await fs.writeFile(active, 'runtime-b');
+    await registerInstalledService(daemonRoot, releaseDir);
+    expect(await fs.readFile(installed, 'utf8')).toBe('runtime-b');
+
+    await fs.writeFile(installed, 'tampered!');
+    await registerInstalledService(daemonRoot, releaseDir);
+    expect(await fs.readFile(installed, 'utf8')).toBe('runtime-b');
+
+    await fs.chmod(installed, 0o600);
+    await registerInstalledService(daemonRoot, releaseDir);
+    expect((await fs.stat(installed)).mode & 0o777).toBe(0o700);
+    expect(await fs.readFile(installed, 'utf8')).toBe('runtime-b');
+  });
+
+  it.runIf(process.platform !== 'win32')('checks the last partial chunk and replaces a runtime with hard links or extra mode bits', async () => {
+    const daemonRoot = path.join(tmpRoot, 'daemon-root');
+    const bytes = 'a'.repeat(1024 * 1024 + 1);
+    const releaseDir = await createRuntimeRelease(bytes);
+    const installed = path.join(daemonRoot, 'state', supervisorRuntimeName);
+    const linked = path.join(tmpRoot, 'linked-runtime');
+
+    await registerInstalledService(daemonRoot, releaseDir);
+    await fs.writeFile(installed, bytes.slice(1) + 'b');
+    await registerInstalledService(daemonRoot, releaseDir);
+    expect(await fs.readFile(installed, 'utf8')).toBe(bytes);
+
+    await fs.link(installed, linked);
+    await registerInstalledService(daemonRoot, releaseDir);
+    const replacement = await fs.stat(installed, { bigint: true });
+    const original = await fs.stat(linked, { bigint: true });
+    expect(replacement.ino).not.toBe(original.ino);
+    expect(await fs.readFile(linked, 'utf8')).toBe(bytes);
+
+    await fs.chmod(installed, 0o1700);
+    await registerInstalledService(daemonRoot, releaseDir);
+    expect((await fs.stat(installed)).mode & 0o7777).toBe(0o700);
+  });
+
   it('only migrates an authorized legacy task from a verified bundle and preserves registration on command failure', async () => {
     const sourceDir = path.join(tmpRoot, 'bundle');
     const state = path.join(tmpRoot, 'state');
