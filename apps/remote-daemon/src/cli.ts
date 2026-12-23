@@ -10,7 +10,7 @@ import { createRecoveryStore, forgetGrant, markDeviceRemoved, readGrantedSetting
 import { createDesktopMenu } from './platform/desktopMenu.js';
 import { RemoteDaemonEdgeManager } from './edge/edgeManager.js';
 import { createDefaultPlatformAdapter } from './platform/defaultAdapter.js';
-import { createWindowsDiagnosticLog } from './platform/windowsDiagnostics.js';
+import { createWindowsDiagnosticLog, createWindowsStartupLog } from './platform/windowsDiagnostics.js';
 import { buildPlatformServiceSpec } from './service/platformService.js';
 import {
   installPlatformService,
@@ -68,6 +68,7 @@ export async function runCli(argv: string[]): Promise<number> {
   if (command === 'start') {
     const store = new VersionedDaemonStore(rootDir);
     const managed = rest.includes('--managed');
+    const reportStartup = managed ? createWindowsStartupLog(store.paths.logsDir) : undefined;
     const rollback = managed ? null : await store.evaluateStartupRollback();
     if (rollback?.rolledBack) {
       process.stderr.write(
@@ -82,7 +83,10 @@ export async function runCli(argv: string[]): Promise<number> {
     const version = parseArgValue(rest, '--version') ?? REMOTE_DAEMON_VERSION;
 
     const mediaBinaryPath = managed && process.platform === 'win32'
-      ? await prepareWindowsMediaRuntime(store, version, entry, { synthetic })
+      ? await prepareWindowsMediaRuntime(store, version, entry, { synthetic }).catch(async (error) => {
+        await reportStartup?.({ event: 'startup_failed', code: 'DAEMON_START_FAILED' });
+        throw error;
+      })
       : undefined;
     const grant = managed && !synthetic ? readGrant(rootDir) : null;
     const initialSettings = grant ? readGrantedSettings(rootDir, grant) : null;
@@ -117,6 +121,7 @@ export async function runCli(argv: string[]): Promise<number> {
     daemon.attachEdgeManager(edgeManager);
 
     const endpoint = await daemon.start({ requireMedia: !synthetic }).catch(async (error) => {
+      await reportStartup?.({ event: 'startup_failed', code: 'DAEMON_START_FAILED' });
       await daemon.close().catch(() => {});
       throw error;
     });
@@ -182,6 +187,12 @@ export async function runCli(argv: string[]): Promise<number> {
         `[cindy-remote-daemon] initial edge startup skipped: ${error instanceof Error ? error.message : String(error)}\n`,
       );
     });
+    if (reportStartup) {
+      const loggedVersion = version.length <= 64 && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)
+        ? version
+        : REMOTE_DAEMON_VERSION;
+      await reportStartup({ event: 'started', version: loggedVersion, pid: process.pid });
+    }
     process.stdout.write(`${JSON.stringify({ event: 'started', endpoint })}\n`);
 
     const shutdown = async () => {
