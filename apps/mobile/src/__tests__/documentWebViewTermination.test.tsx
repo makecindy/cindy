@@ -38,13 +38,21 @@ vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: state.colors }), useThemedStyles: () => ({}), textStyles: {}, lineHeight: {}, spacing: {}, typeScale: {},
 }));
 vi.mock('@/components/AppText', () => ({
-  Text: ({ children }: { children: ReactNode }) => <span>{children}</span>, TextInput: () => <input />,
+  Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  TextInput: ({ value, onChangeText, onSubmitEditing }: {
+    value: string; onChangeText(value: string): void; onSubmitEditing(): void;
+  }) => <input value={value} onChange={event => onChangeText(event.target.value)}
+    onKeyDown={event => { if (event.key === 'Enter') onSubmitEditing(); }} />,
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, options?: { count?: number }) => options?.count === undefined ? key : `${key} ${options.count}`,
+}) }));
 vi.mock('lucide-react-native', () => ({ ChevronLeft: null, ChevronRight: null, Search: null, RotateCcw: null }));
 vi.mock('@/session/PreviewChrome', () => ({
-  PreviewToolbar: () => <span>ready</span>, PreviewIconButton: () => null, PreviewToolLabel: () => null,
-  PreviewGlassGroup: () => <span>ready</span>,
+  PreviewToolbar: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  PreviewIconButton: ({ label, onPress }: { label: string; onPress(): void }) => <button onClick={onPress}>{label}</button>,
+  PreviewToolLabel: ({ text }: { text: string }) => <span>{text}</span>,
+  PreviewGlassGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock('expo-file-system', () => ({ File: class {
   constructor(readonly uri: string) {}
@@ -79,10 +87,11 @@ it.each(['pdf', 'model'] as const)('releases %s on crash and system reclaim, inc
   await act(async () => {});
   const message = (web: typeof state.web, data: string) => web.onMessage({ nativeEvent: { data } });
   const ready = kind === 'pdf' ? '{"type":"status","page":1,"pages":1,"zoom":1}' : 'ready';
+  const tool = kind === 'pdf' ? 'message.attachmentPreview.find' : 'message.attachmentPreview.reset';
   const first = state.web;
   const node = view.getByTestId('web');
   act(() => message(first, ready));
-  expect(view.getByText('ready')).toBeTruthy();
+  expect(view.getByText(tool)).toBeTruthy();
   expect(view.getByTestId('web')).toBe(node);
   if (kind === 'pdf') act(() => message(first, '{"type":"password"}'));
   act(() => {
@@ -98,14 +107,14 @@ it.each(['pdf', 'model'] as const)('releases %s on crash and system reclaim, inc
   expect(view.getByTestId('web')).not.toBe(node);
   expect(state.load).toHaveBeenCalledTimes(2);
   act(() => { first.onRenderProcessGone(); message(first, ready); first.onError(); });
-  expect(view.queryByText('ready')).toBeNull();
+  expect(view.queryByText(tool)).toBeNull();
   expect(view.getByTestId('web')).toBeTruthy();
   act(() => second.onRenderProcessGone({ nativeEvent: { didCrash: false } }));
   expect(view.queryByTestId('web')).toBeNull();
   expect(view.getByText('files.preview.readFailed')).toBeTruthy();
   await act(async () => view.rerender(show('two')));
   act(() => { second.onError(); message(state.web, ready); });
-  expect(view.getByText('ready')).toBeTruthy();
+  expect(view.getByText(tool)).toBeTruthy();
   view.unmount();
   if (kind === 'pdf') expect(state.release).toHaveBeenCalledTimes(3);
 });
@@ -223,6 +232,91 @@ it.each(['pdf', 'glb'])('keeps the Android %s limit and discards a pending read 
   view.unmount();
   await act(async () => finish('AQIDBA=='));
   expect(state.inject).not.toHaveBeenCalled();
+});
+
+it('only shows pages and search results reported by the current Android PDF viewer', async () => {
+  state.platform.OS = 'android';
+  const preview = () => <PdfDocumentPreview uri="report.pdf" />;
+  const view = render(preview());
+  await act(async () => {});
+  const find = 'message.attachmentPreview.find';
+  const status = { nativeEvent: { data: '{"type":"status","page":2,"pages":3,"zoom":1}' } };
+  const result = { nativeEvent: { data: '{"type":"search","matches":2}' } };
+  const search = () => {
+    act(() => state.web.onMessage(status));
+    expect(view.getByText('2 / 3')).toBeTruthy();
+    fireEvent.click(view.getByText(find));
+    expect(view.queryByText(/attachmentPreview.matches/)).toBeNull();
+    const input = view.getByRole('textbox');
+    expect(view.getByDisplayValue('')).toBe(input);
+    fireEvent.change(input, { target: { value: 'hello' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(state.inject).toHaveBeenLastCalledWith(expect.stringContaining('{"type":"find","value":"hello"}'));
+    act(() => state.web.onMessage(result));
+    expect(view.getByText('message.attachmentPreview.matches 2')).toBeTruthy();
+    view.rerender(preview());
+    expect(view.getByDisplayValue('hello')).toBe(input);
+  };
+  search();
+  for (const surface of ['#111', '#fff']) {
+    const previous = state.web;
+    state.colors = { surface, textPrimary: state.colors.surface };
+    view.rerender(preview());
+    act(() => { previous.onMessage(status); previous.onMessage(result); });
+    expect(view.queryByText('2 / 3')).toBeNull();
+    expect(view.queryByText(/attachmentPreview.matches/)).toBeNull();
+    expect(view.queryByText(find)).toBeNull();
+    expect(view.queryByRole('textbox')).toBeNull();
+    expect(state.release).not.toHaveBeenCalled();
+    state.inject.mockClear();
+    search();
+  }
+});
+
+it('requires a fresh password request after replacing the Android PDF viewer', async () => {
+  state.platform.OS = 'android';
+  const view = render(<PdfDocumentPreview uri="protected.pdf" />);
+  await act(async () => {});
+  const previous = state.web;
+  const prompt = { nativeEvent: { data: '{"type":"password"}' } };
+  act(() => previous.onMessage(prompt));
+  fireEvent.change(view.getByRole('textbox'), { target: { value: 'draft' } });
+  state.colors = { ...state.colors, textPrimary: '#222' };
+  view.rerender(<PdfDocumentPreview uri="protected.pdf" />);
+  act(() => previous.onMessage(prompt));
+  expect(view.queryByRole('textbox')).toBeNull();
+  act(() => state.web.onMessage(prompt));
+  expect(view.getByDisplayValue('')).toBe(view.getByRole('textbox'));
+  expect(state.inject).not.toHaveBeenCalled();
+});
+
+it('waits for the current Android model before enabling reset after theme changes and retry', async () => {
+  state.platform.OS = 'android';
+  const preview = () => <ModelDocumentPreview uri="cube.glb" name="cube.glb" />;
+  const view = render(preview());
+  await act(async () => {});
+  const reset = 'message.attachmentPreview.reset';
+  const ready = { nativeEvent: { data: 'ready' } };
+  const load = () => {
+    expect(view.getByTestId('loading')).toBeTruthy();
+    expect(view.queryByText(reset)).toBeNull();
+    act(() => state.web.onMessage(ready));
+    expect(view.queryByTestId('loading')).toBeNull();
+    fireEvent.click(view.getByText(reset));
+    expect(state.inject).toHaveBeenCalledExactlyOnceWith('window.__cindyModelReset?.();true;');
+    state.inject.mockClear();
+  };
+  load();
+  for (const surface of ['#111', '#fff']) {
+    const previous = state.web;
+    state.colors = { surface, textPrimary: state.colors.surface };
+    view.rerender(preview());
+    act(() => previous.onMessage(ready));
+    load();
+  }
+  act(() => state.web.onError());
+  await act(async () => { fireEvent.click(view.getByText('message.attachmentPreview.retry')); });
+  load();
 });
 
 it.each(['pdf', 'model'])('isolates queued Android %s chunk requests across a theme change', async kind => {

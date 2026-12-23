@@ -1112,3 +1112,288 @@ it.each([
     expect(segments).toMatchObject([expected]);
   }
 });
+
+it('stamps wall-clock requestedAt on proxy receipts and never copies monotonic reservedAt in mergeProxyUsage', async () => {
+  const before = Date.now();
+  const bridge = new ClaudeSubagentUsageBridge();
+  const sdkSessionId = 'sdk-wall-clock';
+  const model = 'deepseek-chat';
+  const prompt = 'Wall clock subagent task';
+  bridge.registerTask({ taskId: 'agent-wall', parentToolUseId: 'tool-wall', prompt, model });
+  createClaudeSubagentUsageRequestTransform(bridge)(requestPayload(model, prompt), {
+    reqId: 1,
+    method: 'POST',
+    url: '/v1/messages',
+    headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': 'agent-wall' },
+  });
+  const sink = openObservation(bridge, 1, model, prompt);
+  const frames = [
+    {
+      type: 'message_start',
+      message: {
+        id: 'msg-wall',
+        model,
+        usage: { input_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+    },
+    { type: 'message_delta', usage: { output_tokens: 20 } },
+    { type: 'message_stop' },
+  ];
+  sink?.onData?.(Buffer.from(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+  sink?.onEnd?.();
+  const after = Date.now();
+  const billingSegment = bridge.getTaskUsage('agent-wall', sdkSessionId)?.billing?.segments[0];
+  expect(billingSegment?.requestedAt).toBeGreaterThanOrEqual(before);
+  expect(billingSegment?.requestedAt).toBeLessThanOrEqual(after);
+  expect(billingSegment?.requestedAt).not.toBe(billingSegment?.reservedAt);
+
+  const wallClockMs = Date.parse('2026-12-21T10:30:00+08:00');
+  const queue = createAsyncQueue<AgentEvent>();
+  const turn: TurnState = {
+    text: '',
+    toolUses: 0,
+    apiCalls: 0,
+    sawCompactBoundary: false,
+    hasEmittedText: false,
+    uiEmittedText: '',
+    pendingApiError: null,
+    pendingRefusal: null,
+    interruptRequested: false,
+    generation: 0,
+    interruptGeneration: 0,
+    lastAssistantMsgHadSubstance: true,
+  };
+  const ctx = {
+    rt: newRuntimeState(),
+    turn,
+    log: { debug: () => {}, info: () => {}, warn: () => {} },
+    getModel: () => model,
+    getEffort: () => 'medium',
+    getPermissionMode: () => 'auto',
+    onSessionId: () => {},
+    getSdkSessionId: () => sdkSessionId,
+    getLogTitle: () => undefined,
+    tracker: new UsageTracker(),
+    getSubagentTaskUsage: (taskId: string) => {
+      if (taskId !== 'agent-wall') return undefined;
+      const monotonicAfterLaunch = performance.now() + 100;
+      return {
+        billing: {
+          sdkSessionId,
+          segments: [
+            {
+              reservedAt: monotonicAfterLaunch,
+              parentToolUseId: 'tool-wall',
+              id: 'msg-monotonic-only',
+              model,
+              modelConfirmed: true,
+              complete: true,
+              priceVariant: 'standard' as const,
+              inputTokens: 100,
+              outputTokens: 20,
+              cacheReadTokens: 0,
+              cacheCreateTokens: 0,
+              cacheCreate1hTokens: 0,
+            },
+            {
+              reservedAt: monotonicAfterLaunch + 1,
+              requestedAt: wallClockMs,
+              parentToolUseId: 'tool-wall',
+              id: 'msg-with-wall-clock',
+              model,
+              modelConfirmed: true,
+              complete: true,
+              priceVariant: 'standard' as const,
+              inputTokens: 200,
+              outputTokens: 30,
+              cacheReadTokens: 0,
+              cacheCreateTokens: 0,
+              cacheCreate1hTokens: 0,
+            },
+          ],
+        },
+      };
+    },
+  };
+  translateSdkMessage(
+    {
+      type: 'assistant',
+      message: {
+        id: 'msg-main',
+        model,
+        content: [{ type: 'tool_use', id: 'tool-wall', name: 'Agent', input: { prompt } }],
+        usage: { input_tokens: 50, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+    },
+    queue,
+    ctx,
+  );
+  translateSdkMessage(
+    {
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tool-wall', content: 'launched' }] },
+      tool_use_result: { isAsync: true, agentId: 'agent-wall', resolvedModel: model, prompt },
+    },
+    queue,
+    ctx,
+  );
+  translateSdkMessage(
+    {
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'ok',
+      usage: { input_tokens: 350, output_tokens: 60, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      modelUsage: {
+        [model]: { inputTokens: 350, outputTokens: 60, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+      },
+    },
+    queue,
+    ctx,
+  );
+  queue.end();
+  const events: AgentEvent[] = [];
+  for await (const event of queue) events.push(event);
+  const done = events.find((event) => event.type === 'done')?.data as {
+    usageSegments?: Array<{ id?: string; requestedAt?: number }>;
+  };
+  const monotonicOnly = done.usageSegments?.find((seg) => seg.id === 'claude:proxy/msg-monotonic-only:tool-wall');
+  const withWallClock = done.usageSegments?.find((seg) => seg.id === 'claude:proxy/msg-with-wall-clock:tool-wall');
+  expect(monotonicOnly).toBeDefined();
+  expect(monotonicOnly?.requestedAt).toBeUndefined();
+  expect(withWallClock?.requestedAt).toBe(wallClockMs);
+});
+
+it('updates subagent billing requestedAt on markDispatched and prefers post-hook resolveRequestStartedAt in mergeProxyUsage', async () => {
+  const reservationMs = Date.parse('2026-12-21T17:59:59+08:00');
+  const postHookDispatchMs = Date.parse('2026-12-21T18:00:05+08:00');
+  const bridge = new ClaudeSubagentUsageBridge();
+  const sdkSessionId = 'sdk-post-hook-dispatch';
+  const model = 'deepseek-chat';
+  const prompt = 'Post hook subagent dispatch';
+  bridge.registerTask({ taskId: 'agent-post', parentToolUseId: 'tool-post', prompt, model });
+  createClaudeSubagentUsageRequestTransform(bridge)(requestPayload(model, prompt), {
+    reqId: 7,
+    method: 'POST',
+    url: '/v1/messages',
+    headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': 'agent-post' },
+  });
+  bridge.markDispatched(7, postHookDispatchMs);
+  const sink = openObservation(bridge, 7, model, prompt);
+  const frames = [
+    {
+      type: 'message_start',
+      message: {
+        id: 'msg-post-hook',
+        model,
+        usage: { input_tokens: 120, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+    },
+    { type: 'message_delta', usage: { output_tokens: 30 } },
+    { type: 'message_stop' },
+  ];
+  sink?.onData?.(Buffer.from(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+  sink?.onEnd?.();
+  const stampedSegment = bridge.getTaskUsage('agent-post', sdkSessionId)?.billing?.segments[0];
+  expect(stampedSegment?.requestedAt).toBe(postHookDispatchMs);
+  expect(stampedSegment?.requestedAt).not.toBe(stampedSegment?.reservedAt);
+
+  const queue = createAsyncQueue<AgentEvent>();
+  const turn: TurnState = {
+    text: '',
+    toolUses: 0,
+    apiCalls: 0,
+    sawCompactBoundary: false,
+    hasEmittedText: false,
+    uiEmittedText: '',
+    pendingApiError: null,
+    pendingRefusal: null,
+    interruptRequested: false,
+    generation: 0,
+    interruptGeneration: 0,
+    lastAssistantMsgHadSubstance: true,
+  };
+  const ctx = {
+    rt: newRuntimeState(),
+    turn,
+    log: { debug: () => {}, info: () => {}, warn: () => {} },
+    getModel: () => model,
+    getEffort: () => 'medium',
+    getPermissionMode: () => 'auto',
+    onSessionId: () => {},
+    getSdkSessionId: () => sdkSessionId,
+    getLogTitle: () => undefined,
+    tracker: new UsageTracker(),
+    resolveRequestStartedAt: (messageId: string) =>
+      messageId === 'msg-prefers-dispatch' ? postHookDispatchMs : undefined,
+    getSubagentTaskUsage: (taskId: string) => {
+      if (taskId !== 'agent-post') return undefined;
+      return {
+        billing: {
+          sdkSessionId,
+          segments: [
+            {
+              reservedAt: performance.now() + 100,
+              requestedAt: reservationMs,
+              parentToolUseId: 'tool-post',
+              id: 'msg-prefers-dispatch',
+              model,
+              modelConfirmed: true,
+              complete: true,
+              priceVariant: 'standard' as const,
+              inputTokens: 120,
+              outputTokens: 30,
+              cacheReadTokens: 0,
+              cacheCreateTokens: 0,
+              cacheCreate1hTokens: 0,
+            },
+          ],
+        },
+      };
+    },
+  };
+  translateSdkMessage(
+    {
+      type: 'assistant',
+      message: {
+        id: 'msg-main-post',
+        model,
+        content: [{ type: 'tool_use', id: 'tool-post', name: 'Agent', input: { prompt } }],
+        usage: { input_tokens: 50, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+    },
+    queue,
+    ctx,
+  );
+  translateSdkMessage(
+    {
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tool-post', content: 'launched' }] },
+      tool_use_result: { isAsync: true, agentId: 'agent-post', resolvedModel: model, prompt },
+    },
+    queue,
+    ctx,
+  );
+  translateSdkMessage(
+    {
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'ok',
+      usage: { input_tokens: 170, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      modelUsage: {
+        [model]: { inputTokens: 170, outputTokens: 40, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+      },
+    },
+    queue,
+    ctx,
+  );
+  queue.end();
+  const events: AgentEvent[] = [];
+  for await (const event of queue) events.push(event);
+  const done = events.find((event) => event.type === 'done')?.data as {
+    usageSegments?: Array<{ id?: string; requestedAt?: number }>;
+  };
+  const mergedChild = done.usageSegments?.find((seg) => seg.id === 'claude:proxy/msg-prefers-dispatch:tool-post');
+  expect(mergedChild?.requestedAt).toBe(postHookDispatchMs);
+});

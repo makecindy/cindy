@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -913,6 +913,47 @@ describe('tasks run by the other Cindy edition on this computer', () => {
     expect(candidates.get('claude:cc-peer-dialogue')).toMatchObject({ hidden: null, dialogue: true });
     expect(candidates.get('claude:cc-unattributed')?.hidden).toBe('cindy');
     expect(merged.result.hiddenCounts.cindy).toBe(3);
+  });
+
+  it.each(['\n', '\r\n'])('keeps handwritten Pi Markdown across editions and native reopen with %j line endings', async (newline) => {
+    const heading = '# AGENTS.md instructions';
+    const markdown = [heading, '', '项目笔记：保留原文。'].join(newline);
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const entry = (id: string, parentId: string, role: string, content: unknown) => ({
+      type: 'message', id, parentId, timestamp: '2026-12-01T10:00:03Z', message: { role, content },
+    });
+    const source = await put('Library/Application Support/CindyGlobal/pi-agent-home/sessions/notes.jsonl', [
+      ...piTask('peer-notes', project(), '第一段'),
+      entry('heading', 'a', 'user', heading),
+      entry('context', 'heading', 'user', heading + ' for C:\\project\n\n<INSTRUCTIONS>context</INSTRUCTIONS>'),
+      entry('instructions', 'context', 'user', heading + '\n\n<INSTRUCTIONS>context</INSTRUCTIONS>'),
+      entry('env', 'instructions', 'user', '<environment_context>context</environment_context>'),
+      entry('notes', 'env', 'user', newline === '\n' ? markdown : [{ type: 'text', text: injected(markdown) }]),
+      entry('reply', 'notes', 'assistant', [{ type: 'text', text: '已记录' }]),
+      entry('photo', 'reply', 'user', [
+        { type: 'text', text: '附图\n\n[客户端说明] 测试环境' },
+        { type: 'image', mimeType: 'image/png', data: png },
+      ]),
+      entry('end', 'photo', 'assistant', [{ type: 'text', text: '已收到' }]),
+    ]);
+    onTestFinished(() => rm(source));
+    const original = await readFile(source, 'utf8');
+    const listed = await piAdapter.list(scanContext());
+    const task = listed.sessions.find((session) => session.peerEdition && session.sourceSessionId === 'peer-notes')!;
+    const copy = path.join(home, 'imported-notes.jsonl');
+    onTestFinished(() => rm(copy, { force: true }));
+    const ctx = { cindySessionId: 'imported-notes', pathFor: () => copy };
+    const native = await piAdapter.materialize!(task, ctx);
+    expect(native).not.toBeNull();
+    expect(await piAdapter.verify!({ sdkSessionId: copy }, task)).toEqual({ ok: true });
+    for (const session of [task, { ...task, locator: JSON.stringify({ file: copy }) }]) {
+      const messages: NormalizedMessage[] = [];
+      for await (const message of piAdapter.read(session, ctx)) messages.push(message);
+      expect(brief(messages)).toEqual(['user:第一段', 'assistant:done', 'user:' + markdown, 'assistant:已记录', 'user:附图', 'assistant:已收到']);
+      expect(messages[4].images).toEqual([{ mimeType: 'image/png', base64Data: png }]);
+    }
+    expect((await readFile(copy, 'utf8')).split('\n').slice(1)).toEqual(original.split('\n').slice(1));
+    expect(await readFile(source, 'utf8')).toBe(original);
   });
 
   it('lists Codex tasks from the other edition and replaces its provider tag on import', async () => {

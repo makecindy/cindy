@@ -9,12 +9,14 @@ import { i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
 import { boundByokPickerEngines } from '@/session/pluginEngines';
 import { InlineQueueSection } from '@/session/InlineQueueSection';
+import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { AgentErrorDetails } from '@/session/AgentErrorDetails';
 import { resolveSessionTailBanner } from '@/session/sessionTailBannerModel';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import type { InputProjection, RemoteMessage } from '@/session/types';
 import { buildErrorDiagnosisPrompt } from '@/session/errorDiagnosisPrompt';
+import { describeRemoteError, humanizeOutboxFailureError, humanizeRemoteError } from '@/device-link/remoteStatus';
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -821,6 +823,140 @@ it('shows an unsent Pi restore timeout only for the recovered queue head', async
   expect(host.textContent).toContain('回复未完成');
 });
 
+describe('Pi restore timeout on the failed queue head', () => {
+  const request = 'pi rpc timeout after 60000ms: switch_session';
+  const rehydrate = `REHYDRATE_FAILED: ${request}`;
+  const lazy = `LAZY_CREATE_FAILED: ${request}`;
+  const unsent = 'Pi 恢复任务超时。消息未发送，仍在队列。';
+  const generic = '回复未完成';
+  const owner = (clientId: unknown) => ({ kind: 'queue-head', clientId });
+  const held = (clientId: string) => ({ clientId, held: true });
+  const show = async (projection: Record<string, unknown>, readOnlyReason: string | null = null) => {
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ errorRetryText: 'original', queueHoldPerMessage: true, ...projection } as unknown as InputProjection} readOnlyReason={readOnlyReason}
+      onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  };
+  const buttons = () => [...host.querySelectorAll('button')].map(button => [button.dataset.testid, button.textContent, button.disabled]);
+  beforeEach(async () => { await i18n.changeLanguage('zh-CN'); });
+
+  it.each([
+    ['rehydrate at the front', rehydrate, [{ clientId: 'a' }, { clientId: 'b' }], 'a'],
+    ['lazy create behind a held row', lazy, [held('h'), { clientId: 'a' }], 'a'],
+    ['rehydrate behind several held rows', rehydrate, [held('h1'), held('h2'), { clientId: 'a' }, { clientId: 'b' }], 'a'],
+    ['the failed row held alone', rehydrate, [held('a')], 'a'],
+    ['the failed row held with an ordinary row after it', lazy, [held('a'), { clientId: 'b' }], 'a'],
+    ['the failed row and the row in front both held', rehydrate, [held('h'), held('a'), { clientId: 'b' }], 'a'],
+  ])('says the message is still queued: %s', async (_label, error, pendingQueue, clientId) => {
+    await show({ error, pendingQueue, recovery: owner(clientId) });
+    expect(host.textContent).toContain(unsent);
+    expect(host.textContent).not.toContain(generic);
+    await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+    expect(host.textContent).toContain(error);
+  });
+
+  it.each([
+    ['an ordinary row in front', [{ clientId: 'x' }, { clientId: 'a' }], owner('a')],
+    ['an ordinary row between held and failed rows', [held('h'), { clientId: 'x' }, { clientId: 'a' }], owner('a')],
+    ['a row that is not explicitly held', [{ clientId: 'x', held: 'true' }, { clientId: 'a' }], owner('a')],
+    ['the failed row held behind an ordinary row', [{ clientId: 'x' }, held('a')], owner('a')],
+    ['only other held rows', [held('h')], owner('a')],
+    ['a different id', [{ clientId: 'a' }], owner('A')],
+    ['an active turn', [{ clientId: 'a' }], { kind: 'active-turn', clientId: 'a', item: { clientId: 'a' } }],
+    ['no recovery', [{ clientId: 'a' }], null],
+    ['a malformed recovery', [{ clientId: 'a' }], 'queue-head'],
+    ['a recovery without an id', [{ clientId: 'a' }], { kind: 'queue-head' }],
+    ['matching empty ids', [{ clientId: '' }], owner('')],
+    ['an empty queue', [], owner('a')],
+  ])('keeps the generic message with %s', async (_label, pendingQueue, recovery) => {
+    for (const error of [lazy, rehydrate]) {
+      await show({ error, pendingQueue, recovery });
+      expect(host.textContent).toContain(generic);
+      expect(host.textContent).not.toContain(unsent);
+    }
+  });
+
+  it.each([undefined, false])('trusts held rows in front only when the host supports per-message holds: %s', async queueHoldPerMessage => {
+    for (const error of [lazy, rehydrate]) {
+      await show({ error, queueHoldPerMessage, pendingQueue: [held('h'), { clientId: 'a' }], recovery: owner('a') });
+      expect(host.textContent).toContain(generic);
+      for (const first of [{ clientId: 'a' }, held('a')]) {
+        await show({ error, queueHoldPerMessage, pendingQueue: [first, { clientId: 'b' }], recovery: owner('a') });
+        expect(host.textContent).toContain(unsent);
+      }
+    }
+  });
+
+  it('keeps the queued claim while the user holds and releases the failed row', async () => {
+    const current = { error: rehydrate, errorRetryText: 'original' as string | null, recovery: owner('a'), tailRecovery: { id: 't', action: 'retry', targetClientId: 'a' } };
+    const paused = { ...current, errorRetryText: null, tailRecovery: { id: 't', action: 'dismiss' } };
+    for (const projection of [
+      { ...current, pendingQueue: [held('h'), { clientId: 'a' }] },
+      { ...paused, pendingQueue: [held('h'), held('a')] },
+      { ...current, pendingQueue: [held('h'), { clientId: 'a' }] },
+    ]) {
+      await show(projection);
+      expect(host.textContent).toContain(unsent);
+      expect(Boolean(host.querySelector('[data-testid="queue.inline.retryButton"]'))).toBe(projection.errorRetryText !== null);
+    }
+    await show({ ...paused, pendingQueue: [{ clientId: 'h' }, held('a')] });
+    expect(host.textContent).toContain(generic);
+  });
+
+  it.each([undefined, null, 'a', {}, { length: 1, 0: { clientId: 'a' } }, [null, { clientId: 'a' }], ['a']].map(queue => [queue]))('treats a malformed queue as unknown: %j', pendingQueue => {
+    expect(inputProjectionErrorI18nKey(rehydrate, { recovery: owner('a'), pendingQueue, queueHoldPerMessage: true } as unknown as InputProjection)).toBeNull();
+  });
+
+  it.each([
+    ...['get_state', 'prompt', 'steer', 'set_model', 'switch_session_extra'].map(name => `REHYDRATE_FAILED: pi rpc timeout after 60000ms: ${name}`),
+    request,
+    `[REHYDRATE_FAILED] ${request}`,
+    `SEND_FAILED: ${request}`,
+    `rehydrate_failed: ${request}`,
+    `LAZY_CREATE_FAILED: REHYDRATE_FAILED: ${request}`,
+    `Upstream said REHYDRATE_FAILED: ${request}`,
+    `${rehydrate} (retrying)`,
+    `${rehydrate}\n`,
+    'REHYDRATE_FAILED: pi rpc timeout after ms: switch_session',
+    'REHYDRATE_FAILED: pi startup failed and process cleanup remains unconfirmed: synthetic close failure',
+  ])('keeps the generic message for another failure: %s', async error => {
+    await show({ error, pendingQueue: [held('h'), { clientId: 'a' }], recovery: owner('a') });
+    expect(host.textContent).toContain(generic);
+    expect(host.textContent).not.toContain(unsent);
+  });
+
+  it('drops the queued claim when the queue or recovery moves on before the error clears', async () => {
+    const current = { error: rehydrate, pendingQueue: [held('h'), { clientId: 'a' }, { clientId: 'b' }], recovery: owner('a') };
+    for (const later of [
+      { pendingQueue: [held('h'), { clientId: 'b' }] },
+      { pendingQueue: [{ clientId: 'h' }, { clientId: 'a' }] },
+      { recovery: null },
+      { recovery: { kind: 'active-turn', item: { clientId: 'a' } } },
+    ]) {
+      await show(current);
+      expect(host.textContent).toContain(unsent);
+      await show({ ...current, ...later });
+      expect(host.textContent).toContain(generic);
+      expect(host.textContent).not.toContain(unsent);
+    }
+    await show({ ...current, error: null });
+    expect(host.textContent).toBe('');
+  });
+
+  it.each([
+    ['retry', { tailRecovery: { id: 't', action: 'retry', targetClientId: 'a' } }, null, false],
+    ['dismiss only', { tailRecovery: { id: 't', action: 'dismiss' } }, null, undefined],
+    ['nothing to retry', { errorRetryText: null }, null, true],
+    ['read only', {}, 'Syncing', true],
+  ] as const)('leaves the available actions unchanged: %s', async (_label, state, readOnlyReason, retryDisabled) => {
+    const base = { pendingQueue: [held('h'), { clientId: 'a' }], recovery: owner('a'), ...state };
+    await show({ ...base, error: rehydrate.replace('switch_session', 'get_state') }, readOnlyReason);
+    const expected = buttons();
+    await show({ ...base, error: rehydrate }, readOnlyReason);
+    expect(buttons()).toEqual(expected);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.retryButton"]')?.disabled).toBe(retryDisabled);
+  });
+});
+
 it.each(['live', 'tail'] as const)('offers switch-model-and-retry on mobile %s safety refusal and unlocks plain Retry after switching model', async surface => {
   await i18n.changeLanguage('zh-CN');
   const error = 'This content was flagged for possible cybersecurity risk.';
@@ -923,4 +1059,74 @@ it('guides plugin-managed sign-in to the task computer without showing plugin de
 
   await act(async () => render('acp-plugin:ordinary:droid'));
   expect(host.textContent).toContain(i18n.t('chat.subscriptionAccountError.loginRequired'));
+});
+
+describe.each(SUPPORTED_LOCALES)('attachment transfer reasons in %s', locale => {
+  const genericKey = 'session.remoteError.DEVICE_LINK_MEDIA_TRANSFER_FAILED';
+  const reasons = ['download_timeout', 'download_http_403', 'download_http_503', 'integrity_mismatch',
+    'peer_denied', 'peer_unavailable', 'local_storage_failed', 'source_unavailable'];
+  const failure = (reason: string) => `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`;
+
+  it.each(reasons)('explains %s on every surface and keeps retry, dismiss and details', async reason => {
+    await i18n.changeLanguage(locale);
+    const message = failure(reason);
+    const key = `${genericKey}_${reason.toUpperCase()}`;
+    const copy = i18n.getResource(locale, 'common', key);
+    expect(copy).toBeTypeOf('string');
+    expect(copy).not.toBe(i18n.t(genericKey));
+    expect(copy).not.toContain(reason);
+    for (const wrapped of [message, `[IPC_ERROR] ${message}`, `Error invoking remote method 'maker:send': Error: ${message}`]) {
+      expect(unclassifiedAgentErrorI18nKey(wrapped)).toBe(key);
+      expect(remoteActionErrorI18nKey(wrapped)).toBe(key);
+      expect(humanizeRemoteError(wrapped)).toBe(copy);
+      expect(describeRemoteError(wrapped)).toBe(copy);
+      expect(humanizeOutboxFailureError(wrapped)).toBe(copy);
+      expect(requiresAgentErrorConfigurationChange(wrapped)).toBe(false);
+    }
+    expect(humanizeOutboxFailureError(copy)).toBe(copy);
+    const [historical] = normalizeRemoteMessages([row(message)]);
+    expect(historical).toMatchObject({ body: copy, errorSummaryKey: key, rawError: message });
+    const state = resolveSessionTailBanner({ messages: [row(message)], session: null, projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true, interruptAcked: false, hiddenErrorClientIds: new Set() });
+    expect(state).toMatchObject({ kind: 'error-tail', text: copy, retryable: true });
+    const retry = vi.fn();
+    const clear = vi.fn();
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ error: message, errorRetryText: 'original user message' } as InputProjection}
+      readOnlyReason={null} onRetryError={retry} onClearError={clear} onResume={vi.fn()} />));
+    expect(host.textContent).toContain(copy);
+    expect(host.textContent).not.toContain(reason);
+    await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+    expect(host.textContent).toContain(message);
+    expect(retry).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.retryButton"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.clearErrorButton"]')!.click());
+    expect(retry).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledOnce();
+  });
+
+  it('gives each reason its own copy', () => {
+    const copies = reasons.map(reason => i18n.getResource(locale, 'common', `${genericKey}_${reason.toUpperCase()}`));
+    expect(new Set(copies).size).toBe(reasons.length);
+  });
+
+  it.each([
+    '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed',
+    failure('unknown'), failure('download_http_500'), failure('PEER_DENIED'), failure('peer_denied_private'), failure('constructor'),
+    `${failure('peer_denied')} api_key=private-test-value`,
+    '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] private-path (peer_denied)',
+    `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] upstream said: ${failure('peer_denied')}`,
+  ])('keeps the generic copy for old or untrusted detail %s', async message => {
+    await i18n.changeLanguage(locale);
+    expect(unclassifiedAgentErrorI18nKey(message)).toBe(genericKey);
+    expect(remoteActionErrorI18nKey(message)).toBe(genericKey);
+    expect(humanizeOutboxFailureError(message)).toBe(i18n.t(genericKey));
+    expect(humanizeRemoteError(message)).toBe(i18n.t(genericKey));
+  });
+
+  it('does not classify a reason under another code or without a code', () => {
+    expect(unclassifiedAgentErrorI18nKey('Attachment transfer failed (peer_denied)')).toBe('session.tail.replyFailed');
+    expect(remoteActionErrorI18nKey('[NOT_FOUND] Attachment transfer failed (peer_denied)')).toBeNull();
+    expect(unclassifiedAgentErrorI18nKey('[DEVICE_LINK_MEDIA_ACCESS_DENIED] Attachment transfer failed (peer_denied)'))
+      .toBe('session.remoteError.DEVICE_LINK_MEDIA_ACCESS_DENIED');
+  });
 });

@@ -138,6 +138,7 @@ export interface ModelGroupTurnRoutingDeps {
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
   readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   config(): ModelGroupsConfig | Promise<ModelGroupsConfig>;
+  augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): import('./sourceRoutes.js').SameAccountFailoverExpansion;
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
@@ -205,12 +206,15 @@ export async function evaluateModelGroupBeforeSend(
 
   const autoSwitchOn = modelGroupAutoSwitchFor(config, selection);
   const sshHostId = current.remoteHostId || undefined;
+  const augmented = !sshHostId && !current.readOnlyLocal && deps.augmentFailoverRoute
+    ? deps.augmentFailoverRoute(target.route, config)
+    : { route: target.route, failoverCovers: undefined };
   const route: ModelGroupRoute = sshHostId || current.readOnlyLocal
     ? {
-        ...target.route,
-        candidates: target.route.candidates.map((c) => (c.agentDeviceId || c.agentKind === 'acp' ? { ...c, off: true } : c)),
+        ...augmented.route,
+        candidates: augmented.route.candidates.map((c) => (c.agentDeviceId || c.agentKind === 'acp' ? { ...c, off: true } : c)),
       }
-    : target.route;
+    : augmented.route;
 
   const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
     && (current.lastTurnEndedAt ?? 0) > 0;
@@ -228,6 +232,7 @@ export async function evaluateModelGroupBeforeSend(
       cachedQuota: true,
       continuingSourceKey,
       ...(boundQuotaAccount ? { boundQuotaSource: { key: currentKey, accountId: boundQuotaAccount } } : {}),
+      ...(augmented.failoverCovers?.size ? { failoverCovers: augmented.failoverCovers } : {}),
     },
   );
 
@@ -270,10 +275,22 @@ export async function evaluateModelGroupBeforeSend(
     || quotaBelowReserve(currentFact?.windows, currentFact?.inner, currentReservePercent, now).hit
   );
   const nativeAccountMismatch = !!nativeSessionId && currentAccountId !== recordedAccountId;
+  const currentCooling = currentInRoute
+    && typeof currentFact?.coolingUntilMs === 'number'
+    && currentFact.coolingUntilMs > now;
+  const hasHealthyAlternative = currentCooling && route.candidates.some((c, idx) => {
+    if (idx === currentIdx || c.off) return false;
+    const key = modelGroupCandidateKey(c);
+    if (turn.excludedCandidateKeys?.has(key)) return false;
+    const fact = facts[idx];
+    if (!fact || fact.available !== true) return false;
+    if (typeof fact.coolingUntilMs === 'number' && fact.coolingUntilMs > now) return false;
+    return !isLimitedInTrace(fullPick.trace[idx]) && !isBelowReserveInTrace(fullPick.trace[idx]);
+  });
   const currentUnavailable = turn.forceCurrentUnavailable === true || nativeAccountMismatch
     ? true
     : currentInRoute
-      ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace) || currentBelowReserve)
+      ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace) || currentBelowReserve || hasHealthyAlternative)
       : !hoursRedirected;
 
   const triggerUnavailable = autoSwitchOn && currentUnavailable;
@@ -498,6 +515,7 @@ export async function evaluateModelGroupBeforeSend(
       current,
       contextTokens,
       context,
+      allowCreditsFallback: currentTrace?.why !== 'creditsFallback',
     });
   } else {
     const sameSeat = (c: ModelGroupCandidate) => isSameEngine(c, current)

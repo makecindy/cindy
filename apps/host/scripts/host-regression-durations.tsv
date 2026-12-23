@@ -168,6 +168,7 @@ src/agent/same-account-catalog.test.ts	8983	10948	21022
 src/agent/schedule-pre-run-hook.test.mjs	3475	4209	6295
 src/agent/scheduler-call-context.test.mjs	2968	3565	4778
 src/agent/scheduler-missing-workdir.test.ts	8213	9460	13012
+src/agent/scheduler-plugin-host.test.ts	11760	14160	19200
 src/agent/scheduler-quiet-archive.test.mjs	363	441	590
 src/agent/scheduler-script-broker.test.ts	4849	5878	7937
 src/agent/session-image-input.test.ts	6652	8061	10883
@@ -421,6 +422,7 @@ src/assembly/ollama-window.test.ts	9743	10938	14551
 src/assembly/orca-profile-operations.test.mjs	1332	1611	2214
 src/assembly/orca-saved-teams.test.ts	2268	2769	3701
 src/assembly/plugin-author.test.ts	9513	11528	15566
+src/assembly/plugin-automation-account.test.ts	931	1121	1520
 src/assembly/plugin-contributions-stage5.test.ts	4685	5630	8254
 src/assembly/plugin-handoff-author-stage5.test.ts	1093	1324	1784
 src/assembly/plugin-interactions-stage5.test.ts	1015	1222	1644
@@ -735,6 +737,7 @@ src/plugins/plugin-storage-lock.test.ts	7074	7304	9678
 src/plugins/pluginCindyImageCore.test.ts	10048	10731	18167
 src/plugins/pluginCindySearchCore.test.ts	10369	11514	15267
 src/plugins/pluginCindyVideoCore.test.ts	13114	15897	21459
+src/plugins/pluginDeviceSync.test.ts	11000	13000	18000
 src/plugins/pluginNativeUiCore.test.ts	550	655	887
 src/plugins/pluginOneshotTextCore.test.ts	483	579	794
 src/plugins/pluginPipeCore.test.ts	12151	15440	20678

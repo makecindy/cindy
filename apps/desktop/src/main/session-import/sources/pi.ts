@@ -98,7 +98,8 @@ export function parsePiEntry(entry: PiEntry, sdkSessionId: string): NormalizedMe
   const base = { uuid: entry.id, sdkSessionId };
   if (m.role === 'user') {
     const cleaned = cleanUserText(piText(m.content)).trim();
-    const text = isInjectedContextText(cleaned) ? '' : cleaned;
+    const hasAgentsMarkdownBody = /^# AGENTS\.md instructions[ \t]*\r?\n\s*[^\s<]/.test(cleaned);
+    const text = !hasAgentsMarkdownBody && isInjectedContextText(cleaned) ? '' : cleaned;
     const images = piImages(m.content);
     if (!text && !images.length) return [];
     return [{ key: `${entry.id}-user`, role: 'user', content: text, images: images.length ? images : undefined, agentMeta: base, createdAt }];

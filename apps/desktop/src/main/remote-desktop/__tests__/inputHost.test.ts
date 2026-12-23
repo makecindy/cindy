@@ -1296,3 +1296,330 @@ it('releases the macOS system lock shortcut while --lock-screen runs and restore
     vi.unstubAllGlobals();
   }
 });
+
+it('switches input source through the macOS helper and handles ok and unswitched replies', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const native = childProcess();
+  const ack = (line: string) => native.child.stdout.emit('data', Buffer.from(line));
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'darwin',
+    resolveBinary: async () => '/test/helper',
+    spawn: () => {
+      void Promise.resolve().then(() => ack('ready\n'));
+      return native.typed;
+    },
+  });
+  try {
+    await host.start('1');
+    const first = host.switchInputSource();
+    await flush();
+    expect(native.child.stdin.write).toHaveBeenLastCalledWith(
+      '[{"kind":"switchInputSource"}]\n',
+      expect.any(Function),
+    );
+    ack('ok\n');
+    await expect(first).resolves.toBe(true);
+    const second = host.switchInputSource();
+    await flush();
+    ack('unswitched\n');
+    await expect(second).resolves.toBe(false);
+  } finally {
+    host.stop();
+    native.exit();
+    await host.release();
+  }
+});
+
+it('switches input source through the Windows service connection', async () => {
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce('ok\n')
+    .mockResolvedValueOnce('unswitched\n')
+    .mockResolvedValueOnce('ok\n');
+  const connection = { request, close: vi.fn() };
+  vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection);
+  const host = new DesktopInputHost(vi.fn());
+  try {
+    await host.start('1');
+    await expect(host.switchInputSource()).resolves.toBe(true);
+    expect(request).toHaveBeenNthCalledWith(1, '[{"kind":"switchInputSource"}]');
+    await expect(host.switchInputSource()).resolves.toBe(false);
+  } finally {
+    host.stop();
+    await host.release();
+  }
+});
+
+it('blocks secondary lease start during pauseForPrivacy and restores surviving leases on resume', async () => {
+  const children: ReturnType<typeof childProcess>[] = [];
+  const spawn = vi.fn(() => {
+    const next = childProcess();
+    children.push(next);
+    queueMicrotask(() => next.child.stdout.emit('data', Buffer.from('ready\n')));
+    return next.typed;
+  });
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 1, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const failure = vi.fn();
+  const host = new DesktopInputHost(failure, {
+    platform: 'darwin',
+    resolveBinary: async () => '/test/input',
+    spawn,
+  });
+  try {
+    await host.start('1', undefined, 'lease-1');
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    const pausePromise = host.pauseForPrivacy();
+    children[0]!.exit();
+    const resume = await pausePromise;
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    await host.start('2', undefined, 'lease-2');
+    expect(spawn).toHaveBeenCalledTimes(1);
+    host.input([{ kind: 'move', x: 0.5, y: 0.5 }], undefined, '2');
+    expect(children[0]!.child.stdin.write).not.toHaveBeenCalledWith(expect.stringContaining('"move"'), expect.any(Function));
+
+    host.stop('lease-2', '2');
+    await resume();
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(failure).not.toHaveBeenCalled();
+
+    host.input([{ kind: 'move', x: 0.5, y: 0.5 }], undefined, '1');
+    await flush();
+    expect(children[1]!.child.stdin.write).toHaveBeenCalled();
+  } finally {
+    host.stop();
+    for (const c of children) c.exit();
+    query.mockRestore();
+  }
+});
+
+it('releases held input when a controlling lease departs while another lease stays active', async () => {
+  const c = childProcess();
+  const spawn = vi.fn(() => {
+    queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+    return c.typed;
+  });
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 1, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'darwin',
+    resolveBinary: async () => '/test/input',
+    spawn,
+  });
+  try {
+    await host.start('1', undefined, 'lease-1');
+    await host.start('2', undefined, 'lease-2');
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    host.input([{ kind: 'key', code: 'ShiftLeft', down: true }], undefined, '2');
+    await flush();
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+
+    host.stop('lease-2', '2');
+    await flush();
+    expect(c.child.stdin.write.mock.calls.at(-1)?.[0]).toBe('[{"kind":"release"}]\n');
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+
+    const writesBeforeViewOnlyStop = c.child.stdin.write.mock.calls.length;
+    host.stop('view-only-lease', '2');
+    await flush();
+    expect(c.child.stdin.write).toHaveBeenCalledTimes(writesBeforeViewOnlyStop);
+  } finally {
+    host.stop();
+    c.exit();
+    query.mockRestore();
+  }
+});
+
+it('cancels a waiting lease start when stopped without disturbing the in-flight sibling start', async () => {
+  const c = childProcess();
+  let releaseBinary!: (value: string) => void;
+  let binaryCalls = 0;
+  const spawn = vi.fn(() => {
+    queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+    return c.typed;
+  });
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 1, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'darwin',
+    resolveBinary: () => {
+      binaryCalls += 1;
+      if (binaryCalls === 1) {
+        return new Promise<string>((resolve) => {
+          releaseBinary = resolve;
+        });
+      }
+      return Promise.resolve('/test/input');
+    },
+    spawn,
+  });
+  try {
+    const start1 = host.start('1', undefined, 'lease-1');
+    await flush();
+    const start2 = host.start('2', undefined, 'lease-2');
+    await flush();
+
+    host.stop('lease-2', '2');
+    releaseBinary('/test/input');
+
+    await expect(start1).resolves.toBeUndefined();
+    await expect(start2).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    host.stop('lease-1', '1');
+    expect(c.child.stdin.end).toHaveBeenCalledWith('[{"kind":"release"}]\n');
+  } finally {
+    host.stop();
+    c.exit();
+    query.mockRestore();
+  }
+});
+
+it('drops stopped leases during pauseForPrivacy resume without resurrecting them and preserves unkeyed resume', async () => {
+  const children: ReturnType<typeof childProcess>[] = [];
+  let gateResolve: ((value: string) => void) | null = null;
+  let shouldGate = false;
+  const spawn = vi.fn(() => {
+    const next = childProcess();
+    children.push(next);
+    queueMicrotask(() => next.child.stdout.emit('data', Buffer.from('ready\n')));
+    return next.typed;
+  });
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 1, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const failure = vi.fn();
+  const host = new DesktopInputHost(failure, {
+    platform: 'darwin',
+    resolveBinary: () => {
+      if (shouldGate) {
+        shouldGate = false;
+        return new Promise<string>((resolve) => {
+          gateResolve = resolve;
+        });
+      }
+      return Promise.resolve('/test/input');
+    },
+    spawn,
+  });
+  try {
+    await host.start('1', undefined, 'lease-1');
+    await host.start('2', undefined, 'lease-2');
+    const pause1 = host.pauseForPrivacy();
+    children[0]!.exit();
+    const resume1 = await pause1;
+
+    shouldGate = true;
+    const resuming1 = resume1();
+    await flush();
+    host.stop('lease-1', '1');
+    gateResolve!('/test/input');
+    await resuming1;
+
+    host.stop('lease-2', '2');
+    expect(children[1]!.child.stdin.end).toHaveBeenCalledWith('[{"kind":"release"}]\n');
+    children[1]!.exit();
+    expect(failure).not.toHaveBeenCalled();
+
+    await host.start('1', undefined, 'lease-only');
+    const pause2 = host.pauseForPrivacy();
+    children[2]!.exit();
+    const resume2 = await pause2;
+
+    const spawnBeforeAbort = spawn.mock.calls.length;
+    shouldGate = true;
+    const resuming2 = resume2();
+    await flush();
+    host.stop('lease-only', '1');
+    gateResolve!('/test/input');
+    await resuming2;
+    expect(spawn).toHaveBeenCalledTimes(spawnBeforeAbort);
+    expect(failure).not.toHaveBeenCalled();
+
+    await host.start('1');
+    const pause3 = host.pauseForPrivacy();
+    children[3]!.exit();
+    const resume3 = await pause3;
+    await resume3();
+    expect(spawn).toHaveBeenCalledTimes(spawnBeforeAbort + 2);
+    host.input([{ kind: 'move', x: 0.5, y: 0.5 }]);
+    await flush();
+    expect(children[4]!.child.stdin.write).toHaveBeenCalled();
+  } finally {
+    host.stop();
+    for (const c of children) c.exit();
+    query.mockRestore();
+  }
+});
+
+it('does not resurrect a stopped lease when stop(lease) runs while switchDisplay or switchInput awaits release ack', async () => {
+  const children: ReturnType<typeof childProcess>[] = [];
+  const spawn = vi.fn(() => {
+    const next = childProcess();
+    children.push(next);
+    queueMicrotask(() => next.child.stdout.emit('data', Buffer.from('ready\n')));
+    return next.typed;
+  });
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 1, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const host = new DesktopInputHost(
+    vi.fn(),
+    {
+      platform: 'darwin',
+      resolveBinary: async () => '/test/input',
+      spawn,
+    },
+    undefined,
+    vi.fn(),
+  );
+  try {
+    await host.start('1', undefined, 'lease-1');
+    await host.start('2', undefined, 'lease-2');
+    const c1 = children[0]!;
+
+    const switchingDisplay = host.switchDisplay('1', 'lease-2');
+    await flush();
+    host.stop('lease-2', '2');
+    c1.child.stdout.emit('data', Buffer.from('ok\n'));
+    await expect(switchingDisplay).resolves.toBe(false);
+    host.stop('lease-1', '1');
+    expect(c1.child.stdin.end).toHaveBeenCalledWith('[{"kind":"release"}]\n');
+    c1.exit();
+
+    await host.start('1', undefined, 'lease-3');
+    await host.start('2', undefined, 'lease-4');
+    const c2 = children[1]!;
+
+    const switchingInput = host.switchInput('1', 'lease-4');
+    await flush();
+    host.stop('lease-4', '2');
+    c2.child.stdout.emit('data', Buffer.from('ok\n'));
+    await expect(switchingInput).resolves.toBe(false);
+    host.stop('lease-3', '1');
+    expect(c2.child.stdin.end).toHaveBeenCalledWith('[{"kind":"release"}]\n');
+  } finally {
+    host.stop();
+    for (const c of children) c.exit();
+    query.mockRestore();
+  }
+});

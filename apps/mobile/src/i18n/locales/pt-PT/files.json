@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Partilhar / Guardar tudo",
+    "showAll": "Ver todos os ficheiros",
     "titleFallback": "Ficheiros remotos",
     "workdirSuffix": " · Diretório de trabalho",
     "footerOnline": "Ligado · Sincronização em tempo real",

@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next';
 
 import type { ProviderShareLinkPreview, ProviderShareRequestState } from '@cindy/device-link';
 
+import type { ProviderShareSettledEvent } from '../../../shared/providerShare';
+
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/lib/toast';
@@ -35,6 +37,12 @@ export function isProviderShareRequestTrackedByDialog(requestId: string): boolea
   return trackedRequests.has(requestId);
 }
 
+const sendsInFlight = new Set<Promise<string | null>>();
+
+export function providerShareDialogSendsInFlight(): readonly Promise<string | null>[] {
+  return [...sendsInFlight];
+}
+
 function viewForRequest(state: ProviderShareRequestState, preview: Preview | null): ProviderShareApplyView | null {
   switch (state.status) {
     case 'pending':
@@ -63,6 +71,8 @@ export function ProviderShareApplyDialog({
   const [view, setView] = useState<ProviderShareApplyView>({ kind: 'loading' });
   const [busy, setBusy] = useState<'send' | 'withdraw' | null>(null);
   const mounted = useRef(true);
+  const settledDuringSend = useRef(new Map<string, ProviderShareSettledEvent>());
+  const sentRequestId = useRef<string | null>(null);
   const waitingRequestId = view.kind === 'wait' ? view.request.requestId : null;
   const tRef = useRef(t);
   tRef.current = t;
@@ -105,26 +115,39 @@ export function ProviderShareApplyDialog({
   }, [waitingRequestId]);
 
   useEffect(() => {
-    if (!waitingRequestId) return;
+    if (busy !== 'send') return;
+    const sent = Promise.withResolvers<string | null>();
+    sendsInFlight.add(sent.promise);
+    return () => {
+      sendsInFlight.delete(sent.promise);
+      sent.resolve(sentRequestId.current);
+    };
+  }, [busy]);
+
+  useEffect(() => {
     return window.electronAPI.providerShare.onSettled((event) => {
-      if (event.state.requestId !== waitingRequestId) return;
+      settledDuringSend.current.set(event.state.requestId, event);
       setView((current) => {
         if (current.kind !== 'wait' || current.request.requestId !== event.state.requestId) return current;
         return viewForRequest(event.state, current.preview ?? event.preview) ?? current;
       });
     });
-  }, [waitingRequestId]);
+  }, []);
 
   const preview = view.kind === 'loading' ? null : view.preview;
 
   const send = useCallback(async () => {
     if (busy) return;
     const current = preview;
+    settledDuringSend.current.clear();
+    sentRequestId.current = null;
     setBusy('send');
     try {
       const state = await window.electronAPI.providerShare.command({ action: 'send-request', link });
       if (!mounted.current) return;
-      const next = viewForRequest(state, current);
+      sentRequestId.current = state.requestId;
+      const settled = state.status === 'pending' ? settledDuringSend.current.get(state.requestId) : undefined;
+      const next = viewForRequest(settled?.state ?? state, current ?? settled?.preview ?? null);
       if (next) setView(next);
       else onClose();
     } catch (error) {

@@ -16,7 +16,12 @@ import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequ
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
 import type { Session } from '@cindy/maker-core';
-import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import {
+  ACP_IMAGE_PROMPT_TOO_LARGE,
+  isRemoteCompactEncryptedContentError,
+  TurnDispatchRejectedError,
+  UPSTREAM_OVERLOAD_REASON,
+} from '@cindy/maker-core';
 import { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
@@ -38,6 +43,7 @@ import {
   type TaskActionDeliveryGuard,
 } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
+import { readPeerSource } from '@cindy/maker-shared/message-source';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
 import { deriveSafetyRefusalRetryIds } from '../model-groups/switchApplyCore.js';
 import {
@@ -74,7 +80,11 @@ import {
   requiresAgentErrorConfigurationChange,
 } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
-import { isClaudeInvalidImageError, isImageInputUnsupportedError } from '../../shared/inputError.js';
+import {
+  isClaudeInvalidImageError,
+  isImageInputUnsupportedError,
+  isInvalidEncryptedContentError,
+} from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import type { UsageLimitRecoverySnapshot } from './usageLimitRecoveryStore.js';
@@ -1518,8 +1528,11 @@ export class AgentInputCoordinator {
     return !!item
       && !item.sharedTaskAuthor
       && !item.directSessionRecovery
-      && !item.feishuGuestScope && !item.peerInbox
-      && !item.channelGuestInput;
+      && !item.feishuGuestScope
+      && !item.peerInbox
+      && !item.channelGuestInput
+      && item.sourcePlugin?.relay?.sender?.isOwner !== false
+      && !(item.sourcePlugin?.pluginId && readPeerSource(item.sourcePlugin.pluginId));
   }
 
   isActiveInputOwnerAuthored(sessionId: string, vendorGeneration?: number): boolean {
@@ -3999,6 +4012,14 @@ export class AgentInputCoordinator {
     ) {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
+    const retryError = state.autoResumePending?.error ?? state.error ?? '';
+    const codexInvalidEncryptedContent = recovery.kind === 'active-turn'
+      && recovery.item.createOpts.agentKind === 'codex'
+      && isInvalidEncryptedContentError(retryError)
+      && !isRemoteCompactEncryptedContentError(retryError, state.autoResumePending?.reason ?? state.errorReason);
+    if (automatic && codexInvalidEncryptedContent) {
+      return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
+    }
     let continueItem: AgentInputQueuedMessage | null = null;
     let progressKnown = false;
     const previousAutoResumeInfo = opts?.auto ? state.autoResumePending : null;
@@ -4020,7 +4041,7 @@ export class AgentInputCoordinator {
     const freshFirstBeatCatalog =
       recoveryReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON &&
       this.acpTransientRebuildRecoveries.get(recovery)?.freshFirstBeatCatalog === true;
-    const continuationOnly = claudeInvalidImage || opts?.forceContinuationOnly || directGroupOnly || providerRestart || remoteRunEnded || reconnectNote !== undefined ||
+    const continuationOnly = claudeInvalidImage || codexInvalidEncryptedContent || opts?.forceContinuationOnly || directGroupOnly || providerRestart || remoteRunEnded || reconnectNote !== undefined ||
       (!freshFirstBeatCatalog && isContinuationOnlyAutoResumeReason(recoveryReason));
     const groupRecovery = recovery.kind === 'active-turn'
       && isBotGroupClientId(recovery.item.retrySourceClientId ?? recovery.item.clientId);
@@ -4141,7 +4162,7 @@ export class AgentInputCoordinator {
           mentions: undefined,
           retrySourceClientId: recovery.item.retrySourceClientId ?? recovery.item.supersedesUserClientId ?? recovery.item.clientId,
           supersedesUserClientId: undefined,
-          createOpts: automatic || reconnectNote !== undefined || (claudeInvalidImage && !hasProgress)
+          createOpts: automatic || reconnectNote !== undefined || ((claudeInvalidImage || codexInvalidEncryptedContent) && !hasProgress)
             ? { ...recovery.item.createOpts }
             : { ...recovery.item.createOpts, planMode: false },
           chatMessage: {
@@ -4372,6 +4393,9 @@ export class AgentInputCoordinator {
       if (continueItem && reconnectNote) this.reconnectRecoveryNotes.set(item, reconnectNote);
       if (recovery.item.feishuGuestScope && !item.feishuGuestScope) {
         item.feishuGuestScope = recovery.item.feishuGuestScope;
+      }
+      if (recovery.item.channelGuestInput && !item.channelGuestInput) {
+        item.channelGuestInput = true;
       }
       if (recovery.item.peerInbox) {
         item.peerInbox = {

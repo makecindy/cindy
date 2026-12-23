@@ -999,7 +999,13 @@ describe('Responses → Anthropic request translation', () => {
   });
 
   it('cannot disable thinking on always-on models', () => {
-    for (const model of ['claude-fable-5', 'claude-mythos-5', 'claude-opus-5-5']) {
+    for (const model of [
+      'claude-fable-5',
+      'claude-mythos-5',
+      'claude-opus-5-5',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
+    ]) {
       const result = translateResponsesRequest({
         model,
         reasoning: { effort: 'none' },
@@ -1010,8 +1016,20 @@ describe('Responses → Anthropic request translation', () => {
     }
   });
 
-  it('uses adaptive thinking for Opus 5.5 with default and explicit efforts', () => {
-    for (const model of ['claude-opus-5-5', 'anthropic/claude-opus-5.5', 'claude-opus-5-5-20260922']) {
+  it('uses adaptive thinking for Opus 5.5 and Claude 5.6 models with default and explicit efforts', () => {
+    for (const model of [
+      'claude-opus-5-5',
+      'anthropic/claude-opus-5.5',
+      'claude-opus-5-5-20260922',
+      'claude-opus-5-6',
+      'anthropic/claude-opus-5.6',
+      'claude-opus-5-6-20261221',
+      'claude-opus-5-6[1m]',
+      'claude-sonnet-5-6',
+      'anthropic/claude-sonnet-5.6',
+      'claude-sonnet-5-6-20261221',
+      'claude-sonnet-5-6[1m]',
+    ]) {
       for (const effort of [undefined, 'low', 'medium', 'high', 'xhigh', 'max']) {
         const result = translateResponsesRequest({
           model,
@@ -1025,7 +1043,17 @@ describe('Responses → Anthropic request translation', () => {
     }
   });
 
-  it.each(['claude-opus-5-5', 'anthropic/claude-opus-5.5', 'claude-opus-5-5-20260922'])(
+  it.each([
+    'claude-opus-5-5',
+    'anthropic/claude-opus-5.5',
+    'claude-opus-5-5-20260922',
+    'claude-opus-5-6',
+    'anthropic/claude-opus-5.6',
+    'claude-opus-5-6-20261221',
+    'claude-sonnet-5-6',
+    'anthropic/claude-sonnet-5.6',
+    'claude-sonnet-5-6-20261221',
+  ])(
     'rejects incompatible tool requests without disabling thinking for %s', (model) => {
       const tools = [{ type: 'function', name: 'run', parameters: { type: 'object' } }];
       const expected = new InvalidResponsesRequestError(

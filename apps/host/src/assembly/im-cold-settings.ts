@@ -84,6 +84,7 @@ const chatViewTables = (at: string): Record<string, Readonly<Record<string, type
     permissionMode: required,
     members: required,
     membersPaused: required,
+    memberLimit: optional,
   } satisfies ResultFields<ChatView>,
   [`${at}.project`]: {
     token: required,

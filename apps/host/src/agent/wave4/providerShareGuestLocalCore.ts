@@ -1,6 +1,7 @@
 import { parseAgentNetSharingInvitation } from '@cindy/agent-net';
 import {
   createProviderShareApi,
+  ProviderShareScopeChangedError,
   parseProviderShareInvitationIntent,
   parseProviderShareLink,
   providerShareLinkRegion,
@@ -13,9 +14,18 @@ import {
   type ProviderShareGuestRequestCommand,
   type ProviderShareGuestRequestSources,
 } from '../../../../desktop/src/main/device-link/providerShareGuestRequestCore.js';
+import {
+  addProviderShareAlias,
+  createProviderShareAliasApi,
+  PRIVATE_PROVIDER_SHARE_IDENTITY_CARD,
+  type ProviderShareAliasPorts,
+} from '../../../../desktop/src/main/device-link/providerShareAliasApiCore.js';
 import { rethrowProviderShareError } from '../../../../desktop/src/main/device-link/providerShareListAuthority.js';
+import { isIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
+import type { createHostAgentNetShareRoutes } from './agentNetShareRoutesCore.js';
 import type { HostReceivedShareAccess } from './providerShareAccessCore.js';
 
 type Region = 'cn' | 'global';
@@ -37,6 +47,14 @@ export interface ProviderShareGuestLocalNetwork {
   identityCard(nonce: string, beforeDispatch: () => void): Promise<unknown>;
 }
 
+type HostAgentNetShareRoutes = ReturnType<typeof createHostAgentNetShareRoutes>;
+
+export interface ProviderShareGuestLocalAgentNet {
+  allowLegacy(): boolean;
+  routes(check: () => void): Pick<HostAgentNetShareRoutes, 'invitationRoute' | 'providerShareAliasPorts' | 'request'>;
+  forgetMember?(memberId: string, route: AgentNetSharingRoute | null): void;
+}
+
 export interface ProviderShareGuestLocalPrefs {
   forget(shareId: string, guard: () => void): Promise<void>;
   setCredentialConsent(shareId: string, region: Region, skip: boolean, guard: () => void): Promise<void>;
@@ -46,6 +64,7 @@ export interface ProviderShareGuestLocalPrefs {
 export interface ProviderShareGuestLocalSources {
   receivedShares(): HostReceivedShareAccess | null;
   network?(): ProviderShareGuestLocalNetwork | null;
+  agentNet?(): ProviderShareGuestLocalAgentNet | null;
   prefs?: ProviderShareGuestLocalPrefs;
   sha256Hex(value: string): string;
   assertCurrent(): void;
@@ -71,6 +90,10 @@ function failed(error: unknown): never {
   rethrowProviderShareError(notSent ?? error);
 }
 
+function noLinks(): never {
+  unsupported('Provider share links are not created by a guest');
+}
+
 function notCrossRegion(): never {
   unsupported('Provider shares from another Cindy region are not available on this computer yet');
 }
@@ -88,14 +111,16 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
     if (command.action === 'send-request' && !requests.notifies()) {
       unavailable('Share request updates are unavailable on this computer');
     }
-    if (network?.encryptedSharing()) unsupported('Encrypted provider sharing is not available on this computer yet');
-    return { received, requests, network, prefs };
+    const agentNet = network ? sources.agentNet?.() ?? null : null;
+    if (network?.encryptedSharing() && !agentNet) unsupported('Encrypted provider sharing is not available on this computer yet');
+    return { received, requests, network, agentNet, prefs };
   }
 
   function guestSources(
     received: HostReceivedShareAccess,
     requests: GuestRequests,
     network: ProviderShareGuestLocalNetwork | null,
+    agentNet: ProviderShareGuestLocalAgentNet | null,
     prefs: ProviderShareGuestLocalPrefs | null,
     guard: () => void,
   ): ProviderShareGuestRequestSources {
@@ -109,34 +134,107 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
     const requireNetwork = () => network ?? unavailable('Provider sharing service is unavailable on this computer');
     const liveNetwork = () => sources.network?.() ?? unavailable('Provider sharing service is unavailable on this computer');
     const requirePrefs = () => prefs ?? unavailable('Provider share preferences are unavailable on this computer');
-    const api = (target: () => ProviderShareGuestLocalNetwork, beforeDispatch: () => void) => createProviderShareApi({
+    const liveAgentNet = () => sources.agentNet?.() ?? null;
+    const legacyAllowed = (routes: ProviderShareGuestLocalAgentNet | null) => {
+      if (routes && !routes.allowLegacy()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Encrypted sharing route required');
+    };
+    const api = (
+      target: () => ProviderShareGuestLocalNetwork,
+      routes: () => ProviderShareGuestLocalAgentNet | null,
+      beforeDispatch: () => void,
+    ) => createProviderShareApi({
       captureScope: () => ({ isCurrent: () => { scoped(); return true; } }),
       request: (path, options) => target().request(path, {
         method: options.method, ...(options.body !== undefined ? { body: options.body } : {}),
-        beforeDispatch: () => { beforeDispatch(); if (!options.isCurrent()) unavailable('Provider share scope changed'); },
+        beforeDispatch: () => { beforeDispatch(); legacyAllowed(routes()); if (!options.isCurrent()) unavailable('Provider share scope changed'); },
       }).catch(failed),
     });
-    const command = api(requireNetwork, () => { runtime(); guard(); });
-    const background = api(liveNetwork, scoped);
+    const command = api(requireNetwork, () => agentNet, () => { runtime(); guard(); });
+    const background = api(liveNetwork, liveAgentNet, scoped);
+    function aliasPorts(
+      source: ProviderShareGuestLocalAgentNet | null,
+      vaultCheck: () => void,
+      beforeDispatch: () => void,
+      legacy: ReturnType<typeof api>,
+    ) {
+      if (!source) return null;
+      const routes = source.routes(vaultCheck);
+      const ports = routes.providerShareAliasPorts(legacy, { identityCard: async () => noLinks(), failed, forgetMember: source.forgetMember });
+      const relay = (route: Parameters<ProviderShareAliasPorts['scoped']>[0]) => createProviderShareApi({
+        captureScope: ports.captureScope,
+        async request(path, options) {
+          if (!options.isCurrent()) throw new ProviderShareScopeChangedError();
+          beforeDispatch();
+          try { return await routes.request(route, path, options, beforeDispatch); } catch (error) { failed(error); }
+        },
+      });
+      return { routes, ports: { ...ports, scoped: relay } satisfies ProviderShareAliasPorts };
+    }
+    const commandRoutes = () => aliasPorts(agentNet, runtime, () => { runtime(); guard(); }, command);
+    const backgroundRoutes = () => aliasPorts(liveAgentNet(), scoped, scoped, background);
+    const commandApi = () => {
+      const opened = commandRoutes();
+      return opened ? createProviderShareAliasApi(opened.ports) : command;
+    };
+    const backgroundApi = () => {
+      const opened = backgroundRoutes();
+      return opened ? createProviderShareAliasApi(opened.ports) : background;
+    };
+    function encryptedLink(link: string) {
+      const opened = commandRoutes();
+      if (!opened) {
+        if (parseAgentNetSharingInvitation(link, 'provider-share')) unsupported('Encrypted provider sharing is not available on this computer yet');
+        return null;
+      }
+      const parsed = opened.routes.invitationRoute(link, 'provider-share');
+      if (!parsed) return null;
+      const { ports } = opened;
+      const relay = ports.scoped(parsed.route);
+      const remember = (invitation: string) => {
+        const route = ports.rememberGuest(parsed.route);
+        addProviderShareAlias(ports, route, 'invitations', ports.sha256Hex(invitation));
+      };
+      return {
+        invitation: parsed.invitation,
+        region: null,
+        ...(parsed.route.v === 3 ? { identityCard: PRIVATE_PROVIDER_SHARE_IDENTITY_CARD } : {}),
+        api: {
+          async preview(invitation: string) {
+            const result = await relay.preview(invitation).catch((error: unknown) => {
+              if (isIpcError(error) && error.code === 'PROVIDER_SHARE_ALREADY_MEMBER') {
+                try { ports.rememberGuest(parsed.route); } catch { }
+              }
+              throw error;
+            });
+            if (result.shareId !== parsed.route.resourceId) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+            remember(invitation);
+            return result;
+          },
+          async sendRequest(invitation: string, card: string) {
+            await this.preview(invitation);
+            return createProviderShareAliasApi(ports).sendRequest(invitation, card);
+          },
+        },
+      };
+    }
     return {
       session: () => { runtime(); return requests.session(); },
       async resolveLink(link: string | ProviderShareInvitationIntent) {
         const net = requireNetwork();
         if (typeof link !== 'string') unsupported('Provider share invitations must be opened from a link on this computer');
+        const encrypted = encryptedLink(link);
+        if (encrypted) return encrypted;
         const intent = parseProviderShareInvitationIntent(link) ?? parseProviderShareLink(link);
-        if (!intent) {
-          if (parseAgentNetSharingInvitation(link, 'provider-share')) unsupported('Encrypted provider sharing is not available on this computer yet');
-          throwIpcError('INVALID_PARAMS', 'Invalid provider share link');
-        }
+        if (!intent) throwIpcError('INVALID_PARAMS', 'Invalid provider share link');
         if (providerShareLinkRegion(intent, { local: net.endpoint() }) !== 'local') notCrossRegion();
         return { invitation: intent.invitation, region: null };
       },
       api: {
-        preview: invitation => command.preview(invitation),
-        sendRequest: (invitation, card) => command.sendRequest(invitation, card),
-        getRequest: requestId => background.getRequest(requestId),
-        withdraw: requestId => command.withdraw(requestId),
-        leave: memberId => command.leave(memberId),
+        preview: invitation => commandApi().preview(invitation),
+        sendRequest: (invitation, card) => commandApi().sendRequest(invitation, card),
+        getRequest: requestId => backgroundApi().getRequest(requestId),
+        withdraw: requestId => commandApi().withdraw(requestId),
+        leave: memberId => commandApi().leave(memberId),
       },
       async identityCard(invitation) {
         const card = await requireNetwork().identityCard(sources.sha256Hex(invitation), () => { runtime(); guard(); })
@@ -177,17 +275,17 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
         if (raw.action !== action) throwIpcError('INVALID_PARAMS', 'Unknown command');
         scope.assertCurrent();
         const command = parseProviderShareGuestRequestCommand(raw);
-        const { received, requests, network, prefs } = requirements(command);
+        const { received, requests, network, agentNet, prefs } = requirements(command);
         if (READ_ACTIONS.has(command.action)) {
           const read = () => scope.assertCurrent();
-          const result = await createProviderShareGuestRequests(guestSources(received, requests, network, prefs, read)).execute(command, read);
+          const result = await createProviderShareGuestRequests(guestSources(received, requests, network, agentNet, prefs, read)).execute(command, read);
           scope.assertCurrent();
           return { result };
         }
         return {
           async commit(check) {
             check();
-            return createProviderShareGuestRequests(guestSources(received, requests, network, prefs, check)).execute(command, check);
+            return createProviderShareGuestRequests(guestSources(received, requests, network, agentNet, prefs, check)).execute(command, check);
           },
         };
       },

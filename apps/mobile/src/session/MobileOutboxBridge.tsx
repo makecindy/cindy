@@ -3,8 +3,9 @@ import { createOutboxWatchdog } from './outboxWatchdog';
 import { readChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { Alert, AppState, Platform } from "react-native";
+import { Alert, Platform } from "react-native";
 import { requireOptionalNativeModule } from "expo-modules-core";
+import { getEffectiveAppState, subscribeAppForegroundState } from "@/platform/appForegroundState";
 import { useAuth } from "@/auth/AuthContext";
 import {
   getMobileAuthOwner,
@@ -81,13 +82,9 @@ if (Platform?.OS === 'ios' || Platform?.OS === 'android') {
   configureNativeBackgroundUploadRuntime({
     platform: Platform.OS,
     native: requireOptionalNativeModule<NativeBackgroundUploadModule>('CindyBackgroundWork'),
-    getAppState: () => AppState?.currentState ?? 'active',
+    getAppState: () => getEffectiveAppState(),
     getNotificationText: () => i18n.t('session.new.slowSend.uploading'),
-    addAppStateListener: (listener) => (
-      typeof AppState?.addEventListener === 'function'
-        ? AppState.addEventListener('change', listener)
-        : { remove() {} }
-    ),
+    addAppStateListener: (listener) => subscribeAppForegroundState(listener),
   });
 }
 import { isDurableOutboxHandedOff, isDurableOutboxSettled, isDurableOutboxUnsent, type DurableOutboxRecord } from "./durableOutbox";
@@ -222,7 +219,10 @@ export function MobileOutboxBridge() {
         }
         return undefined;
       },
-      isForeground: () => AppState.currentState !== "background" && AppState.currentState !== "inactive",
+      isForeground: () => {
+        const state = getEffectiveAppState();
+        return state !== "background" && state !== "inactive";
+      },
       canContinueInBackground: (record) =>
         canDeliverNewSessionInBackground(record)
         || hasOutboxBackgroundSend(record)
@@ -363,7 +363,7 @@ export function MobileOutboxBridge() {
       staleClearBoundary: (error) =>
         formatRemoteError(error).includes("REMOTE_OPTIMISTIC_INPUT_CLEARED"),
       trace: (event, fields) => mobileDebugLog("debug", "device-link", event, {
-        ...fields, appState: AppState.currentState,
+        ...fields, appState: getEffectiveAppState(),
       }),
       session: (r) => maker(r).getSession(r.item.sessionId),
       confirmMissingCreationSession: (r, error) => maker(r).confirmMissingCreationSession(r.item.sessionId, error),
@@ -628,7 +628,7 @@ export function MobileOutboxBridge() {
       }
       attachmentContinuation.sync(
         getCurrentMobileOutboxRecords(),
-        AppState.currentState !== "active",
+        getEffectiveAppState() !== "active",
       );
     };
     const offOutboxContinuation = mobileDurableOutbox.subscribe(() => {
@@ -643,7 +643,7 @@ export function MobileOutboxBridge() {
     });
     const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(() => {
       if (!isCurrent()) return;
-      if (AppState.currentState !== "active") {
+      if (getEffectiveAppState() !== "active") {
         if (attachmentContinuation.activate(getCurrentMobileOutboxRecords(), true)) {
           delivery.wake();
           run();
@@ -653,7 +653,7 @@ export function MobileOutboxBridge() {
       delivery.wake();
       run();
     });
-    const appState = AppState.addEventListener("change", (state) => {
+    const appState = subscribeAppForegroundState((state) => {
       syncAttachmentContinuation();
       if (state === "active") {
         delivery.wake();
@@ -682,10 +682,10 @@ export function MobileOutboxBridge() {
     };
   }, [accountId, owner]);
   useEffect(() => {
-    const sync = () => syncOutboxLeftInBackground(getCurrentMobileOutboxRecords(), AppState.currentState === "background");
+    const sync = () => syncOutboxLeftInBackground(getCurrentMobileOutboxRecords(), getEffectiveAppState() === "background");
     sync();
     const off = mobileDurableOutbox.subscribe(sync);
-    const appState = AppState.addEventListener("change", sync);
+    const appState = subscribeAppForegroundState(sync);
     return () => {
       off();
       appState.remove();

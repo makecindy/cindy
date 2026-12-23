@@ -689,6 +689,7 @@ export function AgentActionRow({
   onActivateOverride,
 }: AgentActionRowProps) {
   const { t } = useTranslation();
+  const resultUnconfirmed = message.piToolResultUnconfirmed === true && toolResult === undefined;
   const generatedImagesShownOutside = useContext(GeneratedImagesShownOutsideContext);
   const processMedia = useMemo(() => {
     const media = readToolProcessMedia(toolResult);
@@ -957,9 +958,11 @@ export function AgentActionRow({
     [isInlineExpand, descriptor, toolName, inp, t],
   );
 
+  const chipAbsolutePath = resolveToolFilePath(chipFilePath, fileCtx.workingDir);
   const fileChipMenu = useFileChipContextMenu({
     fileName: chipFilePath,
-    getAbsPath: () => resolveToolFilePath(chipFilePath, fileCtx.workingDir),
+    getAbsPath: () => chipAbsolutePath,
+    location: chipAbsolutePath ? { absPath: chipAbsolutePath } : undefined,
     canOpenInBrowser: isBrowserOpenablePath(chipFilePath),
   });
 
@@ -1052,6 +1055,7 @@ export function AgentActionRow({
       <ToolActivityButton
         status={status}
         timelineState={timelineState}
+        resultUnconfirmed={resultUnconfirmed}
         chevronExpanded={!hasResultToggle && isInlineExpand && expanded}
         onClick={(e) => {
           const anchor = e.currentTarget;
@@ -1083,6 +1087,11 @@ export function AgentActionRow({
             className="shrink-0 text-11 leading-[1.454545] tabular-nums text-[var(--text-tertiary)]"
           >
             ×{repeatCount}
+          </span>
+        )}
+        {resultUnconfirmed && (
+          <span className="shrink-0 text-13 text-[var(--msg-tool-card-chevron)]" aria-hidden="true">
+            {t('chat.agentActionRow.status.resultUnknown')}
           </span>
         )}
         {!timelineState && <span className="flex-1" />}
@@ -1127,7 +1136,7 @@ export function AgentActionRow({
         context: () => ({ tool: { clientId: message.clientId, name: toolName, input: message.toolInput, result: toolResult, status } }) } : undefined,
       isInlineExpand && expanded && (
         <ToolActivityDetails input={inlineInputText} output={userFacingToolResult}
-          empty={descriptor.kind === 'collab'
+          empty={resultUnconfirmed ? t('chat.agentActionRow.status.resultUnknown') : descriptor.kind === 'collab'
             ? t(status === 'running' ? 'chat.agentActionRow.status.running' : 'chat.agentActionRow.status.done')
             : t('chat.agentActionRow.noContent')} />
       ))}

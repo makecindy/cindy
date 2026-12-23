@@ -234,9 +234,28 @@ export function resolveRemoteInvokeTimeoutMs(
   if (channel === FILE_PEER_CHANNEL && fileRequest?.action === 'open' && fileRequest.videoCompat === 'mp4') {
     return MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS;
   }
-  const mediaRequest = args?.[0] as { videoCompat?: unknown; prepareOnly?: unknown } | undefined;
-  if (channel === 'device-link:media:fetch' && mediaRequest && typeof mediaRequest === 'object'
-    && (mediaRequest.videoCompat === 'mp4' || mediaRequest.prepareOnly === false)) {
+  const mediaRequest = args?.[0] as {
+    url?: unknown;
+    videoCompat?: unknown;
+    prepareOnly?: unknown;
+    fileExport?: unknown;
+  } | undefined;
+  if (
+    channel === 'device-link:media:fetch'
+    && mediaRequest
+    && typeof mediaRequest === 'object'
+    && !Array.isArray(mediaRequest)
+    && (
+      mediaRequest.videoCompat === 'mp4'
+      || mediaRequest.prepareOnly === false
+      || (
+        mediaRequest.prepareOnly === undefined
+        && mediaRequest.fileExport === undefined
+        && typeof mediaRequest.url === 'string'
+        && mediaRequest.url.length > 0
+      )
+    )
+  ) {
     return MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS;
   }
   const groupRequest = args?.[0] as { collectionId?: unknown; actionId?: unknown } | undefined;

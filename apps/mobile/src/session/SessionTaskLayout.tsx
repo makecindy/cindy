@@ -320,6 +320,30 @@ export function SessionTaskLayout({ children }: {
     sessionId,
   ]);
   useEffect(() => {
+    if (companionHomeTarget || heldTarget || pinnedLegacyHistory || !focused || !sessionId || linkedDeviceId || !activeDeviceId) return;
+    const resolvedDeviceName = knownMobileDeviceName(
+      activeDeviceId,
+      activeSession?.deviceLinkDeviceName ?? listedSession?.deviceLinkDeviceName ?? readRouteParam(params.deviceName),
+      remoteSessionStore.getDeviceDirectory?.()?.devices ?? remoteSessionStore.getDeviceIdentity?.() ?? [],
+    );
+    router.setParams?.({
+      deviceId: activeDeviceId,
+      ...(resolvedDeviceName ? { deviceName: resolvedDeviceName } : {}),
+    });
+  }, [
+    activeDeviceId,
+    activeSession?.deviceLinkDeviceName,
+    companionHomeTarget,
+    focused,
+    heldTarget,
+    linkedDeviceId,
+    listedSession?.deviceLinkDeviceName,
+    params.deviceName,
+    pinnedLegacyHistory,
+    router,
+    sessionId,
+  ]);
+  useEffect(() => {
     if (legacyHistory && deviceId) {
       remoteSessionStore.pinLegacyHistorySession?.(sessionId, deviceId);
       switchDrawerSessionInPlace(navigation, {

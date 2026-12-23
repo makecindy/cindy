@@ -8,7 +8,7 @@ import {
   parseAgentErrorCode,
 } from '@cindy/maker-shared/error-redaction';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
-import { isClaudeUsageLimitMessage, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
+import { isClaudeUsageLimitMessage, isGatewayBudgetRejection, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
   ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
@@ -320,7 +320,9 @@ function isNonFallbackControlError(err: unknown): boolean {
 }
 
 function excludesChannelFallback(signals: ChannelTurnErrorSignals): boolean {
-  return signals.mediaRequestFailure === true || signals.reason === ACP_ACTION_REQUIRED_REASON || signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals);
+  return signals.mediaRequestFailure === true || signals.reason === ACP_ACTION_REQUIRED_REASON
+    || signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)
+    || isGatewayBudgetRejection(signals);
 }
 
 export function isChannelFallbackCandidateError(

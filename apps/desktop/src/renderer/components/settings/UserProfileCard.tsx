@@ -5,6 +5,7 @@ import { Building2, Copy, LogOut, Pencil, QrCode, UserPlus, UserRound } from 'lu
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
+import { checkAccountLeave } from '@/lib/accountLeaveNotice';
 import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -129,24 +130,8 @@ export function UserProfileCard() {
     }
   };
 
-  const confirmRunningTaskInterruption = async (): Promise<boolean> => {
-    const { makerChatStore } = await import('@/lib/makerChatStore');
-    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
-      (status) => status.isRunning,
-    );
-    if (!hasRunningTask) return true;
-    if (!confirmDialog) return false;
-    return confirmDialog.confirm({
-      title: t('sidebar.accountSwitcher.runningTaskTitle'),
-      description: t('sidebar.accountSwitcher.runningTaskDescription'),
-      confirmText: t('sidebar.accountSwitcher.runningTaskConfirm'),
-      cancelText: t('logic.confirm.cancel'),
-      confirmVariant: 'destructive',
-    });
-  };
-
   const openAddAccount = async () => {
-    if (!(await confirmRunningTaskInterruption())) return;
+    if ((await checkAccountLeave(confirmDialog?.confirm, t, 'add-account')) === 'cancelled') return;
     navigate('/add-account', {
       state: { returnTo: `${location.pathname}${location.search}` },
     });

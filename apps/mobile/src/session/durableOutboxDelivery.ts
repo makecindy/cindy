@@ -1,5 +1,6 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
 import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
+import { lateVoiceRefinementPatch, settleLateVoiceRefinement } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
 import {
@@ -213,6 +214,17 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       record = await deps.store.update(record, patch);
       attempted.add(record);
     };
+    const applyRefinedText = async (): Promise<boolean> => {
+      if (!isDurableOutboxUnsent(record)) {
+        settleLateVoiceRefinement(record.item.clientId);
+        return false;
+      }
+      const patch = lateVoiceRefinementPatch(record);
+      if (!patch) return false;
+      await update(record.prepared ? { ...patch, prepared: undefined } : patch);
+      settleLateVoiceRefinement(record.item.clientId);
+      return true;
+    };
     const finish = async (cancelled = false) => {
       if (!current(record)) return;
       if (!isDurableOutboxSettled(record)) {
@@ -406,9 +418,14 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (!current(record) || !deps.canRun(record)) return;
         if (record.uploads.length) stage('uploads');
         beginPhase('prepare');
+        await applyRefinedText();
         const optimisticSession = deps.optimisticSessionForCreation?.(record);
-        const preparedFirst = record.prepared ?? await deps.prepare(record, optimisticSession);
+        let preparedFirst = record.prepared ?? await deps.prepare(record, optimisticSession);
         if (!current(record) || !deps.canRun(record)) return;
+        if (!record.prepared && await applyRefinedText()) {
+          preparedFirst = await deps.prepare(record, optimisticSession);
+          if (!current(record) || !deps.canRun(record)) return;
+        }
         const atomicPrepared: QueuedRemoteMessage = {
           ...preparedFirst,
           durableDelivery: true,
@@ -583,7 +600,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         await finishHistory(true);
         return;
       }
-      if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) return;
+      if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) {
+        if (!record.historyAnchor) {
+          const observed = deps.observedHistory?.(record);
+          if (isDurableHistoryAnchor(observed)) {
+            await finishHistory(false, observed);
+          }
+        }
+        return;
+      }
       if (!current(record)) return;
       const clearBoundaryAtSend = record.clearBoundaryMs;
       const firstAttempt = !resending && neverSent(record);
@@ -741,6 +766,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             await finishHistory(false, history.anchor);
             return;
           }
+          if (
+            history.kind === 'missing'
+            && projection.inputDeliveryVersion === 1
+            && receipt?.state === 'unknown'
+            && !projectionContainsInput(projection, record.item.clientId)
+          ) {
+            await finish();
+            return;
+          }
         }
         due.set(id(record), Date.now() + 5_000);
         return;
@@ -778,6 +812,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         });
         if (!current(record)) return;
         deps.discardUploads(record, superseded);
+      }
+      if (record.prepared && record.enqueueStarted === false && !resending) {
+        await applyRefinedText();
+        if (!current(record)) return;
       }
       if (!record.prepared) {
         beginPhase('uploads');
@@ -869,8 +907,13 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         const session = sessionRead ? await sessionRead : undefined;
         if (!current(record)) return;
         beginPhase('prepare');
-        const prepared = await deps.prepare(record, session);
+        await applyRefinedText();
+        let prepared = await deps.prepare(record, session);
         if (!current(record)) return;
+        if (await applyRefinedText()) {
+          prepared = await deps.prepare(record, session);
+          if (!current(record)) return;
+        }
         preparation = {
           prepared: {
             ...prepared,

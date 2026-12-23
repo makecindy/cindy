@@ -7,6 +7,7 @@ import type { RemoteSession } from "@/session/types";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { SwipeableSessionRow } from "@/session/SwipeableSessionRow.ios";
 import { createSwipeRowRegistry } from "@/session/swipeRowRegistry";
+import { radius } from "@/theme/tokens";
 
 const runtime = vi.hoisted(() => ({
   rowWidth: 400,
@@ -171,7 +172,7 @@ vi.mock("@/theme", () => ({
   iconStroke: { regular: 2 },
   textStyles: { body: { fontSize: 16, lineHeight: 22 } },
   useTheme: () => ({ colors: {} }),
-  useThemedStyles: (make: (colors: object) => unknown) => make({}),
+  useThemedStyles: (make: (colors: object) => unknown) => make({ overlay: "theme-overlay" }),
 }));
 vi.mock("@/theme/tokens", () => ({
   radius: { pill: 9999 },
@@ -378,16 +379,21 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     expect(host.querySelector('[data-testid="swipe.pinAction"] span')).toBeNull();
     expect(host.querySelector('[data-testid="swipe.optionsAction"] span')).toBeNull();
   });
-  it("dims every revealed swipe action while pressed through the shared token", () => {
-    render("a");
-    beginSwipe();
-    for (const action of ["pinAction", "readAction", "optionsAction", "archiveAction"]) {
-      const style = runtime.pressableStyles[`swipe.${action}`] as (state: { pressed: boolean }) => unknown;
+  it.each(["pinAction", "readAction", "optionsAction", "archiveAction"])(
+    "dims the rounded background and icon only while %s is pressed",
+    (action) => {
+      render("a");
+      beginSwipe();
+      const style = runtime.pressableStyles[`swipe.${action}`] as (state: { pressed: boolean }) => unknown[];
       expect(style).toBeTypeOf("function");
-      expect(style({ pressed: true })).toContainEqual(mobileInteractionStyles.pressed);
-      expect(style({ pressed: false })).not.toContainEqual(mobileInteractionStyles.pressed);
-    }
-  });
+      const held = style({ pressed: true });
+      const released = style({ pressed: false });
+      expect(held).toContainEqual(mobileInteractionStyles.pressed);
+      expect(released).not.toContainEqual(mobileInteractionStyles.pressed);
+      expect(Object.assign({}, ...held)).toMatchObject({ backgroundColor: "theme-overlay", borderRadius: radius.pill });
+      expect(Object.assign({}, ...released)).not.toHaveProperty("backgroundColor");
+    },
+  );
   it.each([200, -200])("stretches the primary action beside the secondary one before arming via transforms only: %s", (value) => {
     render("a");
     drag(value);

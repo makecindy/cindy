@@ -27,6 +27,7 @@ describe('instance retirement', () => {
     'retires captured Host operations across Desktop handover: %s', async scenario => {
     const exit = deferred();
     const pipeDrain = deferred();
+    const cancelMediaPreferences = vi.fn();
     const order: string[] = [];
     let revision: string | null = 'r1';
     let current = true;
@@ -39,6 +40,7 @@ describe('instance retirement', () => {
     };
     const taskOrigins = { reset: vi.fn<(enabled: boolean) => void>() };
     const changeChecks = { dispose: vi.fn(() => { order.push('changeChecks.dispose'); }) };
+    const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
     const pluginPipe = {
       pause: vi.fn(() => {
         order.push('pluginPipe.pause');
@@ -71,12 +73,12 @@ describe('instance retirement', () => {
       node: { stopAndWait: async () => { await exit.promise; if (scenario === 'exit-failed') throw Error('exit failed'); } },
       known: new Map([['anonymous', 'r1']]), clearDeferredRestarts() {},
       download: { abortAll() {} }, library: { disposeGhost: async () => {} }, track: (p: Promise<unknown>) => p,
-      agentRequests: hostAgentRequests(),
+      agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
       log: { warn }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
       releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
       startResident() {}, projectGhostRoster, publish() {}, refreshRuntimePluginDefaults() {}, marketInstalls,
-      sandbox, pluginPipe, changeChecks,
+      sandbox, pluginPipe, changeChecks, deviceSync,
     });
     const onResumed = vi.fn();
     fixture.resumeListeners.add(onResumed);
@@ -86,6 +88,8 @@ describe('instance retirement', () => {
     expect(marketInstalls.clear).toHaveBeenCalledTimes(1);
     expect(onResumed).not.toHaveBeenCalled();
     expect(pluginPipe.pause).toHaveBeenCalledTimes(1);
+    expect(deviceSync.refresh).toHaveBeenCalledTimes(1);
+    expect(pluginPipe.pause.mock.invocationCallOrder[0]).toBeLessThan(deviceSync.refresh.mock.invocationCallOrder[0]!);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(1);
     revision = scenario === 'removed' ? null : 'r2';
     current = scenario !== 'owner-changed';
@@ -101,6 +105,7 @@ describe('instance retirement', () => {
     expect(old.generationCurrent()).toBe(false);
     old.release();
     await vi.waitFor(() => expect(pluginPipe.drain).toHaveBeenCalledWith(undefined, 3_000));
+    expect(cancelMediaPreferences).toHaveBeenCalledWith('anonymous');
     if (scenario !== 'owner-changed') {
       expect(resumeSettled).toBe(false);
     }
@@ -109,6 +114,8 @@ describe('instance retirement', () => {
     expect(await resume).toBe(resumed);
     expect(taskOrigins.reset.mock.calls).toEqual(resumed ? [[false], [true]] : [[false]]);
     expect(onResumed).toHaveBeenCalledTimes(resumed ? 1 : 0);
+    expect(deviceSync.refresh).toHaveBeenCalledTimes(resumed ? 2 : 1);
+    expect(deviceSync.invalidate).not.toHaveBeenCalled();
     expect(changeChecks.dispose).toHaveBeenCalledTimes(1);
     expect(order).toEqual(['changeChecks.dispose', 'pluginPipe.pause', 'sandbox.revokeStale', 'pluginPipe.drain:start', 'pluginPipe.drain:done']);
     if (scenario === 'exit-failed') {
@@ -135,6 +142,7 @@ describe('instance retirement', () => {
       drain: vi.fn(async () => false),
     };
     const changeChecks = { dispose: vi.fn() };
+    const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
       resumeListeners: Set<() => void>;
@@ -154,13 +162,13 @@ describe('instance retirement', () => {
       node: { stopAndWait: async () => {} },
       known: new Map([['anonymous', 'r1']]), clearDeferredRestarts() {},
       download: { abortAll() {} }, library: { disposeGhost: async () => {} }, track: (p: Promise<unknown>) => p,
-      agentRequests: hostAgentRequests(),
+      agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences: vi.fn() },
       log: { warn }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
       releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
       startResident() {}, projectGhostRoster, publish() {}, refreshRuntimePluginDefaults() {},
       marketInstalls: { clear: vi.fn(async () => {}) },
-      sandbox, pluginPipe, changeChecks,
+      sandbox, pluginPipe, changeChecks, deviceSync,
     });
     const onResumed = vi.fn();
     fixture.resumeListeners.add(onResumed);
@@ -172,6 +180,7 @@ describe('instance retirement', () => {
     expect(taskOrigins.reset.mock.calls).toEqual([[false]]);
     expect(onResumed).not.toHaveBeenCalled();
     expect(pluginPipe.pause).toHaveBeenCalledTimes(1);
+    expect(deviceSync.refresh).toHaveBeenCalledTimes(1);
     expect(changeChecks.dispose).toHaveBeenCalledTimes(1);
     expect(changeChecks.dispose.mock.invocationCallOrder[0]).toBeLessThan(pluginPipe.pause.mock.invocationCallOrder[0]!);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(2);
@@ -188,6 +197,7 @@ describe('instance retirement', () => {
     const suspended = new Set<string>();
     let revision = 'r1';
     const pipeDrain = deferred();
+    const cancelMediaPreferences = vi.fn();
     const order: string[] = [];
     const sandbox = {
       revokeStale: vi.fn(async () => {
@@ -203,6 +213,7 @@ describe('instance retirement', () => {
         return true;
       }),
     };
+    const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
     const currentGhost = () => ({ ...ghost, enabled: !suspended.has('anonymous'), approval: { state: 'approved', revision } });
     const fixture = createGhostProductionCallbacks<{ retirement: PluginRetirement; stopInstallation(id: string): Promise<void> }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
@@ -213,13 +224,18 @@ describe('instance retirement', () => {
       runtime: { stop() {} }, node: { stopAndWait: async () => {} },
       taskPlugins: { dropGhost() {} }, network: { disposeGhost() {} },
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
-      library: { disposeGhost: async () => {} }, sandbox, pluginPipe,
-      cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(),
+      library: { disposeGhost: async () => {} }, sandbox, pluginPipe, deviceSync,
+      cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
     });
     const old = fixture.retirement.begin('anonymous'); old.release();
     let stopSettled = false;
     const stop = fixture.stopInstallation('anonymous').then(() => { stopSettled = true; });
     await vi.waitFor(() => expect(pluginPipe.drain).toHaveBeenCalledWith('anonymous'));
+    expect(deviceSync.invalidate).toHaveBeenCalledExactlyOnceWith('anonymous');
+    expect(deviceSync.invalidate.mock.invocationCallOrder[0]).toBeLessThan(sandbox.revokeStale.mock.invocationCallOrder[0]!);
+    expect(deviceSync.refresh).not.toHaveBeenCalled();
+    expect(cancelMediaPreferences).toHaveBeenCalledWith('anonymous');
+    expect(cancelMediaPreferences).toHaveBeenCalledBefore(pluginPipe.drain);
     expect(stopSettled).toBe(false);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(1);
     expect(fixture.retirement.admit('anonymous')).not.toBeNull();

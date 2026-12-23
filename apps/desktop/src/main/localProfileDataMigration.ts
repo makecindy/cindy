@@ -18,6 +18,10 @@ import {
   freezeLocalProviderKeys,
 } from './secrets/localProviderKeyAdoption.js';
 import { recordModelVisibilityAdoption } from './localDb/modelVisibilityAdoption.js';
+import {
+  pruneGuestAdoptionSnapshot,
+  type GuestAdoptionDbSelection,
+} from './localDb/guestAdoptionSnapshot.js';
 
 export const LOCAL_PROFILE_MIGRATION_TMP_SUFFIX = '.local-profile-migration-tmp';
 export const LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX = '.local-profile-migration.json';
@@ -29,15 +33,31 @@ const LOCAL_PROFILE_MIGRATION_LOCK_TIMEOUT_MS = 30_000;
 const LOCAL_PROFILE_MIGRATION_LOCK_RETRY_MS = 25;
 
 const DB_SIDECAR_SUFFIXES = ['-wal', '-shm'] as const;
+const BACKUP_PAGES_PER_STEP = 1_024;
 
 export interface LocalProfileDataMigrationFs {
   pathExists(file: string): Promise<boolean>;
   readFile(file: string): Promise<string>;
   readDir(directory: string): Promise<string[]>;
-  backupDatabase(source: string, target: string): Promise<void>;
+  backupDatabase(source: string, target: string, onProgress?: (fraction: number) => void): Promise<void>;
   link(source: string, target: string): Promise<void>;
   copyNoReplace(source: string, target: string, providerKeyBatch?: string): Promise<void>;
   removeIfExists(file: string): Promise<void>;
+  pruneDatabase?(
+    file: string,
+    selection: GuestAdoptionDbSelection,
+    onProgress?: (fraction: number) => void,
+  ): Promise<void>;
+  consolidateDatabase?(file: string): Promise<void>;
+  rename?(source: string, target: string): Promise<void>;
+}
+
+export type LocalProfileDatabaseAdoptionPhase = 'copying' | 'pruning' | 'publishing';
+
+export interface LocalProfileDatabaseAdoptionOptions {
+  selection?: GuestAdoptionDbSelection;
+  replaceEmptyTarget?: (targetDb: string) => boolean | Promise<boolean>;
+  onProgress?: (phase: LocalProfileDatabaseAdoptionPhase, fraction: number) => void;
 }
 
 export interface LocalProfileDataMigrationDeps {
@@ -70,12 +90,17 @@ const realFs: LocalProfileDataMigrationFs = {
   },
   readFile: (file) => fs.promises.readFile(file, 'utf8'),
   readDir: (directory) => fs.promises.readdir(directory),
-  backupDatabase: async (source, target) => {
+  backupDatabase: async (source, target, onProgress) => {
     const handle = fs.openSync(target, 'w', 0o600);
     fs.closeSync(handle);
     const db = createBetterSqliteDatabase(source, { readonly: true, fileMustExist: true });
     try {
-      await db.backup(target);
+      await db.backup(target, {
+        progress: ({ totalPages, remainingPages }) => {
+          if (totalPages > 0) onProgress?.(1 - remainingPages / totalPages);
+          return BACKUP_PAGES_PER_STEP;
+        },
+      });
       restrictDbFilePermissions(target);
     } finally {
       db.close();
@@ -152,17 +177,59 @@ const realFs: LocalProfileDataMigrationFs = {
     }
   },
   removeIfExists: (file) => fs.promises.rm(file, { force: true }),
+  pruneDatabase: (file, selection, onProgress) => pruneGuestAdoptionSnapshot(file, selection, onProgress),
+  consolidateDatabase: async (file) => {
+    const db = createBetterSqliteDatabase(file, { fileMustExist: true });
+    try {
+      const [checkpoint] = db.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[];
+      if (checkpoint && checkpoint.busy !== 0) throw new Error('database log is still in use');
+      if (db.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') {
+        throw new Error('database could not leave WAL mode');
+      }
+    } finally {
+      db.close();
+    }
+  },
+  rename: (source, target) => fs.promises.rename(source, target),
 };
 
 function dbPath(deps: LocalProfileDataMigrationDeps, ownerId: string): string {
+  return localProfileDatabasePath(deps, ownerId);
+}
+
+export function localProfileDatabasePath(
+  deps: Pick<LocalProfileDataMigrationDeps, 'userDataDir' | 'dbFilePrefix'>,
+  ownerId: string,
+): string {
   return path.join(deps.userDataDir, `${deps.dbFilePrefix}-${ownerId}.db`);
 }
 
-function migrationMarkerPath(deps: LocalProfileDataMigrationDeps): string {
+function migrationMarkerPath(
+  deps: Pick<LocalProfileDataMigrationDeps, 'userDataDir' | 'dbFilePrefix'>,
+): string {
   return path.join(
     deps.userDataDir,
     `${deps.dbFilePrefix}-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`,
   );
+}
+
+export type LocalProfileDataOwnerRead =
+  | { status: 'unclaimed' }
+  | { status: 'claimed'; ownerId: string }
+  | { status: 'unreadable' };
+
+export function readLocalProfileDataOwner(
+  deps: Pick<LocalProfileDataMigrationDeps, 'userDataDir' | 'dbFilePrefix'>,
+): LocalProfileDataOwnerRead {
+  let raw: string | null;
+  try {
+    raw = readAtomicFileSync(migrationMarkerPath(deps), { repair: false });
+  } catch {
+    return { status: 'unreadable' };
+  }
+  if (raw === null) return { status: 'unclaimed' };
+  const claim = parseLocalProfileMigrationMarker(raw);
+  return claim ? { status: 'claimed', ownerId: claim.ownerId } : { status: 'unreadable' };
 }
 
 type LocalProfileMigrationLockDb = ReturnType<typeof createBetterSqliteDatabase>;
@@ -823,6 +890,18 @@ async function recoverIncompleteDatabasePublication(
   return 'clean';
 }
 
+export async function recoverLocalProfileDatabasePublication(
+  ownerId: string,
+  deps: LocalProfileDataMigrationDeps,
+): Promise<boolean> {
+  const lockDb = await acquireLocalProfileMigrationLock(migrationMarkerPath(deps));
+  try {
+    return (await recoverIncompleteDatabasePublication(deps, dbPath(deps, ownerId.trim()))) === 'clean';
+  } finally {
+    releaseLocalProfileMigrationLock(lockDb);
+  }
+}
+
 export type PassiveLocalProfileAdoptionPreflight =
   | { status: 'not-required'; reason: 'no-local-db' | 'target-exists' | 'claimed-by-other-owner' }
   | { status: 'required' }
@@ -937,19 +1016,30 @@ async function copyDatabaseAtomically(
   sourceDb: string,
   targetDb: string,
   owner: string,
+  options: LocalProfileDatabaseAdoptionOptions = {},
 ): Promise<boolean> {
+  const { selection, onProgress } = options;
   await cleanupTemps(deps, targetDb);
   const attemptId = randomUUID();
   const dbTmp = `${targetDb}${LOCAL_PROFILE_MIGRATION_TMP_SUFFIX}.${attemptId}`;
   let published = false;
   let providerKeyBatch: string | undefined;
   try {
-    await deps.fs.backupDatabase(sourceDb, dbTmp);
+    onProgress?.('copying', 0);
+    await deps.fs.backupDatabase(sourceDb, dbTmp, (fraction) => onProgress?.('copying', fraction));
     if (deps.hasExclusiveSourceAccess && !deps.hasExclusiveSourceAccess()) {
       throw new Error('local profile database adoption deferred: concurrent live instance');
     }
+    if (selection) {
+      if (!deps.fs.pruneDatabase) throw new Error('guest adoption snapshot pruning is unavailable');
+      await deps.fs.pruneDatabase(dbTmp, selection, (fraction) => onProgress?.('pruning', fraction));
+    }
+    onProgress?.('publishing', 0);
     try {
-      const grant = providerKeyGrant(migrationMarkerPath(deps), owner);
+      const grant = selection?.customProviders === false
+        ? undefined
+        : providerKeyGrant(migrationMarkerPath(deps), owner);
+      if (selection?.customProviders === false) discardProviderKeyGrant(migrationMarkerPath(deps), owner);
       if (grant) {
         providerKeyBatch = freezeLocalProviderKeys(dbTmp, targetDb, owner, grant);
         if (!providerKeyBatch) discardProviderKeyGrant(migrationMarkerPath(deps), owner);
@@ -1013,9 +1103,27 @@ async function claimDatabaseTargetWithoutReplacement(
   }
 }
 
+async function setAsideEmptyTargetDatabase(
+  deps: LocalProfileDataMigrationDeps,
+  targetDb: string,
+): Promise<void> {
+  if (!deps.fs.rename || !deps.fs.consolidateDatabase) {
+    throw new Error('empty target database replacement is unavailable');
+  }
+  await deps.fs.consolidateDatabase(targetDb);
+  if (await deps.fs.pathExists(`${targetDb}-wal`)) {
+    throw new Error('empty target database still has a write-ahead log');
+  }
+  await deps.fs.removeIfExists(`${targetDb}-shm`);
+  const backup = `${targetDb}.before-guest-adoption-${Date.now()}-${randomUUID().slice(0, 8)}`;
+  await deps.fs.rename(targetDb, backup);
+  syncMarkerDirectory(targetDb);
+}
+
 export async function adoptLocalProfileDatabase(
   ownerId: string,
   deps: LocalProfileDataMigrationDeps,
+  options: LocalProfileDatabaseAdoptionOptions = {},
 ): Promise<LocalProfileDataMigrationResult> {
   const normalizedOwnerId = ownerId.trim();
   if (!normalizedOwnerId || normalizedOwnerId === LOCAL_PROFILE_DATA_OWNER_ID) {
@@ -1047,7 +1155,11 @@ export async function adoptLocalProfileDatabase(
     if (targetState.sidecarExists && !targetState.mainExists) {
       throw new Error('target database sidecar exists without its main database');
     }
-    if (targetState.mainExists || targetState.sidecarExists) {
+    const replaceEmptyTarget =
+      targetState.mainExists &&
+      options.replaceEmptyTarget !== undefined &&
+      (await options.replaceEmptyTarget(targetDb));
+    if (!replaceEmptyTarget && (targetState.mainExists || targetState.sidecarExists)) {
       await cleanupTemps(deps, targetDb);
       discardProviderKeyGrant(marker, normalizedOwnerId);
       try {
@@ -1087,7 +1199,14 @@ export async function adoptLocalProfileDatabase(
     if (guardedDeps.hasExclusiveSourceAccess && !guardedDeps.hasExclusiveSourceAccess()) {
       throw new Error('local profile database adoption deferred: concurrent live instance');
     }
-    const adopted = await copyDatabaseAtomically(guardedDeps, sourceDb, targetDb, normalizedOwnerId);
+    if (replaceEmptyTarget) await setAsideEmptyTargetDatabase(deps, targetDb);
+    const adopted = await copyDatabaseAtomically(
+      guardedDeps,
+      sourceDb,
+      targetDb,
+      normalizedOwnerId,
+      options,
+    );
     return adopted ? { status: 'adopted', sourceDb, targetDb } : { status: 'target-exists' };
   } catch (error) {
     if (lockDb) await cleanupTemps(deps, targetDb).catch(() => undefined);

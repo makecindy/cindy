@@ -115,6 +115,7 @@ export const {
   getConfirmedReceivedShareIds,
   assertReceivedShareNotRemoved,
   isReceivedShareExplicitlyLeft,
+  receivedShareRemoved,
   findReceivedShare,
   receivedShareCredentialTrustInfo,
   skipsReceivedShareCredentialConsent,
@@ -195,6 +196,8 @@ const requests = createProviderShareGuestRequests({
 export function previewProviderShare(link: string | ProviderShareInvitationIntent): Promise<ProviderShareLinkPreview> {
   return requests.preview(link);
 }
+
+export const receiveRemoteProviderShare = requests.receiveRemote;
 
 export function sendProviderShareRequest(link: string | ProviderShareInvitationIntent): Promise<ProviderShareRequestState> {
   return requests.send(link);

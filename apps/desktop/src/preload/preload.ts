@@ -309,6 +309,12 @@ import {
   type SidebarSettingsSnapshot,
 } from '../shared/sidebarSettings';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush';
+import {
+  isGuestAdoptionProgress,
+  type GuestAdoptionOffer,
+  type GuestAdoptionProgress,
+  type GuestAdoptionRequest,
+} from '../shared/guestAdoption';
 import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 import type { UtilityTextFailure } from '../shared/utilityTextResult';
 import { DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMaintenance';
@@ -516,6 +522,7 @@ type TelegramBotStatusWire =
 
 
 const fanOutLocalDbRuntimeCorruption = createIpcFanOut('local-db:runtime-corruption');
+const fanOutLocalDbGuestAdoptionProgress = createIpcFanOut('local-db:guest-adoption-progress');
 const fanOutUpdateStatus = createIpcFanOut('update-status');
 const fanOutHostBotReadStateChanged = createIpcFanOut('local-db:bots:read-state:changed');
 const fanOutSkillhubLocalStateChanged = createIpcFanOut('skillhub:local-state-changed');
@@ -4403,6 +4410,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     limitMb?: number;
   }> => ipcRenderer.invoke('text-file:read-preview', params),
 
+  listFileOpeners: (filePath: string) => ipcRenderer.invoke('shell:list-file-openers', filePath),
+  openWithPlugin: (filePath: string, instanceId: string) =>
+    ipcRenderer.invoke('shell:open-with-plugin', filePath, instanceId),
   openPath: (filePathOrUrl: string) =>
     invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), filePathOrUrl),
 
@@ -5247,6 +5257,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       stale?: boolean;
       partial?: boolean;
       accountDirectory?: true;
+      rejoinHints?: import('../shared/deviceLinkIpc').DeviceRejoinHints;
       displayBudget?: { remainingMs: number };
       retryAtMs?: number;
     }> => ipcRenderer.invoke('device-link:list-devices'),
@@ -6150,11 +6161,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
       fanOutLocalDbRuntimeCorruption((data) => {
         if (isDataOwnerPushStamp(data)) callback(data);
       }),
+    onGuestAdoptionProgress: (callback: (progress: GuestAdoptionProgress) => void) =>
+      fanOutLocalDbGuestAdoptionProgress((data) => {
+        if (isGuestAdoptionProgress(data)) callback(data);
+      }),
     ensureReady: (
       userId: string,
       recovery?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
-    ): Promise<{ ready: true } | { ready: false; error: { code: string; message: string } }> =>
-      ipcRenderer.invoke('local-db:ensure-ready', userId, recovery),
+      guestAdoption?: GuestAdoptionRequest,
+    ): Promise<
+      | { ready: true }
+      | { ready: false; error: { code: string; message: string } }
+      | { ready: false; guestAdoption: GuestAdoptionOffer }
+    > =>
+      guestAdoption === undefined
+        ? ipcRenderer.invoke('local-db:ensure-ready', userId, recovery)
+        : ipcRenderer.invoke('local-db:ensure-ready', userId, recovery ?? null, guestAdoption),
     databaseSizeWarning: {
       getSettings: (): Promise<{
         thresholdGiB: number;

@@ -3021,7 +3021,7 @@ test('host restores local task-action queued input across restart, revokes clear
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, source TEXT DEFAULT 'desktop',
       status TEXT DEFAULT 'active', cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT, permission_mode TEXT DEFAULT 'bypassPermissions', plan_mode_enabled INTEGER DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS bot_session_links(session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT, archived_at INTEGER);
+      CREATE TABLE IF NOT EXISTS bot_session_links(session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
       CREATE TABLE IF NOT EXISTS bot_profiles(id TEXT PRIMARY KEY, status TEXT);
       CREATE TABLE IF NOT EXISTS orca_teams(id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
       CREATE TABLE IF NOT EXISTS orca_workers(id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT);
@@ -3452,6 +3452,7 @@ test('ordinary queued input settles a lost Host terminal without a steer or anot
     ? { kind: 'done', generation } : { kind: 'none' };
   session.running = false;
   for (let i = 0; i < 20; i++) { t.mock.timers.tick(250); await settle(); }
+  await settleUntil(() => session.sent.length >= 2, 'the queued input reached the engine');
   assert.deepEqual(session.sent, ['first', 'second']);
   assert.deepEqual(h.queue.projection(id).pendingQueue, []);
   assert.equal(session.aborted, 0);
@@ -6344,6 +6345,7 @@ test(`model change at send: a credential switch registered during a turn lands w
   assert.equal(getSessionProvider('settle'), 'prov-b');
   const applied = r.h.events.filter(event => event.type === 'plugin_push' && event.channel === 'maker:session-credential-switch-applied');
   assert.deepEqual(applied.map(event => event.payload), [{ sessionId: 'settle', model: 'small', providerId: 'prov-b' }]);
+  assert.deepEqual(applied.map(event => event.ownerStamp), [getActiveDataOwnerPushStamp()]);
   assert.deepEqual({ ...r.db.db.prepare('SELECT model, effort, provider_id AS providerId FROM sessions WHERE id = ?').get('settle') },
     { model: 'small', effort: 'high', providerId: 'prov-b' });
 });
@@ -10522,6 +10524,8 @@ test('profile hold settlement: aborts a stale Pi credential choice without resto
   assert.deepEqual(updates(), [{ model: 'big', provider_id: 'desktop-provider' }]);
   assert.deepEqual(r.h.events.filter(e => e.channel?.startsWith('maker:session-credential-switch-')).map(e => [e.channel, e.payload]),
     [['maker:session-credential-switch-failed', { sessionId: id, reason: 'apply-failed' }]]);
+  assert.deepEqual(r.h.events.filter(e => e.channel?.startsWith('maker:session-credential-switch-')).map(e => e.ownerStamp),
+    [getActiveDataOwnerPushStamp()]);
 });
 
 for (const source of ['retry timer', 'session close']) {
