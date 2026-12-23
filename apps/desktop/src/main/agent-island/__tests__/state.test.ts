@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { AgentEvent, InteractionRequest } from '@cindy/maker-core';
 import { DEFAULT_TOOL_ROW_WORDING } from '@cindy/maker-shared/message-presentation';
 import { DEFAULT_AGENT_ISLAND_STRINGS } from '../../../shared/agentIsland.js';
+import { SUPPORTED_LOCALES } from '../../../shared/locale.js';
 import { buildMenubarActivities } from '../../menubar/activity.js';
-import { MENUBAR_HARNESS_LOGOS } from '../../menubar/logos.js';
+import { MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../../menubar/logos.js';
 import { createMenubarTranslate } from '../../menubar/strings.js';
 import { createMainI18n } from '../../i18n.js';
 import { toSessionActivity } from '../sessionActivitySnapshot.js';
@@ -200,6 +201,33 @@ describe('menu bar activity rows', () => {
     const identity = { sessionId: 'task', phase: 'running', startedAtMs: 1_000, logoSvg: MENUBAR_HARNESS_LOGOS[agentKind] };
     expect(rows(true)).toMatchObject([{ ...identity, title: `${name} 任务`, preview: '运行中' }]);
     expect(rows(false)).toMatchObject([{ ...identity, title: 'Private title', preview: 'Private request' }]);
+  });
+
+  it.each(SUPPORTED_LOCALES)('labels only marked group cards as group chats in private %s rows', (locale) => {
+    const { rawMainString: raw } = createMainI18n(() => [locale]);
+    const t = createMenubarTranslate(locale, key => raw(key, locale));
+    const label = raw('bots.groupChat.mask.catchup.main', locale)!;
+    const state = createAgentIslandState();
+    syncAgentIslandGroupChat(state, 'group', { groupId: 'group', name: 'Private group', messageId: 'message',
+      mentioned: true, preview: 'Private message', lastMessageAt: 1, members: [] }, [], '@you', 1_000);
+    applyAgentIslandUserPrompt(state, { sessionId: 'unknown', title: 'Private task' }, 'Private request', 1_000);
+    applyAgentIslandUserPrompt(state, { sessionId: 'plugin', title: 'Private plugin', agentKind: 'acp' }, 'Private request', 1_000);
+    const rows = (privacy: boolean) => new Map(buildMenubarActivities(
+      buildAgentIslandTaskOverview(state, 1_001), privacy, t, label,
+    ).map(row => [row.sessionId, row]));
+
+    const hidden = rows(true);
+    expect(label).toBeTruthy();
+    expect(label).not.toContain('bots.');
+    expect(hidden.get('chat-group:group')).toMatchObject({ title: label, logoSvg: MENUBAR_CINDY_LOGO,
+      preview: t('ui.activityCompleted'), companion: false, attention: true });
+    expect(JSON.stringify([...hidden.values()])).not.toMatch(/Private|@you/);
+    expect(hidden.get('unknown')).toMatchObject({ title: t('tasks.private', { harness: 'Claude Code' }),
+      logoSvg: MENUBAR_HARNESS_LOGOS['claude-code'] });
+    expect(hidden.get('plugin')).toMatchObject({ title: t('tasks.private', { harness: t('harness.acp') }),
+      logoSvg: MENUBAR_HARNESS_LOGOS.acp });
+    expect(rows(false).get('chat-group:group')).toMatchObject({ title: 'Private group', preview: 'Private message',
+      logoSvg: MENUBAR_HARNESS_LOGOS['claude-code'] });
   });
 
   it('updates previews without reordering output, but promotes new prompts and waiting tasks', () => {

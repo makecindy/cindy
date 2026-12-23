@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
+import { ACP_MODEL_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
 import {
   inputProjectionErrorI18nKey,
@@ -118,5 +119,48 @@ describe('target model window refusal', () => {
       expect(text, locale).not.toMatch(/PRECONDITION_FAILED|runtime selection|could not be verified/);
       if (locale !== 'en') expect(text, locale).not.toBe(english);
     }
+  });
+});
+
+describe('ACP model not offered at startup', () => {
+  const key = 'message.queue.acpModelNotOffered';
+  const emptyCatalog = 'The plugin engine did not load any available models when starting this session, so model "premium" could not be selected (network error or outbound proxy unreachable). Your selected model has been kept; check connectivity and retry.';
+
+  it.each([
+    `LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+    `REHYDRATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+    'LAZY_CREATE_FAILED: The agent does not offer model "premium"',
+    'REHYDRATE_FAILED: The agent does not offer model "premium"',
+  ])('maps the current and older host wording: %s', (error) => {
+    expect(inputProjectionErrorI18nKey(error)).toBe(key);
+  });
+
+  it.each([
+    `LAZY_CREATE_FAILED: ${emptyCatalog}`,
+    `REHYDRATE_FAILED: ${emptyCatalog}`,
+    ACP_MODEL_NOT_OFFERED_MESSAGE,
+    'The agent does not offer model "premium"',
+    `SEND_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+    `LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE} Try again.`,
+    `LAZY_CREATE_FAILED: upstream said: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+    'LAZY_CREATE_FAILED: [ACP_MODEL_NOT_OFFERED] Changed wording.',
+    'LAZY_CREATE_FAILED: The agent did not select model "premium"',
+    'LAZY_CREATE_FAILED: [MODEL_SELECTION_UNAVAILABLE] Select an available model before sending',
+  ])('leaves other failures on their existing path: %s', (error) => {
+    expect(inputProjectionErrorI18nKey(error)).toBeNull();
+  });
+
+  it('has its own guidance in every supported language', () => {
+    const english = i18n.getFixedT('en')(key);
+    for (const locale of SUPPORTED_LOCALES) {
+      const text = i18n.getResource(locale, 'common', key);
+      expect(text, locale).toBeTypeOf('string');
+      expect(text, locale).not.toMatch(/ACP|LAZY_CREATE_FAILED|does not offer/);
+      if (locale !== 'en') expect(text, locale).not.toBe(english);
+    }
+    expect(i18n.getFixedT('zh-CN')(key))
+      .toBe('插件引擎未提供所选型号。任务所有者可尝试在输入框旁改选其他型号后重试。若没有可用型号，请检查引擎连接。');
+    expect(i18n.getFixedT('zh-Hans-x-lzh')(key)).toContain('差事拥有者可试');
+    expect(i18n.getFixedT('zh-Hant-x-lzh')(key)).toContain('差事擁有者可試');
   });
 });

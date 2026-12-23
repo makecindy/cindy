@@ -2,16 +2,30 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
 import { PROVIDER_GROUP_IPC } from '../../../../../desktop/src/shared/providerGroup.js';
+import type { ProviderView } from '@cindy/model-providers';
+import type { ProviderLocalLoadRoute } from '../../../../../desktop/src/main/provider-group/localLoad.js';
 import {
   createProviderGroupHostInputs, type ProviderGroupHostInputSources, type ProviderGroupInputLink, type ProviderGroupOwnerServices,
 } from './hostInputsCore.js';
+import type { ProviderGroupGoalSource } from './ownerLoadCore.js';
 
 const STAMP = { dataOwnerId: 'owner-a', ownerGeneration: 3 };
 const RETIRED = /Provider group owner retired/;
+const CLAUDE = {
+  id: 'anthropic', name: 'Claude', source: 'builtin', auth: { method: 'oauth', native: 'claude' }, agents: ['claude-code'], connected: true,
+  models: { 'claude-code': [{ id: 'claude-fable-5-2', name: 'Fable', contextWindow: 200_000, efforts: [], defaultEffort: null }] }, routing: { 'claude-code': {} },
+} as unknown as ProviderView;
+const route = (id: string, fields: Partial<ProviderLocalLoadRoute>): ProviderLocalLoadRoute =>
+  ({ id, agentKind: 'claude-code', model: null, providerId: null, agentDeviceId: null, remoteHostId: null, ...fields });
 
 function harness() {
   const calls: string[] = [], events: unknown[] = [];
-  const state = { live: true, broadcastCurrent: true, queued: new Set<string>(), running: new Set<string>(), hold: null as Promise<void> | null, dispatch: null as Promise<void> | null };
+  const state = {
+    live: true, broadcastCurrent: true, queued: new Set<string>(), running: new Set<string>(), hold: null as Promise<void> | null, dispatch: null as Promise<void> | null,
+    routes: [] as ProviderLocalLoadRoute[], hostRunning: [] as string[], providerLists: 0,
+    rows: new Map<string, { source: string; status: string }>(), paused: new Set<string>(), shared: new Set<string>(),
+    goal: { ownsAutomaticRecovery: async (sessionId: string) => sessionId === 'goal' } as ProviderGroupGoalSource | null,
+  };
   const services = (tag: string): ProviderGroupOwnerServices => ({
     usage: {
       async readClaudeSubscription(providerId) { calls.push(`${tag} claude ${providerId}`); await state.hold; return null; },
@@ -21,19 +35,39 @@ function harness() {
     providerConfig: { readKey(providerId, agent) { calls.push(`${tag} key ${providerId} ${agent}`); return `${tag}-key`; } },
     codexRuntime: { fastPolicies: { async notifySubscriptionFastPolicyChanged() { calls.push(`${tag} fast policy`); } } },
     confirmations: { captureDocument: ((context: unknown) => { calls.push(`${tag} document`); return { context } as never; }) as never },
-    agentGraph: { maker: { getSession: sessionId => (state.running.has(sessionId) ? { isTurnRunning: () => true } : undefined) } },
+    agentGraph: {
+      maker: {
+        getSession: sessionId => (state.running.has(sessionId) ? { isTurnRunning: () => true } : undefined),
+        listActiveSessions: () => [...state.running, 'idle-session'].map(id => ({ id, isTurnRunning: () => id !== 'idle-session' })),
+      },
+    },
   });
   const none: ProviderGroupOwnerServices = { usage: null, providerConfig: null, codexRuntime: null, confirmations: null, agentGraph: null };
   let current = services('A');
   const sources: ProviderGroupHostInputSources = {
     owner: () => current,
     runtime: {
-      listLocalProviders: async () => [], pluginGroups: null, localDeviceName: () => 'Here', localAppVersion: () => '1',
+      listLocalProviders: async () => { state.providerLists++; return [CLAUDE]; }, pluginGroups: null, localDeviceName: () => 'Here', localAppVersion: () => '1',
       deviceLinkEndpoint: () => undefined, readSubscriptionPoolUsage: async () => undefined,
     },
     readProviderGroupBinding: () => null,
     async readSessionRow(sessionId) { calls.push(`row ${sessionId}`); await state.hold; return null; },
     readPoolView: async () => ({ accounts: [] }),
+    async readLocalLoadRoutes(sessionIds) {
+      calls.push(`routes ${sessionIds.join(',')}`);
+      await state.hold;
+      return state.routes.filter(route => sessionIds.includes(route.id));
+    },
+    eligibility: {
+      isPaused: sessionId => state.paused.has(sessionId),
+      async readSession(sessionId) { calls.push(`session ${sessionId}`); await state.hold; return state.rows.get(sessionId) ?? null; },
+      isShared: sessionId => state.shared.has(sessionId),
+      goal: () => state.goal,
+      companionShadow: () => () => false,
+      async readCompanion(sessionId) { calls.push(`companion ${sessionId}`); return null; },
+      ownsCompanionInput: () => true,
+      ownsScheduledQuotaInput: () => true,
+    },
     ownerKey: () => 'owner-a',
     currentDeviceId: () => 'host-id',
     credentials: authorize => ({
@@ -48,6 +82,7 @@ function harness() {
   const inputs = createProviderGroupHostInputs(sources);
   const link: ProviderGroupInputLink = {
     getSelfDeviceId: () => 'self',
+    remoteAgentTurnRunningProviders: () => state.hostRunning,
     async invokeRemoteAgent(peer, channel, args, options) {
       await state.dispatch;
       options?.beforeDispatch?.();
@@ -100,7 +135,9 @@ test('once its owner retires, every input refuses or stays silent and leaves the
     () => owner.command.reads.readSessionRow('s1'),
     () => owner.command.invokeRemoteAgent('desk', { op: 'caps' }),
     () => owner.command.notifyFastPolicyChanged(),
+    () => owner.runtime.usage!.localLoad!(),
   ]) await assert.rejects(call(), RETIRED);
+  assert.equal(await owner.session.isEligible('s1'), false);
   assert.throws(() => owner.accounts.readKey('work-key', 'codex'), RETIRED);
   assert.throws(() => credentials.decrypt('sealed:x'), RETIRED);
   assert.equal(owner.accounts.credentials(), null);
@@ -115,16 +152,21 @@ test('an owner that retires while a Host service is still answering does not del
   const owner = h.open();
   let release!: () => void;
   h.state.hold = new Promise(resolve => { release = resolve; });
+  h.state.running.add('s1');
+  h.state.rows.set('s1', { source: 'user', status: 'active' });
   const reads = [
     owner.quota.readCodexRateLimits('openai'),
     owner.runtime.usage!.claude!('anthropic'),
     owner.runtime.usage!.codex!('openai'),
     owner.command.reads.readSessionRow('s1'),
+    owner.runtime.usage!.localLoad!(),
   ];
+  const eligible = owner.session.isEligible('s1');
   h.state.live = false;
   release();
   for (const read of reads) await assert.rejects(read, RETIRED);
-  assert.equal(h.calls.length, 4);
+  assert.equal(await eligible, false);
+  assert.equal(h.calls.length, 6);
 });
 
 test('per-owner services that are not ready refuse plainly; without a Codex runtime there is nothing to tell about a fast policy change', async () => {
@@ -183,6 +225,41 @@ test('a turn counts as running when the live session or the input queue says so,
   h.state.queued.add('queued');
   assert.deepEqual(['live', 'queued', 'idle'].map(owner.session.isTurnRunning), [true, true, false]);
   assert.equal(owner.session.movesSessions(), false);
-  assert.equal(await owner.session.isEligible('live'), false);
   assert.equal(owner.accounts.credentials()!.decrypt(owner.accounts.credentials()!.encrypt('secret')), 'secret');
+});
+
+test('running counts per provider come from the owner captured agent graph turns by saved or implicit provider and the turns this computer runs for other devices', async () => {
+  const h = harness();
+  h.state.running = new Set(['saved', 'implicit-1', 'implicit-2', 'remote', 'unbound']);
+  h.state.routes = [
+    route('saved', { providerId: 'anthropic' }),
+    route('implicit-1', { model: 'claude-fable-5-2' }),
+    route('implicit-2', { model: 'retired-model' }),
+    route('remote', { providerId: 'anthropic', agentDeviceId: 'desk' }),
+    route('idle-session', { providerId: 'anthropic' }),
+  ];
+  h.state.hostRunning = ['anthropic', 'openai'];
+  const owner = h.open();
+  assert.deepEqual([...await owner.runtime.usage!.localLoad!()].sort(), [['anthropic', 3], ['openai', 1]]);
+  assert.deepEqual(h.calls, ['routes saved,implicit-1,implicit-2,remote,unbound']);
+  assert.equal(h.state.providerLists, 1);
+  assert.deepEqual([...await h.open(null).runtime.usage!.localLoad!()], [['anthropic', 2]]);
+  assert.equal(h.state.providerLists, 2);
+});
+
+test('rebalance is offered only to a live, unpaused, unshared session no goal is recovering, and a missing or failing goal check, a bot or a vanished row keeps it put', async () => {
+  const h = harness();
+  const owner = h.open();
+  for (const id of ['plain', 'paused', 'shared', 'goal']) h.state.rows.set(id, { source: 'user', status: 'active' });
+  h.state.rows.set('bot', { source: 'bot', status: 'active' });
+  h.state.paused.add('paused');
+  h.state.shared.add('shared');
+  const ids = ['plain', 'paused', 'shared', 'goal', 'bot', 'gone'];
+  const answers = async () => Promise.all(ids.map(id => owner.session.isEligible(id)));
+  assert.deepEqual(await answers(), [true, false, false, false, false, false]);
+  assert.ok(!h.calls.some(call => call.startsWith('companion')), String(h.calls));
+  h.state.goal = { ownsAutomaticRecovery: async () => { throw new Error('goal store unreadable'); } };
+  assert.deepEqual(await answers(), [false, false, false, false, false, false]);
+  h.state.goal = null;
+  assert.deepEqual(await answers(), [false, false, false, false, false, false]);
 });

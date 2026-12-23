@@ -1,4 +1,5 @@
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
+import { isAcpModelNotOfferedStartupError } from '@cindy/maker-shared/error-redaction';
 import type { InputProjection } from './types';
 
 export const PI_IMAGE_INPUT_UNSUPPORTED_MARKER = '[PI_IMAGE_INPUT_UNSUPPORTED]';
@@ -31,7 +32,8 @@ export type InputProjectionErrorI18nKey =
   | 'message.queue.piRestoreTimeoutQueued'
   | 'message.queue.piImageInputUnsupported'
   | 'message.queue.modelImageInputUnsupported'
-  | 'message.queue.targetModelWindowUnverified';
+  | 'message.queue.targetModelWindowUnverified'
+  | 'message.queue.acpModelNotOffered';
 
 export function inputProjectionErrorI18nKey(
   error: string,
@@ -41,6 +43,7 @@ export function inputProjectionErrorI18nKey(
   if (isPiImageInputUnsupportedProjectionError(error)) return 'message.queue.piImageInputUnsupported';
   if (isModelImageInputUnsupportedProjectionError(error)) return 'message.queue.modelImageInputUnsupported';
   if (isTargetModelWindowUnverifiedError(error)) return 'message.queue.targetModelWindowUnverified';
+  if (isAcpModelNotOfferedStartupError(error)) return 'message.queue.acpModelNotOffered';
   const recovery = projection?.recovery;
   const queue: unknown = projection?.pendingQueue;
   if (Array.isArray(queue) && recovery && typeof recovery === 'object'
