@@ -8777,7 +8777,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           throw new Error(t('ccAgent.draft.deviceStillLoading'));
         }
         const isCurrentSubmission = () => isCurrentPage() && isCurrentDataOwner();
-        const readSourceDraftSnapshot = () => {
+        const readWorkspaceAndModelSnapshot = () => {
           flushDraft(NEW_MAKER_DRAFT_KEY);
           const alternate = alternateDraftModelFor(
             NEW_MAKER_DRAFT_KEY, dataOwnerAtGoal.generation, !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId,
@@ -8785,12 +8785,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           const restored = getRestoredWorkdirDraftState(
             dataOwnerAtGoal.generation, currentWorkdirKey, currentWorkdirRemoteHostId,
           );
-          return JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft(), alternate, restored]);
+          return JSON.stringify([getDraft(), alternate, restored]);
         };
-        const submittedDraftSnapshot = readSourceDraftSnapshot();
+        const submittedWorkspaceAndModel = readWorkspaceAndModelSnapshot();
         let navigatedToTeamGoal = false;
         const consumeSubmittedDraft = (rememberPermission: () => void) => {
-          if (!isCurrentDataOwner() || readSourceDraftSnapshot() !== submittedDraftSnapshot) return;
+          if (!isCurrentDataOwner() || readWorkspaceAndModelSnapshot() !== submittedWorkspaceAndModel) return;
           if (isCurrentPage() || navigatedToTeamGoal) rememberSubmittedPermission = rememberPermission;
           submission.clearIfUnchanged();
         };

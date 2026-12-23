@@ -414,7 +414,7 @@ async function submit(options: {
   parseRemoteWorktreeCreateResult?: typeof parseRemoteWorktreeCreateResult;
   copyAttachments?: () => Promise<AttachedFile[]>;
   leaveDuringGoal?: 'reserve' | 'create' | 'worktree' | 'accept';
-  editAfterLeaving?: 'composer' | 'workspace';
+  editWorkspaceAfterLeaving?: boolean;
   leaveDuringPreflight?: boolean;
   leaveDuringPreview?: boolean;
   composerKey?: string;
@@ -834,7 +834,7 @@ async function submit(options: {
     prepareProvisionalDraftForSend: (args: { id: string }) => args.id,
     markSessionStarting: noop, clearSessionStarting: noop,
     rehomeDraftAttachments: options.copyAttachments ?? (async () => []),
-    getComposerDraft: options.composerKey ? getComposerDraft : () => !activeDraftPage.current && options.editAfterLeaving === 'composer' ? { ...fixtureDraft, text: 'updated' } : fixtureDraft,
+    getComposerDraft: options.composerKey ? getComposerDraft : () => fixtureDraft,
     captureNewTaskDraftSubmission: (...args: Parameters<typeof captureNewTaskDraftSubmission>) => {
       const submission = captureNewTaskDraftSubmission(...args);
       return fixtureDraft ? { ...submission, draft: fixtureDraft } : submission;
@@ -857,7 +857,7 @@ async function submit(options: {
     createRemoteSessionWithPrecreatedWorktree: async ({ invoke, createArgs }: {
       invoke: (channel: string, args: unknown[]) => Promise<{ sessionId: string }>; createArgs: unknown;
     }) => (await invoke('maker:create-session', [createArgs])).sessionId,
-    getDraft: () => !activeDraftPage.current && options.editAfterLeaving === 'workspace' ? { workingDir: '/updated' } : {}, flushDraft, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, updateRemoteCreationPrecreatedWorktree, createRemoteSessionForPreview,
+    getDraft: () => !activeDraftPage.current && options.editWorkspaceAfterLeaving ? { workingDir: '/updated' } : {}, flushDraft, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, updateRemoteCreationPrecreatedWorktree, createRemoteSessionForPreview,
     previewRemoteCreation: async (...args: Parameters<typeof previewRemoteCreation>) => {
       await previewRemoteCreation(...args);
       if (options.leaveDuringPreview) activeDraftPage.current = null;
@@ -4502,8 +4502,69 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
     }
   });
 
-  it.each(['composer', 'workspace'] as const)('preserves the changed %s while accepting a Goal off page', async editAfterLeaving => {
-    const result = await submit({ entry: 'goal', leaveDuringGoal: 'accept', editAfterLeaving });
+  it.each(['staged path', 'remote media', 'edited image'] as const)('checks %s during off-page Goal delivery', async change => {
+    const key = newMakerDraftKeyForDevice('host');
+    const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const image: AttachedFile = {
+      id: 'shot', name: 'shot.png', path: 'clipboard://shot', url,
+      ext: '.png', size: 16, category: 'image', mimeType: 'image/png',
+    };
+    const text = plainTextToTiptapDoc('hello goal');
+    const synced = {
+      ...image, remoteTargetDeviceId: 'host', remoteMaterializedSourceUrl: url,
+      ...(change === 'remote media'
+        ? { remoteMediaUrl: url, url: rewriteToRemoteMedia(url, 'host'), path: url }
+        : { remoteStagedPath: '/remote/shot.png' }),
+      ...(change === 'edited image' ? { annotationStrokes: [{ points: [{ x: 1, y: 1 }] }] } : {}),
+    };
+    vi.stubGlobal('window', {});
+    try {
+      saveDraft(key, { text, attachments: [image] });
+      const onRemoteGoal = vi.fn(() => saveDraft(key, { text, attachments: [synced] }, { silent: true }));
+      const result = await submit({
+        entry: 'goal', deviceId: 'host', composerKey: key, leaveDuringGoal: 'create', onRemoteGoal,
+      });
+      expect(result.errors).toEqual([]);
+      expect(onRemoteGoal).toHaveBeenCalledExactlyOnceWith('remote-created');
+      expect(result.environment.navigate).not.toHaveBeenCalled();
+      if (change === 'edited image') {
+        expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+        expect(getComposerDraft(key)).toEqual({ text, attachments: [synced] });
+      } else {
+        expect(result.clearDraft).toHaveBeenCalledExactlyOnceWith(key, { reason: 'sent' });
+        expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledOnce();
+        expect(getComposerDraft(key)).toBeUndefined();
+      }
+    } finally {
+      vi.stubGlobal('window', {});
+      clearDraftAndNotify(key);
+      vi.unstubAllGlobals();
+    }
+  });
+  it('preserves changed composer text while accepting a Goal off page', async () => {
+    const key = newMakerDraftKeyForDevice(null);
+    const next = { text: plainTextToTiptapDoc('updated'), attachments: [] };
+    vi.stubGlobal('window', {});
+    try {
+      saveDraft(key, { text: plainTextToTiptapDoc('hello goal'), attachments: [] });
+      const result = await submit({
+        entry: 'goal', composerKey: key, leaveDuringGoal: 'accept', onGoalAccept: () => saveDraft(key, next),
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.setGoal).toHaveBeenCalledOnce();
+      expect(result.environment.navigate).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+      expect(getComposerDraft(key)).toEqual(next);
+    } finally {
+      vi.stubGlobal('window', {});
+      clearDraftAndNotify(key);
+      vi.unstubAllGlobals();
+    }
+  });
+  it('preserves the changed workspace while accepting a Goal off page', async () => {
+    const result = await submit({ entry: 'goal', leaveDuringGoal: 'accept', editWorkspaceAfterLeaving: true });
     expect(result.errors).toEqual([]);
     expect(result.setGoal).toHaveBeenCalledOnce();
     expect(result.environment.navigate).not.toHaveBeenCalled();
