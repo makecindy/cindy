@@ -10671,7 +10671,7 @@ describe('Orca roster notes at new turn dispatch', () => {
 });
 
 describe('sendToAgentAccepted lock stage reporting', () => {
-  it('advances the lock stage before remote prep, workdir probe, createOpts reconcile, and bootstrapSession before lazy create-session log', async () => {
+  it('advances the lock stage from remote preparation through sending a lazily created session', async () => {
     const stages: string[] = [];
     const stageSpy = vi.spyOn(sendToSessionLock, 'setSendToSessionLockStage').mockImplementation((_sid, stage) => {
       stages.push(stage);
@@ -10682,8 +10682,15 @@ describe('sendToAgentAccepted lock stage reporting', () => {
       let workdirStageAtCall: string | undefined;
       let reconcileStageAtCall: string | undefined;
       let bootstrapStageAtCall: string | undefined;
+      let sendStageAtCall: string | undefined;
       let lazyLogSeenBeforeBootstrap = false;
-      const lazySession = createSession({ id: 'session-1' });
+      const lazySession = createSession({
+        send: vi.fn(async () => {
+          expect(sendToSessionLock.isSendToSessionLockHeldByCurrentCall('session-1')).toBe(true);
+          sendStageAtCall = stages.at(-1);
+          return { accepted: true } satisfies SessionSendResult;
+        }),
+      });
       deps.getSession = vi.fn(() => undefined);
       deps.ensureRemoteReadyForSessionStart = vi.fn(async () => {
         remoteStageAtCall = stages.at(-1);
@@ -10723,6 +10730,7 @@ describe('sendToAgentAccepted lock stage reporting', () => {
       expect(workdirStageAtCall).toBe('lazy-create-workdir-probe');
       expect(reconcileStageAtCall).toBe('reconcile-create-opts');
       expect(bootstrapStageAtCall).toBe('lazy-create-bootstrap-session');
+      expect(sendStageAtCall).toBe('send-to-provider');
     } finally {
       stageSpy.mockRestore();
     }

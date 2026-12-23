@@ -2770,6 +2770,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           },
           onProviderDispatch: () => { awaitingSendAck = true; },
         }));
+        setSendToSessionLockStage(sessionId, 'send-to-provider');
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence, reconnectInput?.liveQuotaOnly) : send());
         if (sendEvidence?.liveQuotaRejection) throw sendEvidence.liveQuotaRejection.error;
