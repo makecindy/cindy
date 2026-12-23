@@ -1,6 +1,6 @@
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ResolveChatServerMedia } from '@/chat/chatServerClient';
-import { activeBotGroupSlowmodeSeconds, canPostNewBotGroupTopic, canStopBotGroupSpeaker, resolveBotGroupTimelineEntryModes, type BotGroupChatMode, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import { activeBotGroupSlowmodeSeconds, canPostNewBotGroupTopic, canStopBotGroupSpeaker, resolveBotGroupSlowmodeScope, resolveBotGroupTimelineEntryModes, type BotGroupChatMode, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import { canMentionAllInBotGroup, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupWorkRow } from './BotGroupWorkArea';
 import { ComposerPullThroughScrollView, useComposerPullThroughBridge } from './composerPullThrough';
@@ -1285,13 +1285,24 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const composerSlowmodeSelfLastSentAt = useMemo(() => {
     if (!group || composerSlowmodeSeconds <= 0) return null;
     let latest = 0;
+    let entryModes: ReadonlyMap<string, BotGroupChatMode> | undefined;
     for (const candidate of group.messages) {
       if (candidate.deleted || candidate.kind !== 'message' || candidate.isSelf !== true) continue;
-      if (composerSlowmodeScope === 'topic_post' ? Boolean(candidate.threadRootId) : (topicMode && !candidate.threadRootId)) continue;
+      if (!candidate.threadRootId && !candidate.entryMode) {
+        entryModes ??= resolveBotGroupTimelineEntryModes(group.messages, {
+          roomChatMode: group.chatMode,
+          chatModeChangedSeq: group.chatModeChangedSeq,
+        });
+      }
+      const sentScope = resolveBotGroupSlowmodeScope({
+        chatMode: candidate.entryMode ?? entryModes?.get(candidate.id),
+        threadRootId: candidate.threadRootId,
+      });
+      if (sentScope !== composerSlowmodeScope) continue;
       if (candidate.createdAt > latest) latest = candidate.createdAt;
     }
     return latest > 0 ? latest : null;
-  }, [group, composerSlowmodeScope, composerSlowmodeSeconds, topicMode]);
+  }, [group, composerSlowmodeScope, composerSlowmodeSeconds]);
 
   const toggleLockTopic = useCallback((message: BotGroupMessageView) => {
     if (!topicLockAvailable || !message.canLock) return;

@@ -7479,6 +7479,47 @@ describe('Topic Mode interactive UI flows', () => {
     expect(byId('botGroup.settings.botReplyInThread')).toBeNull();
   });
 
+  it.each([
+    ['post', 'standard', undefined, false],
+    ['post', undefined, '2', false],
+    ['post', 'topic', '2', true],
+    ['post', undefined, '1', true],
+    ['reply', 'standard', '2', true],
+    ['reply', 'topic', '2', false],
+    ['standard', 'topic', undefined, false],
+    ['standard', 'standard', undefined, true],
+  ] as const)('uses the original timeline mode for %s cooldown (entry=%s, boundary=%s)', async (target, entryMode, chatModeChangedSeq, blocked) => {
+    h.platform.OS = 'android';
+    h.chat.server = true;
+    const data = group({
+      serverBacked: true, supportsTopicMode: true, supportsSlowmode: true,
+      chatMode: target === 'standard' ? 'topic' : 'standard',
+      topicPostPermission: 'all', topicPostSlowmodeSeconds: 3600, slowmodeSeconds: target === 'post' ? 0 : 60,
+      members: [
+        { botId: 'me', actorId: 'me', actorKind: 'human', role: 'member', isSelf: true, name: 'Me', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'peer', actorId: 'peer', actorKind: 'human', role: 'owner', name: 'Peer', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('previous', 1, {
+          authorKind: 'user', authorBotId: 'me', isSelf: true, content: 'Earlier message',
+          entryMode, serverSequence: '1', createdAt: Date.now() - 10_000,
+        }),
+        message('root', 2, { authorKind: 'user', authorBotId: 'peer', serverSequence: '2', content: 'Peer post' }),
+      ],
+    });
+    await render(data, 'ready', undefined, '');
+    const chatMode = target === 'standard' ? 'standard' : 'topic';
+    await render({ ...data, chatMode, chatModeChangedSeq }, 'ready', target === 'reply' ? 'root' : undefined, '');
+    if (target === 'post') await click('botGroup.composer.newTopic');
+    await act(async () => { h.row.onChangeText('New message'); });
+    expect(byId('botGroup.composer.send')?.disabled).toBe(blocked);
+    const hint = target === 'post' ? 'slowmodeTopic' : 'slowmode';
+    expect(byId('botGroup.composer.slowmode')?.textContent).toContain(`groupChat.composer.${hint}${blocked ? 'Cooldown' : 'Active'}`);
+    await click('botGroup.composer.send');
+    if (!blocked) expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'New message' }));
+    else expect(h.chat.act).not.toHaveBeenCalledWith('send', expect.anything());
+  });
+
   it('renders legacy boundary divider, locked topic read-only unlock bar, and slowmode controls on Mobile', async () => {
     h.chat.server = true;
     const mixedGroup = group({
