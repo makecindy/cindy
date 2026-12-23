@@ -58,8 +58,13 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
   const summary = state.summary;
   const average = summary?.average;
   const hasRating = summary && average != null && summary.count > 0;
+  const { textCount, textOnly, setTextOnly } = state;
+  const onlyRatings = hasRating && (textCount === 0 || (textCount === undefined && state.page &&
+    !state.page.nextCursor && state.page.items.length === summary.count &&
+    state.page.items.every(review => !review.text.trim())));
   const [editFrom, setEditFrom] = useState<'rating' | 'text' | null>(null);
   const editing = editFrom !== null;
+  const toggleLabel = t(editing ? 'settings.ghosts.reviews.cancel' : 'settings.ghosts.reviews.edit');
   const mine = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -68,7 +73,7 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
   const identity = state.target && pluginReviewKey(state.target);
   useEffect(() => { setEditFrom(null); }, [identity]);
   const { loadMore, loadingMore, pageError, busy } = state;
-  const nextCursor = state.page?.nextCursor;
+  const nextCursor = onlyRatings ? null : state.page?.nextCursor;
   useEffect(() => {
     if (!nextCursor || loadingMore || pageError || busy || !list.current || !sentinel.current) return;
     let active = true;
@@ -98,11 +103,7 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
   const canAddText = Boolean(editableTarget && ownReview && !ownReview.text.trim());
   const pinnedReview = ownReview;
   const showMine = editorOpen || Boolean(pinnedReview);
-  const { textCount, textOnly, setTextOnly } = state;
   const mixed = hasRating && textCount !== undefined && textCount > 0 && textCount < summary.count;
-  const onlyRatings = hasRating && (textCount === 0 || (textCount === undefined && state.page &&
-    !state.page.nextCursor && state.page.items.length === summary.count &&
-    state.page.items.every(review => !review.text.trim())));
   const compact = !hasRating && noReviews;
   return <section aria-label={t('settings.ghosts.reviews.title')} className="min-w-0 pt-5 [container-type:inline-size]">
     {state.loading ? <p role="status" className="mb-3 text-13 text-[var(--text-tertiary)]">{t('settings.ghosts.reviews.loading')}</p> : null}
@@ -151,10 +152,10 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
                 </> : null}
                 <div className="flex min-w-0 items-center gap-1 [@container(max-width:390px)]:order-last [@container(max-width:390px)]:w-full">
                   {!editing ? <ReviewRating review={pinnedReview} showAuthor /> : null}
-                  {editableTarget ? <Tip text={t(editing ? 'settings.ghosts.reviews.cancel' : 'settings.ghosts.reviews.edit')}>
+                  {editableTarget ? <Tip text={toggleLabel}>
                     <Button ref={toggle} size="sm" variant="secondary" tone="quiet"
                       className="w-7 px-0" aria-expanded={editing}
-                      aria-label={t('settings.ghosts.reviews.edit')} disabled={!state.ready || busy}
+                      aria-label={toggleLabel} disabled={!state.ready || busy}
                       onClick={() => editing ? closeEditor() : setEditFrom('rating')}>
                       {editing ? <X size={15} /> : <Pencil size={14} />}
                     </Button>

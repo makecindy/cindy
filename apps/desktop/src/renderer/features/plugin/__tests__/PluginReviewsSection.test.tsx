@@ -54,7 +54,7 @@ describe('PluginReviewsSection', () => {
     await screen.findByRole('button', { name: 'settings.ghosts.reviews.edit' });
     expect(myReview).toHaveBeenCalledTimes(2);
   });
-  it('filters before paging, keeps my rating and ignores late results from the other filter', async () => {
+  it('filters before paging, keeps my rating and ignores old pages after switching back', async () => {
     let intersect!: () => void;
     vi.stubGlobal('IntersectionObserver', class {
       constructor(callback: IntersectionObserverCallback) {
@@ -70,7 +70,7 @@ describe('PluginReviewsSection', () => {
     reviews.mockResolvedValueOnce({ ...page, items: [written], nextCursor: 'written-next' })
       .mockImplementationOnce(() => late.promise)
       .mockResolvedValueOnce({ ...page, items: [stars, mine, written], nextCursor: null })
-      .mockResolvedValueOnce({ ...page, items: [written], nextCursor: null });
+      .mockResolvedValueOnce({ ...page, items: [written], nextCursor: 'written-next' });
     render(subject());
     const filter = await screen.findByRole('checkbox') as HTMLInputElement;
     expect(filter.checked).toBe(true);
@@ -79,10 +79,10 @@ describe('PluginReviewsSection', () => {
     act(() => intersect());
     fireEvent.click(filter);
     await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(3));
-    await act(async () => late.resolve({ ...page, items: [{ ...written, id: 'late', text: 'Late comment' }], nextCursor: null }));
-    expect(screen.queryByText('Late comment')).toBeNull();
     fireEvent.click(screen.getByRole('checkbox'));
     await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(2));
+    await act(async () => late.resolve({ ...page, items: [{ ...written, id: 'late', text: 'Late comment' }], nextCursor: null }));
+    expect(screen.queryByText('Late comment')).toBeNull();
     expect(reviews.mock.calls.map(([, cursor, only]) => [cursor, only])).toEqual([
       [null, true], ['written-next', true], [null, false], [null, true],
     ]);
@@ -116,6 +116,17 @@ describe('PluginReviewsSection', () => {
     expect(await screen.findByText('settings.ghosts.reviews.noText')).toBeTruthy();
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByText('settings.ghosts.reviews.loadFailed')).toBeNull();
+  });
+  it('stops loading hidden pages when only ratings remain', async () => {
+    const observe = vi.fn();
+    vi.stubGlobal('IntersectionObserver', class { observe = observe; disconnect() {} });
+    reviews.mockResolvedValueOnce({ items: [{ ...mine, id: 'other', text: 'Public' }], nextCursor: null,
+      summary: { ...summary, count: 2 }, textCount: 1 })
+      .mockResolvedValueOnce({ items: [mine], nextCursor: 'more-stars', summary: { ...summary, count: 2 }, textCount: 0 });
+    render(subject());
+    fireEvent.click(await screen.findByRole('checkbox'));
+    expect(await screen.findByText('settings.ghosts.reviews.noText')).toBeTruthy();
+    expect(observe).not.toHaveBeenCalled();
   });
   it.each([1, 5])('starts a first review at %i stars without publishing or steering the comment', async stars => {
     myReview.mockResolvedValue({ review: null });
@@ -311,7 +322,7 @@ describe('PluginReviewsSection', () => {
     const editorToggle = await screen.findByRole('button', { name: 'settings.ghosts.reviews.edit' });
     fireEvent.click(editorToggle);
     await screen.findByRole('textbox');
-    expect(screen.getByRole('button', { name: 'settings.ghosts.reviews.edit', expanded: true })).toBe(editorToggle);
+    expect(screen.getByRole('button', { name: 'settings.ghosts.reviews.cancel', expanded: true })).toBe(editorToggle);
     fireEvent.click(editorToggle);
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(putMyReview).not.toHaveBeenCalled();

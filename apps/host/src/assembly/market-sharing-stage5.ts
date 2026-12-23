@@ -38,7 +38,6 @@ export function assembleMarketSharing(runtime: {
       'plugin-market:consume-removal-notice': bindCommand(view.consumeRemovalNotice.bind(view)),
       'plugin-market:review-target': bindCommand(view.reviewTarget.bind(view)),
       'plugin-market:reviews': bindCommand(view.reviews.bind(view)),
-      'plugin-market:reviews:v2': bindCommand(view.reviews.bind(view)),
       'plugin-market:my-review': bindCommand(view.myReview.bind(view)),
       'plugin-market:put-my-review': bindCommand(view.putMyReview.bind(view)),
       'plugin-market:prepare-share': bindCommand((id: unknown, options?: unknown) => prepareMarketShare(runtime.share, id, options)),

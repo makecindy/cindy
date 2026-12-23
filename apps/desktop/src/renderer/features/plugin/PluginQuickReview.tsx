@@ -3,13 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { PluginReviewEditorForm, type PendingReviewHandler } from './PluginReviewEditor';
 import { usePluginReviews } from './lib/usePluginReviews';
 
-export function PluginQuickReview({ pluginId, scene, onPendingChange }: {
+export function PluginQuickReview({ pluginId, scene, onPendingChange, onChanged }: {
   pluginId: string;
   scene: 'share' | 'uninstall';
   onPendingChange?: PendingReviewHandler;
+  onChanged?: () => void;
 }) {
   const { t } = useTranslation();
-  const state = usePluginReviews({ pluginId });
+  const state = usePluginReviews({ pluginId }, { onChanged });
   const [from, setFrom] = useState<'rating' | 'text' | null>(null);
   const [saved, setSaved] = useState(false);
   const visible = state.ready && state.canWrite && (!state.review || saved);

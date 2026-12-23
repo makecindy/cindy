@@ -396,14 +396,22 @@ describe('MarketPluginDetailView', () => {
       ownerKey: 'share-review', installedVersion: '1.0.0' });
     const prepareShare = vi.fn().mockResolvedValue({ title: 'Plugin', url: 'https://share.example.test/s/test', imageSvg: '<svg />' });
     authUser.value = { membershipKind: 'personal' };
-    vi.stubGlobal('electronAPI', { pluginMarket: { prepareShare, reviewTarget, myReview: vi.fn().mockResolvedValue({ review: null }) } });
+    const onReviewChanged = vi.fn();
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const putMyReview = vi.fn().mockResolvedValue({ review: { stars: 3, text: '' }, summary: { average: 3, count: 1 } });
+    vi.stubGlobal('electronAPI', { pluginMarket: { prepareShare, reviewTarget, putMyReview, myReview: vi.fn().mockResolvedValue({ review: null }) } });
     try {
-      render(<MemoryRouter><MarketPluginDetailView remote={remote} installedVersion={installedVersion}
+      render(<MemoryRouter><MarketPluginDetailView remote={remote} installedVersion={installedVersion} onReviewChanged={onReviewChanged}
         detail={{ ...detail, installState: installedVersion ? 'installed' : 'not-installed' }}
         busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'sharing.title' })); });
       expect(prepareShare).toHaveBeenCalledOnce();
       expect(reviewTarget).toHaveBeenCalledTimes(reads);
+      if (reads) {
+        fireEvent.click((await screen.findAllByRole('radio'))[2]);
+        fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.submit' }));
+        await waitFor(() => expect(onReviewChanged).toHaveBeenCalledOnce());
+      }
     } finally {
       authUser.value = null;
       vi.unstubAllGlobals();

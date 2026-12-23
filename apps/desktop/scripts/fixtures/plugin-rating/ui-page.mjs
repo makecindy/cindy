@@ -214,7 +214,7 @@ export default {
         await edit.click();
         const form = page.getByRole('radiogroup');
         await form.getByRole('radio', { checked: true }).waitFor();
-        await edit.click();
+        await page.getByRole('button', { name: await ui.t('settings.ghosts.reviews.cancel'), exact: true }).click();
       }
       await details.click();
       await record.waitFor();

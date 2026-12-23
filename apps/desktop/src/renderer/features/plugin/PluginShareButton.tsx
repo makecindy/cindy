@@ -11,10 +11,10 @@ import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { ShareOptions } from '../../../shared/share';
 
 type PluginShareButtonProps =
-  | { pluginId: string; ghost?: never; allowReview?: boolean }
-  | { pluginId?: never; ghost: InstalledGhost; allowReview?: never };
+  | { pluginId: string; ghost?: never; allowReview?: boolean; onReviewChanged?: () => void }
+  | { pluginId?: never; ghost: InstalledGhost; allowReview?: never; onReviewChanged?: never };
 
-export function PluginShareButton({ pluginId, ghost, allowReview }: PluginShareButtonProps) {
+export function PluginShareButton({ pluginId, ghost, allowReview, onReviewChanged }: PluginShareButtonProps) {
   const { t } = useTranslation();
   const { isAuthenticated, dataOwnerGeneration, dataOwnerId } = useAuth();
   const instanceId = ghost ? installedGhostStoragePart(ghost) : null;
@@ -62,7 +62,7 @@ export function PluginShareButton({ pluginId, ghost, allowReview }: PluginShareB
         <ShareDialog
           key={sourceKey}
           load={load}
-          footer={allowReview && pluginId && isAuthenticated ? <PluginQuickReview pluginId={pluginId} scene="share" /> : null}
+          footer={allowReview && pluginId && isAuthenticated ? <PluginQuickReview pluginId={pluginId} scene="share" onChanged={onReviewChanged} /> : null}
           allowAttribution={isAuthenticated}
           onPreparingChange={setPreparing}
           confirmation={ghost ? {

@@ -11,10 +11,11 @@ interface ReviewState {
   page?: Omit<PluginReviewsPage, 'textCount'>;
   textCount?: number;
   textOnly: boolean;
+  filterRevision: number;
   revision: number;
   busy: boolean;
 }
-const EMPTY: ReviewState = { revision: 0, busy: false, textOnly: true };
+const EMPTY: ReviewState = { revision: 0, busy: false, textOnly: true, filterRevision: 0 };
 const states = new Map<string, ReviewState>();
 const listeners = new Map<string, Set<() => void>>();
 const flights = new Map<string, Promise<unknown>>();
@@ -158,17 +159,18 @@ export function usePluginReviews(
   function setTextOnly(checked: boolean) {
     if (!target || !resolved || busy || checked === textOnly) return;
     setPublicError(null);
-    publish(target, { textOnly: checked, page: undefined }, resolved.owner);
+    publish(target, { textOnly: checked, page: undefined, filterRevision: snapshot(key).filterRevision + 1 }, resolved.owner);
   }
 
   const loadPublic = useCallback(async (next: PluginReviewTarget, cursor: string | null = null) => {
     const owner = getDataOwnerGeneration();
     const key = pluginReviewKey(next);
-    const revision = snapshot(key).revision;
-    const { textCount, ...page } = await readOnce(`page:${key}:${revision}:${textOnly}:${cursor ?? ''}`,
+    const { revision, filterRevision } = snapshot(key);
+    const { textCount, ...page } = await readOnce(`page:${key}:${revision}:${filterRevision}:${textOnly}:${cursor ?? ''}`,
       () => window.electronAPI.pluginMarket.reviews(next, cursor, textOnly));
     const latest = snapshot(key);
-    if (!isDataOwnerGenerationCurrent(owner) || latest.revision !== revision || latest.textOnly !== textOnly) return;
+    if (!isDataOwnerGenerationCurrent(owner) || latest.revision !== revision ||
+        latest.filterRevision !== filterRevision || latest.textOnly !== textOnly) return;
     const previous = latest.page;
     if (cursor && previous?.nextCursor !== cursor) return;
     const items = cursor && previous ? [...previous.items] : [];
