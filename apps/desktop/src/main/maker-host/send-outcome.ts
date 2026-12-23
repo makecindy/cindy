@@ -28,6 +28,7 @@ export type HostSendFailureCode = (typeof HOST_SEND_FAILURE_CODES)[number];
 
 export const HOST_STARTUP_ERROR_REASON = Symbol('hostStartupErrorReason');
 export const LOCAL_ACP_STARTUP_RETRY_GENERATION = Symbol('localAcpStartupRetryGeneration');
+export const TOOLS_DISABLED_UNSUPPORTED = Symbol('toolsDisabledUnsupported');
 
 export type HostSendOutcome = {
   kind: 'host-send';
@@ -36,6 +37,7 @@ export type HostSendOutcome = {
   message: string;
   [HOST_STARTUP_ERROR_REASON]?: ReturnType<typeof byokModelRelayErrorReason>;
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
+  [TOOLS_DISABLED_UNSUPPORTED]?: true;
   busySessionIds?: string[];
   actionRequired?: AcpActionRequiredDetails;
   startupAdmission?: 'subscription-account-limited' | 'subscription-account-unavailable' | 'model-not-found' | 'no-automatic-replay';

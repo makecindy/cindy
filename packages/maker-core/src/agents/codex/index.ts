@@ -47,6 +47,7 @@ import {
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
   AgentStartupCleanupPendingError,
+  ToolFreeTurnUnsupportedError,
   TurnPermissionPolicyUnsupportedError,
   TurnDispatchRejectedError,
   type AgentSessionHandle,
@@ -13468,7 +13469,10 @@ assertRouteCurrent();
 
       validateSendOptions(sendOpts: SendOptions) {
         if (sendOpts.toolsDisabled && (!host.isCodexProxyActive() || !textOnlyPolicyCleanups.has(threadId))) {
-          throw new Error('Host text-only turns require an active Codex request policy proxy.');
+          throw new ToolFreeTurnUnsupportedError(
+            'codex',
+            'Host text-only turns require an active Codex request policy proxy.',
+          );
         }
         if (
           sendOpts.turnPermissionPolicy &&

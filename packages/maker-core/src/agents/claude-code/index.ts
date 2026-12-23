@@ -60,6 +60,7 @@ import {
   AgentNotAuthenticatedError,
   AgentStartupStoppedError,
   AgentStartupCleanupPendingError,
+  ToolFreeTurnUnsupportedError,
   TurnPermissionPolicyUnsupportedError,
   PINNED_SKILL_INVOCATION,
   ASYNC_QUESTION_ANSWER,
@@ -6205,7 +6206,10 @@ export class ClaudeCodeAgent extends BaseAgent {
 
       validateSendOptions(sendOpts: SendOptions) {
         if (sendOpts.toolsDisabled && opts.remoteHostId) {
-          throw new Error('Host text-only turns require a local Claude runtime with execution hooks.');
+          throw new ToolFreeTurnUnsupportedError(
+            'claude-code',
+            'Host text-only turns require a local Claude runtime with execution hooks.',
+          );
         }
         if (
           sendOpts.turnPermissionPolicy &&

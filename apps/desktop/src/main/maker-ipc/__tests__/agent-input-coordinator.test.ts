@@ -40,11 +40,11 @@ import { applySessionExecutionPause, runSessionExecutionAction } from '../sessio
 import { createSharedPermission } from '../sharedPermission.js';
 import { beginInteractionRoute, installDesktopInteractionHandler, requestHostInteraction } from '../interactionRouter.js';
 import type { AgentSessionHandle, InteractionDecision, InteractionRequest, SessionSendOptions } from '@cindy/maker-core';
-import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
+import { ACP_IMAGE_PROMPT_TOO_LARGE, ToolFreeTurnUnsupportedError, TurnDispatchRejectedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { IpcHarness } from './helpers/ipcHarness';
 import { MAKER_INVOKE } from '../channels';
 import { registerMakerSessionSendHandler } from '../sessionSendHandler';
-import { HOST_STARTUP_ERROR_REASON, toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
+import { HOST_STARTUP_ERROR_REASON, TOOLS_DISABLED_UNSUPPORTED, toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop.js';
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
 import { applyQueueHold } from '../queueHoldHandler.js';
@@ -21496,6 +21496,348 @@ describe('Orca report durable recovery', () => {
     expect(h.coordinator.getProjection('lead')).toMatchObject({ queueInteractionLocks: [], pendingQueue: [] });
     expect(h.sendToAgent).toHaveBeenCalledOnce();
     expect(h.sendToAgent.mock.calls[0]?.[3].persistUserMessage?.clientId).toBe('later');
+  });
+
+  it('discards an unsendable Orca follow-up event on an ungated ACP engine and drains queued Worker reports', async () => {
+    const sid = 'acp-lead-follow-up';
+    const h = createHarness();
+    const session = {
+      id: sid,
+      instanceId: 'acp-instance-1',
+      agentKind: 'acp' as const,
+      workDir: '/repo',
+      remoteHostId: null,
+      capabilities: { turnPermissionPolicy: { supported: { supported: false } } } as never,
+      isTurnRunning: () => false,
+      send: vi.fn(async (_message, opts?: SessionSendOptions) => {
+        await opts?.onAccepted?.();
+        opts?.onDispatching?.();
+        return { accepted: true as const };
+      }),
+    };
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle,
+      getResolvedMainLocale,
+      readMcpAppModelContext: id => mcpAppModelContext(id),
+      getSession: () => session,
+      closeSession: async () => {},
+      closeSessionIfCurrent: async () => {},
+      preflightBotRuntimeResources: async () => {},
+      getSessionMeta: async () => ({}),
+      ensureRemoteReadyForSessionStart: async () => {},
+      checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true,
+      buildCreateOptsWithStderr: x => x,
+      synthesizeOrcaVendorOptionsFromDb: async () => false,
+      statDirectory: async () => ({ isDirectory: () => true }),
+      readSessionExtraDirsFromDb: async () => [],
+      readSessionWorkingDirFromDb: async () => '/repo',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'acp', workingDir: '/repo', model: 'gemini-4-neon' }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      bootstrapSession: async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }),
+      markOrcaRoleIfNeeded: async () => {},
+      broadcastSessionCreated: () => {},
+      prepareSendUserMessage: async (_id, message) => message as string,
+      createDbMessage: async (id, row) => { await mocks.createMessage(id, row); },
+      isSessionRunningError: () => false,
+      log: { info: () => {}, warn: () => {} },
+    });
+    h.sendToAgent.mockImplementation(async (...args) =>
+      (await transaction.sendToAgentAccepted(...args)).outcome);
+    await h.coordinator.ensureQueueRestored(sid);
+
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('hook-orca-follow-up:2712', '[Auto-bridged: 跟进事件]\n\nPR #2712 已合并', {
+      durableDelivery: true,
+      silent: true,
+      toolsDisabled: true,
+      origin: { kind: 'orca', senderLabel: '系统转发 · host-general-tags 的跟进', autoBridge: true, followUpEvent: true },
+    }));
+    h.coordinator.enqueue(sid, makeItem('worker-report-1', 'PR #2712 merged cleanly', {
+      durableDelivery: true,
+      orcaReportDelivery: { workerId: 'worker-1' },
+      origin: { kind: 'orca', senderLabel: 'host-general-tags', senderSessionId: 'worker-session-1' },
+    }));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+    await flush();
+
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(
+      sid,
+      expect.objectContaining({ clientId: 'hook-orca-follow-up:2712' }),
+    );
+    expect(h.onRejectedUserTurn).toHaveBeenCalledWith(
+      sid,
+      expect.objectContaining({ clientId: 'hook-orca-follow-up:2712' }),
+    );
+    expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: null,
+      recovery: null,
+      pendingQueue: [],
+    });
+    expect(session.send).toHaveBeenCalledOnce();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[3].persistUserMessage?.clientId).toBe('worker-report-1');
+  });
+
+  it('recovers a restored snapshot with a stuck follow-up ahead of Worker reports on cold ungated ACP without bypassing queue pause', async () => {
+    const sid = 'acp-restored-follow-up';
+    const h = createHarness({ canRestoreOrcaReport: async () => true });
+    const session = {
+      id: sid,
+      instanceId: 'acp-cold-1',
+      agentKind: 'acp' as const,
+      workDir: '/repo',
+      remoteHostId: null,
+      capabilities: { turnPermissionPolicy: { supported: { supported: false } } } as never,
+      isTurnRunning: () => false,
+      send: vi.fn(async (_message, opts?: SessionSendOptions) => {
+        await opts?.onAccepted?.();
+        opts?.onDispatching?.();
+        return { accepted: true as const };
+      }),
+    };
+    let liveSession: typeof session | undefined;
+    const bootstrapSession = vi.fn(async () => {
+      liveSession = session;
+      return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+    });
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle,
+      getResolvedMainLocale,
+      readMcpAppModelContext: id => mcpAppModelContext(id),
+      getSession: () => liveSession,
+      closeSession: async () => {},
+      closeSessionIfCurrent: async () => {},
+      preflightBotRuntimeResources: async () => {},
+      getSessionMeta: async () => ({}),
+      ensureRemoteReadyForSessionStart: async () => {},
+      checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true,
+      buildCreateOptsWithStderr: x => x,
+      synthesizeOrcaVendorOptionsFromDb: async () => false,
+      statDirectory: async () => ({ isDirectory: () => true }),
+      readSessionExtraDirsFromDb: async () => [],
+      readSessionWorkingDirFromDb: async () => '/repo',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'acp', workingDir: '/repo', model: 'gemini-4-neon' }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      bootstrapSession,
+      markOrcaRoleIfNeeded: async () => {},
+      broadcastSessionCreated: () => {},
+      prepareSendUserMessage: async (_id, message) => message as string,
+      createDbMessage: async (id, row) => { await mocks.createMessage(id, row); },
+      isSessionRunningError: () => false,
+      log: { info: () => {}, warn: () => {} },
+    });
+    h.sendToAgent.mockImplementation(async (...args) =>
+      (await transaction.sendToAgentAccepted(...args)).outcome);
+
+    const followUp = makeItem('hook-orca-follow-up:cold', '[Auto-bridged: 跟进事件]\n\nPR #2712 已合并', {
+      durableDelivery: true,
+      silent: true,
+      toolsDisabled: true,
+      origin: { kind: 'orca', senderLabel: '系统转发 · host-general-tags 的跟进', autoBridge: true, followUpEvent: true },
+    });
+    const firstReport = makeItem('worker-report-a', 'Report A', {
+      durableDelivery: true,
+      orcaReportDelivery: { workerId: 'worker-a' },
+      origin: { kind: 'orca', senderLabel: 'worker-a', senderSessionId: 'ws-a' },
+    });
+    const secondReport = makeItem('worker-report-b', 'Report B', {
+      durableDelivery: true,
+      orcaReportDelivery: { workerId: 'worker-b' },
+      origin: { kind: 'orca', senderLabel: 'worker-b', senderSessionId: 'ws-b' },
+    });
+    h.setLoadQueueSnapshot(async () => ({ items: [followUp, firstReport, secondReport], orcaReportsStopped: false, userPaused: true }));
+    await h.coordinator.ensureQueueRestored(sid);
+    await flush();
+
+    expect(bootstrapSession).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      queuePaused: true,
+      pendingQueue: [
+        expect.objectContaining({ clientId: 'hook-orca-follow-up:cold' }),
+        expect.objectContaining({ clientId: 'worker-report-a' }),
+        expect.objectContaining({ clientId: 'worker-report-b' }),
+      ],
+    });
+
+    h.coordinator.resume(sid);
+    await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+    await flush();
+
+    expect(bootstrapSession).toHaveBeenCalledOnce();
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(
+      sid,
+      expect.objectContaining({ clientId: 'hook-orca-follow-up:cold' }),
+    );
+    expect(h.onDiscardedQueuedMessage.mock.calls[0]?.[2]).toBeUndefined();
+    expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: null,
+      recovery: null,
+      pendingQueue: [expect.objectContaining({ clientId: 'worker-report-b' })],
+    });
+    expect(session.send).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[1]?.[3].persistUserMessage?.clientId).toBe('worker-report-a');
+
+    h.coordinator.onTurnEvent(sid, 'done');
+    await vi.waitFor(() => expect(session.send).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: null,
+      recovery: null,
+      pendingQueue: [],
+    });
+    expect(h.sendToAgent.mock.calls[2]?.[3].persistUserMessage?.clientId).toBe('worker-report-b');
+  });
+
+  it('discards an Orca follow-up event when a built-in engine throws ToolFreeTurnUnsupportedError before acceptance', async () => {
+    const sid = 'codex-follow-up-proxy-missing';
+    const h = createHarness();
+    const session = {
+      id: sid,
+      instanceId: 'codex-instance-1',
+      agentKind: 'codex' as const,
+      workDir: '/repo',
+      remoteHostId: null,
+      isTurnRunning: () => false,
+      send: vi.fn(async (_message, opts?: SessionSendOptions) => {
+        if (opts?.toolsDisabled) {
+          throw new ToolFreeTurnUnsupportedError('codex', 'Host text-only turns require an active Codex request policy proxy.');
+        }
+        await opts?.onAccepted?.();
+        opts?.onDispatching?.();
+        return { accepted: true as const };
+      }),
+    };
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle,
+      getResolvedMainLocale,
+      readMcpAppModelContext: id => mcpAppModelContext(id),
+      getSession: () => session,
+      closeSession: async () => {},
+      closeSessionIfCurrent: async () => {},
+      preflightBotRuntimeResources: async () => {},
+      getSessionMeta: async () => ({}),
+      ensureRemoteReadyForSessionStart: async () => {},
+      checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true,
+      buildCreateOptsWithStderr: x => x,
+      synthesizeOrcaVendorOptionsFromDb: async () => false,
+      statDirectory: async () => ({ isDirectory: () => true }),
+      readSessionExtraDirsFromDb: async () => [],
+      readSessionWorkingDirFromDb: async () => '/repo',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', workingDir: '/repo', model: 'gpt-6.3-astra' }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      bootstrapSession: async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }),
+      markOrcaRoleIfNeeded: async () => {},
+      broadcastSessionCreated: () => {},
+      prepareSendUserMessage: async (_id, message) => message as string,
+      createDbMessage: async (id, row) => { await mocks.createMessage(id, row); },
+      isSessionRunningError: () => false,
+      log: { info: () => {}, warn: () => {} },
+    });
+    h.sendToAgent.mockImplementation(async (...args) =>
+      (await transaction.sendToAgentAccepted(...args)).outcome);
+    await h.coordinator.ensureQueueRestored(sid);
+
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('hook-orca-follow-up:codex', '[Auto-bridged: 跟进事件]\n\nPR #39 已合并', {
+      durableDelivery: true,
+      silent: true,
+      toolsDisabled: true,
+      origin: { kind: 'orca', senderLabel: '系统转发 · maafw-tags 的跟进', autoBridge: true, followUpEvent: true },
+    }));
+    h.coordinator.enqueue(sid, makeItem('worker-report-codex', 'PR #39 merged', {
+      durableDelivery: true,
+      orcaReportDelivery: { workerId: 'worker-maafw' },
+      origin: { kind: 'orca', senderLabel: 'maafw-tags', senderSessionId: 'ws-maafw' },
+    }));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(session.send).toHaveBeenCalledTimes(2));
+    await flush();
+
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(
+      sid,
+      expect.objectContaining({ clientId: 'hook-orca-follow-up:codex' }),
+    );
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: null,
+      recovery: null,
+      pendingQueue: [],
+    });
+    expect(session.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps fail-closed queue-head recovery for unmarked SEND_FAILED, guest inputs, real reports, and permission policy errors', async () => {
+    const markedFailure = hostSendFailure('SEND_FAILED', 'The ACP engine cannot enforce a tool-free turn.');
+    Object.defineProperty(markedFailure, TOOLS_DISABLED_UNSUPPORTED, { value: true });
+
+    const unmarkedSid = 'follow-up-unmarked-send-failed';
+    const unmarked = createHarness();
+    unmarked.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'The ACP engine cannot enforce a tool-free turn.'));
+    unmarked.coordinator.enqueue(unmarkedSid, makeItem('hook-orca-follow-up:plain', 'Follow-up', {
+      durableDelivery: true,
+      toolsDisabled: true,
+      origin: { kind: 'orca', senderLabel: 'System', followUpEvent: true },
+    }));
+    await flush();
+    expect(unmarked.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    expect(unmarked.coordinator.getProjection(unmarkedSid)).toMatchObject({
+      error: 'SEND_FAILED: The ACP engine cannot enforce a tool-free turn.',
+      recovery: { kind: 'queue-head', clientId: 'hook-orca-follow-up:plain' },
+    });
+
+    const guestSid = 'guest-tools-disabled';
+    const guest = createHarness();
+    guest.sendToAgent.mockResolvedValueOnce(markedFailure);
+    guest.coordinator.enqueue(guestSid, makeItem('guest-turn', 'Guest message', {
+      toolsDisabled: true,
+    }));
+    await flush();
+    expect(guest.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    expect(guest.coordinator.getProjection(guestSid)).toMatchObject({
+      error: 'SEND_FAILED: The ACP engine cannot enforce a tool-free turn.',
+      recovery: { kind: 'queue-head', clientId: 'guest-turn' },
+    });
+
+    const reportSid = 'real-report-not-discarded';
+    const realReport = createHarness();
+    realReport.sendToAgent.mockResolvedValueOnce(markedFailure);
+    realReport.coordinator.enqueue(reportSid, makeItem('real-report', 'Worker report', {
+      durableDelivery: true,
+      toolsDisabled: true,
+      orcaReportDelivery: { workerId: 'worker-1' },
+      origin: { kind: 'orca', senderLabel: 'Worker', followUpEvent: true },
+    }));
+    await flush();
+    expect(realReport.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    expect(realReport.coordinator.getProjection(reportSid)).toMatchObject({
+      error: 'SEND_FAILED: The ACP engine cannot enforce a tool-free turn.',
+      recovery: { kind: 'queue-head', clientId: 'real-report' },
+    });
+
+    const policySid = 'permission-policy-error';
+    const policy = createHarness();
+    policy.sendToAgent.mockRejectedValueOnce(new TurnPermissionPolicyUnsupportedError('acp', 'bypassPermissions'));
+    policy.coordinator.enqueue(policySid, makeItem('hook-orca-follow-up:policy', 'Follow-up', {
+      durableDelivery: true,
+      toolsDisabled: true,
+      origin: { kind: 'orca', senderLabel: 'System', followUpEvent: true },
+    }));
+    await flush();
+    expect(policy.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    expect(policy.coordinator.getProjection(policySid)).toMatchObject({
+      recovery: { kind: 'queue-head', clientId: 'hook-orca-follow-up:policy' },
+    });
   });
 
   it('keeps ordinary Lead assignments accepted when best-effort snapshot persistence fails', async () => {

@@ -101,6 +101,7 @@ import {
   PiByomRouteAbsentError,
   TurnDispatchRejectedError,
   TurnDispatchUnconfirmedError,
+  ToolFreeTurnUnsupportedError,
   TurnPermissionPolicyUnsupportedError,
   type AgentDeps,
   type AgentSessionHandle,
@@ -7701,10 +7702,16 @@ export class PiAgent extends BaseAgent {
           throw new Error('Per-request model control is supported only by local Pi.');
         }
         if (sendOpts.toolsDisabled && remote) {
-          throw new Error('Host text-only Pi turns require a local runtime, not a shared remote daemon.');
+          throw new ToolFreeTurnUnsupportedError(
+            'pi',
+            'Host text-only Pi turns require a local runtime, not a shared remote daemon.',
+          );
         }
         if (sendOpts.toolsDisabled && !textOnlyPolicyReady) {
-          throw new Error('Pi text-only input policy is unavailable.');
+          throw new ToolFreeTurnUnsupportedError(
+            'pi',
+            'Pi text-only input policy is unavailable.',
+          );
         }
         if (sendOpts.turnPermissionPolicy && permissionMode === 'bypassPermissions') {
           throw new TurnPermissionPolicyUnsupportedError('pi', permissionMode);
