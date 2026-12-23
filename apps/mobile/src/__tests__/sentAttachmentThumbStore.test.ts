@@ -72,6 +72,13 @@ beforeEach(async () => {
   await __testing.flushPersist();
   __testing.reset();
   storage.clear();
+  vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => storage.get(key) ?? null);
+  vi.mocked(AsyncStorage.setItem).mockImplementation(async (key: string, value: string) => {
+    storage.set(key, value);
+  });
+  vi.mocked(AsyncStorage.removeItem).mockImplementation(async (key: string) => {
+    storage.delete(key);
+  });
   setMobileAuthOwner('alice');
 });
 
@@ -249,6 +256,22 @@ describe('sentAttachmentThumbStore', () => {
   describe('索引读取失败', () => {
     const readError = new Error('Row too big to fit into CursorWindow');
 
+    function mockPrimaryReads(...steps: Array<() => Promise<string | null>>): void {
+      let index = 0;
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey && index < steps.length) {
+          const step = steps[index];
+          index += 1;
+          return step();
+        }
+        return storage.get(key) ?? null;
+      });
+    }
+
+    function overflowKeysInStorage(): string[] {
+      return [...storage.keys()].filter((key) => key.startsWith(__testing.overflowKeyPrefix));
+    }
+
     async function setupSavedImage() {
       const files = new Set<string>();
       const { deps } = makeFsDeps({
@@ -268,7 +291,7 @@ describe('sentAttachmentThumbStore', () => {
 
     it('重启时读取失败不删副本，下次读取正常后仍可用', async () => {
       const { files, oldUri, restart } = await setupSavedImage();
-      vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(readError);
+      mockPrimaryReads(() => Promise.reject(readError));
       await restart();
       expect(files.has(oldUri)).toBe(true);
 
@@ -282,20 +305,23 @@ describe('sentAttachmentThumbStore', () => {
       ['重读返回空值', () => Promise.resolve(null)],
     ])('%s时发新图不覆盖旧索引，重启后旧图仍在', async (_name, retryRead) => {
       const { deps, files, oldUri, restart } = await setupSavedImage();
-      vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(readError).mockImplementationOnce(retryRead);
+      mockPrimaryReads(() => Promise.reject(readError), retryRead);
       await restart();
       await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps);
-      expect(getSentAttachmentThumbUri(OSS_REF_2)).not.toBeNull();
+      const newUri = getSentAttachmentThumbUri(OSS_REF_2);
+      expect(newUri).not.toBeNull();
 
       await restart();
       expect(files.has(oldUri)).toBe(true);
+      expect(files.has(newUri!)).toBe(true);
       expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(newUri);
     });
 
     it('发图时重读成功，之前和这次的新图都与旧图一起保留', async () => {
       const { deps, files, oldUri, restart } = await setupSavedImage();
       const thirdRef = 'cindy-oss-attach://m/ghi789';
-      vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(readError).mockRejectedValueOnce(readError);
+      mockPrimaryReads(() => Promise.reject(readError), () => Promise.reject(readError));
       await restart();
       await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps);
       await registerSentAttachmentThumb(thirdRef, 'file:///cache/next.png', deps);
@@ -305,6 +331,7 @@ describe('sentAttachmentThumbStore', () => {
       for (const ref of [OSS_REF, OSS_REF_2, thirdRef]) {
         expect(files.has(getSentAttachmentThumbUri(ref)!)).toBe(true);
       }
+      expect(overflowKeysInStorage()).toEqual([]);
     });
 
     it('旧索引已满时重读成功，优先保留刚发的图', async () => {
@@ -313,7 +340,7 @@ describe('sentAttachmentThumbStore', () => {
         { ossRef: `cindy-oss-attach://m/old-${index}`, file: `thumb-${index}.png`, at: index, accountKey }
       ))));
       const { deps } = makeFsDeps();
-      vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(readError).mockRejectedValueOnce(readError);
+      mockPrimaryReads(() => Promise.reject(readError), () => Promise.reject(readError));
       await registerSentAttachmentThumb(OSS_REF, 'file:///cache/new.png', deps);
       await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/next.png', deps);
       expect(getSentAttachmentThumbUri(OSS_REF)).not.toBeNull();
@@ -325,7 +352,7 @@ describe('sentAttachmentThumbStore', () => {
       const { deps, files, restart } = await setupSavedImage();
       const inProgress = `${THUMB_DIR}/thumb-in-progress.png`;
       files.add(inProgress);
-      vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(readError);
+      mockPrimaryReads(() => Promise.reject(readError));
       await restart();
       vi.mocked(AsyncStorage.getItem).mockClear();
       await Promise.all([
@@ -334,6 +361,333 @@ describe('sentAttachmentThumbStore', () => {
       ]);
       expect(AsyncStorage.getItem).toHaveBeenCalledTimes(1);
       expect(files.has(inProgress)).toBe(true);
+    });
+
+    it('索引持续读不出时新发图片重启仍可用，恢复可读后新旧图片都在且不被误删', async () => {
+      const { deps, files, oldUri, restart } = await setupSavedImage();
+      let primaryUnreadable = true;
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey && primaryUnreadable) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps);
+      await __testing.flushPersist();
+      const newUri = getSentAttachmentThumbUri(OSS_REF_2)!;
+      expect(newUri).not.toBeNull();
+      expect(files.has(oldUri)).toBe(true);
+      expect(files.has(newUri)).toBe(true);
+      expect(overflowKeysInStorage()).toHaveLength(1);
+
+      await restart();
+      expect(files.has(oldUri)).toBe(true);
+      expect(files.has(newUri)).toBe(true);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(newUri);
+
+      primaryUnreadable = false;
+      await restart();
+      await __testing.flushPersist();
+      expect(files.has(oldUri)).toBe(true);
+      expect(files.has(newUri)).toBe(true);
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(newUri);
+      expect(overflowKeysInStorage()).toEqual([]);
+    });
+
+    it('恢复并回主索引失败时不删单条记录，下次成功后才清理', async () => {
+      const { deps, files, oldUri, restart } = await setupSavedImage();
+      mockPrimaryReads(() => Promise.reject(readError), () => Promise.reject(readError));
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps);
+      const newUri = getSentAttachmentThumbUri(OSS_REF_2)!;
+      await __testing.flushPersist();
+      expect(overflowKeysInStorage()).toHaveLength(1);
+
+      vi.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error('disk full'));
+      await restart();
+      await __testing.flushPersist();
+      expect(overflowKeysInStorage()).toHaveLength(1);
+      expect(files.has(oldUri)).toBe(true);
+      expect(files.has(newUri)).toBe(true);
+
+      await restart();
+      await __testing.flushPersist();
+      expect(overflowKeysInStorage()).toEqual([]);
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(newUri);
+    });
+
+    it('索引读不出期间切换账号保持隔离，恢复合并后各账号图片互不串号', async () => {
+      const { deps, files, oldUri, restart } = await setupSavedImage();
+      let primaryUnreadable = true;
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey && primaryUnreadable) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/alice-new.png', deps);
+      const aliceNew = getSentAttachmentThumbUri(OSS_REF_2)!;
+
+      setMobileAuthOwner('bob');
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBeNull();
+      const bobRef = 'cindy-oss-attach://m/bob-only';
+      await registerSentAttachmentThumb(bobRef, 'file:///cache/bob-new.png', deps);
+      const bobNew = getSentAttachmentThumbUri(bobRef)!;
+
+      await restart();
+      expect(getSentAttachmentThumbUri(bobRef)).toBe(bobNew);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBeNull();
+      setMobileAuthOwner('alice');
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(aliceNew);
+      expect(getSentAttachmentThumbUri(bobRef)).toBeNull();
+
+      primaryUnreadable = false;
+      await restart();
+      await __testing.flushPersist();
+      expect(files.has(oldUri)).toBe(true);
+      expect(files.has(aliceNew)).toBe(true);
+      expect(files.has(bobNew)).toBe(true);
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(aliceNew);
+      expect(getSentAttachmentThumbUri(bobRef)).toBeNull();
+      setMobileAuthOwner('bob');
+      expect(getSentAttachmentThumbUri(bobRef)).toBe(bobNew);
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBeNull();
+    });
+
+    it('长期读不出持续发图超过 256 张时，单条记录与 -o 文件数量受 256 上限约束，恢复合并后保留最新 256 条', async () => {
+      const files = new Set<string>();
+      const { deps } = makeFsDeps({
+        copy: async (_from, to) => { files.add(to); },
+        remove: async (uri) => { files.delete(uri); },
+        readDirectory: async (dir) => [...files].map((uri) => uri.slice(dir.length + 1)),
+      });
+      const { accountKey } = getMobileAuthOwner();
+      const primaryRecords = Array.from({ length: 256 }, (_, index) => {
+        const file = `thumb-old-${index}.png`;
+        files.add(`${THUMB_DIR}/${file}`);
+        return { ossRef: `cindy-oss-attach://m/old-${index}`, file, at: index, accountKey };
+      });
+      storage.set(__testing.storageKey, JSON.stringify(primaryRecords));
+
+      let primaryUnreadable = true;
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey && primaryUnreadable) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await ensureSentAttachmentThumbsHydrated(deps);
+      for (let index = 0; index < 260; index += 1) {
+        await registerSentAttachmentThumb(`cindy-oss-attach://m/over-${index}`, `file:///cache/${index}.png`, deps);
+      }
+      await __testing.flushPersist();
+      expect(overflowKeysInStorage()).toHaveLength(256);
+      const overflowFiles = [...files].filter((uri) => uri.includes('-o.'));
+      expect(overflowFiles).toHaveLength(256);
+      expect(files.has(`${THUMB_DIR}/thumb-old-0.png`)).toBe(true);
+      expect(getSentAttachmentThumbUri('cindy-oss-attach://m/over-0')).toBeNull();
+      expect(getSentAttachmentThumbUri('cindy-oss-attach://m/over-259')).not.toBeNull();
+
+      primaryUnreadable = false;
+      __testing.reset();
+      await ensureSentAttachmentThumbsHydrated(deps);
+      await __testing.flushPersist();
+      expect(overflowKeysInStorage()).toEqual([]);
+      expect(getSentAttachmentThumbUri('cindy-oss-attach://m/over-259')).not.toBeNull();
+      expect(getSentAttachmentThumbUri('cindy-oss-attach://m/old-0')).toBeNull();
+      expect(files.has(`${THUMB_DIR}/thumb-old-0.png`)).toBe(false);
+    });
+
+    it('主索引可读时若某条单条记录读失败，保留该 -o 文件待下次合并，其余孤儿正常清理', async () => {
+      const { deps, files, oldUri, restart } = await setupSavedImage();
+      let primaryUnreadable = true;
+      let failKey: string | null = null;
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey && primaryUnreadable) throw readError;
+        if (failKey && key === failKey) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/keep-on-err.png', deps);
+      const keepUri = getSentAttachmentThumbUri(OSS_REF_2)!;
+      await __testing.flushPersist();
+      const [keyForKeep] = overflowKeysInStorage();
+      const orphanUri = `${THUMB_DIR}/thumb-real-orphan.png`;
+      files.add(orphanUri);
+
+      primaryUnreadable = false;
+      failKey = keyForKeep!;
+      await restart();
+      await __testing.flushPersist();
+      expect(files.has(oldUri)).toBe(true);
+      expect(files.has(keepUri)).toBe(true);
+      expect(files.has(orphanUri)).toBe(false);
+      expect(storage.has(keyForKeep!)).toBe(true);
+
+      failKey = null;
+      await restart();
+      await __testing.flushPersist();
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(keepUri);
+      expect(overflowKeysInStorage()).toEqual([]);
+    });
+
+    it('主索引读不出且读目录也失败时保守跳过，发新图不丢旧记录，目录恢复后全部找回', async () => {
+      const files = new Set<string>();
+      let dirFail = false;
+      const { deps } = makeFsDeps({
+        copy: async (_from, to) => { files.add(to); },
+        remove: async (uri) => { files.delete(uri); },
+        readDirectory: async (dir) => {
+          if (dirFail) throw new Error('EACCES');
+          return [...files].map((uri) => uri.slice(dir.length + 1));
+        },
+      });
+      const restart = async () => {
+        await __testing.flushPersist();
+        __testing.reset();
+        await ensureSentAttachmentThumbsHydrated(deps);
+      };
+      await registerSentAttachmentThumb(OSS_REF, 'file:///cache/old.png', deps);
+      const oldUri = getSentAttachmentThumbUri(OSS_REF)!;
+
+      let primaryUnreadable = true;
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey && primaryUnreadable) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/first-o.png', deps);
+      const firstOverUri = getSentAttachmentThumbUri(OSS_REF_2)!;
+      await __testing.flushPersist();
+
+      dirFail = true;
+      await restart();
+      const thirdRef = 'cindy-oss-attach://m/after-dir-fail';
+      await registerSentAttachmentThumb(thirdRef, 'file:///cache/second-o.png', deps);
+      const secondOverUri = getSentAttachmentThumbUri(thirdRef)!;
+      await __testing.flushPersist();
+      expect(files.has(oldUri)).toBe(true);
+      expect(files.has(firstOverUri)).toBe(true);
+      expect(files.has(secondOverUri)).toBe(true);
+
+      dirFail = false;
+      await restart();
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(firstOverUri);
+      expect(getSentAttachmentThumbUri(thirdRef)).toBe(secondOverUri);
+
+      primaryUnreadable = false;
+      await restart();
+      await __testing.flushPersist();
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(firstOverUri);
+      expect(getSentAttachmentThumbUri(thirdRef)).toBe(secondOverUri);
+      expect(overflowKeysInStorage()).toEqual([]);
+    });
+
+    it('主索引正常可读且目录无未登记文件时，启动与写回读写次数不变', async () => {
+      const { deps, restart } = await setupSavedImage();
+      vi.mocked(AsyncStorage.getItem).mockClear();
+      vi.mocked(AsyncStorage.setItem).mockClear();
+      vi.mocked(AsyncStorage.removeItem).mockClear();
+
+      await restart();
+      expect(AsyncStorage.getItem).toHaveBeenCalledTimes(1);
+      expect(AsyncStorage.getItem).toHaveBeenCalledWith(__testing.storageKey);
+      expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+      expect(AsyncStorage.removeItem).not.toHaveBeenCalled();
+
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/new.png', deps);
+      await __testing.flushPersist();
+      expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1);
+      expect(AsyncStorage.setItem).toHaveBeenCalledWith(__testing.storageKey, expect.any(String));
+      expect(AsyncStorage.removeItem).not.toHaveBeenCalled();
+    });
+
+    it('复现1：启动时主索引和备用键都读失败，之后发新图不覆盖旧备用记录、恢复后旧新图都在', async () => {
+      const { deps, files, oldUri, restart } = await setupSavedImage();
+      const thirdRef = 'cindy-oss-attach://m/third-after-both-fail';
+      let mode: 'primary-fail' | 'all-fail' | 'ok' = 'primary-fail';
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (mode === 'all-fail') throw readError;
+        if (mode === 'primary-fail' && key === __testing.storageKey) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/mid.png', deps);
+      const midUri = getSentAttachmentThumbUri(OSS_REF_2)!;
+      await __testing.flushPersist();
+
+      mode = 'all-fail';
+      await restart();
+      await registerSentAttachmentThumb(thirdRef, 'file:///cache/third.png', deps);
+      const thirdUri = getSentAttachmentThumbUri(thirdRef)!;
+      await __testing.flushPersist();
+
+      mode = 'ok';
+      await restart();
+      await __testing.flushPersist();
+      expect(files.has(oldUri)).toBe(true);
+      expect(files.has(midUri)).toBe(true);
+      expect(files.has(thirdUri)).toBe(true);
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(midUri);
+      expect(getSentAttachmentThumbUri(thirdRef)).toBe(thirdUri);
+    });
+
+    it('复现2：主索引写好、备用键删失败后退出，残留旧记录不覆盖同一张图更新的记录也不删新文件', async () => {
+      const { deps, files, oldUri, restart } = await setupSavedImage();
+      let primaryUnreadable = true;
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey && primaryUnreadable) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/older-v.png', deps);
+      const olderUri = getSentAttachmentThumbUri(OSS_REF_2)!;
+      await __testing.flushPersist();
+
+      primaryUnreadable = false;
+      vi.mocked(AsyncStorage.removeItem).mockRejectedValueOnce(new Error('exit before remove'));
+      await restart();
+      await __testing.flushPersist();
+
+      const newerFile = 'thumb-newer-primary.png';
+      const newerUri = `${THUMB_DIR}/${newerFile}`;
+      files.add(newerUri);
+      const primary = JSON.parse(storage.get(__testing.storageKey)!) as Array<{ ossRef: string; file: string; at: number; accountKey: string }>;
+      const updated = primary.map((entry) => (
+        entry.ossRef === OSS_REF_2 ? { ...entry, file: newerFile, at: entry.at + 60_000 } : entry
+      ));
+      storage.set(__testing.storageKey, JSON.stringify(updated));
+
+      await restart();
+      await __testing.flushPersist();
+      expect(getSentAttachmentThumbUri(OSS_REF)).toBe(oldUri);
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBe(newerUri);
+      expect(files.has(newerUri)).toBe(true);
+      expect(files.has(olderUri)).toBe(false);
+      expect(overflowKeysInStorage()).toEqual([]);
+    });
+
+    it('复现3：残留记录指向的文件已不存在时返回 null，让界面改从远端加载', async () => {
+      const { deps, files, restart } = await setupSavedImage();
+      let primaryUnreadable = true;
+      vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+        if (key === __testing.storageKey && primaryUnreadable) throw readError;
+        return storage.get(key) ?? null;
+      });
+      await restart();
+      await registerSentAttachmentThumb(OSS_REF_2, 'file:///cache/vanished.png', deps);
+      const vanishedUri = getSentAttachmentThumbUri(OSS_REF_2)!;
+      await __testing.flushPersist();
+
+      files.delete(vanishedUri);
+      await restart();
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBeNull();
+
+      primaryUnreadable = false;
+      await restart();
+      await __testing.flushPersist();
+      expect(getSentAttachmentThumbUri(OSS_REF_2)).toBeNull();
     });
   });
 
