@@ -405,6 +405,19 @@ export function PendingSendBubble({
 
   return (
     <View style={styles.rowWrap} testID={`pendingSend.row.${item.clientId}`}>
+      {item.sharedAuthorName ? (
+        <View style={styles.sourceStack}>
+          <View
+            accessible
+            accessibilityLabel={t('message.renderer.sharedAuthor', { name: item.sharedAuthorName })}
+            accessibilityRole="text"
+            style={styles.sourceRow}
+            testID={`pendingSend.sharedAuthor.${item.clientId}`}
+          >
+            <Text numberOfLines={1} style={styles.sourceText}>{item.sharedAuthorName}</Text>
+          </View>
+        </View>
+      ) : null}
       {item.source && SourceIcon ? (
         <View style={styles.sourceStack}>
           <Pressable
@@ -751,7 +764,7 @@ export function OutboxHistoryConfirmationRow({ clientId, requested, onConfirm, o
     <View style={styles.confirmationActions} testID={`pendingSend.outboxConfirmation.${clientId}`}>
       <Text style={styles.statusError}>{t('message.queue.deliveryUnconfirmed')}</Text>
       <View style={styles.statusDivider} />
-      <StatusAction busy={requested} disabled={requested} label={t('message.queue.recheckDelivery')} primary
+      <StatusAction busy={requested} disabled={requested} label={t('message.queue.retry')} primary
         onPress={() => onConfirm(clientId)} testID={`pendingSend.outboxRecheck.${clientId}`} />
       <StatusAction disabled={requested} label={t('message.queue.delete')}
         onPress={() => onRemove(clientId)} testID={`pendingSend.outboxRemove.${clientId}`} />

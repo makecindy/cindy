@@ -88,7 +88,11 @@ vi.mock('electron-store', () => ({ default: class {
 const pluginEngineViews = vi.hoisted(() => ({ list: null as null | (() => unknown[]) }));
 vi.mock('../../../maker-ipc/pluginEnginesIpc.js', async importOriginal => {
   const real = await importOriginal<typeof import('../../../maker-ipc/pluginEnginesIpc.js')>();
-  return { ...real, listPluginEngineViews: () => (pluginEngineViews.list ? pluginEngineViews.list() : real.listPluginEngineViews()) };
+  return {
+    ...real,
+    listPluginEngineViewsForAdmission: async (...args: Parameters<typeof real.listPluginEngineViewsForAdmission>) =>
+      pluginEngineViews.list?.() ?? real.listPluginEngineViewsForAdmission(...args),
+  };
 });
 vi.mock('../../../maker-ipc/appDefaultModelControl.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../../maker-ipc/appDefaultModelControl.js')>(),
@@ -3189,10 +3193,12 @@ describe('Bot canonical Session lifecycle', () => {
     insert.run('m-root', 'bot-opening:inv-1', chatId, 'user', JSON.stringify({ text: 'Plan the launch post' }), 1_000);
     const root = { botId: 'bot-1', rootSessionId: chatId, rootClientId: 'bot-opening:inv-1' };
 
+    vi.mocked(emitSessionCreated).mockClear();
     await expect(topicInvoke('local-db:bots:dm-thread:ensure', { ...root, rootClientId: 'missing' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
     const first = await topicInvoke('local-db:bots:dm-thread:ensure', { ...root, title: 'Plan the launch post' });
     expect(first).toMatchObject({ ok: true, created: true });
+    expect(emitSessionCreated).toHaveBeenCalledWith(first.sessionId);
     expect(h.sqlite!.prepare('SELECT title FROM sessions WHERE id = ?').get(first.sessionId))
       .toEqual({ title: 'Plan the launch post' });
     await expect(topicInvoke('local-db:bots:dm-thread:ensure', root))
@@ -6652,6 +6658,25 @@ describe('Teammate model selection shares profile persistence and route reconcil
       configureTaskModelGroupPreview(null);
       writeModelGroupsConfig(previous);
     }
+  });
+
+  it('saves a plugin model for an existing companion Lead', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const sessionId = created.session.id;
+    h.sqlite!.prepare("UPDATE sessions SET orca_role = 'lead' WHERE id = ?").run(sessionId);
+    const plugin: BotModelRoute = {
+      harness: 'acp', providerId: 'acp-plugin:fixture:echo', model: 'default', effort: '', fastMode: false,
+    };
+
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { modelChainOverride: [plugin] } });
+
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({
+      canonicalSessionId: sessionId,
+      capabilities: { modelChain: [plugin], modelChainOverride: [plugin] },
+    });
+    expect(h.requestRuntimeRefresh).toHaveBeenCalledWith(sessionId, 'model');
   });
 
   it('reaccepts the same model through the teammate tool without treating a rename as recovery', async () => {

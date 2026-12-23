@@ -9,6 +9,10 @@ import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { LiziMcpSessionContext } from '@cindy/mcps';
+import {
+  evaluateCapabilityPolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 
 import { isPeerTargetId, PEER_OUTBOUND_CHANNEL, type PeerOutboundPort } from '../peer-inbox/peerInboxOutboundCore.js';
 
@@ -368,6 +372,10 @@ export interface ImOutboundCallerFacts {
     source: string;
     status: string;
     botId: string | null;
+    botRole?: string | null;
+    botRouteKey?: string | null;
+    botArchivedAt?: number | null;
+    botStatus?: string | null;
   } | null;
   channelScope: {
     companion: boolean;
@@ -378,10 +386,13 @@ export interface ImOutboundCallerFacts {
   accountScopedInput?: boolean;
 }
 
-const ALLOWED_USER_SOURCES = new Set([
+const SELF_ZONE_IM_OUTBOUND_SOURCES = new Set([
   'desktop',
+  'bot',
   'scheduler',
   'plugin',
+  'plugin-page',
+  'side-chat',
   'cindy-make',
   'learn',
   'telegram',
@@ -391,42 +402,56 @@ const ALLOWED_USER_SOURCES = new Set([
   'slack',
   'wecom',
   'wecom-hook',
-  'dingtalk-hook',
   'dingtalk',
+  'dingtalk-hook',
   'wechat',
   'imessage',
 ]);
 
+export type ImOutboundCallerScope = 'full' | 'peer_only';
+
 export function evaluateImOutboundCallerPolicy(
   facts: ImOutboundCallerFacts,
-): { allowed: true } | { allowed: false; code: string; message: string } {
+): { allowed: true; scope: ImOutboundCallerScope } | { allowed: false; code: string; message: string } {
   const { sessionRow, channelScope, sharedGuestTurnActive = false, accountScopedInput } = facts;
   if (!sessionRow) {
     return { allowed: false, code: 'CALLER_UNAVAILABLE', message: 'Active task session could not be verified.' };
   }
-  if (!['active', 'archived'].includes(sessionRow.status)) {
-    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Task session is not eligible for IM outbound messaging.' };
+  const allowedSource = SELF_ZONE_IM_OUTBOUND_SOURCES.has(sessionRow.source);
+  const inactiveBotLink =
+    sessionRow.botId !== null
+    && (sessionRow.botArchivedAt != null || (sessionRow.botStatus != null && sessionRow.botStatus !== 'active'));
+  const subject = resolveHostExecutionSubject({
+    accountScopeActive:
+      allowedSource
+      && !inactiveBotLink
+      && (channelScope !== null ? channelScope.requesterIsOwner : accountScopedInput === true),
+    outlet:
+      sessionRow.botId !== null || channelScope?.companion === true
+        ? 'companion'
+        : channelScope !== null
+          ? 'im-owner'
+          : sessionRow.source === 'scheduler'
+            ? 'scheduler'
+            : 'desktop',
+    botId: sessionRow.botId,
+    botLinkRole: sessionRow.botRole ?? null,
+    botRouteKey: sessionRow.botRouteKey ?? null,
+    sharedTaskGuest: sharedGuestTurnActive || sessionRow.source === 'shared',
+    channelNonOwner: channelScope !== null && !channelScope.requesterIsOwner,
+    channelGuest: sessionRow.source === 'x',
+  });
+  const decision = evaluateCapabilityPolicy(subject, 'outboundIm', {
+    sessionStatus: sessionRow.status,
+  });
+  if (!decision.allowed) {
+    return {
+      allowed: false,
+      code: 'PERMISSION_DENIED',
+      message: decision.reason ?? 'Current turn is not authorized for user IM outbound messaging.',
+    };
   }
-  if (sharedGuestTurnActive) {
-    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Shared guest turns cannot send outbound IM messages.' };
-  }
-  if (sessionRow.botId !== null) {
-    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Companion tasks cannot use the user IM outbound tool.' };
-  }
-  if (channelScope !== null) {
-    if (channelScope.companion) {
-      return { allowed: false, code: 'PERMISSION_DENIED', message: 'Companion turns cannot use the user IM outbound tool.' };
-    }
-    if (!channelScope.requesterIsOwner) {
-      return { allowed: false, code: 'PERMISSION_DENIED', message: 'Only the signed-in Cindy user can send outbound IM messages.' };
-    }
-  } else if (accountScopedInput !== true) {
-    return { allowed: false, code: 'PERMISSION_DENIED', message: 'Current turn is not authorized for user IM outbound messaging.' };
-  }
-  if (ALLOWED_USER_SOURCES.has(sessionRow.source)) {
-    return { allowed: true };
-  }
-  return { allowed: false, code: 'PERMISSION_DENIED', message: `Session source "${sessionRow.source}" is not allowed to send outbound IM messages.` };
+  return { allowed: true, scope: 'full' };
 }
 
 export interface ImOutboundCallerAuthorizerDeps<TDb = unknown> {
@@ -442,12 +467,21 @@ export interface ImOutboundCallerAuthorizerDeps<TDb = unknown> {
     requesterIsOwner: boolean;
     assertCurrent?: () => void;
   } | null;
+  resolveFeishuPlacement?(context: LiziMcpSessionContext): FeishuOutboundPlacement | undefined;
   isSharedGuestTurnActive(sessionId: string): boolean;
   isActiveInputAccountScoped(sessionId: string): boolean;
   loadSessionRow(
     db: TDb,
     sessionId: string,
-  ): Promise<{ source: string; status: string; botId: string | null } | null>;
+  ): Promise<{
+    source: string;
+    status: string;
+    botId: string | null;
+    botRole?: string | null;
+    botRouteKey?: string | null;
+    botArchivedAt?: number | null;
+    botStatus?: string | null;
+  } | null>;
 }
 
 export function createImOutboundCallerAuthorizer<TDb>(
@@ -482,7 +516,7 @@ export function createImOutboundCallerAuthorizer<TDb>(
         throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
       }
       if (initialScope) {
-        if (initialScope.companion || !initialScope.requesterIsOwner) {
+        if (!initialScope.requesterIsOwner) {
           throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
         }
         if (initialScope.assertCurrent) {
@@ -515,8 +549,16 @@ export function createImOutboundCallerAuthorizer<TDb>(
       throw new ImOutboundError(decision.code, decision.message);
     }
     assertCurrent();
-    return { assertCurrent };
+    const feishuPlacement = decision.scope === 'full' ? deps.resolveFeishuPlacement?.(context) : undefined;
+    return { assertCurrent, scope: decision.scope, ...(feishuPlacement ? { feishuPlacement } : {}) };
   };
+}
+
+export interface FeishuOutboundPlacement {
+  requestId: string;
+  appId: string;
+  openId: string;
+  chatId: string;
 }
 
 export interface ImOutboundAdapter {
@@ -539,6 +581,7 @@ export interface ImOutboundAdapter {
       silent?: boolean;
       format?: 'auto' | 'plain';
       idempotencyKey: string;
+      feishuPlacement?: FeishuOutboundPlacement;
     },
     assertCurrent: () => void,
   ): Promise<ImOutboundSendOutcome>;
@@ -555,6 +598,7 @@ export interface ImOutboundAdapter {
       asDocument?: boolean;
       silent?: boolean;
       idempotencyKey: string;
+      feishuPlacement?: FeishuOutboundPlacement;
     },
     assertCurrent: () => void,
   ): Promise<ImOutboundSendOutcome>;
@@ -621,7 +665,11 @@ export interface ImOutboundAdapter {
 
 export interface ImOutboundMcpDeps {
   getSessionContext(): LiziMcpSessionContext;
-  authorizeCaller(context: LiziMcpSessionContext): Promise<{ assertCurrent(): void }>;
+  authorizeCaller(context: LiziMcpSessionContext): Promise<{
+    assertCurrent(): void;
+    scope?: ImOutboundCallerScope;
+    feishuPlacement?: FeishuOutboundPlacement;
+  }>;
   authorizeFile(context: LiziMcpSessionContext, realFilePath: string): Promise<boolean>;
   adapter: ImOutboundAdapter;
   peer?: PeerOutboundPort;
@@ -801,8 +849,16 @@ const IM_SEND_POLL_SCHEMA = z.object({
 export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
   const server = new McpServer({ name: 'cindy_im', version: '2.0.0' });
 
+  const COMPANION_IM_DENIED = 'Companion tasks can only use Cindy messages (channel "cindy"), not external user IM channels.';
+
   async function runAuthorized<T>(
-    work: (ctx: LiziMcpSessionContext, assertCurrent: () => void) => Promise<T>,
+    work: (
+      ctx: LiziMcpSessionContext,
+      assertCurrent: () => void,
+      feishuPlacement?: FeishuOutboundPlacement,
+      scope?: ImOutboundCallerScope,
+    ) => Promise<T>,
+    options?: { allowPeerOnly?: boolean },
   ) {
     let assertCurrent: (() => void) | null = null;
     try {
@@ -810,7 +866,11 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       const lease = await deps.authorizeCaller(ctx);
       assertCurrent = lease.assertCurrent;
       assertCurrent();
-      const data = await work(ctx, assertCurrent);
+      const scope: ImOutboundCallerScope = lease.scope ?? 'full';
+      if (scope === 'peer_only' && !options?.allowPeerOnly) {
+        throw new ImOutboundError('PERMISSION_DENIED', COMPANION_IM_DENIED);
+      }
+      const data = await work(ctx, assertCurrent, lease.feishuPlacement, scope);
       assertCurrent();
       return jsonResult(data, (data as { ok?: boolean } | null)?.ok === false);
     } catch (error) {
@@ -834,12 +894,23 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
   server.registerTool(
     'list_targets',
     {
-      description: 'List reachable IM chats across connected personal and official Cindy bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat). Call first to obtain target_id, per-target capabilities (edit/delete/react/pin/read/poll), and per-channel formatting guidance (including native table support). Also lists people reachable by Cindy message (channel "cindy"): those go to the other person\'s Cindy, not to the person.',
+      description: 'List reachable Cindy message contacts (channel "cindy") and connected IM chats (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat). Call first to obtain target_id, per-target capabilities (edit/delete/react/pin/read/poll), and per-channel formatting guidance (including native table support). Cindy messages go to the other person\'s Cindy, not to the person directly.',
       inputSchema: IM_LIST_TARGETS_SCHEMA,
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
     ({ channel, transport, query, refresh }) =>
-      runAuthorized(async (_ctx, assertCurrent) => {
+      runAuthorized(async (_ctx, assertCurrent, _feishuPlacement, scope) => {
+        if (scope === 'peer_only') {
+          if ((channel && channel !== PEER_OUTBOUND_CHANNEL) || transport === 'official') {
+            throw new ImOutboundError('PERMISSION_DENIED', COMPANION_IM_DENIED);
+          }
+          const peer = deps.peer ? await deps.peer.list(query) : null;
+          return {
+            ok: true,
+            targets: peer?.targets ?? [],
+            channels: peer ? [peer.channel] : [],
+          };
+        }
         const res: ImOutboundListResult = channel === PEER_OUTBOUND_CHANNEL
           ? { targets: [], channels: [] }
           : await deps.adapter.listTargets(
@@ -869,17 +940,17 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
           targets: [...res.targets, ...(peer?.targets ?? [])],
           channels: [...channels, ...(peer ? [peer.channel] : [])],
         };
-      }),
+      }, { allowPeerOnly: true }),
   );
 
   server.registerTool(
     'send_message',
     {
-      description: 'Send a message to an IM target_id returned by list_targets. Follow the target channel formatting guide returned in list_targets (channels[].formatting): send native Markdown tables directly on platforms with supports_tables=true (such as Telegram and Feishu) — do NOT convert tables to bullet lists. External writes require approval. Never blindly retry DELIVERY_UNKNOWN without checking the chat.',
+      description: 'Send a message to an IM or Cindy message target_id returned by list_targets. Follow the target channel formatting guide returned in list_targets (channels[].formatting): send native Markdown tables directly on platforms with supports_tables=true (such as Telegram and Feishu) — do NOT convert tables to bullet lists. External writes require approval. Never blindly retry DELIVERY_UNKNOWN without checking the chat.',
       inputSchema: IM_SEND_MESSAGE_SCHEMA,
     },
     ({ target_id, text, thread_id, reply_to_message_id, silent, format, idempotency_key }) =>
-      runAuthorized(async (ctx, assertCurrent) => {
+      runAuthorized(async (ctx, assertCurrent, feishuPlacement, scope) => {
         const trimmed = text.trim();
         if (!trimmed) {
           throw new ImOutboundError('INVALID_ARGS', 'text must be non-empty.');
@@ -887,8 +958,15 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         if (isPeerTargetId(target_id)) {
           if (!deps.peer || !ctx.sessionId) throw new ImOutboundError('CHANNEL_UNAVAILABLE', 'Cindy messages are not available in this task.');
           return deps.peer.send({
-            targetId: target_id, text: trimmed, sessionId: ctx.sessionId, idempotencyKey: idempotency_key?.trim(),
+            targetId: target_id,
+            text: trimmed,
+            sessionId: ctx.sessionId,
+            ...(reply_to_message_id?.trim() ? { replyToMessageId: reply_to_message_id.trim() } : {}),
+            idempotencyKey: idempotency_key?.trim(),
           }, assertCurrent);
+        }
+        if (scope === 'peer_only') {
+          throw new ImOutboundError('PERMISSION_DENIED', COMPANION_IM_DENIED);
         }
         const target = requireTarget(target_id);
         const effectiveThreadId = thread_id?.trim() || target.threadId;
@@ -901,10 +979,11 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
             ...(silent !== undefined ? { silent } : {}),
             ...(format ? { format } : {}),
             idempotencyKey: idempotency_key?.trim() || randomUUID(),
+            ...(feishuPlacement ? { feishuPlacement } : {}),
           },
           assertCurrent,
         );
-      }),
+      }, { allowPeerOnly: true }),
   );
 
   server.registerTool(
@@ -914,7 +993,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       inputSchema: IM_SEND_FILE_SCHEMA,
     },
     ({ target_id, path: rawPath, display_name, caption, thread_id, reply_to_message_id, as_document, silent, idempotency_key }) =>
-      runAuthorized(async (ctx, assertCurrent) => {
+      runAuthorized(async (ctx, assertCurrent, feishuPlacement) => {
         const target = requireTarget(target_id);
         if (ctx.remoteHostId) {
           throw new ImOutboundError('FILE_HOST_UNAVAILABLE', 'Sending files from a remote SSH host is not supported.');
@@ -982,6 +1061,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
             ...(as_document !== undefined ? { asDocument: as_document } : {}),
             ...(silent !== undefined ? { silent } : {}),
             idempotencyKey: idempotency_key?.trim() || randomUUID(),
+            ...(feishuPlacement ? { feishuPlacement } : {}),
           },
           assertCurrent,
         );
@@ -1153,12 +1233,26 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
   server.registerTool(
     'read_messages',
     {
-      description: 'Read recent messages from an IM target_id (live API on Feishu/Discord/Slack; local group window cache on Telegram/WeCom/DingTalk). Check capabilities.readMessages in list_targets.',
+      description: 'Read recent messages from a Cindy message target_id (channel "cindy") or IM target_id (live API on Cindy/Feishu/Discord/Slack; local group window cache on Telegram/WeCom/DingTalk). Check capabilities.readMessages in list_targets.',
       inputSchema: IM_READ_MESSAGES_SCHEMA,
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
     ({ target_id, thread_id, limit, cursor }) =>
-      runAuthorized(async (_ctx, assertCurrent) => {
+      runAuthorized(async (_ctx, assertCurrent, _feishuPlacement, scope) => {
+        if (isPeerTargetId(target_id)) {
+          if (!deps.peer) throw new ImOutboundError('CHANNEL_UNAVAILABLE', 'Cindy messages are not available in this task.');
+          return deps.peer.readMessages(
+            {
+              targetId: target_id,
+              limit: limit ?? 20,
+              ...(cursor?.trim() ? { cursor: cursor.trim() } : {}),
+            },
+            assertCurrent,
+          );
+        }
+        if (scope === 'peer_only') {
+          throw new ImOutboundError('PERMISSION_DENIED', COMPANION_IM_DENIED);
+        }
         const target = requireTarget(target_id);
         const effectiveThreadId = thread_id?.trim() || target.threadId;
         return deps.adapter.readMessages(
@@ -1170,7 +1264,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
           },
           assertCurrent,
         );
-      }),
+      }, { allowPeerOnly: true }),
   );
 
   server.registerTool(

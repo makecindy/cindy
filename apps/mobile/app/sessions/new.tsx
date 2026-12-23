@@ -311,6 +311,7 @@ import { buildDraftWorkerInitialTask } from '@cindy/maker-shared/orca-team';
 import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
+import { useRecentPhotosPrefetch } from '@/session/useRecentPhotosPrefetch';
 import { ContextSheetGoalCreateForm } from '@/session/ContextSheetGoalView';
 import type { MobileGoalLimitsInput } from '@cindy/maker-shared/device-link-contract';
 import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from '@/session/ComposerAttachmentTray';
@@ -323,10 +324,7 @@ import {
 } from '@/session/useComposerImageAnnotations';
 import { buildMediaPayload } from '@/session/messagePayload';
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
-import {
-  prefetchContextSheetMediaAssets,
-  type ContextSheetMediaAsset,
-} from '@/session/useContextSheetMediaAssets';
+import type { ContextSheetMediaAsset } from '@/session/useContextSheetMediaAssets';
 import { canBrowsePhotoLibraryDirectly } from '@/session/photoLibraryPolicy';
 import {
   detectComposerTrigger,
@@ -522,6 +520,7 @@ import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
 import type { AgentKind } from '@cindy/model-providers/types';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
+import { getCachedProviderShareCatalogs } from '@/device-link/providerShareCatalogCache';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
@@ -531,6 +530,7 @@ import {
   hostModelGroupRowEffort,
   hostModelGroupUnavailableText,
   resolveHostModelGroup,
+  resolveHostModelGroupLocationName,
   useHostModelGroupPickerOptions,
   useHostModelGroupsState,
   watchMissingHostModelGroup,
@@ -541,7 +541,6 @@ import {
   pluginEngineModelName,
   resolveNewSessionPluginEngineSelection,
   resolvePluginEngineEffort,
-  useControlledRemotePluginEngines,
   usePluginEngines,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   type MobilePluginEngineSelection,
@@ -549,6 +548,7 @@ import {
   isBoundByokRoute,
   isBoundByokSelectionAvailable,
 } from '@/session/pluginEngines';
+import { useNewSessionRemotePluginEngines } from '@/session/useNewSessionRemotePluginEngines';
 import { PluginEngineMark } from '@/session/PluginEngineMark';
 import { ComposerModelEffortPill, type ComposerEffortShortcut } from '@/session/ComposerModelEffortPill';
 import { remoteAgentModelMemoryFor } from '@/session/remoteAgentModelMemory';
@@ -994,11 +994,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     ),
     [pluginEngineChoice, selectedDeviceId],
   );
-  const remotePluginEngines = useControlledRemotePluginEngines({
+  const remotePluginEngines = useNewSessionRemotePluginEngines({
     controlledDeviceId: selectedDeviceId,
-    enabled: pluginEngineDraftEligible && (modelSheetOpen || pluginEngineKeepDeviceIds.length > 0),
+    eligible: pluginEngineDraftEligible,
+    pickerOpen: modelSheetOpen,
     pushRefreshActive: pluginPushRefreshActive,
-    discoverAll: pluginEngineDraftEligible && modelSheetOpen,
     invoke,
     keepDeviceIds: pluginEngineKeepDeviceIds,
     connectionEpoch,
@@ -3194,10 +3194,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
     return true;
   }, [boundByokEngines, creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.agentKind, draft.permissionMode, persistModelPreferences, writeHostModelGroupChoice]);
-  const refreshDraftPluginEngines = useCallback(() => {
-    pluginEngines.refresh();
-    remotePluginEngines.refresh();
-  }, [pluginEngines.refresh, remotePluginEngines.refresh]);
   const configurePluginEngineForDraft = useCallback((selection: MobilePluginEngineSelection): boolean => {
     if (creating || !selectedDeviceId) return false;
     if (isBoundByokRoute(selection.providerId) && (selection.deviceId
@@ -3231,10 +3227,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             : null,
           onSelect: selectPluginEngineForDraft,
           onConfigure: configurePluginEngineForDraft,
-          onOpen: refreshDraftPluginEngines,
+          onOpen: pluginEngines.refresh,
         }
       : undefined
-  ), [activePluginEngine, allDraftPluginEngines, configurePluginEngineForDraft, pluginEngineDraftEligible, refreshDraftPluginEngines, selectPluginEngineForDraft]);
+  ), [activePluginEngine, allDraftPluginEngines, configurePluginEngineForDraft, pluginEngineDraftEligible, pluginEngines.refresh, selectPluginEngineForDraft]);
   const selectModelGroupForDraft = useCallback((id: string, effort?: string): boolean => {
     if (creating || !selectedDeviceId || isSharedTaskPeer(selectedDeviceId)) return false;
     const normalizedId = sanitizeCustomModelGroupId(id);
@@ -5125,11 +5121,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   useEffect(() => {
     if (contextSheetOpen) mediaTapAcceptedRef.current = false;
   }, [contextSheetOpen]);
-  useEffect(() => {
-    if (contextSheetMediaLibraryEnabled) {
-      void prefetchContextSheetMediaAssets('recent');
-    }
-  }, [contextSheetMediaLibraryEnabled]);
+  useRecentPhotosPrefetch();
 
   const pluginPlanModeSupported = activePluginEngine?.engine.permissionModes.some((mode) => mode.id === 'plan') === true;
   const planModeCapability = activePluginEngine ? pluginPlanModeSupported : runtimeOptions.planModeSupported;
@@ -5684,8 +5676,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     modelGroupResult,
                     effectiveModelGroupNameAtSend,
                     t,
-                    (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-                      ?? t('models.modelGroups.anotherDevice'),
+                    (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+                      remoteAgentCatalogs,
+                      remotePluginEngines: remotePluginEngines.engines,
+                      cachedShares: getCachedProviderShareCatalogs(deviceAtCreate),
+                      devices: deviceOptions,
+                    }, t),
                   ),
                 );
               }
@@ -5716,8 +5712,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   submissionMaker, createdSessionId, explicitOrImplicitRouteId, modelGroupResult,
                   buildHostModelGroupRouteNote(
                     modelGroupResult, keptModelNameAtSend, t, i18nInstance.resolvedLanguage ?? i18nInstance.language,
-                    (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-                      ?? t('models.modelGroups.anotherDevice'),
+                    (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+                      remoteAgentCatalogs,
+                      remotePluginEngines: remotePluginEngines.engines,
+                      cachedShares: getCachedProviderShareCatalogs(deviceAtCreate),
+                      devices: deviceOptions,
+                    }, t),
                   ),
                   {
                     ...taskEffortOptions,
@@ -6162,6 +6162,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     hostModelGroupsPayload,
     basePillModelSummary,
     remoteAgentCatalogs,
+    remotePluginEngines.engines,
+    deviceOptions,
     finishVoiceRecording,
     flushRecoveredDraft,
     beginOutboxAttachmentHandoff, getUploadPreview, getUploadedAttachmentId, retryPendingUpload, waitForPastePlaceholdersSettled, auth.getAccessToken,
@@ -6198,6 +6200,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (leaveForeignOutboxRecovery()) return;
     if (creatingRef.current || goalBusy || mainCheckoutBusyRef.current) return;
     if (runtimePendingRef.current) return;
+    if (attachmentsRef.current.length > 0 || hasAttachmentInput()) {
+      setGoalError(t('session.screen.goalCommandAttachments'));
+      return;
+    }
     if (!selectedDeviceId) {
       setGoalError(t('session.new.selectDeviceError'));
       return;
@@ -6332,8 +6338,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             goalModelGroupResult,
             effectiveModelGroupName ?? '',
             t,
-            (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-              ?? t('models.modelGroups.anotherDevice'),
+            (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+              remoteAgentCatalogs,
+              remotePluginEngines: remotePluginEngines.engines,
+              cachedShares: selectedDeviceId ? getCachedProviderShareCatalogs(selectedDeviceId) : undefined,
+              devices: deviceOptions,
+            }, t),
           ),
         );
         return;
@@ -6345,8 +6355,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 goalModelGroupResult,
                 effectiveModelGroupName ?? '',
                 t,
-                (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-                  ?? t('models.modelGroups.anotherDevice'),
+                (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+                  remoteAgentCatalogs,
+                  remotePluginEngines: remotePluginEngines.engines,
+                  cachedShares: selectedDeviceId ? getCachedProviderShareCatalogs(selectedDeviceId) : undefined,
+                  devices: deviceOptions,
+                }, t),
               )
             : t('session.new.enterModel'),
         );
@@ -6735,8 +6749,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           maker, result.sessionId, goalRouteId, goalModelGroupResult,
           buildHostModelGroupRouteNote(
             goalModelGroupResult, goalKeptModelName, t, i18nInstance.resolvedLanguage ?? i18nInstance.language,
-            (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-              ?? t('models.modelGroups.anotherDevice'),
+            (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+              remoteAgentCatalogs,
+              remotePluginEngines: remotePluginEngines.engines,
+              cachedShares: selectedDeviceId ? getCachedProviderShareCatalogs(selectedDeviceId) : undefined,
+              devices: deviceOptions,
+            }, t),
           ),
           {
             ...goalTaskEffortOptions,
@@ -6915,7 +6933,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     hostModelGroupsPayload,
     basePillModelSummary,
     remoteAgentCatalogs,
+    remotePluginEngines.engines,
+    deviceOptions,
     goalBusy,
+    hasAttachmentInput,
     leaveForeignOutboxRecovery,
     maker,
     navigation,
@@ -6946,7 +6967,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       return;
     }
     if (creatingRef.current || voiceIsBusy || mainCheckoutBusyRef.current) return;
-    if (attachmentsRef.current.length > 0 || pendingUploads.length > 0) {
+    if (attachmentsRef.current.length > 0 || hasAttachmentInput()) {
       setError(t('session.screen.goalCommandAttachments'));
       return;
     }
@@ -6959,7 +6980,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setContextSheetView('goal');
     setContextSheetOpen(true);
     if (command.action === 'set') await createGoalSession({ objective: command.objective });
-  }, [attachmentsRef, createGoalSession, createMessageSession, pendingUploads.length, slashCommands, t, voiceIsBusy]);
+  }, [attachmentsRef, createGoalSession, createMessageSession, hasAttachmentInput, slashCommands, t, voiceIsBusy]);
 
   return (
     <SafeAreaView edges={paneLayout.persistent

@@ -1,3 +1,4 @@
+import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
@@ -25,6 +26,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 import { requiresAgentErrorConfigurationChange as requiresConfigurationChange } from '@cindy/maker-shared/error-redaction';
 import { i18n } from '@/i18n';
+import { attachmentTransferErrorI18nKey } from '@/device-link/attachmentTransferError';
 import { describeAgentAuthError, isCodexSharedAuthLinkUnavailableError } from '@/device-link/remoteStatus';
 import {
   isMobileNetworkError,
@@ -210,6 +212,7 @@ export function localizeAgentError(
       ? i18n.t('session.tail.overloadBusyWithProvider', { provider })
       : i18n.t('interaction.contextSheet.goalStatus.capacityLimited');
   }
+  if (reason === WORKTREE_RESERVATION_CONFLICT_REASON) return i18n.t('session.tail.worktreeReservationConflict');
   if (reason === 'unexecuted-tool-markup') return i18n.t('session.tail.unexecutedToolMarkup');
   if (reason === 'yield-continuation-incomplete') return i18n.t('session.tail.executionResultUnavailable');
   if (reason === 'codex_reconnect_stalled') {
@@ -282,6 +285,8 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
+  const attachmentKey = attachmentTransferErrorI18nKey(message);
+  if (attachmentKey) return attachmentKey;
   const limitReason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT)\]/.exec(message)?.[1];
   if (limitReason) return `session.remoteError.REMOTE_AGENT_${limitReason}`;
   const parsed = parseAgentErrorCode(message);
@@ -300,6 +305,8 @@ export function remoteActionErrorI18nKey(message: string): string | null {
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
+  const attachmentKey = attachmentTransferErrorI18nKey(message);
+  if (attachmentKey) return attachmentKey;
   const code = parseAgentErrorCode(message)?.code;
   const key = code ? `session.remoteError.${code}` : null;
   return key && i18n.exists(key) ? key : null;

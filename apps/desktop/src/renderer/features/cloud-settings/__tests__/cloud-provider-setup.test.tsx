@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 
 import { CLOUD_PROVIDER_SETTINGS_CHANNEL } from '../../../../shared/cloudProviderSettings';
@@ -267,6 +267,13 @@ function setup({
 }
 
 describe('cloud provider setup with the local wizard', () => {
+  beforeAll(async () => {
+    await Promise.all([
+      import('@/components/settings/AddProviderWizard'),
+      import('@/components/settings/ProviderConnectionDialog'),
+    ]);
+  });
+
   it('adds a preset connection with model selection, keeping the key in the ticket', async () => {
     const { invoke, stages, runs } = setup();
     fireEvent.click(await screen.findByRole('button', { name: /settings.providers.addProvider/ }));

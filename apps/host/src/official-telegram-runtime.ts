@@ -40,6 +40,7 @@ import type { createInputQueue } from './agent/input-queue.mjs';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import type { createHostMessageStore } from './message-store.js';
 import { createHostOfficialTelegramConnection } from './official-telegram-connection.js';
+import { createHostImProjectPorts, installHostImProjectPorts } from './agent/imProjectPortsCore.js';
 import { HOST_OFFICIAL_COMPANION_PROVIDERS } from './feishu-companion-routes.js';
 
 interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHostOfficialTelegramConnection>[0],
@@ -57,6 +58,7 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
   publish(event: Record<string, unknown>): void;
   readHiddenProjects(): readonly string[];
   subscribeProjectsChanged?(notify: () => void): () => void;
+  listProviders: Parameters<typeof createHostImProjectPorts>[0]['listProviders'];
 }
 
 export function hostOfficialHookConnection(
@@ -109,11 +111,38 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
   };
   let projectSync: ProjectWorkspaceSync | undefined;
   let initialProjectsSynced = false;
+  let runtimeClosed = false;
+  let projectSyncPaused = false;
+  let started = false;
+  let projectPorts: ReturnType<typeof createHostImProjectPorts> | undefined;
+  let uninstallProjectPorts: (() => void) | undefined;
+  const syncProjectPorts = () => {
+    uninstallProjectPorts?.();
+    uninstallProjectPorts = projectPorts && started && !runtimeClosed && !projectSyncPaused
+      ? installHostImProjectPorts(projectPorts) : undefined;
+  };
+  const projectPortsCurrent = () => {
+    if (runtimeClosed || projectSyncPaused || !started) throwIpcError('PRECONDITION_FAILED', 'Official IM runtime paused');
+    assertCurrent();
+  };
+  const routePorts = {
+    readImRemoteAutomaticDefaults: unsupportedRemote,
+    readImRemotePermissionModes: unsupportedRemote,
+    readImRemoteProviderRoute: unsupportedRemote,
+  };
+  let closing: Promise<void> | null = null;
+  const activeProjectSyncs = new Set<Promise<void>>();
+  const trackProjectSync = <T>(op: Promise<T>): Promise<T> => {
+    const settled = op.then(() => undefined, () => undefined);
+    activeProjectSyncs.add(settled);
+    void settled.finally(() => activeProjectSyncs.delete(settled));
+    return op;
+  };
   const connection: ReturnType<typeof createHostOfficialTelegramConnection> = createHostOfficialTelegramConnection({
     ...ports,
     async getAuthToken() {
-      if (!initialProjectsSynced) {
-        await projectSync?.run();
+      if (!initialProjectsSynced && !runtimeClosed && !projectSyncPaused) {
+        if (projectSync) await trackProjectSync(projectSync.run());
         initialProjectsSynced = ports.isCurrent();
       }
       return ports.getAuthToken();
@@ -121,6 +150,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
     listAgentModels: listHookAgentModels,
     assemble: store => {
       const currentStore = () => {
+        if (runtimeClosed || projectSyncPaused) return null;
         try {
           assertCurrent();
           const config = store.get();
@@ -130,14 +160,24 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       };
       const workspaceSync = createProjectWorkspaceSync({
         getStore: currentStore,
-        loadCatalog: () => readImProjectCatalog(ports.readHiddenProjects),
+        loadCatalog: () => trackProjectSync(readImProjectCatalog(ports.readHiddenProjects)),
         async registerDirectory() {},
         onSynced: result => connection.projectsChanged(result),
         log,
       });
       projectSync = workspaceSync;
+      projectPorts = createHostImProjectPorts({
+        workspaces: () => store.get().workspaces,
+        syncWorkspaces: () => trackProjectSync(workspaceSync.run()),
+        routePorts,
+        listProviders: allowSideEffects => ports.listProviders(allowSideEffects),
+        isCurrent: () => { try { projectPortsCurrent(); return true; } catch { return false; } },
+        assertCurrent: projectPortsCurrent,
+        log,
+      });
+      syncProjectPorts();
       return {
-        syncProjectWorkspaces: workspaceSync.run,
+        syncProjectWorkspaces: () => trackProjectSync(workspaceSync.run()),
         listRecentSessions: () => { assertCurrent(); return listRecentHookSessions(store.get().workspaces); },
         dispatcher: createHookDispatcher({
           resolveCompanionTarget: ports.resolveCompanionTarget,
@@ -185,9 +225,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
               });
             },
             beginHeadlessGhostSetupTurn,
-            readImRemoteAutomaticDefaults: unsupportedRemote,
-            readImRemotePermissionModes: unsupportedRemote,
-            readImRemoteProviderRoute: unsupportedRemote,
+            ...routePorts,
             resolveCindyMediaUrl: hostBlobStore.resolveSafe,
             ingestMedia: (...args) => { assertCurrent(); return hostMediaIngest.ingestMedia(...args); },
             isCindyMediaMime: hostMediaIngest.supportedMime,
@@ -267,13 +305,39 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       };
     },
   });
-  const unsubscribeProjects = ports.subscribeProjectsChanged?.(() => projectSync?.schedule());
+  const unsubscribeProjects = ports.subscribeProjectsChanged?.(() => {
+    if (!runtimeClosed && !projectSyncPaused) projectSync?.schedule();
+  });
   return {
     ...connection,
+    start() {
+      if (runtimeClosed) return;
+      projectSyncPaused = false;
+      started = true;
+      connection.start();
+      syncProjectPorts();
+    },
+    async pause() {
+      if (closing) return closing;
+      projectSyncPaused = true;
+      syncProjectPorts();
+      const pendingSyncs = [...activeProjectSyncs];
+      try {
+        await connection.pause();
+      } finally {
+        await Promise.allSettled(pendingSyncs);
+      }
+    },
     close() {
+      if (closing) return closing;
+      runtimeClosed = true;
+      projectSyncPaused = true;
+      syncProjectPorts();
       unsubscribeProjects?.();
       projectSync?.dispose();
-      connection.close();
+      const pendingSyncs = [...activeProjectSyncs];
+      closing = Promise.allSettled([connection.close(), ...pendingSyncs]).then(() => undefined);
+      return closing;
     },
   };
 }

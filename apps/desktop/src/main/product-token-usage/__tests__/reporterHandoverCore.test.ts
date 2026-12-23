@@ -337,3 +337,86 @@ it('does not mistake an aborted JSON read for a settled response', async () => {
   expect(await pending).toBe('previous');
   expect(early).toBe('waiting');
 });
+
+async function windowTransfer() {
+  const f = await fixture();
+  const owner = { dataOwnerId: state.user, ownerGeneration: 4 };
+  const generation = {};
+  const windows = new Map<object, import('../../host-window-adapters/localSettingsWindowCore.js').RegisteredSettingsWindow>();
+  const authority = {
+    profile: state.dir, generation, owner: () => owner, database: f.current.getCurrentDbClientSnapshot,
+    assertExclusive: vi.fn(), window: (document: object) => windows.get(document) ?? null,
+    withPreferenceWriter: async <T>(apply: () => T) => apply(),
+  };
+  const { peer, analyticsReporter: port } = f.service.connectAnalyticsWindows(authority);
+  const open = () => {
+    const life = new AbortController(), send = vi.fn();
+    const document = { owner: { ...owner }, signal: life.signal };
+    const target = {
+      profile: state.dir, document, send, assertCurrent: () => life.signal.throwIfAborted(),
+      owner: state.user, generation: owner.ownerGeneration,
+    };
+    windows.set(document, target);
+    return { document, send, target, close: () => life.abort(), id: peer(document) };
+  };
+  const primary = open(), secondary = open();
+  const { signal } = new AbortController();
+  const check = vi.fn();
+  await port.drainPrevious('claim', signal, check);
+  const call = (id: string, action: string, step: string) =>
+    port.call(id, { method: 'analytics.apply', action, step, ticket: action, owner, version: port.version() }, signal, check);
+  return { ...f, authority, owner, windows, primary, secondary, port, peer, check, call };
+}
+
+it('original terms and settings share the handed off process and notify only live documents', async () => {
+  const f = await windowTransfer();
+  const { primary, secondary, port } = f;
+  expect(primary.id).not.toBe(secondary.id);
+  expect(f.peer(primary.document)).toBe(primary.id);
+  expect(() => f.peer({ ...primary.document })).toThrow();
+  expect(() => f.service.connectAnalyticsWindows(f.authority)).toThrow();
+  expect(() => state.handlers.get('analytics:settings-set-enabled')!({}, false)).toThrow();
+  const snapshot = port.settings(primary.document)!;
+  await snapshot.withWriter(f.check, () => {
+    expect(snapshot.accept(f.check)).toMatchObject({ persisted: true, owner: state.user });
+    snapshot.notify(snapshot.settings(), f.check);
+  });
+  expect(JSON.parse(fs.readFileSync(path.join(state.dir, 'legal-terms-consent.json'), 'utf8')).acceptedVersion)
+    .toBe(port.terms.acceptedThisSession);
+  expect(primary.send).toHaveBeenCalledTimes(1);
+  expect(secondary.send).toHaveBeenCalledTimes(1);
+  primary.close();
+  expect(port.settings(primary.document)).toBeNull();
+  await expect(f.call(primary.id, 'disable', 'drain')).rejects.toThrow();
+  await f.call(secondary.id, 'disable', 'drain');
+  await expect(f.call(primary.id, 'disable', 'apply')).rejects.toThrow();
+  await f.call(secondary.id, 'disable', 'apply');
+  const { captureProfileDirectory, clearPinnedTokenGrants, deleteTokenReportingWindow } = await import('../revocationCore.js');
+  clearPinnedTokenGrants(captureProfileDirectory(state.dir), f.check);
+  await deleteTokenReportingWindow(f.client, f.check);
+  const receipt = await f.call(secondary.id, 'disable', 'finish');
+  expect(receipt).toMatchObject({ settings: { allowed: false, analyticsEnabled: false } });
+  expect(await f.call(secondary.id, 'disable', 'finish')).toEqual(receipt);
+  expect(primary.send).toHaveBeenCalledTimes(1);
+  expect(secondary.send).toHaveBeenCalledTimes(2);
+  expect(state.send).not.toHaveBeenCalled();
+  expect(await port.stopAndDrain('close')).toBe('close');
+  expect(() => f.peer(secondary.document)).toThrow();
+});
+
+it.each(['window', 'generation', 'account', 'writer'])('guards the real preference publication after %s replacement', async fault => {
+  const f = await windowTransfer();
+  const { primary, authority, owner, windows } = f;
+  const snapshot = f.port.settings(primary.document)!;
+  await f.call(primary.id, 'disable', 'drain');
+  if (fault === 'window') windows.set(primary.document, { ...primary.target });
+  if (fault === 'generation') owner.ownerGeneration++;
+  if (fault === 'account') owner.dataOwnerId = 'other';
+  if (fault === 'writer') authority.generation = {};
+  await expect(f.call(primary.id, 'disable', 'apply')).rejects.toThrow();
+  expect(() => snapshot.accept(f.check)).toThrow();
+  expect(fs.existsSync(path.join(state.dir, 'legal-terms-consent.json'))).toBe(false);
+  expect(f.store.readAnalyticsSettings().analyticsEnabled).toBe(true);
+  expect(primary.send).not.toHaveBeenCalled();
+  expect(state.send).not.toHaveBeenCalled();
+});

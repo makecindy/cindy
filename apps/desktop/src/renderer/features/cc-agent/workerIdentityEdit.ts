@@ -1,3 +1,4 @@
+import type { ExistingMemberSave } from './useExistingWorkerRuntime';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole } from '@cindy/maker-shared/orca-team';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 
@@ -6,16 +7,16 @@ export interface EditWorkerForm {
   label?: string;
 }
 
-type Identity = { role: string; label: string | null };
+export type WorkerIdentity = { role: string; label: string | null };
 
-export function workerIdentityFields(identity: Identity) {
+export function workerIdentityFields(identity: WorkerIdentity) {
   const predefined = BUILTIN_WORKER_ROLES.includes(identity.role);
   return { role: predefined ? identity.role : '', customRole: predefined ? '' : identity.role, label: identity.label ?? '' };
 }
 
 export function validateWorkerIdentityEdit(
   fields: ReturnType<typeof workerIdentityFields>,
-  baseline: Identity,
+  baseline: WorkerIdentity,
   options?: { keepLabelWhenBlank?: boolean },
 ) {
   const role = normalizeOrcaWorkerRole(fields.customRole || fields.role);
@@ -32,3 +33,47 @@ export function validateWorkerIdentityEdit(
     valid: role.ok && !reservedRole && label?.ok !== false,
   };
 }
+
+type IdentityFields = ReturnType<typeof workerIdentityFields>;
+type IdentityField = 'role' | 'label';
+
+export type WorkerIdentityDraft = {
+  memberId: string;
+  baseline: WorkerIdentity;
+  touched: Partial<Record<IdentityField, boolean>>;
+  fields: IdentityFields;
+};
+
+export function workerIdentityDraftFields(draft: WorkerIdentityDraft | null, identity: WorkerIdentity): IdentityFields {
+  const latest = workerIdentityFields(identity);
+  return {
+    role: draft?.touched.role ? draft.fields.role : latest.role,
+    customRole: draft?.touched.role ? draft.fields.customRole : latest.customRole,
+    label: draft?.touched.label ? draft.fields.label : latest.label,
+  };
+}
+
+export function validateWorkerIdentityDraft(draft: WorkerIdentityDraft, identity: WorkerIdentity) {
+  const fields = workerIdentityDraftFields(draft, identity);
+  const result = validateWorkerIdentityEdit(fields, identity);
+  const patch: EditWorkerForm = {};
+  if (draft.touched.role && result.patch.role !== undefined) patch.role = result.patch.role;
+  if (draft.touched.label && result.patch.label !== undefined) patch.label = result.patch.label;
+  const conflicts = {
+    role: patch.role !== undefined && identity.role !== draft.baseline.role,
+    label: patch.label !== undefined && identity.label !== draft.baseline.label,
+  };
+  const invalidRole = !!draft.touched.role && (!fields.role && !fields.customRole.trim() || result.reservedRole
+    || !normalizeOrcaWorkerRole(fields.customRole || fields.role).ok);
+  const invalidLabel = !!draft.touched.label && result.invalidLabel;
+  return { patch, conflicts, invalidRole, invalidLabel, reservedRole: result.reservedRole };
+}
+
+export type SaveWorkerIdentity = (
+  workerId: string,
+  patch: EditWorkerForm,
+  options?: {
+    save?: ExistingMemberSave;
+    baseline: WorkerIdentity;
+  },
+) => Promise<true | string | undefined>;

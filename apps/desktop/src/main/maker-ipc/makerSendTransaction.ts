@@ -129,7 +129,7 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
-import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
+import { resolveSharedTaskGuestTurnPermissionPolicy } from '../policy/executionPolicyBridgeCore.js';
 import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
 import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
 import {
@@ -436,11 +436,17 @@ export interface MakerSendTransactionDeps {
     role: 'lead' | 'worker' | null | undefined,
   ): Promise<void>;
   broadcastSessionCreated(sessionId: string): void;
-  prepareSendUserMessage(sessionId: string, message: unknown, replay?: typeof ACCEPTED_ATTACHMENT_REPLAY): Promise<IpcUserMessage>;
+  prepareSendUserMessage(
+    sessionId: string,
+    message: unknown,
+    replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
+    peerDeviceId?: string,
+  ): Promise<IpcUserMessage>;
   materializeDirectSendOssAttachments?: (
     sessionId: string,
     message: unknown,
     sendOpts: unknown,
+    peerDeviceId?: string,
   ) => Promise<{
     message: unknown;
     sendOpts: unknown;
@@ -1846,11 +1852,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let sendAccepted = false;
       let cancelCardReply: (() => void) | undefined;
       let cancelQuestionReply: (() => void) | undefined;
+      const peerDeviceId = readWireSourceDevice(requestedSendOpts.sourceDevice)?.deviceId;
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
           sessionId,
           outgoingMessage,
           outgoingSendOpts,
+          peerDeviceId,
         );
         outgoingMessage = materialized.message;
         if (materialized.sendOpts !== undefined) outgoingSendOpts = materialized.sendOpts;
@@ -1895,8 +1903,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       try {
         const replay = acceptedAttachmentReplay(requestedSendOpts);
         normalized = replay
-          ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay)
-          : await deps.prepareSendUserMessage(sessionId, outgoingMessage);
+          ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay, peerDeviceId)
+          : peerDeviceId
+            ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, undefined, peerDeviceId)
+            : await deps.prepareSendUserMessage(sessionId, outgoingMessage);
       } catch (err) {
         await cleanupRejectedMaterialization();
         throw err;
@@ -2461,22 +2471,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             const guestDispatch = withSharedGuestTurn(sess, dispatch);
             const tpCap = sess.capabilities?.turnPermissionPolicy;
             const currentMode = sess.stablePermissionModeState?.mode;
-            const canDowngradeBypass = currentMode === 'bypassPermissions'
-              && sess.capabilities?.setPermissionModeMidSession?.supported === true
-              && sess.capabilities?.permissionModes?.some(m => m.id === 'auto') === true
-              && !tpCap?.unsupportedPermissionModes?.includes('auto');
-            const modeSupported = !currentMode
-              || !tpCap?.unsupportedPermissionModes?.includes(currentMode)
-              || canDowngradeBypass;
             if (
               tpCap?.supported?.supported === true
-              && modeSupported
-              && typeof (sess as Partial<Session>).onEvent === 'function'
+              && (!currentMode || !tpCap.unsupportedPermissionModes?.includes(currentMode))
             ) {
-              return withImTurnPermissions(
-                { session: sess as unknown as Session, policy: createSharedTaskGuestMemoryTurnPolicy() },
-                guestDispatch,
-              );
+              return guestDispatch({ turnPermissionPolicy: resolveSharedTaskGuestTurnPermissionPolicy() });
             }
             return withBlockedSharedGuestMemory(sess, guestDispatch);
           }

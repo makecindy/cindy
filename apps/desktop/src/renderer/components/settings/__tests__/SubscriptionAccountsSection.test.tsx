@@ -292,6 +292,36 @@ it('continues to use the subscription placement command for same-kind providers'
   expect(confirmPlacement).toHaveBeenCalledWith(expect.objectContaining({ description: 'subscriptionAccounts.placement.mergeDescription' }));
 });
 
+it('sends a placement command when separating the built-in default account', async () => {
+  const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
+  render(<SubscriptionAccountsSection providerId="openai" kind="openai" />);
+  const rows = await screen.findAllByTestId('subscription-account');
+  fireEvent.pointerDown(within(rows[0]).getByRole('button', { name: 'providerGroup.member.moreAria' }),
+    { button: 0, ctrlKey: false, pointerType: 'mouse' });
+  fireEvent.pointerMove(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.placement.moveTo' }),
+    { pointerType: 'mouse' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.placement.separate' }));
+  await waitFor(() => expect(command).toHaveBeenCalledWith({
+    action: 'place', providerId: 'openai', accountId: 'default', target: null,
+  }));
+});
+
+it.each(['anthropic', 'openai'] as const)('offers separation for an implicit %s default before an account pool exists', async provider => {
+  const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
+  command.mockResolvedValue({ ...view, providerId: provider, configured: false, accounts: [view.accounts[0]] });
+  render(<SubscriptionAccountsSection providerId={provider} kind={provider} />);
+  fireEvent.click(await screen.findByRole('button', { name: /subscriptionAccounts.title/ }));
+  const row = await screen.findByTestId('subscription-account');
+  fireEvent.pointerDown(within(row).getByRole('button', { name: 'providerGroup.member.moreAria' }),
+    { button: 0, ctrlKey: false, pointerType: 'mouse' });
+  fireEvent.pointerMove(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.placement.moveTo' }),
+    { pointerType: 'mouse' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.placement.separate' }));
+  await waitFor(() => expect(command).toHaveBeenCalledWith({
+    action: 'place', providerId: provider, accountId: 'default', target: null,
+  }));
+});
+
 describe('SubscriptionAccountsSection usage', () => {
   it('opens the accounts by default when there are several, and reorders them from their rows', async () => {
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);

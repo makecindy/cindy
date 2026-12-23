@@ -25,6 +25,7 @@ import {
 
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../shared/toolResultPersistCap.js';
+import { sliceWholeCodePoints } from './contextTextCore.js';
 
 export type DbAgentKind = 'cc' | 'codex' | 'pi';
 
@@ -234,11 +235,6 @@ const COMMAND_TOOL_NAMES_LOWER = new Set([
   'local_shell',
   'run_command',
 ]);
-
-function sliceWholeCodePoints(text: string, start: number, end = text.length): string {
-  const splitsPair = (at: number) => (text.codePointAt(at - 1) ?? 0) > 0xffff;
-  return text.slice(splitsPair(start) ? start + 1 : start, splitsPair(end) ? end - 1 : end);
-}
 
 function truncate(text: string, cap: number): string {
   if (text.length <= cap) return text;
@@ -544,12 +540,72 @@ function toolUseIdOf(message: HandoffSourceMessage, content?: Record<string, unk
       : '';
 }
 
+function isWordCharacter(value: string | undefined): boolean {
+  if (!value) return false;
+  const code = value.charCodeAt(0);
+  return (code >= 0x30 && code <= 0x39)
+    || (code >= 0x41 && code <= 0x5a)
+    || (code >= 0x5f && code <= 0x5f)
+    || (code >= 0x61 && code <= 0x7a);
+}
+
+function isWhitespaceCharacter(value: string | undefined): boolean {
+  return value !== undefined && value.trim() === '';
+}
+
+function failedPathHintFromLine(line: string): string | undefined {
+  let failAt = line.indexOf('FAIL');
+  while (failAt >= 0) {
+    const before = failAt > 0 ? line[failAt - 1] : undefined;
+    let tokenStart = failAt + 4;
+    if (!isWordCharacter(before) && isWhitespaceCharacter(line[tokenStart])) {
+      while (tokenStart < line.length && isWhitespaceCharacter(line[tokenStart])) tokenStart++;
+      if (tokenStart < line.length) {
+        let tokenEnd = tokenStart;
+        while (tokenEnd < line.length && !isWhitespaceCharacter(line[tokenEnd])) tokenEnd++;
+        return truncate(line.slice(tokenStart, tokenEnd), 80);
+      }
+    }
+    failAt = line.indexOf('FAIL', failAt + 4);
+  }
+
+  let tokenStart = 0;
+  let testAt = line.indexOf('.test.');
+  let specAt = line.indexOf('.spec.');
+  while (tokenStart < line.length) {
+    while (tokenStart < line.length && isWhitespaceCharacter(line[tokenStart])) tokenStart++;
+    if (tokenStart >= line.length) break;
+    let tokenEnd = tokenStart;
+    while (tokenEnd < line.length && !isWhitespaceCharacter(line[tokenEnd])) tokenEnd++;
+
+    while (testAt >= 0 && testAt < tokenStart) testAt = line.indexOf('.test.', testAt + 5);
+    while (specAt >= 0 && specAt < tokenStart) specAt = line.indexOf('.spec.', specAt + 5);
+    let lastPathEnd = -1;
+    while (testAt >= 0 || specAt >= 0) {
+      const useTest = specAt < 0 || (testAt >= 0 && testAt < specAt);
+      const markerAt = useTest ? testAt : specAt;
+      if (markerAt >= tokenEnd) break;
+      const suffixStart = markerAt + 6;
+      if (suffixStart < tokenEnd && isWordCharacter(line[suffixStart])) {
+        let suffixEnd = suffixStart + 1;
+        while (suffixEnd < tokenEnd && isWordCharacter(line[suffixEnd])) suffixEnd++;
+        lastPathEnd = Math.max(lastPathEnd, suffixEnd);
+      }
+      if (useTest) testAt = line.indexOf('.test.', markerAt + 5);
+      else specAt = line.indexOf('.spec.', markerAt + 5);
+    }
+
+    if (lastPathEnd >= 0) return truncate(line.slice(tokenStart, lastPathEnd), 80);
+    tokenStart = tokenEnd;
+  }
+  return undefined;
+}
 function extractFailedPathHints(text: string): string[] {
   const hints: string[] = [];
   for (const line of text.split('\n')) {
-    const match = line.match(/\bFAIL\s+(\S+)/) ?? line.match(/(\S+\.(?:test|spec)\.\w+)/);
-    if (!match?.[1]) continue;
-    hints.push(truncate(match[1], 80));
+    const hint = failedPathHintFromLine(line);
+    if (!hint) continue;
+    hints.push(hint);
     if (hints.length >= 3) break;
   }
   return hints;
@@ -2252,20 +2308,21 @@ export function prependNoteToWireUserMessage(
   message: HandoffWireMessage,
   note: string,
 ): HandoffWireMessage {
+  const prefix = note.toWellFormed();
   if (typeof message === 'string') {
-    return `${note}\n\n${message}`;
+    return `${prefix}\n\n${message}`;
   }
   if (typeof message.content === 'string') {
-    return { ...message, content: `${note}\n\n${message.content}` };
+    return { ...message, content: `${prefix}\n\n${message.content}` };
   }
-  return { ...message, content: [{ type: 'text', text: note }, ...message.content] };
+  return { ...message, content: [{ type: 'text', text: prefix }, ...message.content] };
 }
 
 export function prependHandoffToUserMessage(
   message: HandoffWireMessage,
   handoff: string,
 ): HandoffWireMessage {
-  return prependNoteToWireUserMessage(message, handoff.toWellFormed());
+  return prependNoteToWireUserMessage(message, handoff);
 }
 
 function appendNoteToWireUserMessage(

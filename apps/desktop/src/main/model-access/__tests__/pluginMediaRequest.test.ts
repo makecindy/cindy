@@ -231,6 +231,17 @@ describe('plugin media gateway dispatch', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('passes a write fence from the caller to billing only when the caller supplies one', async () => {
+    const { context, dispatch, send, prepareBilling } = setup();
+    send.mockImplementation(async () => Response.json({}));
+    await dispatch({ operation: 'image.generate', model, body: {} }, context);
+    expect(prepareBilling.mock.calls[0]![0]).not.toHaveProperty('preSend');
+    const writeFence = vi.fn();
+    await dispatch({ operation: 'image.generate', model, body: {} }, { ...context, writeFence });
+    expect(prepareBilling.mock.calls[1]![0]).toMatchObject({ preSend: writeFence });
+    expect(writeFence).not.toHaveBeenCalled();
+  });
+
   it('does not retry after a lost submission response and bounds streamed bodies', async () => {
     const { context, dispatch, send } = setup();
     const request = { operation: 'image.generate', model, body: {} };

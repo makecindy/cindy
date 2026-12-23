@@ -265,6 +265,41 @@ describe("local journal persistence", () => {
     stop();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it("records native interruptions only during enabled diagnostics and detaches when stopped", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("EXPO_PUBLIC_CINDY_DIAGNOSTICS", "0");
+    const diagnostics = await import("./holdToTalkDiagnostics");
+    const subscribe = diagnostics.startHoldToTalkDiagnostics;
+    const remove = vi.fn();
+    const addListener = vi.fn((_name: string, _callback: (event: unknown) => void) => ({ remove }));
+    const spy = vi.spyOn(diagnostics, "startHoldToTalkDiagnostics").mockImplementation(() =>
+      subscribe(() => ({ holdInterruptionDiagnosticsSupported: true, addListener })),
+    );
+    const log = await import("./localDiagnostics");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      expect(addListener).not.toHaveBeenCalled();
+      await log.setDiagnosticsEnabled(true);
+      await log.setDiagnosticsEnabled(true);
+      expect(addListener).toHaveBeenCalledOnce();
+      const emit = addListener.mock.calls[0]![1];
+      emit({ source: "windowChanged", holdId: "1234ABCD" });
+      await log.setDiagnosticsEnabled(false);
+      expect(remove).toHaveBeenCalledOnce();
+      emit({ source: "gestureCancelled" });
+      await log.flushDiagnostics();
+      const batch = files.append.mock.calls.map(([value]) => value).join("");
+      expect(batch).toContain("windowChanged");
+      expect(batch).not.toContain("gestureCancelled");
+      await log.setDiagnosticsEnabled(true);
+      expect(addListener).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      spy.mockRestore();
+    }
+    expect(remove).toHaveBeenCalledTimes(2);
+  });
   it("pauses foreground-only loop sampling while the app is not active", async () => {
     vi.useFakeTimers();
     const log = await import("./localDiagnostics");
@@ -578,6 +613,7 @@ describe("local journal persistence", () => {
           at: crashAt,
           event: "native crash",
           fields: {
+            exitId: "exit:1:700",
             source: "exit_info",
             reason: "native_crash",
             status: 11,
@@ -596,6 +632,26 @@ describe("local journal persistence", () => {
       expect(clearNative).toHaveBeenCalledTimes(1);
     } finally {
       native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
+    }
+  });
+
+  it("retains distinct native exits with the same timestamp and reason", async () => {
+    const native = await import("./nativeCrashDiagnostics");
+    const timestampMs = Date.now() - 5000;
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () => JSON.stringify([1, 2, 2].map(pid => ({
+          id: `exit:${timestampMs}:${pid}`, pid, timestampMs, source: "exit_info", reason: "signaled", status: 9,
+        }))),
+      }),
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      expect((await log.diagnosticSnapshot()).map(item => item.fields.exitId)).toEqual([
+        `exit:${timestampMs}:1`, `exit:${timestampMs}:2`,
+      ]);
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null });
     }
   });
 

@@ -97,6 +97,76 @@ export function removeRelayHandover(file: string): void {
   fs.rmSync(file, { force: true });
 }
 
+export interface RelayHandoverWatcher {
+  close(): void;
+}
+
+export type RelayHandoverWatch = (directory: string, changed: (name: string | null) => void,
+  failed: () => void) => RelayHandoverWatcher;
+
+export interface RelayHandoverReturnOptions {
+  lockFree(): boolean;
+  watch?: RelayHandoverWatch;
+  later?(run: () => void, attempt: number): () => void;
+}
+
+const watchDirectory: RelayHandoverWatch = (directory, changed, failed) => {
+  const watcher = fs.watch(directory, (_event, name) => changed(name === null ? null : String(name)));
+  watcher.on('error', failed);
+  return watcher;
+};
+
+const LOCK_RETRY_MS = 25;
+const LOCK_RETRY_MAX_MS = 1_000;
+
+const retryLater = (run: () => void, attempt: number) => {
+  // real-wait: Host seals the record just before it releases the relay lock, and nothing signals the release itself
+  const timer = setTimeout(run, Math.min(LOCK_RETRY_MS * 2 ** Math.min(attempt, 6), LOCK_RETRY_MAX_MS));
+  timer.unref?.();
+  return () => clearTimeout(timer);
+};
+
+export function watchRelayHandoverReturn(file: string, handoverId: string, onReturned: () => void,
+  options: RelayHandoverReturnOptions): () => void {
+  const name = path.basename(file);
+  const later = options.later ?? retryLater;
+  let closed = false;
+  let watcher: RelayHandoverWatcher | null = null;
+  let cancelRetry: (() => void) | null = null;
+  let attempts = 0;
+  let failed = false;
+  const stop = () => {
+    if (closed) return;
+    closed = true;
+    cancelRetry?.();
+    cancelRetry = null;
+    if (!failed) watcher?.close();
+  };
+  const check = () => {
+    if (closed) return;
+    cancelRetry?.();
+    cancelRetry = null;
+    const read = readRelayHandover(file);
+    if (read.status !== 'record' || read.record.handoverId !== handoverId || read.record.phase !== 'returned') return;
+    if (!options.lockFree()) {
+      cancelRetry = later(check, attempts++);
+      return;
+    }
+    stop();
+    onReturned();
+  };
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  watcher = (options.watch ?? watchDirectory)(path.dirname(file), changed => {
+    if (!failed && (changed === null || changed === name)) check();
+  }, () => {
+    failed = true;
+    watcher?.close();
+    check();
+  });
+  check();
+  return stop;
+}
+
 export interface DesktopRelayHandoverPorts {
   file(): string;
   lockFile(): string;
@@ -122,14 +192,18 @@ export function createDesktopRelayHandover(ports: DesktopRelayHandoverPorts) {
     return record.phase === 'stopping' && (record.desktopInstance !== ports.instance || record.handoverId === resumeId);
   }
 
-  function admitStart(): void {
+  function admitStart(): () => void {
     const file = ports.file();
     const read = readRelayHandover(file);
-    if (read.status === 'none') return;
+    if (read.status === 'none') return () => {};
     if (read.status === 'record' && settledForDesktop(read.record, ports.owner())) {
-      removeRelayHandover(file);
-      resumeId = null;
-      return;
+      const admitted = read.record;
+      return () => {
+        const current = readRelayHandover(file);
+        if (current.status !== 'record' || current.record.handoverId !== admitted.handoverId || current.record.phase !== admitted.phase) return;
+        removeRelayHandover(file);
+        resumeId = null;
+      };
     }
     throw new RelayHandoverError('RELAY_HANDED_OVER', 'The local relay is handed over to Host');
   }
@@ -179,6 +253,12 @@ export function createDesktopRelayHandover(ports: DesktopRelayHandoverPorts) {
     return { status: 'record', handoverId: read.record.handoverId, phase: read.record.phase };
   }
 
+  function awaitingReturn(): string | null {
+    const read = readRelayHandover(ports.file());
+    if (read.status !== 'record' || read.record.owner !== ports.owner()) return null;
+    return read.record.phase === 'stopping' ? null : read.record.handoverId;
+  }
+
   function resume(handoverId: string): DesktopRelayResumeResult {
     const read = readRelayHandover(ports.file());
     if (read.status === 'none') {
@@ -193,7 +273,7 @@ export function createDesktopRelayHandover(ports: DesktopRelayHandoverPorts) {
     return 'resumed';
   }
 
-  return { admitStart, begin, status, resume };
+  return { admitStart, begin, status, awaitingReturn, resume };
 }
 
 export type DesktopRelayHandover = ReturnType<typeof createDesktopRelayHandover>;

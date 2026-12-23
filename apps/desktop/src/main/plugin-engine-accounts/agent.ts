@@ -58,8 +58,11 @@ function quotaReceiptModels(event: AgentEvent): string[] | undefined {
 function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease, model: string | undefined): AgentSessionHandle {
   let closing = false;
   let currentModel = model;
-  const stopModelUpdates = handle.onCapabilitiesChange?.(() => {
-    if (!closing) lease.updateRunningModel(handle.model ?? '');
+  if (handle.negotiatedCapabilities) lease.observeModels(handle.negotiatedCapabilities.availableModels);
+  const stopModelUpdates = handle.onCapabilitiesChange?.(capabilities => {
+    if (closing) return;
+    if (capabilities) lease.observeModels(capabilities.availableModels);
+    lease.updateRunningModel(handle.model ?? '');
   });
   return new Proxy(handle, {
     get(target, property) {

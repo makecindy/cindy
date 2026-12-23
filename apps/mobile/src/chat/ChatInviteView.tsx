@@ -1,5 +1,6 @@
 import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS } from '@cindy/maker-shared/botGroupChat';
 import { Text, TextInput } from '@/components/AppText';
 import { CompanionSheet } from '@/session/CompanionSheet';
 import { ContextSheetRow } from '@/session/ContextSheet';
@@ -36,7 +37,22 @@ export function ChatInviteView({ visible, title, model, input, validity, message
           <Text style={styles.note}>{model.preview.memberCount === undefined ? t('groupChat.invitation.countUnknown') : t('groupChat.memberCount', { count: model.preview.memberCount })}</Text>
         </View></View>
         <Text style={styles.centeredNote}>{(model.preview.publicAddress ? t('groupChat.invitation.publicGroup') : t('groupChat.invitation.invitedBy', { name: model.preview.inviterName ?? '' }))}</Text>
+        {model.preview.orgName ? <Text style={styles.centeredNote}>{model.preview.orgName}</Text> : null}
         {validity ? <Text style={styles.centeredNote}>{validity}</Text> : null}
+        {!model.preview.joined && model.preview.requiresApproval === true && !model.preview.pendingRequest ? (
+          <TextInput
+            accessibilityLabel={t('groupChat.invitation.noteLabel')}
+            placeholder={t('groupChat.invitation.notePlaceholder')}
+            placeholderTextColor={colors.textPlaceholder}
+            value={model.note}
+            onChangeText={model.setNote}
+            maxLength={BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS}
+            editable={model.phase !== 'joining'}
+            style={styles.field}
+            returnKeyType="done"
+            testID="chatInvite.requestNote"
+          />
+        ) : null}
       </> : null}
       {model.phase === 'reading' ? <ActivityIndicator accessibilityLabel={t('groupChat.invitation.loadingInvite')} color={colors.textSecondary} /> : null}
       {message ? <Text style={styles.note} accessibilityRole={model.error ? 'alert' : undefined} testID="chatInvite.message">{message}</Text> : null}

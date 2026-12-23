@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   StyleSheet,
   View,
@@ -52,8 +53,10 @@ import {
   ALL_INTERVAL_OPTION_MINUTES,
   buildValidatedAutomationWriteInput,
   createInitialAutomationFormState,
+  isAutomationFormDirty,
   parseClockParts,
   type AutomationCadencePreset,
+  type AutomationFormSnapshot,
   type AutomationHostTarget,
 } from './automationsModel';
 import { AutomationTimePickerDialog } from './AutomationTimePickerDialog';
@@ -276,6 +279,7 @@ export function AutomationFormSheet({
   );
 
   const [snap, setSnap] = useState<ContextSheetSnap>('full');
+  const [surfaceEpoch, setSurfaceEpoch] = useState(0);
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [draft, setDraft] = useState(() => createInitialAutomationFormState(initialSchedule).draft);
   const [cadence, setCadence] = useState(() => createInitialAutomationFormState(initialSchedule).cadence);
@@ -292,6 +296,7 @@ export function AutomationFormSheet({
   initialScheduleRef.current = initialSchedule;
   const initialDeviceIdRef = useRef(initialDeviceId);
   initialDeviceIdRef.current = initialDeviceId;
+  const initialFormRef = useRef<AutomationFormSnapshot | null>(null);
 
   const formSessionKey = visible
     ? mode === 'edit'
@@ -308,6 +313,7 @@ export function AutomationFormSheet({
     const currentInitialDeviceId = initialDeviceIdRef.current;
     setSnap('full');
     const initial = createInitialAutomationFormState(mode === 'edit' ? initialScheduleRef.current : null);
+    initialFormRef.current = initial;
     setDraft(initial.draft);
     setCadence(initial.cadence);
     setCadenceTouched(false);
@@ -465,17 +471,39 @@ export function AutomationFormSheet({
   );
   const submitDisabled = saving || !selectedDeviceId;
 
+  const requestClose = () => {
+    if (saving) return false;
+    if (!isAutomationFormDirty(initialFormRef.current, draft, cadence, cadenceTouched)) {
+      onClose();
+      return false;
+    }
+    Alert.alert(
+      t('automations.form.unsavedTitle'),
+      t('automations.form.unsavedBody'),
+      [
+        { text: t('automations.form.keepEditing'), style: 'cancel' },
+        { text: t('automations.form.discard'), style: 'destructive', onPress: onClose },
+      ],
+    );
+    return true;
+  };
+
+  const requestSwipeClose = () => {
+    if (requestClose()) setSurfaceEpoch((value) => value + 1);
+  };
+
   return (
     <>
     <SheetModal
       keyboardAvoiding
       visible={visible && !modelPickerOpen}
-      onRequestClose={saving ? () => undefined : onClose}
-      onBackdropPress={saving ? () => undefined : onClose}
+      onRequestClose={requestClose}
+      onBackdropPress={requestClose}
     >
       <SheetSurface
+        key={surfaceEpoch}
         title={t(mode === 'edit' ? 'automations.form.editTitle' : 'automations.form.createTitle')}
-        onClose={saving ? () => undefined : onClose}
+        onClose={requestSwipeClose}
         heights={heights}
         snap={snap}
         onSnapChange={setSnap}
@@ -489,7 +517,7 @@ export function AutomationFormSheet({
             disabled={saving}
             hitSlop={spacing.xs}
             onPress={() => {
-              if (!saving) onClose();
+              requestClose();
             }}
             style={({ pressed }) => [
               styles.headerCircleButton,

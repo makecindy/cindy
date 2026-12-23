@@ -30,6 +30,8 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
     epoch: string;
     sequence: number;
     fieldTap?: boolean;
+    active?: boolean;
+    text?: string;
     events?: Array<{ kind: string; code?: string; text?: string; down?: boolean }>;
   }> = [];
   const listeners: Record<string, (event: unknown) => void> = {};
@@ -686,6 +688,26 @@ describe("native media overlay", () => {
     await Promise.resolve();
     v.flush();
     expect(batches()).toHaveLength(1);
+  });
+
+  it("moves the cursor without rewriting the native video geometry until it changes", async () => {
+    const v = liveTouchViewer();
+    v.send({ type: "mode", mode: "pointer" });
+    await Promise.resolve();
+    expect(v.messages.filter((m) => m.type === "input").at(-1)?.events).toEqual([{ kind: "release" }]);
+    v.ack();
+    const videoWidth = vi.fn();
+    Object.defineProperty(v.elements.video.style, "width", { set: videoWidth });
+    const before = v.elements.cursor.style.left;
+    v.pointer("pointerdown", 1, 100, 300);
+    for (let x = 110; x <= 180; x += 2) v.pointer("pointermove", 1, x, 300);
+    await Promise.resolve();
+    expect(videoWidth).not.toHaveBeenCalled();
+    expect(v.elements.cursor.style.left).not.toBe(before);
+    expect(v.messages.filter((m) => m.type === "input").at(-1)?.events).toMatchObject([{ kind: "move" }]);
+    v.elements.stage.clientWidth = 320;
+    v.pointer("pointermove", 1, 190, 300);
+    expect(videoWidth).toHaveBeenCalledWith("320px");
   });
 
   it("skips unchanged native viewports during drag and resends geometry on resize and reconnect", () => {
@@ -1671,6 +1693,94 @@ describe("remote desktop viewport", () => {
       { kind: "key", code: "Enter", down: true },
       { kind: "key", code: "Enter", down: false },
     ]);
+  });
+  it("reports mobile IME composition preedit and clears it on end or blur", () => {
+    const v = viewer();
+    v.send({ type: "init", epoch: "ime", width: 1280, height: 800 });
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "keyboard", enabled: true });
+
+    v.keyboardInput("compositionstart", { data: "f" });
+    v.elements["keyboard-input"].value = "\u200bfang dong";
+    v.keyboardInput("compositionupdate", { data: "fang dong" });
+    v.keyboardInput("input", { isComposing: true });
+    v.elements["keyboard-input"].value = "\u200b房东";
+    v.keyboardInput("compositionend");
+
+    const compositions = v.messages
+      .filter((m) => m.type === "composition")
+      .map((m) => ({ active: m.active, text: m.text }));
+    expect(compositions).toEqual([
+      { active: true, text: "f" },
+      { active: true, text: "fang dong" },
+      { active: false, text: "" },
+    ]);
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "text", text: "房东" },
+    ]);
+
+    v.keyboardInput("compositionstart", { data: "ni" });
+    v.keyboardInput("blur");
+    expect(v.messages.filter((m) => m.type === "composition").at(-1)).toMatchObject({
+      active: false,
+      text: "",
+    });
+  });
+  it("forwards extended hardware keys and iPad macKeyboard CapsLock when host supports extendedKeys", () => {
+    const v = viewer();
+    v.send({
+      type: "init",
+      epoch: "hw",
+      width: 1280,
+      height: 800,
+      extendedKeys: true,
+      macKeyboard: true,
+    });
+    v.send({ type: "control", enabled: true });
+
+    v.key("keydown", "ShiftRight", "Shift");
+    v.key("keyup", "ShiftRight", "Shift");
+    v.flush();
+    v.ack();
+    v.key("keydown", "CapsLock", "CapsLock");
+    v.ack();
+    v.key("keyup", "CapsLock", "CapsLock");
+    v.ack();
+
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "key", code: "ShiftRight", down: true },
+      { kind: "key", code: "ShiftRight", down: false },
+      { kind: "key", code: "CapsLock", down: true },
+      { kind: "key", code: "CapsLock", down: false },
+      { kind: "key", code: "CapsLock", down: true },
+      { kind: "key", code: "CapsLock", down: false },
+    ]);
+  });
+  it("downgrades right modifiers and drops CapsLock on legacy hosts without extendedKeys", () => {
+    const v = viewer();
+    v.send({
+      type: "init",
+      epoch: "legacy-hw",
+      width: 1280,
+      height: 800,
+      extendedKeys: false,
+      macKeyboard: true,
+    });
+    v.send({ type: "control", enabled: true });
+
+    v.key("keydown", "ShiftRight", "Shift");
+    v.key("keyup", "ShiftRight", "Shift");
+    v.key("keydown", "CapsLock", "CapsLock");
+    v.key("keyup", "CapsLock", "CapsLock");
+    v.flush();
+
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "key", code: "ShiftLeft", down: true },
+      { kind: "key", code: "ShiftLeft", down: false },
+    ]);
+    expect(remoteDesktopViewerHtml("#fff", "#111")).toContain(
+      "#keyboard-input{position:absolute;left:50%;bottom:8px;transform:translateX(-50%)",
+    );
   });
   it.each([false, true])(
     "recognizes a small pinch with control=%s",
@@ -2941,6 +3051,73 @@ describe("remote desktop three-segment backdrop", () => {
     v.pointer("pointerup", 2, 250, 200);
     v.send({ type: "fit" });
     expect(v.elements.bg.style.display).toBe("none");
+  });
+
+  it("accepts only the current lease's screenshot in a protected viewer and preserves ordinary compatibility", () => {
+    const v = viewer(true);
+    const init = { type: "init", width: 1920, height: 1080 };
+    const image = v.elements.image as unknown as { onload: (() => void) | null; src?: string };
+    v.send({ ...init, epoch: "ordinary" });
+    const legacy = { type: "frame", jpeg: "b2xk" };
+    v.send(legacy);
+    image.onload!();
+    expect(v.messages).toContainEqual({ type: "framePresented", epoch: "ordinary" });
+    v.send({ ...init, epoch: "protected", privacyActive: true });
+    v.send({ type: "frame", epoch: "protected", jpeg: "bmV3" });
+    const loaded = image.onload!;
+    v.send({ ...legacy, epoch: "ordinary" });
+    v.send(legacy);
+    expect(image.onload).toBe(loaded);
+    expect(image.src).toBe("data:image/jpeg;base64,bmV3");
+    loaded();
+    expect(v.messages.filter((m) => m.type === "framePresented" && m.epoch === "protected"))
+      .toEqual([{ type: "framePresented", epoch: "protected" }]);
+  });
+
+  it("clears the protected screenshot when an ordinary session replaces it directly", () => {
+    const v = viewer(true);
+    const init = { type: "init", width: 1920, height: 1080, trickleIce: true };
+    v.send({ ...init, epoch: "protected", privacyActive: true });
+    v.send({ type: "frame", epoch: "protected", jpeg: "QUJD" });
+    const remove = vi.spyOn(v.elements.image, "removeAttribute");
+    v.send({ ...init, epoch: "ordinary" });
+    expect(remove).toHaveBeenCalledWith("src");
+    v.send({ type: "frame", epoch: "protected", jpeg: "QUJD" });
+    expect(v.elements.image).toHaveProperty("onload", null);
+  });
+
+  it("retires pending paints and ignores stale channel and stop events after a protected restart", () => {
+    const v = viewer(true);
+    const init = { type: "init", width: 1920, height: 1080, privacyActive: true, trickleIce: true };
+    const image = v.elements.image as unknown as { onload: (() => void) | null };
+    const channel = v.dataChannel as typeof v.dataChannel & { onclose: () => void };
+    const closed = () => v.messages.filter((m) => m.type === "channelClosed");
+    v.send({ ...init, epoch: "old" });
+    v.playVideo();
+    v.send({ type: "frame", epoch: "old", jpeg: "QUJD", displayRevision: 1 });
+    const stalePaint = image.onload!;
+    stalePaint();
+    v.frame();
+    const staleClose = channel.onclose;
+    staleClose();
+    expect(closed()).toEqual([{ type: "channelClosed", epoch: "old", attemptId: "1" }]);
+    expect(image.onload).toBeNull();
+    v.send({ type: "frame", epoch: "old", jpeg: "QUJD" });
+    expect(image.onload).toBeNull();
+    v.send({ ...init, epoch: "new" });
+    v.playVideo();
+    v.send({ type: "stop", epoch: "old" });
+    stalePaint();
+    staleClose();
+    v.videoFrame();
+    v.frame();
+    v.frame();
+    expect(v.messages.some((m) => m.type === "framePresented")).toBe(false);
+    expect(v.elements.video.style.display).toBe("block");
+    expect(closed()).toHaveLength(1);
+    channel.onclose();
+    expect(closed().at(-1)).toMatchObject({ epoch: "new" });
+    expect(v.elements.video.style.display).toBe("none");
   });
 
   it("confirms only the switched display screenshot that survives until paint", () => {

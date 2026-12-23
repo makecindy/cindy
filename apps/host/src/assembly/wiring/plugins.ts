@@ -7,9 +7,8 @@ import type { createSkillhubMarketFetcher } from '../../skills/skillhub-ipc-serv
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { tapWindowBroadcast } from '../../../../desktop/src/main/device-link/broadcast-tap.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.ts';
-import { readModelDisableOverrides } from '../../../../desktop/src/main/maker-host/model-disable-store.js';
 import { getNewTaskDraftSelection } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
-import { listPluginEngineViews } from '../../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { admitLocalPluginEngineSwitchTarget } from '../../../../desktop/src/main/maker-ipc/pluginEngineLocalAdmission.js';
 import { isCindyLearnSkillEnabled } from '../../../../desktop/src/main/skillhub/activationPreferences.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { resolveHostRegion } from '../../profile-path.mjs';
@@ -21,19 +20,46 @@ import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { PluginNativeUiDocument } from '../../plugins/pluginNativeUiCore.js';
 
-const pluginTransferSlots = new WeakMap<object, { current?: PluginTransferReader }>();
+type PluginTransferRole = 'publisher' | 'contribution';
+const pluginTransferSlots = new WeakMap<object, Map<PluginTransferRole, PluginTransferReader>>();
 
 function transferSlotFor(services: object) {
   let slot = pluginTransferSlots.get(services);
   if (!slot) {
-    slot = {};
+    slot = new Map();
     pluginTransferSlots.set(services, slot);
   }
   return slot;
 }
 
-export function setPluginTransferRoutes(services: object, transfers: PluginTransferReader | null): void {
-  transferSlotFor(services).current = transfers ?? undefined;
+export function setPluginTransferRoutes(
+  services: object, transfers: PluginTransferReader | null, role: PluginTransferRole = 'publisher',
+): void {
+  const slot = transferSlotFor(services);
+  if (transfers) slot.set(role, transfers);
+  else slot.delete(role);
+}
+
+const TRANSFER_METHOD_ROLES = {
+  'plugin.publisherStatus': 'publisher',
+  'plugin.contributionStatus': 'contribution',
+} as const satisfies Record<Parameters<PluginTransferReader['owns']>[0], PluginTransferRole>;
+
+export function pluginTransferRoutes(services: object): PluginTransferReader | undefined {
+  const slot = transferSlotFor(services);
+  if (slot.size === 0) return undefined;
+  const owner = (method: Parameters<PluginTransferReader['owns']>[0]) => {
+    const reader = slot.get(TRANSFER_METHOD_ROLES[method]);
+    return reader?.owns(method) ? reader : undefined;
+  };
+  return {
+    owns: method => Boolean(owner(method)),
+    readTransfer: (method, id, ctx) => (owner(method) ?? missingTransferOwner()).readTransfer(method, id, ctx),
+  };
+}
+
+function missingTransferOwner(): never {
+  throw new Error('No plugin transfer executor owns this method');
 }
 
 export interface PluginsServices extends Pick<SharedWiringServices,
@@ -97,7 +123,6 @@ export function createPluginUiSubscriber(s: PluginUiServices) {
 }
 
 export function wirePlugins(ports: PluginsServices) {
-  const transferSlot = transferSlotFor(ports);
   return {
     pluginLifecycleEnvironment: pluginLifecycleEnvironment(ports),
     canPublishSkillhub: ports.canPublishSkillhub,
@@ -110,7 +135,7 @@ export function wirePlugins(ports: PluginsServices) {
       isReady: () => ports.runtime.state === 'ready' && !!ports.agentGraph, isEnabled: isCindyLearnSkillEnabled,
       listProviders: ports.listProviders, readGateway: ports.currentGateway,
       readOwnerScopeKey: activeOwnerScopeKey, readDraft: getNewTaskDraftSelection,
-      listPluginEngines: listPluginEngineViews, readModelDisableOverrides,
+      admitPluginEngine: admitLocalPluginEngineSwitchTarget,
       market: ports.skillhubMarketFetch, pendingHandoff: ports.pendingHandoff, insertMessage: ports.insertSessionMessage,
       sessions: ports.sessionDraftPorts,
       recoverInstalls: owner => ports.recoverSkillInstalls?.(owner), broadcastWindow: tapWindowBroadcast,
@@ -127,7 +152,7 @@ export function wirePlugins(ports: PluginsServices) {
         return JSON.stringify([activeOwnerScopeKey(), ports.account.realm ?? resolveHostRegion(), user.id, user.orgId]);
       },
       get transfers() {
-        return transferSlot.current;
+        return pluginTransferRoutes(ports);
       },
     },
     getGhostsIpcService: () => ports.ghostsIpcService,

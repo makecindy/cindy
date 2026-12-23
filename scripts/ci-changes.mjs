@@ -107,6 +107,8 @@ export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/lib/userPreferences.types.ts",
 	"apps/desktop/src/renderer/features/cc-agent/lib/modelWindowConfirmation.ts",
 	"apps/desktop/src/renderer/features/cc-agent/__tests__/releasedRemoteWorktreeCreateParser.ts",
+	"apps/desktop/src/renderer/features/plugin/lib/ghostPluginViewModel.ts",
+	"apps/desktop/src/renderer/features/plugin/lib/pluginMarketPresentation.ts",
 	"apps/desktop/src/renderer/state/workerCreationPrefs.ts",
 	"apps/desktop/src/renderer/vendor/tapdb/**",
 	"apps/desktop/src/renderer/i18n/locales/**",
@@ -176,6 +178,9 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/host/scripts/host-package-inputs.ts",
 	"apps/host/scripts/host-package-launch.ts",
 	"apps/host/scripts/host-regression-durations.tsv",
+	"apps/host/scripts/host-shard-plan.ts",
+	"apps/host/scripts/host-windows-startup-mutex-tests.txt",
+	"apps/host/scripts/regression-durations.ts",
 	"apps/host/scripts/test-regressions.ts",
 	"apps/host/src/main.ts",
 	"apps/host/src/server.mjs",
@@ -204,6 +209,7 @@ const FULL_CI_PREFIXES = [
 ];
 
 const DEVICE_LINK_SMOKE_PACKAGES = new Set([
+	"packages/agent-net",
 	"packages/device-link",
 	"packages/device-link-protocol",
 	"packages/device-link-relay",

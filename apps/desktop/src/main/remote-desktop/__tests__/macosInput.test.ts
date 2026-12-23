@@ -30,6 +30,7 @@ it.skipIf(process.platform !== 'darwin')(
         'native qr detection passed',
         'native away input gate passed',
         'native privacy gesture guard passed',
+        'native viewer shortcut gate passed',
       ]);
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -59,6 +60,7 @@ it.skipIf(process.platform !== 'darwin')(
         ['--handoff-qr'],
         ['--privacy-input'],
         ['--away-guard'],
+        ['--away-guard', '--lock-signal'],
         ['--lock-keys'],
         ['--lock-screen'],
         ['--verify-owner', 'remove the privacy screen'],
