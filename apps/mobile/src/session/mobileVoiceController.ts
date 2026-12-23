@@ -119,6 +119,7 @@ type MobileVoiceControllerOptions = {
   onStateChanged?: (state: VoiceInputState) => void;
   onError?: (message: string) => void;
   onRetainedFailedAudio?: (audio: RetainedFailedVoiceAudio) => void;
+  onRefinementOverdue?: (refinedText: Promise<string | undefined>) => void;
   onReadyForStartCue?: () => void;
   onReadyForEndCue?: () => void;
   recordHistory?: (text: string) => string | null | void | Promise<string | null | void>;
@@ -585,6 +586,7 @@ export function createMobileVoiceControllerSession(
         }
         return applied;
       },
+      onRefinementOverdue: options.onRefinementOverdue,
       isRangeUserTouched(range) {
         if (range.userTouched || voiceInsertionTouched) return true;
         if (!voiceInsertion) return false;

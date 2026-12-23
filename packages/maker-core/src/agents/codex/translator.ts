@@ -796,6 +796,15 @@ export function isCodexModelUnavailableError(
   return hasModelRejection(message, status) || hasModelRejection(details, status);
 }
 
+export function codexErrorHttpStatus(info: CodexErrorInput['codexErrorInfo']): unknown {
+  const tag = codexErrorInfoTag(info);
+  const httpInfo = info && typeof info === 'object' &&
+    (tag === 'httpConnectionFailed' || tag === 'responseStreamConnectionFailed' ||
+      tag === 'responseStreamDisconnected' || tag === 'responseTooManyFailedAttempts')
+    ? Object.values(info)[0] as { httpStatusCode?: unknown } | undefined : undefined;
+  return httpInfo?.httpStatusCode;
+}
+
 export function classifyCodexError(
   error: CodexErrorInput | null | undefined,
   previousCompactionModelRejection?: CodexDownshiftModelRejection,
@@ -847,12 +856,7 @@ export function classifyCodexError(
     /\bauthentication_(?:error|failed)\b|\binvalid[\s_-]*api[\s_-]*key\b|\bapi key not valid\b/i.test(
       rawMessage,
     );
-  const info = error?.codexErrorInfo;
-  const httpInfo = info && typeof info === 'object' &&
-    (errorInfoTag === 'httpConnectionFailed' || errorInfoTag === 'responseStreamConnectionFailed' ||
-      errorInfoTag === 'responseStreamDisconnected' || errorInfoTag === 'responseTooManyFailedAttempts')
-    ? Object.values(info)[0] as { httpStatusCode?: unknown } | undefined : undefined;
-  const gatewayStatus = httpInfo?.httpStatusCode;
+  const gatewayStatus = codexErrorHttpStatus(error?.codexErrorInfo);
   const upstreamStatus = gatewayStatus === 502 || gatewayStatus === 503 || gatewayStatus === 504
     ? gatewayStatus : undefined;
   const safeMessage = redactSensitiveText(rawMessage);
