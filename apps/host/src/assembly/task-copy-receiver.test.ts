@@ -8,6 +8,7 @@ import JSZip from 'jszip';
 import { buildPeerAttachmentRef, TASK_MIGRATION_CHANNEL } from '@cindy/device-link';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createPeerAttachmentStore } from '../../../desktop/src/main/device-link/peerAttachmentStoreCore.js';
+import { loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../../desktop/src/main/localDb/client/DbTransport.js';
 import { buildPlainFile } from '../../../desktop/src/main/session-share/xdtshareCrypto.js';
@@ -36,7 +37,10 @@ function target(f: Fixture) {
     runDeviceLinkInvokeContext({ controllerDeviceId: peer, channel }, () => {
       const handler = captureTaskCopyReceiver(f.link) ?? assert.fail('receiver is not bound');
       return handler(request, admission);
-    }) as Promise<{ stage?: string; supported?: true; deviceId?: string; handoff?: { digest?: string } } & Record<string, unknown>>;
+    }) as Promise<{
+      stage?: string; supported?: true; deviceId?: string;
+      handoff?: { digest?: string; continuation?: 'pending' | 'accepted' };
+    } & Record<string, unknown>>;
   const request = { id: randomUUID(), sourceSessionId: 'original', action: 'cancel-receive' };
   const journal = migrationScope();
   const file = path.join(journal.root, 'receipts', request.id + '.json');
@@ -404,6 +408,145 @@ test('Host receiver delivers a journaled arrival continuation exactly once after
   assert.deepEqual({ permissionMode, planMode }, { permissionMode: 'acceptEdits', planMode: true });
   assert.deepEqual(await f.invoke(f.status), settled);
   assert.deepEqual(f.raw.prepare("SELECT role FROM messages WHERE client_id = ?").all(clientId), [{ role: 'user' }]);
+  assert.equal(sent.length, 1);
+});
+
+for (const revoke of ['disconnect', 'device', 'hold'] as const) {
+  test('Host receiver stops an arrival continuation before SQLite commit when revoked mid-enqueue (' + revoke + ') and allows an authorized retry on the same live queue', async t => {
+    const sent: string[] = [];
+    let live!: ReturnType<typeof createArrivalQueue>;
+    const f = await incomingCopy(t, { queue: (raw, lease) => {
+      live = createArrivalQueue(raw, sent, { profile: lease.profile, current: () => lease });
+      t.after(() => live.dispose());
+      return live;
+    } });
+    const manifest = await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move: { autoContinue: true } })));
+    assert.equal((await f.invoke({ ...f.receive, files: { ...f.files, manifest } })).stage, 'active');
+
+    const originalExec = f.client.exec.bind(f.client);
+    let intercepted = false;
+    f.client.exec = async (sql: string, params?: unknown[], preSend?: () => void) => {
+      if (!intercepted && sql.includes('agent_input_queue_snapshots')) {
+        intercepted = true;
+        if (revoke === 'disconnect') f.controller.abort();
+        if (revoke === 'device') f.session.epoch++;
+        if (revoke === 'hold') f.hold();
+      }
+      return originalExec(sql, params, preSend);
+    };
+
+    await assert.rejects(f.invoke(f.status));
+    assert.equal(intercepted, true);
+    const clientId = 'task-move-continue:' + f.request.id;
+    assert.equal(
+      f.raw.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get(f.request.id),
+      undefined,
+    );
+    assert.deepEqual(f.raw.prepare('SELECT role FROM messages WHERE client_id = ?').all(clientId), []);
+    assert.equal(sent.length, 0);
+    assert.equal(f.journal.readIncoming(f.request.id)!.move?.continued, undefined);
+    const projectionAfterAbort = live.projection(f.request.id);
+    assert.equal(projectionAfterAbort.pendingQueue.length, 0);
+    assert.equal(projectionAfterAbort.error, null);
+
+    f.state.held = false;
+    const retry = target(f);
+    const settled = await retry.invoke(f.status);
+    assert.equal(settled.handoff?.continuation, 'accepted');
+    await until(() => sent.length > 0, 'authorized arrival retry dispatch');
+    assert.equal(sent.length, 1);
+    assert.deepEqual(f.raw.prepare('SELECT role FROM messages WHERE client_id = ?').all(clientId), [{ role: 'user' }]);
+  });
+}
+
+test('Host receiver does not unarchive or enqueue an arrival continuation if the session is archived before enqueue reads it', async t => {
+  const sent: string[] = [];
+  let live!: ReturnType<typeof createArrivalQueue>;
+  const f = await incomingCopy(t, { queue: (raw, lease) => {
+    live = createArrivalQueue(raw, sent, { profile: lease.profile, current: () => lease });
+    t.after(() => live.dispose());
+    return live;
+  } });
+  const manifest = await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move: { autoContinue: true } })));
+  assert.equal((await f.invoke({ ...f.receive, files: { ...f.files, manifest } })).stage, 'active');
+
+  const originalEnqueue = live.enqueue.bind(live);
+  let archived = false;
+  live.enqueue = (async (...args: Parameters<typeof originalEnqueue>) => {
+    if (!archived) {
+      archived = true;
+      f.raw.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(f.request.id);
+    }
+    return originalEnqueue(...args);
+  }) as typeof live.enqueue;
+
+  const first = await f.invoke(f.status);
+  assert.equal(archived, true);
+  assert.equal(first.handoff?.continuation, 'pending');
+  assert.equal((f.raw.prepare('SELECT status FROM sessions WHERE id = ?').get(f.request.id) as { status: string }).status, 'archived');
+  assert.equal(sent.length, 0);
+  assert.equal(
+    f.raw.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get(f.request.id),
+    undefined,
+  );
+});
+
+test('Host receiver refuses to resume a restored arrival queue if revoked while restoring from SQLite', async t => {
+  const sent: string[] = [];
+  let restart!: () => Promise<void>;
+  let live!: ReturnType<typeof createArrivalQueue>;
+  let restoreGate: (() => Promise<void>) | undefined;
+  const f = await incomingCopy(t, { queue: (raw, lease) => {
+    const start = () => createArrivalQueue(raw, sent, { profile: lease.profile, current: () => lease }, {
+      loadQueueSnapshot: async (id, options) => {
+        const snapshot = await loadAgentInputQueueSnapshotState(id, options);
+        if (restoreGate) {
+          const gate = restoreGate;
+          restoreGate = undefined;
+          await gate();
+        }
+        return snapshot;
+      },
+    });
+    live = start();
+    restart = async () => { await live.dispose(); live = start(); };
+    t.after(() => live.dispose());
+    return new Proxy({}, { get: (_, key) => {
+      const value = Reflect.get(live, key);
+      return typeof value === 'function' ? value.bind(live) : value;
+    } });
+  } });
+  const manifest = await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move: { autoContinue: true } })));
+  assert.equal((await f.invoke({ ...f.receive, files: { ...f.files, manifest } })).stage, 'active');
+  const record = f.journal.readIncoming(f.request.id)!;
+  const busy = await live.maker.createSession({ id: f.request.id, agentKind: 'acp', workingDir: record.workingDir });
+  busy.running = true;
+  const enqueue = live.enqueue;
+  live.enqueue = (async (...args: Parameters<typeof enqueue>) => {
+    await enqueue(...args);
+    throw new Error('synthetic crash after queueing');
+  }) as typeof enqueue;
+  await assert.rejects(f.invoke(f.status), /synthetic crash/);
+  await restart();
+
+  const restoreEntered = Promise.withResolvers<void>();
+  const releaseRestore = Promise.withResolvers<void>();
+  restoreGate = async () => {
+    restoreEntered.resolve();
+    await releaseRestore.promise;
+  };
+  const pending = f.invoke(f.status);
+  await restoreEntered.promise;
+  f.session.epoch++;
+  releaseRestore.resolve();
+
+  await assert.rejects(pending);
+  assert.equal(sent.length, 0);
+  assert.equal(f.journal.readIncoming(f.request.id)!.move?.continued, undefined);
+
+  const settled = await target(f).invoke(f.status);
+  assert.equal(settled.handoff?.continuation, 'accepted');
+  await until(() => sent.length > 0, 'authorized resumed arrival dispatch');
   assert.equal(sent.length, 1);
 });
 
