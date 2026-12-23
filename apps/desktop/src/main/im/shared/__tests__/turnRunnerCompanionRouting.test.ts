@@ -17,7 +17,7 @@ import { isIMessageSteeringEnabled } from '../../imessage/steering';
 import { findImQuestionReply } from '../questionPresentation';
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
 import { awaitBotPermissionDispatch, withBotPermissionChangeForBot } from '../../../maker-ipc/botPermissionDispatch';
-import { readFeishuReplyFileScope, readChannelToolScope, type IMessageToolScope } from '../channelToolScope';
+import { readFeishuReplyFileScope, readChannelToolScope, type FeishuToolScope, type IMessageToolScope } from '../channelToolScope';
 import type { ChannelIM } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
@@ -668,6 +668,23 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect.soft(mocks.persistUserMessage.mock.lastCall?.[0].source).toEqual(source);
     await runner.runAgentTurn({ ...args, attachments: [], userMessageId: 'om_delegate', prePersistedUserMessage: early! });
     expect(mocks.persistUserMessage.mock.lastCall?.[0]).toMatchObject({ existingClientId: 'client-1', source });
+  });
+
+  it.each([true, false])('rejects an owner reply when the Feishu scope denies ownership (requester=%s)', async requesterIsOwner => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards,
+      { companion: companion as unknown as ImCompanionRouteDeps });
+    const result = await runner.dispatchAgentTurn({
+      queueMode: 'external', beforeProviderStart: async () => {}, botContextId: BOT_CONTEXT, userId: OWNER, userMessageId: 'om_scope',
+      text: 'delegate', attachments: [], requesterIsOwner,
+      ownerReply: Object.assign(() => true, { bindingTag: 'inbound-generation' }),
+      channelToolScope: {
+        channel: 'feishu', botId: BOT_CONTEXT, laneUserId: OWNER, chatId: 'oc_dm', threadId: '',
+        im: mocks.im as unknown as FeishuToolScope['im'], requesterIsOwner: false,
+        companion: true, chatKind: 'direct', triggerMessageId: 'om_scope',
+      },
+    });
+    expect(result).toEqual({ kind: 'rejected', reason: 'aborted' });
+    expect(mocks.persistUserMessage).not.toHaveBeenCalled();
   });
 
   it.each(['feishu', 'lark'])('does not refresh an early %s authorization when acceptance follows a rebind', async im => {

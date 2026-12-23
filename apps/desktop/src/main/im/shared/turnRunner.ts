@@ -1014,12 +1014,14 @@ export function createTurnRunner(
   }
 
   function ownerReplyFor(args: Pick<ImRunAgentTurnArgs, 'requesterIsOwner' | 'notificationSessionId' |
-    'scopeKey' | 'userId' | 'botContextId' | 'ownerReply' | 'prePersistedUserMessage'>): OwnerReplyGuard | undefined {
-    if (channel !== 'feishu' || args.requesterIsOwner !== true || args.notificationSessionId ||
+    'scopeKey' | 'userId' | 'botContextId' | 'ownerReply' | 'prePersistedUserMessage' | 'channelToolScope'>): OwnerReplyGuard | undefined {
+    if (channel !== 'feishu' || args.notificationSessionId ||
         args.scopeKey?.startsWith('feishu-topic:') || decodeFeishuLaneUserId(args.userId)) return;
-    if (args.ownerReply) return args.ownerReply;
     const early = args.prePersistedUserMessage;
-    if (!early?.feishuBindingTag && adapter.companionLane?.(args.userId, args.scopeKey)?.kind !== 'owner-dm') return;
+    if (!args.ownerReply && !early?.feishuBindingTag &&
+        (args.requesterIsOwner !== true || adapter.companionLane?.(args.userId, args.scopeKey)?.kind !== 'owner-dm')) return;
+    if (args.requesterIsOwner !== true || (args.channelToolScope && !args.channelToolScope.requesterIsOwner)) return () => false;
+    if (args.ownerReply) return args.ownerReply;
     return adapter.captureOwnerReply?.(args.botContextId, args.userId, early ? early.feishuBindingTag ?? null : undefined);
   }
 
@@ -1708,9 +1710,10 @@ export function createTurnRunner(
       replyContext: args.replyContext,
     });
     const item: QueuedSend = {
+      ...feishuDirectReplySourceFor(target, args, preWire.bindingTag),
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
-      ...directReplySourceFor(target, botContextId, userId, args.requesterIsOwner, preWire.bindingTag),
+      ...directReplySourceFor(target, botContextId, userId, args.requesterIsOwner),
       ...(args.messageOrigin ? { messageOrigin: args.messageOrigin } : {}),
       ...(autoReviewReferences ? { autoReviewReferences } : {}),
       turn,
@@ -1849,19 +1852,24 @@ export function createTurnRunner(
     }
   }
 
+  function feishuDirectReplySourceFor(
+    target: RouteTarget,
+    { botContextId, userId }: Pick<ImRunAgentTurnArgs, 'botContextId' | 'userId'>,
+    bindingTag: string | undefined,
+  ): Pick<ImMessageSource, 'feishuDirectReply'> {
+    if (!bindingTag || target.botOwned?.lane !== 'canonical') return {};
+    return { feishuDirectReply: { botContextId, companionId: target.botOwned.botId, userId, bindingTag } };
+  }
+
   function directReplySourceFor(
     target: RouteTarget,
     botContextId: string,
     userId: string,
     requesterIsOwner: boolean | undefined,
-    bindingTag: string | undefined,
-  ): Pick<ImMessageSource, 'wecomDirectReply' | 'telegramDirectReply' | 'feishuDirectReply'> {
+  ): Pick<ImMessageSource, 'wecomDirectReply' | 'telegramDirectReply'> {
     if (target.botOwned?.lane !== 'canonical' || requesterIsOwner !== true) return {};
     if (channel === 'wecom') {
       return { wecomDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
-    }
-    if (channel === 'feishu' && bindingTag) {
-      return { feishuDirectReply: { botContextId, companionId: target.botOwned.botId, userId, bindingTag } };
     }
     if (channel === 'telegram') {
       return { telegramDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
@@ -6361,7 +6369,8 @@ export function createTurnRunner(
           {},
           args.messageOrigin,
         ),
-        ...directReplySourceFor(target, args.botContextId, args.userId, args.requesterIsOwner, ownerReply?.bindingTag),
+        ...feishuDirectReplySourceFor(target, args, ownerReply?.bindingTag),
+        ...directReplySourceFor(target, args.botContextId, args.userId, args.requesterIsOwner),
       },
       ...(args.requesterIsOwner === true ? { autoReviewOwnerTurn: true } : {}),
       ...(args.attachments ? { attachments: args.attachments } : {}),
