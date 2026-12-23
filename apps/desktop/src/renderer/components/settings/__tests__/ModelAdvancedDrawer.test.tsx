@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({
   reset: vi.fn(async () => {}),
   target: vi.fn(),
   imageTarget: vi.fn(),
-  imageSet: vi.fn(async (): Promise<boolean> => true),
+  imageWriteTarget: vi.fn(),
+  imageSet: vi.fn(async (_value: boolean | null, _owner: unknown): Promise<boolean> => true),
   imageValue: null as boolean | null,
   imageMixed: false,
   limit: null as number | null,
@@ -37,7 +38,11 @@ vi.mock('@/hooks/useModelContextLimit', () => ({
 vi.mock('@/hooks/useModelImageInputOverride', () => ({
   useModelImageInputOverride: (target: unknown) => {
     mocks.imageTarget(target);
-    return { value: mocks.imageValue, mixed: mocks.imageMixed, loading: false, error: false, setValue: mocks.imageSet };
+    return { value: mocks.imageValue, mixed: mocks.imageMixed, loading: false, error: false,
+      setValue: (value: boolean | null, owner: unknown) => {
+        mocks.imageWriteTarget(target, value);
+        return mocks.imageSet(value, owner);
+      } };
   },
 }));
 vi.mock('@/state/modelVisibilityPrefs', () => ({
@@ -1552,4 +1557,101 @@ it('does not label an unverified working default as the upstream capacity', () =
   expect(screen.getByText('settings.providers.models.advanced.catalogMissing')).toBeTruthy();
   fireEvent.blur(input);
   expect(mocks.setLimit).toHaveBeenLastCalledWith(1_000_000);
+});
+
+/** Exercise persisted config and local overrides through both editors on the same row. */
+function mediaEditor(config: Parameters<typeof buildUserProvider>[0]) {
+  const source = { ...buildUserProvider(config), connected: true } as ProviderView;
+  const id = 'shared';
+  return <ModelAdvancedDrawer provider={source} row={{ id, name: 'Shared', avail: ['pi', 'codex'],
+    byAgent: { pi: source.models.pi![0], codex: source.models.codex![0] } }}
+    open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+    disabled={false} paymentRequired={false} />;
+}
+
+function sharedMediaConfig(): Parameters<typeof buildUserProvider>[0] {
+  return { id: 'relay', name: 'Relay', runtimes: {
+    pi: { baseUrl: 'https://chat.example.invalid/v1', models: [
+      { id: 'shared', name: 'Shared', mode: 'chat', supportsImageInput: true },
+    ] },
+    codex: { baseUrl: 'https://images.example.invalid/v1', wireProtocol: 'openai-responses',
+      imageApi: 'openai-images', models: [{ id: 'shared', name: 'Shared', mode: 'image_generation',
+        modalities: { input: ['text', 'image'], output: ['image'] }, supportsImageInput: true }] },
+  } };
+}
+
+it('updates the media route override when the shared input declaration changes', async () => {
+  const previous = window.electronAPI;
+  const update = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    updateCustomProvider: update, listProviders: vi.fn(async () => ({ providers: [buildUserProvider(
+      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+    )] })),
+  } } });
+  try {
+    const view = render(mediaEditor(sharedMediaConfig()));
+    const capability = screen.getByRole('button', { name: 'settings.providers.models.advanced.imageCapability.label' });
+    fireEvent.keyDown(capability, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.edit' }));
+    await waitFor(() => expect(mocks.imageSet).toHaveBeenLastCalledWith(true, expect.anything()));
+    const edited = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+    mocks.imageValue = true;
+    view.rerender(mediaEditor(edited));
+    const input = screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
+    await waitFor(() => expect((input as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: 'settings.providers.models.advanced.unsupported' }));
+    await waitFor(() => expect(mocks.imageWriteTarget).toHaveBeenLastCalledWith({
+      providerId: 'relay', agent: 'pi', modelId: 'shared',
+      relatedTargets: [{ providerId: 'relay', agent: 'codex', modelId: 'shared' }],
+    }, false));
+    const saved = update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0];
+    expect(saved.runtimes.pi!.models[0]!.supportsImageInput).toBe(false);
+    expect(saved.runtimes.codex!.models[0]!.supportsImageInput).toBe(false);
+  } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+});
+
+it('preserves an independent input choice when returning media capability to the catalog', async () => {
+  const previous = window.electronAPI;
+  const update = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    updateCustomProvider: update, listProviders: vi.fn(async () => ({ providers: [buildUserProvider(
+      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+    )] })),
+  } } });
+  try {
+    mocks.imageValue = true;
+    const view = render(mediaEditor(sharedMediaConfig()));
+    const chooseCapability = async (choice: string) => {
+      const trigger = screen.getByRole('button', { name: 'settings.providers.models.advanced.imageCapability.label' });
+      await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.' + choice }));
+    };
+    const chooseInput = async (choice: string) => {
+      const trigger = screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
+      await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+      fireEvent.click(await screen.findByRole('option', { name: 'settings.providers.models.advanced.' + choice }));
+    };
+    const showSaved = async (count: number, value: boolean | null) => {
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(count));
+      await waitFor(() => expect(mocks.imageSet).toHaveBeenCalledTimes(count));
+      mocks.imageValue = value;
+      view.rerender(mediaEditor(update.mock.calls[count - 1]![0] as Parameters<typeof buildUserProvider>[0]));
+    };
+    await chooseCapability('generate');
+    await showSaved(1, false);
+    await chooseInput('undeclared');
+    await showSaved(2, null);
+    await chooseInput('unsupported');
+    await showSaved(3, false);
+    await chooseCapability('default');
+    await showSaved(4, false);
+    const restored = (update.mock.calls[3]![0] as Parameters<typeof buildUserProvider>[0]).runtimes.codex!.models[0]!;
+    expect(restored.supportsImageInput).toBe(false);
+    expect(mocks.imageWriteTarget).toHaveBeenLastCalledWith({
+      providerId: 'relay', agent: 'codex', modelId: 'shared', relatedTargets: [],
+    }, false);
+  } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
 });
