@@ -105,6 +105,7 @@ import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_INTERRUPTED_CONTINUATION,
   isAttachmentOnlyContent,
+  isUntrustedInputSource,
   readAutoReviewUserText,
 } from './autoReviewUserIntent.js';
 import type { createMessage as createDbMessage } from '../localDb/ipc/messages.js';
@@ -233,8 +234,7 @@ function queuedAutoReviewText(item: AgentInputQueuedMessage): string {
 }
 
 function hasVerifiedAutoReviewInput(item: AgentInputQueuedMessage): boolean {
-  return !item.sharedTaskAuthor && !item.sourcePlugin && !item.feishuGuestScope
-    && !item.peerInbox && !item.channelGuestInput && !item.botTaskCoordination
+  return !isUntrustedInputSource(item)
     && typeof item.autoReviewUserText === 'string'
     && (item.autoReviewUserText.trim().length > 0 || isAttachmentOnlyContent(item.persistedContent));
 }
@@ -3216,6 +3216,7 @@ export class AgentInputCoordinator {
         ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
         ...(item.feishuGuestScope ? { feishuGuestScope: item.feishuGuestScope } : {}),
         ...(item.peerInbox ? { peerInbox: item.peerInbox } : {}),
+        ...(item.botTaskCoordination ? { botTaskCoordination: item.botTaskCoordination } : {}),
         ...(item.channelGuestInput ? { channelGuestInput: item.channelGuestInput } : {}),
         [ASYNC_QUESTION_ANSWER]: item.clientId.startsWith('question-reply:') ? true : undefined,
         [AUTO_REVIEW_SOURCE_CONTENT]: queuedAutoReviewText(item),

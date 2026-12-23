@@ -8293,6 +8293,25 @@ describe('session-agent-switch handoff injection', () => {
     });
   });
 
+  it.each([['sourcePlugin', { sourcePlugin: { pluginId: 'plugin' } }], ['botTaskCoordination', { botTaskCoordination: { id: 'task' } }]])(
+    'does not extend earlier instructions to a verified-text attachment from %s', async (_name, source) => {
+      const { deps, session } = createDeps({ readAutoReviewHistory: async () => [{
+        clientId: 'earlier', role: 'user', content: 'Deploy now.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Deploy now.' },
+      }] });
+      await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', { type: 'user', content: [{ type: 'image', path: '/new.png' }] }, undefined, {
+        [AUTO_REVIEW_SOURCE_CONTENT]: 'Send this.',
+        persistUserMessage: {
+          clientId: 'current', content: JSON.stringify({ text: 'Send this.', images: [{ url: 'cindy-media://blobs/new.png' }] }),
+          [AUTO_REVIEW_SOURCE_CONTENT]: 'Send this.', ...source,
+        } as never,
+      });
+      const intent = vi.mocked(session.send).mock.lastCall?.[1]?.[AUTO_REVIEW_USER_INTENT];
+      expect(JSON.stringify(intent)).not.toContain('Deploy now.');
+      expect(typeof intent === 'string' ? intent : intent?.currentUserMessage).toBe('Send this.');
+    },
+  );
+
   it.each(['', 'Send this.'])('does not extend earlier instructions to an unverified attachment with caption %j', async (caption) => {
     const { deps, session } = createDeps({ readAutoReviewHistory: async () => [{
       clientId: 'earlier', role: 'user', content: 'Deploy now.',

@@ -497,15 +497,16 @@ export function createAutoReviewIntentProjection() {
     });
   }
 
-  function isUntrustedAttachmentSource(meta: Record<string, unknown> | null | undefined): boolean {
-    return isThirdPartyMeta(meta) || Boolean(meta?.peerInbox || meta?.botTaskCoordination);
+  function isUntrustedSource(source: object | null | undefined): boolean {
+    const record = source as Record<string, unknown> | null | undefined;
+    return isThirdPartyMeta(record) || Boolean(record?.peerInbox || record?.botTaskCoordination);
   }
 
   function isThirdPartyAttachment(message: AutoReviewHistoryMessage): boolean {
     const receipt = message.agentMeta?.autoReviewUserText;
     return (
       message.role === "user" &&
-      isUntrustedAttachmentSource(message.agentMeta) &&
+      isUntrustedSource(message.agentMeta) &&
       !(typeof receipt === "string" && message.content === receipt) &&
       readAutoReviewUserText(message.content) === null
     );
@@ -515,7 +516,7 @@ export function createAutoReviewIntentProjection() {
     const receipt = message.agentMeta?.autoReviewUserText;
     return (
       message.role === "user" &&
-      !isUntrustedAttachmentSource(message.agentMeta) &&
+      !isUntrustedSource(message.agentMeta) &&
       typeof receipt === "string" &&
       !receipt.trim() &&
       ["turn", "steer"].includes(String(message.agentMeta?.delivery)) &&
@@ -889,6 +890,7 @@ export function createAutoReviewIntentProjection() {
     isAttachmentOnlyContent,
     isAttachmentOnlyMessage,
     isThirdPartyAttachment,
+    isUntrustedSource,
     verifiedOwnerRequestText,
     restore: restoreAutoReviewUserIntent,
     ambiguousAnswers,

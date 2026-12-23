@@ -278,6 +278,19 @@ describe('restored Auto authorization', () => {
     }
   });
 
+  it.each([['peerInbox', { peerInbox: {} }], ['botTaskCoordination', { botTaskCoordination: {} }]])(
+    'does not inherit an interrupted owner grant for a %s attachment', async (_name, source) => {
+      const owner = user('Send the draft to Ana.');
+      const history = { messages: [owner], complete: true, latestTurnStart: owner, activeTurnInterrupted: true };
+      const intent = await restoreAutoReviewSteerIntent(
+        [{ type: 'text', text: 'inspect' }, { type: 'image', path: '/new.png' }],
+        { [AUTO_REVIEW_SOURCE_CONTENT]: 'inspect', ...source }, async () => history,
+      );
+      expect(JSON.stringify(intent)).not.toContain('Send the draft to Ana.');
+      expect(JSON.stringify(intent)).toContain('inspect');
+    },
+  );
+
   it('agrees between replay, live restoration and review for attachment-only messages', () => {
     const attachment = (clientId: string, createdAt: number, text = '', receipt: unknown = '') => ({
       clientId, role: 'user', createdAt, content: JSON.stringify({ text, files: [{ name: 'new.pdf' }] }),
