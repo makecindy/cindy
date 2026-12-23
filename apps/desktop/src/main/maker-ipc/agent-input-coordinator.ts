@@ -112,7 +112,7 @@ import type { touchUserSendInDb } from '../localDb/ipc/sessions.js';
 import { isQueueEditConfirmation, sameEditDocument, type QueueEditConfirmation, type QueueEditHandle, type QueueEditHolder } from './queueEditConfirmation.js';
 import type { AgentInputQueueSnapshotItem, AgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
 import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
-import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '../maker-host/send-outcome.js';
+import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION, TOOLS_DISABLED_UNSUPPORTED } from '../maker-host/send-outcome.js';
 import {
   runCodexAccountReadRetry, codexAccountReadRetryIdentities, type CodexAccountReadRetryIdentity,
 } from '../subscription-accounts/accountServiceError.js';
@@ -7827,6 +7827,33 @@ export class AgentInputCoordinator {
       else this.discardQueuedMessage(sessionId, item);
       this.emit(sessionId);
       this.scheduleDrain(sessionId, 'runtime-plugin-skipped');
+      this.deps.onQueueEmptied?.(sessionId);
+      return;
+    }
+    if (
+      !active.persisted
+      && result.kind === 'host-send'
+      && result[TOOLS_DISABLED_UNSUPPORTED] === true
+      && item.toolsDisabled === true
+      && item.origin?.kind === 'orca'
+      && item.origin.followUpEvent === true
+      && !item.orcaReportDelivery
+    ) {
+      latest.activeTurn = null;
+      latest.pendingQueue = latest.pendingQueue.filter(q => q.clientId !== item.clientId);
+      this.clearCredentialSwitchWait(latest);
+      if (latest.remoteStartupLease?.clientId === item.clientId) {
+        this.cancelRemoteStartupLease(latest, { clearProjection: true });
+      }
+      log.warn('discarded orca follow-up event; target runtime cannot enforce a tool-free turn', {
+        sessionId,
+        clientId: item.clientId,
+        ...sendFailureLogFields(result),
+      });
+      this.notifyRejectedUserTurn(sessionId, item);
+      this.discardQueuedMessage(sessionId, item);
+      this.emit(sessionId);
+      this.scheduleDrain(sessionId, 'orca-follow-up-tool-free-unsupported');
       this.deps.onQueueEmptied?.(sessionId);
       return;
     }

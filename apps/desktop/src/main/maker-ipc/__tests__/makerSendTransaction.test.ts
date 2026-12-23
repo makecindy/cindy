@@ -53,7 +53,9 @@ import {
   createConsoleLogger,
   type AcpLineTransport,
   AcpActionRequiredError,
+  ToolFreeTurnUnsupportedError,
   TurnDispatchUnconfirmedError,
+  TurnPermissionPolicyUnsupportedError,
   AgentStartupStoppedError,
   CodexResumePreparationBlockedError,
   PI_CACHE_RECOVERY_EXPECTATION,
@@ -120,6 +122,7 @@ import {
 } from '../makerSendTransaction';
 import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
+import { TOOLS_DISABLED_UNSUPPORTED } from '../../maker-host/send-outcome.js';
 import { isSharedGuestMemoryBlocked } from '../../maker-host/sharedGuestMemoryGuard.js';
 import { isSharedGuestTurnActive } from '../../maker-host/sharedGuestTurnRegistry.js';
 import path from 'node:path';
@@ -3794,8 +3797,65 @@ describe('maker SEND transaction', () => {
       startup === 'cold' ? { agentKind: 'acp', model: 'fixture', workingDir: session.workDir } : undefined,
       { toolsDisabled: true });
     expect(result).toMatchObject({ accepted: false, outcome: { code: 'SEND_FAILED', message: expect.stringContaining('tool-free turn') } });
+    expect(result.outcome.kind === 'host-send' && result.outcome[TOOLS_DISABLED_UNSUPPORTED]).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(result.outcome, TOOLS_DISABLED_UNSUPPORTED)?.enumerable).toBe(false);
     expect(session.send).not.toHaveBeenCalled();
     expect(deps.createDbMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['claude-code', 'Host text-only turns require a local Claude runtime with execution hooks.'],
+    ['codex', 'Host text-only turns require an active Codex request policy proxy.'],
+    ['pi', 'Pi text-only input policy is unavailable.'],
+  ] as const)('converts pre-accept ToolFreeTurnUnsupportedError from %s into a marked SEND_FAILED outcome', async (agentKind, message) => {
+    const { deps, session } = createDeps();
+    Object.assign(session, { agentKind });
+    session.send = vi.fn(async () => {
+      throw new ToolFreeTurnUnsupportedError(agentKind, message);
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted(
+      session.id,
+      'Follow-up event',
+      undefined,
+      { toolsDisabled: true },
+    );
+    expect(result).toMatchObject({ accepted: false, outcome: { kind: 'host-send', code: 'SEND_FAILED', message } });
+    expect(result.outcome.kind === 'host-send' && result.outcome[TOOLS_DISABLED_UNSUPPORTED]).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(result.outcome, TOOLS_DISABLED_UNSUPPORTED)?.enumerable).toBe(false);
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not convert TurnPermissionPolicyUnsupportedError or post-persist ToolFreeTurnUnsupportedError into a marked SEND_FAILED outcome', async () => {
+    const { deps: policyDeps, session: policySession } = createDeps();
+    policySession.send = vi.fn(async () => {
+      throw new TurnPermissionPolicyUnsupportedError('claude-code', 'bypassPermissions');
+    });
+    await expect(
+      createMakerSendTransaction(policyDeps).sendToAgentAccepted(
+        policySession.id,
+        'Guest input',
+        undefined,
+        { toolsDisabled: true },
+      ),
+    ).rejects.toBeInstanceOf(TurnPermissionPolicyUnsupportedError);
+
+    const { deps: persistedDeps, session: persistedSession } = createDeps();
+    persistedSession.send = vi.fn(async (_message, opts?: SessionSendOptions) => {
+      await opts?.onAccepted?.();
+      throw new ToolFreeTurnUnsupportedError('codex', 'Host text-only turns require an active Codex request policy proxy.');
+    });
+    await expect(
+      createMakerSendTransaction(persistedDeps).sendToAgentAccepted(
+        persistedSession.id,
+        'Follow-up event',
+        undefined,
+        {
+          toolsDisabled: true,
+          persistUserMessage: { clientId: 'follow-up-persisted', content: 'Follow-up event' },
+        },
+      ),
+    ).rejects.toBeInstanceOf(ToolFreeTurnUnsupportedError);
+    expect(persistedDeps.createDbMessage).toHaveBeenCalledOnce();
   });
 
   it('does not preserve Desktop package authority across queued attachments', async () => {

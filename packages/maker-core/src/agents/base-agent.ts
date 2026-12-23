@@ -1499,6 +1499,18 @@ export class TurnPermissionPolicyUnsupportedError extends Error {
   }
 }
 
+export class ToolFreeTurnUnsupportedError extends Error {
+  readonly code = 'TOOL_FREE_TURN_UNSUPPORTED';
+
+  constructor(
+    readonly agentKind: EngineKind,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ToolFreeTurnUnsupportedError';
+  }
+}
+
 export interface BackgroundTaskSnapshot {
   taskId: string;
   taskType?: string;

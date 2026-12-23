@@ -36,6 +36,7 @@ import {
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
   codexThreadStartupRejection,
+  ToolFreeTurnUnsupportedError,
   TurnDispatchRejectedError,
   TurnDispatchUnconfirmedError,
   PI_CACHE_RECOVERY_EXPECTATION,
@@ -76,7 +77,7 @@ import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnostic
 
 import {
   createHostSendFailure,
-  HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION,
+  HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION, TOOLS_DISABLED_UNSUPPORTED,
   type DesktopMakerSendResult,
   toCompatibleMakerSendResult,
   toDesktopSessionDispatchOutcome,
@@ -824,6 +825,12 @@ export function containsManagedAttachment(value: unknown): boolean {
 
 function supersededAcpRetry() {
   return toCompatibleMakerSendResult(createHostSendFailure('LAZY_CREATE_FAILED', 'Session route changed before ACP startup retry'));
+}
+
+function createToolFreeTurnUnsupportedFailure(message: string) {
+  const outcome = createHostSendFailure('SEND_FAILED', message);
+  Object.defineProperty(outcome, TOOLS_DISABLED_UNSUPPORTED, { value: true });
+  return outcome;
 }
 
 function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED') {
@@ -1803,7 +1810,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       if (requestedSendOpts.toolsDisabled && sess.agentKind === 'acp'
         && sess.capabilities?.turnPermissionPolicy?.supported.supported !== true) {
-        return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', 'The ACP engine cannot enforce a tool-free turn.'));
+        return toCompatibleMakerSendResult(
+          createToolFreeTurnUnsupportedFailure('The ACP engine cannot enforce a tool-free turn.'),
+        );
       }
       if (
         requestedSendOpts.ackInterruptedTurnOnDispatch !== undefined &&
@@ -3087,6 +3096,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           else if (deps.isSessionRunningError(err)) {
             throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
           }
+        } else if (
+          !userMessagePersisted && !providerDispatchStarted && !sendAccepted
+          && requestedSendOpts.toolsDisabled === true
+          && err instanceof ToolFreeTurnUnsupportedError
+        ) {
+          completion = {
+            result: toCompatibleMakerSendResult(createToolFreeTurnUnsupportedFailure(err.message)),
+          };
         } else if (deps.isSessionRunningError(err)) {
           throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
         }
