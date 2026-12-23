@@ -1714,6 +1714,265 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
+  it('does not hard-deny destructive actions on verified owner IM turns', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    mocks.checkDestructiveToolCall.mockImplementation((toolName, input) =>
+      toolName === 'bash' &&
+      input &&
+      typeof input.command === 'string' &&
+      /\brm\b/.test(input.command)
+        ? { destructive: true, reason: 'shell command contains `rm`' }
+        : { destructive: false },
+    );
+    const handleTextInteraction = vi.fn(
+      async () =>
+        ({
+          kind: 'permission',
+          behavior: 'allow',
+        }) as const,
+    );
+    const channelAdapter: ImChannelAdapter = {
+      ...fakeAdapter,
+      channel: 'wechat',
+      output: {
+        kind: 'chunked-text',
+        im: mocks.feishuIm as unknown as ChannelIM,
+        commitFinal: vi.fn(async () => undefined),
+      },
+      handleTextInteraction,
+    };
+    const localRunner = createTurnRunner(channelAdapter, fakeRepo, fakeCards);
+    try {
+      await localRunner.runAgentTurn({
+        botContextId: 'cli_test_bot',
+        userId: 'ou_owner',
+        userMessageId: 'msg-owner-no-hard-deny',
+        text: 'clean generated output',
+        attachments: [],
+        requesterIsOwner: true,
+      });
+
+      const decision = await h.dispatchInteraction({
+        kind: 'permission',
+        requestId: 'interaction-owner-allow',
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'files',
+          tool: 'call_tool',
+          args: { name: 'bash', args: { command: 'rm -rf generated' } },
+        },
+      });
+      expect(decision).toMatchObject({
+        kind: 'permission',
+        behavior: 'allow',
+      });
+      expect(handleTextInteraction).toHaveBeenCalledTimes(1);
+    } finally {
+      h.emit({ type: 'done', data: {} });
+      await localRunner.disposeAllSessions();
+    }
+  });
+
+  it('re-evaluates live channelToolScope owner attestation mid-turn and fails closed on revocation or conflict', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    mocks.checkDestructiveToolCall.mockImplementation((toolName, input) =>
+      toolName === 'bash' &&
+      input &&
+      typeof input.command === 'string' &&
+      /\brm\b/.test(input.command)
+        ? { destructive: true, reason: 'shell command contains `rm`' }
+        : { destructive: false },
+    );
+    const handleTextInteraction = vi.fn(
+      async () =>
+        ({
+          kind: 'permission',
+          behavior: 'allow',
+        }) as const,
+    );
+    const channelAdapter: ImChannelAdapter = {
+      ...fakeAdapter,
+      channel: 'wechat',
+      output: {
+        kind: 'chunked-text',
+        im: mocks.feishuIm as unknown as ChannelIM,
+        commitFinal: vi.fn(async () => undefined),
+      },
+      handleTextInteraction,
+    };
+    const localRunner = createTurnRunner(channelAdapter, fakeRepo, fakeCards);
+    let ownerCurrent = true;
+    const onStateChange = vi.fn();
+    try {
+      await localRunner.runAgentTurn({
+        botContextId: 'cli_test_bot',
+        userId: 'ou_owner',
+        userMessageId: 'msg-owner-scope-live',
+        text: 'clean generated output',
+        attachments: [],
+        onInteractionStateChange: onStateChange,
+        turnPermissionPolicy: {
+          origin: { kind: 'im', channel: 'wechat', taskId: 'redundant-owner-policy' },
+          confirmationSurface: 'desktop',
+          forceConfirmToolCall: () => true,
+        },
+        channelToolScope: {
+          channel: 'wechat',
+          botId: 'cli_test_bot',
+          laneUserId: 'ou_owner',
+          chatId: 'ou_owner',
+          chatKind: 'direct',
+          requesterIsOwner: true,
+          companion: false,
+          assertCurrent: () => {
+            if (!ownerCurrent) throw new Error('WECHAT_SCOPE_CHANGED');
+          },
+        },
+      });
+
+      expect(h.send.mock.calls[0]?.[1]?.turnPermissionPolicy).toBeUndefined();
+
+      const firstDecision = await h.dispatchInteraction({
+        kind: 'permission',
+        requestId: 'interaction-live-before-revoke',
+        toolName: 'bash',
+        input: { command: 'rm -rf generated' },
+      });
+      expect(firstDecision).toMatchObject({ kind: 'permission', behavior: 'allow' });
+      expect(handleTextInteraction).toHaveBeenCalledTimes(1);
+
+      ownerCurrent = false;
+      const secondDecision = await h.dispatchInteraction({
+        kind: 'permission',
+        requestId: 'interaction-live-after-revoke',
+        toolName: 'bash',
+        input: { command: 'rm -rf generated' },
+      });
+      expect(secondDecision).toMatchObject({
+        kind: 'permission',
+        behavior: 'deny',
+        reason: expect.stringContaining('[destructiveGuard]'),
+      });
+      expect(handleTextInteraction).toHaveBeenCalledTimes(1);
+    } finally {
+      h.emit({ type: 'done', data: {} });
+      await localRunner.disposeAllSessions();
+    }
+
+    const hConflict = setupSession(async () => ({ accepted: true }));
+    handleTextInteraction.mockClear();
+    const conflictRunner = createTurnRunner(channelAdapter, fakeRepo, fakeCards);
+    try {
+      await conflictRunner.runAgentTurn({
+        botContextId: 'cli_test_bot',
+        userId: 'ou_guest',
+        userMessageId: 'msg-owner-scope-conflict',
+        text: 'clean generated output',
+        attachments: [],
+        requesterIsOwner: true,
+        turnPermissionPolicy: {
+          origin: { kind: 'im', channel: 'wechat', taskId: 'conflict-guest-policy' },
+          confirmationSurface: 'channel',
+          forceConfirmToolCall: () => true,
+        },
+        channelToolScope: {
+          channel: 'wechat',
+          botId: 'cli_test_bot',
+          laneUserId: 'ou_guest',
+          chatId: 'ou_guest',
+          chatKind: 'direct',
+          requesterIsOwner: false,
+          companion: false,
+        },
+      });
+
+      expect(hConflict.send.mock.calls[0]?.[1]?.turnPermissionPolicy).toBeDefined();
+      const denied = await hConflict.dispatchInteraction({
+        kind: 'permission',
+        requestId: 'interaction-conflict-deny',
+        toolName: 'bash',
+        input: { command: 'rm -rf generated' },
+      });
+      expect(denied).toMatchObject({
+        kind: 'permission',
+        behavior: 'deny',
+        reason: expect.stringContaining('[destructiveGuard]'),
+      });
+      expect(handleTextInteraction).not.toHaveBeenCalled();
+    } finally {
+      hConflict.emit({ type: 'done', data: {} });
+      await conflictRunner.disposeAllSessions();
+    }
+  });
+
+  it('reconciles messageHandler owner DM authority from channelToolScopeFor when turnPermissionPolicyFor is undefined', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    const im = {
+      ...mocks.feishuIm,
+      onMessage: vi.fn((_handler: (event: IMMessageEvent) => void) => () => {}),
+    };
+    const runAgentTurn = vi.fn<
+      (args: Parameters<ReturnType<typeof createTurnRunner>['runAgentTurn']>[0]) => Promise<{
+        kind: 'accepted';
+        sessionId: string;
+        acceptedAt: number;
+        terminal: Promise<void>;
+      }>
+    >(async () => ({ kind: 'accepted', sessionId: 'feishu-session', acceptedAt: 1, terminal: Promise.resolve() }));
+    const adapter: ImChannelAdapter = {
+      ...fakeAdapter,
+      im: im as unknown as ChannelIM,
+      turnPermissionPolicyFor: () => undefined,
+      channelToolScopeFor: (event) => ({
+        channel: 'feishu',
+        im: mocks.feishuIm as never,
+        botId: event.contextId,
+        laneUserId: event.senderId,
+        chatId: event.chatId,
+        threadId: '',
+        chatKind: 'direct',
+        requesterIsOwner: event.senderId === 'ou_owner',
+        triggerMessageId: event.messageId,
+        companion: false,
+      }),
+    };
+    const fakeRunner = {
+      runAgentTurn,
+    } as unknown as ReturnType<typeof createTurnRunner>;
+    const detach = createMessageHandler(adapter, {} as ImSlashHandlers, fakeRunner)(adapter.im);
+    const deliver = im.onMessage.mock.calls[0]![0];
+    try {
+      await deliver({
+        channelName: 'feishu',
+        chatId: 'oc_dm_owner',
+        senderId: 'ou_owner',
+        contextId: 'cli_bot',
+        invoked: true,
+        messageId: 'om_owner_dm',
+        text: 'hello',
+        attachments: [],
+        unsupported: [],
+      });
+      await deliver({
+        channelName: 'feishu',
+        chatId: 'oc_dm_stranger',
+        senderId: 'ou_stranger',
+        contextId: 'cli_bot',
+        invoked: true,
+        messageId: 'om_stranger_dm',
+        text: 'hello',
+        attachments: [],
+        unsupported: [],
+      });
+      expect(runAgentTurn).toHaveBeenCalledTimes(2);
+      expect(runAgentTurn.mock.calls[0]?.[0]?.requesterIsOwner).toBe(true);
+      expect(runAgentTurn.mock.calls[1]?.[0]?.requesterIsOwner).toBe(false);
+    } finally {
+      detach();
+      void h;
+    }
+  });
+
   it('cancels channel-owned text confirmation and releases its lease on session cleanup', async () => {
     const h = setupSession(async () => ({ accepted: true }));
     let resolveTextInteraction!: (decision: InteractionDecision) => void;
@@ -9704,6 +9963,193 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       } finally {
         await authOfflineRunner.disposeAllSessions();
       }
+      } finally {
+        restoreBinding();
+        bindImRuntimeFixture({
+          maker: getMaker,
+          createSession: options => getMaker().createSession(options),
+          sessionControl: control,
+          listProviders: mocks.listProviders,
+          persistUserMessage,
+          readGatewayKey: readXdGatewayApiKey,
+          interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+          pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+          readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
+          resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+        });
+      }
+    });
+
+    it.each([
+      'remote-auth', 'wiring', 'cold-prep', 'replacement-rejected', 'replacement-switched',
+      'error-before-acceptance', 'done-before-acceptance', 'recovery-before-acceptance',
+    ] as const)('reports the accepted pre-wire Smart Routing source only while the turn is active (%s)', async (stage) => {
+      const restoreBinding = bindImRuntimeFixture({
+        maker: getMaker,
+        createSession: options => getMaker().createSession(options),
+        sessionControl: control,
+        listProviders: mocks.listProviders,
+        persistUserMessage,
+        readGatewayKey: readXdGatewayApiKey,
+        interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+        pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+        readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
+        resolveDeviceName: (id) => (id === 'peer-mac-mini' ? 'Cindy’s Mac mini' : null),
+        resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+      });
+      try {
+        const offlineErr = new Error(
+          '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=peer-mac-mini; channel=maker:remote-agent:v1',
+        );
+        const baseOfflineRow: ImSessionRow = {
+          id: 'sess-prewire-notice',
+          agentKind: 'claude-code',
+          workingDir: 'F:\\XDMaker',
+          model: 'claude-opus-4-6',
+          effort: '',
+          permissionMode: 'bypassPermissions',
+          fastMode: false,
+          sdkSessionId: null,
+          providerId: 'anthropic',
+          agentDeviceId: 'peer-mac-mini',
+        };
+        const remoteAuthFails = stage !== 'wiring' && stage !== 'cold-prep';
+        const replacementSwitched = stage === 'replacement-switched';
+        const replacementRejected = stage === 'replacement-rejected';
+        const terminalBeforeAcceptance = stage === 'error-before-acceptance' || stage === 'done-before-acceptance';
+        const recoveryBeforeAcceptance = stage === 'recovery-before-acceptance';
+        const runtimeRecoveryEligibility = deferred<boolean>();
+        const onTurnComplete = vi.fn();
+        const streamHandle = {
+          messageId: `stream-${stage}`,
+          append: vi.fn(),
+          replace: vi.fn(),
+          finalize: vi.fn(async (_text?: string) => undefined),
+          close: vi.fn(),
+        };
+        mocks.feishuIm.startStreamingText.mockResolvedValue(streamHandle);
+        let currentRow: ImSessionRow = { ...baseOfflineRow, id: `sess-prewire-notice-${stage}` };
+        const switchedHarness = createSessionHarness(async () => ({ accepted: true }), currentRow.id);
+        if (replacementRejected || terminalBeforeAcceptance || recoveryBeforeAcceptance) {
+          switchedHarness.send.mockImplementationOnce(async (_message, opts) => {
+            await opts?.afterTurnReserved?.();
+            await opts?.beforeProviderStart?.();
+            await opts?.onAccepted?.();
+            if (replacementRejected) return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+            if (recoveryBeforeAcceptance) {
+              switchedHarness.emit({ type: 'error', data: { message: offlineErr.message, isTerminal: true } });
+              return { accepted: true };
+            }
+            switchedHarness.emit(stage === 'error-before-acceptance'
+              ? { type: 'error', data: { code: 'SESSION_ERROR', message: 'replacement terminal failure', isTerminal: true } }
+              : { type: 'done', data: null });
+            await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledOnce());
+            return { accepted: true };
+          });
+        }
+        let coldAttempt = 0;
+        mocks.readRemoteProviderRoute.mockImplementation(async () => {
+          if (remoteAuthFails && currentRow.agentDeviceId === 'peer-mac-mini') throw offlineErr;
+          return { provider: { id: 'anthropic', name: 'Anthropic' } };
+        });
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => undefined),
+          createSession: vi.fn(async () => {
+            if (stage === 'wiring' && currentRow.agentDeviceId === 'peer-mac-mini') throw offlineErr;
+            return switchedHarness.session;
+          }),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        const stageRepo: ImSessionRepo = {
+          ...fakeRepo,
+          findActiveSession: vi.fn(async () => currentRow),
+          peekSessionById: vi.fn(async () => currentRow),
+        };
+        const switches: string[] = [];
+        const stageRunner = createTurnRunner(fakeAdapter, stageRepo, fakeCards, {
+          prepareUnhealthySession: vi.fn(async () => false),
+          acquirePendingAgentSwitch: vi.fn(async () => {
+            coldAttempt += 1;
+            if (stage === 'cold-prep' && coldAttempt === 1) throw offlineErr;
+            if (replacementSwitched && coldAttempt === 3) throw offlineErr;
+            return () => {};
+          }),
+          canUseModelGroupOverloadFallback: vi.fn(async () =>
+            recoveryBeforeAcceptance && switches.length > 0 ? runtimeRecoveryEligibility.promise : true,
+          ),
+          tryModelGroupOverloadFallback: vi.fn(async () => {
+            const from = currentRow.agentDeviceId === 'peer-mac-mini' ? 'Mac mini' : 'Mac Studio';
+            const to = from === 'Mac mini' ? 'Mac Studio' : 'Mac Pro';
+            switches.push(to);
+            currentRow = { ...currentRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-7' };
+            return {
+              outcome: 'switched' as const,
+              sourceSwitch: { from: `Claude · ${from}`, to: `Claude · ${to}` },
+            };
+          }),
+        });
+        try {
+          const dispatch = await stageRunner.dispatchAgentTurn({
+            botContextId: `bot-${stage}`,
+            userId: `ou_${stage}`,
+            text: `测试 ${stage}`,
+            attachments: [],
+            userMessageId: `msg-${stage}`,
+            onTurnComplete,
+            queueMode: 'external',
+            beforeProviderStart: async () => undefined,
+          });
+          if (replacementRejected) {
+            expect(dispatch.kind).toBe('rejected');
+            expect(switchedHarness.send).toHaveBeenCalledOnce();
+            expect(mocks.feishuIm.startStreamingText).not.toHaveBeenCalled();
+            expect(streamHandle.replace).not.toHaveBeenCalled();
+            return;
+          }
+          expect(dispatch.kind).toBe('accepted');
+          expect(switches).toEqual(replacementSwitched ? ['Mac Studio', 'Mac Pro'] : ['Mac Studio']);
+          expect(switchedHarness.send).toHaveBeenCalledOnce();
+          if (terminalBeforeAcceptance && dispatch.kind === 'accepted') {
+            expect((await dispatch.terminal).kind).toBe(stage === 'error-before-acceptance' ? 'error' : 'done');
+            expect(mocks.feishuIm.startStreamingText).not.toHaveBeenCalled();
+            expect(streamHandle.replace).not.toHaveBeenCalled();
+            if (stage === 'error-before-acceptance') {
+              expect(mocks.feishuIm.sendText).toHaveBeenCalledExactlyOnceWith(
+                `ou_${stage}`, expect.stringContaining('replacement terminal failure'), expect.anything(),
+              );
+            }
+            return;
+          }
+          if (recoveryBeforeAcceptance) {
+            expect(mocks.feishuIm.startStreamingText).not.toHaveBeenCalled();
+            runtimeRecoveryEligibility.resolve(true);
+            await vi.waitFor(() => expect(switchedHarness.send).toHaveBeenCalledTimes(2));
+            expect(switches).toEqual(['Mac Studio', 'Mac Pro']);
+          }
+          expect(mocks.feishuIm.startStreamingText).toHaveBeenCalledOnce();
+          const switchedAgain = replacementSwitched || recoveryBeforeAcceptance;
+          const expectedNotice = switchedAgain
+            ? 'Claude · Mac Studio 连不上，已换到 Claude · Mac Pro 继续'
+            : 'Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续';
+          await vi.waitFor(() => expect(streamHandle.replace).toHaveBeenCalledWith(expect.stringContaining(expectedNotice)));
+          const notices = streamHandle.replace.mock.calls.map(([text]) => String(text));
+          if (!recoveryBeforeAcceptance) expect(notices[0]).toContain(expectedNotice);
+          if (switchedAgain) expect(notices.join('\n')).not.toContain('已换到 Claude · Mac Studio');
+          switchedHarness.emit({ type: 'text', data: { text: `完成 ${stage}`, isFinal: true } });
+          switchedHarness.emit({ type: 'done', data: null });
+          if (dispatch.kind === 'accepted') await dispatch.terminal;
+          expect(streamHandle.finalize).toHaveBeenCalledTimes(1);
+          expect(String(streamHandle.finalize.mock.calls[0]?.[0] ?? '')).toContain(`完成 ${stage}`);
+        } finally {
+          await stageRunner.disposeAllSessions();
+          runtimeRecoveryEligibility.resolve(false);
+        }
       } finally {
         restoreBinding();
         bindImRuntimeFixture({

@@ -45,6 +45,8 @@
     "alwaysAllow": "Sempre permitir nesta tarefa",
     "alwaysAllowAccessibility": "Sempre permitir solicitações de permissão nesta tarefa",
     "alwaysAllowConfirm": "Confirmar permissão para esta tarefa",
+    "alwaysAllowForgePlugin": "Sempre permitir",
+    "alwaysAllowForgePluginAccessibility": "Sempre permitir instalar e atualizar este plugin desenvolvido localmente",
     "allowOnce": "Permitir uma vez",
     "allowOnceAccessibility": "Permitir solicitação de permissão uma vez",
     "allowOnceConfirm": "Confirmar permissão única",

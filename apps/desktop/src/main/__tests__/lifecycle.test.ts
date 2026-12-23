@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { EventEmitter } from 'node:events';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
 
 const scanFork = vi.hoisted(() => vi.fn());
 const electronPaths = vi.hoisted(() => ({ userData: '' }));
@@ -244,7 +245,7 @@ describe('runQuitDisposers', () => {
         if (mode === 'retire') throw refused;
       });
       const deps = {
-        onQuit, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
+        onQuit, resolveBusinessUserDataDir, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
         hasManagedRetirement: () => mode !== 'legacy',
         process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
         app: { isPackaged: true, getPath: () => watchdogTmpDir },
@@ -271,37 +272,53 @@ describe('runQuitDisposers', () => {
     },
   );
 
-  it.each([false, true])('keeps real bootstrap Codex and DB dependencies until Maker settles or times out (timeout=%s)', async (timesOut) => {
+  it.each([false, true])('keeps real bootstrap usage reporting, Codex and DB dependencies until Maker settles or times out (timeout=%s)', async (timesOut) => {
     vi.useFakeTimers();
     const { onQuit, runQuitDisposers } = await freshLifecycle();
     const source = ts.createSourceFile('bootstrap-electron.ts', readFileSync(join(__dirname, '../bootstrap-electron.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
-    const names = new Set(['shutdown-maker', 'lsp-pool', 'pi-subagent-final-sweep', 'codex-env', 'codex-proxy', 'remote-ssh-pool', 'db-client', 'local-db-close']);
+    const names = new Set(['shutdown-maker', 'lsp-pool', 'pi-subagent-final-sweep', 'codex-env', 'codex-proxy', 'remote-ssh-pool', 'message-persistence', 'db-client', 'local-db-close', 'company-reporting']);
     const registrations: Array<{ name: string; phase: 'sync' | 'async' | 'post-async' }> = [];
-    for (const node of source.statements) {
-      if (!ts.isExpressionStatement(node) || !ts.isCallExpression(node.expression)) continue;
-      const call = node.expression;
-      if (!ts.isIdentifier(call.expression) || call.expression.text !== 'onQuit') continue;
-      const [name, , phase] = call.arguments;
-      if (!name || !phase || !ts.isStringLiteral(name) || !ts.isStringLiteral(phase) || !names.has(name.text)) continue;
-      if (phase.text !== 'sync' && phase.text !== 'async' && phase.text !== 'post-async') throw new Error('invalid quit phase');
-      registrations.push({ name: name.text, phase: phase.text });
+    const startupRegistrations: typeof registrations = [];
+    function collect(node: ts.Node): void {
+      ts.forEachChild(node, collect);
+      if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== 'onQuit') return;
+      const [name, handler, phase] = node.arguments;
+      if (!name || !ts.isStringLiteral(name) || !names.has(name.text)) return;
+      if (name.text === 'message-persistence') expect(handler?.getText(source)).toBe('drainPersistQueue');
+      const value = phase ? (ts.isStringLiteral(phase) ? phase.text : null) : 'sync';
+      if (value !== 'sync' && value !== 'async' && value !== 'post-async') throw new Error('invalid quit phase');
+      const target = ts.isSourceFile(node.parent.parent) ? registrations : startupRegistrations;
+      target.push({ name: name.text, phase: value });
     }
-    expect(registrations).toHaveLength(names.size);
+    collect(source);
+    registrations.push(...startupRegistrations);
     const events: string[] = [];
     let finish!: () => void;
     const maker = new Promise<void>((resolve) => { finish = resolve; });
+    let finishWrite!: () => void;
+    const pendingWrite = new Promise<void>((resolve) => { finishWrite = resolve; });
     for (const { name, phase } of registrations) {
-      onQuit(name, name === 'shutdown-maker' ? async () => { await maker; events.push(name); } : () => { events.push(name); }, phase);
+      onQuit(name, async () => {
+        if (name === 'shutdown-maker') await maker;
+        events.push(name);
+        if (name === 'message-persistence') await pendingWrite;
+      }, phase);
     }
     const quit = runQuitDisposers(100);
     await vi.advanceTimersByTimeAsync(10);
     expect(events).toEqual(['lsp-pool']);
     if (timesOut) await vi.advanceTimersByTimeAsync(100);
     else finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events).not.toContain('db-client');
+    expect(events).not.toContain('local-db-close');
+    expect(events.at(-1)).toBe('message-persistence');
+    finishWrite();
     await quit;
+    expect(registrations).toHaveLength(names.size);
     expect(events).toEqual([
       'lsp-pool', ...(timesOut ? [] : ['shutdown-maker']), 'pi-subagent-final-sweep',
-      'codex-env', 'codex-proxy', 'remote-ssh-pool', 'db-client', 'local-db-close',
+      'codex-env', 'codex-proxy', 'remote-ssh-pool', 'message-persistence', 'db-client', 'local-db-close', 'company-reporting',
     ]);
     finish();
   });
@@ -626,7 +643,7 @@ describe('installQuitHandler render-process-gone', () => {
 
   type RenderGoneHandler = (
     event: unknown,
-    webContents: { id: number; isDestroyed(): boolean; getType(): string },
+    webContents: { id: number; isDestroyed(): boolean; getType(): string; reload?: () => void },
     details: { reason: string; exitCode: number },
   ) => void;
 
@@ -768,6 +785,24 @@ describe('installQuitHandler render-process-gone', () => {
     }
   });
 
+  it('tracked quota panel crash (e.g. OOM) does NOT shut the app down', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const lifecycle = await import('../lifecycle');
+      const contents = { id: 47, isDestroyed: () => false, getType: () => 'window' };
+      lifecycle.trackIsolatedRenderer(contents as unknown as Electron.WebContents, 'Windows quota panel');
+      handler(undefined, contents, { reason: 'oom', exitCode: 1 });
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Windows quota panel render-process-gone (isolated, no shutdown)'),
+      );
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
   it('main-owned popup crash does NOT shut the app down', async () => {
     nativePopupWebContentsIds.add(43);
     const { handler, app, restore } = await installAndGrabHandler();
@@ -857,11 +892,113 @@ describe('installQuitHandler render-process-gone', () => {
       restore();
     }
   });
+
+  it('reloads the main renderer after an external kill without shutting down', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      contents.emit('did-finish-load');
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('retries from main-frame load failures and shuts down after the recovery budget', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+    }
+  });
+
+  it('retries from a recovery timeout and shuts down when the retry budget is exhausted', async () => {
+    vi.useFakeTimers();
+    const contents = { id: 1, isDestroyed: () => false, getType: () => 'window', reload: vi.fn() };
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(app.exit).toHaveBeenCalledWith(1);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to app shutdown after repeated main renderer kills', async () => {
+    const contents = { id: 1, isDestroyed: () => false, getType: () => 'window', reload: vi.fn() };
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+    }
+  });
 });
 
 describe('installQuitHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('keeps one quit listener and runs each cleanup once across repeated quit requests', async () => {
+    const snapshot = snapshotProcessListeners(['SIGINT', 'SIGTERM', 'SIGBREAK', 'exit', 'uncaughtException', 'unhandledRejection']);
+    try {
+      const { installQuitHandler, onQuit } = await freshLifecycle();
+      const { app } = await import('electron');
+      const disposers = Array.from({ length: 12 }, () => vi.fn(() => {}));
+      for (const [index, dispose] of disposers.entries()) {
+        onQuit('service-' + index, dispose, index % 2 ? 'async' : 'sync');
+        installQuitHandler();
+      }
+      const listeners = vi.mocked(app.on).mock.calls as unknown as Array<[string, (event: { preventDefault(): void }) => void]>;
+      const before = listeners.filter(([name]) => name === 'before-quit');
+      expect(before).toHaveLength(1);
+      expect(listeners.some(([name]) => name === 'will-quit')).toBe(false);
+      const event = { preventDefault: vi.fn() };
+      before[0][1](event);
+      before[0][1](event);
+      expect(event.preventDefault).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledOnce());
+      expect(app.exit).toHaveBeenCalledWith(0);
+      for (const dispose of disposers) expect(dispose).toHaveBeenCalledOnce();
+    } finally {
+      snapshot.restore();
+    }
   });
 
   it('disables terminal mirroring before logging broken stdio errors once', async () => {

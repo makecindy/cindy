@@ -12,7 +12,8 @@ import { wireCore } from './wiring/core.js';
 import { wireGroupChat } from './wiring/group-chat.js';
 import { wireIm } from './wiring/im.js';
 import { wirePlugins } from './wiring/plugins.js';
-import { wireProfileModels } from './wiring/profile-models.js';
+import { createProviderSettingsQueues } from '../ipc-bindings/provider-custom.js';
+import { providerWriters, type WriterSource, wireProfileModels } from './wiring/profile-models.js';
 import { wireRemoteSsh } from './wiring/remote-ssh.js';
 import { wireSessions } from './wiring/sessions.js';
 import { wireWorktrees } from './wiring/worktrees.js';
@@ -51,7 +52,7 @@ test('empty domains contribute no public entry, manifest family or window adapte
 test('assembling empty domains preserves source keys and performs no extra service reads', async () => {
   type Ports = Parameters<typeof hostAssemblySources>[0];
   const reads: PropertyKey[] = [];
-  const ports = new Proxy({
+  const makePorts = () => new Proxy({
     generatedImages: {}, interactionBroker: {}, inputQueue: {}, runtime: {},
     hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} }, taskWriteAdmission: {},
     profileHolds: {}, ownerBoundary: {}, hostLog: { warn() {} },
@@ -61,6 +62,7 @@ test('assembling empty domains preserves source keys and performs no extra servi
       return Reflect.get(target, key, receiver);
     },
   }) as unknown as Ports;
+  const ports = makePorts();
   const wires: ((ports: Ports) => object)[] = [
     wireGroupChat, wireSessions, wirePlugins, wireWorktrees, wireAutomation,
     wireRemoteSsh, wireIm, wireProfileModels, wireCore,
@@ -79,11 +81,40 @@ test('assembling empty domains preserves source keys and performs no extra servi
   }
   const expected = Object.assign({}, ...wires.map(wire => wire(ports)));
   const expectedReads = reads.splice(0);
+  const cold = hostAssemblySources(makePorts());
+  assert.deepEqual(Object.keys(cold), Object.keys(expected));
+  assert.deepEqual(reads.splice(0), expectedReads);
   const sources = hostAssemblySources(ports);
+  assert.equal(sources.providerCustom, expected.providerCustom);
+  assert.notEqual(sources.providerCustom, cold.providerCustom);
   assert.deepEqual(Object.keys(sources), Object.keys(expected));
   assert.deepEqual(reads, expectedReads);
   if (parent) {
     assert.deepEqual(Object.keys(sources), parent.sourceKeys);
     assert.deepEqual(reads, parent.reads);
   }
+});
+
+test('provider writes share one admin until the settings source or queue changes', () => {
+  const notified: string[] = [];
+  const settings = (id: string) => ({
+    providerSettingsQueues: createProviderSettingsQueues(),
+    broadcastProviderChanged() { notified.push(id); },
+    broadcastReferenceModelPricingChanged() {},
+    withAvailabilityPolicyMutation: <T>(_: string, run: () => Promise<T>) => run(),
+  });
+  const ports = { hostProviderSettings: settings('first') } as WriterSource & { hostProviderSettings: ReturnType<typeof settings> };
+  const first = providerWriters(ports);
+  assert.ok(first.admin);
+  assert.equal(providerWriters(ports).admin, first.admin);
+  ports.hostProviderSettings = settings('next');
+  const second = providerWriters(ports);
+  assert.notEqual(first.admin, second.admin);
+  second.broadcastProviderChanged();
+  assert.deepEqual(notified, ['next']);
+  ports.hostProviderSettings.providerSettingsQueues = createProviderSettingsQueues();
+  const third = providerWriters(ports);
+  assert.notEqual(third.admin, second.admin);
+  assert.equal(third.providerSettingsQueues, ports.hostProviderSettings.providerSettingsQueues);
+  assert.equal(providerWriters(ports), third);
 });

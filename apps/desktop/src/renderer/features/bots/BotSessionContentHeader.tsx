@@ -32,6 +32,7 @@ import { useBotProfiles } from './botStore';
 import { useCompanionCloud } from './companionCloudStore';
 import { useBotDmThreads } from './botDmThreadsContext';
 import { localCompanionAvatarActivity } from './teammateRosterStatus';
+import { PartnerTaskDoneVisit } from './PartnerTaskDoneVisit';
 
 export interface BotChatIdentity {
   id: string;
@@ -245,9 +246,10 @@ export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentit
     ),
     [bot, actionsInContent, rightSidebarHost, toggleIndex],
   ));
-  return actionsInContent ? (
-    <BotChatContentActions>
+  return <>
+    <PartnerTaskDoneVisit bot={bot} />
+    {actionsInContent && <BotChatContentActions>
       <BotSessionActions bot={bot} toggleIndex={toggleIndex} rightSidebarHost={rightSidebarHost} />
-    </BotChatContentActions>
-  ) : null;
+    </BotChatContentActions>}
+  </>;
 }

@@ -12,6 +12,7 @@ import { createLogger } from '@/lib/logger';
 import type { CrashDiagnosisSummary } from '../../../shared/crashDiagnosis';
 
 const log = createLogger('crash-diagnosis');
+let notifiedServiceConnection = false;
 const _notifiedStartupAutoResumeOwners = new Set<string | null>();
 
 export const STARTUP_AUTO_RESUME_NOTICE_MS = 5_000;
@@ -37,6 +38,14 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
   const busy = useRef(false);
   const alive = useRef(true);
   const hidden = suspended || coverHeld || brandStageMounted || localDbGateStatus !== 'ready';
+
+  useEffect(() => {
+    if (hidden || notifiedServiceConnection || !window.electronAPI.firstServiceConnection) return;
+    notifiedServiceConnection = true;
+    toast.info(t('profileHandover.SERVICE_HISTORY'), {
+      title: t('profileHandover.SERVICE_CONNECTED'), duration: 12_000, pauseOnHover: true, placement: 'top-right',
+    });
+  }, [hidden, t]);
 
   useEffect(() => {
     alive.current = true;

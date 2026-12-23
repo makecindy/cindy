@@ -21,6 +21,11 @@ subscribeDataOwnerGeneration(() => {
 });
 let registeredDeviceIds: ReadonlySet<string> | null = null;
 const subs = new Set<() => void>();
+const changeListeners = new Set<() => void>();
+function notifySubscribers(): void {
+  subs.forEach((fn) => fn());
+  changeListeners.forEach((fn) => fn());
+}
 const removalSubs = new Set<(deviceId: string) => void>();
 let started = false;
 const DEVICE_LIST_RETRY_BASE_MS = 2_000;
@@ -84,6 +89,7 @@ function relevantEqual(a: DeviceLinkDeviceView[] | null, b: DeviceLinkDeviceView
     if (
       x.deviceId !== y.deviceId ||
       x.name !== y.name ||
+      (x.isSelf && x.selfName !== y.selfName) ||
       x.platform !== y.platform ||
       (x.app ?? 'cindy') !== (y.app ?? 'cindy') ||
       x.online !== y.online ||
@@ -196,7 +202,7 @@ function setDevices(
   if (!devicesChanged && !membershipChanged && !settledChanged && !requestChanged && !authorityChanged) return true;
   devices = sorted;
   initialRequestSettled = true;
-  subs.forEach((fn) => fn());
+  notifySubscribers();
   return true;
 }
 
@@ -215,7 +221,7 @@ function clearDevices(): void {
   cachedForApi = null;
   cachedOwner = null;
   initialRequestSettled = true;
-  subs.forEach((fn) => fn());
+  notifySubscribers();
 }
 
 function clearDirectoryExpiry(): void {
@@ -279,7 +285,7 @@ function retireDirectoryAtExpiry(): void {
   devices = null;
   initialRequestSettled = false;
   const requestChanged = setRequestState('loading', null);
-  if (hadRows || wasSettled || requestChanged) subs.forEach((fn) => fn());
+  if (hadRows || wasSettled || requestChanged) notifySubscribers();
   directoryRetireReplayPending = true;
   if (directoryRefreshInFlight === 0) {
     directoryRetireReplayPending = false;
@@ -294,7 +300,7 @@ function markRequestFailed(error: unknown): void {
   );
   if (initialRequestSettled && !requestChanged) return;
   initialRequestSettled = true;
-  subs.forEach((fn) => fn());
+  notifySubscribers();
 }
 
 export function renameDeviceLinkDevice(deviceId: string, name: string): void {
@@ -302,7 +308,7 @@ export function renameDeviceLinkDevice(deviceId: string, name: string): void {
   if (next === devices) return;
   devices = next as DeviceLinkDeviceView[];
   devicesUpdatedAt = Date.now();
-  subs.forEach((fn) => fn());
+  notifySubscribers();
 }
 
 export function removeDeviceLinkDevice(deviceId: string): void {
@@ -321,8 +327,13 @@ export function removeDeviceLinkDevice(deviceId: string): void {
     devices = devices.filter(device => device.deviceId !== deviceId);
     devicesUpdatedAt = Date.now();
   }
-  if (devices !== previous || membershipChanged || hadAccountDirectory) subs.forEach(fn => fn());
+  if (devices !== previous || membershipChanged || hadAccountDirectory) notifySubscribers();
   refreshImpl?.();
+}
+
+export function subscribeDeviceLinkDeviceListChanges(fn: () => void): () => void {
+  changeListeners.add(fn);
+  return () => { changeListeners.delete(fn); };
 }
 
 export function subscribeDeviceLinkDeviceRemoval(fn: (deviceId: string) => void): () => void {
@@ -397,7 +408,7 @@ function ensureStarted(): void {
     const settledChanged = devices === null && initialRequestSettled;
     if (settledChanged) initialRequestSettled = false;
     const requestChanged = setRequestState('loading', null);
-    if (settledChanged || requestChanged) subs.forEach((fn) => fn());
+    if (settledChanged || requestChanged) notifySubscribers();
   };
 
   const runRefresh = async (probeState: boolean, background = false): Promise<void> => {
@@ -589,6 +600,18 @@ function getSnapshot(): DeviceLinkDeviceView[] | null {
 
 export function useDeviceLinkDeviceList(): DeviceLinkDeviceView[] | null {
   return useSyncExternalStore(subscribe, getSnapshot);
+}
+
+export function readDeviceLinkDeviceList(): DeviceLinkDeviceView[] | null {
+  return getSnapshot();
+}
+
+export function readRegisteredDeviceIds(): ReadonlySet<string> | null {
+  return registeredDeviceIds;
+}
+
+export function readDeviceLinkDeviceListSettled(): boolean {
+  return getInitialRequestSettledSnapshot();
 }
 
 export interface DeviceLinkDeviceIconInputs {

@@ -5,6 +5,10 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 
+vi.mock('../../mcp-integrations/codexEnvironment.desktop.js', () => ({ hasAttestedCodexDescendantMcpContext: () => false, canCodexDescendantCallGhost: async () => false, getAttestedCodexDescendantWorkingDir: () => undefined }));
+vi.mock('../../mcp-integrations/ghost.desktop.js', () => ({ isAgentPluginToolAvailableByInstance: () => false }));
+vi.mock('../../maker-ipc/botAuthorizationHost.js', () => ({ isBotAuthorizationSession: async () => false }));
+
 const proxyUpstream = vi.hoisted(() => ({ url: '' }));
 const agnesBase = 'https://apihub.agnes-ai.com/v1';
 vi.mock('node:https', async (importOriginal) => ({
@@ -229,6 +233,144 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       expect(rejected.status).toBe(400);
       expect(JSON.parse(rejected.body)).toEqual(AUDIO_ERROR);
       expect(sent).toHaveLength(5);
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+});
+
+describe('Codex cumulative tool audio recovery (#22104)', () => {
+  const rejection = { error: { type: 'invalid_request_error', param: 'input',
+    message: 'The combined audio input is too large. Please shorten the recordings or send fewer recordings together.' } };
+  const omitted = { type: 'input_text', text: '[Historical tool audio omitted after the upstream rejected the combined audio input size. Re-read the recording if needed.]' };
+  const user = (text: string) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+  const exchange = (index: number, custom = false) => {
+    const wav = Buffer.alloc(44 + 320);
+    wav.write('RIFF', 0);
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(16000, 24);
+    wav.writeUInt32LE(32000, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write('data', 36);
+    wav.writeUInt32LE(320, 40);
+    wav.writeInt16LE(index, 44);
+    const audio = { type: 'input_audio', audio_url: `data:audio/wav;base64,${wav.toString('base64')}` };
+    return [
+      { type: custom ? 'custom_tool_call' : 'function_call', id: `${custom ? 'ctc' : 'fc'}_${index}`,
+        call_id: `call_${index}`, name: 'read_recording', ...(custom ? { input: 'fixture' } : { arguments: '{}' }) },
+      { type: custom ? 'custom_tool_call_output' : 'function_call_output', id: `${custom ? 'ctco' : 'fco'}_${index}`,
+        call_id: `call_${index}`, output: [{ type: 'input_text', text: `transcript ${index}` }, audio,
+          { type: 'input_image', image_url: 'https://example.invalid/cover.png' }] },
+    ];
+  };
+  const old = [user('Analyze the first recordings.'), ...exchange(1), ...exchange(2, true)];
+  const current = [user('Analyze the next recording.'), ...exchange(3)];
+  const body = (input: unknown[]) => ({ model: AUDIO_HISTORY.model, input });
+  const withOmitted = (input: unknown[], cutoff: number) => input.map((item, index) => {
+    const output = item as { output?: Array<{ type: string }> };
+    return index < cutoff && Array.isArray(output.output)
+      ? { ...output, output: output.output.map(part => part.type === 'input_audio' ? omitted : part) }
+      : item;
+  });
+
+  afterEach(async () => {
+    unregister('session-audio');
+    unregister('session-other');
+    await disposeCodexProxy();
+  });
+
+  it('repairs only rejected requests and retains current-turn audio, text, IDs and other media', async () => {
+    const sent: Array<{ input: unknown[] }> = [];
+    let acceptsAudio = false;
+    const upstream = createServer(async (req, res) => {
+      const payload = JSON.parse(await readBody(req));
+      sent.push(payload);
+      const audioCount = (JSON.stringify(payload.input).match(/"type":"input_audio"/g) ?? []).length;
+      const rejected = !acceptsAudio && audioCount > 2;
+      res.writeHead(rejected ? 400 : 200, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(rejected ? rejection : { id: 'resp_ok', output: [] }));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    try {
+      setCodexProxyAuthInjection('oauth-bearer');
+      await ensureCodexProxyReady();
+      registerComposed('session-audio', 'thread-audio', 'PRODUCT_PROMPT');
+      registerComposed('session-other', 'thread-other', 'PRODUCT_PROMPT');
+      const history = [...old, ...current];
+      const original = structuredClone(history);
+      const pureText = [...history, user('Continue with text only.')];
+      const newAudio = [...pureText, ...exchange(4, true)];
+      const verifyReplay = async (input: unknown[], cutoff: number) => {
+        const start = sent.length;
+        const result = await postReplay(body(input));
+        expect.soft(result.status).toBe(200);
+        expect.soft(sent.slice(start).map(item => item.input)).toEqual([input, withOmitted(input, cutoff)]);
+      };
+      expect((await postReplay(body(old))).status).toBe(200);
+      expect(sent.map(item => item.input)).toEqual([old]);
+      await verifyReplay(history, old.length);
+      await verifyReplay(pureText, history.length);
+      await verifyReplay(pureText, history.length);
+      await verifyReplay(newAudio, history.length);
+      expect(history).toEqual(original);
+
+      acceptsAudio = true;
+      const start = sent.length;
+      expect((await postReplay(body(newAudio))).status).toBe(200);
+      proxyUpstream.url += '/alternate';
+      expect((await postReplay(body(newAudio))).status).toBe(200);
+      expect((await postReplay(body(newAudio), 'thread-other')).status).toBe(200);
+      expect(sent.slice(start).map(item => item.input)).toEqual([newAudio, newAudio, newAudio]);
+      acceptsAudio = false;
+      await verifyReplay(newAudio, history.length);
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+
+  it('passes ambiguous, current-only and unrelated rejections through and limits recovery to one retry', async () => {
+    const sent: unknown[] = [];
+    let error = rejection;
+    let status = 400;
+    const upstream = createServer(async (req, res) => {
+      sent.push(JSON.parse(await readBody(req)).input);
+      res.writeHead(status, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(error));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    try {
+      setCodexProxyAuthInjection('oauth-bearer');
+      await ensureCodexProxyReady();
+      registerComposed('session-audio', 'thread-audio', 'PRODUCT_PROMPT');
+      const history = [...old, ...current];
+      const verifyRejected = async (request: ReturnType<typeof body>, expected: unknown[]) => {
+        const start = sent.length;
+        const result = await postReplay(request);
+        expect(result.status).toBe(status);
+        expect(JSON.parse(result.body)).toEqual(error);
+        expect(sent.slice(start)).toEqual(expected);
+      };
+      await verifyRejected(body(old), [old]);
+      const noUser = [...exchange(1), ...exchange(2), ...exchange(3)];
+      await verifyRejected(body(noUser), [noUser]);
+      const ambiguous = [...old, { role: 'user', content: [] }, ...exchange(3)];
+      await verifyRejected(body(ambiguous), [ambiguous]);
+      error = { error: { ...rejection.error, message: 'Invalid audio format.' } };
+      await verifyRejected(body(history), [history]);
+      error = rejection;
+      status = 500;
+      await verifyRejected(body(history), [history]);
+      status = 400;
+      await verifyRejected(body(history), [history, withOmitted(history, old.length)]);
     } finally {
       upstream.closeAllConnections();
       await new Promise<void>(resolve => upstream.close(() => resolve()));

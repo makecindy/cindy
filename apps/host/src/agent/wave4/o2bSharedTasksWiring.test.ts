@@ -22,7 +22,10 @@ import { createWave4RuntimeOwners, type Wave4OwnerSources, type BatchTwoPorts } 
 import { completeProductionOwnerStartup } from '../../assembly/production-owner-startup.js';
 import { createDeviceLinkSettingsStore } from '../../../../desktop/src/main/device-link/settings-store.js';
 import Database from 'better-sqlite3';
-import { SHARED_TASK_CAPABILITY } from '@cindy/device-link';
+import { once } from 'node:events';
+import WebSocket, { WebSocketServer } from 'ws';
+import type { BorrowedSharedTaskCutover, SharedTaskCutover } from '../shared-task-cutover.js';
+import { DeviceLinkClient, PROTOCOL_VERSION, SHARED_TASK_CAPABILITY } from '@cindy/device-link';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
 import { isSessionSharedTaskActive } from '../../../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { createSharedTaskClientHandoff } from '../../../../desktop/src/main/device-link/sharedTaskClientHandoff.js';
@@ -108,9 +111,9 @@ async function fixture(context: TestContext, start: boolean | 'different-lease' 
   const snapshots = ids.map(sessionId => ({ sharedTaskId: 'share-' + sessionId, sessionId,
     ownerAccountId: ownerId, hostDeviceId: 'device', status: 'active', revision: 1, title: sessionId, guests: [] }));
   const closed: string[] = [], changes: string[] = [];
-  const bridge = createWave4DeviceOpsBridge({
-    ...authority, captureDocument: unexpected, hostSsh: unexpected, captureMaintenance: unexpected, captureDeviceAuthority: unexpected,
-    sharedTasks: () => ({
+  let loan: BorrowedSharedTaskCutover | undefined;
+  function transfer(): SharedTaskCutover {
+    return {
       client: handoff, profile, owner: ownerId, deviceId: 'device', db: client,
       settings: createDeviceLinkSettingsStore({ getUserDataDir: () => profile, preserveUnreadable: true,
         withAvailabilityPolicyMutation: async (_scope, run) => run() }),
@@ -135,7 +138,11 @@ async function fixture(context: TestContext, start: boolean | 'different-lease' 
         scoped: { open: unexpected, session: unexpected, close: unexpected } },
       queue: () => undefined, interaction: () => undefined, changed: id => changes.push(id),
       revoke: id => closed.push(id), refreshFailed: unexpected,
-    }),
+    };
+  }
+  const bridge = createWave4DeviceOpsBridge({
+    ...authority, captureDocument: unexpected, hostSsh: unexpected, captureMaintenance: unexpected, captureDeviceAuthority: unexpected,
+    sharedTasks: () => loan ?? transfer(),
   });
   t.after(bridge.close);
   if (start) await bridge.startSharing();
@@ -177,7 +184,8 @@ async function fixture(context: TestContext, start: boolean | 'different-lease' 
   }
   const status = () => ids.map(id => raw.prepare('SELECT status FROM sessions WHERE id=?').pluck().get(id));
   const journal = () => raw.prepare("SELECT session_id, terminal FROM shared_task_events WHERE kind='local-close' ORDER BY session_id").all();
-  return { live, profile, state, bridge, registration, effects, closed, checks, dispatch, status, journal,
+  return { live, profile, state, bridge, lock, transfer, useLoan(value: BorrowedSharedTaskCutover) { loan = value; },
+    registration, effects, closed, checks, dispatch, status, journal,
     hold() { state.held = true; state.generation++; } };
 }
 
@@ -279,4 +287,319 @@ test('a different admission from the transfer cannot authorize record finalizati
   await assert.rejects(f.dispatch('discard-unused')(), /UNSUPPORTED_CAPABILITY/);
   assert.deepEqual(f.status(), ['active', 'active', 'active']);
   assert.deepEqual(f.journal(), []);
+});
+
+async function retiredWriter(t: TestContext) {
+  const f = await fixture(t, false);
+  const { client, ...resources } = f.transfer();
+  const admission = f.live.originalLease;
+  const retirement = await client.transfer(admission.assertCurrent, async () => {
+    assert.ok(f.lock.isHeld());
+  }, async check => {
+    check();
+    return { ...client.original, id: crypto.randomUUID() };
+  });
+  assert.ok(f.state.transferred && f.state.disconnected && !f.lock.isHeld());
+  const events: string[] = [];
+  const state = {
+    phase: 'idle' as ReturnType<BorrowedSharedTaskCutover['connection']['phase']>, capability: true,
+    valid: true, wrongLease: false, earlyRead: false, closeFailures: 0,
+    closing: Promise.withResolvers<void>(),
+    beforeSend: undefined as (() => void) | undefined,
+    afterSend: undefined as (() => void) | undefined,
+    escaped: undefined as (() => void) | undefined,
+  };
+  function locked() {
+    if (!f.lock.tryAcquire()) return true;
+    f.lock.release();
+    return false;
+  }
+  const transfer: BorrowedSharedTaskCutover = {
+    ...resources, mode: 'borrowed',
+    retirement: { ...retirement, assertCurrent() {
+      admission.assertDeliveryCurrent();
+      if (!state.valid) throw new Error('withdrawn');
+      assert.ok(f.state.transferred && f.state.disconnected);
+    } },
+    async borrow(check) {
+      check();
+      events.push('borrow');
+      return { admission: state.wrongLease ? { ...admission } : admission,
+        releaseBorrow() { events.push('returned'); } };
+    },
+    connection: {
+      ...resources.connection,
+      phase: () => state.phase,
+      generation() {
+        if (state.phase === 'idle') state.earlyRead = true;
+        return f.state.link;
+      },
+      hasCapability(name) {
+        if (state.phase !== 'online') state.earlyRead = true;
+        return state.capability && name === SHARED_TASK_CAPABILITY;
+      },
+      async start(permit) {
+        events.push(locked() ? 'locked' : 'unlocked');
+        state.phase = 'connecting';
+        state.escaped = permit;
+        state.beforeSend?.();
+        permit();
+        events.push('hello');
+        state.afterSend?.();
+        state.phase = 'online';
+      },
+      async close() {
+        events.push(locked() ? 'disconnect' : 'lost lock');
+        state.closing.resolve();
+        if (state.closeFailures-- > 0) throw new Error('retry close');
+        state.phase = 'closed';
+      },
+    },
+  };
+  f.useLoan(transfer);
+  return { ...f, transfer, loan: state, events, locked, admission };
+}
+
+test('borrowed connection sends a single real hello under the writer lock and returns only the loan', async t => {
+  const f = await retiredWriter(t);
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  t.after(async () => {
+    for (const socket of server.clients) socket.terminate();
+    await new Promise(resolve => server.close(resolve));
+  });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const greetings: boolean[] = [];
+  server.on('connection', socket => socket.on('message', raw => {
+    const frame = JSON.parse(raw.toString());
+    if (frame.kind !== 'hello') return;
+    greetings.push(f.locked() && frame.payload.capabilities.includes(SHARED_TASK_CAPABILITY));
+    socket.send(JSON.stringify({ kind: 'hello-ack', v: PROTOCOL_VERSION, payload: {
+      serverProtocolVersion: PROTOCOL_VERSION, deviceId: f.transfer.deviceId, userId: f.transfer.owner,
+      capabilities: [SHARED_TASK_CAPABILITY],
+    } }));
+  }));
+  let authorize: () => void = unexpected;
+  let socket: WebSocket | undefined;
+  const link = new DeviceLinkClient({
+    getWsUrl: () => 'ws://127.0.0.1:' + address.port, getToken: async () => 'synthetic',
+    createWebSocket: (url, headers) => socket = new WebSocket(url, { headers }),
+    getHello() {
+      authorize();
+      return { deviceName: 'host', platform: 'darwin', appVersion: 'test', remoteControlEnabled: true,
+        busy: false, capabilities: [SHARED_TASK_CAPABILITY] };
+    },
+  });
+  f.transfer.connection = {
+    ...f.transfer.connection,
+    phase: () => link.getStatus() === 'stopped' ? 'idle' : link.hasOnlineConnection() ? 'online' : 'connecting',
+    generation: () => link.getConnectionEpoch(), deviceId: () => link.getSelfDeviceId(),
+    hasCapability: name => link.hasServerCapability(name),
+    async start(permit) { authorize = permit; link.start(); await link.waitUntilOnline(5000); },
+    async close() {
+      const closed = socket && socket.readyState !== WebSocket.CLOSED ? once(socket, 'close') : undefined;
+      link.stop();
+      await closed;
+      f.events.push(f.locked() ? 'disconnect' : 'lost lock');
+    },
+  };
+  const clock = t.mock.method(globalThis, 'setInterval');
+  await f.bridge.startSharing();
+  await assert.rejects(f.bridge.startSharing());
+  assert.deepEqual(greetings, [true]);
+  assert.equal(clock.mock.calls.filter(call => call.arguments[1] === 5000).length, 1);
+  assert.ok(ids.every(isSessionSharedTaskActive));
+  const handle = captureSharedTaskDeletion(f.live)!;
+  assert.deepEqual(Object.keys(handle), ['withSessionDeletion']);
+  f.hold();
+  assert.equal(captureSharedTaskDeletion(f.live), handle);
+  let deletions = 0;
+  await assert.rejects(async () => handle.withSessionDeletion({
+    kind: 'document', owner: f.transfer.owner, assertCurrent: f.admission.assertCurrent,
+  }, 'unused', async () => { deletions++; }));
+  assert.equal(deletions, 0);
+  assert.deepEqual(f.journal(), []);
+  f.state.held = false;
+  await Promise.all([f.bridge.close(), f.bridge.close()]);
+  assert.deepEqual(f.events, ['borrow', 'disconnect', 'returned']);
+  assert.equal(f.locked(), false);
+  assert.equal(captureSharedTaskDeletion(f.live), undefined);
+  f.admission.assertCurrent();
+});
+
+for (const reason of ['missing', 'blank', 'other profile', 'other owner', 'other realm', 'other device', 'already online', 'early hello', 'withdrawn'] as const) {
+  test('cold preflight refuses ' + reason + ' before borrowing', async t => {
+    const f = await retiredWriter(t);
+    const proof = f.transfer.retirement;
+    switch (reason) {
+      case 'missing': Reflect.deleteProperty(f.transfer, 'retirement'); break;
+      case 'blank': Object.assign(proof, { id: ' ' }); break;
+      case 'other profile': Object.assign(proof, { profile: path.dirname(f.profile) }); break;
+      case 'other owner': Object.assign(proof, { owner: 'replacement' }); break;
+      case 'other realm': Object.assign(proof, { realm: 'cn' }); break;
+      case 'other device': Object.assign(proof, { deviceId: 'replacement' }); break;
+      case 'already online': f.loan.phase = 'online'; break;
+      case 'early hello': f.loan.phase = 'connecting'; break;
+      case 'withdrawn': f.loan.valid = false; break;
+    }
+    await assert.rejects(f.bridge.startSharing());
+    assert.deepEqual(f.events, []);
+    assert.equal(f.locked(), false);
+    f.admission.assertCurrent();
+  });
+}
+
+test('writer contention prevents transport activation and releases only the loan', async t => {
+  const f = await retiredWriter(t);
+  f.transfer.prepareMembers = unexpected;
+  assert.ok(f.lock.tryAcquire());
+  await assert.rejects(f.bridge.startSharing(), /WRITER_STILL_RUNNING/);
+  assert.deepEqual(f.events, ['borrow', 'returned']);
+  assert.ok(f.lock.isHeld());
+  f.admission.assertCurrent();
+});
+
+test('wrong borrowed admission rolls back before starting the transport', async t => {
+  const f = await retiredWriter(t);
+  f.loan.wrongLease = true;
+  await assert.rejects(f.bridge.startSharing());
+  assert.deepEqual(f.events, ['borrow', 'returned']);
+  assert.equal(captureSharedTaskDeletion(f.live), undefined);
+  assert.equal(f.locked(), false);
+  f.admission.assertCurrent();
+});
+
+test('locked preflight finds a newly invalid invitation before hello', async t => {
+  const f = await retiredWriter(t);
+  f.transfer.invitations = () => f.locked() ? ['invalid'] : [];
+  await assert.rejects(f.bridge.startSharing(), /invitation unavailable/);
+  assert.deepEqual(f.events, ['borrow', 'returned']);
+  assert.equal(f.locked(), false);
+});
+
+for (const reason of ['hold', 'retirement', 'proof id', 'lease', 'owner epoch', 'database epoch'] as const) {
+  test('final hello gate stops ' + reason + ' drift and closes under lock', async t => {
+    const f = await retiredWriter(t);
+    let changed = false;
+    const { ownerGeneration, dbEpoch } = f.transfer;
+    f.transfer.ownerGeneration = () => ownerGeneration() + Number(changed && reason === 'owner epoch');
+    f.transfer.dbEpoch = () => dbEpoch() + Number(changed && reason === 'database epoch');
+    f.loan.beforeSend = () => {
+      changed = true;
+      if (reason === 'hold') f.hold();
+      if (reason === 'retirement') f.loan.valid = false;
+      if (reason === 'proof id') Object.assign(f.transfer.retirement, { id: 'new' });
+      if (reason === 'lease') f.live.originalLease = { ...f.admission };
+    };
+    await assert.rejects(f.bridge.startSharing());
+    assert.deepEqual(f.events, ['borrow', 'locked', 'disconnect', 'returned']);
+    assert.equal(f.locked(), false);
+    f.admission.assertDeliveryCurrent();
+  });
+}
+
+for (const reason of ['generation', 'capability', 'replay', 'no permit', 'replaced lease'] as const) {
+  test('handshake refuses ' + reason + ' before restoring sessions', async t => {
+    const f = await retiredWriter(t);
+    if (reason === 'no permit') f.transfer.connection.start = async () => { f.loan.phase = 'online'; };
+    f.loan.afterSend = () => {
+      if (reason === 'generation') f.state.link++;
+      if (reason === 'capability') f.loan.capability = false;
+      if (reason === 'replay') f.loan.escaped!();
+      if (reason === 'replaced lease') f.live.originalLease = { ...f.admission };
+    };
+    await assert.rejects(f.bridge.startSharing());
+    assert.equal(f.loan.earlyRead, false);
+    assert.deepEqual(f.events.slice(-2), ['disconnect', 'returned']);
+    assert.equal(f.locked(), false);
+    assert.ok(!ids.some(isSessionSharedTaskActive));
+    f.admission.assertCurrent();
+  });
+}
+
+test('loan survives failed disconnect until confirmed rollback', async t => {
+  const f = await retiredWriter(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.loan.closeFailures = 1;
+  f.loan.capability = false;
+  const rejected = assert.rejects(f.bridge.startSharing());
+  await f.loan.closing.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(f.locked());
+  assert.equal(f.events.includes('returned'), false);
+  t.mock.timers.tick(100);
+  await rejected;
+  assert.deepEqual(f.events, ['borrow', 'locked', 'hello', 'disconnect', 'disconnect', 'returned']);
+  assert.equal(f.locked(), false);
+  f.admission.assertCurrent();
+});
+
+test('borrowed projection pins receipt and generation and cannot repeat hello', async t => {
+  const f = await retiredWriter(t);
+  await f.bridge.startSharing();
+  assert.equal(f.loan.earlyRead, false);
+  assert.deepEqual(f.events, ['borrow', 'locked', 'hello']);
+  assert.throws(() => f.loan.escaped!());
+  assert.ok(captureSharedTaskDeletion(f.live));
+  f.loan.valid = false;
+  assert.equal(captureSharedTaskDeletion(f.live), undefined);
+  await f.bridge.close();
+  assert.deepEqual(f.events.slice(-2), ['disconnect', 'returned']);
+  f.admission.assertCurrent();
+});
+
+test('late lease replacement after restore rolls back the installed dispatch and lock', async t => {
+  const f = await retiredWriter(t);
+  const clock = t.mock.method(globalThis, 'setInterval');
+  const check = f.transfer.assertTransfer;
+  let switched = false;
+  f.transfer.assertTransfer = () => {
+    check();
+    if (!switched && clock.mock.calls.some(call => call.arguments[1] === 5000)) {
+      switched = true;
+      queueMicrotask(() => { f.live.originalLease = { ...f.admission }; });
+    }
+  };
+  await assert.rejects(f.bridge.startSharing());
+  assert.ok(switched);
+  assert.deepEqual(f.events, ['borrow', 'locked', 'hello', 'disconnect', 'returned']);
+  assert.equal(captureSharedTaskDeletion(f.live), undefined);
+  assert.ok(!ids.some(isSessionSharedTaskActive));
+  assert.equal(f.locked(), false);
+  f.admission.assertCurrent();
+});
+
+test('member preparation runs once under lock before the first lookup and cannot reuse a withdrawn grant', async t => {
+  const f = await retiredWriter(t);
+  let ready = false;
+  f.transfer.prepareMembers = async check => {
+    check();
+    assert.ok(f.locked());
+    assert.equal(f.loan.phase, 'idle');
+    f.events.push('prepare');
+    ready = true;
+  };
+  f.transfer.invitations = () => {
+    assert.ok(ready && f.locked());
+    return [];
+  };
+  await f.bridge.startSharing();
+  assert.deepEqual(f.events, ['borrow', 'prepare', 'locked', 'hello']);
+  f.loan.valid = false;
+  assert.equal(captureSharedTaskDeletion(f.live), undefined);
+  await f.bridge.close();
+});
+
+test('retirement during member preparation returns the loan without a hello', async t => {
+  const f = await retiredWriter(t);
+  f.transfer.prepareMembers = async check => {
+    assert.ok(f.locked());
+    f.loan.valid = false;
+    assert.throws(check, /withdrawn/);
+  };
+  await assert.rejects(f.bridge.startSharing(), /withdrawn/);
+  assert.deepEqual(f.events, ['borrow', 'returned']);
+  assert.equal(f.locked(), false);
+  f.admission.assertCurrent();
 });

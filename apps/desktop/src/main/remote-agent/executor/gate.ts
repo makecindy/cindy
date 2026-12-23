@@ -1,9 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { classifyShellCommand, reviewAction, type GitRead } from '@cindy/maker-core';
+import {
+  classifyShellCommand,
+  findCatastrophicDeleteTarget,
+  reviewAction,
+  type CatastrophicDeleteMatch,
+  type CatastrophicDeleteShell,
+  type GitRead,
+} from '@cindy/maker-core';
 
 import { isShareCredentialCommand, isShareCredentialPath, shareCredentialGitReads } from '../credentials';
+import { resolveExecutorShell } from './shell';
 import { realPathOrAncestor, type ExecutorWorkspace } from './workspace';
 
 export type ExecutorGateMode = 'full' | 'plan' | 'normal';
@@ -11,7 +19,7 @@ export type ExecutorGateMode = 'full' | 'plan' | 'normal';
 export type ExecutorAction =
   | { kind: 'read'; path: string; scope?: 'tree'; exactFileApproval?: true }
   | { kind: 'write'; path: string }
-  | { kind: 'exec'; command: string; cwd: string }
+  | { kind: 'exec'; command: string; cwd: string; shell?: CatastrophicDeleteShell }
   | { kind: 'fetch'; url: string };
 
 export interface ExecutorGateDecision {
@@ -36,6 +44,7 @@ interface Approval {
   key: string;
   expiresAt: number;
   credential: boolean;
+  catastrophic?: boolean;
   pathAccess?: PathAccess;
   oneShotAction?: ExecutorAction;
 }
@@ -77,6 +86,8 @@ function approvalOf(action: ExecutorAction): { kind: Approval['kind']; key: stri
 
 export interface ExecutorGateOptions {
   confirmCredentials?: boolean | (() => boolean);
+  homeDir?: string;
+  shell?: CatastrophicDeleteShell | (() => CatastrophicDeleteShell);
 }
 
 export class ExecutorGate {
@@ -97,7 +108,7 @@ export class ExecutorGate {
   setMode(mode: ExecutorGateMode): void {
     this.credentialsAllowedForSession = false;
     this.credentialExemptions = [];
-    this.approvals = this.approvals.filter((approval) => !approval.credential && !approval.oneShotAction);
+    this.approvals = this.approvals.filter((approval) => !approval.credential && !approval.catastrophic && !approval.oneShotAction);
     this.mode = mode;
   }
 
@@ -124,14 +135,18 @@ export class ExecutorGate {
     });
   }
 
-  recordLocalConfirmation(action: ExecutorAction, credential: boolean): void {
-    this.addApproval(action, credential, { pathAccess: pathAccess(action), oneShotAction: action });
+  recordLocalConfirmation(action: ExecutorAction, credential: boolean, catastrophic = false): void {
+    this.addApproval(action, credential, {
+      ...(catastrophic ? { catastrophic: true } : {}),
+      pathAccess: pathAccess(action),
+      oneShotAction: action,
+    });
   }
 
   private addApproval(
     action: ExecutorAction,
     credential: boolean,
-    scope: Pick<Approval, 'pathAccess' | 'oneShotAction'>,
+    scope: Pick<Approval, 'catastrophic' | 'pathAccess' | 'oneShotAction'>,
   ): void {
     this.prune();
     this.approvals.push({
@@ -183,6 +198,24 @@ export class ExecutorGate {
     });
   }
 
+  private execShell(action: Extract<ExecutorAction, { kind: 'exec' }>): CatastrophicDeleteShell {
+    if (action.shell) return action.shell;
+    const option = this.options.shell;
+    if (typeof option === 'function') return option();
+    if (option) return option;
+    return resolveExecutorShell().dialect === 'cmd' ? 'cmd' : 'posix';
+  }
+
+  catastrophicDeleteTarget(action: ExecutorAction): CatastrophicDeleteMatch | null {
+    if (action.kind !== 'exec') return null;
+    return findCatastrophicDeleteTarget(action.command, this.workspace.allRoots(), {
+      cwd: action.cwd,
+      platform: process.platform,
+      shell: this.execShell(action),
+      ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
+    });
+  }
+
   authorize(action: ExecutorAction): ExecutorGateDecision {
     return this.evaluate(action, true);
   }
@@ -192,16 +225,21 @@ export class ExecutorGate {
   }
 
   private evaluate(action: ExecutorAction, take: boolean, gitVerified = false): ExecutorGateDecision {
+    const catastrophicMatch = this.catastrophicDeleteTarget(action);
+    const catastrophic = catastrophicMatch !== null;
     const credential = !gitVerified && this.needsCredentialConsent(action)
       && !(this.consumeCredentialExemption(action, take) && this.credentialGitReads(action) !== null);
-    if (this.mode === 'full' && !credential) return { ok: true, elevated: true };
+    if (this.mode === 'full' && !credential && !catastrophic) return { ok: true, elevated: true };
     if (action.kind === 'fetch' && this.consume(action, false, take)) return { ok: true, elevated: true };
-    if (!credential && !this.requiresApproval(action)) return { ok: true };
-    if (this.consume(action, credential, take)) return { ok: true, elevated: true };
-    return { ok: false, reason: this.deniedReason(action) };
+    if (!credential && !catastrophic && !this.requiresApproval(action)) return { ok: true };
+    if (this.consume(action, credential, take, catastrophic)) return { ok: true, elevated: true };
+    return { ok: false, reason: this.deniedReason(action, catastrophicMatch) };
   }
 
-  private deniedReason(action: ExecutorAction): string {
+  private deniedReason(action: ExecutorAction, catastrophic: CatastrophicDeleteMatch | null = null): string {
+    if (catastrophic) {
+      return `Blocked recursive delete targeting protected path "${catastrophic.resolvedPath}" on the computer where the task runs. The user did not allow this command.`;
+    }
     return action.kind === 'exec'
       ? 'The user did not allow this command on the computer where the task runs. No confirmation is waiting there now.'
       : action.kind === 'fetch'
@@ -228,13 +266,14 @@ export class ExecutorGate {
     return action.scope === 'tree' && !this.workspace.contains(action.path);
   }
 
-  private consume(action: ExecutorAction, credential = false, take = true): boolean {
+  private consume(action: ExecutorAction, credential = false, take = true, catastrophic = false): boolean {
     this.prune();
     const { kind, key } = approvalOf(action);
     const index = this.approvals.findIndex((approval) => approval.kind === kind && approval.key === key
       && (!approval.oneShotAction || approval.oneShotAction === action)
       && (!approval.pathAccess || approval.pathAccess === pathAccess(action))
-      && (!credential || approval.credential));
+      && (!credential || approval.credential)
+      && (!catastrophic || approval.catastrophic === true));
     if (index < 0) return false;
     if (take && (kind !== 'path' || this.approvals[index].oneShotAction)) this.approvals.splice(index, 1);
     return true;

@@ -100,6 +100,30 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(invoke.mock.calls).toEqual(Array(2).fill(['computer-a', 'maker:get-plugin-engine-usage', ['agy:agy', { sessionId: 'project-task' }]]));
   });
 
+  it('drops the previous owner\'s usage and reads again when the data owner changes without remounting', async () => {
+    const i18n = await makeI18n();
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner-switch-a');
+    const getPluginEngineUsage = vi.fn()
+      .mockResolvedValueOnce({ updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent: 73 }] })
+      .mockResolvedValue({ updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent: 41 }] });
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage } });
+    const view = render(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="owner-switch:agy" deviceId={null} running={false} />
+    </I18nextProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole('button').textContent).toContain('73%');
+
+    setDataOwnerGeneration('owner-switch-b');
+    view.rerender(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="owner-switch:agy" deviceId={null} running={false} />
+    </I18nextProvider>);
+    expect(screen.queryByRole('button')?.textContent ?? '').not.toContain('73%');
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getPluginEngineUsage).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button').textContent).toContain('41%');
+  });
+
   it('filters multi-group usage to the active model, orders 5h before weekly with compact countdown, and colors only the alert percentage', async () => {
     vi.useFakeTimers();
     const now = new Date('2026-11-27T00:00:00.000Z').getTime();

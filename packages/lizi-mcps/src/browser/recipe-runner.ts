@@ -3,7 +3,6 @@ import type { BrowserControlRequest, BrowserControlResult } from '@cindy/browser
 import { buildExtractFnSource, type ExtractSpec } from './extract.js';
 import type { Recipe, RecipeStep } from './recipe-loader.js';
 import { isHttpUrl } from './url-guard.js';
-import { runOpenCliAdapter } from './opencli-page.js';
 import type { RecipeFiles } from '@jackwener/opencli/cindy';
 
 export interface RecipeRunDeps {
@@ -229,6 +228,7 @@ export async function runRecipe(
       for (const [from, to] of Object.entries(recipe.adapterInputMap ?? {})) {
         if (Object.hasOwn(args, from)) { args[to] = args[from]; if (from !== to) delete args[from]; }
       }
+      const { runOpenCliAdapter } = await import('./opencli-page.js');
       const output = await runOpenCliAdapter(recipe.adapter, args, {
         ...deps,
         onExecutionStart: () => { started = true; },

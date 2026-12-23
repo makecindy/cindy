@@ -126,6 +126,41 @@ describe('a disabled source remains available to its existing local tasks until 
     expect(result).toEqual({ action: 'keep', reason: 'current-optimal' });
   });
 
+  it.each(['another-mac', 'share:peer'])('keeps a closed source at %s while usable and falls back when its quota is exhausted', async agentDeviceId => {
+    const remote = { ...LOCAL_A, agentDeviceId };
+    const current = { ...CURRENT, agentDeviceId };
+    const route = autoRoute('weighted', [{ ...remote, off: true }, LOCAL_B]);
+    const healthy = setup(route).deps(modelGroupCandidateKey(remote));
+    const candidateFacts = vi.spyOn(healthy, 'candidateFacts');
+    await expect(evaluateModelGroupBeforeSend(healthy, 's1', current)).resolves.toEqual({ action: 'keep', reason: 'current-optimal' });
+    expect(candidateFacts).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
+      continuingSourceKey: modelGroupCandidateKey(remote),
+    }));
+    const exhausted = setup(route, { facts: candidate => candidate.agentDeviceId ? { windows: [EXHAUSTED_WINDOW] } : {} });
+    expect(asSwitch(await evaluateModelGroupBeforeSend(exhausted.deps(modelGroupCandidateKey(remote)), 's1', current)))
+      .toMatchObject({ cause: 'source-disabled', crossLocation: true, target: { providerId: LOCAL_B.providerId, agentDeviceId: null } });
+  });
+
+  it.each([
+    { name: 'quota exhausted', facts: { contextWindow: 128_000, windows: [EXHAUSTED_WINDOW] } },
+    { name: 'context too small', facts: { contextWindow: 1_000 } },
+    { name: 'older peer has no context window', facts: {} },
+    { name: 'different engine', facts: { contextWindow: 128_000 }, agentKind: 'cc' as const },
+  ])('rechecks a pending shared destination before dispatch: $name', async ({ facts, agentKind }) => {
+    const shared = { ...SHARE, agentKind: agentKind ?? SHARE.agentKind };
+    const route = autoRoute('weighted', [LOCAL_A, shared]);
+    const deps = setup(route, { facts: candidate => candidate.agentDeviceId ? facts : { contextWindow: 128_000 } })
+      .deps(modelGroupCandidateKey(LOCAL_A));
+    deps.readBinding = () => ({
+      selection: SELECTION, pickedKey: modelGroupCandidateKey(LOCAL_A), at: NOW - 1,
+      alignment: { id: 'a'.repeat(64), routeId: route.id, targetKey: modelGroupCandidateKey(shared), expiresAt: NOW + 1_000 },
+    });
+    deps.clearAlignment = vi.fn();
+    await expect(evaluateModelGroupBeforeSend(deps, 's1', { ...CURRENT, contextTokens: 2_000, contextWindow: 128_000 }))
+      .resolves.toMatchObject({ action: 'keep' });
+    expect(deps.clearAlignment).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { rowOff: false, peerAvailable: true, expected: LOCAL_B.providerId },
     { rowOff: false, peerAvailable: false, expected: 'openai-c' },

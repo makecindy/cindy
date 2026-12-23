@@ -112,6 +112,12 @@ const EXEMPTIONS: Exemption[] = [
     ],
   },
   {
+    file: 'src/renderer/features/first-run-guide/cindy-3d/Cindy3DOnboarding.css',
+    rule: 'css-weight',
+    reason: '3D onboarding 原型标题的视觉字重（保留同事交付的视觉层）',
+    signatures: [{ match: 'font-weight: 730', expected: 1 }],
+  },
+  {
     file: 'src/renderer/components/chat/chatChrome.ts',
     rule: 'arb-size',
     reason: 'DS-9 将既有代码字号与紧凑派生值集中到共享样式；仅迁移签名，不扩大值域',
