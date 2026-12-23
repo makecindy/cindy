@@ -259,6 +259,16 @@ describe('mobile device name resolution and cache hygiene', () => {
     expect(readDeviceList).not.toHaveBeenCalled();
   });
 
+  it('reads each translation once however many computer names a list resolves', () => {
+    const devices = Array.from({ length: 30 }, (_, index) => ({ deviceId: `mac-${index}`, name: `Mac ${index}` }));
+    deviceDisplayName('mac-1', 'Mac 1', devices);
+    const read = vi.spyOn(i18n, 'getResource');
+    try {
+      for (const { deviceId, name } of devices) expect(deviceDisplayName(deviceId, name, devices)).toBe(name);
+      expect(read).not.toHaveBeenCalled();
+    } finally { read.mockRestore(); }
+  });
+
   it('prevents unknown-device placeholders from poisoning recentTasks or remoteSessionStore', () => {
     rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: 'mac-1', deviceName: '未命名电脑', sessionId: 's1' } });
     expect(getRecentTasks().at(-1)?.params.deviceName).toBe('');
