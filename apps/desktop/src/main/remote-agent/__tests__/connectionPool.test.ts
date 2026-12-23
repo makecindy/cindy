@@ -19,6 +19,7 @@ import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupU
 import { holdsContextRecoveryBroadcast, isContextOverflowErrorData } from '../../maker-ipc/contextOverflowRollover';
 import { RemoteExecutor } from '../executor/executor';
 import { newRecoveryArchiveRunId } from '../archiveIdentity';
+import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS } from '../workspaceNames';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { GoalController } from '../../goal-host/controller';
@@ -1213,6 +1214,38 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
+  it('at capacity only releases a resumable plugin engine and reconnects its original native session', async () => {
+    limits = { perDevice: 1, total: 20, idleMinutes: 30 };
+    await host.dispose();
+    let resumable = false;
+    host = createHost({
+      pluginEngines: {
+        isOffered: providerId => providerId === 'acp-plugin:p:h',
+        start: async input => {
+          await connectStartupTools(input.tunnel);
+          const handle = fakeAgent({ ...input, kind: 'pi' });
+          return { ...handle, agentKind: 'acp' as const, canResumeAfterClose: () => resumable };
+        },
+      },
+    });
+    const onRemotePluginEngineReset = vi.fn();
+    const plugin = await startRemoteAgentSession('acp', {
+      sessionId: randomUUID(), workingDir: project, model: 'gemini-4-neon', providerId: 'acp-plugin:p:h',
+    } as StartSessionOptions, { ...deps(), onRemotePluginEngineReset });
+    opened.push(plugin);
+    const events = watch(plugin);
+    expect(await ask(plugin, events, 'first')).toBe('ok:first');
+    const nativeId = plugin.id;
+    await expect(start(undefined)).rejects.toThrow('[DEVICE_LIMIT]');
+    resumable = true;
+    const other = await start(undefined);
+    expect(await ask(other, watch(other), 'second')).toBe('ok:second');
+    await vi.waitFor(() => expect(onRemotePluginEngineReset).toHaveBeenCalledOnce());
+    expect(await ask(plugin, events, 'again')).toBe('ok:again');
+    expect(scenario.started.at(-1)?.options.resumeSessionId).toBe(nativeId);
+    expect(host.limitUsage().total).toBe(1);
+  });
+
   it('records setting changes while released and opens with them, without reconnecting just for them', async () => {
     const pool = newPool();
     const extra = path.join(root, 'extra');
@@ -2208,6 +2241,43 @@ describe('remote connection pool with a real host', () => {
     expect(sent.content).toBe(`look at ${path.join(replayed[0], 'f.txt')} and ${path.join(replayed[1], 'f.txt')}`);
     expect(await readVirtual(a, events, path.join(liveVirtual, 'f.txt'))).toContain('in-live');
     expect(await readVirtual(a, events, path.join(replayed[1], 'f.txt'))).toContain('in-later');
+  });
+
+  it('uses the directory of the latest connection when the provider is downgraded and updated again', async () => {
+    fs.writeFileSync(path.join(project, 'seen.txt'), 'in-project');
+    const pool = newPool();
+    const a = await start(pool);
+    const events = watch(a);
+    const records = path.join(hostRoot, 'workspace-layouts');
+    const parked = path.join(hostRoot, 'parked-layouts');
+    const levels: number[] = [];
+    const visit = async () => {
+      await ask(a, events, `look at ${path.join(project, 'seen.txt')}`);
+      const { shadowDir, mirrorRoot } = scenario.started.at(-1)!;
+      levels.push(path.relative(path.join(mirrorRoot, 'workspace'), shadowDir).split(path.sep).length);
+      const sent = scenario.calls.filter((call) => call.method === 'send').at(-1)!.args[0] as { content: string };
+      expect(sent.content).toBe(`look at ${path.join(shadowDir, 'seen.txt')}`);
+      await a.setExtraDirs!([project]);
+      expect(lastExtraDirs()).toEqual([shadowDir]);
+      await a.setExtraDirs!([]);
+      for (const input of scenario.started) {
+        expect(await readVirtual(a, events, path.join(input.shadowDir, 'seen.txt'))).toContain('in-project');
+      }
+    };
+    const replaceHost = async (from: string, to: string) => {
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      await host.dispose();
+      fs.renameSync(from, to);
+      host = createHost();
+    };
+    await visit();
+    await replaceHost(records, parked);
+    await visit();
+    await replaceHost(parked, records);
+    await visit();
+    expect(levels).toEqual([NAMED_WORKSPACE_LEVELS, LEGACY_WORKSPACE_SEGMENTS.length, NAMED_WORKSPACE_LEVELS]);
+    expect(new Set(scenario.started.map((input) => input.mirrorRoot)).size).toBe(1);
   });
 
   it('never points an old virtual path at another directory after a middle directory is removed and the task reconnects', async () => {

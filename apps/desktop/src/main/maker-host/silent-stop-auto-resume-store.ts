@@ -1,17 +1,12 @@
-import { app } from 'electron';
-import path from 'node:path';
-
+import { getUserDataDir } from '../userDataPath.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
-  createOverrideSettingsFile,
   portableOverrideSettings,
   type OverrideSettingsState,
 } from './override-settings-file.js';
 import {
-  SILENT_STOP_AUTO_RESUME_DEFAULTS as DEFAULTS,
-  normalizeSilentStopAutoResumeSettings as normalize,
+  createSilentStopAutoResumeSettingsFile,
   readSilentStopAutoResumeSettingsFrom,
-  SILENT_STOP_AUTO_RESUME_SETTINGS_FILE,
   type SilentStopAutoResumeSettings,
 } from './silentStopAutoResumeSettingsCore.js';
 
@@ -19,20 +14,10 @@ export type { SilentStopAutoResumeSettings } from './silentStopAutoResumeSetting
 
 const log = desktopMakerLogger.child('silent-stop-auto-resume-store');
 
-function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), SILENT_STOP_AUTO_RESUME_SETTINGS_FILE);
-}
-
-const store = createOverrideSettingsFile<SilentStopAutoResumeSettings>({
-  filePath: settingsFilePath,
-  defaults: DEFAULTS,
-  normalize,
-  log,
-  label: 'silent stop auto resume',
-});
+const store = createSilentStopAutoResumeSettingsFile(getUserDataDir, log);
 
 export function readSilentStopAutoResumeSettings(): SilentStopAutoResumeSettings {
-  return readSilentStopAutoResumeSettingsFrom(app.getPath('userData'));
+  return readSilentStopAutoResumeSettingsFrom(getUserDataDir());
 }
 
 export function readSilentStopAutoResumeSettingsState(): OverrideSettingsState<SilentStopAutoResumeSettings> {

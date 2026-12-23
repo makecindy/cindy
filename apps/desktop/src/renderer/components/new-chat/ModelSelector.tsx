@@ -119,6 +119,7 @@ import {
   isHostModelXaiSubscription,
   isPluginEngineEffort,
   pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
   supportsPluginEngineHostProvider,
 } from '../../../shared/pluginEngines';
 import {
@@ -160,6 +161,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { retryProviderShareCatalog } from '@/lib/remoteCatalogSnapshot';
+import { clearRoutedCatalogNegativeCache } from '@/lib/routedCatalogAvailability';
 import { useModelAccessStatus } from '@/hooks/useModelAccessStatus';
 import { requestPluginEnginesRefresh, retainActivePluginEnginePicker } from '@/hooks/usePluginEngines';
 import { useProviders } from '@/hooks/useProviders';
@@ -251,14 +253,37 @@ const REMOTE_CATALOG_WARM_RETRY_MS = 15_000;
 const failedRemoteCatalogWarmAt = new WeakMap<DataOwnerGeneration, Map<string, number>>();
 const warmingRemoteCatalogKeys = new WeakMap<DataOwnerGeneration, Set<string>>();
 
+function shareProviderIdOfDevice(
+  device: { deviceId: string; favoriteSource?: { providerId: string } },
+  receivedShares?: readonly { shareId: string; providerId: string }[],
+): string {
+  if (!isProviderShareAgentDeviceId(device.deviceId)) return '';
+  return device.favoriteSource?.providerId
+    || receivedShares?.find((share) => providerShareAgentDeviceId(share.shareId) === device.deviceId)?.providerId
+    || '';
+}
+
+function isPluginEngineShareDevice(
+  device: { deviceId: string; favoriteSource?: { providerId: string } },
+  receivedShares?: readonly { shareId: string; providerId: string }[],
+  pluginEngines?: readonly { deviceId?: string }[],
+): boolean {
+  if (!isProviderShareAgentDeviceId(device.deviceId)) return false;
+  const providerId = shareProviderIdOfDevice(device, receivedShares);
+  if (providerId !== '') return pluginEngineKeyFromProviderId(providerId) !== null;
+  return !!pluginEngines?.some((engine) => engine.deviceId === device.deviceId);
+}
+
 function orderedRemoteCatalogKeys(
-  devices: readonly { deviceId: string }[] | undefined,
+  devices: readonly { deviceId: string; favoriteSource?: { providerId: string } }[] | undefined,
   catalogHostDeviceId?: string,
+  pluginEngines?: readonly { deviceId?: string }[],
 ): string[] {
   if (!devices?.length) return [];
   const shares: string[] = [];
   const others: string[] = [];
   for (const device of devices) {
+    if (isPluginEngineShareDevice(device, undefined, pluginEngines)) continue;
     const key = modelCatalogKey(device.deviceId, catalogHostDeviceId);
     if (!key) continue;
     if (isProviderShareAgentDeviceId(device.deviceId)) shares.push(key);
@@ -1130,8 +1155,20 @@ function ModelSelectorContentView({
   const { activeSourceRouteAtOpen, customModelGroupActiveAtOpen } = routingMode;
   const homeDeviceId = remoteAgent?.homeDeviceId;
   const rememberView = recordRecentUsage && !homeDeviceId && !deviceIdProp;
+  const remoteAgentDevices = remoteAgent?.devices;
+  const remoteProviderAgentDevices = useMemo(
+    () => remoteAgentDevices?.filter((device) => !isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines)),
+    [remoteAgentDevices, receivedShares, pluginEngines?.engines],
+  );
+  const remoteAgentDeviceIsPluginShare = !!remoteAgentDeviceId && !!remoteAgentDevices?.some(
+    (device) => device.deviceId === remoteAgentDeviceId
+      && isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines),
+  );
   const selectionCatalogDeviceId = activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
-  const preferredBrowseDeviceId = pluginEngines?.active || activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
+  const preferredBrowseDeviceId =
+    pluginEngines?.active || remoteAgentDeviceIsPluginShare || activeSourceRouteAtOpen || customModelGroupActiveAtOpen
+      ? null
+      : remoteAgentDeviceId;
   const [remoteBrowse, setRemoteBrowse] = useState<{
     deviceId: string;
     providerId: string | null;
@@ -1360,6 +1397,7 @@ function ModelSelectorContentView({
       void retryProviderShareCatalog(catalogDeviceId).catch(() => undefined);
       return;
     }
+    clearRoutedCatalogNegativeCache(catalogDeviceId);
     evictDeviceCapabilities(catalogDeviceId);
     evictDeviceProviders(catalogDeviceId);
     void Promise.allSettled([
@@ -1503,14 +1541,13 @@ function ModelSelectorContentView({
   const unifiedScope: 'draft' | 'session' = actualRoute ? 'session' : 'draft';
   const unifiedAgentsKey = unifiedAgents ? unifiedAgents.join(',') : 'all';
 
-  const remoteAgentDevices = remoteAgent?.devices;
   const routedFavoriteSources = useMemo(() => remoteAgent?.catalogHostDeviceId
     ? new Map((remoteAgentDevices ?? []).flatMap(device => device.favoriteSource
       ? [[device.deviceId, device.favoriteSource] as const] : []))
     : undefined, [remoteAgentDevices, remoteAgent?.catalogHostDeviceId]);
   const remoteAgentDeviceIds = useMemo(
-    () => (remoteAgentDevices ?? []).map((device) => device.deviceId),
-    [remoteAgentDevices],
+    () => (remoteProviderAgentDevices ?? []).map((device) => device.deviceId),
+    [remoteProviderAgentDevices],
   );
   const remoteCatalogKeys = useMemo(
     () => remoteAgentDeviceIds.map(id => modelCatalogKey(id, remoteAgent?.catalogHostDeviceId)!),
@@ -1523,7 +1560,7 @@ function ModelSelectorContentView({
   const remoteProviderGroups = useMemo(
     () => collectRemoteProviderGroups(
       [
-        ...(remoteAgentDevices ?? []).flatMap((device) => {
+        ...(remoteProviderAgentDevices ?? []).flatMap((device) => {
           const catalog = remoteDeviceCatalogs.get(device.deviceId);
           return catalog ? [{ deviceId: device.deviceId, providers: catalog.providers }] : [];
         }),
@@ -1531,7 +1568,7 @@ function ModelSelectorContentView({
       ],
       homeDeviceId ? {} : localProviderGroups,
     ),
-    [remoteAgentDevices, remoteDeviceCatalogs, homeDeviceId, homeDeviceProviders.providers, localProviderGroups],
+    [remoteProviderAgentDevices, remoteDeviceCatalogs, homeDeviceId, homeDeviceProviders.providers, localProviderGroups],
   );
   const groupEntryAt = useCallback(
     (entry: RemoteProviderGroupEntry | undefined | null): RemoteProviderGroupEntry | null =>
@@ -1633,10 +1670,8 @@ function ModelSelectorContentView({
     localProviders.providers, localProviderGroups, remoteDeviceCatalogs,
     remoteAgentDeviceId, currentProviderIdProp, remoteDisable, remoteProviderGroups.hidden, remoteProviderGroups.groups, t]);
   const remoteAgentGroups = useMemo(() => {
-    if (!remoteAgentDevices) return [];
-    const shareProviderIdOf = (deviceId: string) =>
-      receivedShares.find((share) => providerShareAgentDeviceId(share.shareId) === deviceId)?.providerId ?? '';
-    return remoteAgentDevices.flatMap((device) => {
+    if (!remoteProviderAgentDevices) return [];
+    return remoteProviderAgentDevices.flatMap((device) => {
       const catalog = remoteDeviceCatalogs.get(device.deviceId);
       const shared = catalog
         ? remoteAgentProviders(catalog.providers).filter(
@@ -1647,7 +1682,7 @@ function ModelSelectorContentView({
         : [];
       if (shared.length === 0 && isProviderShareAgentDeviceId(device.deviceId)
         && (!catalog || catalog.loading || catalog.error || catalog.providers.length === 0)) {
-        return [{ deviceId: device.deviceId, providers: [], providerIds: [shareProviderIdOf(device.deviceId)], entries: [] }];
+        return [{ deviceId: device.deviceId, providers: [], providerIds: [shareProviderIdOfDevice(device, receivedShares)], entries: [] }];
       }
       if (!catalog || shared.length === 0) return [];
       const entries = unifiedModelEntries({
@@ -1675,7 +1710,7 @@ function ModelSelectorContentView({
       }
       return [];
     });
-  }, [remoteAgentDevices, remoteDeviceCatalogs, remoteProviderGroups, runLocationFold, remoteDisable, remoteAgentDeviceId, currentProviderIdProp,
+  }, [remoteProviderAgentDevices, remoteDeviceCatalogs, remoteProviderGroups, runLocationFold, remoteDisable, remoteAgentDeviceId, currentProviderIdProp,
     receivedShares, homeSourceRoutes]);
   useEffect(() => {
     if (!remoteAgent || !remoteBrowse || remoteBrowseTouched) return;
@@ -3240,6 +3275,16 @@ function ModelSelectorContentView({
         }
         return applied;
       });
+    const activateRemoteSource = (target: { deviceId: string; providerId: string } | null) => {
+      closeOptionsPanel();
+      setRemoteBrowseTouched(true);
+      setRemoteBrowse(target && !target.providerId ? { deviceId: target.deviceId, providerId: null } : target);
+      if (!target) return;
+      const catalog = remoteDeviceCatalogs.get(target.deviceId);
+      if (!catalog?.providers.length || catalog.retained) return;
+      const key = modelCatalogKey(target.deviceId, remoteAgent?.catalogHostDeviceId);
+      if (key) void prefetchDeviceProviders(key, { revalidate: true });
+    };
     const selectDeviceFavorite: NonNullable<
       NonNullable<UnifiedModelPanelProps['remoteSources']>['onSelectDeviceFavorite']
     > = ({ deviceId: targetDeviceId, providerId, modelId: id, effort: rowEffort, config: rowConfig }) => {
@@ -3285,9 +3330,7 @@ function ModelSelectorContentView({
           }),
         ).then(dismissIfApplied);
       }
-      closeOptionsPanel();
-      setRemoteBrowseTouched(true);
-      setRemoteBrowse({ deviceId: targetDeviceId, providerId });
+      activateRemoteSource({ deviceId: targetDeviceId, providerId });
       return false;
     };
     const baseSessionEngineFilter =
@@ -3599,11 +3642,7 @@ function ModelSelectorContentView({
                           ),
                         }
                       : {}),
-                    onActivate: (target: { deviceId: string; providerId: string } | null) => {
-                      closeOptionsPanel();
-                      setRemoteBrowseTouched(true);
-                      setRemoteBrowse(target && !target.providerId ? { deviceId: target.deviceId, providerId: null } : target);
-                    },
+                    onActivate: activateRemoteSource,
                   },
                 }
               : {})}
@@ -4853,8 +4892,11 @@ export function ModelSelector({
   const pendingRouteModelId = pendingMergedRoute?.candidates.some((candidate) => !candidate.off && candidate.agentKind !== 'acp')
     ? pendingMergedRoute.parent?.model : undefined;
   const pendingRouteModelName = pendingRouteModelId ? sourceRouteCatalogName(pendingRouteModelId) : undefined;
+  const triggerRouteName = purpose === 'task-config' && currentSelection && !modelGroups?.active?.deviceId
+    && pendingMergedRoute?.candidates.every(candidate => candidate.off)
+    ? modelGroups?.managedMeta?.routeName : shownModelGroupRow?.name;
   const shownModelGroupName = pendingRouteModelName
-    ? localizedModelName(pendingRouteModelName, t) : shownModelGroupRow?.name;
+    ? localizedModelName(pendingRouteModelName, t) : triggerRouteName;
   const routeCatalogHostId = remoteAgent?.catalogHostDeviceId ?? remoteAgent?.homeDeviceId ?? deviceId;
   const pendingRouteCatalogKeys = [...new Set((pendingMergedRoute?.candidates ?? []).flatMap((candidate) => {
     if (candidate.off || candidate.agentKind === 'acp' || !candidate.agentDeviceId) return [];
@@ -5706,9 +5748,9 @@ export function ModelSelector({
 
   const controlledWarmKeys = useMemo(
     () => (!actualRoute && remoteAgent?.catalogHostDeviceId
-      ? orderedRemoteCatalogKeys(remoteAgent.devices, remoteAgent.catalogHostDeviceId)
+      ? orderedRemoteCatalogKeys(remoteAgent.devices, remoteAgent.catalogHostDeviceId, pluginEngines?.engines)
       : []),
-    [actualRoute, remoteAgent?.catalogHostDeviceId, remoteAgent?.devices],
+    [actualRoute, remoteAgent?.catalogHostDeviceId, remoteAgent?.devices, pluginEngines?.engines],
   );
   const controlledWarmKeysKey = controlledWarmKeys.join('\n');
   useEffect(() => {
@@ -5716,8 +5758,8 @@ export function ModelSelector({
     warmRemoteModelCatalogs(controlledWarmKeysKey.split('\n'));
   }, [disabled, controlledWarmKeysKey]);
   const triggerWarmKeys = useMemo(
-    () => orderedRemoteCatalogKeys(remoteAgent?.devices, remoteAgent?.catalogHostDeviceId),
-    [remoteAgent?.devices, remoteAgent?.catalogHostDeviceId],
+    () => orderedRemoteCatalogKeys(remoteAgent?.devices, remoteAgent?.catalogHostDeviceId, pluginEngines?.engines),
+    [remoteAgent?.devices, remoteAgent?.catalogHostDeviceId, pluginEngines?.engines],
   );
   const handleTriggerWarmIntent = useCallback(() => {
     if (disabled || switching || openRef.current || triggerWarmKeys.length === 0) return;
@@ -5918,7 +5960,7 @@ export function ModelSelector({
       ) : shownModelGroupRow ? (
         <>
           {engineIconOnly ? (
-            <span className="inline-flex shrink-0" role="img" aria-label={shownModelGroupRow.name} title={shownModelGroupRow.name}>
+            <span className="inline-flex shrink-0" role="img" aria-label={triggerRouteName} title={triggerRouteName}>
               <PluginEngineIcon size={14} className="text-current" />
             </span>
           ) : (() => {

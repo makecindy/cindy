@@ -935,6 +935,37 @@ describe('model group session bindings', () => {
     expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId });
   });
 
+  it.each([undefined, 'native-a'])('keeps a deferred ACP route across accounts (native session %s)', async sdkSessionId => {
+    const sessionId = 'deferred-account-change';
+    const store = testModelChoiceStore(() => 'owner-1');
+    const providerId = 'acp-plugin:test:engine';
+    const selection = { type: 'route' as const, id: 'next' };
+    const current = { status: 'active', agentKind: 'acp', providerId, model: 'B', sdkSessionId };
+    await store.write(sessionId, { kind: 'route', selection, options: {} });
+    const target = { agentKind: 'acp' as const, providerId, model: 'B', accountId: 'account-B' };
+    const cancelDeferredRouteChoice = vi.fn(async () => true);
+    const markPendingModelGroupPick = vi.fn();
+    const readTaskAccount = vi.fn(() => 'account-A');
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true,
+      deviceLinkOrigin: () => 'owner',
+      readTaskAccount,
+      runtime: () => { throw new Error('Unexpected runtime lookup'); },
+      readSessionTarget: async () => current,
+      readSessionModelChoice: store.read,
+      routeNotePorts: {} as never,
+      cancelDeferredRouteChoice,
+      markPendingModelGroupPick,
+    });
+
+    expect(await handlers.bindSession({ sessionId, selection, route: target })).toBeUndefined();
+    if (sdkSessionId) expect(readTaskAccount).toHaveBeenCalledExactlyOnceWith(sessionId, providerId, sdkSessionId);
+    else expect(readTaskAccount).toHaveBeenCalledExactlyOnceWith(sessionId, providerId);
+    expect(cancelDeferredRouteChoice).not.toHaveBeenCalled();
+    const bound = sdkSessionId ? { ...target, accountId: 'account-A' } : target;
+    expect(markPendingModelGroupPick).toHaveBeenCalledExactlyOnceWith(sessionId, modelGroupCandidateKey(bound));
+  });
+
   it('reconciles a late bind against an active native account while letting pre-create binds replace stale pins', async () => {
     const providerId = 'acp-plugin:test:engine';
     const baseRoute = { agentKind: 'acp' as const, providerId, model: 'B', accountId: 'acct-b' };

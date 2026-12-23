@@ -6,6 +6,10 @@
   text-align: var(--rich-textAlign, start);
 }
 
+.msg-markdown :is(p, li, h1, h2, h3, h4, h5, h6) {
+  overflow-wrap: anywhere;
+}
+
 .msg-markdown :is(pre, code, .katex) {
   direction: ltr;
   unicode-bidi: isolate;

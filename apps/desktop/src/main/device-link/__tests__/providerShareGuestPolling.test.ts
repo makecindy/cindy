@@ -157,9 +157,11 @@ describe('received share credential consent at remote startup', () => {
     state.listed = [[row]];
     guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
     await guest.refreshReceivedShares('initial-list');
+    expect(guest.receivedShareRemoved(row.shareId)).toBe(false);
 
     state.listed = [[]];
     await guest.leaveProviderShare(row.memberId);
+    expect(guest.receivedShareRemoved(row.shareId)).toBe(true);
     const gate = gateForStartup();
     expect(gate.needsCredentialConsent(credentialRead)).toBe(true);
     await vi.advanceTimersByTimeAsync(29_999);
@@ -382,6 +384,47 @@ describe('provider share guest polling (characterization of the received-list po
     await settle();
     expect(state.requestReads.filter(id => id === 'stopped')).toHaveLength(2);
   });
+
+  it.each(['approved', 'rejected', 'expired'] as const)(
+    'reports %s to controllers that accepted the same request without duplicating the service poll',
+    async status => {
+      state.listed = [[]];
+      const settled = vi.fn();
+      guest.startProviderShareGuest({ changed: vi.fn(), settled });
+      await settle();
+      const expiresAt = new Date(Date.now() + 50_000).toISOString();
+      vi.mocked(api.sendRequest).mockResolvedValueOnce({
+        requestId: 'legacy-request', status: 'pending', pairingCode: '4712', expiresAt,
+      });
+      const link = 'https://device-link.test/provider-share/join#' + 'B'.repeat(43);
+      const input = { operation: 'status', requestId: 'legacy-request' };
+      await expect(guest.receiveRemoteProviderShare({ operation: 'accept', link }, 'phone')).resolves.toEqual({
+        status: 'pending', pairingCode: '4712', requestId: 'legacy-request', expiresAt,
+      });
+      await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status: 'pending' });
+      await expect(guest.receiveRemoteProviderShare(input, 'another-phone')).resolves.toEqual({ status: 'unknown' });
+      vi.mocked(api.sendRequest).mockResolvedValueOnce({
+        requestId: 'legacy-request', status: 'pending', pairingCode: '4712', expiresAt,
+      });
+      await guest.receiveRemoteProviderShare({ operation: 'accept', link }, 'second-phone');
+      await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status: 'pending' });
+      await expect(guest.receiveRemoteProviderShare(input, 'second-phone')).resolves.toEqual({ status: 'pending' });
+      expect(state.requestReads).toEqual([]);
+      state.requests.set('legacy-request', ['pending', status]);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status: 'pending' });
+      expect(state.requestReads).toEqual(['legacy-request']);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await settle();
+      await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status });
+      await expect(guest.receiveRemoteProviderShare(input, 'second-phone')).resolves.toEqual({ status });
+      expect(state.requestReads).toEqual(['legacy-request', 'legacy-request']);
+      expect(settled).toHaveBeenCalledOnce();
+      guest.stopProviderShareGuest();
+      guest.startProviderShareGuest({ changed: vi.fn(), settled });
+      await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status: 'unknown' });
+    },
+  );
 
   it('refreshes received shares immediately without polling when sendProviderShareRequest returns approved directly', async () => {
     const cross = await import('../providerShareCrossRegion');

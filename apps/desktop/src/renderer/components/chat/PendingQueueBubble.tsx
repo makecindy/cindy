@@ -129,6 +129,14 @@ export function PendingQueueBubble({
 }: PendingQueueBubbleProps) {
   const { t } = useTranslation();
   const presentation = getPendingQueueRowPresentation(entry);
+  const pendingAttachmentNames = entry.sharedTaskAuthor && !entry.chatMessage.files?.length && !entry.chatMessage.images?.length
+    && Array.isArray(entry.files)
+    ? entry.files.map(file => {
+        const name = typeof file?.name === 'string' ? file.name.trim() : '';
+        if (name && name.length <= 255 && !/[\\/:\p{Cc}\p{Bidi_Control}]/u.test(name)) return name;
+        return file?.category === 'image' ? t('ccAgent.autoTitle.image') : t('ccAgent.autoTitle.file');
+      })
+    : undefined;
   const editing = editingClientId === entry.clientId;
   const holdRow = resolveQueueHoldRow(stopIndex, index, { held: entry.held === true, perMessage: holdPerMessage });
   const heldStatus = holdPerMessage && holdRow.isHeld;
@@ -348,6 +356,7 @@ export function PendingQueueBubble({
             }
           : {})}
         content={body}
+        pendingAttachmentNames={pendingAttachmentNames}
         sharedAuthorName={entry.chatMessage.sharedAuthorName ?? entry.sharedTaskAuthor?.displayName}
         sharedAuthorMemberId={entry.chatMessage.sharedAuthorMemberId ?? entry.sharedTaskAuthor?.memberId}
         sharedAuthorAccountId={entry.chatMessage.sharedAuthorAccountId ?? entry.sharedTaskAuthor?.accountId}

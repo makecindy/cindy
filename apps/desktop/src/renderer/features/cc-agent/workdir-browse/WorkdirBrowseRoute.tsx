@@ -38,7 +38,7 @@ import {
   normalizeWorkingDir,
   projectIdentityKeyForSession,
 } from '../lib/projectGrouping';
-import { isOrcaLeadSession, isOrcaWorkerSession, isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, isOrcaWorkerSession, isArchivedOrcaWorkerSession, isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { OrcaSplitView } from '../OrcaSplitView';
 import { useFileContent } from './hooks/useFileContent';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -119,7 +119,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         projectIdentityKeyForSession(s) === currentProjectKey &&
         s.status === 'active' &&
         (CINDY_MAKE_ENABLED || !isCindyMakeSource(s.source)) &&
-        !isOrcaWorkerSession(s),
+        isTaskListSession(s),
     );
     return list.slice().sort((a, b) => {
       const aPinned = a.pinnedAt != null;

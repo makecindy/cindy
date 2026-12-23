@@ -110,6 +110,7 @@ import {
 } from '../../../shared/xaiSubscriptionUsage';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { findLatestTurnUsageSummary, toQuotaHoverCardTurnUsage, type LatestTurnUsageSummary } from './latestTurnUsage';
+import { isSessionSubscriptionEstimate } from '../../../shared/turnEstimateAmounts';
 import {
   DEFAULT_USAGE_CURRENCY,
   gatewayMoney,
@@ -575,6 +576,7 @@ function toQuotaHoverCardSessionUsage(
     costIsEstimate:
       totalMoney?.kind === 'value-estimate' ||
       Boolean(!actualMoney?.amount && estimatedValueMoney?.amount),
+    costIsSubscriptionValue: isSessionSubscriptionEstimate(sessionUsage),
     ...(actualMoney?.amount ? { actualCostText: formatSessionAmounts(sessionUsage.actualAmounts, actualMoney) } : {}),
     ...(estimatedValueMoney?.amount
       ? { estimatedValueText: formatSessionAmounts(sessionUsage.estimatedAmounts, estimatedValueMoney) }
@@ -1302,10 +1304,13 @@ export function TodaySpendChip({
     [clearQuotaPopoverCloseTimer, clearQuotaPopoverOpenTimer],
   );
 
+  const sessionEstimateLabel = quotaCardSessionUsage?.costIsSubscriptionValue
+    ? 'todaySpend.codex.sessionValueLabel'
+    : 'todaySpend.sessionEstimateLabel';
   const sessionSegment = sessionUsage.totalMoney?.amount
     ? t(
         sessionUsage.totalMoney.kind === 'value-estimate'
-          ? 'todaySpend.codex.sessionValueLabel'
+          ? sessionEstimateLabel
           : 'todaySpend.sessionCostLabel',
         { cost: formatTurnCostMoney(sessionUsage.totalMoney) },
       )
@@ -1316,7 +1321,7 @@ export function TodaySpendChip({
             })
           : null,
         sessionUsage.estimatedValueMoney?.amount
-          ? t('todaySpend.codex.sessionValueLabel', {
+          ? t(sessionEstimateLabel, {
               cost: formatSessionAmounts(sessionUsage.estimatedAmounts, sessionUsage.estimatedValueMoney),
             })
           : null,

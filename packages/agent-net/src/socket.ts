@@ -87,12 +87,21 @@ export class AgentNetSocket extends PortableSocket {
         options.assertCurrent?.();
         let ciphertext = '';
         const payload = { ...input, title: Array.from(input.title).slice(0, 128).join('') };
-        for (const length of [640, 320, 160, 0]) {
-          payload.body = Array.from(input.body ?? '').slice(0, length).join('');
-          try { ciphertext = sealNotification(client.rootPublicKey, client.certificate.networkId, client.identity, recipient, payload); break; }
-          catch (error) {
-            if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
-            if (payload.sender?.avatar) { payload.sender = { id: payload.sender.id }; }
+        const attempts: Array<{ lengths: readonly number[]; keepAvatar: boolean }> = payload.sender?.avatar
+          ? [{ lengths: [640, 240, 140, 80], keepAvatar: true }, { lengths: [640, 320, 160, 0], keepAvatar: false }]
+          : [{ lengths: [640, 320, 160, 0], keepAvatar: false }];
+        outer: for (const attempt of attempts) {
+          if (!attempt.keepAvatar && payload.sender?.avatar) {
+            payload.sender = { id: payload.sender.id };
+          }
+          for (const length of attempt.lengths) {
+            payload.body = Array.from(input.body ?? '').slice(0, length).join('');
+            try {
+              ciphertext = sealNotification(client.rootPublicKey, client.certificate.networkId, client.identity, recipient, payload);
+              break outer;
+            } catch (error) {
+              if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
+            }
           }
         }
         if (!ciphertext) throw new Error('NOTIFICATION_TOO_LARGE');

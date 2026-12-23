@@ -224,6 +224,7 @@ function RemoteFileBrowserContent() {
 
   const loadSeqRef = useRef(0);
   const lastLoadStartedAtRef = useRef(0);
+  const hasLoadedRef = useRef(false);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sortModeRef = useRef(sortMode);
@@ -294,9 +295,9 @@ function RemoteFileBrowserContent() {
     if (!deviceId || !workdir) return;
     const seq = ++loadSeqRef.current;
     lastLoadStartedAtRef.current = Date.now();
-    const hasCached = rawEntriesRef.current.length > 0;
+    const loadedBefore = hasLoadedRef.current || rawEntriesRef.current.length > 0;
     if (opts?.refreshing) setRefreshing(true);
-    else if (!hasCached) setLoading(true);
+    else if (!loadedBefore) setLoading(true);
     setError(null);
     try {
       const raw = await withTransientRemoteRetry(async () => {
@@ -304,6 +305,7 @@ function RemoteFileBrowserContent() {
         return maker.fileBrowser.listDir(workdir, relPath);
       });
       if (seq !== loadSeqRef.current) return;
+      hasLoadedRef.current = true;
       rawEntriesRef.current = normalizeRemoteOpDirEntries(raw);
       storeCachedListing(maker.fileBrowser.cacheScope, workdir, relPath, rawEntriesRef.current);
       setItems(buildFileBrowserGridItems(rawEntriesRef.current, sortModeRef.current, Date.now()));
@@ -333,6 +335,7 @@ function RemoteFileBrowserContent() {
 
   useEffect(() => {
     if (!workdir) return undefined;
+    hasLoadedRef.current = false;
     let cancelled = false;
     const memoryCached = getCachedListingSync(maker.fileBrowser.cacheScope, workdir, relPath);
     if (memoryCached) {
@@ -742,7 +745,7 @@ function RemoteFileBrowserContent() {
       const topics = [fsWatchTopic(workdir), `session:${sessionId}`];
       void subscribe(owner, deviceId, topics).catch(() => undefined);
       if (
-        rawEntriesRef.current.length > 0
+        (hasLoadedRef.current || rawEntriesRef.current.length > 0)
         && Date.now() - lastLoadStartedAtRef.current > REVALIDATE_MIN_INTERVAL_MS
       ) {
         void loadDirectory();

@@ -4,6 +4,7 @@ export default {
   real:'ModelAdvancedDrawer, ModelPriceOverrideDialog, buildUnionRows, bundled per-engine reasoning metadata, preference writes, themes and translations',
   notCovered:'Account entitlement, live model calls and persistent quote storage; quote API, host context result and speed availability use fixtures',
   cases:{
+    'byok-upstream':{about:'An upstream-locked BYOK model shows the eligibility requirement in place of plugin settings'},
     'byok-bound':{about:'BYOK model with a built-in engine and an available enterprise-bound plugin engine'},
     'byok-plugin-only-list':{about:'Plugin-only BYOK list facts, discount and the shared model access switch'},
     'byok-plugin-only':{about:'Plugin-only BYOK model with an unavailable local engine and a settings action'},
@@ -73,11 +74,19 @@ export default {
       return;
     }
     if (ui.case.startsWith('byok-')) {
-      await page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name: ui.case === 'byok-plugin-only' ? 'Sonnet 5.5 · Droid' : 'Sonnet 5.5' }) }).click();
+      const name = ['byok-plugin-only', 'byok-upstream'].includes(ui.case) ? 'Sonnet 5.5 · Droid' : 'Sonnet 5.5';
+      await page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name }) }).click();
       const dialog = page.getByRole('dialog');
       const row = dialog.getByRole('group', { name: 'Factory Droid', exact: true });
-      await row.locator('img').waitFor();
       await row.getByText(await ui.t('newChat.pluginEngines.byokEnterpriseManaged')).waitFor();
+      if (ui.case === 'byok-upstream') {
+        await row.getByText(await ui.t('newChat.modelSelector.upstreamApplication.pluginSettingsLocked')).waitFor();
+        if (await dialog.getByRole('button', { name: await ui.t('pluginUi.settings'), exact: true }).count())
+          throw new Error('A locked supplier cannot open plugin settings');
+        await ui.capture('locked-engine-support');
+        return;
+      }
+      await row.locator('img').waitFor();
       if (await row.getByRole('switch').count()) throw new Error('The enterprise plugin row must be read-only');
       if (ui.case === 'byok-plugin-only') {
         const settings = row.getByRole('button', { name: await ui.t('pluginUi.settings'), exact: true });

@@ -475,8 +475,16 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     });
   });
 
-  it('defaults to the active tab, keeps archived tasks of every device out, and resets on reopen', () => {
-    mocks.remoteSessions = [REMOTE_ACTIVE_SESSION, REMOTE_ARCHIVED_SESSION];
+  it('defaults to the active tab, hides managed Workers in all tabs, and resets on reopen', () => {
+    const binding = { leadDeviceId: 'lead-computer', leadDeviceName: 'Lead computer', leadSessionId: 'lead',
+      leadTitle: 'Lead task', workerLabel: 'reviewer' };
+    const workers = [
+      { ...REMOTE_ACTIVE_SESSION, id: 'bound', title: 'Bound Worker', orcaRole: null, orcaRemoteLead: binding },
+      { ...REMOTE_ACTIVE_SESSION, id: 'released', title: 'Released Worker', orcaRole: null,
+        orcaRemoteLead: { ...binding, releasedAt: 1 } },
+      { ...REMOTE_ARCHIVED_SESSION, id: 'archived', title: 'Archived Worker', orcaRole: null, orcaRemoteLead: binding },
+    ];
+    mocks.remoteSessions = [REMOTE_ACTIVE_SESSION, REMOTE_ARCHIVED_SESSION, ...workers];
     const onClose = vi.fn();
     const tree = (open: boolean) => (
       <MemoryRouter>
@@ -493,9 +501,16 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(screen.queryByText('Deleted login task')).toBeNull();
     expect(screen.queryByText('Orca login archived worker')).toBeNull();
     expect(screen.getByRole('tablist').querySelector('.tabular-nums')).toBeNull();
+    for (const worker of workers) expect(screen.queryByText(worker.title)).toBeNull();
 
     fireEvent.click(statusTab(/filterStatus\.archived/));
     expect(screen.getByText('Login cleanup notes')).toBeTruthy();
+    for (const worker of workers) expect(screen.queryByText(worker.title)).toBeNull();
+
+    fireEvent.click(statusTab(/filterStatus\.all/));
+    expect(screen.getByText('Login remote active')).toBeTruthy();
+    expect(screen.getByText('Login remote archived')).toBeTruthy();
+    for (const worker of workers) expect(screen.queryByText(worker.title)).toBeNull();
 
     view.rerender(tree(false));
     view.rerender(tree(true));

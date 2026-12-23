@@ -18,7 +18,9 @@ import {
 } from '../../shared/modelGroups.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
-import { readModelGroupsConfigForSelected } from './store.js';
+import * as modelGroupStore from './store.js';
+import { candidateReservePercent } from './pick.js';
+import { augmentRouteWithSameAccountRemoteFailovers } from './sourceRoutes.js';
 import { modelGroupAlignmentTarget } from '../../shared/modelGroupNextTurn.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
@@ -253,12 +255,19 @@ export async function readModelGroupReservePolicyForDispatch(
   if (!entry) return undefined;
   const [, boundProviderId, boundModel, deviceId] = modelGroupCandidateBaseKey(entry.pickedKey).split('\u0000');
   if ((deviceId || undefined) !== agentDeviceId || boundProviderId !== providerId || boundModel !== model) return undefined;
-  const config = readModelGroupsConfigForSelected();
+  const config = modelGroupStore.readModelGroupsConfigForSelected();
   const target = modelGroupRouteFor(config, entry.selection, Date.now());
   if (target.outcome !== 'found') return undefined;
-  const candidate = target.route.candidates.find(row => modelGroupCandidateKey(row) === entry.pickedKey);
+  let candidate = target.route.candidates.find(row => modelGroupCandidateKey(row) === entry.pickedKey);
+  if (!candidate && agentDeviceId) {
+    const catalog = modelGroupStore.readModelGroupSourceCatalog?.() ?? null;
+    if (catalog) {
+      candidate = augmentRouteWithSameAccountRemoteFailovers(target.route, catalog, config)
+        .route.candidates.find(row => modelGroupCandidateKey(row) === entry.pickedKey);
+    }
+  }
   if (!candidate) return undefined;
-  const percent = Math.max(target.route.reservePercent ?? 0, candidate.via?.reservePercent ?? 0);
+  const percent = candidateReservePercent(target.route, candidate);
   return percent > 0 ? { percent, autoSwitch: modelGroupAutoSwitchFor(config, entry.selection) } : undefined;
 }
 
@@ -537,6 +546,22 @@ export function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSes
     model: target.model,
     agentDeviceId: target.agentDeviceId || undefined,
   }) === modelGroupCandidateBaseKey(pickedKey);
+}
+
+export function isModelGroupSessionBound(
+  sessionId: string,
+  groupId?: string,
+  route?: ModelGroupSessionTarget,
+): boolean {
+  const entry = peekModelGroupSessionBinding(sessionId);
+  if (!entry) return false;
+  if (groupId && (entry.selection.type !== 'route' || entry.selection.id !== groupId)) return false;
+  return !route || (!entry.selection.deviceId && targetMatchesPickedKey(entry.pickedKey, route));
+}
+
+export function readModelGroupSessionBindingRevision(sessionId: string): string | undefined {
+  const entry = peekModelGroupSessionBinding(sessionId);
+  return entry ? JSON.stringify([entry.at, entry.selection, entry.pickedKey]) : undefined;
 }
 
 export type ScheduledBaselineModelGroupState =

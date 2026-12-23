@@ -169,7 +169,10 @@ export function projectDiagnostic(
       if (exitId) fields.exitId = exitId;
       const scene = safeCrashScene(record.scene);
       if (scene) fields.scene = scene;
-      const trace = crashEvidence(fields.reason, record.trace, process.anr).stack;
+      const evidence = crashEvidence(fields.reason, record.trace, process.anr, fields.status);
+      const trace = evidence.kind.startsWith("native_trace_")
+        ? ["native-trace: " + evidence.kind.slice("native_trace_".length), evidence.stack].filter(Boolean).join("\n")
+        : evidence.stack;
       if (trace) {
         const header = typeof record.trace === "string" && /^(?:Authorization:|\[redacted credential header\])/i.test(record.trace);
         fields.trace = header ? "[redacted credential header]\n" + trace : trace;
