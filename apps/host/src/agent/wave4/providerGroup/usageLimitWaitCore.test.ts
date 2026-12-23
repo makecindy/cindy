@@ -46,12 +46,13 @@ function build(options: Options) {
   const store = createUsageLimitRecoveryStore({ filePath: () => `${options.file}.${owner}`, scopeKey: () => owner,
     log: { info() {}, warn() {} } });
   openStores.add(store);
+  const hooks: { read?: () => void; eligible?: () => Promise<void>; snapshot?: () => Promise<void> } = {};
   const make = () => new AgentInputCoordinator({
     emitProjection(projection) { if (options.reconcile !== false) wait?.reconcile(projection.sessionId); },
     isTurnRunning: () => false, hasPendingInteraction: () => false, hasAssistantProgressAfter: async () => false,
     getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
     createUserMessage: async () => ({}) as never, touchUserSend: async () => undefined,
-    loadQueueSnapshot: options.snapshot ? async () => options.snapshot! : undefined,
+    loadQueueSnapshot: options.snapshot ? async () => { await hooks.snapshot?.(); return options.snapshot!; } : undefined,
     sendToAgent: async (_id, message, _opts, sendOpts) => {
       sends.push(typeof message === 'string' ? message : JSON.stringify((message as { content?: unknown }).content ?? message).slice(0, 40));
       await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
@@ -64,7 +65,6 @@ function build(options: Options) {
     },
   });
   let coordinator = make();
-  const hooks: { read?: () => void } = {};
   const row = { status: 'active', agentKind: 'codex', providerId: null, model: 'fixture', agentDeviceId: null, remoteHostId: null, ...options.row };
   const settled: string[] = [];
   const networkCalls: Array<{ token: number }> = [];
@@ -72,7 +72,7 @@ function build(options: Options) {
     now: () => clock.now, random: () => 0,
     setTimer: (fn, ms) => { const timer = { fn, ms, cleared: false }; timers.push(timer); return timer; },
     clearTimer: handle => { (handle as { cleared: boolean }).cleared = true; },
-    isEligible: async () => options.eligible !== false,
+    isEligible: async () => { await hooks.eligible?.(); return options.eligible !== false; },
     resolveResetAt: async () => { resets++; return options.resetAt === undefined ? clock.now + 10_000 : options.resetAt; },
     readRow: async () => {
       hooks.read?.();
@@ -333,5 +333,81 @@ test('a scheduler wait that outlives a hold ends its own run without touching th
   assert.equal(h.registry!.get(SESSION), undefined);
   assert.equal(released, 0);
   assert.equal(h.store.readAll().length, 0);
+  h.wait.dispose();
+});
+
+async function savedWait(t: TestContext) {
+  const file = tmp(t);
+  const first = build({ file });
+  await failWithLimit(first);
+  const record = first.store.readAll()[0]!;
+  first.wait.suspend();
+  first.wait.dispose();
+  return { file, record };
+}
+
+const once = () => {
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  return { hook: () => (calls++ === 0 ? gate.promise : Promise.resolve()), open: () => gate.resolve(), calls: () => calls };
+};
+
+test('a restore that wakes after a hold and rebuild leaves the new wait and its saved record in place', async (t) => {
+  const { file, record } = await savedWait(t);
+  const h = build({ file, snapshot: [record.item] });
+  const eligible = once();
+  h.hooks.eligible = eligible.hook;
+  const old = h.wait.restoreAll();
+  await until(() => eligible.calls() === 1, 'old restore waiting for eligibility');
+  h.wait.suspend();
+  h.rebuild();
+  await h.wait.restoreAll();
+  assert.equal(h.coordinator.hasUsageLimitRecovery(SESSION), true);
+  eligible.open();
+  await old;
+  await h.wait.flush();
+  await flush();
+  assert.equal(h.coordinator.hasUsageLimitRecovery(SESSION), true);
+  assert.deepEqual(h.store.readAll().map(wait => wait.id), [record.id]);
+  const live = h.timers.filter(timer => !timer.cleared);
+  assert.equal(live.length, 1);
+  live[0]!.fn();
+  await until(() => h.sends.length > 0, 'resumed');
+  await flush();
+  assert.equal(h.sends.length, 1);
+  assert.equal(h.store.readAll().length, 0);
+  h.wait.dispose();
+});
+
+test('a restore pass from before a hold does not restore a wait before the rebuilt coordinator has its queue', async (t) => {
+  const { file, record } = await savedWait(t);
+  const h = build({ file, snapshot: [record.item] });
+  const before = once();
+  h.hooks.snapshot = before.hook;
+  const old = h.wait.restoreAll();
+  await until(() => before.calls() === 1, 'old pass waiting for its queue');
+  h.wait.suspend();
+  h.rebuild();
+  const after = once();
+  h.hooks.snapshot = after.hook;
+  const newer = h.wait.restoreAll();
+  await until(() => after.calls() === 1, 'new pass waiting for its queue');
+  before.open();
+  await old;
+  await flush();
+  assert.equal(h.coordinator.hasUsageLimitRecovery(SESSION), false);
+  after.open();
+  await newer;
+  await h.wait.flush();
+  await flush();
+  assert.equal(h.coordinator.hasUsageLimitRecovery(SESSION), true);
+  assert.equal(h.coordinator.getProjection(SESSION).pendingQueue?.length ?? 0, 1);
+  assert.deepEqual(h.store.readAll().map(wait => wait.id), [record.id]);
+  const live = h.timers.filter(timer => !timer.cleared);
+  assert.equal(live.length, 1);
+  live[0]!.fn();
+  await until(() => h.sends.length > 0, 'resumed');
+  await flush();
+  assert.equal(h.sends.length, 1);
   h.wait.dispose();
 });

@@ -190,29 +190,30 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
 
   const restoreOne = async (sessionId: string): Promise<void> => {
     if (suspended || saved.has(sessionId)) return;
+    const coordinator = ports.coordinator;
     const record = store.readAll().find(wait => wait.sessionId === sessionId);
     if (!record) return;
     const scope = ports.ownerKey();
     const own = epoch;
     const stale = () => scope !== ports.ownerKey() || suspended || own !== epoch;
-    const generation = ports.coordinator.getGeneration(sessionId);
+    const generation = coordinator.getGeneration(sessionId);
     const valid = await isValid(record);
     if (stale() || saved.has(sessionId)) return;
     if (!valid) { await store.take(sessionId, record.id); return; }
     if (!store.readAll().some(wait => wait.sessionId === sessionId && wait.id === record.id)) return;
     const pending = { token: 0, record };
     saved.set(sessionId, pending);
-    const token = ports.coordinator.restoreUsageLimitRecovery(sessionId, record, generation);
+    const token = coordinator.restoreUsageLimitRecovery(sessionId, record, generation);
     if (token === null) { forgetIfCurrent(sessionId, pending); return; }
     pending.token = token;
     if (!await ports.isEligible(sessionId) || stale() || saved.get(sessionId) !== pending) {
-      ports.coordinator.cancelUsageLimitWait(sessionId, token);
+      coordinator.cancelUsageLimitWait(sessionId, token);
       forgetIfCurrent(sessionId, pending);
       return;
     }
     const minuteLimit = !record.groupQuota && parseGeminiInputRateLimit(record.error) !== null;
     if (!usage.restore(sessionId, token, record.resumeAt, record.attempts, record.groupQuota === true, minuteLimit)) {
-      ports.coordinator.cancelUsageLimitWait(sessionId, token);
+      coordinator.cancelUsageLimitWait(sessionId, token);
       forgetIfCurrent(sessionId, pending);
       ports.settleTerminalChildTaskFailure(sessionId);
     }
@@ -224,9 +225,12 @@ export function createHostUsageWait(ports: HostUsageWaitPorts): HostUsageWait {
     async restoreAll() {
       suspended = false;
       const scope = ports.ownerKey();
+      const own = epoch;
+      const stale = () => scope !== ports.ownerKey() || suspended || own !== epoch;
       for (const record of store.readAll()) {
-        if (scope !== ports.ownerKey() || suspended) return;
+        if (stale()) return;
         await ports.coordinator.ensureQueueRestored(record.sessionId);
+        if (stale()) return;
         await restoreOne(record.sessionId);
       }
     },
