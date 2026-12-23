@@ -16,6 +16,7 @@ const source = ts.createSourceFile('CCAgentSessionView.tsx', readFileSync(
 const callbacks = new Map<string, string>();
 const reviewPageEffects: string[] = [];
 const allCommandsEffects: string[] = [];
+const allCommandsSessionEffects: string[] = [];
 function visit(node: ts.Node) {
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect' &&
       node.arguments[0]?.getText(source).includes('reviewPageRef')) {
@@ -24,6 +25,10 @@ function visit(node: ts.Node) {
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect' &&
       node.arguments[0]?.getText(source).includes('allCommandsReuseKeyRef')) {
     allCommandsEffects.push(node.getText(source));
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect' &&
+      node.arguments[0]?.getText(source).includes('allCommandsSessionIdRef')) {
+    allCommandsSessionEffects.push(node.getText(source));
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const call = node.initializer as ts.CallExpression;
@@ -62,7 +67,7 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
     buildCreateOptsForCurrentSession: (_id: string, model: string, effort: string, permissionMode: string, workingDir: string) =>
       ({ model, effort, permissionMode, workingDir }),
     window: { setTimeout, electronAPI: { maker: { prewarmSession: create }, deviceLink: { invoke: create } } },
-    CINDY_MAKE_ENABLED: true, allCommandsRef: { current: [discovered] },
+    CINDY_MAKE_ENABLED: true, allCommandsRef: { current: [discovered] }, allCommandsSessionIdRef: { current: session.id },
     getHelpCommandsSnapshot: async () => [discovered],
     loadAllCommands: async () => ready ? [loaded] : runtimeOnly ? [] : [discovered],
     setAllCommands: vi.fn(), isRemoteSession: false,
@@ -441,9 +446,12 @@ it.each([true, false])('routes /review on the same page across Host reconnection
 
 it('isolates allCommandsRef across directory, engine, owner switches and ignores stale responses while falling back on immediate /clear', async () => {
   expect(allCommandsEffects).toHaveLength(1);
+  expect(allCommandsSessionEffects).toHaveLength(1);
   const effects: { dependencies?: unknown[]; dispose?: () => void }[] = [];
+  const sessionEffects: { dependencies?: unknown[]; dispose?: () => void }[] = [];
   const allCommandsRef = { current: [] as slash.UnifiedCommand[] };
   const allCommandsReuseKeyRef = { current: '' };
+  const allCommandsSessionIdRef = { current: 's1' as string | undefined };
   const pending: Array<{ sessionId?: string; resolve: (cmds: slash.UnifiedCommand[]) => void }> = [];
   const loadAllCommands = vi.fn((_kind: unknown, _wd: unknown, opts: { sessionId?: string }) =>
     new Promise<slash.UnifiedCommand[]>((resolve) => {
@@ -453,6 +461,7 @@ it('isolates allCommandsRef across directory, engine, owner switches and ignores
   const scope = {
     allCommandsRef,
     allCommandsReuseKeyRef,
+    allCommandsSessionIdRef,
     awaitingCreation: false,
     remoteDeviceId: undefined as string | undefined,
     commandConnection: 1,
@@ -475,11 +484,23 @@ it('isolates allCommandsRef across directory, engine, owner switches and ignores
       previous?.dispose?.();
       effects[0] = { dependencies, dispose: effect() };
     },
+    useLayoutEffect(effect: () => (() => void) | undefined, dependencies: unknown[]) {
+      const previous = sessionEffects[0];
+      if (previous?.dependencies?.every((value, idx) => value === dependencies[idx])) return;
+      previous?.dispose?.();
+      sessionEffects[0] = { dependencies, dispose: effect() };
+    },
   };
   const script = ts.transpileModule(allCommandsEffects[0]!, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const render = () => { runInNewContext(script, scope); };
+  const sessionScript = ts.transpileModule(allCommandsSessionEffects[0]!, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const render = () => {
+    runInNewContext(sessionScript, scope);
+    runInNewContext(script, scope);
+  };
 
   const cmdA: slash.UnifiedCommand = { kind: 'agent-skill', name: 'skill-a', source: 'skill' };
   const cmdB: slash.UnifiedCommand = { kind: 'agent-skill', name: 'skill-b', source: 'skill' };
@@ -492,8 +513,54 @@ it('isolates allCommandsRef across directory, engine, owner switches and ignores
 
   scope.session = { id: 's2', agentKind: 'claude-code', agentDeviceId: null, workingDir: '/project-a' };
   render();
-  expect(allCommandsRef.current).toEqual([cmdA]);
+  expect(allCommandsRef.current).toEqual([]);
+  expect(allCommandsSessionIdRef.current).toBe('s2');
   const s2Flight = pending.shift()!;
+
+  const sameDirectorySkillHandle = harness('claude-code');
+  const sameDirectorySkillClear = vi.fn().mockResolvedValue(undefined);
+  const sameDirectorySkillSnapshot = vi.fn().mockResolvedValue([{ kind: 'agent-skill', name: 'clear' } as slash.UnifiedCommand]);
+  Object.assign(sameDirectorySkillHandle.environment, {
+    allCommandsRef,
+    allCommandsSessionIdRef,
+    getHelpCommandsSnapshot: sameDirectorySkillSnapshot,
+    makerChatStore: { clearSession: sameDirectorySkillClear },
+    sessionId: 's2',
+    session: { id: 's2', agentKind: 'claude-code', workingDir: '/project-a' },
+    dataOwnerId: 'owner-1',
+    dataOwnerGeneration: 1,
+    isDataOwnerGenerationCurrent: () => true,
+    getStickySessionDeviceId: () => undefined,
+    readOnly: false,
+    dispatchDeferredUiAssignment: async () => {},
+    window: { electronAPI: { hostClientMode: false } },
+  });
+  await expect(sameDirectorySkillHandle.handleSend('/clear', 'model', 'medium', 'ask', [], [])).resolves.toBe(false);
+  expect(sameDirectorySkillSnapshot).toHaveBeenCalledOnce();
+  expect(sameDirectorySkillClear).not.toHaveBeenCalled();
+  expect(sameDirectorySkillHandle.send).toHaveBeenCalledWith('/clear', 'model', 'medium', 'ask', '/project-a', [], [], expect.anything());
+
+  const sameDirectoryHandle = harness('claude-code');
+  const sameDirectoryClear = vi.fn().mockResolvedValue(undefined);
+  const sameDirectorySnapshot = vi.fn().mockResolvedValue([{ kind: 'desktop', name: 'clear' } as slash.UnifiedCommand]);
+  Object.assign(sameDirectoryHandle.environment, {
+    allCommandsRef,
+    allCommandsSessionIdRef,
+    getHelpCommandsSnapshot: sameDirectorySnapshot,
+    makerChatStore: { clearSession: sameDirectoryClear },
+    sessionId: 's2',
+    session: { id: 's2', agentKind: 'claude-code', workingDir: '/project-a' },
+    dataOwnerId: 'owner-1',
+    dataOwnerGeneration: 1,
+    isDataOwnerGenerationCurrent: () => true,
+    getStickySessionDeviceId: () => undefined,
+    readOnly: false,
+    dispatchDeferredUiAssignment: async () => {},
+    window: { electronAPI: { hostClientMode: false } },
+  });
+  await expect(sameDirectoryHandle.handleSend('/clear', 'model', 'medium', 'ask', [], [])).resolves.toBe(true);
+  expect(sameDirectorySnapshot).toHaveBeenCalledOnce();
+  expect(sameDirectoryClear).toHaveBeenCalledWith('s2');
 
   scope.session = { id: 's3', agentKind: 'claude-code', agentDeviceId: null, workingDir: '/project-b' };
   render();
