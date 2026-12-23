@@ -4,6 +4,7 @@ import type { createProviderGroupStore } from '../../../../desktop/src/main/prov
 import type { createHostAuxiliaryModels } from '../../agent/auxiliary-models.js';
 import type { createByokProjection } from '../../agent/byok-projection.js';
 import type { HostUsageService } from '../../agent/usage-service.js';
+import { installHostByokMediaRuntime } from '../../agent/byok-media.js';
 import type { createHostProviderConfig } from '../../agent/provider-config.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
@@ -73,6 +74,13 @@ export function providerWriters(ports: WriterSource) {
 }
 
 export function wireProfileModels(ports: ProfileModelsServices) {
+  installHostByokMediaRuntime({
+    directory: () => {
+      ports.refreshByokOwner();
+      return ports.byokProjection?.readMedia() ?? null;
+    },
+    refresh: async () => { await ports.byokProjection?.refreshMedia(); },
+  });
   return {
     billing: {
       request: ports.serverApi, token: () => ports.currentSessionToken,

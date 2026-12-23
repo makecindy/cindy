@@ -12,6 +12,7 @@ import { useProjectArchiveAction } from './useProjectArchiveAction';
 import { useStableHomeSections, type HomeDisplayOrder } from './homeStableOrder';
 import { playHaptic } from '@/platform/haptics';
 import { TaskSnoozeSheet } from './TaskSnoozeSheet';
+import { useHomePopupState } from './homePopupState';
 import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { buildInboxHomeSections } from './homeSections';
@@ -889,14 +890,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const selectedDeviceIdRef = useRef<string | null>(selectedDeviceId);
   selectedDeviceIdRef.current = active ? selectedDeviceId : null;
   const [searchOpen, setSearchOpen] = useRetainedHomeState(viewSession, 'searchOpen', false);
-  const [searchFilterOpen, setSearchFilterOpen] = useState(false);
+  const [searchFilterOpen, setSearchFilterOpen] = useHomePopupState(false);
   const [restoredDeviceName, setRestoredDeviceName] = useRetainedHomeState<string | null>(viewSession, 'restoredDeviceName', null);
   const viewPrefsTouchedRef = useRef(false);
   const leftHomeForSessionRef = useRef(false);
   const restoredSelectionUnvalidatedRef = useRef(false);
-  const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
-  const [chromeMenuOpen, setChromeMenuOpen] = useState(false);
-  const [accountSwitcherOpen, setAccountSwitcherOpen] = useState(false);
+  const [deviceMenuOpen, setDeviceMenuOpen] = useHomePopupState(false);
+  const [chromeMenuOpen, setChromeMenuOpen] = useHomePopupState(false);
+  const [accountSwitcherOpen, setAccountSwitcherOpen] = useHomePopupState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const pendingMenuActionRef = useRef<(() => void) | null>(null);
   const pendingAccountSwitcherActionRef = useRef<(() => void) | null>(null);
@@ -1012,8 +1013,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       pinnedDragHoldControllerRef.current.cancel();
     };
   }, []);
-  const [pinnedOptionsOpen, setPinnedOptionsOpen] = useState(false);
-  const [projectOptionsTarget, setProjectOptionsTarget] = useState<{
+  const [pinnedOptionsOpen, setPinnedOptionsOpen] = useHomePopupState(false);
+  const [projectOptionsTarget, setProjectOptionsTarget] = useHomePopupState<{
     title: string;
     onNewTask(): void;
     onOpenProject(): void;
@@ -1029,7 +1030,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   } | null>(null);
   const projectArchiveAction = useProjectArchiveAction();
   const pendingProjectOptionActionRef = useRef<(() => void) | null>(null);
-  const [deviceOptionsTarget, setDeviceOptionsTarget] = useState<{
+  const [deviceOptionsTarget, setDeviceOptionsTarget] = useHomePopupState<{
     deviceId: string;
     title: string;
   } | null>(null);
@@ -1047,7 +1048,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const childViewport = useMemo(() => ({ scrollY: homeScrollY, viewportHeight: screenHeight }), [homeScrollY, screenHeight]);
   const [dialogueShowAll, setDialogueShowAll] = useRetainedHomeState(viewSession, 'dialogueShowAll', false);
   const [priorityHoldEpoch, setPriorityHoldEpoch] = useState(0);
-  const [revokedTipDeviceId, setRevokedTipDeviceId] = useState<string | null>(null);
+  const [revokedTipDeviceId, setRevokedTipDeviceId] = useHomePopupState<string | null>(null);
   const [retryingDeviceIds, setRetryingDeviceIds] = useState<ReadonlySet<string>>(new Set());
   const retryingDeviceIdsRef = useRef<Set<string>>(new Set());
   const [statusFilter, setStatusFilter] = useRetainedHomeState<HomeStatusFilter>(viewSession, 'statusFilter', 'active');
@@ -6004,7 +6005,7 @@ function ProjectRow({
   suppressTopBorder?: boolean;
   swipe?: SessionSwipeControls;
 }) {
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useHomePopupState(false);
   const hostKeys = new Set(project.sessions.map(item => item.session.remoteHostId
     ? `remote:${encodeURIComponent(item.session.remoteHostId)}:${project.workingDir}` : `local:${project.workingDir}`));
   const hostKey = hostKeys.size === 1 ? Array.from(hostKeys)[0]! : null;
