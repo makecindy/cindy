@@ -5829,7 +5829,8 @@ export class PiAgent extends BaseAgent {
           if (!closed && (pendingNewTurn || (ctx.isStreaming && !ctx.terminalAssistantErrorEmitted))) {
             const usage = pendingNewTurn ? undefined : piTurnUsageOf(ctx);
             pushPiTerminal(queue, ctx, isCurrentTurnHostAbortRequested(ctx, true) ? {
-              type: 'done', data: { status: 'cancelled', usage }, source: 'pi',
+              type: 'done', source: 'pi',
+              data: { status: 'cancelled', usage, ...(!pendingNewTurn && ctx.hostAbortAfterReply && { replyDelivered: true }) },
             } : {
               type: 'error',
               data: {
@@ -5853,6 +5854,7 @@ export class PiAgent extends BaseAgent {
         onExit: ({ code, signal, turnDiagnostic }) => {
           const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx, true);
           const usage = ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
+          const replyDelivered = ctx.pendingHostTurnStartToken === null && ctx.hostAbortAfterReply;
           const unconfirmedToolUseIds = !remote && ctx.isStreaming && ctx.pendingHostTurnStartToken === null
             ? [...ctx.toolNamesByCallId.keys()]
             : [];
@@ -5867,7 +5869,7 @@ export class PiAgent extends BaseAgent {
           if (!closed) {
             if (!rpcDisconnected) pushPiTerminal(queue, ctx, hostAbortRequested ? {
               type: 'done',
-              data: { status: 'cancelled', usage },
+              data: { status: 'cancelled', usage, ...(replyDelivered && { replyDelivered }) },
               source: 'pi',
             } : {
               type: 'error',
@@ -7494,6 +7496,9 @@ export class PiAgent extends BaseAgent {
       }
     };
 
+    const isCompactingDeliveredReply = (): boolean => !proc.isClosed && !ctx.turnSettled
+      && ctx.pendingHostTurnStartToken === null && ctx.replyPhase === 'threshold-compaction'
+      && piToolMarkupProjection(ctx).hasDeliveredReply(ctx.finalAssistantText);
     const handle: AgentSessionHandle = {
       reviewAutoPermissionAction: async (action) => {
         const decision = await reviewAutoAction(action);
@@ -8266,7 +8271,7 @@ export class PiAgent extends BaseAgent {
       async requestGracefulStop(): Promise<void> {
         if (closed || piProcessExited || rpcDisconnected) throw new Error('No active Pi turn to stop');
         const stoppedPolicyOwner = activeTurnPermissionPolicyOwner;
-        const hostAbortToken = markPiHostAbortRequested(ctx);
+        const hostAbortToken = markPiHostAbortRequested(ctx, isCompactingDeliveredReply());
         autoReviewDecisionCache.clear();
         dismissAllPendingPrompts('turn_aborted', 'deny');
         if (proc.isClosed) return;
@@ -8289,7 +8294,7 @@ export class PiAgent extends BaseAgent {
       async abort(): Promise<void> {
         if (closed || piProcessExited || rpcDisconnected) return;
         const stoppedPolicyOwner = activeTurnPermissionPolicyOwner;
-        const hostAbortToken = markPiHostAbortRequested(ctx);
+        const hostAbortToken = markPiHostAbortRequested(ctx, isCompactingDeliveredReply());
         autoReviewDecisionCache.clear();
         dismissAllPendingPrompts('turn_aborted', 'deny');
         if (proc.isClosed) return;
@@ -8370,11 +8375,7 @@ export class PiAgent extends BaseAgent {
       getPendingTurnUsage() {
         return ctx.turnGeneration > 0 && ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
       },
-      isCompactingDeliveredReply() {
-        return !proc.isClosed && !ctx.turnSettled && ctx.pendingHostTurnStartToken === null
-          && ctx.replyPhase === 'threshold-compaction'
-          && piToolMarkupProjection(ctx).hasDeliveredReply(ctx.finalAssistantText);
-      },
+      isCompactingDeliveredReply,
 
       setInteractionResolver(resolver: InteractionResolver): void {
         interactionResolver = resolver;

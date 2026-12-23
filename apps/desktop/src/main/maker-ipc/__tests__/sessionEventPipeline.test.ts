@@ -5503,6 +5503,7 @@ describe('Bot adapters in the shared event pipeline', () => {
       ['Codex', codexInterrupted],
       ['Claude Code', event('done', { subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming' }, { source: 'claude-code' })],
       ['Claude Code tool', event('done', { subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_tools' }, { source: 'claude-code' })],
+      ['Claude Code stop', event('done', { reason: 'user_stop_steered_query', replyInterrupted: true }, { source: 'claude-code' })],
       ['Pi', event('done', { status: 'cancelled' }, { source: 'pi' })],
     ])('cancels an interrupted %s turn without publishing its last message', async (_engine, interrupted) => {
       const { h, receipts, finish } = groupHarness();

@@ -6793,7 +6793,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             retireContinuationTasks(cancelledContinuation);
             emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop', steerDoneData);
           } else if (foregroundWasInFlight && !sendInAcceptPhase) {
-            emitTurnBoundary('user_stop_steered_query', steerDoneData);
+            emitTurnBoundary('user_stop_steered_query', { ...steerDoneData, replyInterrupted: true });
           } else {
             emitDiscardedSteersStatusIfNeeded(steerDoneData);
           }
@@ -6848,7 +6848,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 generation: turnState.generation,
               });
               if (foregroundWasInFlight && !sendInAcceptPhase) {
-                emitTurnBoundary('user_stop_unconfirmed_wake_tasks', steerDoneData);
+                emitTurnBoundary('user_stop_unconfirmed_wake_tasks', { ...steerDoneData, replyInterrupted: true });
               } else {
                 emitDiscardedSteersStatusIfNeeded(steerDoneData);
               }

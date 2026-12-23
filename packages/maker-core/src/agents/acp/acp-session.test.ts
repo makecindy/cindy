@@ -8504,7 +8504,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
         expect(summary).not.toContain('SECRET_MODEL_NOTE');
         expect(summary).toBe(expectSummary);
         if (reviewDecision?.hostReason) expect(summary).toContain(reviewDecision.reason);
-        expect(events.at(-1)?.data).toMatchObject({ result: summary });
+        expect(events.at(-1)?.data).toMatchObject({ result: summary, replyDelivered: true });
       } else {
         expect(finalText).toEqual([]);
         expect(events.at(-1)?.data).toMatchObject({ result: '' });

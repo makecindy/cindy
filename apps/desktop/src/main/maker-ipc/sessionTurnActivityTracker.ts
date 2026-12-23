@@ -266,11 +266,13 @@ export function isInterruptedTurnDone(event: AgentEvent): boolean {
     cancelled?: unknown;
     status?: unknown;
     replyDelivered?: unknown;
+    replyInterrupted?: unknown;
     terminal_reason?: unknown;
     raw?: { status?: unknown } | null;
   } | null | undefined;
   if (data?.replyDelivered === true) return false;
   return data?.cancelled === true
+    || data?.replyInterrupted === true
     || INTERRUPTED_TURN_STATUSES.has(data?.status)
     || INTERRUPTED_TURN_STATUSES.has(data?.raw?.status)
     || CLAUDE_ABORTED_TERMINAL_REASONS.has(data?.terminal_reason);

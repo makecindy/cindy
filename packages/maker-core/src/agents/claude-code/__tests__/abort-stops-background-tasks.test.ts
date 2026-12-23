@@ -507,6 +507,8 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       if (mode === 'steered-abort') {
         await handle.steer!({ type: 'user', content: 'additional input' });
         await handle.abort();
+        await waitFor(() => events.some(isProductTerminal), 'steered stop terminal');
+        expect(events.find(isProductTerminal)?.data).toMatchObject({ reason: 'user_stop_steered_query', replyInterrupted: true });
       } else {
         await handle.requestGracefulStop?.();
         expect(fakeQuery.interrupt).toHaveBeenCalledOnce();
@@ -2130,7 +2132,23 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     stream.emit(interruptedTurnResult());
     await waitFor(() => events.filter(isProductTerminal).length === 1, 'ordinary stopped terminal observed');
+    expect(events.find(isProductTerminal)?.data).toMatchObject({ replyInterrupted: true });
     await waitFor(() => handle.isTurnRunning?.() === false, 'ordinary stopped turn settled');
+
+    stream.end();
+    await handle.close().catch(() => undefined);
+  });
+
+  it('keeps a reply that finished before Stop took effect', async () => {
+    const { handle, stream, events } = await startSessionWithStream();
+
+    await handle.send({ type: 'user', content: 'ordinary foreground turn' });
+    await handle.abort();
+    stream.emit(turnResult('finished reply'));
+    await waitFor(() => events.some(isProductTerminal), 'finished terminal observed');
+
+    expect(events.find(isProductTerminal)?.data).toMatchObject({ result: 'finished reply' });
+    expect(events.find(isProductTerminal)?.data).not.toHaveProperty('replyInterrupted');
 
     stream.end();
     await handle.close().catch(() => undefined);

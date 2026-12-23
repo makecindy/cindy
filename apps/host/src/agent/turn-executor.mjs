@@ -445,7 +445,7 @@ export function createTurnExecutor(deps) {
         const groupHeld = turn.groupInputId && (recoveryOwnsError || turn.groupResumeHeld);
         const groupTerminal = groupClientId && !groupHeld && !turn.interruptedByShutdown && deps.isCurrent() ? {
           sessionId, activeInputClientId: groupClientId, outcome: error ? 'error' : 'done',
-          ...(!error && event && isInterruptedTurnDone(event) ? { resultText: '', interrupted: true } : {
+          ...(!error && (event ? isInterruptedTurnDone(event) : turn.abortRequested) ? { resultText: '', interrupted: true } : {
             resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
             resultMessageClientId: consumed,
           }),
@@ -1857,6 +1857,7 @@ export function createTurnExecutor(deps) {
           throw error;
         }
         deps.hub.publish({ type: 'turn_stopped', sessionId: id });
+        await new Promise(resolve => setImmediate(resolve));
         if (turn && session?.isTurnRunning?.() !== true &&
             !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
         if (session) confirmLearnDrain(turn, session, histories.get(id));

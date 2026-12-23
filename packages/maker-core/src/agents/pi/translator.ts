@@ -160,6 +160,7 @@ export interface PiTranslateContext {
   pendingHostTurnStartToken: symbol | null;
   hostAbortRequestGeneration: number | null;
   hostAbortRequestTokens: Set<symbol>;
+  hostAbortAfterReply: boolean;
   thinkingIdPrefix: string;
   thinkingSeq: number;
   thinkingBlocks: Map<number, PiThinkingBlock>;
@@ -279,6 +280,7 @@ export function createPiTranslateContext(
     pendingHostTurnStartToken: null,
     hostAbortRequestGeneration: null,
     hostAbortRequestTokens: new Set(),
+    hostAbortAfterReply: false,
     thinkingIdPrefix: `pi-think-${randomUUID()}`,
     thinkingSeq: 0,
     thinkingBlocks: new Map(),
@@ -340,14 +342,15 @@ export function rollbackPiHostTurnStart(
   }
 }
 
-export function markPiHostAbortRequested(ctx: PiTranslateContext): PiHostAbortRequestToken {
+export function markPiHostAbortRequested(ctx: PiTranslateContext, afterReply = false): PiHostAbortRequestToken {
   const targetGeneration = !ctx.isStreaming && ctx.pendingHostTurnStartToken !== null
     ? ctx.turnGeneration + 1
     : ctx.turnGeneration;
   if (ctx.hostAbortRequestGeneration !== targetGeneration) {
-    ctx.hostAbortRequestTokens.clear();
+    clearPiHostAbortRequests(ctx);
     ctx.hostAbortRequestGeneration = targetGeneration;
   }
+  if (afterReply) ctx.hostAbortAfterReply = true;
   const token = Symbol('pi-host-abort-request');
   ctx.hostAbortRequestTokens.add(token);
   return token;
@@ -358,7 +361,7 @@ export function rollbackPiHostAbortRequest(
   token: PiHostAbortRequestToken,
 ): void {
   ctx.hostAbortRequestTokens.delete(token);
-  if (ctx.hostAbortRequestTokens.size === 0) ctx.hostAbortRequestGeneration = null;
+  if (ctx.hostAbortRequestTokens.size === 0) clearPiHostAbortRequests(ctx);
 }
 
 export function isCurrentTurnHostAbortRequested(
@@ -375,6 +378,7 @@ export function isCurrentTurnHostAbortRequested(
 function clearPiHostAbortRequests(ctx: PiTranslateContext): void {
   ctx.hostAbortRequestTokens.clear();
   ctx.hostAbortRequestGeneration = null;
+  ctx.hostAbortAfterReply = false;
 }
 
 const PI_GENERATION_HEARTBEAT_MS = 5_000;
@@ -975,6 +979,7 @@ function translatePiEventInternal(
       ctx.replyPhase = null;
       if (ctx.isStreaming && !ctx.turnSettled && !ctx.terminalAssistantErrorEmitted
           && ctx.pendingHostTurnStartToken === null) {
+        ctx.hostAbortAfterReply = false;
         ctx.pendingAssistantError = null;
         ctx.finalAssistantText = '';
         ctx.finalAssistantStopReason = null;
@@ -1429,6 +1434,7 @@ function translatePiEventInternal(
         : hostAbortRequested || ctx.finalAssistantStopReason === 'aborted'
           ? 'cancelled'
           : 'completed';
+      const replyDelivered = outcome === 'cancelled' && ctx.hostAbortAfterReply;
       ctx.pendingAssistantError = null;
       clearPiHostAbortRequests(ctx);
       if (terminalError) {
@@ -1467,6 +1473,7 @@ function translatePiEventInternal(
           requestUsage: ctx.requestUsageTracker.snapshot(),
           result: outputLimited || outcome === 'completed' ? ctx.finalAssistantText : '',
           status: outcome,
+          ...(replyDelivered ? { replyDelivered } : {}),
           ...(silentStop ? { silentStop: true } : {}),
           usage,
         },

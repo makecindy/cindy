@@ -401,6 +401,29 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(write.mock.calls.map(([line]) => JSON.parse(line).type)).not.toContain('prompt');
   });
 
+  it.each([
+    ['stop', true], ['stop then eof', true], ['stop before the reply ended', false], ['stop after a new run began', false],
+  ] as const)('marks the reply delivered only when compaction was all that remained (%s)', async (mode, delivered) => {
+    const { events, transport, nativeFrames } = await start();
+    if (mode !== 'stop before the reply ended') {
+      await transport.writeLine(JSON.stringify({ type: 'fixture_finish', omit: 'agent_settled' }));
+    }
+    await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
+      { type: 'agent_end' }, { type: 'compaction_start', reason: 'threshold' },
+      ...(mode === 'stop after a new run began' ? [{ type: 'agent_start' }] : []),
+    ] }));
+    await vi.waitFor(() => expect(nativeFrames).toContain('compaction_start'));
+    if (mode === 'stop after a new run began') {
+      await vi.waitFor(() => expect(nativeFrames.filter(type => type === 'agent_start')).toHaveLength(2));
+    }
+    if (mode === 'stop then eof') await transport.writeLine(JSON.stringify({ type: 'fixture_eof_on_abort' }));
+    await session!.abort();
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    const terminals = events.filter(event => event.type === 'done' || isTerminalAgentErrorEvent(event));
+    expect(terminals).toMatchObject([{ type: 'done', data: { status: 'cancelled' } }]);
+    expect((terminals[0].data as { replyDelivered?: boolean }).replyDelivered === true).toBe(delivered);
+  });
+
   it.each(['rpc', 'exit', 'exhausted', 'close', 'detach', 'stop'] as const)(
     'retains request receipts through retry and %s', async cause => {
       const { events, transport } = await start(false);

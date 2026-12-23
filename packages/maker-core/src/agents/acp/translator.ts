@@ -433,6 +433,7 @@ export class AcpUpdateTranslator {
         type: 'acp/prompt_end',
         status: outcome.stopReason === 'cancelled' ? 'cancelled' : 'completed',
         result: denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result),
+        ...(denialSummary && { replyDelivered: true }),
         stopReason: outcome.stopReason,
         ...receipt,
         ...timing,
