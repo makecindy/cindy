@@ -12,6 +12,7 @@ type ProxyPref = SshHostAgentProxyPref | undefined | null;
 export type CodexDaemonRestart = { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed' };
 
 export function createOwnedProxy(ports: {
+  warn(operation: string, context: { stage: string; code: string }): void;
   pref(id: string): ProxyPref;
   live(id: string, login?: boolean): boolean;
   capture(host: RemoteHost): Promise<TargetCheck>;
@@ -135,20 +136,49 @@ export function createOwnedProxy(ports: {
     if (previousPhase !== states.get(host.id)?.phase) ports.changed(host);
     return { url, deferred: false };
   }
+  const failures = new Map<string, string>();
+  const codes = {
+    read: 'LOGIN_PENDING_READ_FAILED', marker: 'PROXY_MARKER_READ_FAILED',
+    verify: 'LOGIN_VERIFY_FAILED', restart: 'DAEMON_RESTART_FAILED', clear: 'LOGIN_PENDING_CLEAR_FAILED',
+  };
+  function report(id: string, stage: keyof typeof codes) {
+    if (failures.get(id) === stage) return;
+    failures.set(id, stage);
+    ports.warn('ssh.codex.restart.restore', { stage, code: codes[stage] });
+  }
   async function reconcile(host: RemoteHost, check: () => void, signal?: AbortSignal) {
+    let stage: keyof typeof codes | undefined;
+    try {
+      return await applyProxy(host, check, signal, next => { stage = next; });
+    } catch (error) {
+      if (stage && !signal?.aborted && !ports.retirement.aborted) report(host.id, stage);
+      throw error;
+    }
+  }
+  async function applyProxy(host: RemoteHost, check: () => void, signal: AbortSignal | undefined,
+    stage: (value?: keyof typeof codes) => void) {
     const io = managedSshTransport(host, check, signal);
     const pref = ports.pref(host.id);
     const desired = pref?.enabled ? buildAgentProxyMarkerContent(resolveAgentProxyUrl(pref)) : null;
     check();
+    stage('read');
     const record = ports.login.read(host.id);
+    stage(record ? 'marker' : undefined);
     if (record) pendingFor(host);
+    else failures.delete(host.id);
     const original = await readRemoteMarker(io);
     check();
     const markerChanged = original !== (desired?.trim() ?? null);
     const existing = pending.get(host.id);
+    if (record) stage('verify');
     const login = record ? await ports.login.verify(host, record, io, await ports.capture(host)) : null;
     check();
-    if (record && !login) ports.login.clear(host.id, record, check);
+    if (record && !login) {
+      stage('clear');
+      ports.login.clear(host.id, record, check);
+    }
+    if (!login || failures.get(host.id) !== 'restart' && failures.get(host.id) !== 'clear') failures.delete(host.id);
+    stage(login ? 'restart' : undefined);
     if (!login) setWaiting(host, false);
     const needsRestart = !!login || markerChanged || (existing?.host === host && existing.restart);
     const { changes, key } = forwardPlan(host, pref);
@@ -186,13 +216,19 @@ export function createOwnedProxy(ports: {
         throw error;
       }
       if (stopped.exitCode !== 0 || stopped.signal) {
-        if (login) setWaiting(host, true);
+        if (login) {
+          setWaiting(host, true);
+          report(host.id, 'restart');
+        }
         await restore();
         return { markerChanged: true, daemonRestarted: false };
       }
       entry.restart = false;
       if (record && login) {
+        stage('clear');
         ports.login.clear(host.id, record, check);
+        stage();
+        failures.delete(host.id);
         setWaiting(host, false);
       }
     }
@@ -226,6 +262,7 @@ export function createOwnedProxy(ports: {
     state: (id: string) => states.get(id) ?? null,
     restartCodex,
     invalidate: (id: string) => serialize(id, async () => {
+      failures.delete(id);
       waiting.delete(id);
       pending.delete(id);
       await clearForward(id);

@@ -31,6 +31,7 @@ async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, 
   const admissions = [];
   const statuses = [];
   const markerWrites = [];
+  const warnings = [];
   const versionCommands = [];
   let status = 'disconnected';
   let epoch = 0;
@@ -86,13 +87,13 @@ async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, 
     profileDir, homeDir: profileDir, controlDisabled: () => false,
     maker: () => identity.available ? { listActiveSessions: () => [session] } : undefined, busy: () => false,
     publish(channel, payload) { if (channel === 'maker:remote-ssh:status-changed') statuses.push(payload); },
-    logger: { warn() {} },
+    logger: { warn(...args) { warnings.push(args); } },
   }, { profile: realpathSync.native(profileDir), assertCurrent }, new AbortController().signal);
   let runtime = start();
   t.after(() => runtime.close());
   return {
     agentProxy, trace, admissions, statuses, markerWrites, writePrefs,
-    identity, config, profileDir, cliHome, versionCommands,
+    identity, config, profileDir, cliHome, versionCommands, warnings,
     reload: () => runtime.reload(),
     afterTurnSettled: () => runtime.afterTurnSettled(),
     restartCodex: () => runtime.restartCodex(host, identity.version),
@@ -294,6 +295,7 @@ test('owned SSH proxy does not rebuild a live forward from env or installer whil
     },
   };
   const proxy = createOwnedProxy({
+    warn() {},
     login: { read: () => null }, pref: () => pref, live: () => live, capture: async () => check, changed() {}, retirement: new AbortController().signal,
   });
   t.after(() => proxy.close());
@@ -581,4 +583,26 @@ test('directory reload discards a removed alias even if it later returns with th
   await f.connect();
   assert.equal(stops, 0);
   assert.ok(!f.statuses.at(-1).codexRestartPending);
+});
+
+test('deferred restart reports only controlled transitions and recovers after invalid remote versions', async t => {
+  let live = true;
+  const f = await ownedProxyFixture(t, { live: () => live });
+  await f.connect();
+  await f.restartCodex();
+  const version = f.identity.version;
+  live = false;
+  for (let i = 1; i <= 2; i++) {
+    f.identity.version = 'private-auth-response';
+    await f.connect();
+    await f.afterTurnSettled();
+    assert.deepEqual(f.warnings.filter(([op]) => op === 'ssh.codex.restart.restore'), Array(i).fill([
+      'ssh.codex.restart.restore', { stage: 'verify', code: 'LOGIN_VERIFY_FAILED' },
+    ]));
+    f.identity.version = version;
+    await f.afterTurnSettled();
+    live = true;
+    await f.restartCodex();
+    live = false;
+  }
 });

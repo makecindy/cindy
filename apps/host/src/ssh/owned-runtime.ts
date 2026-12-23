@@ -51,6 +51,7 @@ export function createOwnedSshRuntime(pool: Pool, services: SshOwnerServices, le
   }
   let directoryTail = Promise.resolve();
   const proxy = createOwnedProxy({
+    warn: (operation, context) => services.logger.warn(operation, context),
     login: createCodexRestarts(services.profileDir, services.homeDir, pool.ownerId),
     pref: id => readSshHostPrefsSnapshot(services.profileDir, services.logger).prefs[id]?.agentProxy,
     live(id, login) {
