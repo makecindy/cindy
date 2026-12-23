@@ -153,7 +153,7 @@ function searchItem<TMessage extends MessageSearchMessageLike>(
   }
   if (item.type === 'tool_media') return null;
   for (const child of item.children) {
-    const hit = searchItem(child, item.key, normalizedQuery);
+    const hit = searchItem(child, itemKey, normalizedQuery);
     if (hit) return hit;
   }
   return null;
