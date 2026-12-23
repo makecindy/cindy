@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { buildAgentNetMediaKey } from '@cindy/agent-net-protocol';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
 const fake = vi.hoisted(() => ({
   open: vi.fn(),
   upload: vi.fn(),
