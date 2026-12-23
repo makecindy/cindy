@@ -269,7 +269,9 @@ export const MentionChipNode = Node.create<Record<string, never>, Record<string,
   },
 
   addNodeView() {
-    const renderReactNodeView = ReactNodeViewRenderer(MentionChipNodeView);
+    const renderReactNodeView = ReactNodeViewRenderer(MentionChipNodeView, {
+      attrs: { contenteditable: 'false' },
+    });
     return (props) =>
       'contentComponent' in props.editor && props.editor.contentComponent
         ? renderReactNodeView(props)

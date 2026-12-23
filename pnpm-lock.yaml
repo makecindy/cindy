@@ -74,6 +74,7 @@ patchedDependencies:
   expo-router@58.0.30: 611a9b0644099d0a9725be517184f1b9e7d96ad5058c8445d90cc106012afebe
   expo-sharing@58.0.22: 32999a88a87e381fa541d1428444f2c47b24d95ffe92f536869713e19e0192c8
   harmonyos-sans-sc-webfont-splitted: 272e3ded46880ee2f9eaff39327b8465de6df4072271de03caf73950e6e57822
+  prosemirror-view@1.42.9: f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc
   react-native-gesture-handler@3.3.0: 39510e7ffb1eb4c4bac3104f55f7df20a870df790af35c9773f309e3308dca63
   react-native-reanimated@4.7.1: 81fdffadb21c9752dabcd5cec71659252b005b501f60d4eb92b564d6e32da38e
   react-native-screens@4.30.1: e8daa36a60cb9ebaaddefaf5e3d0f564d8b87f9014a8e972f0d9ef1306f786b2
@@ -16940,7 +16941,7 @@ snapshots:
       prosemirror-state: 1.4.4
       prosemirror-tables: 1.8.5
       prosemirror-transform: 1.13.0
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
 
   '@tiptap/react@3.35.2(@floating-ui/dom@1.8.0)(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2)(@types/react-dom@19.2.3(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)':
     dependencies:
@@ -22815,20 +22816,20 @@ snapshots:
     dependencies:
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.13.0
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
 
   prosemirror-gapcursor@1.4.1:
     dependencies:
       prosemirror-keymap: 1.2.3
       prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
 
   prosemirror-history@1.5.3:
     dependencies:
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.13.0
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
       rope-sequence: 1.3.4
 
   prosemirror-inputrules@1.5.1:
@@ -22855,7 +22856,7 @@ snapshots:
     dependencies:
       prosemirror-model: 1.25.13
       prosemirror-transform: 1.13.0
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
 
   prosemirror-tables@1.8.5:
     dependencies:
@@ -22863,13 +22864,13 @@ snapshots:
       prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.13.0
-      prosemirror-view: 1.42.9
+      prosemirror-view: 1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc)
 
   prosemirror-transform@1.13.0:
     dependencies:
       prosemirror-model: 1.25.13
 
-  prosemirror-view@1.42.9:
+  prosemirror-view@1.42.9(patch_hash=f66bb8b2b2cbc4606b488832034a2549a63e3967ab5947ba2af1cb65675879cc):
     dependencies:
       prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
