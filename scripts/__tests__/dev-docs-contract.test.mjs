@@ -617,7 +617,7 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 	const desktopImportedRemoteDaemonSeeds = new Set();
 	const mobileImportedDesktopSeeds = new Set();
 	const hostImportedMobileSeeds = new Set();
-	const hostImportedRendererSeeds = new Set();
+	const hostImportedDesktopSeeds = new Set();
 	const hostImportedRemoteDaemonSeeds = new Set();
 	const remoteDaemonImportedDesktopSeeds = new Set();
 
@@ -749,17 +749,20 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 
 	for (const file of collectAppFiles("apps/host")) {
 		const text = readText(file);
-		if (text.includes("renderer")) {
-			for (const target of extractCrossAppTargets(file, text, "apps/desktop/src/renderer/")) {
+		for (const prefix of ["apps/desktop/src/renderer/", "apps/desktop/scripts/", "scripts/__tests__/", "apps/harmony/"]) {
+			if (!text.includes(path.posix.basename(prefix))) continue;
+			for (const target of extractCrossAppTargets(file, text, prefix)) {
 				const probe = normalizeTargetForClassification(target);
 				if (!classifyCiChanges([probe]).host) {
 					uncovered.push(`host file ${file} references ${target} (probe ${probe}) without triggering host`);
 				}
 			}
+		}
+		if (text.includes("renderer") || text.includes("desktop/scripts/")) {
 			for (const spec of extractRuntimeImportSpecs(text)) {
-				if (!spec.includes("renderer")) continue;
+				if (!spec.includes("renderer") && !spec.includes("desktop/scripts/")) continue;
 				const resolved = resolveModuleInSet(file, spec, desktopKnown, "apps/desktop/src/renderer/");
-				if (resolved) hostImportedRendererSeeds.add(resolved);
+				if (resolved) hostImportedDesktopSeeds.add(resolved);
 			}
 		}
 		if (text.includes("mobile")) {
@@ -799,9 +802,9 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 			}
 		}
 	}
-	for (const dep of traceRuntimeClosure(hostImportedRendererSeeds, desktopKnown, "apps/desktop/src/renderer/")) {
-		if (dep.startsWith("apps/desktop/src/renderer/") && !classifyCiChanges([dep]).host) {
-			uncovered.push(`host transitive renderer runtime dep ${dep} does not trigger host`);
+	for (const dep of traceRuntimeClosure(hostImportedDesktopSeeds, desktopKnown, "apps/desktop/src/renderer/")) {
+		if ((dep.startsWith("apps/desktop/src/renderer/") || dep.startsWith("apps/desktop/scripts/")) && !classifyCiChanges([dep]).host) {
+			uncovered.push(`host transitive desktop runtime dep ${dep} does not trigger host`);
 		}
 	}
 	for (const dep of traceRuntimeClosure(hostImportedMobileSeeds, mobileKnown, "apps/mobile/src/")) {
