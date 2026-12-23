@@ -181,6 +181,50 @@ describe('Responses tool history normalization', () => {
     ]);
   });
 
+  it.each([false, true])('declines a cross-kind repair without relabeling either receipt (custom first: %s)', customFirst => {
+    const fn = { type: 'function_call', call_id: 'reused', name: 'lookup', arguments: '{}' };
+    const custom = { type: 'custom_tool_call', call_id: 'reused', name: 'format', input: 'example' };
+    const fnResult = { type: 'function_call_output', call_id: 'reused', output: 'lookup-result' };
+    const customResult = { type: 'custom_tool_call_output', call_id: 'reused', output: 'format-result' };
+    const calls = customFirst ? [custom, fn] : [fn, custom];
+    const results = customFirst ? [customResult, fnResult] : [fnResult, customResult];
+    const wrong = Buffer.from(JSON.stringify({ input: [...calls, results[1], results[0]] }));
+    const snapshot = Buffer.from(wrong);
+    expect(normalizeRepeatedResponseToolCallIdsFromBody(wrong)).toBeNull();
+    expect(wrong).toEqual(snapshot);
+
+    const valid = normalizeRepeatedResponseToolCallIdsFromBody(Buffer.from(JSON.stringify({ input: [...calls, ...results] })));
+    expect(valid && JSON.parse(valid.toString('utf8')).input).toEqual([
+      calls[0], { ...calls[1], call_id: 'reused__cindy_dup_2' },
+      results[0], { ...results[1], call_id: 'reused__cindy_dup_2' },
+    ]);
+  });
+
+  it('keeps ambiguous mixed histories untouched rather than dropping or guessing a receipt', () => {
+    const f = { type: 'function_call', call_id: 'shared', name: 'read', arguments: '{}' };
+    const c = { type: 'custom_tool_call', call_id: 'shared', name: 'format', input: 'example' };
+    const fo = { type: 'function_call_output', call_id: 'shared', output: 'read-result' };
+    const co = { type: 'custom_tool_call_output', call_id: 'shared', output: 'format-result' };
+    for (const input of [
+      [f, fo, c, co, { ...fo, output: 'extra' }], [co, f, fo, c, co], [f, fo, c],
+      [f, { ...f, name: 'second' }, c, fo, { ...fo, output: 'second' }, co],
+      [f, fo, f, fo, co], [fo, co],
+      [fo, co, ...[f, fo, f, fo].map(item => ({ ...item, call_id: 'other' }))],
+    ]) {
+      const raw = Buffer.from(JSON.stringify({ input }));
+      const snapshot = Buffer.from(raw);
+      expect(normalizeRepeatedResponseToolCallIdsFromBody(raw)).toBeNull();
+      expect(raw).toEqual(snapshot);
+    }
+
+    const serial = { input: [f, fo, f, { ...fo, output: 'second' }, c, co] };
+    const repaired = normalizeRepeatedResponseToolCallIds(serial);
+    expect(repaired?.input).toEqual([
+      f, fo, { ...f, call_id: 'shared__cindy_dup_2' }, { ...fo, output: 'second', call_id: 'shared__cindy_dup_2' },
+      { ...c, call_id: 'shared__cindy_dup_3' }, { ...co, call_id: 'shared__cindy_dup_3' },
+    ]);
+  });
+
   it('provides a byte-body repair for the exact 400 recovery path', () => {
     const repaired = normalizeRepeatedResponseToolCallIdsFromBody(Buffer.from(JSON.stringify({
       input: [

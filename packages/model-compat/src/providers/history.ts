@@ -129,6 +129,25 @@ export function responseToolCallId(item: unknown, output: boolean): string | nul
   return typeof item.call_id === 'string' && item.call_id.length > 0 ? item.call_id : null;
 }
 
+function hasUnambiguousRepeatedToolKinds(input: unknown[], calls: number[], outputs: number[]): boolean {
+  const isCustom = (index: number) => {
+    const type = (input[index] as Record<string, unknown>).type;
+    return type === 'custom_tool_call' || type === 'custom_tool_call_output';
+  };
+  const firstCustom = isCustom(calls[0] ?? outputs[0]!);
+  if (!calls.some(index => isCustom(index) !== firstCustom)
+    && !outputs.some(index => isCustom(index) !== firstCustom)) return true;
+  if (calls.length !== outputs.length) return false;
+  const previousOutput = new Map<boolean, number>();
+  for (const [ordinal, call] of calls.entries()) {
+    const output = outputs[ordinal]!;
+    const custom = isCustom(call);
+    if (output <= call || isCustom(output) !== custom || call <= (previousOutput.get(custom) ?? -1)) return false;
+    previousOutput.set(custom, output);
+  }
+  return true;
+}
+
 export function normalizeRepeatedResponseToolCallIds(
   body: Record<string, unknown>,
 ): Record<string, unknown> | null {
@@ -150,9 +169,14 @@ export function normalizeRepeatedResponseToolCallIds(
   const removedOutputs = new Set<number>();
   const mergedOutputByIndex = new Map<number, string | unknown[]>();
 
+  for (const [callId, outputs] of outputsById) {
+    if (!callsById.has(callId) && outputs.length > 1 && !hasUnambiguousRepeatedToolKinds(input, [], outputs)) return null;
+  }
+
   for (const [callId, callIndexes] of callsById) {
     const outputIndexes = outputsById.get(callId) ?? [];
     if (callIndexes.length < 2 && outputIndexes.length < 2) continue;
+    if (!hasUnambiguousRepeatedToolKinds(input, callIndexes, outputIndexes)) return null;
 
     if (callIndexes.length === 1 && outputIndexes.length > 1) {
       const callIndex = callIndexes[0]!;
