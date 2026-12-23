@@ -101,6 +101,37 @@ describe('win32NativeProbe pure helpers', () => {
     expect(nonWin.readProcessIdentity(-5)).toEqual({ status: 'missing' });
   });
 
+  it('tracks Windows Job Object activity and closes the handle after recovery', () => {
+    let activeProcesses = 1;
+    const probe = createWin32NativeProbe({
+      platform: 'win32',
+      loadKoffi: () => ({
+        sizeof: () => 8,
+        load: () => ({
+          func: (signature) => {
+            if (signature.includes('OpenProcess')) return () => 42n;
+            if (signature.includes('CreateJobObject')) return () => 99n;
+            if (signature.includes('QueryInformationJobObject')) {
+              return (_job, _class, buffer) => {
+                (buffer as Buffer).writeUInt32LE(activeProcesses, 40);
+                return 1;
+              };
+            }
+            return () => 1;
+          },
+        }),
+      }),
+    });
+
+    const job = probe.createProcessJob(4321);
+    expect(job).not.toBeNull();
+    expect(job!.isEmpty()).toBe(false);
+    activeProcesses = 0;
+    expect(job!.isEmpty()).toBe(true);
+    job!.close();
+    expect(job!.isEmpty()).toBe(true);
+  });
+
   it('reads single-PID Win32 process identity natively and distinguishes missing from ok', () => {
     let lastError = 0;
     let exited = false;
@@ -153,37 +184,6 @@ describe('win32NativeProbe pure helpers', () => {
     });
     exited = true;
     expect(probe.readProcessIdentity(4321)).toEqual({ status: 'missing' });
-  });
-
-  it('tracks Windows Job Object activity and closes the handle after recovery', () => {
-    let activeProcesses = 1;
-    const probe = createWin32NativeProbe({
-      platform: 'win32',
-      loadKoffi: () => ({
-        sizeof: () => 8,
-        load: () => ({
-          func: (signature) => {
-            if (signature.includes('OpenProcess')) return () => 42n;
-            if (signature.includes('CreateJobObject')) return () => 99n;
-            if (signature.includes('QueryInformationJobObject')) {
-              return (_job, _class, buffer) => {
-                (buffer as Buffer).writeUInt32LE(activeProcesses, 40);
-                return 1;
-              };
-            }
-            return () => 1;
-          },
-        }),
-      }),
-    });
-
-    const job = probe.createProcessJob(4321);
-    expect(job).not.toBeNull();
-    expect(job!.isEmpty()).toBe(false);
-    activeProcesses = 0;
-    expect(job!.isEmpty()).toBe(true);
-    job!.close();
-    expect(job!.isEmpty()).toBe(true);
   });
 });
 

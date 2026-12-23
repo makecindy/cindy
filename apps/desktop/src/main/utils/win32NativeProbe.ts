@@ -2,10 +2,10 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 export const FILETIME_TO_DOTNET_TICKS_OFFSET = 504_911_232_000_000_000n;
-export const TH32CS_SNAPPROCESS = 0x00000002;
-export const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 export const PROCESS_SET_QUOTA = 0x0100;
+export const TH32CS_SNAPPROCESS = 0x00000002;
 export const PROCESS_TERMINATE = 0x0001;
+export const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 export const PROCESS_COMMAND_LINE_INFORMATION = 60;
 export const MAX_PATH_CHARS = 260;
 
@@ -64,6 +64,11 @@ export interface Win32NativeProcessInfo {
   cpuTime100ns: number | null;
 }
 
+export interface Win32ProcessJob {
+  isEmpty(): boolean | null;
+  close(): void;
+}
+
 export interface ListWin32ProcessesOptions {
   includeMemory?: boolean;
   includeCommandLine?: boolean;
@@ -80,16 +85,11 @@ export type Win32NativeProcessIdentityResult =
   | { status: 'missing' }
   | { status: 'fallback' };
 
-export interface Win32ProcessJob {
-  isEmpty(): boolean | null;
-  close(): void;
-}
-
 export interface Win32NativeProbe {
   listLogicalDriveRoots(): string[] | null;
   listProcesses(options?: ListWin32ProcessesOptions): Win32NativeProcessInfo[] | null;
-  readProcessIdentity(pid: number): Win32NativeProcessIdentityResult;
   createProcessJob(pid: number): Win32ProcessJob | null;
+  readProcessIdentity(pid: number): Win32NativeProcessIdentityResult;
 }
 
 interface LoadedWin32Api {
@@ -100,6 +100,10 @@ interface LoadedWin32Api {
   createToolhelp32Snapshot: Win32NativeCall;
   process32FirstW: Win32NativeCall;
   process32NextW: Win32NativeCall;
+  createJobObject: Win32NativeCall | null;
+  setInformationJobObject: Win32NativeCall | null;
+  assignProcessToJobObject: Win32NativeCall | null;
+  queryInformationJobObject: Win32NativeCall | null;
   openProcess: Win32NativeCall;
   getLastError: Win32NativeCall;
   setLastError: Win32NativeCall;
@@ -107,10 +111,6 @@ interface LoadedWin32Api {
   queryFullProcessImageNameW: Win32NativeCall;
   getProcessMemoryInfo: Win32NativeCall | null;
   ntQueryInformationProcess: Win32NativeCall | null;
-  createJobObject: Win32NativeCall | null;
-  setInformationJobObject: Win32NativeCall | null;
-  assignProcessToJobObject: Win32NativeCall | null;
-  queryInformationJobObject: Win32NativeCall | null;
   closeHandle: Win32NativeCall;
 }
 
@@ -335,6 +335,10 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
     ),
     process32FirstW: kernel32.func('int Process32FirstW(intptr_t, void *)'),
     process32NextW: kernel32.func('int Process32NextW(intptr_t, void *)'),
+    createJobObject,
+    setInformationJobObject,
+    assignProcessToJobObject,
+    queryInformationJobObject,
     openProcess: kernel32.func('intptr_t OpenProcess(uint32_t, int, uint32_t)'),
     getLastError: kernel32.func('uint32_t GetLastError()'),
     setLastError: kernel32.func('void SetLastError(uint32_t)'),
@@ -346,10 +350,6 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
     ),
     getProcessMemoryInfo,
     ntQueryInformationProcess,
-    createJobObject,
-    setInformationJobObject,
-    assignProcessToJobObject,
-    queryInformationJobObject,
     closeHandle: kernel32.func('int CloseHandle(intptr_t)'),
   };
 }
@@ -779,10 +779,10 @@ export function listWin32ProcessesNative(
   return defaultWin32NativeProbe.listProcesses(options);
 }
 
-export function readWin32ProcessIdentityNative(pid: number): Win32NativeProcessIdentityResult {
-  return defaultWin32NativeProbe.readProcessIdentity(pid);
-}
-
 export function createWin32ProcessJob(pid: number): Win32ProcessJob | null {
   return defaultWin32NativeProbe.createProcessJob(pid);
+}
+
+export function readWin32ProcessIdentityNative(pid: number): Win32NativeProcessIdentityResult {
+  return defaultWin32NativeProbe.readProcessIdentity(pid);
 }
