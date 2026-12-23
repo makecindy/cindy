@@ -1574,7 +1574,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     model: string,
   ): string | undefined => {
     if (!providerId || !model) return undefined;
-    const source = { agent: agentKind, providerId, modelId: model };
+    const source = { agent: agentKind, providerId, modelId: model, agentDeviceId: null };
     if (!activeDraftSourceRoute || !routeContainsModel(activeDraftSourceRoute, source)) {
       return draftMemory.getEffort(agentKind, providerId, model);
     }

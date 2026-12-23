@@ -623,6 +623,22 @@ describe('pickAgentDefaultRuntime', () => {
     expect(runtime).toEqual({ agentKind: 'codex', model: 'gpt-5.4', effort: 'high', providerId: 'prov-gpt-5.4' });
   });
 
+  it('rejects a remembered effort unsupported by the flat model in the recent-default branch', () => {
+    const flat = (id: string, efforts: string[], defaultEffort: string): MobileModelOption => ({
+      id, label: id, efforts, effortDisplayNames: {}, defaultEffort, supportsFastMode: false,
+    } as MobileModelOption);
+    const runtime = pickAgentDefaultRuntime({ providers: [],
+      agentKind: 'claude-code',
+      hostRuntime: hostRuntime('claude-code', 'a', { effort: 'medium' }),
+      modelRows: [],
+      currentEffort: 'medium',
+      catalogReady: false,
+      flatModels: [flat('a', ['low', 'medium'], 'medium')],
+      getRememberedEffort: () => 'high',
+    });
+    expect(runtime).toEqual({ agentKind: 'claude-code', model: 'a', effort: 'medium', providerId: null });
+  });
+
   it('reconciles the recent effort down to the model default when unsupported', () => {
     const runtime = pickAgentDefaultRuntime({ providers: ([modelRow('gpt-5.4', ['low', 'medium'], 'low')]).map((row: ProviderModelRow) => row.provider),
       agentKind: 'codex',
@@ -1031,6 +1047,24 @@ describe('resolveNewSessionAutoDefault', () => {
       getRememberedEffort: (_agent, _provider, model) => model === 'gpt-5.4' ? 'high' : undefined,
     });
     expect(result?.patch).toMatchObject({ model: 'gpt-5.4', effort: 'high' });
+  });
+
+  it('validates the remembered effort against flat capability models instead of accepting it', () => {
+    const flat: MobileModelOption = {
+      id: 'gpt-5.4', label: 'GPT', efforts: ['low', 'medium'], effortDisplayNames: {},
+      defaultEffort: 'medium', supportsFastMode: false,
+    };
+    const result = resolveNewSessionAutoDefault({
+      providers: [],
+      ...baseInput,
+      rowsAgentKind: 'codex',
+      hostRuntime: hostRuntime('codex', 'gpt-5.4', { effort: 'medium' }),
+      modelRows: [],
+      catalogReady: false,
+      availableModels: [flat],
+      getRememberedEffort: (_agent, _provider, model) => model === 'gpt-5.4' ? 'high' : undefined,
+    });
+    expect(result?.patch).toMatchObject({ model: 'gpt-5.4', effort: 'medium' });
   });
 
   it('intent ①a: a host default is the only default — task history no longer steers it', () => {

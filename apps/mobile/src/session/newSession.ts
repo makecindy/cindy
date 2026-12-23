@@ -943,6 +943,9 @@ export function pickAgentDefaultRuntime(args: {
     providerId = null;
   }
   const sectionModel = catalogReady ? findSectionModelRow(modelRows, model, providerId)?.model : undefined;
+  if (!sectionModel && !flatModel && model) {
+    flatModel = args.flatModels?.find((option) => option.id === model);
+  }
   const rememberedEffort = model ? args.getRememberedEffort?.(agentKind, providerId, model) : undefined;
   const effort = sectionModel
     ? reconcileEffortForModel(sectionModel, preferRememberedEffort(sectionModel, rememberedEffort, baseEffort))
@@ -1052,6 +1055,10 @@ export function resolveNewSessionAutoDefault(input: {
       input.visibilityOverrides,
     );
     const sectionModel = findSectionModelRow(modelRows, model, providerId)?.model;
+    const flatModel = sectionModel
+      ? undefined
+      : input.availableModels?.find((option) => option.id === model);
+    const capabilityModel = sectionModel ?? flatModel;
     const rememberedEffort = input.getRememberedEffort?.(rowsAgentKind, providerId, model);
     const fallbackEffort = recent.effort || currentEffort;
     return {
@@ -1059,8 +1066,8 @@ export function resolveNewSessionAutoDefault(input: {
       source: 'host-default',
       patch: {
         model,
-        effort: sectionModel
-          ? reconcileEffortForModel(sectionModel, preferRememberedEffort(sectionModel, rememberedEffort, fallbackEffort))
+        effort: capabilityModel
+          ? reconcileEffortForModel(capabilityModel, preferRememberedEffort(capabilityModel, rememberedEffort, fallbackEffort))
           : (rememberedEffort ?? fallbackEffort),
         providerId,
       },

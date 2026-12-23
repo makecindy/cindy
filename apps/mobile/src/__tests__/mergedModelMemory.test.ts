@@ -159,7 +159,9 @@ it.each<[string, HostExpandedRoute | null, (string | undefined)[]]>([
 });
 
 it('checks whether a route contains the requested model before merging its memories', () => {
-  expect(routeContainsModel(routeOf([home, work]), { agent: 'codex', providerId: 'home', modelId: 'gpt-6' })).toBe(true);
-  expect(routeContainsModel(routeOf([home, work]), { agent: 'codex', providerId: 'spare', modelId: 'gpt-6' })).toBe(false);
-  expect(routeContainsModel(routeOf([{ ...home, off: true }]), { agent: 'codex', providerId: 'home', modelId: 'gpt-6' })).toBe(false);
+  expect(routeContainsModel(routeOf([home, work]), { agent: 'codex', providerId: 'home', modelId: 'gpt-6', agentDeviceId: null })).toBe(true);
+  expect(routeContainsModel(routeOf([home, work]), { agent: 'codex', providerId: 'spare', modelId: 'gpt-6', agentDeviceId: null })).toBe(false);
+  expect(routeContainsModel(routeOf([{ ...home, off: true }]), { agent: 'codex', providerId: 'home', modelId: 'gpt-6', agentDeviceId: null })).toBe(false);
+  expect(routeContainsModel(routeOf([{ ...home, agentDeviceId: 'studio-mac' }]), { agent: 'codex', providerId: 'home', modelId: 'gpt-6', agentDeviceId: null })).toBe(false);
+  expect(routeContainsModel(routeOf([{ ...home, agentDeviceId: 'studio-mac' }]), { agent: 'codex', providerId: 'home', modelId: 'gpt-6', agentDeviceId: 'studio-mac' })).toBe(true);
 });
