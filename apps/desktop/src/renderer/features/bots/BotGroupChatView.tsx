@@ -50,6 +50,7 @@ import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreferen
 import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
+import { BotGroupSelectionQuoteButton } from './BotGroupSelectionQuoteButton';
 import { discardDraftTree, getDraftPresence } from '@/lib/composerDraftStore';
 import { toast } from '@/lib/toast';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
@@ -2149,6 +2150,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     >
       {christmasActive && <WinterSnow />}
       {contentActions && <BotChatContentActions>{contentActions}</BotChatContentActions>}
+      {!direct && !sharing && !group.archived && !group.dissolvedAt && canPostTopic ? (
+        <BotGroupSelectionQuoteButton draftKey={attachmentScope} containerRef={scrollRef} onAdd={pauseMentionReading} />
+      ) : null}
       <div
         ref={scrollRef}
         data-testid="bot-group-timeline"

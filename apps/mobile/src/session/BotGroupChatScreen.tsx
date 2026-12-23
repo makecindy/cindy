@@ -61,6 +61,8 @@ import {
   resolveBotGroupQuote,
   BOT_GROUP_MEMBER_LINK_REL,
   botGroupMessageSummaryText,
+  clipBotGroupSelection,
+  type BotGroupSelectionQuote,
   botGroupQuoteFromMessage,
   isBotGroupMessageQuotable,
   type BotGroupQuoteView,
@@ -1226,6 +1228,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     updateDraftQuote(botGroupQuoteFromMessage(original));
     composerRef.current?.replyToAuthor(original.authorBotId);
   }, [updateDraftQuote]);
+  const addSelectionQuote = useCallback((quote: BotGroupSelectionQuote) => composerRef.current?.addSelectionQuote(quote), []);
   originalPositionRef.current = (id, y, height, node) => {
     if (pendingLocateTarget.current === id && height > 0 && personalLocate.current === id) positionAtMessage(id, y, node);
   };
@@ -1671,6 +1674,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const composerEditable = !postingRestricted && !rootLocked && groupExecutionAvailable && (chat.online || !!chat.canQueue) && !group.archived && !group.dissolvedAt
       && (!threadRootId || group.messages.some(message => message.id === threadRootId && !message.deleted));
     const onMentionMember = composerEditable && focused && foreground && !direct && !imageSelectionActive ? mentionMember : undefined;
+    const onAddSelectionQuote = composerEditable && !direct && !imageSelectionActive ? addSelectionQuote : undefined;
     const readingTimelineScroll: GroupTimelineScrollConfig = {
       entryMessageId: visit.entryMessageId, openAtEnd: false, entryTopInset: floatingHeader ? headerHeight : 0,
       listRef: readingScrollRef, renderScrollComponent: renderGroupScroll, onMessageUnmount: readingMessageUnmount,
@@ -1748,6 +1752,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       identityFor,
       onRetrySource: chat.reload,
       onMentionMember,
+      onAddSelectionQuote,
       onOpenTopic: !deviceId && chat.server ? openTopic : undefined,
       onRevealShare: revealShare,
       onShare: chat.shareToMain && !topicMode ? shareToMain : undefined,
@@ -2330,7 +2335,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
-  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightNonce = 0, retainMentionId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
+  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightNonce = 0, retainMentionId, onReply, onAddSelectionQuote, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
   onOpenTopic, onRevealShare, onShare, onToggleLockTopic, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures,
 }: {
   group: BotGroupRemoteChatData;
@@ -2356,6 +2361,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   highlightNonce?: number;
   retainMentionId?: string;
   onReply?: (message: BotGroupMessageView) => void;
+  onAddSelectionQuote?: (quote: BotGroupSelectionQuote) => void;
   onMentionMember?: (botId: string) => void;
   onOpenThread?: (message: BotGroupMessageView) => void;
   onChooseComputer?: () => void;
@@ -2474,7 +2480,12 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   const router = useRouter();
   const [menuTarget, setMenuTarget] = useState<BotGroupMessageOverlayTarget | null>(null);
   const [emojiSheet, setEmojiSheet] = useState<{ mode: 'pick' | 'details'; messageId: string; initialEmoji?: string } | null>(null);
-  const [selectText, setSelectText] = useState<string | null>(null);
+  const [selectText, setSelectText] = useState<BotGroupSelectionQuote | null>(null);
+  const closeSelectText = useCallback(() => setSelectText(null), []);
+  const selectedAuthor = selectText?.authorName;
+  const addSelectedText = useMemo(() => onAddSelectionQuote && selectedAuthor
+    ? (text: string) => onAddSelectionQuote({ authorName: selectedAuthor, text: clipBotGroupSelection(text) })
+    : undefined, [onAddSelectionQuote, selectedAuthor]);
 
   useEffect(() => {
     setMenuTarget(null);
@@ -2816,7 +2827,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       reactions={menuReactions}
       onReact={(messageId, emoji, nextPresent) => onReact?.(messageId, emoji, nextPresent)}
       onOpenEmojiPicker={(messageId) => setEmojiSheet({ mode: 'pick', messageId })}
-      onSelectText={setSelectText}
+      onSelectText={(text, authorName) => setSelectText({ text, authorName })}
       onClose={() => setMenuTarget(null)}
     />
     <BotGroupEmojiPickerSheet
@@ -2832,7 +2843,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       onLoadReactors={onLoadReactors}
       onClose={() => setEmojiSheet(null)}
     />
-    <BotGroupSelectTextSheet text={selectText} onClose={() => setSelectText(null)} />
+    <BotGroupSelectTextSheet text={selectText?.text ?? null} onClose={closeSelectText} onAddToChat={addSelectedText} />
   </BotGroupProcessCacheProvider>;
 });
 

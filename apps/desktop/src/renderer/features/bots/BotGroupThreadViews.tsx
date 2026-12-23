@@ -9,13 +9,15 @@ import { MessageRelativeTimeText } from '@/components/chat/MessageRelativeTimeTe
 import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SHARE_EXCLUDE_ATTR, SHARE_MESSAGE_ATTR } from '@/lib/shareConversationImage';
 import { cn } from '@/lib/utils';
-import type {
-  BotGroupMemberView,
-  BotGroupMessageView,
-  BotGroupThreadPreviewReply,
-  BotGroupThreadShareView,
+import {
+  parseBotGroupSelectionQuotes,
+  type BotGroupMemberView,
+  type BotGroupMessageView,
+  type BotGroupThreadPreviewReply,
+  type BotGroupThreadShareView,
 } from '../../../shared/botGroupChat';
 import { BotAvatar } from './BotAvatar';
+import { BotGroupSelectionQuoteBlock } from './BotGroupQuote';
 
 const key = (name: string) => `bots.groupChat.server.thread.${name}`;
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
@@ -276,6 +278,7 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
   const createdAt = share.createdAt ? new Date(share.createdAt).toISOString() : undefined;
   const member = memberFor(members, share.authorBotId);
   const available = share.status === 'available';
+  const { quotes, body } = share.authorKind === 'user' ? parseBotGroupSelectionQuotes(share.content) : { quotes: [], body: share.content };
   return (
     <figure className={cn('relative flex w-full min-w-0 flex-col gap-1.5 px-3 py-2.5',
       inset ? 'rounded-lg bg-[var(--surface)]' : 'max-w-[560px] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]')}>
@@ -292,14 +295,17 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
           </figcaption>
           {share.content.trim() ? (
             <blockquote className={`min-w-0 break-words text-[var(--msg-assistant-text)] ${CHAT_BODY_CLASS}`}>
-              <SessionQuickSendProvider value={null}>
-                <MarkdownRenderer workingDir="" content={share.content} allowPrivilegedLinks={false}
+              {quotes.map((quote, index) => <BotGroupSelectionQuoteBlock key={index} quote={quote} />)}
+              {body ? <SessionQuickSendProvider value={null}>
+                <div data-selection-quote-body="" data-selection-quote-author={share.authorName || undefined}>
+                <MarkdownRenderer workingDir="" content={body} allowPrivilegedLinks={false}
                   currentSessionId={sidebarSessionId}
                   resolveInlineAttachment={resolveInlineAttachment}
                   onOpenInlineAttachment={onOpenInlineAttachment}
                   preserveGroupMessageLines={share.authorKind === 'user'}
                   renderRichAnswers={share.authorKind === 'bot'} streamFadeKey={`group:${richScope}:${share.messageId}`} />
-              </SessionQuickSendProvider>
+                </div>
+              </SessionQuickSendProvider> : null}
             </blockquote>
           ) : null}
           {attachments}
