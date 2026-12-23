@@ -5,7 +5,9 @@ import type { Schedule } from '@cindy/maker-scheduler';
 import type { BotGroupSummary } from '@cindy/maker-shared/botGroupChat';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMainI18n } from '../../i18n';
+import { beginChannelToolScope, resetChannelToolScopeForTests } from '../../im/shared/channelToolScope';
 import { configureImText } from '../../im/shared/imText';
+import { withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry';
 import type { GroupChatAgentService } from '../../maker-ipc/chatServerAgentTools';
 import {
   authorizeSavedCindyGroupSchedule,
@@ -142,6 +144,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  resetChannelToolScopeForTests();
   await fs.rm(dir, { force: true, recursive: true });
 });
 
@@ -339,7 +342,7 @@ describe('scheduled Cindy group delivery', () => {
       { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
       {
         getService: () => service,
-        getInputState: () => ({ ownerInput: false, boundary: 'b1' }),
+        getInputState: () => ({ ownerInput: false, key: 'k-non-owner', boundary: 'b1' }),
         getSessionInstanceId: () => 'inst-1',
       },
     );
@@ -349,7 +352,7 @@ describe('scheduled Cindy group delivery', () => {
       { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
       {
         getService: () => service,
-        getInputState: () => ({ ownerInput: true, boundary: 'b1' }),
+        getInputState: () => ({ ownerInput: true, key: 'k-owner', boundary: 'b1' }),
         getSessionInstanceId: () => 'inst-1',
       },
     );
@@ -372,6 +375,145 @@ describe('scheduled Cindy group delivery', () => {
         text: 'Cindy v0.1.163 公开测试版来了！',
       }),
     );
+  });
+
+  it('requires confirmation when same-turn steer replaces input key mid-flight under the same boundary', async () => {
+    const schedule = baseSchedule({
+      id: 'plan-steer-key-replaced',
+      targetSessionId: 'dm-ask-cindy',
+      groupDelivery: undefined,
+    });
+    const service = mockService();
+    let inputState: { ownerInput: boolean; accountScoped?: boolean; key: string; boundary: unknown } = {
+      ownerInput: true,
+      accountScoped: true,
+      key: 'k-owner-initial',
+      boundary: 'b1',
+    };
+    service.resolveScheduledAssistantBinding = async () => {
+      inputState = {
+        ownerInput: false,
+        accountScoped: true,
+        key: 'k-steered-handoff',
+        boundary: 'b1',
+      };
+      return { groupId: GROUP_ID, sender: 'assistant' };
+    };
+    const authorize = captureCindyGroupPlanOwner(
+      { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
+      {
+        getService: () => service,
+        getInputState: () => inputState,
+        getSessionInstanceId: () => 'inst-1',
+      },
+    );
+    expect(authorize).toBeDefined();
+    expect(await authorize!(schedule)).toBe('confirm');
+    expect(readGroupScheduleGrant(schedule.id)).toBeUndefined();
+  });
+
+  it('rejects group grant capture or persistence when a non-owner channel scope or shared guest turn is active', async () => {
+    const schedule = baseSchedule({
+      id: 'plan-guest-blocked',
+      targetSessionId: 'dm-ask-cindy',
+      groupDelivery: {
+        groupId: GROUP_ID,
+        sender: 'bot',
+        botId: BOT_PROFILE_ID,
+      },
+    });
+    const service = mockService();
+    const releaseNonOwnerScope = beginChannelToolScope({
+      sessionId: 'dm-ask-cindy',
+      sessionInstanceId: 'inst-1',
+      scope: {
+        channel: 'discord',
+        botId: BOT_PROFILE_ID,
+        laneUserId: 'guest-user',
+        chatId: 'chat-1',
+        chatKind: 'group',
+        requesterIsOwner: false,
+        companion: true,
+      },
+    });
+    try {
+      expect(
+        captureCindyGroupPlanOwner(
+          { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
+          {
+            getService: () => service,
+            getInputState: () => ({ ownerInput: true, accountScoped: true, key: 'k-1', boundary: 'b1' }),
+            getSessionInstanceId: () => 'inst-1',
+          },
+        ),
+      ).toBeUndefined();
+    } finally {
+      releaseNonOwnerScope();
+    }
+
+    const authorizeBeforeMidFlightScope = captureCindyGroupPlanOwner(
+      { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
+      {
+        getService: () => service,
+        getInputState: () => ({ ownerInput: false, accountScoped: true, key: 'k-self', boundary: 'b1' }),
+        getSessionInstanceId: () => 'inst-1',
+      },
+    );
+    expect(authorizeBeforeMidFlightScope).toBeDefined();
+    const releaseMidFlightScope = beginChannelToolScope({
+      sessionId: 'dm-ask-cindy',
+      sessionInstanceId: 'inst-1',
+      scope: {
+        channel: 'discord',
+        botId: BOT_PROFILE_ID,
+        laneUserId: 'owner-user',
+        chatId: 'chat-1',
+        chatKind: 'direct',
+        requesterIsOwner: true,
+        companion: true,
+      },
+    });
+    try {
+      expect(await authorizeBeforeMidFlightScope!(schedule)).toBe('confirm');
+      expect(readGroupScheduleGrant(schedule.id)).toBeUndefined();
+    } finally {
+      releaseMidFlightScope();
+    }
+
+    const authorizeBeforeGuest = captureCindyGroupPlanOwner(
+      { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
+      {
+        getService: () => service,
+        getInputState: () => ({ ownerInput: true, accountScoped: true, key: 'k-owner', boundary: 'b1' }),
+        getSessionInstanceId: () => 'inst-1',
+      },
+    );
+    expect(authorizeBeforeGuest).toBeDefined();
+    let releaseGuestTurn!: () => void;
+    const guestTurnStarted = new Promise<void>(resolve => {
+      releaseGuestTurn = resolve;
+    });
+    let guestDone!: () => void;
+    const holdGuestTurn = new Promise<void>(resolve => {
+      guestDone = resolve;
+    });
+    const tracked = withSharedGuestTurn(
+      { id: 'dm-ask-cindy', instanceId: 'inst-1', getTurnGeneration: () => 1 },
+      async opts => {
+        await opts.afterTurnReserved?.();
+        releaseGuestTurn();
+        await holdGuestTurn;
+        return { accepted: false, reason: 'cancelled-before-dispatch' };
+      },
+    )({});
+    await guestTurnStarted;
+    try {
+      expect(await authorizeBeforeGuest!(schedule)).toBe('confirm');
+      expect(readGroupScheduleGrant(schedule.id)).toBeUndefined();
+    } finally {
+      guestDone();
+      await tracked;
+    }
   });
 
   it('invalidates authorization when the schedule prompt changes after grant', async () => {

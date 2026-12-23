@@ -723,7 +723,7 @@
         "usageHint": "Se concordar, as tarefas de {{name}} poderão ser executadas neste computador e a utilização será contabilizada em nome de {{owner}}",
         "approve": "Aceitar",
         "reject": "Recusar",
-        "summaryUsing_one": "{{count}} pessoa utiliza através do grupo de fornecedores de {{owner}}",
+        "summaryUsing_one": "{{count}} pessoa utiliza através do grupo de computadores de {{owner}}",
         "summaryUsing_other": "{{count}} pessoas utilizam através do grupo de computadores de {{owner}}",
         "summaryOwner": "Através do grupo de computadores de {{owner}}",
         "summaryDeclined_one": "{{count}} recusou",
@@ -737,7 +737,7 @@
         "toastRejected": "Pedido de {{name}} recusado",
         "toastRevoked": "Consentimento para {{name}} retirado. As tarefas em execução foram interrompidas.",
         "listTitle": "A utilizar através do grupo de computadores de {{owner}}",
-        "summaryUsing_many": "{{count}} pessoas utilizam através do grupo de fornecedores de {{owner}}",
+        "summaryUsing_many": "{{count}} pessoas utilizam através do grupo de computadores de {{owner}}",
         "summaryDeclined_many": "{{count}} recusaram"
       },
       "memberNote": {
@@ -1205,14 +1205,14 @@
       "pasteLink": "Colar ligação de partilha"
     },
     "toast": {
-      "added_one": "{{count}} computador adicionado ao grupo de fornecedores de {{provider}}",
+      "added_one": "{{count}} computador adicionado ao grupo de computadores de {{provider}}",
       "added_other": "{{count}} computadores adicionados ao grupo de computadores de {{provider}}",
-      "addedAccounts_one": "{{count}} conta adicionada ao grupo de fornecedores de {{provider}}",
+      "addedAccounts_one": "{{count}} conta adicionada ao grupo de contas de {{provider}}",
       "addedAccounts_other": "{{count}} contas adicionadas ao grupo de contas de {{provider}}",
       "removed": "{{name}} removido do grupo de computadores",
       "deleted": "Grupo de computadores de {{provider}} eliminado",
-      "added_many": "{{count}} computadores adicionados ao grupo de fornecedores de {{provider}}",
-      "addedAccounts_many": "{{count}} contas adicionadas ao grupo de fornecedores de {{provider}}"
+      "added_many": "{{count}} computadores adicionados ao grupo de computadores de {{provider}}",
+      "addedAccounts_many": "{{count}} contas adicionadas ao grupo de contas de {{provider}}"
     }
   },
   "regionScreenshot": {
@@ -4985,6 +4985,7 @@
           "inconclusive": "Não foi possível confirmar a ligação. Verifique o endereço ou a rede antes de tentar novamente; o pedido anterior pode ter sido executado.",
           "exhausted": "Foram testadas todas as interfaces candidatas. Não foi encontrada nenhuma ligação funcional.",
           "model": "Modelo testado: {{model}}",
+          "responsesNotFound": "O teste de ligação recebeu uma resposta HTTP 404.",
           "costHint": "O teste envia pedidos curtos de geração e pode implicar um pequeno custo.",
           "details": "Ver tentativas",
           "stop": "Parar teste"
@@ -5172,7 +5173,12 @@
           "saved": "Estimativa de preços da API guardada",
           "invalid": "Introduza preços de entrada e saída válidos e não negativos",
           "loadFailed": "Não foi possível carregar a estimativa de preços. Tente novamente.",
-          "saveFailed": "Não foi possível guardar a estimativa de preços. Tente novamente."
+          "saveFailed": "Não foi possível guardar a estimativa de preços. Tente novamente.",
+          "timeOfUse": "Tarifação por horário (ponta/vazio)",
+          "peakRates": "Tarifas em horas de ponta",
+          "offPeakRates": "Tarifas em horas de vazio",
+          "deepseekScheduleNote": "Hora de Pequim (UTC+8): seg–sex 09:00–12:00 e 14:00–18:00 são horas de ponta (exceto feriados oficiais da China); os restantes horários são de vazio. Apenas estimativa local; a faturação real segue a fatura do fornecedor.",
+          "invalidTimeOfUse": "Introduza preços de entrada e saída válidos e não negativos para ponta e vazio"
         },
         "advanced": {
           "open": "Definições avançadas",
@@ -5328,12 +5334,12 @@
         "modelsTitle": "Modelos disponíveis",
         "modelsEmpty": "Este fornecedor ainda não tem modelos disponíveis nesse computador.",
         "rowLabelGroup": "{{provider}} · {{device}} · Grupo de computadores",
-        "groupBadge_one": "Grupo de fornecedores · {{count}} computador",
+        "groupBadge_one": "Grupo de computadores · {{count}} computador",
         "groupBadge_other": "Grupo de computadores · {{count}} computadores",
         "groupNote": "{{device}} transformou este fornecedor num grupo de computadores. Ao iniciar uma tarefa com este grupo, {{device}} atribui a tarefa a um dos computadores abaixo segundo a estratégia do grupo e transfere-a para outro se esse computador tiver um problema. Enquanto {{device}} estiver online, use Acesso remoto e partilha aqui para gerir o grupo e as respetivas partilhas.",
         "groupMembersTitle": "Computadores do grupo",
         "groupMembersFailed": "Não foi possível obter o estado dos computadores do grupo neste momento.",
-        "groupBadge_many": "Grupo de fornecedores · {{count}} computadores",
+        "groupBadge_many": "Grupo de computadores · {{count}} computadores",
         "hiddenBanner": "Oculto do seletor de modelos neste computador. Os favoritos e as tarefas que o usam não são afetados."
       },
       "genericOAuth": {
@@ -8563,7 +8569,7 @@
           "clearFilter": "Limpar filtro",
           "expand": "Expandir",
           "collapse": "Recolher",
-          "groupTitle": "Grupo de fornecedores {{provider}}",
+          "groupTitle": "Grupo de computadores {{provider}}",
           "groupCount": "{{count}} no total",
           "groupIdleSummary": "{{count}} outros membros: {{online}} online · {{offline}} offline",
           "filter": {
@@ -14949,7 +14955,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "Se enviou o pedido, verifique nas definições do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente num novo tópico.",
-          "buddy": "Escolha um modelo ligado e disponível nas definições do amigo e volte a enviar a mensagem.",
+          "buddy": "Peça ao proprietário do amigo para verificar as definições do modelo. Se foi escolhido um modelo para este grupo em “Definições de execução do grupo”, altere-o aí. Caso contrário, escolha um modelo disponível em “Fornecedores → Roteamento inteligente → Modelos dos amigos” e volte a enviar a mensagem.",
           "unknown": "Verifique que membro ia responder e se o respetivo modelo está disponível. Depois, volte a enviar a mensagem."
         },
         "runtimeFailure": {
@@ -15822,6 +15828,7 @@
       },
       "learned": {
         "group": "Skills aprendidas",
+        "loadFailed": "Não foi possível carregar as Skills aprendidas.",
         "empty": "Ainda não há Skills aprendidas. A aprendizagem noturna transforma em Skills os métodos que se repetem, ou pode pedir-lhe na conversa que se lembre de um.",
         "meta": "Aprendida · Atualizada a {{date}}",
         "metaUndated": "Aprendida",
@@ -18357,7 +18364,7 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Em execução em {{device}}",
         "providerGroupRunningHere": "Em execução neste computador",
-        "providerGroupUnassigned": "O Grupo de Fornecedores escolhe um computador quando a tarefa começa; a utilização apresentada passa então a ser a desse computador",
+        "providerGroupUnassigned": "O Grupo de computadores escolhe um computador quando a tarefa começa; a utilização apresentada passa então a ser a desse computador",
         "routeTaskEffort": "Esforço de raciocínio só para esta tarefa (a rota «{{name}}» não muda)"
       },
       "speed": {
@@ -18822,6 +18829,7 @@
       "titleFileWrite": "Permitir a alteração de ficheiros?",
       "titleBrowser": "Permitir este passo no navegador?",
       "titlePlugin": "Permitir o plugin {{plugin}}?",
+      "titlePluginRemote": "Permitir o plugin {{plugin}} em {{device}}?",
       "ruleSeparator": ", ",
       "submitting": "A enviar a sua decisão…",
       "submissionFailed": "Não foi recebida qualquer confirmação. Verifique a ligação e tente novamente se o pedido ainda estiver aberto.",
@@ -19497,6 +19505,7 @@
       "subagentStarted": "Subagent {{name}} iniciado",
       "showDetails": "Mostrar detalhes do Subagent",
       "hideDetails": "Ocultar detalhes do Subagent",
+      "noDetailsAvailable": "Não há detalhes disponíveis. Consulta as respostas na conversa.",
       "showFullResult": "Mostrar resultado completo",
       "hideFullResult": "Recolher resultado",
       "provider": {
@@ -19637,6 +19646,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Definições → Fornecedores de modelos → Encaminhamento inteligente no computador principal. Depois, tente enviar novamente a mensagem original.",
+      "companionDefaultModelHint": "{{message}} Se acabou de alterar o modelo predefinido dos amigos, pode voltar ao anterior em Fornecedores → Roteamento inteligente.",
       "codexHelperUnavailable": "cindy_helper está ativado, mas não está disponível nesta tarefa. Pode não ser possível comunicar o resultado da tarefa.",
       "codexHelperUnverified": "Não foi possível verificar se cindy_helper está disponível nesta tarefa. Pode não ser possível comunicar o resultado da tarefa.",
       "requestFormatError": "A aplicação enviou um pedido inválido, pelo que não foi possível concluir esta resposta.",
@@ -19762,6 +19772,9 @@
       "inputItemLimit": "O pedido tem demasiados itens de entrada. Crie uma nova tarefa apenas com as informações necessárias para continuar.",
       "contextOverflow": "Este pedido excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os por partes.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo de origem; a mensagem não foi enviada.",
+      "attachmentSourceUnavailableNamed": "O anexo «{{name}}» já não está disponível",
+      "attachmentSourceUnavailable": "Um anexo já não está disponível",
+      "attachmentSourceUnavailableRecovery": "Remova o anexo ou volte a adicioná-lo antes de enviar a mensagem.",
       "attachmentAccessDeniedRecovery": "Guarde uma cópia em Transferências ou noutra pasta acessível, remova o anexo original e adicione a cópia através do botão de anexos antes de voltar a enviar.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajusta o pedido ou muda de modelo para tentar novamente.",
       "overloadRetryingWithProvider": "{{provider}} está temporariamente sobrecarregado. A tentar novamente ({{attempt}}/{{maxAttempts}})…",
@@ -20695,7 +20708,7 @@
       "REMOTE_AGENT_SHARE_UNAVAILABLE": "O fornecedor partilhado está temporariamente indisponível. O computador do proprietário pode estar offline ou a partilha pode estar desativada por agora. Tente mais tarde ou mude para outro modelo para continuar.",
       "REMOTE_AGENT_SHARE_LEGACY_DISABLED": "Esta é uma partilha antiga e não pode ser usada enquanto «Usar apenas Agent-Net» estiver ativado. Desative esta opção para continuar ou mude para outro modelo.",
       "REMOTE_AGENT_GROUP_USAGE_LIMIT": "As contas disponíveis para este modelo atingiram o limite de utilização. Mude de modelo ou continue quando a quota for reposta.",
-      "REMOTE_AGENT_GROUP_UNAVAILABLE": "Nenhum computador no grupo do fornecedor pode executar esta tarefa neste momento. Podem estar offline, em pausa, num período de espera ou sem este modelo. Verifique o grupo na página Acesso remoto e partilha deste fornecedor.",
+      "REMOTE_AGENT_GROUP_UNAVAILABLE": "Nenhum computador no grupo de computadores pode executar esta tarefa neste momento. Podem estar offline, em pausa, num período de espera ou sem este modelo. Verifique o grupo na página Acesso remoto e partilha deste fornecedor.",
       "REMOTE_AGENT_GROUP_FULL": "Todas as contas ou computadores que podem executar esta tarefa atingiram o limite de tarefas simultâneas. Aguarde que uma tarefa em curso termine ou aumente o limite nas definições do fornecedor.",
       "SUBSCRIPTION_ACCOUNTS_FULL": "Todas as contas ou computadores que podem executar esta tarefa atingiram o limite de tarefas simultâneas. Aguarde que uma tarefa em curso termine ou aumente o limite nas definições do fornecedor.",
       "REMOTE_AGENT_DEVICE_LIMIT": "Este dispositivo atingiu o limite de tarefas remotas. Arquive tarefas não utilizadas ou peça ao proprietário do fornecedor para aumentar o limite em Acesso remoto e partilha.",
@@ -29827,5 +29840,54 @@
       "OFFLINE": "Não foi possível ligar. Tente novamente mais tarde",
       "FAILED": "Não resultou. Tente novamente mais tarde"
     }
+  },
+  "remotePluginCall": {
+    "peerOffline": "The target computer is offline. Make sure it is turned on and signed in to the same account, then try again.",
+    "peerControlDisabled": "Remote control is turned off on the target computer. Enable “Allow remote control” in Cindy Settings on that computer first.",
+    "peerRevoked": "The target computer has revoked remote access for this device.",
+    "peerUnsupportedPlatform": "The target device does not support running cross-device plugins (desktop computers only).",
+    "peerSyncing": "Still connecting to the target computer for cross-device plugins. Try again in a moment.",
+    "peerVersionUnsupported": "The target computer’s Cindy version does not support cross-device plugin calls yet. Update Cindy on that computer first.",
+    "peerUnsupportedOrOffline": "The target computer is offline, has remote control disabled, or runs an older version that does not support cross-device plugin calls.",
+    "transportTimeout": "Timed out reaching the target computer before delivery was confirmed. Check the network and try again.",
+    "transportBackpressure": "The connection queue is busy and the request was not sent yet. Try again shortly.",
+    "transportUnavailable": "Temporarily unable to reach the target computer. Check that both computers are online and connected to Cindy.",
+    "transportFailed": "Failed to communicate with the target computer. Try again later.",
+    "invalidParams": "The target computer rejected the remote plugin request parameters.",
+    "inboundDenied": "The target computer has remote control disabled or has revoked access for this device.",
+    "pluginNotFound": "No ready plugin with that ID was found on the target computer.",
+    "ambiguousPlugin": "Multiple plugins with the same ID exist on the target computer. Pass namespace to disambiguate.",
+    "infoUnavailable": "Could not fetch plugin details from the target computer.",
+    "stateChanged": "The target computer’s connection or account state changed. Try again.",
+    "manualInvalidResponse": "The target computer did not return a valid plugin manual response.",
+    "approvalChanged": "The plugin version, instance, or approval policy on the target computer changed. Query plugin info and confirm again.",
+    "payloadTooLarge": "The remote plugin response exceeded the cross-device transfer limit (2 MiB). Narrow the query or run it locally on the plugin’s computer.",
+    "busyGlobal": "The target computer has reached its concurrent remote plugin call limit. Try again shortly.",
+    "busyPerCaller": "Too many concurrent remote plugin calls from this device to the target computer. Wait for earlier calls to finish.",
+    "cancelled": "The remote plugin call was cancelled.",
+    "cancelledBeforeSend": "The remote plugin call was cancelled before sending.",
+    "cancelledAfterSend": "The call was cancelled after being authorized or sent, so its outcome cannot be confirmed. Check the actual state before retrying any write.",
+    "sendTimeoutUnwritten": "Timed out before sending the remote plugin call. The request was not sent.",
+    "submitRejected": "The target computer rejected this remote plugin call.",
+    "settledBeforeSend": "The pending call wait expired, so the stale request was prevented from being sent.",
+    "resultUnknownPeerDisconnected": "The target computer disconnected or disabled remote control, so the remote plugin call outcome cannot be confirmed. Check the actual state before retrying any write.",
+    "resultUnknownBoundaryChanged": "The account or session boundary changed, so the remote plugin call outcome cannot be confirmed. Check the actual state before retrying any write.",
+    "resultUnknownTransportDisconnected": "This computer disconnected from the device-link relay, so in-flight remote plugin call outcomes cannot be confirmed. Check the actual state before retrying any write.",
+    "resultUnknownAckLost": "The request was sent without receiving an acknowledgment from the target computer, so the outcome cannot be confirmed. Check the actual state before retrying any write.",
+    "resultUnknownTimeout": "Timed out waiting for a receipt from the target computer, so the remote plugin call outcome cannot be confirmed. Check the actual state before retrying any write.",
+    "hopLimitExceeded": "Reached the maximum hop limit for cross-device plugin calls. Nested cross-device calls are not allowed.",
+    "setupUnsupported": "Remote sign-in or plugin setup across devices is not supported yet. Complete setup on the computer where the plugin is installed.",
+    "localResourceUnsupported": "Cross-device plugin calls do not support passing local attachments or workspace directory parameters yet.",
+    "sessionAccessDenied": "This session is not allowed to access plugins on other computers under your account.",
+    "sessionManualDenied": "This session is not allowed to read plugin manuals on other computers under your account.",
+    "sessionCallDenied": "This session is not allowed to invoke plugins on other computers under your account.",
+    "serviceNotEnabled": "Cross-device plugin calls are not enabled in this environment yet.",
+    "manualGhostIdRequired": "ghost_id is required when reading a plugin manual from another computer.",
+    "setupRequired": "The plugin “{{plugin}}” is not ready or its sign-in expired on the computer where it is installed. Complete setup or sign-in there and try again.",
+    "confirmUiUnsupported": "Remote plugin calls cannot show confirmation dialogs on the plugin’s computer. Perform this action directly on that computer.",
+    "formUiUnsupported": "Remote plugin calls cannot show forms on the plugin’s computer. Perform this action directly on that computer.",
+    "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
+    "localControlDisabled": "Este computador desativou o controlo remoto para o computador de destino. Reative-o nas definições da Cindy neste dispositivo.",
+    "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Volte a autorizá-lo nas definições da Cindy neste dispositivo."
   }
 }

@@ -1175,7 +1175,7 @@
       "confirm": "納入機組",
       "cancel": "罷",
       "linkDescription": "貼他人所分享之 {{provider}} 連結，彼許之後，歸「已可用者」勾選納之。",
-      "remoteLinkDescription": "請於供方組所在機上之「模型供方」設定中入分享連結。彼許之後，再歸「已可用者」勾選納之。",
+      "remoteLinkDescription": "請於機組所在機上之「模型供方」設定中入分享連結。彼許之後，再歸「已可用者」勾選納之。",
       "pasteLink": "貼分享連結"
     },
     "toast": {
@@ -4853,6 +4853,7 @@
           "inconclusive": "暫不能確認連線。請察位址或網路後再試；前一請求或已行。",
           "exhausted": "諸候選介面皆已試，暫未得可用之連線。",
           "model": "所試之模型：{{model}}",
+          "responsesNotFound": "試連線，得 HTTP 404",
           "costHint": "試時將遣簡短生成請求，或生少許費用。",
           "details": "覽所試之果",
           "stop": "止試"
@@ -5036,7 +5037,12 @@
           "saved": "API 估價已存",
           "invalid": "請輸有效且不小於 0 之輸入、輸出價",
           "loadFailed": "API 估價載入未成，請再試",
-          "saveFailed": "API 估價存之未成，請再試"
+          "saveFailed": "API 估價存之未成，請再試",
+          "timeOfUse": "分時計價（峰谷單價）",
+          "peakRates": "高峰時段單價",
+          "offPeakRates": "低谷時段單價",
+          "deepseekScheduleNote": "依北京時間（UTC+8），週一至週五 09:00–12:00、14:00–18:00 為高峰（中國法定假日除外），餘時皆為低谷。僅作本地估算，實費以供應商帳單為準。",
+          "invalidTimeOfUse": "請填有效且不小於零之高峰與低谷輸入、輸出價"
         },
         "advanced": {
           "open": "進階之設",
@@ -8411,7 +8417,7 @@
           "clearFilter": "清篩",
           "expand": "展",
           "collapse": "斂",
-          "groupTitle": "{{provider}} 供群",
+          "groupTitle": "{{provider}} 機組",
           "groupCount": "凡 {{count}} 機",
           "groupIdleSummary": "餘 {{count}} 機：在席 {{online}} · 離席 {{offline}}",
           "filter": {
@@ -14752,7 +14758,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "請發此訊者於群設中察己所擇之機，於其「新建任務」擇可用模型或智能路由，另啟話題再試。",
-          "buddy": "請於同伴之設中擇已連線之可用模型，再遣之。",
+          "buddy": "請帶入該同伴之成員察其模型之設。若曾於「本群執行設定」另擇模型，請於彼處改之。否則請至「模型供方 → 智慧路由 → 同伴之模型」擇可用模型，再遣之。",
           "unknown": "請察應答者為何人，俟其模型可用，再遣此訊。"
         },
         "runtimeFailure": {
@@ -15609,6 +15615,7 @@
       },
       "learned": {
         "group": "所習技藝",
+        "loadFailed": "所習技藝未能載入。",
         "empty": "尚無所習之技藝。夜習將屢用之法輯為技藝，君亦可於言談中令其記之。",
         "meta": "自習而得 · 更於 {{date}}",
         "metaUndated": "自習而得",
@@ -18564,6 +18571,7 @@
       "titleFileWrite": "許修改卷？",
       "titleBrowser": "許瀏覽器行此步？",
       "titlePlugin": "許用法器「{{plugin}}」？",
+      "titlePluginRemote": "許於「{{device}}」用法器「{{plugin}}」？",
       "ruleSeparator": "、",
       "submitting": "方呈確認…",
       "submissionFailed": "未收確認之果。請查連線，若確認框仍在，可再點之。",
@@ -19239,6 +19247,7 @@
       "subagentStarted": "Subagent {{name}} 已啟",
       "showDetails": "展 Subagent 詳情",
       "hideDetails": "收 Subagent 詳情",
+      "noDetailsAvailable": "暫無詳情可示，可閱對話之答。",
       "showFullResult": "展全果",
       "hideFullResult": "收其果",
       "provider": {
@@ -19368,6 +19377,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "請為此言談擇可用模型，或於主力電腦「規制 → 模型供方 → 智能路由 → 同伴之模型」設定後，重試原訊息。",
+      "companionDefaultModelHint": "{{message}}。若方易同伴之預設模型，可於「模型供方 → 智慧路由」復其原模型。",
       "codexHelperUnavailable": "此差事已啟用 cindy_helper，然今不可用；差事結果或無法回傳。",
       "codexHelperUnverified": "未能核實此差事之 cindy_helper 是否可用；差事結果或無法回傳。",
       "requestFormatError": "應用程式所發請求格式有謬，此答未能竟。",
@@ -19493,6 +19503,9 @@
       "inputItemLimit": "所傳條目過多。可另起一事，惟錄所需。",
       "contextOverflow": "此請已逾模型上下文之限。可另立任務，述其所求，附所需之要。若輸入或附件過大，可分次發送。",
       "attachmentAccessDeniedTitle": "Cindy 不能讀來源附件，訊未遣出。",
+      "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
+      "attachmentSourceUnavailable": "有附件已不可用",
+      "attachmentSourceUnavailableRecovery": "移除此件或重加，而後遣訊。",
       "attachmentAccessDeniedRecovery": "請將卷另存至「下載」或他可存取之卷匣，移除原附件，再以附件鈕加入副本後遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。可修所請，或易他模型復試",
       "overloadRetryingWithProvider": "{{provider}} 暫繁，方自重試（{{attempt}}/{{maxAttempts}}）…",
@@ -29303,5 +29316,54 @@
       "OFFLINE": "網路不通，稍後再試",
       "FAILED": "未成，稍後再試"
     }
+  },
+  "remotePluginCall": {
+    "peerOffline": "目標電腦目前離線，請確認該電腦已開機並登入同一帳號後再試。",
+    "peerControlDisabled": "目標電腦未開啟遠端控制，請先在該電腦的 Cindy 設定中開啟「允許遠端控制」。",
+    "peerRevoked": "目標電腦已撤銷目前裝置的遠端存取權限。",
+    "peerUnsupportedPlatform": "目標裝置暫不支援作為跨裝置法器執行端（僅支援桌面端）。",
+    "peerSyncing": "正在與目標電腦建立跨裝置法器連線，請稍後重試。",
+    "peerVersionUnsupported": "目標電腦的 Cindy 版本暫不支援跨裝置法器呼叫，請先更新目標電腦上的 Cindy。",
+    "peerUnsupportedOrOffline": "目標電腦離線、未開啟遠端控制，或版本暫不支援跨裝置法器呼叫。",
+    "transportTimeout": "連線目標電腦逾時，請求尚未確認送達，請檢查網路後重試。",
+    "transportBackpressure": "傳送佇列繁忙，請求尚未送出，請稍後重試。",
+    "transportUnavailable": "暫時無法連線至目標電腦，請確認雙方網路及 Cindy 連線正常後重試。",
+    "transportFailed": "與目標電腦通訊失敗，請稍後重試。",
+    "invalidParams": "目標電腦拒絕了本次遠端法器請求參數。",
+    "inboundDenied": "目標電腦未開啟遠端控制或已撤銷目前裝置存取權限。",
+    "pluginNotFound": "目標電腦上找不到該已就緒法器。",
+    "ambiguousPlugin": "目標電腦上存在多個同名法器，請傳入 namespace 消歧。",
+    "infoUnavailable": "無法取得目標電腦上的法器詳情。",
+    "stateChanged": "目標電腦連線或帳號狀態已變更，請重試。",
+    "manualInvalidResponse": "目標電腦未傳回有效的法器手冊結果。",
+    "approvalChanged": "目標電腦上的法器版本、執行個體或核准原則已變更，請重新查詢法器資訊並確認後再呼叫。",
+    "payloadTooLarge": "遠端法器傳回的資料超過跨裝置傳輸上限（2 MiB），請縮小查詢範圍或在法器所在電腦本機處理。",
+    "busyGlobal": "目標電腦目前遠端法器並發呼叫已滿，請稍後再試。",
+    "busyPerCaller": "目前裝置對目標電腦的並發遠端法器呼叫已達上限，請等待前序呼叫完成。",
+    "cancelled": "遠端法器呼叫已取消。",
+    "cancelledBeforeSend": "遠端法器呼叫在傳送前已取消。",
+    "cancelledAfterSend": "請求已獲准傳送或已送出後取消，無法確認是否已執行完成；若涉及寫入請先核對實際狀態。",
+    "sendTimeoutUnwritten": "傳送遠端法器呼叫逾時，請求尚未送出。",
+    "submitRejected": "目標電腦拒絕受理本次遠端法器呼叫。",
+    "settledBeforeSend": "呼叫等待已失效，已阻止舊請求繼續傳送。",
+    "resultUnknownPeerDisconnected": "目標電腦已中斷連線或關閉遠端控制，無法確認本次遠端法器呼叫結果；若涉及寫入請先核對實際狀態。",
+    "resultUnknownBoundaryChanged": "目前帳號或差事邊界已變更，無法確認本次遠端法器呼叫結果；若涉及寫入請先核對實際狀態。",
+    "resultUnknownTransportDisconnected": "本機與裝置互聯中轉已中斷，無法確認在途遠端法器呼叫結果；若涉及寫入請先核對實際狀態。",
+    "resultUnknownAckLost": "請求已送出但未收到目標電腦受理回執，無法確認本次遠端法器呼叫結果；若涉及寫入請先核對實際狀態，勿自動重試。",
+    "resultUnknownTimeout": "等待目標電腦回執逾時，無法確認本次遠端法器呼叫結果；若涉及寫入操作請勿自動重試，先核對實際狀態。",
+    "hopLimitExceeded": "已達到跨裝置法器呼叫最大跳數限制，禁止巢狀跨裝置呼叫法器。",
+    "setupUnsupported": "跨裝置暫不支援遠端登入或設定法器，請到法器安裝裝置完成設定後再試。",
+    "localResourceUnsupported": "跨裝置法器呼叫暫不支援傳遞本機附件或工作目錄參數。",
+    "sessionAccessDenied": "目前差事不允許存取同帳號其他電腦上的法器。",
+    "sessionManualDenied": "目前差事不允許讀取同帳號其他電腦上的法器手冊。",
+    "sessionCallDenied": "目前差事不允許呼叫同帳號其他電腦上的法器。",
+    "serviceNotEnabled": "目前環境暫未啟用跨裝置法器呼叫。",
+    "manualGhostIdRequired": "讀取遠端電腦上的法器手冊必須指定 ghost_id。",
+    "setupRequired": "法器「{{plugin}}」在安裝裝置上未就緒或登入已過期，請到安裝裝置完成設定/登入後再試。",
+    "confirmUiUnsupported": "遠端法器呼叫暫不支援在本機彈出確認框，請到法器安裝裝置操作",
+    "formUiUnsupported": "遠端法器呼叫暫不支援在本機彈出表單，請到法器安裝裝置操作",
+    "pickUiUnsupported": "遠端法器呼叫暫不支援在本機選擇檔案或目錄，請到法器安裝裝置操作",
+    "localControlDisabled": "本機已閉對彼電腦之遙制，請於本機 Cindy 設定復啟。",
+    "localRevoked": "本機已撤與彼電腦之遙訪授命，請於本機 Cindy 設定重授。"
   }
 }
