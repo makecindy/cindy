@@ -9,6 +9,7 @@ import {
   adaptProviderShareToExecutionSubject,
   adaptSharedTaskToExecutionSubject,
   assertSealedExecutionSubject,
+  createBotLanePermissionEvaluator,
   effectiveBotLanePermissionModeFromPolicy,
   evaluateAutoReviewPolicy,
   evaluateCapabilityPolicy,
@@ -587,6 +588,41 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
         botRouteKey: unknownRoute,
       });
       expect(subject.zone, unknownRoute).toBe('external');
+    }
+  });
+
+  it('keeps createBotLanePermissionEvaluator self-contained for isolated worker evaluation', () => {
+    const source = createBotLanePermissionEvaluator.toString();
+    expect(source).not.toMatch(/__vite_ssr_import_|import_/);
+
+    const instantiate = new Function(
+      'const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });\n'
+      + `return (${source})();`,
+    ) as () => ReturnType<typeof createBotLanePermissionEvaluator>;
+    const isolated = instantiate();
+
+    const pluginHash = 'd'.repeat(64);
+    const cases: Array<[string | undefined, string, string | null | undefined]> = [
+      ['bypassPermissions', 'group', 'group:g1:access:tools:1:policy:ro'],
+      ['plan', 'group', 'group:g1:access:tools:1:policy:ro'],
+      [undefined, 'group', 'group:g1:access:tools:1:policy:ro:thread:t1'],
+      ['bypassPermissions', 'group', 'group:g1:access:tools:1:mask:owner1:policy:ro'],
+      ['bypassPermissions', 'group', 'group:g1:access:tools:2:mask:owner1:policy:auto:talk:m1'],
+      ['acceptEdits', 'group', 'group:g1:access:tools:2:policy:auto'],
+      ['default', 'group', 'group:g1:access:tools:2:policy:auto'],
+      ['bypassPermissions', 'group', 'group:g1:access:tools:2:mask:owner1:policy:full:personal-digest'],
+      ['bypassPermissions', 'channel', `im:plugin:abcdef123456:guest:${pluginHash}`],
+      ['bypassPermissions', 'channel', `im:plugin:abcdef123456:owner:${pluginHash}:ask`],
+      ['bypassPermissions', 'channel', `im:plugin:abcdef123456:owner:${pluginHash}:auto`],
+      ['ask', 'channel', `im:plugin:abcdef123456:owner:${pluginHash}:auto`],
+      ['bypassPermissions', 'channel', `im:plugin:abcdef123456:owner:${pluginHash}`],
+      ['bypassPermissions', 'channel', 'im:plugin:malformed'],
+    ];
+
+    for (const [baseMode, role, routeKey] of cases) {
+      expect(isolated.effectiveBotLanePermissionModeFromPolicy(baseMode, role, routeKey)).toBe(
+        effectiveBotLanePermissionModeFromPolicy(baseMode, role, routeKey),
+      );
     }
   });
 });

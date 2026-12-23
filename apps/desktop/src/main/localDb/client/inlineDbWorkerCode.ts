@@ -1,4 +1,5 @@
-import { createBotLanePermissionPolicy } from '@cindy/maker-shared/botGroupChat';
+import { groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
+import { createBotLanePermissionEvaluator } from '@cindy/maker-shared/execution-policy';
 import { normalizeBotName } from '../../../shared/botCreation.js';
 import {
   BOT_TEMPLATE_PRESET_IDS, BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY,
@@ -62,14 +63,16 @@ function buildInlineDbWorkerCode(): string {
   return `
 const readSqliteMemoryLimits = ${readSqliteMemoryLimits.toString()};
 const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });
-const createBotLanePermissionPolicy = ${createBotLanePermissionPolicy.toString()};
+const createBotLanePermissionEvaluator = ${createBotLanePermissionEvaluator.toString()};
+const groupLaneGuestPolicy = ${groupLaneGuestPolicy.toString()};
+const { effectiveBotLanePermissionModeFromPolicy: effectiveBotLanePermissionMode } = createBotLanePermissionEvaluator();
 const createScheduledModelBaselineParser = ${createScheduledModelBaselineParser.toString()};
 const isPluginEngineProviderIdShape = ${isPluginEngineProviderIdShape.toString()};
 const SCHEDULED_BASELINE_PERMISSION_MODES = ${JSON.stringify(SCHEDULED_BASELINE_PERMISSION_MODES)};
 const createBotLanePermissionTransactions = ${createBotLanePermissionTransactions.toString()};
 const { parseScheduledModelBaseline } = createScheduledModelBaselineParser(isPluginEngineProviderIdShape, SCHEDULED_BASELINE_PERMISSION_MODES);
 const { botsReconcileLanePermission } = createBotLanePermissionTransactions({
-  asRecord, expectString, parseScheduledModelBaseline, ...createBotLanePermissionPolicy(),
+  asRecord, expectString, parseScheduledModelBaseline, groupLaneGuestPolicy, effectiveBotLanePermissionMode,
 });
 const normalizeBotName = ${normalizeBotName.toString()};
 const createBotTemplatePresetInference = ${createBotTemplatePresetInference.toString()};
