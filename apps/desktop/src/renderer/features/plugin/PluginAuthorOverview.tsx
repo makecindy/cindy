@@ -67,7 +67,7 @@ function InstallationTrend({ ref, usage, publishedAt, version, preferences, chan
     </div>
     <div className="mt-4 flex items-center gap-2">
       {metrics.map(key => <button type="button" key={key} aria-pressed={key === metric}
-        className="min-w-0 flex-1 rounded-md text-start text-13 text-[var(--text-tertiary)] aria-pressed:text-[var(--text-primary)]"
+        className="min-w-0 flex-1 rounded-lg text-start text-13 text-[var(--text-tertiary)] aria-pressed:text-[var(--text-primary)]"
         onClick={() => change({ metric: key })}>
         <span className="flex items-center gap-1.5">
           {key === metric ? <span className="size-1.5 shrink-0 rounded-full bg-[var(--info-700)]" /> : null}

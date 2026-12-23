@@ -1089,7 +1089,7 @@ export function MyPluginsPage({
     {canPreview ? <PluginShareButton pluginId={plugin.pluginId} label={t('sharing.title')} /> : null}
   </> : null;
   const notice = attention || submitVersionAction ? (
-    <section className="mt-7 flex flex-wrap items-center gap-3 rounded-2xl bg-[var(--surface-chip)] px-5 py-4">
+    <section className="mt-7 flex flex-wrap items-center gap-3 rounded-xl bg-[var(--surface-chip)] px-5 py-4">
       {attention ? <>
         <VersionStatusIcon status={attention.reviewStatus!} size={18} className="mt-1 self-start" />
         <div className="min-w-0 flex-1 basis-56">
