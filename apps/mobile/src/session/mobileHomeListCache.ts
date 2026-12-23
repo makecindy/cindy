@@ -6,8 +6,8 @@ import { projectAliasesForCache } from './remoteProjectAliases';
 import { cachedProjectAliases, projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeHomeDisplayOrder, type HomeDisplayOrder } from './homeProjectOrder';
 import { parseTaskCompanion, parseTaskTeammate } from './teammateTaskSource';
-import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
-import type { RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
+import { getSessionListActivityAt, hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
+import { compareSessionListStrings, type RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sha256 } from '@noble/hashes/sha256';
@@ -29,14 +29,16 @@ import { normalizeRemoteMoney } from '@/session/remoteMoney';
 
 const STORAGE_KEY_PREFIX = 'xdt.mobileHomeListCache.v2.';
 const LEGACY_STORAGE_KEY = 'xdt.mobileHomeListCache.v1';
-export const MAX_CACHED_HOME_DEVICES = 8;
-export const MAX_CACHED_HOME_SESSIONS_PER_DEVICE = 100;
+export const MAX_CACHED_HOME_DEVICES = 16;
+export const MAX_CACHED_HOME_SESSIONS_PER_DEVICE = 240;
+export const MIN_CACHED_HOME_SESSIONS_PER_DEVICE = 15;
 export const MAX_CACHED_HOME_TEXT_CHARS = 240;
-export const MAX_CACHED_HOME_LIST_BYTES = 512 * 1024;
+export const MAX_CACHED_HOME_PREVIEW_CHARS = 120;
+export const MAX_CACHED_HOME_LIST_BYTES = 768 * 1024;
 export const MAX_CACHED_UNREAD_RUN_IDS = 50;
 const MAX_CACHED_CREATOR_ID_CHARS = 512;
-const SHRINK_STEPS = [MAX_CACHED_HOME_SESSIONS_PER_DEVICE, 40, 15] as const;
 const HOME_LIST_PERSIST_DEBOUNCE_MS = 1200;
+const UPDATED_AT_BYTES = 32;
 
 export interface CachedHomeDeviceSnapshot {
   deviceId: string;
@@ -152,7 +154,7 @@ function parseCachedHomeListState(
       || !Array.isArray(parsed.devices)) return null;
     if (expectedScopeOwner && parsed.scopeOwner !== expectedScopeOwner) return null;
     return {
-      devices: normalizeSnapshotDevices(parsed.devices, MAX_CACHED_HOME_SESSIONS_PER_DEVICE),
+      devices: normalizeSnapshotDevices(parsed.devices),
       displayOrder: normalizeHomeDisplayOrder(parsed.displayOrder),
     };
   } catch {
@@ -451,60 +453,35 @@ async function writeHomeListSnapshot(
     device.scheduleIndex = scheduleIndex;
     device.inboxSignals = inboxSignals;
   }
-  for (const perDeviceLimit of SHRINK_STEPS) {
-    const devices = normalizeSnapshotDevices(grouped, perDeviceLimit);
-    if (devices.length === 0) {
-      if (scopeKey === userId) {
-        lastPersistedContentByUser.delete(ownerKey);
-        await AsyncStorage.removeItem(storageKey).catch(() => undefined);
-        return;
-      }
-      const contentPayload = {
-        version: 2 as const,
-        devices,
-        displayOrder: displayOrderOwner === ownerKey ? displayOrder : null,
-        scopeOwner: homeListScopeOwner(scopeKey),
-      };
-      const contentSerialized = JSON.stringify(contentPayload);
-      if (epoch !== writeEpoch) return;
-      if (lastPersistedContentByUser.get(ownerKey) === contentSerialized) return;
-      const serialized = `${contentSerialized.slice(0, -1)},"updatedAt":${Date.now()}}`;
-      let wrote = false;
-      await AsyncStorage.setItem(storageKey, serialized).then(
-        () => { wrote = true; },
-        () => undefined,
-      );
-      if (epoch !== writeEpoch) {
-        lastPersistedContentByUser.delete(ownerKey);
-      } else if (wrote) {
-        lastPersistedContentByUser.set(ownerKey, contentSerialized);
-        if (prefetchedHomeList?.key === ownerKey) prefetchedHomeList = null;
-      }
-      return;
-    }
-    const contentPayload = {
-      version: 2 as const,
-      devices,
-      displayOrder: displayOrderOwner === ownerKey ? displayOrder : null,
-      ...(scopeKey === userId ? {} : { scopeOwner: homeListScopeOwner(scopeKey) }),
-    };
-    const contentSerialized = JSON.stringify(contentPayload);
-    const serialized = `${contentSerialized.slice(0, -1)},"updatedAt":${Date.now()}}`;
-    if (utf8ByteLength(serialized) > MAX_CACHED_HOME_LIST_BYTES) continue;
-    if (epoch !== writeEpoch) return;
-    if (lastPersistedContentByUser.get(ownerKey) === contentSerialized) return;
-    let wrote = false;
-    await AsyncStorage.setItem(storageKey, serialized).then(
-      () => { wrote = true; },
-      () => undefined,
-    );
-    if (epoch !== writeEpoch) {
-      lastPersistedContentByUser.delete(ownerKey);
-    } else if (wrote) {
-      lastPersistedContentByUser.set(ownerKey, contentSerialized);
-      if (prefetchedHomeList?.key === ownerKey) prefetchedHomeList = null;
-    }
+  const serialize = (devices: readonly CachedHomeDeviceSnapshot[]) => JSON.stringify({
+    version: 2 as const,
+    devices,
+    displayOrder: displayOrderOwner === ownerKey ? displayOrder : null,
+    ...(scopeKey === userId ? {} : { scopeOwner: homeListScopeOwner(scopeKey) }),
+  });
+  const devices = fitSnapshotDevices(
+    normalizeSnapshotDevices(grouped),
+    MAX_CACHED_HOME_LIST_BYTES - utf8ByteLength(serialize([])) - UPDATED_AT_BYTES,
+  );
+  if (devices.length === 0 && scopeKey === userId) {
+    lastPersistedContentByUser.delete(ownerKey);
+    await AsyncStorage.removeItem(storageKey).catch(() => undefined);
     return;
+  }
+  const contentSerialized = serialize(devices);
+  if (epoch !== writeEpoch) return;
+  if (lastPersistedContentByUser.get(ownerKey) === contentSerialized) return;
+  const serialized = `${contentSerialized.slice(0, -1)},"updatedAt":${Date.now()}}`;
+  let wrote = false;
+  await AsyncStorage.setItem(storageKey, serialized).then(
+    () => { wrote = true; },
+    () => undefined,
+  );
+  if (epoch !== writeEpoch) {
+    lastPersistedContentByUser.delete(ownerKey);
+  } else if (wrote) {
+    lastPersistedContentByUser.set(ownerKey, contentSerialized);
+    if (prefetchedHomeList?.key === ownerKey) prefetchedHomeList = null;
   }
 }
 
@@ -621,10 +598,7 @@ function groupSessionsByDevice(sessions: readonly RemoteSession[]): CachedHomeDe
   return [...byDevice.values()];
 }
 
-function normalizeSnapshotDevices(
-  input: readonly unknown[],
-  perDeviceLimit: number,
-): CachedHomeDeviceSnapshot[] {
+function normalizeSnapshotDevices(input: readonly unknown[]): CachedHomeDeviceSnapshot[] {
   const devices: CachedHomeDeviceSnapshot[] = [];
   for (const item of input) {
     if (!isRecord(item)) continue;
@@ -636,10 +610,10 @@ function normalizeSnapshotDevices(
       const session = coerceCachedSession(raw);
       if (session) byId.set(session.id, session);
     }
-    const sessions = [...byId.values()]
-      .sort((a, b) => Number(isTaskListSession(b)) - Number(isTaskListSession(a))
-        || lastActivityTime(b).localeCompare(lastActivityTime(a)))
-      .slice(0, perDeviceLimit);
+    const sessions = rankCachedSessions([...byId.values()], item.inboxSignals)
+      .slice(0, MAX_CACHED_HOME_SESSIONS_PER_DEVICE)
+      .map(({ session }) => session)
+      .sort(compareCachedSessions);
     if (sessions.length === 0) continue;
     const deviceName = typeof item.deviceName === 'string' && item.deviceName.trim()
       ? item.deviceName.trim()
@@ -656,6 +630,61 @@ function normalizeSnapshotDevices(
   return devices
     .sort((a, b) => lastActivityTime(b.sessions[0]).localeCompare(lastActivityTime(a.sessions[0])))
     .slice(0, MAX_CACHED_HOME_DEVICES);
+}
+
+function compareCachedSessions(a: RemoteSession, b: RemoteSession): number {
+  return Number(isTaskListSession(b)) - Number(isTaskListSession(a))
+    || compareSessionListStrings(lastActivityTime(b), lastActivityTime(a));
+}
+
+function staysListedWithTaskCreatedHidden(session: RemoteSession, inboxSignals: unknown): boolean {
+  return isTaskListSession(session) && (
+    !session.createdBySession || !!session.pinnedAt || hasPendingSessionInterruption(session)
+    || parseOfflineInboxSignals(inboxSignals)?.waiting === true
+  );
+}
+
+function rankCachedSessions(
+  sessions: readonly RemoteSession[],
+  inboxSignals: unknown,
+): { session: RemoteSession; listed: boolean }[] {
+  const signals = isRecord(inboxSignals) ? inboxSignals : {};
+  return sessions
+    .map(session => ({ session, listed: staysListedWithTaskCreatedHidden(session, signals[session.id]) }))
+    .sort((a, b) => Number(b.listed) - Number(a.listed) || compareCachedSessions(a.session, b.session));
+}
+
+function fitSnapshotDevices(devices: readonly CachedHomeDeviceSnapshot[], maxBytes: number): CachedHomeDeviceSnapshot[] {
+  let remaining = maxBytes;
+  const rows = devices.flatMap((device) => {
+    remaining -= jsonBytes({ ...device, sessions: [], scheduleIndex: {}, inboxSignals: {} }) + 1;
+    return rankCachedSessions(device.sessions, device.inboxSignals).map(({ session, listed }, index) => ({
+      device, session, tier: index < MIN_CACHED_HOME_SESSIONS_PER_DEVICE ? 0 : listed ? 1 : 2,
+    }));
+  }).sort((a, b) => a.tier - b.tier || compareCachedSessions(a.session, b.session));
+  const kept = new Set<RemoteSession>();
+  for (const { device, session } of rows) {
+    remaining -= jsonBytes(session) + 1;
+    for (const entry of [device.scheduleIndex?.[session.id], device.inboxSignals?.[session.id]]) {
+      if (entry) remaining -= jsonBytes({ [session.id]: entry });
+    }
+    if (remaining < 0) break;
+    kept.add(session);
+  }
+  if (kept.size === rows.length) return [...devices];
+  return devices.flatMap((device) => {
+    const sessions = device.sessions.filter(session => kept.has(session));
+    return sessions.length === 0 ? [] : [{
+      ...device,
+      sessions,
+      scheduleIndex: pickCachedTaskEntries(device.scheduleIndex, sessions, coerceCachedScheduleInfo),
+      inboxSignals: pickCachedTaskEntries(device.inboxSignals, sessions, parseOfflineInboxSignals),
+    }];
+  });
+}
+
+function jsonBytes(value: unknown): number {
+  return utf8ByteLength(JSON.stringify(value));
 }
 
 function pickCachedTaskEntries<T>(
@@ -796,7 +825,11 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
     session.lastTurnInboxPolicy = item.lastTurnInboxPolicy;
   }
   if (session.pinnedAt && typeof item.summary === 'string') session.summary = truncateText(item.summary);
-  if (typeof item.preview === 'string') session.preview = truncateText(item.preview);
+  if (typeof item.preview === 'string') session.preview = item.preview.slice(0, MAX_CACHED_HOME_PREVIEW_CHARS);
+  if (hasPendingSessionInterruption(item)) {
+    session.activeTurnStartedAt = finiteNumber(item.activeTurnStartedAt);
+    session.interruptedTurnStartedAt = finiteNumber(item.interruptedTurnStartedAt);
+  }
 
   const extras: Record<string, unknown> = {};
   for (const key of ['hasDraft', 'hasPausedQueue', 'composerDraft'] as const) {
