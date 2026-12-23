@@ -405,23 +405,31 @@ describe('collaboration results across the plugin task pipe', () => {
     expect(resolvePluginSessionCostUsage(null, summary)).toMatchObject({ costUSD: 4.011, costBasis: 'mixed' });
   });
 
-  it('keeps explicitly unpriced Auto tokens unknown even with a catalog model and no cost rows', () => {
+  it.each([
+    { model: 'auto', models: undefined },
+    { model: undefined, models: ['auto', 'claude-haiku-5-5'] },
+    { model: undefined, models: ['claude-haiku-5-5', 'auto/gpt-6.2-sol'] },
+  ])('keeps explicitly unpriced Auto tokens unknown for $model / $models', ({ model, models }) => {
+    const perModelTokens = [{ model: 'gpt-6.2-sol', inputTokens: 100_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 }];
+    if (models) perModelTokens.push({ model: 'claude-haiku-5-5', inputTokens: 10_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 });
+    const totalTokens = models ? 110_000 : 100_000;
     const summary = summarizePluginSessionMessages([{
       sessionId: 'auto-fast',
       role: 'assistant',
       createdAt: Date.parse('2026-12-10T00:00:00Z'),
       agentMeta: JSON.stringify({
         turnUsageDetails: {
-          model: 'auto',
+          model,
+          models,
           providerId: 'xd',
           hasUnpricedUsage: true,
-          totalTokens: 100_000,
-          inputTokens: 100_000,
-          perModelTokens: [{ model: 'gpt-6.2-sol', inputTokens: 100_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 }],
+          totalTokens,
+          inputTokens: totalTokens,
+          perModelTokens,
         },
       }),
     }], { registry: BUNDLED_CATALOG.modelRegistry });
-    expect(summary.tokens).toBe(100_000);
+    expect(summary.tokens).toBe(totalTokens);
     expect(resolvePluginSessionCostUsage(null, summary).costUSD).toBeNull();
   });
 
