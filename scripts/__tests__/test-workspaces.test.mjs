@@ -89,6 +89,7 @@ import {
 	detectCiChanges,
 	docsOnlyCiChanges,
 	fullCiChanges,
+	hostMatrix,
 } from "../ci-changes.mjs";
 
 test("Host CI selects shared runtime and infrastructure but skips unrelated changes", () => {
@@ -326,13 +327,80 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(piMulti.desktop_unit_mode, "full");
 
 	for (const file of [
-		".github/workflows/ci.yml", "pnpm-lock.yaml", "scripts/ci-changes.mjs", "unknown-top-level-dir/file.ts",
+		".github/workflows/ci.yml", "pnpm-lock.yaml", "patches/a.patch", "tools/pi/latest.json",
+		"apps/codex-package-bin/package.json", "unknown-top-level-dir/file.ts",
 	]) assert.deepEqual(classifyCiChanges([file]), fullCiChanges(), file);
+	assert.deepEqual(classifyCiChanges(["scripts/ci-changes.mjs"]), {
+		...fullCiChanges(),
+		host_matrix: hostMatrix({ macos: false }),
+	});
 
 	assert.deepEqual(
 		classifyCiChanges(["apps/mobile/app/settings.tsx"], { workspaces: manifest.workspaces, packageJsonByCwd: {} }),
 		fullCiChanges(),
 	);
+});
+
+test("Pull requests run macOS Host shards only for macOS-specific or dependency changes", () => {
+	const usesMacos = (...files) => {
+		const changes = classifyCiChanges(files);
+		assert.equal(changes.host, true, files.join());
+		return JSON.parse(changes.host_matrix).include.some((leg) => leg.os === "macos-latest");
+	};
+	for (const file of [
+		"apps/host/native/CindyBoot.swift", "apps/host/app.cindy.host.plist",
+		"apps/host/src/macos-system-proxy.ts", "apps/host/src/darwin-local-filesystem.ts",
+		"apps/desktop/native/sqlite-vec/darwin-arm64/vec0.dylib",
+		"apps/desktop/native/posix-process-group/src/lib.rs",
+	]) {
+		assert.equal(usesMacos(file), true, file);
+		assert.equal(usesMacos("apps/host/src/main.ts", file), true, file);
+	}
+	for (const file of [
+		"apps/host/src/main.ts", "apps/desktop/src/main/index.ts", "packages/maker-core/src/index.ts",
+		"apps/desktop/native/windows-process-job/src/lib.rs", "scripts/host-channel-coverage.mjs",
+	]) assert.equal(usesMacos(file), false, file);
+	assert.equal(JSON.parse(fullCiChanges().host_matrix).include.some((leg) => leg.os === "macos-latest"), true);
+});
+
+test("CI ignores main commits merged after the PR event base and keeps the event base when the merge commit is unusable", async () => {
+	const [eventBase, mergedMain, prHead, head] = ["a", "b", "c", "d"].map((char) => char.repeat(40));
+	const detect = async (commitResponse) => {
+		const urls = [];
+		const { changes } = await detectCiChanges({
+			eventName: "pull_request",
+			event: { pull_request: { base: { sha: eventBase }, head: { sha: prHead } } },
+			head,
+			repository: "makecindy/cindy",
+			token: "tok",
+			fetchImpl: async (url) => {
+				urls.push(url.replace("https://api.github.com/repos/makecindy/cindy/", ""));
+				if (url.includes("/git/commits/")) return commitResponse();
+				const files = [{ status: "modified", filename: "apps/mobile/app/settings.tsx" }];
+				if (url.includes(eventBase)) files.push({ status: "modified", filename: "pnpm-lock.yaml" });
+				return { ok: true, json: async () => ({ status: "ahead", files }) };
+			},
+		});
+		return { changes, urls };
+	};
+	const commit = (...parents) => () => ({ ok: true, json: async () => ({ parents: parents.map((sha) => ({ sha })) }) });
+
+	const merged = await detect(commit(mergedMain, prHead));
+	assert.deepEqual(merged.urls, [`git/commits/${head}`, `compare/${mergedMain}...${head}`]);
+	assert.equal(merged.changes.host, false);
+	assert.equal(merged.changes.desktop_unit_mode, "none");
+	assert.equal(merged.changes.mobile_unit, true);
+
+	for (const unusable of [
+		commit(mergedMain),
+		commit(mergedMain, "e".repeat(40)),
+		() => ({ ok: false, status: 404 }),
+		() => { throw new Error("network"); },
+	]) {
+		const fallback = await detect(unusable);
+		assert.equal(fallback.urls.at(-1), `compare/${eventBase}...${head}`);
+		assert.deepEqual(fallback.changes, fullCiChanges());
+	}
 });
 
 test("CI compares the event's checked-out candidate, including rename/delete fallbacks, and falls back to full CI", async () => {
