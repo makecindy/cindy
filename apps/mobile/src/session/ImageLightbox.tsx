@@ -65,6 +65,7 @@ import {
   type MobileResolvedRemoteMedia,
   type ResolveRemoteMediaFn,
 } from '@/session/remoteMedia';
+import { mediaTransferStageFailureKey, readMediaTransferStage } from '@/session/attachmentFailure';
 import { retainProtectedRemoteMediaFile } from '@/session/remoteMediaDiskCache';
 import {
   bakeLightboxOrigin,
@@ -1951,7 +1952,9 @@ function videoFailureKey(state: PageResolveState | null) {
   if (state?.status !== 'error') return 'files.presentation.preview.failure.default';
   const key = mediaLoadFailureKey(state.error);
   if (key === 'message.lightbox.sourceMissing') return 'files.presentation.preview.failure.notFound';
-  return key === 'message.lightbox.loadFailed' ? 'deviceLink.remoteError.mediaFetchFailed' : key;
+  if (key !== 'message.lightbox.loadFailed') return key;
+  const stage = readMediaTransferStage(state.error);
+  return stage ? mediaTransferStageFailureKey(stage) : 'deviceLink.remoteError.mediaFetchFailed';
 }
 
 const LightboxVideoPage = memo(function LightboxVideoPage({

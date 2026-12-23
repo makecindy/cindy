@@ -13,12 +13,16 @@ const io = vi.hoisted(() => ({
   os: 'android',
   size: 5,
   sizes: new Map<string, number>(),
+  contents: new Map<string, Uint8Array>(),
   copying: new Set<string>(),
   copied: new Set<string>(),
   download: vi.fn(),
   remove: vi.fn(),
   move: vi.fn(),
   resumable: vi.fn(),
+  resumeAsync: vi.fn(),
+  savable: vi.fn(() => ({ resumeData: undefined as string | undefined })),
+  createCalls: [] as Array<{ url: string; uri: string; options?: unknown; resumeData?: string }>,
   cancel: vi.fn(async () => undefined),
   deleteAsync: vi.fn(async () => undefined),
   writeBase64: vi.fn(async (uri: string, base64: string) => { io.sizes.set(uri, Math.floor(base64.length * 3 / 4)); }),
@@ -28,9 +32,15 @@ const io = vi.hoisted(() => ({
 vi.mock('react-native', () => ({ Platform: { get OS() { return io.os; } } }));
 
 vi.mock('expo-file-system/legacy', () => ({
-  createDownloadResumable: (url: string, uri: string, _options?: unknown, progress?: typeof io.progress) => {
+  createDownloadResumable: (url: string, uri: string, options?: unknown, progress?: typeof io.progress, resumeData?: string) => {
+    io.createCalls.push({ url, uri, options, resumeData });
     io.progress = progress ?? (() => {});
-    return { downloadAsync: () => io.resumable(url, uri), cancelAsync: io.cancel };
+    return {
+      downloadAsync: () => io.resumable(url, uri),
+      resumeAsync: () => io.resumeAsync(url, uri, resumeData),
+      savable: () => io.savable(),
+      cancelAsync: io.cancel,
+    };
   },
   deleteAsync: io.deleteAsync,
   writeAsStringAsync: io.writeBase64,
@@ -63,17 +73,58 @@ vi.mock('expo-file-system', () => ({
       io.copied.add(target.uri);
       io.sizes.set(target.uri, this.size);
     }
-    get size() { return io.copying.has(this.uri) ? 0 : (io.sizes.get(this.uri) ?? io.size); }
+    get size() {
+      if (io.copying.has(this.uri)) return 0;
+      const buf = io.contents.get(this.uri);
+      if (buf !== undefined) return buf.byteLength;
+      return io.sizes.get(this.uri) ?? io.size;
+    }
     get exists() { return true; }
     async base64() { return 'aGVsbG8='; }
     async text() { return ''; }
-    writeSync(value: string | Uint8Array) { io.sizes.set(this.uri, value.length); }
+    open() {
+      let offset = 0;
+      const uri = this.uri;
+      return {
+        get offset() { return offset; },
+        set offset(v: number) { offset = v; },
+        async readBytes(length: number) {
+          const buf = io.contents.get(uri) ?? new Uint8Array();
+          const slice = buf.slice(offset, offset + length);
+          offset += slice.byteLength;
+          return slice;
+        },
+        writeBytesSync(bytes: Uint8Array) {
+          const existing = io.contents.get(uri) ?? new Uint8Array();
+          const next = new Uint8Array(Math.max(existing.byteLength, offset + bytes.byteLength));
+          next.set(existing);
+          next.set(bytes, offset);
+          io.contents.set(uri, next);
+          io.sizes.set(uri, next.byteLength);
+          offset += bytes.byteLength;
+        },
+        close() {},
+      };
+    }
+    writeSync(value: string | Uint8Array) {
+      io.sizes.set(this.uri, value.length);
+      if (value instanceof Uint8Array) io.contents.set(this.uri, new Uint8Array(value));
+    }
     moveSync(target: { uri: string }) {
       io.sizes.set(target.uri, this.size);
       io.sizes.delete(this.uri);
+      const buf = io.contents.get(this.uri);
+      if (buf !== undefined) {
+        io.contents.set(target.uri, buf);
+        io.contents.delete(this.uri);
+      }
       io.move(this.uri, target.uri);
     }
-    delete() { io.sizes.delete(this.uri); io.remove(this.uri); }
+    delete() {
+      io.sizes.delete(this.uri);
+      io.contents.delete(this.uri);
+      io.remove(this.uri);
+    }
     static downloadFileAsync = io.download;
   },
 }));
@@ -83,6 +134,7 @@ beforeEach(() => {
   io.os = 'android';
   io.size = 5;
   io.sizes.clear();
+  io.contents.clear();
   clearPeerMedia();
   io.copying.clear();
   io.copied.clear();
@@ -93,6 +145,9 @@ beforeEach(() => {
     return target;
   });
   io.resumable.mockReset().mockResolvedValue({ status: 200 });
+  io.resumeAsync.mockReset().mockResolvedValue({ status: 200 });
+  io.savable.mockReset().mockReturnValue({ resumeData: undefined });
+  io.createCalls.length = 0;
   io.cancel.mockClear();
   io.deleteAsync.mockClear();
   io.writeBase64.mockClear();
@@ -502,5 +557,153 @@ describe('share temp downloads', () => {
       'https://example.com/a.pdf', 'application/pdf', 'a.pdf', new AbortController().signal,
     )).toBeNull();
     expect(io.deleteAsync).toHaveBeenCalledOnce();
+  });
+});
+
+describe('resumable signed-URL downloads', () => {
+  it('resumes from received bytes via HTTP Range 206 and reports cumulative progress', async () => {
+    const full = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    const progress: Array<[number, number]> = [];
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, full.slice(0, 4));
+        io.sizes.set(uri, 4);
+        io.progress({ totalBytesWritten: 4, totalBytesExpectedToWrite: 10 });
+        throw new Error('network reset');
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        expect((io.createCalls.at(-1)?.options as { headers?: Record<string, string> } | undefined)?.headers?.Range).toBe('bytes=4-');
+        io.contents.set(uri, full.slice(4));
+        io.sizes.set(uri, 6);
+        io.progress({ totalBytesWritten: 6, totalBytesExpectedToWrite: 6 });
+        return { status: 206, headers: { 'Content-Range': 'bytes 4-9/10' } };
+      });
+    const result = await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=1',
+      'video/mp4',
+      'video.mp4',
+      new AbortController().signal,
+      (loaded, total) => progress.push([loaded, total]),
+      { resumeKey: 'device:video:v1:10', expectedSize: 10, maxRetries: 2 },
+    );
+    expect(result).toMatch(/\/video\.mp4$/);
+    expect([...io.contents.get(result!)!]).toEqual([...full]);
+    expect(progress).toEqual([[4, 10], [10, 10]]);
+    expect(io.resumable).toHaveBeenCalledTimes(2);
+  });
+
+  it('resumes across retries using native resumeData and a refreshed signed URL', async () => {
+    io.savable.mockReturnValue({ resumeData: 'opaque-resume-token' });
+    io.resumable.mockImplementationOnce(async (_url: string, uri: string) => {
+      io.sizes.set(uri, 40 * 1024 * 1024);
+      io.progress({ totalBytesWritten: 40 * 1024 * 1024, totalBytesExpectedToWrite: 163 * 1024 * 1024 });
+      throw new Error('connection dropped');
+    });
+    const first = await downloadRemoteMediaShareTemp(
+      'https://oss.example/big.mp4?sig=old',
+      'video/mp4',
+      'big.mp4',
+      new AbortController().signal,
+      undefined,
+      { resumeKey: 'device:big:v1', expectedSize: 163 * 1024 * 1024, maxRetries: 0 },
+    );
+    expect(first).toBeNull();
+    expect(io.deleteAsync).not.toHaveBeenCalled();
+
+    io.resumeAsync.mockImplementationOnce(async (_url: string, uri: string, token?: string) => {
+      expect(token).toBe('opaque-resume-token');
+      io.sizes.set(uri, 163 * 1024 * 1024);
+      io.progress({ totalBytesWritten: 163 * 1024 * 1024, totalBytesExpectedToWrite: 163 * 1024 * 1024 });
+      return { status: 206 };
+    });
+    const second = await downloadRemoteMediaShareTemp(
+      'https://oss.example/big.mp4?sig=new',
+      'video/mp4',
+      'big.mp4',
+      new AbortController().signal,
+      undefined,
+      { resumeKey: 'device:big:v1', expectedSize: 163 * 1024 * 1024, maxRetries: 1 },
+    );
+    expect(second).toMatch(/\/big\.mp4$/);
+    expect(io.resumeAsync).toHaveBeenCalledOnce();
+    expect(io.createCalls.at(-1)?.resumeData).toBe('opaque-resume-token');
+  });
+
+  it('restarts cleanly when server returns 200 (no Range) or 416 (invalid Range)', async () => {
+    const full = new Uint8Array([10, 20, 30, 40, 50]);
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, full.slice(0, 2));
+        io.sizes.set(uri, 2);
+        io.progress({ totalBytesWritten: 2, totalBytesExpectedToWrite: 5 });
+        throw new Error('drop');
+      })
+      .mockImplementationOnce(async () => ({ status: 416 }))
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        expect((io.createCalls.at(-1)?.options as { headers?: Record<string, string> } | undefined)?.headers?.Range).toBeUndefined();
+        io.contents.set(uri, full);
+        io.sizes.set(uri, 5);
+        return { status: 200 };
+      });
+    const uri = await downloadRemoteMediaShareTemp(
+      'https://oss.example/doc.pdf',
+      'application/pdf',
+      'doc.pdf',
+      new AbortController().signal,
+      undefined,
+      { resumeKey: 'device:doc:416', expectedSize: 5, maxRetries: 2 },
+    );
+    expect(uri).toMatch(/\/doc\.pdf$/);
+    expect([...io.contents.get(uri!)!]).toEqual([...full]);
+    expect(io.resumable).toHaveBeenCalledTimes(3);
+  });
+
+  it('accepts a 200 full body if a server ignores the Range header', async () => {
+    const full = new Uint8Array([7, 8, 9, 10]);
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, full.slice(0, 2));
+        io.sizes.set(uri, 2);
+        io.progress({ totalBytesWritten: 2, totalBytesExpectedToWrite: 4 });
+        throw new Error('drop');
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        expect((io.createCalls.at(-1)?.options as { headers?: Record<string, string> } | undefined)?.headers?.Range).toBe('bytes=2-');
+        io.contents.set(uri, full);
+        io.sizes.set(uri, 4);
+        return { status: 200 };
+      });
+    const uri = await downloadRemoteMediaShareTemp(
+      'https://oss.example/no-range.bin',
+      'application/octet-stream',
+      'no-range.bin',
+      new AbortController().signal,
+      undefined,
+      { resumeKey: 'device:norange', expectedSize: 4, maxRetries: 2 },
+    );
+    expect(uri).toMatch(/\/no-range\.bin$/);
+    expect([...io.contents.get(uri!)!]).toEqual([...full]);
+    expect(io.resumable).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears saved partial state and deletes the temp file when cancelled', async () => {
+    const controller = new AbortController();
+    io.resumable.mockImplementationOnce(async (_url: string, uri: string) => {
+      io.sizes.set(uri, 50);
+      io.progress({ totalBytesWritten: 50, totalBytesExpectedToWrite: 100 });
+      controller.abort();
+      throw new Error('aborted');
+    });
+    const result = await downloadRemoteMediaShareTemp(
+      'https://oss.example/cancel.mp4',
+      'video/mp4',
+      'cancel.mp4',
+      controller.signal,
+      undefined,
+      { resumeKey: 'device:cancel:1', expectedSize: 100, maxRetries: 2 },
+    );
+    expect(result).toBeNull();
+    expect(io.resumable).toHaveBeenCalledOnce();
+    expect(io.deleteAsync).toHaveBeenCalled();
   });
 });

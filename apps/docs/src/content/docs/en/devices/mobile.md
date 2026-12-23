@@ -87,7 +87,7 @@ In a task or a companion chat, ask Cindy to send the PDFs. Tap a file below the 
 
 Tap the share icon beside a file to save or forward it. For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
 
-If the download fails, check that the computer running the task is online and the original files are still there, then tap share again. Companion attachments already synced to the cloud remain available when that computer goes offline.
+If Cindy can’t prepare the file, check that the computer running the task is online and the original file is still there. If the computer couldn’t export the file, keep it online and try again. If the phone couldn’t download the file, reconnect the phone and tap share again. Companion attachments already synced to the cloud remain available when that computer goes offline.
 
 ## Save a group chat attachment on your phone
 

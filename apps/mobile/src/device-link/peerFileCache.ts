@@ -110,7 +110,10 @@ async function openPeerFileCache(owner: string) {
     async download(device: string, url: string, metadata: Metadata, downloadUrl: string,
       active: () => boolean, signal?: AbortSignal): Promise<LocalPeerMedia | null> {
       if (!active() || !validFileVersion(metadata.version) || !(await api.prune(device, url, metadata.size))) return null;
-      const uri = await downloadRemoteMediaShareTemp(downloadUrl, metadata.mimeType, undefined, signal);
+      const uri = await downloadRemoteMediaShareTemp(downloadUrl, metadata.mimeType, undefined, signal, undefined, {
+        resumeKey: JSON.stringify([namespace, device, url, metadata.version, metadata.size]),
+        expectedSize: metadata.size,
+      });
       if (!uri) return null;
       const file = new File(uri);
       const dispose = () => { if (file.exists) file.delete(); };

@@ -1,5 +1,6 @@
 import type { DeviceFileResult, MediaFileExportProgress, MediaFileExportRequest } from '@cindy/device-link';
 import type { MobileRemoteMediaFetchOptions } from '@/session/remoteMedia';
+import { withTransientRemoteRetry } from './remoteRetry';
 
 export async function exportAbsoluteMediaFile(
   invoke: <T>(request: { url?: string; fileExport: MediaFileExportRequest }) => Promise<T>,
@@ -34,7 +35,10 @@ export async function exportAbsoluteMediaFile(
     for (;;) {
       assertActive();
       const polledAt = Date.now();
-      const result = await request<MediaFileExportProgress | DeviceFileResult>('status');
+      const result = await withTransientRemoteRetry(() => {
+        assertActive();
+        return request<MediaFileExportProgress | DeviceFileResult>('status');
+      }, { shouldRetry: () => isCurrent() && !options.signal?.aborted && Date.now() < deadline });
       assertActive();
       if (!('transferId' in result)) {
         if (!result.ossKey || result.version !== prepared.version || result.size !== prepared.size)

@@ -160,6 +160,115 @@ describe('complete absolute file downloads', () => {
       expect(uploaded.equals(bytes)).toBe(true);
     } finally { uninstall(); vi.useRealTimers(); }
   });
+
+  it('uses async export even without onFileExportStart when a direct miss occurs on a full file download', async () => {
+    vi.useFakeTimers();
+    const uninstall = installPeerFileDownload(async () => null);
+    const actions: string[] = [];
+    const began = Date.now();
+    const bigSize = 163 * 1024 * 1024;
+    const invoke = vi.fn(async (_device, _channel, [request]) => {
+      if (request.prepareOnly) return { ...metadata, size: bigSize, mimeType: 'application/zip' };
+      const action = request.fileExport?.action;
+      if (!action) throw new Error('unexpected sync media:fetch upload');
+      actions.push(action);
+      if (action === 'start') return { transferId: 'exp-no-hook', uploaded: 0 };
+      if (action === 'accept') return { ok: true };
+      const elapsed = Date.now() - began;
+      return elapsed < 45_000
+        ? { transferId: 'exp-no-hook', uploaded: Math.floor(bigSize * elapsed / 45_000) }
+        : { size: bigSize, version, mimeType: 'application/zip', ossKey: 'zip-key' };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+      const presignGet = vi.fn(async () => ({ getUrl: 'https://example.com/archive.zip', expiresAt: '2099-01-01T00:00:00Z' }));
+      const promise = resolveMobileRemoteMedia(
+        { kind: 'file', url: `xdt-file://open?path=${encodeURIComponent('C:/work/archive.zip')}` },
+        { fetchRemoteMedia: maker.fetchRemoteMedia, presignGet },
+        { stream: false },
+      );
+      await vi.advanceTimersByTimeAsync(46_000);
+      const resolved = await promise;
+      expect(resolved.url).toBe('https://example.com/archive.zip');
+      expect(actions.filter(a => a === 'start')).toHaveLength(1);
+      expect(actions).toContain('accept');
+    } finally { uninstall(); vi.useRealTimers(); }
+  });
+
+  it('tags prepare and upload errors with distinct stages without wrapping cancellations', async () => {
+    const { readMediaTransferStage, isMediaTransferCancelled } = await import('@/session/attachmentFailure');
+    const uninstall = installPeerFileDownload(async () => null);
+    try {
+      const prepFail = vi.fn(async () => { throw new Error('META_READ_ERROR'); });
+      const prepMaker = createMobileMakerTransport({ deviceId: 'd', invoke: prepFail as RemoteInvoke });
+      const prepErr = await prepMaker.fetchRemoteMedia('xdt-file://open?path=%2Fwork%2Fa.bin', { stream: false }).catch(e => e);
+      expect(readMediaTransferStage(prepErr)).toBe('prepare');
+
+      const uploadFail = vi.fn(async (_d, _c, [req]) => {
+        if (req.prepareOnly) return metadata;
+        throw new Error('UPLOAD_ERROR');
+      });
+      const uploadMaker = createMobileMakerTransport({ deviceId: 'd', invoke: uploadFail as RemoteInvoke });
+      const uploadErr = await uploadMaker.fetchRemoteMedia('xdt-file://open?path=%2Fwork%2Fa.bin', { stream: false }).catch(e => e);
+      expect(readMediaTransferStage(uploadErr)).toBe('upload');
+
+      const abort = new AbortController();
+      abort.abort();
+      const cancelErr = await uploadMaker.fetchRemoteMedia('xdt-file://open?path=%2Fwork%2Fa.bin', { stream: false, signal: abort.signal }).catch(e => e);
+      expect(isMediaTransferCancelled(cancelErr)).toBe(true);
+      expect(readMediaTransferStage(cancelErr)).toBeUndefined();
+    } finally { uninstall(); }
+  });
+
+  it('completes a slow 163 MiB async export across a direct-to-relay switch without restarting the upload', async () => {
+    vi.useFakeTimers();
+    let route: 'direct' | 'relay' = 'direct';
+    const uninstall = installPeerFileDownload(async () => null);
+    const bigSize = 163 * 1024 * 1024;
+    const progress: number[] = [];
+    const startCount = { value: 0 };
+    const began = Date.now();
+    const invoke = vi.fn(async (_device, _channel, [request]) => {
+      if (request.prepareOnly) return { ...metadata, size: bigSize, mimeType: 'video/mp4' };
+      const action = request.fileExport?.action;
+      if (action === 'start') {
+        startCount.value += 1;
+        return { transferId: 'exp-switch', uploaded: 0 };
+      }
+      if (action === 'accept') return { ok: true };
+      const elapsed = Date.now() - began;
+      expect(action).toBe('status');
+      expect(request.fileExport.transferId).toBe('exp-switch');
+      if (elapsed >= 20_000 && route === 'direct') {
+        route = 'relay';
+        throw new Error('LINK_NOT_OPEN');
+      }
+      if (elapsed < 60_000) {
+        const uploaded = route === 'direct'
+          ? Math.floor(bigSize * (elapsed / 80_000))
+          : Math.floor(bigSize * (0.25 + ((elapsed - 20_000) / 40_000) * 0.75));
+        return { transferId: 'exp-switch', uploaded: Math.min(bigSize - 1, uploaded) };
+      }
+      return { size: bigSize, version, mimeType: 'video/mp4', ossKey: 'video-switch' };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+      const presignGet = vi.fn(async () => ({ getUrl: 'https://example.com/video-switch.mp4', expiresAt: '2099-01-01T00:00:00Z' }));
+      const promise = fetchRemoteAbsFileToUrl({
+        maker, deviceId: 'd', stream: false, openLink: async () => {}, presignGet,
+        onProgress: (loaded) => { progress.push(loaded); },
+      }, path);
+      const completed = expect(promise).resolves.toBe('https://example.com/video-switch.mp4');
+      await vi.advanceTimersByTimeAsync(62_000);
+      await completed;
+      expect(startCount.value).toBe(1);
+      expect(route).toBe('relay');
+      expect(progress.length).toBeGreaterThan(2);
+      for (let i = 1; i < progress.length; i += 1) {
+        expect(progress[i]!).toBeGreaterThanOrEqual(progress[i - 1]!);
+      }
+    } finally { uninstall(); vi.useRealTimers(); }
+  });
 });
 
 describe("mobile maker transport", () => {

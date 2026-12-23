@@ -66,6 +66,7 @@ export async function resolveAttachmentPreviewSource(
   signal: AbortSignal,
   forceRefresh = false,
   videoCompat?: FilePeerVideoCompat,
+  options?: { stream?: boolean },
 ) {
   const audio = payload.kind === 'media' && payload.media.kind === 'audio';
   if (payload.kind === 'media' && (audio
@@ -80,8 +81,15 @@ export async function resolveAttachmentPreviewSource(
     ? payload.media.kind === 'video'
     : attachmentPreviewKind(payload.title) === 'video' || attachmentPreviewKind(previewSourceName(url, '')) === 'video';
   const kind = audio ? 'audio' : video ? 'video' : 'file';
+  const stream = options?.stream !== undefined ? options.stream : kind === 'file' ? false : undefined;
   return resolve(
-    { kind, url, previewable: false, ...(videoCompat ? { videoCompat } : {}) },
+    {
+      kind,
+      url,
+      previewable: false,
+      ...(videoCompat ? { videoCompat } : {}),
+      ...(stream !== undefined ? { stream } : {}),
+    },
     {
       front: true,
       signal,
