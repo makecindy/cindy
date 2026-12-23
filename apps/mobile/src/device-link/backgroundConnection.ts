@@ -73,6 +73,8 @@ export function createBackgroundConnection(
   let lastAliveTickAt: number | null = null;
   let lastObservedDriftMs = 0;
   let suspendStopReportedAt: number | null = null;
+  let stopScheduleRevision = 0;
+  let shutdownStarted = false;
 
   const report = (
     phase: BackgroundConnectionDiagnostic["phase"],
@@ -90,6 +92,7 @@ export function createBackgroundConnection(
     }
   };
   const clearStopTimers = () => {
+    stopScheduleRevision += 1;
     if (stopTimer !== null) clearTimeout(stopTimer);
     if (releaseTimer !== null) clearTimeout(releaseTimer);
     stopTimer = releaseTimer = null;
@@ -120,6 +123,7 @@ export function createBackgroundConnection(
     lastAliveTickAt = null;
     lastObservedDriftMs = 0;
     suspendStopReportedAt = null;
+    shutdownStarted = false;
   };
 
   const stopImmediatelyInBackground = (
@@ -127,7 +131,8 @@ export function createBackgroundConnection(
     reason: "suspended" | "lease-expiring" | "connection-lost",
     extra: Partial<BackgroundConnectionDiagnostic> = {},
   ) => {
-    if (generation !== captured || stoppedInBackground) return;
+    if (generation !== captured || stoppedInBackground || shutdownStarted) return;
+    shutdownStarted = true;
     clearTimers();
     releaseLease();
     if (!options.isBackground() || options.isHeld?.()) return;
@@ -141,11 +146,18 @@ export function createBackgroundConnection(
 
   const scheduleGraceStop = (captured: number, delayMs: number) => {
     clearStopTimers();
+    const scheduleRevision = stopScheduleRevision;
     stopTimer = setTimeout(() => {
       stopTimer = null;
-      if (!options.isBackground() || generation !== captured || stoppedInBackground) {
+      if (
+        scheduleRevision !== stopScheduleRevision
+        || !options.isBackground()
+        || generation !== captured
+        || stoppedInBackground
+      ) {
         return;
       }
+      shutdownStarted = true;
       const transitions = options.pendingTransitions?.() ?? [];
       report("grace-fired", { transitions: transitions.length });
       const topicReleases = options.releaseTopics();
@@ -163,7 +175,7 @@ export function createBackgroundConnection(
         );
       });
       void Promise.race([releases, boundedWait]).then((result) => {
-        if (generation !== captured) return;
+        if (generation !== captured || scheduleRevision !== stopScheduleRevision) return;
         clearTimers();
         releaseLease();
         if (options.isBackground() && options.isHeld?.()) {
@@ -197,7 +209,8 @@ export function createBackgroundConnection(
       backgroundAt = Date.now();
       const initialReleases = options.releaseTopics();
       report("background", { releases: initialReleases.length });
-      void Promise.allSettled(initialReleases).then((results) => {
+      const initialReleasesSettled = Promise.allSettled(initialReleases);
+      void initialReleasesSettled.then((results) => {
         if (captured !== generation) return;
         report("release-settled", {
           releases: results.length,
@@ -216,17 +229,28 @@ export function createBackgroundConnection(
       if (!allowShortKeepAlive) return;
 
       const requestedBudgetMs = shortKeepAliveMs + options.releaseWaitMs;
-      void options
-        .beginKeepAliveLease!(requestedBudgetMs, {
+      const startKeepAlive = (results?: PromiseSettledResult<void>[]) => {
+        if (
+          results?.some((result) => result.status === "rejected")
+          || captured !== generation
+          || !options.isBackground()
+          || stoppedInBackground
+          || shutdownStarted
+          || connectionLostInBackground
+          || driftDetected
+        ) {
+          return;
+        }
+        return options.beginKeepAliveLease!(requestedBudgetMs, {
           onExpiring: () => {
             stopImmediatelyInBackground(captured, "lease-expiring");
           },
-        })
-        .then((lease) => {
+        }).then((lease) => {
           if (
             captured !== generation
             || !options.isBackground()
             || stoppedInBackground
+            || shutdownStarted
             || connectionLostInBackground
             || driftDetected
           ) {
@@ -276,8 +300,13 @@ export function createBackgroundConnection(
           );
           scheduleGraceStop(captured, remainingDelayMs);
           report("keepalive-granted", { budgetMs: stopDelayFromBackground });
-        })
-        .catch(() => undefined);
+        }).catch(() => undefined);
+      };
+      if (initialReleases.length === 0) {
+        void startKeepAlive();
+      } else {
+        void initialReleasesSettled.then((results) => startKeepAlive(results));
+      }
     },
     active() {
       const backgroundGeneration = generation;

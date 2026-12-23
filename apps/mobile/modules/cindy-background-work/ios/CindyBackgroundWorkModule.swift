@@ -3,7 +3,6 @@ import UIKit
 
 public final class CindyBackgroundWorkModule: Module {
   private var tasks: [Int: UIBackgroundTaskIdentifier] = [:]
-  private var expirationTimers: [Int: DispatchWorkItem] = [:]
   private var lastId = 0
 
   public func definition() -> ModuleDefinition {
@@ -201,25 +200,15 @@ public final class CindyBackgroundWorkModule: Module {
   private func handleTaskExpiring(id: Int) {
     guard tasks[id] != nil else { return }
     sendEvent("onTaskExpiring", ["id": id])
-    expirationTimers.removeValue(forKey: id)?.cancel()
-    let deadline = DispatchWorkItem { [weak self] in
-      self?.end(id)
-    }
-    expirationTimers[id] = deadline
-    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(350), execute: deadline)
+    end(id)
   }
 
   private func end(_ id: Int) {
-    expirationTimers.removeValue(forKey: id)?.cancel()
     guard let task = tasks.removeValue(forKey: id) else { return }
     UIApplication.shared.endBackgroundTask(task)
   }
 
   private func endAllTasks() {
-    for timer in expirationTimers.values {
-      timer.cancel()
-    }
-    expirationTimers.removeAll()
     let activeTasks = Array(tasks.values)
     tasks.removeAll()
     for task in activeTasks {

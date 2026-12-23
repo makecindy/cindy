@@ -212,13 +212,15 @@ describe('background push recovery', () => {
     budgetMs?: number;
     granted?: boolean;
     deferGrant?: boolean;
+    releaseTopics?: () => Promise<void>[];
+    pendingTransitions?: () => Promise<void>[];
   }) {
     let background = true;
     let holds = 0;
     const stop = vi.fn();
     const connect = vi.fn();
     const report = vi.fn();
-    const releaseTopics = vi.fn(() => [Promise.resolve()]);
+    const releaseTopics = vi.fn(options?.releaseTopics ?? (() => []));
     const leaseEnds: ReturnType<typeof vi.fn>[] = [];
     const expiringCallbacks: Array<() => void> = [];
     const pendingGrants: Array<ReturnType<typeof deferred<BackgroundKeepAliveLease>>> = [];
@@ -247,6 +249,7 @@ describe('background push recovery', () => {
       shortKeepAliveMs: BACKGROUND_SHORT_KEEPALIVE_MS,
       beginKeepAliveLease,
       releaseTopics,
+      pendingTransitions: options?.pendingTransitions,
       stop,
       connect,
       report,
@@ -306,6 +309,77 @@ describe('background push recovery', () => {
       phase: 'active',
       keepAlive: true,
     }));
+    f.lifecycle.dispose();
+  });
+
+  it('keeps the original grace retry when the initial topic release rejects', async () => {
+    let releaseCalls = 0;
+    const f = keepAliveFixture({
+      releaseTopics: () => {
+        releaseCalls += 1;
+        return [releaseCalls === 1 ? Promise.reject(new Error('unsubscribe failed')) : Promise.resolve()];
+      },
+    });
+    f.enterBackground(true);
+    await Promise.resolve();
+    expect(f.beginKeepAliveLease).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(f.releaseTopics).toHaveBeenCalledTimes(2);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    f.lifecycle.dispose();
+  });
+
+  it('keeps the original grace timeout when the initial topic release never settles', async () => {
+    const pending = deferred<void>();
+    let releaseCalls = 0;
+    const f = keepAliveFixture({
+      releaseTopics: () => {
+        releaseCalls += 1;
+        return [releaseCalls === 1 ? pending.promise : new Promise<void>(() => {})];
+      },
+    });
+    f.enterBackground(true);
+    await Promise.resolve();
+    expect(f.beginKeepAliveLease).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(f.releaseTopics).toHaveBeenCalledTimes(2);
+    expect(f.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(f.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+
+    pending.resolve();
+    await vi.runAllTimersAsync();
+    expect(f.beginKeepAliveLease).not.toHaveBeenCalled();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    f.lifecycle.dispose();
+  });
+
+  it('ends a late keepalive grant after the grace shutdown has already started', async () => {
+    const transitions = deferred<void>();
+    const f = keepAliveFixture({
+      deferGrant: true,
+      pendingTransitions: () => [transitions.promise],
+    });
+    f.enterBackground(true);
+    expect(f.beginKeepAliveLease).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(f.stop).not.toHaveBeenCalled();
+
+    const staleEnd = vi.fn();
+    f.pendingGrants[0].resolve({ granted: true, budgetMs: 13_000, end: staleEnd });
+    await Promise.resolve();
+    expect(staleEnd).toHaveBeenCalledOnce();
+    expect(f.report).not.toHaveBeenCalledWith(expect.objectContaining({ phase: 'keepalive-granted' }));
+
+    transitions.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(f.stop).toHaveBeenCalledTimes(1);
     f.lifecycle.dispose();
   });
 
