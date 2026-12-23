@@ -3299,6 +3299,8 @@ export class Workspace {
     }
     if (event.error) { this.show({ error: event.error }); return; }
     if (event.share) {
+      this.navigationEpoch++;
+      this.notification = null;
       this.share = event.share;
       const files = event.share.uris.map(uri => displayName(uri) || '附件');
       this.show({ shareVersion: (this.state.shareVersion || 0) + 1, shareText: event.share.text || '', shareFiles: files,

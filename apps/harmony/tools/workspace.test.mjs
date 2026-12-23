@@ -3793,6 +3793,80 @@ for (const stage of ['roster', 'thread', 'failed thread', 'draft']) {
   });
 }
 
+async function observeSharePicker(app) {
+  const source = new URL('../entry/src/main/ets/pages/navigationPanels.ts', import.meta.url);
+  const bundle = await build({ entryPoints: [fileURLToPath(source)], write: false, format: 'esm' });
+  const { sharePickerAfterUpdate } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  let previous = { ...app.state }, picking = false;
+  app.changed = next => {
+    picking = sharePickerAfterUpdate(previous, next, picking);
+    previous = next;
+  };
+  return () => picking;
+}
+
+for (const destination of ['group', 'thread', 'task']) {
+  test('Harmony suspends the share picker without consuming the share for a ' + destination + ' notification', async t => {
+    const { app, group, thread, target, buddyTarget, writes } = await linkedNotificationFixture(t);
+    const picking = await observeSharePicker(app);
+    const share = { text: 'Keep this', uris: ['file://org.test.sender/share/sample.pdf'] };
+    app.external({ share });
+    assert.equal(picking(), true);
+    app.external({ target: destination === 'task' ? buddyTarget : { ...target, thread: destination === 'thread' ? thread : '' } });
+    await app.openNotification();
+    if (destination === 'task') assert.equal(app.state.task, buddyTarget.task);
+    else {
+      assert.equal(app.state.cloudCompanion.id, group);
+      assert.equal(app.state.cloudThread, destination === 'thread' ? thread : '');
+    }
+    assert.equal(picking(), false);
+    assert.equal(app.share, share);
+    assert.equal(app.state.shareLabel, share.text);
+    assert.equal(app.state.shareText, share.text);
+    assert.deepEqual(app.state.shareFiles, ['sample.pdf']);
+    assert.equal(app.state.draft, '');
+    assert.deepEqual(writes, []);
+    app.external({ share: { text: share.text, uris: [] } });
+    assert.equal(picking(), true);
+    app.dismissShare();
+    assert.equal(picking(), false);
+  });
+}
+
+test('Harmony keeps the share picker ahead of a notification queued before sign-in', async t => {
+  const { app } = await chatNotificationFixture(t);
+  const picking = await observeSharePicker(app);
+  app.external({ share: { text: '', uris: ['file://org.test.sender/share/sample.pdf'] } });
+  await app.openNotification();
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareLabel, 'sample.pdf');
+  assert.equal(app.state.cloudCompanion, undefined);
+  assert.ok(!app.state.notificationRevision);
+});
+
+test('Harmony keeps the share picker open for rejected or superseded chat notifications', async t => {
+  const { app, target, other, hub } = await linkedNotificationFixture(t);
+  const picking = await observeSharePicker(app);
+  app.external({ share: { text: 'First', uris: [] } });
+  app.external({ target: { ...target, chatActorId: other } });
+  await app.openNotification();
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareText, 'First');
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { started.resolve(); await resume.promise; return refresh(); };
+  app.external({ target });
+  const flight = app.openNotification();
+  await started.promise;
+  app.external({ share: { text: 'Later', uris: [] } });
+  resume.resolve();
+  await flight;
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareText, 'Later');
+  assert.equal(app.state.cloudCompanion, undefined);
+  assert.ok(!app.state.notificationRevision);
+});
+
 for (const stage of ['roster', 'thread', 'group already open', 'connecting', 'lookup failure']) {
   test('Harmony newer chat notification supersedes a pending home companion selection (' + stage + ')', async t => {
     const { app, hub, buddy, group, target, thread, calls } = await linkedNotificationFixture(t);

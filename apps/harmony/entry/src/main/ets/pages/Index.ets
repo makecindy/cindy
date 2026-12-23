@@ -24,7 +24,7 @@ import { HomeNetwork } from '../services/homeNetwork';
 import { managementText } from '../services/homeManagement';
 import { HomeDrawerFrame } from './HomeDrawerFrame';
 import { DrawerInsets, homeDrawerInsets } from './homeDrawerInsets';
-import { isAccountPanel, isPagePanel, panelAfterNotification } from './navigationPanels';
+import { isAccountPanel, isPagePanel, panelAfterNotification, sharePickerAfterUpdate } from './navigationPanels';
 import { SharedGuestPage } from './SharedGuestPage';
 import { GroupProfilePage } from './GroupProfilePage';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
@@ -321,10 +321,12 @@ struct Index {
     const tailChanged = previousTail?.id !== state.messages[state.messages.length - 1]?.id;
     const changed = tailChanged || state.messages.length !== this.view.messages.length || state.live !== this.view.live;
     if (state.account !== this.view.account) { this.attachmentSizes = new AttachmentSizes(); this.companionsExpanded = false; this.scope = ''; this.query = ''; this.showSearch = false; this.shareQuery = ''; this.sortBy = 'recent'; this.groupProjects = true; this.groupDevices = true; this.collapsed = INBOX_COLLAPSED.slice(); this.expandedAutomations = []; this.projectList = undefined; this.automationList = undefined; this.statusFilter = 'active'; }
+    const picking = sharePickerAfterUpdate(this.view, state, this.pickingShareTarget);
+    if (picking !== this.pickingShareTarget) this.pickingShareTarget = picking;
     if (state.shareVersion !== this.view.shareVersion && state.shareLabel) {
-      this.projectList = undefined; this.automationList = undefined; this.pickingShareTarget = true; this.shareQuery = ''; this.panel = ''; this.drawerIntent = ''; this.drawerOpen = false;
+      this.projectList = undefined; this.automationList = undefined; this.shareQuery = ''; this.panel = ''; this.drawerIntent = ''; this.drawerOpen = false;
       this.closePreview();
-    } else if (!state.shareLabel) { this.pickingShareTarget = false; this.shareQuery = ''; }
+    } else if (!state.shareLabel) { this.shareQuery = ''; }
     if (this.projectList && !state.devices.some((host: Item) => host.id === this.projectList?.host)) this.projectList = undefined;
     if (this.automationList && !state.devices.some((host: Item) => host.id === this.automationList?.host)) this.automationList = undefined;
     if (this.scope && !state.devices.some((d: Item) => d.id === this.scope)) { this.scope = ''; }
