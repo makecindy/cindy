@@ -58,7 +58,8 @@ export function BotGroupProcessNotes({ sessionId, executionId, since }: { sessio
         acpKind: message.acp?.kind, ...projectAcpLocations(message.acp?.path, () => true),
         mobilePayloadProjected: message.acp?.legacyCommandPreview,
       } : message.role === 'thinking' ? '' : message.content,
-      agentMeta: { assistantPhase: message.assistantPhase, turnCompleted: message.turnCompleted } }))), [sessionId, since]);
+      agentMeta: { assistantPhase: message.assistantPhase, turnCompleted: message.turnCompleted,
+        ...(typeof message.toolResultIsError === 'boolean' ? { toolResultIsError: message.toolResultIsError } : {}) } }))), [sessionId, since]);
   const snapshot = useSyncExternalStore(subscribe, read, read);
   const messages = JSON.parse(snapshot) as BotGroupProcessMessage[];
   return <BotGroupProcessEntries messages={messages} id={`group-process:${executionId ?? sessionId}`} running />;
