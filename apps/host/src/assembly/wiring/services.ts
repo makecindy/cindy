@@ -11,7 +11,11 @@ import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, 
 import { requireAppCapability } from '../../../../desktop/src/main/appCapabilities.js';
 import { getSelectedNewMakerRoute } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { isReservedConnectionPluginSlug } from '../../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
-import { getKnownControllerIds } from '../../../../desktop/src/main/device-link/subscriptions.js';
+import {
+  getRemoteArchiveProtection,
+  onRemoteArchiveProtectionRelaxed,
+} from '../../../../desktop/src/main/device-link/subscriptions.js';
+import { getHostProtectedComposerDraftSessionKeysSync } from '../../agent/composer-drafts.js';
 import { resolveClaudeProjectsRoot } from '../../../../desktop/src/main/session-import/sources/claude.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { createChatInviteShares } from '../../../../desktop/src/main/maker-ipc/chatInviteSharesCore.js';
@@ -881,7 +885,9 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
           pending: async id => isRunning(id) || isProtected(id),
         };
       },
-      remoteUnknown: () => getKnownControllerIds().length > 0,
+      remoteProtection: () => getRemoteArchiveProtection(),
+      hostDrafts: () => getHostProtectedComposerDraftSessionKeysSync(),
+      onRemoteProtectionRelaxed: listener => onRemoteArchiveProtectionRelaxed(listener),
       canRun: () => Boolean(s.layout?.packaged) || process.env.XDT_SCHEDULER_PASSIVE !== '1',
       publish,
       warn: message => s.hostLog.warn(message),
