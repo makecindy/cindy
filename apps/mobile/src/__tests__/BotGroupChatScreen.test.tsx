@@ -1668,6 +1668,27 @@ describe('group timeline', () => {
     expect(h.chat.act.mock.calls.slice(-2)).toEqual([['cancelAssistantDeviceWait', { executionId: 'e1' }], ['cancelAssistantDeviceWait', { executionId: 'e2' }]]);
   });
 
+  it.each(['continue', 'cancel'] as const)('sends only the first assistant device action, %s, until it settles', async first => {
+    await render(group({ serverBacked: true, assistantDeviceId: null, assistantComputers: [{ id: 'mac', name: 'Mac' }],
+      assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }] }));
+    const next = first === 'continue' ? 'cancel' : 'continue';
+    const response = Promise.withResolvers<unknown>();
+    h.chat.act.mockClear();
+    h.chat.act.mockReturnValueOnce(response.promise);
+    await act(async () => {
+      byId('botGroup.assistantDevice.' + first)!.click();
+      byId('botGroup.assistantDevice.' + first)!.click();
+      byId('botGroup.assistantDevice.' + next)!.click();
+    });
+    const whilePending = [...h.chat.act.mock.calls];
+    await act(async () => { response.reject(new Error('offline')); });
+    await click('botGroup.assistantDevice.' + next);
+    const resume = ['assistantDevice', { deviceId: 'mac' }];
+    const cancel = ['cancelAssistantDeviceWait', { executionId: 'e1' }];
+    expect(whilePending).toEqual([first === 'continue' ? resume : cancel]);
+    expect(h.chat.act.mock.lastCall).toEqual(first === 'continue' ? cancel : resume);
+  });
+
   it('lets the requester cancel a waiting request when there are no computers', async () => {
     await render(group({ serverBacked: true, assistantDeviceId: null, assistantComputers: [],
       assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }] }));
