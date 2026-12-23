@@ -2270,7 +2270,8 @@ export async function rediscoverSubscriptionPoolCodexModels(
   const active = servingAccounts(found).filter(account => {
     const legacyId = readLegacyCodexProviderId(account.id);
     return (!account.paused || (!legacyId && historical.has(account.id)))
-      && !disconnectedFor(found.pool, 'openai', account.id) && legacyId !== providerId && available(account.id);
+      && !disconnectedFor(found.pool, 'openai', account.id)
+      && accountProviderId('openai', account.id) === providerId && available(account.id);
   });
   const legacy = active.flatMap(({ id }) => {
     const original = readLegacyCodexProviderId(id);
