@@ -75,6 +75,7 @@ import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/se
 import { buildHostScheduleHookEnv } from './scheduler-environment.js';
 import { resolveScheduledWorkingDir, releaseCancelledScheduledWorktree } from './scheduler-worktree.js';
 import type { HostWorkingDirectoryRecoveryPorts } from './working-directory.js';
+import { hostRefusesScriptCapabilities } from './hostScriptCapabilitiesCore.js';
 
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
 
@@ -148,8 +149,7 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
   if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return unsupportedScheduleMessage('plugin engines');
   if ((schedule.targetSessionId || schedule.persistentSession) && schedule.modelAgentKind)
     return formatScheduleUnsupportedMessage('bound-model-selection');
-  if (schedule.scriptConfig?.capabilities.some(capability =>
-    capability === 'sessions.dispatch' || capability === 'settings.read' || capability === 'usage.read'))
+  if (hostRefusesScriptCapabilities(schedule.scriptConfig?.capabilities))
     return unsupportedScheduleMessage('Desktop-only script capabilities');
   if (schedule.preRunPlugin || (schedule.primaryHostKey && (!supportsPrimaryHost || (schedule.source ?? 'user') !== 'user')))
     return unsupportedScheduleMessage('plugin-owned tasks');
