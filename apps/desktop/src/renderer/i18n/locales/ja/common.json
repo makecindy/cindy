@@ -25286,6 +25286,7 @@
       "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または Worker を選んで参加させます。",
       "companionLeadDefaultTitle": "{{name}} · 共同作業",
       "companionGoalLabel": "今回の共同作業の内容",
+      "companionGoalRequired": "今回の共同作業の内容を入力してください。",
       "carrySourceContext": "{{name}} との直近の会話を引き継ぐ（{{count}} 件）",
       "companionGoalPlaceholderWithContext": "目標や担当内容を記入（空欄の場合は {{name}} との直近の会話を引き継ぎます）",
       "companionGoalPlaceholderNoContext": "一緒に取り組みたい内容や依頼したいことを記入…",

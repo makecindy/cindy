@@ -25286,6 +25286,7 @@
       "enableBotCollabDescription": "立一由 {{name}} 統籌之獨立協同差事，擇一同伴或Worker 與事。",
       "companionLeadDefaultTitle": "{{name}} · 協同",
       "companionGoalLabel": "此番協同所謀何事",
+      "companionGoalRequired": "請填「此番協同所謀何事」。",
       "carrySourceContext": "攜與{{name}}近語脈絡（{{count}}則）",
       "companionGoalPlaceholderWithContext": "述此番所謀或所託（留白則承與{{name}}近語續之）",
       "companionGoalPlaceholderNoContext": "述欲共成之事或所託之務…",

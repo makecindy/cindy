@@ -25721,6 +25721,7 @@
       "enableBotCollabDescription": "Crea una tarea de colaboración independiente dirigida por {{name}} y elige un Amigo o un Worker para unirse.",
       "companionLeadDefaultTitle": "{{name}} · Colaboración",
       "companionGoalLabel": "¿En qué trabajarán juntos?",
+      "companionGoalRequired": "Indica en qué quieres trabajar en equipo.",
       "carrySourceContext": "Incluir chat reciente con {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Describe el objetivo o tarea (déjalo vacío para continuar desde el chat reciente con {{name}})",
       "companionGoalPlaceholderNoContext": "Describe la tarea o lo que quieres asignar…",

@@ -25433,6 +25433,7 @@
       "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Freund oder Worker.",
       "companionLeadDefaultTitle": "{{name}} · Zusammenarbeit",
       "companionGoalLabel": "Woran wollt ihr gemeinsam arbeiten?",
+      "companionGoalRequired": "Gib an, woran ihr gemeinsam arbeiten möchtet.",
       "carrySourceContext": "Letzten Chat mit {{name}} mitnehmen ({{count}} Nachr.)",
       "companionGoalPlaceholderWithContext": "Ziel oder Aufgabe beschreiben (leer lassen, um den letzten Chat mit {{name}} fortzuführen)",
       "companionGoalPlaceholderNoContext": "Beschreibe das gemeinsame Ziel oder die Aufgabe…",

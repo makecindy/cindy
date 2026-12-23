@@ -25721,6 +25721,7 @@
       "enableBotCollabDescription": "Crée une tâche de collaboration dirigée par {{name}} avec un ami ou un Worker.",
       "companionLeadDefaultTitle": "{{name}} · Collaboration",
       "companionGoalLabel": "Sur quoi travailler ensemble ?",
+      "companionGoalRequired": "Précisez ce que vous souhaitez faire ensemble.",
       "carrySourceContext": "Inclure les derniers échanges avec {{name}} ({{count}})",
       "companionGoalPlaceholderWithContext": "Décrivez l'objectif ou la tâche (laissez vide pour poursuivre la discussion avec {{name}})",
       "companionGoalPlaceholderNoContext": "Décrivez ce que vous souhaitez accomplir ensemble…",
