@@ -406,7 +406,7 @@ describe("cindy_helper MCP server", () => {
     }
   });
 
-  it("dispatches a discovered send_to_session call without dropping nested arguments", async () => {
+  it("contacts a resolved teammate main session from an ordinary task", async () => {
     const sendToSession = vi.fn(async () => ({
       ok: true as const,
       targetSessionId: TARGET_SESSION_ID,
@@ -415,8 +415,9 @@ describe("cindy_helper MCP server", () => {
       targetTitle: "Issue follow-up",
       targetLastUserSendAt: null,
     }));
+    const messageAgent = vi.fn();
     const server = createXdtHelperMcpServer(
-      { sendToSession },
+      { resolveSurface: async () => "default", sendToSession, botMessaging: { messageAgent } },
       {
         agentKind: "codex",
         workingDir: "/repo",
@@ -482,6 +483,12 @@ describe("cindy_helper MCP server", () => {
         useWorktree: undefined,
         workingDir: undefined,
       });
+      const privateMessage = await client.callTool({
+        name: "call_tool",
+        arguments: { name: "send_to_agent", args: { target_id: "bot-b", message: "hello" } },
+      });
+      expect(parsePayload(privateMessage)).toMatchObject({ ok: false, errorCode: "CAPABILITY_NOT_AVAILABLE" });
+      expect(messageAgent).not.toHaveBeenCalled();
     } finally {
       await client.close();
       await server.close();
