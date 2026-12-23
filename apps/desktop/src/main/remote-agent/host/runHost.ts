@@ -1212,9 +1212,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return guestIndexStaleTmpCleanup;
   }
 
-  async function writeGuestIndexSnapshot(snapshot: Map<string, GuestSessionRecord>): Promise<void> {
+  async function writeGuestIndexSnapshot(snapshot: Map<string, GuestSessionRecord>, guard?: () => void): Promise<void> {
     await writeAtomicJsonFile(guestIndexFile, JSON.stringify(Object.fromEntries(snapshot)), {
       activeTmpFiles: activeGuestIndexTmpFiles,
+      ...(guard ? { assertWritable: guard } : {}),
     });
     void ensureGuestIndexStaleTmpCleaned();
   }
@@ -1256,7 +1257,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   function persistGuestIndex(map: Map<string, GuestSessionRecord>, strict = false,
     updates?: ReadonlyMap<string, GuestSessionRecord | undefined>
-      | ((current: Map<string, GuestSessionRecord>) => ReadonlyMap<string, GuestSessionRecord | undefined>)): Promise<void> {
+      | ((current: Map<string, GuestSessionRecord>) => ReadonlyMap<string, GuestSessionRecord | undefined>),
+    guard?: () => void): Promise<void> {
     if (!strict && updates === undefined) {
       if (pendingNonStrictGuestWrite?.map === map) return pendingNonStrictGuestWrite.promise;
       const batch = createDeferredNonStrictGuestWrite(map);
@@ -1273,7 +1275,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const next = pending ? new Map(map) : map;
       if (pending) applyGuestIndexUpdates(next, pending);
       try {
-        await writeGuestIndexSnapshot(next);
+        await writeGuestIndexSnapshot(next, guard);
         if (pending) applyGuestIndexUpdates(map, pending);
         absorbed?.resolve();
       } catch (error) {
@@ -4314,10 +4316,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     directForgetId?: string,
     directCleanupEpoch?: number,
     requireComplete = false,
+    guard?: () => void,
   ): Promise<void> {
     const strict = requireComplete || directForgetId !== undefined;
+    guard?.();
     const owned = [...runs.values()].filter(runMatch);
     await Promise.all(owned.map((run) => finishRun(run, 'access-revoked', 'navigation')));
+    guard?.();
     await Promise.all(owned.map((run) => disposeRun(run)));
     const map = await loadGuestIndex();
     const records = [...map.entries()].filter(([, record]) => recordMatch(record));
@@ -4362,10 +4367,18 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       ...[...scopes].map((scope) => guestHomeFor(scope)),
       ...[...scopes].map((scope) => workspaceLayouts.forget(controllerDir(scope))),
     ];
-    await Promise.all(targets.map((target) => {
+    guard?.();
+    const removals = targets.map((target) => {
       const removal = fsp.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       return strict ? removal : removal.catch(() => undefined);
-    }));
+    });
+    if (guard) {
+      const failed = (await Promise.allSettled(removals)).find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
+    } else {
+      await Promise.all(removals);
+    }
+    guard?.();
     if (!records.length) return;
     let forgets = false;
     for (const [, record] of records) {
@@ -4389,6 +4402,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     } catch (error) {
       deps.log?.warn('remote agent transcript purge failed', { error: String(error) });
       if (strict) throw error;
+      guard?.();
       if (forgets) {
         await persistGuestIndex(map);
         void retryPendingForgets();
@@ -4415,8 +4429,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         updates.set(digest, undefined);
       }
     }
+    guard?.();
     if (!strict) applyGuestIndexUpdates(map, updates);
-    await persistGuestIndex(map, strict, strict ? updates : undefined);
+    await persistGuestIndex(map, strict, strict ? updates : undefined, guard);
     if (requireComplete && forgets) {
       void retryPendingForgets();
       throw new Error('Provider share relay cleanup is still pending');
@@ -5856,9 +5871,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         .filter((run) => run.reshareKey === reshareKey && match(run.controller))
         .map((run) => finishRun(run, 'access-revoked', 'navigation')));
     },
-    async purgeControllers(match: (controller: string) => boolean, requireComplete = false): Promise<void> {
+    async purgeControllers(match: (controller: string) => boolean, requireComplete = false, guard?: () => void): Promise<void> {
       await purgeGuests((run) => match(run.controller), (record) => match(record.controller), true,
-        undefined, undefined, requireComplete);
+        undefined, undefined, requireComplete, guard);
     },
     activeControllers(): string[] {
       return [...runs.values()].filter((run) => run.closedAt === undefined && !run.closing).map((run) => run.controller);

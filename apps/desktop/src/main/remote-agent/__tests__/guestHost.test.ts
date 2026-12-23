@@ -63,6 +63,7 @@ function makeHost(
     sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
     decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
     readLimits?: Parameters<typeof createRemoteAgentHost>[0]['readLimits'];
+    onClose?: () => Promise<void>;
   } = {},
 ) {
   const bindGuestProviderRoute = options.bindGuestProviderRoute === false
@@ -87,7 +88,7 @@ function makeHost(
         },
         async steer() {},
         async abort() {},
-        async close(teardown) { await options.onNativeClose?.(teardown); },
+        async close(teardown) { await options.onNativeClose?.(teardown); await options.onClose?.(); },
         async setVendorOptions(patch) {
           record.calls.push({ method: 'setVendorOptions', args: [patch] });
         },
@@ -1745,5 +1746,143 @@ describe('guest run closed while its session registration is pending', () => {
       renameSpy.mockRestore();
       await host.dispose();
     }
+  });
+});
+
+describe('purgeController under a share write guard', () => {
+  type Pause = 'finish' | 'dispose' | 'targets' | 'transcripts' | 'index-write';
+  const index = () => path.join(runsRoot, 'guest-sessions.json');
+  const records = () => Object.values(JSON.parse(fs.readFileSync(index(), 'utf8'))) as Array<{ controller: string; hostSessionIds: string[] }>;
+
+  function pausePoint() {
+    let hit!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>((resolve) => { hit = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    return { reached, held, hit, release };
+  }
+
+  function generation() {
+    const state = { current: true };
+    const guard = () => { if (!state.current) throw new Error('share writer expired'); };
+    return { state, guard, match: (controller: string) => { guard(); return controller === GUEST; } };
+  }
+
+  it.each([
+    { pause: 'finish', strict: true }, { pause: 'dispose', strict: true }, { pause: 'targets', strict: true }, { pause: 'transcripts', strict: true },
+    { pause: 'transcripts', strict: false }, { pause: 'index-write', strict: true },
+  ] as Array<{ pause: Pause; strict: boolean }>)('stops a lost generation after its $pause step (strict=$strict)', async ({ pause, strict }) => {
+    const started: Started[] = [];
+    const purged: string[][] = [];
+    const point = pausePoint();
+    let armed = false;
+    const purge = vi.fn(async (ids: readonly string[]) => {
+      purged.push([...ids]);
+      if (armed && pause === 'transcripts') { point.hit(); await point.held; }
+    });
+    const host = makeHost(started, { purge, onClose: async () => {
+      if (armed && pause === 'finish') { armed = false; point.hit(); await point.held; }
+    } });
+    const old = generation();
+    const owned = [guestHome(GUEST),
+      ...['workspaces', 'attachments'].map((dir) => path.join(runsRoot, dir, createHash('sha256').update(GUEST).digest('hex').slice(0, 16)))];
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('task-1') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      const first = hostSessionIdFor(GUEST, 'task-1');
+      await vi.waitFor(() => expect(records()).toEqual([expect.objectContaining({ nativeIds: ['sdk-' + first] })]));
+      fs.mkdirSync(guestHome(GUEST), { recursive: true });
+      fs.writeFileSync(path.join(guestHome(GUEST), 'history'), 'fake private history');
+      const lateRemovals: string[] = [];
+      const remove = fsp.rm.bind(fsp);
+      vi.spyOn(fsp, 'rm').mockImplementation(async (target, options) => {
+        const name = String(target);
+        if (!old.state.current && (owned.includes(name) || (pause === 'finish' && name.endsWith(RUN_1)))) lateRemovals.push(name);
+        const hold = armed && ((pause === 'dispose' && name.endsWith(RUN_1)) || (pause === 'targets' && name === guestHome(GUEST)));
+        if (hold) { armed = false; point.hit(); await point.held; }
+        await remove(target, options);
+      });
+      const write = fsp.writeFile.bind(fsp);
+      vi.spyOn(fsp, 'writeFile').mockImplementation(async (target, ...rest) => {
+        if (armed && pause === 'index-write' && String(target).startsWith(index() + '.')) { armed = false; point.hit(); await point.held; }
+        await write(target, ...rest);
+      });
+      armed = true;
+      const purging = host.purgeControllers(old.match, strict, old.guard);
+      await point.reached;
+      old.state.current = false;
+      if (pause === 'transcripts') {
+        await host.handle(GUEST, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload('task-2') } });
+        await waitForStarted(host, GUEST, RUN_2);
+        await vi.waitFor(() => expect(records()[0]?.hostSessionIds).toContain(hostSessionIdFor(GUEST, 'task-2')));
+      }
+      point.release();
+      const outcome = await purging.then(() => 'resolved', (error: Error) => error.message);
+      const kept = pause === 'transcripts' ? [first, hostSessionIdFor(GUEST, 'task-2')] : [first];
+      expect(records()).toEqual([expect.objectContaining({ controller: GUEST, hostSessionIds: kept })]);
+      expect(lateRemovals).toEqual([]);
+      expect(purged).toEqual(pause === 'transcripts' || pause === 'index-write' ? [[first]] : []);
+      expect(outcome).toBe('share writer expired');
+      if (pause === 'transcripts') expect(fs.existsSync(sessionRoot(GUEST, 'task-2'))).toBe(true);
+      if (pause === 'dispose' || pause === 'finish') expect(fs.existsSync(path.join(guestHome(GUEST), 'history'))).toBe(true);
+      if (pause === 'finish') expect(fs.existsSync(sessionRoot(GUEST, 'task-1'))).toBe(true);
+
+      vi.restoreAllMocks();
+      const next = generation();
+      await host.purgeControllers(next.match, true, next.guard);
+      expect(JSON.parse(fs.readFileSync(index(), 'utf8'))).toEqual({});
+      expect(purged.at(-1)).toEqual(kept);
+      for (const target of [...owned, sessionRoot(GUEST, 'task-1')]) expect(fs.existsSync(target)).toBe(false);
+      expect(host.runCount()).toBe(0);
+    } finally { vi.restoreAllMocks(); await host.dispose(); }
+  });
+
+  it('does not remove a live owner run home once its generation is gone while no guest record exists', async () => {
+    const started: Started[] = [];
+    const host = makeHost(started, { purge: async () => {} });
+    const point = pausePoint();
+    const state = { current: true };
+    const guard = () => { if (!state.current) throw new Error('share writer expired'); };
+    let armed = false;
+    try {
+      await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('owner-task') } });
+      await waitForStarted(host, OWNER, RUN_1);
+      fs.mkdirSync(guestHome(OWNER), { recursive: true });
+      const remove = fsp.rm.bind(fsp);
+      const late: string[] = [];
+      vi.spyOn(fsp, 'rm').mockImplementation(async (target, options) => {
+        const name = String(target);
+        if (!state.current) late.push(name);
+        if (armed && name.endsWith(RUN_1)) { armed = false; point.hit(); await point.held; }
+        await remove(target, options);
+      });
+      armed = true;
+      const purging = host.purgeControllers((controller) => { guard(); return controller === OWNER; }, true, guard);
+      await point.reached;
+      state.current = false;
+      point.release();
+      const outcome = await purging.then(() => 'resolved', (error: Error) => error.message);
+      expect(fs.existsSync(guestHome(OWNER))).toBe(true);
+      expect(outcome).toBe('share writer expired');
+      const ownerDir = createHash('sha256').update(OWNER).digest('hex').slice(0, 16);
+      expect(late.filter((name) => [guestHome(OWNER), ...['workspaces', 'attachments'].map((dir) => path.join(runsRoot, dir, ownerDir))].includes(name))).toEqual([]);
+      expect(fs.existsSync(guestHome(OWNER))).toBe(true);
+    } finally { vi.restoreAllMocks(); await host.dispose(); }
+  });
+
+  it('keeps unguarded desktop cleanup unchanged', async () => {
+    const started: Started[] = [];
+    const purged: string[][] = [];
+    const host = makeHost(started, { purge: async (ids) => { purged.push([...ids]); } });
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('task-1') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      await vi.waitFor(() => expect(records()).toHaveLength(1));
+      fs.mkdirSync(guestHome(GUEST), { recursive: true });
+      await host.purgeControllers((controller) => controller === GUEST, true);
+      expect(JSON.parse(fs.readFileSync(index(), 'utf8'))).toEqual({});
+      expect(purged).toEqual([[hostSessionIdFor(GUEST, 'task-1')]]);
+      expect(fs.existsSync(guestHome(GUEST))).toBe(false);
+    } finally { await host.dispose(); }
   });
 });

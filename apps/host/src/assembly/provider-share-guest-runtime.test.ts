@@ -149,7 +149,7 @@ async function harness(t: TestContext, space: Space = workspace(t), options: Opt
       aborts.push(match(GUEST));
       await target.abortControllers(match);
     },
-    purgeControllers: (match, strict) => target.purgeControllers(match, strict),
+    purgeControllers: (match, strict, guard) => target.purgeControllers(match, strict, guard),
   });
   const runtime = createHostShareGuestRuntime({
     scope: () => { const k = key(); return k ? { key: k, ownerScope: ownerScope(), ownerDeviceId: DEVICE } : null; },
@@ -444,6 +444,7 @@ test('runHost cleanup is exposed as generation-checked effects: it stops before 
   h.hooks.transcripts = () => h.setHost(replacement);
   await assert.rejects(effects.purgeControllers(peer => peer === GUEST, true, () => {}), /run host changed/);
   assert.deepEqual(h.purged, [[hostSessionId, 'native-1']]);
+  assert.match(index(), /native-1/, 'a replaced host stops the old cleanup before it rewrites the session index');
   h.hooks.transcripts = undefined;
 
   h.setHost(h.remote());
