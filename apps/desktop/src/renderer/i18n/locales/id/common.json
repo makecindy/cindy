@@ -3792,7 +3792,7 @@
           "failure": {
             "credentialsMissing": "Kredensial yang diperlukan belum ada. Selesaikan pengaturannya dulu.",
             "authenticationFailed": "Autentikasi gagal. Periksa kredensial layanan ini.",
-            "routeUnavailable": "Gateway AI tidak mendukung atau belum mengaktifkan rute ASR real-time yang dipilih.",
+            "routeUnavailable": "Layanan suara tidak mendukung atau belum mengaktifkan rute ASR real-time yang dipilih.",
             "timeout": "Koneksi habis waktu. Periksa jaringan dan status layanan, lalu coba lagi.",
             "network": "Tidak bisa terhubung ke layanan. Periksa jaringan, alamat, dan pengaturan sertifikat.",
             "serviceError": "Handshake layanan gagal. Coba lagi nanti atau periksa pengaturan layanan.",
@@ -3823,7 +3823,7 @@
             "label": "Alamat WebSocket",
             "hint": "Isi alamat wss:// lengkap; layanan loopback lokal boleh memakai ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Masukkan alamat wss:// yang valid tanpa kredensial di dalamnya; hanya layanan loopback lokal yang boleh memakai ws://."
+            "invalid": "Masukkan URL wss:// yang valid (ws:// hanya untuk loopback lokal), tanpa kredensial, #fragmen, atau parameter kueri yang tidak didukung."
           },
           "model": {
             "label": "Model ASR",
@@ -8714,7 +8714,7 @@
       "title": "Tautan perangkat",
       "description": "Perangkat yang masuk dengan akun Feishu yang sama bisa saling menemukan; setelah “Izinkan kontrol” diaktifkan, perangkatmu yang lain bisa mengendalikan {{appName}} di komputer ini dari jarak jauh.",
       "allowControl": "Izinkan perangkat dengan akun sama mengendalikan komputer ini",
-      "allowControlHint": "Setelah diaktifkan, perangkat lain yang masuk dengan akun yang sama bisa mengendalikan komputer ini tanpa konfirmasi tiap kali; di komputer ini akan muncul indikator kontrol jarak jauh, dan kamu bisa memutusnya kapan saja.",
+      "allowControlHint": "Pengaturan ini disimpan di komputer ini dan tidak berubah saat kamu berganti akun. Jika diaktifkan, perangkat lain di akun saat ini bisa mengendalikan komputer ini tanpa konfirmasi tiap kali; di komputer ini akan muncul indikator kontrol jarak jauh, dan kamu bisa memutusnya kapan saja.",
       "keepAwake": "Jaga komputer tetap bangun",
       "linkStatus": {
         "stopped": "Tidak tersambung",
@@ -20028,6 +20028,7 @@
         "ghApiCall": "Panggil GitHub API"
       },
       "status": {
+        "resultUnknown": "Hasil tidak diketahui",
         "running": "Berjalan",
         "done": "Selesai",
         "failed": "Gagal"
@@ -24901,6 +24902,7 @@
       "qrExpired": "Kode QR kedaluwarsa. Mulai lagi.",
       "registrationFailed": "Gagal membuat. Coba lagi nanti.",
       "silentStopExhausted": "Model beberapa kali berturut-turut mengembalikan respons kosong, jadi kelanjutan otomatis dijeda. Klik “Lanjutkan” untuk melanjutkan tugas.",
+      "piToolResultUnknown": "Pi berhenti sebelum alat mengembalikan hasil. Hasil eksekusinya tidak diketahui.",
       "executionResultUnavailable": "Hasil eksekusi tidak bisa diambil, jadi penyambungan otomatis dihentikan. Minta asisten memeriksa hasil eksekusi yang sudah ada.",
       "malformedToolMarkup": "Model mengembalikan panggilan alat yang formatnya salah, jadi tidak ada alat yang dijalankan pada giliran ini. Kirim ulang pesan Anda untuk mencoba lagi.",
       "worktreeReservationConflict": "File atau folder tambahan menghalangi checkout. Semuanya tetap tersimpan. Hanya jika ruang kerja tugas ini masih menunggu checkout, periksa juga item tersembunyi di komputer yang menjalankan tugas. Biarkan .git di tempatnya, pindahkan hanya item yang dipastikan tambahan, lalu coba lagi.",

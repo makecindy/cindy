@@ -13,6 +13,7 @@ import { createPluginBackgroundTaskHandlers } from '../../../desktop/src/main/ma
 import { deliverPluginRead, isAccountScopedPluginRead } from '../../../desktop/src/main/plugin-usage/historyDelivery.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { createSetSessionHidden } from '../../../desktop/src/main/localDb/ipc/sessionHiddenCore.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
@@ -196,4 +197,133 @@ test('native background task list preserves instance ownership across SQL, runti
   const withoutRegistry = snapshot();
   await list('demo').catch(error => assert.match(String(error), /NOT_FOUND/));
   assert.deepEqual(snapshot(), withoutRegistry);
+});
+
+test('native background task reveal enforces trusted window, write admission, owner scope, and plugin ownership', async context => {
+  const revealEntry = findHostIpcEntry('ghosts:background-tasks:reveal');
+  assert.ok(revealEntry, 'ghosts:background-tasks:reveal contract entry is required');
+  const t = lifoCleanup(context);
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'background-tasks-reveal-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const manager = createHostGhostManager({ userDataDir: profile, ownerId: 'A' });
+  t.after(() => manager.disposeNotificationIndex());
+  const archive = await writeTestCindyPackage(path.join(profile, 'demo.cindy'), {
+    schemaVersion: 3, id: 'demo', name: 'Demo', version: '1.0.0', kind: 'chip', entry: 'main.js',
+    minCindyVersion: '0.1.122-beta', tools: [{ name: 'ping', description: 'Ping' }],
+  }, { 'main.js': 'export {}' });
+  async function install(namespace: string) {
+    const installed = await manager.install(archive, { namespace });
+    assert.ok('ghost' in installed);
+    return installedGhostStoragePart(installed.ghost);
+  }
+  const first = await install('one'), second = await install('two');
+  const db = new Database(path.join(profile, 'account.sqlite'));
+  t.after(() => db.close());
+  db.pragma('journal_mode=WAL');
+  db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT,status TEXT,source TEXT,hidden_at INTEGER,updated_at INTEGER);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY,plugin_id TEXT,operation TEXT,payload TEXT);
+    INSERT INTO sessions VALUES ('z','Active','active','plugin',1,3),('a','Archived','archived','plugin',1,3),
+      ('deleted','Deleted','deleted','plugin',1,4),('other','Other','active','plugin',1,1),
+      ('user-hidden','User Hidden','active','user',1,4),('revoked','Revoked','active','plugin',1,4);`);
+  const receipt = db.prepare("INSERT INTO plugin_task_requests VALUES(?,?,'create',?)");
+  for (const id of ['z', 'a', 'deleted', 'other', 'revoked']) {
+    receipt.run(id, id === 'other' ? second : first, id === 'revoked' ? '{"ownershipRevoked":true}' : '{}');
+  }
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  setCurrentDbClient(client, 'A');
+  t.after(() => clearCurrentDbClient(client));
+  let owner = { dataOwnerId: 'A', ownerGeneration: 1, canEnterApp: true };
+  let writable = true;
+  const assertWritable = () => { if (!writable) throw new Error('[PRECONDITION_FAILED] Writes are paused'); };
+  const revealed: Array<{ sessionId: string; hidden: boolean; status: string }> = [];
+  const setSessionHidden = createSetSessionHidden((sessionId, hidden, _time, status) => {
+    revealed.push({ sessionId, hidden, status });
+  });
+  const runtime = {
+    current: () => true, ownerId: 'A', manager,
+    assertPluginAvailable() {},
+    isAvailableForSessionReadOnly: () => true,
+    availableGhostsReadOnly: ({ roster }: { roster: InstalledGhost[] }) => roster,
+    setSessionHidden,
+  } as unknown as NonNullable<ReturnType<HostGhostsIpcServiceDeps['getPlugins']>>;
+  const maker = { getSession: () => undefined };
+  const service = createHostGhostsIpcService({
+    getPlugins: () => runtime, getMaker: () => maker, getOwnerId: () => owner.dataOwnerId,
+    isOwnerCurrent: stamp => stamp.ownerGeneration === owner.ownerGeneration && stamp.dataOwnerId === owner.dataOwnerId,
+    isOwnerBoundaryPending: () => false, getProvisionIdentity: () => null, getBuiltinGhostsDir: () => profile,
+    getAuxiliaryModelLabel: () => null, assertWritable, publishPush: assert.fail, async validateTaskConfig() { assert.fail(); },
+  });
+  t.after(() => service.dispose());
+  const token = 'fixture-token', instanceId = 'fixture-host';
+  const route = createHostIpcRoute({
+    entries: HOST_IPC_FAMILIES.ghosts, instanceId, bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    unsupported: ['ghosts:task-archive-status'], readOwnerStamp: () => owner, assertWritable,
+    captureReplyScope: () => () => true,
+  });
+  const headers = { [HOST_INSTANCE_HEADER]: instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(revealEntry) };
+  const isHidden = (id: string) =>
+    (db.prepare('SELECT hidden_at FROM sessions WHERE id = ?').get(id) as { hidden_at: number | null }).hidden_at !== null;
+  for (const [caller, trustedNativeClient] of [['device-link:peer', true], ['local-api:web', false]] as const) {
+    const denied = await route.handle({
+      channel: revealEntry.channel, caller, headers, body: { args: [first, 'z'], owner }, trustedNativeClient,
+    });
+    assert.equal(denied.status, 403);
+  }
+  assert.equal(isHidden('z'), true);
+  assert.deepEqual(revealed, []);
+  const wrongOwner = await route.handle({
+    channel: revealEntry.channel, caller: 'local-api:desktop', headers,
+    body: { args: [first, 'z'], owner: { dataOwnerId: 'B', ownerGeneration: 1 } }, trustedNativeClient: true,
+  });
+  assert.equal(wrongOwner.status, 409);
+  assert.equal(isHidden('z'), true);
+  writable = false;
+  const blocked = await route.handle({
+    channel: revealEntry.channel, caller: 'local-api:desktop', headers,
+    body: { args: [first, 'z'], owner }, trustedNativeClient: true,
+  });
+  assert.notEqual(blocked.status, 200);
+  assert.equal(isHidden('z'), true);
+  writable = true;
+  const server = createHostServer({ token, instanceId, getAuthState: () => owner, isOwnerReady: () => true, probe: () => ({}), ipcRoute: route });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+  const proxy = createHostIpcProxy({
+    token, instanceId, baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
+    readOwner: () => owner, applyAuthState() {}, fetch,
+  });
+  type Handler = Parameters<Parameters<typeof registerHostIpcProxies>[0]['ipcMain']['handle']>[1];
+  let handler!: Handler;
+  const sender = new EventEmitter();
+  const event = { sender } as unknown as Parameters<Handler>[0];
+  registerHostIpcProxies({
+    entries: [revealEntry], proxy, ipcMain: { removeHandler() {}, handle(_, fn) { handler = fn; } },
+    admit: {
+      'trusted-app-renderer': e => assert.equal(e, event, 'untrusted frame'),
+      'trusted-main-window-main-frame': () => assert.fail(),
+      'trusted-main-shell-renderer': () => assert.fail(),
+    },
+    invoke: (_, channel, args, document) => proxy.invoke(channel, args, document),
+  });
+  await assert.rejects(async () => handler({} as typeof event, first, 'z'), /untrusted frame/);
+  assert.equal(isHidden('z'), true);
+  for (const foreignId of ['other', 'user-hidden', 'revoked', 'deleted']) {
+    assert.deepEqual(await handler(event, first, foreignId), { ok: true });
+    assert.equal(isHidden(foreignId), true);
+  }
+  assert.deepEqual(revealed, []);
+  await assert.rejects(async () => handler(event, 'demo', 'z'), /NOT_FOUND/);
+  await assert.rejects(async () => handler(event, 'missing', 'z'), /NOT_FOUND/);
+  assert.deepEqual(await handler(event, first, 'z'), { ok: true });
+  assert.equal(isHidden('z'), false);
+  assert.deepEqual(revealed, [{ sessionId: 'z', hidden: false, status: 'active' }]);
+  assert.deepEqual(await handler(event, first, 'a'), { ok: true });
+  assert.equal(isHidden('a'), false);
+  assert.deepEqual(revealed, [
+    { sessionId: 'z', hidden: false, status: 'active' },
+    { sessionId: 'a', hidden: false, status: 'archived' },
+  ]);
+  const remaining = await service.listBackgroundTasks(first, { owner });
+  assert.deepEqual(remaining, { items: [] });
 });
