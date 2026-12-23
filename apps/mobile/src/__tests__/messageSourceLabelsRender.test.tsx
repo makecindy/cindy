@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { WallpaperContext, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { palettes, type ThemeMode } from '@/theme/tokens';
-import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
+import { act, createElement, useContext, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
 import { MessageHistoryActive, MessageHistoryPositioning as LongReplyHistoryPositioning } from "@/session/messageHistoryActivity";
+import { MessageListKeepKeyboardContext } from '@/session/messageListReveal';
 import { getMobileMessageWebViewMetrics, resetMobileMessageWebViewMetrics } from "@/session/mobileMessageWebViewMetrics";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock('react-native-reanimated', async () => ({
@@ -56,6 +57,7 @@ import { MessageListVisibilityContext, type MessageListVisibility } from '@/sess
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 const viewportHarness = vi.hoisted(() => ({
   list: null as any,
+  scrollToOffset: vi.fn(),
   contentLength: undefined as number | undefined,
   visibility: null as MessageListVisibility | null,
   bottom: 800,
@@ -191,7 +193,7 @@ vi.mock("@legendapp/list/react-native", () => ({
     useImperativeHandle(ref, () => ({
       getNativeScrollRef: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: viewportHarness.bottom }) }),
       scrollToEnd() {},
-      scrollToOffset() {},
+      scrollToOffset: viewportHarness.scrollToOffset,
       scrollToIndex() {},
       getState() {
         const { contentLength, bottom } = viewportHarness;
@@ -331,10 +333,22 @@ vi.mock("@/components/AppText", async () => ({
 vi.mock("@/auth/AuthContext", () => ({
   useAuth: () => ({ accountGeneration: 1 }),
 }));
-vi.mock("@/session/usePluginResultCard", () => ({
-  usePluginResultCard: () => ({}),
-  useSessionPluginResource: () => ({ title: "Art" }),
-}));
+const pluginCardHarness = vi.hoisted(() => {
+  let value: Record<string, unknown> = {};
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    set: (next: Record<string, unknown>) => { value = next; for (const listener of [...listeners]) listener(); },
+  };
+});
+vi.mock("@/session/usePluginResultCard", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    usePluginResultCard: () => useSyncExternalStore(pluginCardHarness.subscribe, pluginCardHarness.get, pluginCardHarness.get),
+    useSessionPluginResource: () => ({ title: "Art" }),
+  };
+});
 vi.mock("@/session/remoteMediaDiskCacheExpo", () => ({
   downloadRemoteMediaShareTemp: vi.fn(),
 }));
@@ -357,7 +371,15 @@ vi.mock("@/session/ImageLightbox", () => ({
     <div data-testid="imageLightbox" data-url={initialUrl} />
   ),
 }));
-vi.mock("@/session/McpAppCard", () => ({ McpAppCard: () => null }));
+vi.mock('@/session/McpAppCard', () => ({
+  McpAppCard: ({ clientId }: { clientId: string }) => {
+    const keepKeyboard = useContext(MessageListKeepKeyboardContext);
+    const release = useRef<(() => void) | undefined>(undefined);
+    if (clientId !== 'detached-form') return null;
+    return <input data-testid="mock.inlineEditor" onFocus={() => { release.current = keepKeyboard?.(); }}
+      onBlur={() => { release.current?.(); release.current = undefined; }} />;
+  },
+}));
 vi.mock("expo-file-system", () => ({ Directory: class {}, File: class {}, Paths: {} }));
 vi.mock("@/session/mediaPlayerWebView", () => ({
   RemoteMediaPlayerWebView: () => null,
@@ -408,8 +430,13 @@ vi.mock("@/session/messageActions", async (original) => ({
 
 import { i18n } from "@/i18n";
 import { ReadingScaleContext } from "@/theme/ReadingScaleContext";
-import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
+import { expandGhostCommand, splitGhostDirective } from "@cindy/maker-shared/ghost-command";
+import { createMobileMakerTransport, type RemoteInvoke } from "@/device-link/mobileMakerTransport";
+import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadModal, MessageRenderer, type MobileMessageEditDraft } from "@/session/MessageRenderer";
 import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
+import { composerDocumentProjectedText, serializeComposerDocument } from "@/session/composerDocument";
+import { buildQueuedMessageForEngine } from "@/session/inputProjection";
+import { buildMessageEditAttachments } from "@/session/messageEdit";
 import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { clearAttachmentIntrinsicSizes } from "@/session/attachmentIntrinsicSizeCache";
@@ -430,7 +457,7 @@ import { remoteSessionStore, useRemoteSessionMessages } from "@/session/remoteSe
 import { messageReadingPosition } from "@/session/messageReadingPosition";
 import { currentMyQuestion, deriveMyQuestions } from "@/session/myQuestions";
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
-import type { RemoteMessage } from "@/session/types";
+import type { RemoteMessage, RemoteSession } from "@/session/types";
 
 const msg = (
   id: string,
@@ -478,6 +505,36 @@ function mount(messages: RemoteMessage[], props: Record<string, unknown> = {}) {
 
 beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
+});
+
+it("keeps the plugin card retry button visible but inert while the host is offline and re-enables it in place", () => {
+  const tool = { ...msg("card-call", { toolName: "mcp__cindy__ghost_call", toolUseId: "card-call" }, null), role: "tool_use" as const };
+  const result = { ...msg("card-result", { xdt_card_id: "card-root" }, null), role: "tool_result" as const, toolUseId: "card-call" };
+  const retry = vi.fn();
+  const cardState = (offline: boolean) => ({ blocks: [{ id: "text", primitive: "markdown", fallbackMarkdown: "Parent card" }], error: true, offline, retry });
+  let mounted: ReturnType<typeof mount> | undefined;
+  try {
+    pluginCardHarness.set(cardState(true));
+    mounted = mount([], { items: buildMobileMessageRenderItems([tool, result]) });
+    const card = () => mounted!.host.querySelector<HTMLElement>('[data-testid="message.pluginResultCard"]')!;
+    const button = () => card().querySelector<HTMLElement>(`[aria-label="${i18n.t("message.renderer.retryPreview")}"]`)!;
+    expect(card().textContent).toContain("Parent card");
+    expect(button().textContent).toBe(i18n.t("message.renderer.retryPreview"));
+    expect(button().getAttribute("aria-disabled")).toBe("true");
+    act(() => button().click());
+    expect(retry).not.toHaveBeenCalled();
+    const offlineCard = card();
+    const offlineButton = button();
+    act(() => pluginCardHarness.set(cardState(false)));
+    expect(card()).toBe(offlineCard);
+    expect(button()).toBe(offlineButton);
+    expect(button().hasAttribute("aria-disabled")).toBe(false);
+    act(() => button().click());
+    expect(retry).toHaveBeenCalledTimes(1);
+  } finally {
+    mounted?.unmount();
+    pluginCardHarness.set({});
+  }
 });
 
 it.each([
@@ -718,8 +775,8 @@ it('shows saved voice calls as independent disclosures in the companion timeline
   } finally { h.unmount(); }
 });
 
-function mountCollapsibleQuestion(answer = 'Received', streaming = false) {
-  const h = mount([msg('question', 'line\n'.repeat(20), null),
+function mountCollapsibleQuestion(answer = 'Received', streaming = false, question = 'line\n'.repeat(20)) {
+  const h = mount([msg('question', question, null),
     { ...msg('answer', answer, { turnCompleted: !streaming, isStreaming: streaming }), role: 'assistant' }],
   { isSessionStreaming: streaming });
   const list = () => viewportHarness.list;
@@ -727,19 +784,59 @@ function mountCollapsibleQuestion(answer = 'Received', streaming = false) {
   const event = (height: number, y: number) => ({ nativeEvent: {
     contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: 800 },
   } });
-  const layout = (height: number, index = 0) => {
+  const resize = (height: number, index = 0) => {
     viewportHarness.contentLength = height;
     act(() => list().onItemSizeChanged({ itemKey: list().data[index].key }));
     act(() => list().onContentSizeChange(400, height));
+  };
+  const layout = (height: number, index = 0) => {
+    resize(height, index);
     act(() => list().onScroll(event(height, 0)));
   };
   const toggle = () => act(() => h.host.querySelector<HTMLElement>('[data-testid="message.collapseToggle"]')!.click());
   act(() => list().onLayout({ nativeEvent: { layout: { height: 800 } } }));
-  return { host: h.host, list, jump, layout, toggle, event, unmount() {
+  return { host: h.host, list, jump, layout, resize, toggle, event, unmount() {
     viewportHarness.contentLength = undefined;
     h.unmount();
   } };
 }
+
+it.each(['plugin', 'long message', 'ordinary growth'] as const)(
+  'handles a disclosure resize from a short conversation: %s', kind => {
+    const plugin = kind === 'plugin';
+    const question = plugin ? expandGhostCommand('$art cat', [
+      { manifest: { id: 'art', name: 'Art', command: 'art' }, enabled: true },
+    ]) : undefined;
+    const h = mountCollapsibleQuestion('Received', false, question);
+    const toggle = (expanded: boolean) => {
+      if (!plugin) return h.toggle();
+      const label = i18n.t(expanded ? 'message.renderer.collapseRow' : 'message.renderer.expandRow', { label: 'Art' });
+      const button = [...h.host.querySelectorAll('div')].find(node => node.textContent === label)!;
+      act(() => button.click());
+      expect(h.host.textContent?.includes('ghost_call')).toBe(!expanded);
+    };
+    const scroll = viewportHarness.scrollToOffset;
+    try {
+      h.layout(800);
+      scroll.mockClear();
+      if (kind !== 'ordinary growth') {
+        toggle(false);
+        h.resize(2000);
+        expect(scroll).not.toHaveBeenCalled();
+        expect(h.jump()).not.toBeNull();
+        toggle(true);
+        h.resize(800);
+        expect(h.jump()).toBeNull();
+        expect(h.list().alignItemsAtEnd).toBe(true);
+      }
+      h.resize(2000, 1);
+      expect(scroll).toHaveBeenCalledWith({ animated: false, offset: 1200 });
+    } finally {
+      h.unmount();
+      scroll.mockClear();
+    }
+  },
+);
 
 it.each([800, 801, 1100])('keeps the reply reachable after repeated question toggles at measured height %i', async expandedHeight => {
   vi.mocked(copyMessageText).mockResolvedValue('copied' as never);
@@ -1204,6 +1301,75 @@ describe("message delete entry", () => {
 });
 
 describe('completed message actions', () => {
+  it('folds the legacy directive and resends it once with the original file on an older host', async () => {
+    const text = '$art cat';
+    const history = expandGhostCommand(text, [
+      { manifest: { id: 'art', name: 'Art', command: 'art' }, enabled: true },
+    ]);
+    const file = { name: 'sketch.txt', path: '/project/sketch.txt' };
+    const content = JSON.stringify({ text: history, files: [file] });
+    const historicalMessage = msg('legacy', content, null);
+    const session: RemoteSession = {
+      id: 's', userId: 'owner', title: 'Task', workingDir: '/project', workspaceKind: 'project',
+      model: 'test-model', effort: '', permissionMode: 'ask', fastMode: false,
+      status: 'active', agentKind: 'codex', userSendAt: null,
+      createdAt: historicalMessage.createdAt, updatedAt: historicalMessage.createdAt,
+    };
+    const onEditMessage = vi.fn<(clientId: string, draft: MobileMessageEditDraft) => void>();
+    vi.mocked(copyMessageText).mockResolvedValue('copied');
+    const h = mount([historicalMessage], { onEditMessage });
+    try {
+      const bubble = h.host.querySelector('[data-testid="message.userBubble"]')!;
+      expect(bubble.textContent).toContain(text);
+      expect(bubble.textContent).not.toContain('ghost_call');
+      const expandLabel = i18n.t('message.renderer.expandRow', { label: 'Art' });
+      const expand = [...bubble.querySelectorAll('div')].find((node) => node.textContent === expandLabel)!;
+      act(() => expand.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(bubble.textContent).toContain(splitGhostDirective(history)!.directive.raw);
+      act(() => expand.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(bubble.textContent).not.toContain('ghost_call');
+      expect(bubble.textContent).toContain(expandLabel);
+
+      const copy = h.host.querySelector('[data-testid="message.copyButton"]')!;
+      await act(async () => copy.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(copyMessageText).toHaveBeenCalledExactlyOnceWith(
+        text + '\n\n' + i18n.t('message.actions.attachmentsPrefix', { names: file.name }),
+      );
+
+      const edit = h.host.querySelector('[data-testid="message.editButton"]')!;
+      act(() => edit.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(onEditMessage).toHaveBeenCalledTimes(1);
+      const [, draft] = onEditMessage.mock.calls[0];
+      expect(composerDocumentProjectedText(draft.document)).toBe(history);
+
+      const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
+        if (channel === 'ghosts:composer-list') {
+          throw Object.assign(new Error('unsupported channel'), { code: 'CHANNEL_NOT_ALLOWED' });
+        }
+        return { accepted: true };
+      });
+      const maker = createMobileMakerTransport({ deviceId: 'old-host', invoke: invoke as RemoteInvoke });
+      const serialized = serializeComposerDocument(draft.document);
+      const queued = await buildQueuedMessageForEngine(maker, session, serialized.text,
+        new Date(historicalMessage.createdAt), 'resend', {
+          attachments: buildMessageEditAttachments(draft.attachments, 'message-edit:legacy'),
+        });
+      await maker.input.enqueue(session.id, queued);
+
+      expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:input:enqueue']);
+      expect(invoke.mock.calls[0][2][1]).toMatchObject({
+        text: history,
+        files: [expect.objectContaining(file)],
+      });
+      expect(JSON.parse(queued.persistedContent)).toMatchObject({ text: history, files: [file] });
+      expect(splitGhostDirective(queued.text)?.body).toBe(text);
+      expect(historicalMessage.content).toBe(content);
+    } finally {
+      vi.mocked(copyMessageText).mockReset();
+      h.unmount();
+    }
+  });
+
   it('omits user controls on user-kind system cards and incomplete assistant rows', () => {
     const props = { onForkMessage: vi.fn(), onPreviewRewind: vi.fn(),
       onDeleteMessage: vi.fn(), onCopyMessageLink: vi.fn(), onAddMessageToComposer: vi.fn() };
@@ -1634,6 +1800,22 @@ describe("message body selection actions", () => {
       expect(mainDraft).toEqual(["existing draft", "春风"]);
     } finally { h.unmount(); }
   });
+});
+
+it.each([
+  ['styled quote', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n尾文', '词0', '词10'],
+  ['short paragraphs', ['> 引用', ...Array.from({ length: 12 }, (_, i) => '段落' + (i + 1))].join('\n\n'), '段落11', '段落12'],
+])('renders the selected endpoints of the Android %s in one selectable text view', (_name, source, start, end) => {
+  const originalPlatform = Platform.OS;
+  Platform.OS = 'android';
+  const h = mount([{ ...msg('compact-quote', source, { turnCompleted: true }), role: 'assistant' }]);
+  try {
+    const spans = h.host.querySelectorAll('[data-testid="message.markdownTextRun"][data-selectable="true"]');
+    expect(Array.from(spans).some(node => node.textContent?.includes(start) && node.textContent.includes(end))).toBe(true);
+  } finally {
+    h.unmount();
+    Platform.OS = originalPlatform;
+  }
 });
 
 describe("table-heavy assistant replies", () => {
@@ -2889,5 +3071,59 @@ it('stops active read-aloud for a message when its action bar hides during strea
   } finally {
     act(() => root.unmount());
     host.remove();
+  }
+});
+
+it('hides the return to live history while an inline editor holds the keyboard', () => {
+  const h = mount([{
+    ...msg('detached-form', '', { mcpApp: true }), role: 'assistant',
+    content: { mcpApp: {
+      version: 1, serverId: 'example', serverRevision: 'revision', resourceUri: 'ui://example/app',
+      tool: { name: 'draft', title: 'Form', inputSchema: { type: 'object' } }, arguments: {}, result: { content: [] },
+    } },
+  }], { detachedReading: true });
+  const latest = () => h.host.querySelector('[data-testid="message.jumpToLatestButton"]');
+  try {
+    const editor = h.host.querySelector('[data-testid="mock.inlineEditor"]');
+    expect(editor).not.toBeNull();
+    expect(latest()).not.toBeNull();
+    act(() => editor?.dispatchEvent(new FocusEvent('focusin', { bubbles: true })));
+    expect(latest()).toBeNull();
+    act(() => editor?.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    expect(latest()).not.toBeNull();
+  } finally { h.unmount(); }
+});
+
+it('offers a return to live history in the detached window and preserves the live bookmark', () => {
+  const bookmark = messageReadingPosition('detached-test', 'detached-session');
+  const saved = { atEnd: false, anchor: { key: 'live-question', viewportOffset: -20 } };
+  bookmark.write(saved);
+  const onExitDetachedReading = vi.fn();
+  const detachedReadingPosition = { read: () => undefined, write: vi.fn(), isHydrating: () => false };
+  viewportHarness.contentLength = 900;
+  const rows = ['first', 'middle', 'last'].map(id => msg(id, id, null));
+  const h = mount(rows, {
+    detachedReading: true, detachedReadingPosition, onExitDetachedReading,
+    remoteDeviceId: 'detached-test', scrollResetKey: 'detached-session',
+  });
+  const event = (y: number) => ({ nativeEvent: {
+    contentOffset: { y }, contentSize: { height: 900 }, layoutMeasurement: { height: 240 },
+  } });
+  try {
+    const button = h.host.querySelector<HTMLElement>('[data-testid="message.jumpToLatestButton"]');
+    expect(button).not.toBeNull();
+    act(() => {
+      const list = viewportHarness.list;
+      list.onScrollBeginDrag(event(410));
+      list.onScroll(event(320));
+      list.onScrollEndDrag(event(320));
+    });
+    expect(detachedReadingPosition.write).toHaveBeenCalled();
+    act(() => button?.click());
+    expect(onExitDetachedReading).toHaveBeenCalledOnce();
+    expect(bookmark.read()).toBe(saved);
+  } finally {
+    h.unmount();
+    viewportHarness.contentLength = undefined;
   }
 });

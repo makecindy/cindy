@@ -16,12 +16,14 @@ import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
 import { effectiveBotLanePermissionMode, groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
 import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { compactToolCardResult } from '../../../../shared/toolResultPersistCap.js';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
 import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.js';
 import { commitGoalEdit } from '../../../goal-host/goalEditCore.js';
 import { runGoalEditTransaction, type GoalEditArgs } from './goalEditTx.js';
 import { runTaskTagsTransaction } from './taskTagsTx.js';
+import { insertTaskImageRefs } from './taskImageRefsCore.js';
 import { botsPruneEmptyLegacyRoutineHistory } from './botLegacyRoutineHistoryTx.js';
 import { recordMediaSpend } from './mediaSpendTx.js';
 import { planGatewayVideoSettlementWrite } from '../../../usage/gatewayVideoSettlementRecord.js';
@@ -253,7 +255,7 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return { changed: result.changes > 0 };
     }
     case 'bots.deleteProfile':
-      return botsDeleteProfile(db, txArgs);
+      return botsDeleteProfile(db, txArgs, assertCommit);
     case 'bots.prepareProfileDeletion':
       expectString(asRecord(txArgs, 'args').botId, 'botId');
       return undefined;
@@ -1895,6 +1897,7 @@ function detachSharedHistoryForProfileDeletion(db: Database.Database, botId: str
 function botsDeleteProfile(
   db: Database.Database,
   args: unknown,
+  assertCommit?: () => void,
 ): {
   sessionIds: string[];
   status: 'archived' | 'deleted';
@@ -1917,7 +1920,8 @@ function botsDeleteProfile(
   const oldProjectDir = typeof p.oldProjectDir === 'string' && p.oldProjectDir.trim() ? p.oldProjectDir : undefined;
   const retainedProjectDir = typeof p.retainedProjectDir === 'string' && p.retainedProjectDir.trim() ? p.retainedProjectDir : undefined;
   const status: 'archived' | 'deleted' = keepTaskHistory ? 'archived' : 'deleted';
-  return db.transaction(() => {
+  const transaction = db.transaction(() => {
+    assertCommit?.();
     const profile = db.prepare('SELECT status FROM bot_profiles WHERE id = ?').get(botId) as
       { status: string }
       | undefined;
@@ -2045,8 +2049,9 @@ function botsDeleteProfile(
       db.prepare("DELETE FROM media_refs WHERE ref_kind = 'bot-avatar' AND ref_id = ?")
         .run(botId);
     }
-    const deleted = db.prepare("DELETE FROM bot_profiles WHERE id = ? AND status = 'archived'")
-      .run(botId);
+    const removeProfile = db.prepare("DELETE FROM bot_profiles WHERE id = ? AND status = 'archived'");
+    assertCommit?.();
+    const deleted = removeProfile.run(botId);
     if (deleted.changes !== 1) throw Object.assign(
       new Error('Bot 生命周期已被另一处操作更新'),
       { code: 'PRECONDITION_FAILED' },
@@ -2064,7 +2069,8 @@ function botsDeleteProfile(
       .map((id) => stateById.get(id))
       .filter((row): row is { id: string; status: 'archived' | 'deleted'; source: string } => Boolean(row));
     return { sessionIds: changed, status, sessionStates };
-  })();
+  });
+  return assertCommit ? transaction.immediate() : transaction();
 }
 
 function skillUsageApplyMutation(db: Database.Database, args: unknown): void {
@@ -2439,12 +2445,17 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
         .changes;
     }
     if (changes > 0 && (!payload.publication || payload.publication === 'publish' || payload.publication === 'rollback')) {
+      const rollback = payload.publication === 'rollback';
       if (role === 'user' || role === 'assistant') {
-        db.prepare(
-          'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+        db.prepare(rollback
+          ? 'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?'
+          : 'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = list_message_count + 1 WHERE id = ?',
         ).run(sessionId);
       } else {
-        db.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);
+        db.prepare(rollback
+          ? 'UPDATE sessions SET list_message_count = NULL WHERE id = ?'
+          : 'UPDATE sessions SET list_message_count = list_message_count + 1 WHERE id = ?',
+        ).run(sessionId);
       }
     }
     return { changes };
@@ -2516,7 +2527,13 @@ function messageLeaseMutate(db: Database.Database, args: unknown): { changes: nu
       });
     }
     if (changes > 0) {
-      db.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);
+      if (op === 'insert') {
+        db.prepare('UPDATE sessions SET list_message_count = list_message_count + ? WHERE id = ?').run(changes, sessionId);
+      } else {
+        db.prepare(
+          'UPDATE sessions SET list_message_count = CASE WHEN list_message_count >= ? THEN list_message_count - ? END WHERE id = ?',
+        ).run(changes, changes, sessionId);
+      }
     }
     return { changes };
   });
@@ -2787,7 +2804,7 @@ function messageDelete(
       }
     }
     const sessionResult = db.prepare(
-      'UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+      "UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL, im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END WHERE id = ?",
     ).run(updatedAt, sessionId);
     if (sessionResult.changes !== 1) {
       throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
@@ -3102,6 +3119,7 @@ function compactSessionToolResults(
     || payload.afterRowid !== undefined
     || payload.maxScanRows !== undefined
     || payload.maxCompactRows !== undefined
+    || payload.minBytes !== undefined
     || payload.skipMessageScan === true
     || payload.pruneSubagentTranscripts === true
     || payload.maxDeleteTranscriptRows !== undefined;
@@ -3117,11 +3135,13 @@ function compactSessionToolResults(
         afterRowid: payload.afterRowid === undefined ? 0 : expectNumber(payload.afterRowid, 'afterRowid'),
         maxScanRows: Math.max(1, Math.min(2_000, Math.floor(payload.maxScanRows === undefined ? 500 : expectNumber(payload.maxScanRows, 'maxScanRows')))),
         maxCompactRows: Math.max(1, Math.min(500, Math.floor(payload.maxCompactRows === undefined ? 100 : expectNumber(payload.maxCompactRows, 'maxCompactRows')))),
+        minBytes: payload.minBytes === undefined ? undefined : Math.max(0, Math.floor(expectNumber(payload.minBytes, 'minBytes'))),
         skipMessageScan: payload.skipMessageScan === true,
         pruneSubagentTranscripts: payload.pruneSubagentTranscripts === true,
         maxDeleteTranscriptRows: Math.max(1, Math.min(500, Math.floor(payload.maxDeleteTranscriptRows === undefined ? 200 : expectNumber(payload.maxDeleteTranscriptRows, 'maxDeleteTranscriptRows')))),
       },
       extractToolResultDiagnostics,
+      compactToolCardResult,
     );
   }
 
@@ -3612,7 +3632,8 @@ function sessionTreeRehydrate(
     db.prepare(
       `UPDATE sessions
           SET cleared_at = NULL, context_tokens = ?, context_window = ?, updated_at = ?,
-              list_preview = NULL, list_preview_role = NULL, list_message_count = NULL
+              list_preview = NULL, list_preview_role = NULL, list_message_count = NULL,
+              im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END
         WHERE id = ?`,
     ).run(contextTokens, contextWindow, now, sessionId);
     return hiddenClientIds;
@@ -4023,6 +4044,11 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
       expectNumber(rawSession.createdAt, 'session.createdAt'),
       expectNumber(rawSession.updatedAt, 'session.updatedAt'),
     );
+    if (rawSession.shareOriginId != null) {
+      runSessionImportTransaction(db, {
+        action: 'shareHandoff', sessionId, shareOriginId: rawSession.shareOriginId, now: rawSession.updatedAt,
+      });
+    }
     for (const rawMessage of rawMessages) {
       const m = asRecord(rawMessage, 'message');
       insertMessage.run(
@@ -4051,6 +4077,7 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
     }
     deleteDeletedSessionViewStates(db, replaceSessions.map(session => session.id));
     let messageCount = insertSessionWithMessages(session, messages);
+    if (payload.taskImages !== undefined) insertTaskImageRefs(db, expectString(session.id, 'session.id'), payload.taskImages as Parameters<typeof insertTaskImageRefs>[2]);
     if (orca) {
       const team = asRecord(orca.team, 'orca.team');
       db.prepare(

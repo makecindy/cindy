@@ -37,7 +37,7 @@ export interface ProviderGroupCommandPorts {
     'syncFastPolicy' | 'fastPolicyPending' | 'notifyShareCatalogChanged' | 'tapBroadcast'>> & {
       reshare: Required<NonNullable<Config['reshare']>>;
     };
-  accounts: Required<Pick<Accounts, 'probeAccount' | 'refreshAccountQuota' | 'rebalanceDecision' | 'rebalancePreference' | 'changed'>>;
+  accounts: Required<Pick<Accounts, 'probeAccount' | 'refreshAccountQuota' | 'rebalanceDecision' | 'rebalancePreference' | 'changed'>> & Pick<Accounts, 'withWriter'>;
   remote: Omit<Remote, 'captureDocument' | 'readOwner' | 'isProfileHeld' | 'holdGeneration' | 'sessionControl' | 'ownerKey' | 'isBoundaryPending'> &
     Required<Pick<Remote, 'captureRemoteAccess' | 'revocation' | 'onApprovalWatchRegistered' | 'forgetWatchedRequest'>> & {
       shareGuest: NonNullable<Remote['shareGuest']>;
@@ -106,6 +106,7 @@ export function createProviderGroupCommandCore(ports: ProviderGroupCommandPorts)
   const accountActions = createProviderGroupAccountActions({
     probeAccount: accounts.probeAccount, refreshAccountQuota: accounts.refreshAccountQuota, changed: accounts.changed,
     rebalanceDecision: accounts.rebalanceDecision, rebalancePreference: accounts.rebalancePreference,
+    ...(accounts.withWriter ? { withWriter: accounts.withWriter } : {}),
     profileDir: profile, lease: () => config.admission(), scope: ctx => grants.get(ctx) ?? null,
     isHeld: () => config.isHeldForDesktop(), holdGeneration: () => config.profileHoldGeneration(), assertWritable: assertWrite,
     listLocalAccounts: () => config.listLocalAccounts(), listGroups: groups.listProviderGroups, readGroup: groups.readProviderGroup,
@@ -191,5 +192,5 @@ export function createProviderGroupCommandCore(ports: ProviderGroupCommandPorts)
   }
   owners.add(slot);
   lifetime.addEventListener('abort', close, { once: true });
-  return { command, close };
+  return { command, close, captureShareRecovery: () => management.captureShareRecovery() };
 }

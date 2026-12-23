@@ -12,6 +12,7 @@ import {
 } from '../../shared/agentInputQueue.js';
 import type {
   ProviderGroupConfig,
+  ProviderGroupCoolingInfo,
   ProviderGroupMember,
   ProviderGroupMemberQuota,
   ProviderGroupRebalanceSuggestion,
@@ -289,7 +290,7 @@ function errorText(error: unknown): string {
 
 type SourcePick =
   | { kind: 'none' }
-  | { kind: 'unavailable'; usageLimit?: ProviderGroupUsageLimit; full?: true }
+  | { kind: 'unavailable'; usageLimit?: ProviderGroupUsageLimit; cooling?: ProviderGroupCoolingInfo; full?: true }
   | { kind: 'member'; member: ProviderGroupMember; label: string; labelOf(memberKey: string): string | undefined };
 
 interface RebalanceTarget {

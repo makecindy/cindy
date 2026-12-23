@@ -589,6 +589,7 @@ export async function clearContext(sessionId: string): Promise<void> {
       updatedAt: Date.now(),
       listPreview: null,
       listPreviewRole: null,
+      listMessageCount: null,
     })
     .where(eq(sessions.id, sessionId));
 }
@@ -630,10 +631,11 @@ export async function resetSessionToDefaults(
       updatedAt: Date.now(),
       listPreview: null,
       listPreviewRole: null,
+      listMessageCount: null,
     })
     .where(eq(sessions.id, sessionId));
   if (defaults.modelGroupStart) {
-    getModelGroupStartBridge()?.attach(sessionId, defaults.modelGroupStart, { freshExecution: true });
+    getModelGroupStartBridge()?.attach(sessionId, defaults.modelGroupStart, undefined, { freshExecution: true });
   }
   setSessionProvider(sessionId, defaults.providerId);
   if (laneWorkspace && (
@@ -658,6 +660,7 @@ export async function switchSessionWorkingDir(
       updatedAt: Date.now(),
       listPreview: null,
       listPreviewRole: null,
+      listMessageCount: null,
     })
     .where(eq(sessions.id, sessionId));
   readImRuntimePorts().sessionCreated(sessionId);

@@ -105,6 +105,7 @@ interface FileTreeStore {
   pendingEventPaths: Set<string>;
   eventFlushTimer: ReturnType<typeof setTimeout> | null;
   watcherOff: (() => void) | null;
+  watchReady: boolean;
   refCount: number;
   restoreGeneration: number;
   restoreQueue: DirectoryRestoreQueue | null;
@@ -155,11 +156,17 @@ subscribeDataOwnerGeneration(() => {
 
 export function hasFileTreeWatcher(workdir: string, remoteHostId: string | null, deviceId: string | null): boolean {
   for (const tree of stores.values()) {
-    if (tree.refCount > 0 && tree.workdir === workdir && tree.remoteHostId === remoteHostId && tree.deviceId === deviceId) {
+    if (tree.watchReady && tree.refCount > 0 && tree.workdir === workdir && tree.remoteHostId === remoteHostId && tree.deviceId === deviceId) {
       return true;
     }
   }
   return false;
+}
+
+function invalidateUnwatchedCache(store: FileTreeStore): void {
+  if (!hasFileTreeWatcher(store.workdir, store.remoteHostId, store.deviceId)) {
+    invalidateWorkdirCache(fileContentScope(store.workdir, store.remoteHostId, store.deviceId));
+  }
 }
 
 type AliasChange = { workdir: string; remoteHostId: string | null; deviceId: string | null; relPath: string };
@@ -343,6 +350,7 @@ function getOrCreateStore(opts: FileTreeStoreOptions): FileTreeStore {
     pendingEventPaths: new Set(),
     eventFlushTimer: null,
     watcherOff: null,
+    watchReady: false,
     refCount: 0,
     restoreGeneration: 0,
     restoreQueue: null,
@@ -773,6 +781,10 @@ async function initStore(store: FileTreeStore): Promise<void> {
       remoteHostId: store.remoteHostId,
       hideMetaFiles: store.hideMetaFiles,
       showIgnoredDirs: store.showIgnoredDirs,
+    }).then(() => {
+      if (stores.get(store.key) !== store) return;
+      invalidateUnwatchedCache(store);
+      store.watchReady = true;
     }).catch((err) => log.warn('startWatch failed', err));
 
     store.watcherOff = onFileTreeEventFor(store.deviceId, (event) => {
@@ -844,9 +856,7 @@ function disposeStore(store: FileTreeStore): void {
     remoteHostId: store.remoteHostId,
   }).catch(() => {});
   stores.delete(store.key);
-  if (!hasFileTreeWatcher(store.workdir, store.remoteHostId, store.deviceId)) {
-    invalidateWorkdirCache(fileContentScope(store.workdir, store.remoteHostId, store.deviceId));
-  }
+  invalidateUnwatchedCache(store);
 }
 
 function toggleFolder(store: FileTreeStore, relPath: string): void {

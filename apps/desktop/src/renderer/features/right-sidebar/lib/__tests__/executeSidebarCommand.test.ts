@@ -77,7 +77,7 @@ describe('executeSidebarCommand', () => {
   it('passes plugin preview reuse through the detached command executor', async () => {
     const pluginPreview = { instanceId: 'sim', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, reuseExisting: true as const };
     await executeSidebarCommand({ type: 'open-web-browser', sessionId: 's1', url: 'https://example.com/', pluginPreview });
-    expect(openPluginPreviewInSidebar).toHaveBeenCalledWith('s1', 'https://example.com/', pluginPreview, undefined);
+    expect(openPluginPreviewInSidebar).toHaveBeenCalledWith('s1', 'https://example.com/', pluginPreview, { forwarded: true });
   });
 
   it('keeps the detached receiver context live through remote preview delivery', async () => {

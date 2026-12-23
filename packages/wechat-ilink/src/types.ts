@@ -98,6 +98,7 @@ export interface WechatMediaRef {
   fileName?: string;
   byteLength?: number;
   encryptedByteLength?: number;
+  durationMs?: number;
   voiceEncoding?: number;
   transcript?: string;
   md5Hex?: string;
@@ -149,6 +150,7 @@ export interface WechatUploadRequest {
   bytes: Uint8Array | WechatUploadSource;
   fileName: string;
   kind: WechatMediaRef["kind"];
+  durationMs?: number;
 }
 
 export interface WechatUploadedMedia {

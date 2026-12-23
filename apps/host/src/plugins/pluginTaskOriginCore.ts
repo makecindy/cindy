@@ -36,7 +36,7 @@ export function dispatchPluginTaskOrigin<T>(origin: NativeTaskOrigin, dispatcher
 }
 
 type Pending = { origin: NativeTaskOrigin; lifetime: AbortSignal; check(): void };
-type Created = Pending & { receipt: PluginTaskReceipt; cold?: ColdPluginTask };
+type Created = Pending & { started?: () => boolean; receipt: PluginTaskReceipt; cold?: ColdPluginTask };
 
 export function createPluginTaskOrigins() {
   let active: AbortController | undefined;
@@ -71,7 +71,8 @@ export function createPluginTaskOrigins() {
     }, { once: true });
   }
 
-  function begin(plugin: string, callId: string, requestKey: string, current: (revision: string) => void) {
+  function begin(plugin: string, callId: string, requestKey: string, current: (revision: string) => void,
+    started?: () => boolean) {
     const pending = calls.get(callId);
     if (!pending || pending.origin.plugin !== plugin || !requestKey) return;
     calls.delete(callId);
@@ -97,6 +98,7 @@ export function createPluginTaskOrigins() {
       }
       const task = {
         receipt, cold, origin, lifetime,
+        started,
         check() {
           pending.check();
           current(origin.revision);
@@ -118,7 +120,10 @@ export function createPluginTaskOrigins() {
     tasks.delete(taskId);
     try {
       task.check();
-      task.cold?.assertCurrent();
+      if (task.started?.()) {
+        task.cold?.invalidate();
+        task.cold = undefined;
+      } else task.cold?.assertCurrent();
       return task;
     } catch (error) {
       task.cold?.invalidate();

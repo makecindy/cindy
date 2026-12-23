@@ -329,7 +329,7 @@ describe('syncUnderLock', () => {
     await sync().syncUnderLock('switched');
 
     expect((await rowOf('switched')).model).toBe(NEW.model);
-    expect(mocks.modelGroupAttach).toHaveBeenCalledWith('switched', 'tok-attach', { freshExecution: true });
+    expect(mocks.modelGroupAttach).toHaveBeenCalledWith('switched', 'tok-attach', undefined, { freshExecution: true });
   });
 
   it('Auto 被服务端挪到另一家 Cindy 来源、任务已跟过去时，仍算在跟随渠道默认', async () => {

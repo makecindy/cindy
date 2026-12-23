@@ -142,9 +142,9 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
     return read.status === 'record' && read.record.handoverId === handoverId && read.record.phase === 'returned';
   }
 
-  function handBack(handoverId: string, origin?: DocumentRegistration): Promise<HostRelayHandBackResult> {
+  function handBack(handoverId: string, origin: DocumentRegistration): Promise<HostRelayHandBackResult> {
     const owned = lease ?? starting;
-    if (owned && (owned.handoverId !== handoverId || (origin && !sameWindow(owned.registration, origin)))) {
+    if (owned && (owned.handoverId !== handoverId || !sameWindow(owned.registration, origin))) {
       return Promise.resolve({ status: 'not-found' });
     }
     return returnHandover(handoverId);

@@ -5,7 +5,25 @@ import UIKit.UIGestureRecognizerSubclass
 public final class CindyHoldToTalkModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyHoldToTalk")
-    Events("onPcmTranscript", "onPcmError", "onOverlayAction")
+    Events("onPcmTranscript", "onPcmError", "onOverlayAction", "onHoldInterruption")
+    Constant("holdInterruptionDiagnosticsSupported") {
+      if #available(iOS 18.0, *) { return true }
+      return false
+    }
+    OnStartObserving("onHoldInterruption") { [weak self] in
+      DispatchQueue.main.async { [weak self] in
+        guard #available(iOS 18.0, *) else { return }
+        HoldToTalkDriver.shared.onInterruption = { [weak self] fields in
+          self?.sendEvent("onHoldInterruption", fields)
+        }
+      }
+    }
+    OnStopObserving("onHoldInterruption") {
+      DispatchQueue.main.async {
+        guard #available(iOS 18.0, *) else { return }
+        HoldToTalkDriver.shared.onInterruption = nil
+      }
+    }
     Constant("supported") { () -> Bool in
       if #available(iOS 26.0, *) { return true }
       return false
@@ -19,6 +37,10 @@ public final class CindyHoldToTalkModule: Module {
       return false
     }
     Constant("tapOverlaySupported") { () -> Bool in
+      if #available(iOS 18.0, *) { return true }
+      return false
+    }
+    Constant("tapOverlayMinimizeSupported") { () -> Bool in
       if #available(iOS 18.0, *) { return true }
       return false
     }
@@ -74,7 +96,7 @@ public final class CindyHoldToTalkModule: Module {
         }
       }
     }
-    AsyncFunction("presentExternalTapOverlay") { [weak self] (sessionId: String, limitSeconds: Double, strings: HoldToTalkStrings, palette: HoldToTalkPalette) async -> Bool in
+    AsyncFunction("presentExternalTapOverlay") { [weak self] (sessionId: String, limitSeconds: Double, strings: HoldToTalkStrings, palette: HoldToTalkPalette, elapsedSeconds: Double?) async -> Bool in
       guard #available(iOS 18.0, *) else { return false }
       return await MainActor.run {
         let limit = limitSeconds > 0 ? limitSeconds : HoldToTalkLimit.configured
@@ -82,7 +104,8 @@ public final class CindyHoldToTalkModule: Module {
           sessionId: sessionId,
           limit: limit,
           strings: strings,
-          palette: palette
+          palette: palette,
+          elapsedSeconds: elapsedSeconds
         ) { [weak self] action in
           self?.sendEvent("onOverlayAction", action.payload(sessionId: sessionId))
         }
@@ -187,7 +210,9 @@ final class CindyHoldToTalkTarget: ExpoView {
   private func bind(to window: UIWindow?) {
     let next = window == nil ? nil : superview
     if press.view !== window {
-      if #available(iOS 18.0, *) { HoldToTalkDriver.shared.interrupt(owner: self) }
+      if #available(iOS 18.0, *) {
+        HoldToTalkDriver.shared.interrupt(owner: self, source: window == nil ? .windowDetached : .windowChanged)
+      }
       press.view?.removeGestureRecognizer(press)
       window?.addGestureRecognizer(press)
     }
@@ -240,6 +265,8 @@ final class CindyHoldToTalkTarget: ExpoView {
 
   fileprivate var hostView: UIView? { host }
 
+  var touchStartedAt: TimeInterval? { press.touchStartedAt }
+
   static func textInputsAreEmpty(in view: UIView) -> Bool {
     if let text = view as? UITextView, !text.text.isEmpty || text.markedTextRange != nil { return false }
     if let field = view as? UITextField, !(field.text ?? "").isEmpty || field.markedTextRange != nil { return false }
@@ -259,7 +286,7 @@ final class CindyHoldToTalkTarget: ExpoView {
     guard #available(iOS 18.0, *) else { return }
     let point = gesture.location(in: nil)
     if window == nil, gesture.state == .ended {
-      HoldToTalkDriver.shared.interrupt(owner: self)
+      HoldToTalkDriver.shared.interrupt(owner: self, source: .releaseWhileDetached)
       return
     }
     switch gesture.state {
@@ -268,7 +295,9 @@ final class CindyHoldToTalkTarget: ExpoView {
       _ = begin(tapMode: false)
     case .changed: HoldToTalkDriver.shared.move(owner: self, to: point)
     case .ended: HoldToTalkDriver.shared.release(owner: self, at: point)
-    case .cancelled, .failed: HoldToTalkDriver.shared.interrupt(owner: self)
+    case .cancelled:
+      HoldToTalkDriver.shared.interrupt(owner: self, source: gesture.touchCancelled ? .touchCancelled : .gestureCancelled)
+    case .failed: HoldToTalkDriver.shared.interrupt(owner: self, source: .gestureFailed)
     default: break
     }
   }
@@ -286,6 +315,7 @@ final class CindyHoldToTalkTarget: ExpoView {
       guard #available(iOS 18.0, *) else { return false }
       let limit = limitSeconds > 0 ? limitSeconds : HoldToTalkLimit.configured
       let sessionId = UUID().uuidString
+      let module = appContext?.moduleRegistry.get(moduleWithName: "CindyHoldToTalk") as? CindyHoldToTalkModule
       let started = HoldToTalkDriver.shared.beginExternal(
         owner: self,
         window: window,
@@ -294,11 +324,16 @@ final class CindyHoldToTalkTarget: ExpoView {
         strings: strings,
         palette: palette,
         sessionId: sessionId
-      ) { [weak self] action in
-        self?.onExternalAction(action.payload(sessionId: sessionId))
+      ) { [weak self, weak module] action in
+        let payload = action.payload(sessionId: sessionId)
+        module?.sendEvent("onOverlayAction", payload)
+        self?.onExternalAction(payload)
       }
       if started {
-        onHoldStart(["tapMode": tapMode, "sessionId": sessionId])
+        onHoldStart([
+          "tapMode": tapMode, "sessionId": sessionId,
+          "interruptionDiagnosticsActive": HoldToTalkDriver.shared.onInterruption != nil
+        ])
       }
       return started
     }
@@ -353,6 +388,8 @@ final class HoldToTalkGesture: UIGestureRecognizer {
   static let pressDuration: TimeInterval = 0.3
   var minimumDuration: TimeInterval = HoldToTalkGesture.pressDuration
   var allowableMovement: CGFloat = 24
+  private(set) var touchStartedAt: TimeInterval?
+  private(set) var touchCancelled = false
   private weak var finger: UITouch?
   private var origin: CGPoint = .zero
   private var timer: Timer?
@@ -364,6 +401,7 @@ final class HoldToTalkGesture: UIGestureRecognizer {
       return
     }
     finger = first
+    touchStartedAt = first.timestamp
     origin = first.location(in: nil)
     let timer = Timer(timeInterval: minimumDuration, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated {
@@ -403,7 +441,9 @@ final class HoldToTalkGesture: UIGestureRecognizer {
     guard let finger, touches.contains(finger) else { return }
     switch state {
     case .possible: state = .failed
-    case .began, .changed: state = .cancelled
+    case .began, .changed:
+      touchCancelled = true
+      state = .cancelled
     default: break
     }
   }
@@ -413,5 +453,7 @@ final class HoldToTalkGesture: UIGestureRecognizer {
     timer?.invalidate()
     timer = nil
     finger = nil
+    touchStartedAt = nil
+    touchCancelled = false
   }
 }

@@ -9,6 +9,10 @@ import { readWindowBehaviorSettings } from '../window-behavior-settings-store.js
 import { HOST_CLIENT_MODE_ARGUMENT } from '../../shared/windowSlashCommands.js';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../../shared/mcpAppRetentionFlag.js';
 import { mcpAppRetentionV2Enabled } from '../mcp-apps/retentionV2Flag.js';
+import {
+  createVoiceGlobalShortcutSupportedArgument,
+  supportsGlobalVoiceShortcut,
+} from '../../shared/voiceInputData.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { installExternalLinkGuards } from '../secondary-windows.js';
 import { installSelectionContextMenu } from '../selection-context-menu.js';
@@ -70,6 +74,9 @@ export function createSidebarHostWindow(options: SidebarHostWindowOptions): Brow
     webPreferences: {
       preload: path.join(__dirname, 'sidebarWindowPreload.js'),
       additionalArguments: [
+        createVoiceGlobalShortcutSupportedArgument(
+          supportsGlobalVoiceShortcut(process.platform, process.env),
+        ),
         ...(isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : []),
         ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
       ],

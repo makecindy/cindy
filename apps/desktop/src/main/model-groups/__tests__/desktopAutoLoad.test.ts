@@ -40,6 +40,7 @@ const host = vi.hoisted(() => ({
   providerGroupPick: vi.fn<ProviderGroupRouter['pick']>(),
   openAiGroup: null as ProviderGroupConfig | null,
   engines: [] as PluginEngineView[],
+  refreshModels: vi.fn<(id: string) => Promise<void> | undefined>(),
   quotaSources: [] as MenubarSubscriptionInput[],
   quotaRouting: null as QuotaRoutingSnapshot | null,
   quotaLatest: null as { builtAtMs: number; stale: boolean; input: { sources: MenubarSubscriptionInput[] }; routing?: QuotaRoutingSnapshot } | null,
@@ -101,6 +102,7 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
 vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({
   listPluginEngineViews: () => host.engines.map(({ reportedModelDetails: _details, ...rest }) => rest),
   listPluginEngineViewsWithDetails: () => host.engines,
+  refreshPluginEngineModelsForAdmission: host.refreshModels,
   onPluginEnginesChanged: () => {},
 }));
 vi.mock('../../maker-ipc/workerAgentLocations.js', () => ({
@@ -192,7 +194,7 @@ vi.mock('../../remote-agent/controller/deviceCatalog.js', () => ({
   }),
 }));
 vi.mock('../../remote-agent/controller/deviceCatalog.desktop.js', () => ({
-  readRemotePluginEngines: async (deviceId: string) => host.remotePluginEngines.get(deviceId) ?? [],
+  readRemotePluginEngines: vi.fn(async (deviceId: string) => host.remotePluginEngines.get(deviceId) ?? []),
 }));
 vi.mock('../../usage/ledgerCurrency.js', () => ({}));
 vi.mock('../autoUsageProfile.js', async importOriginal => ({
@@ -232,6 +234,7 @@ afterEach(() => {
   host.engines = [];
   host.pluginPoolSources.clear();
   host.pluginPoolReads = 0;
+  host.refreshModels.mockReset();
   host.quotaSources = [];
   host.quotaRouting = null;
   host.quotaLatest = null;
@@ -1034,6 +1037,45 @@ it('skips unflattened local plugin engines whose account pool has no usable acco
     outcome: 'routed',
     route: { agentKind: 'acp', providerId: pooledEngine.providerId, model: 'gemini-4-neon' },
   });
+});
+
+it('rechecks a partial ACP catalog before evaluating model group candidates and ignores a slow fallback', async () => {
+  const providerId = 'acp-plugin:dynamic:acp';
+  const engine: PluginEngineView = {
+    key: 'dynamic:acp', providerId, ghostId: 'dynamic', harnessId: 'acp', name: 'Dynamic',
+    availability: { state: 'available' }, models: [{ id: 'other', displayName: 'Other' }],
+    accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' }] },
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  const target = { agentKind: 'acp', providerId, model: 'extra' } as const;
+  const fallback = route.candidates[0];
+  const selection = { type: 'route', id: route.id } as const;
+  const extra = { id: 'extra', displayName: 'Extra' };
+  host.engines = [engine];
+  host.route = { ...route, strategy: 'order', candidates: [target, fallback] };
+  host.refreshModels.mockImplementationOnce(async () => {
+    host.engines = [{ ...engine, models: [...engine.models, extra] }];
+  });
+  expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: target });
+  host.refreshModels.mockImplementationOnce(async () => {
+    host.engines = [{ ...engine, defaultModelAllowed: false, disabledModels: [extra] }];
+  });
+  expect((await resolver.candidateFacts(host.route))[0].available).toBe(false);
+  host.route = { ...host.route, candidates: [fallback, target] };
+  host.refreshModels.mockReturnValueOnce(new Promise<void>(() => {}));
+  vi.useFakeTimers();
+  try {
+    expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: fallback });
+  } finally {
+    vi.useRealTimers();
+  }
+  const { readRemotePluginEngines } = await import('../../remote-agent/controller/deviceCatalog.desktop.js');
+  const agentDeviceId = 'remote-engine';
+  host.locations = [{ agentDeviceId }];
+  host.remotePluginEngines.set(agentDeviceId, [{ ...engine, models: [extra], remoteUse: { supported: true, enabled: true } }]);
+  host.route = { ...host.route, candidates: [{ ...target, agentDeviceId }] };
+  expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: { ...target, agentDeviceId } });
+  expect(readRemotePluginEngines).toHaveBeenCalledWith(agentDeviceId, { catalog: true, forAdmission: true });
 });
 
 it('does not let a slow tail cold ACP candidate block a ready primary, while still waiting when only slow cold ACP candidates can serve the route', async () => {

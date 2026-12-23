@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current';
@@ -91,6 +91,17 @@ export async function listGhostCardsBySession(
     })
     .from(ghostCards)
     .where(eq(ghostCards.sessionId, sessionId));
+}
+
+export async function listTaskShortcutCards(sessionId: string, db: GhostCardDb = defaultDb()) {
+  const recent = db.select({ callId: ghostCards.callId }).from(ghostCards)
+    .where(eq(ghostCards.sessionId, sessionId)).orderBy(desc(ghostCards.updatedAt)).limit(256);
+  return db.select({
+    callId: ghostCards.callId, ghostId: ghostCards.ghostId, sessionId: ghostCards.sessionId, html: ghostCards.html,
+  }).from(ghostCards).where(and(
+    inArray(ghostCards.callId, recent),
+    sql`instr(${ghostCards.html}, 'data-ghost-task-shortcut="') > 0`,
+  )).orderBy(desc(ghostCards.updatedAt), asc(ghostCards.callId)).limit(32);
 }
 
 export async function listTaskArchiveCards(sessionId: string, db: GhostCardDb = defaultDb()) {

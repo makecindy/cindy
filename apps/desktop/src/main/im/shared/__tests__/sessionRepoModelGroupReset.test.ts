@@ -88,6 +88,6 @@ describe('重置后的任务不继承上一轮执行留下的账号绑定', () =
       agentDeviceId: null,
       modelGroupStart: 'tok-reset',
     }, 'wechat');
-    expect(attach).toHaveBeenCalledWith('s-reset', 'tok-reset', { freshExecution: true });
+    expect(attach).toHaveBeenCalledWith('s-reset', 'tok-reset', undefined, { freshExecution: true });
   });
 });

@@ -115,8 +115,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   }
 
   interface EmptyRolloutSnapshot {
-    dev: number;
-    ino: number;
+    dev: bigint;
+    ino: bigint;
     mtimeMs: number;
     ctimeMs: number;
     birthtimeMs: number | null;
@@ -128,20 +128,20 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   function readEmptyRolloutSnapshot(filePath: string): EmptyRolloutSnapshot | null {
     try {
-      const before = fs.lstatSync(filePath);
-      if (!before.isFile() || before.size !== 0) return null;
-      const stat = fs.lstatSync(filePath);
+      const before = fs.lstatSync(filePath, { bigint: true });
+      if (!before.isFile() || before.size !== 0n) return null;
+      const stat = fs.lstatSync(filePath, { bigint: true });
       if (
         !stat.isFile()
-        || stat.size !== 0
+        || stat.size !== 0n
         || before.dev !== stat.dev
         || before.ino !== stat.ino
       ) return null;
       return {
         dev: stat.dev,
         ino: stat.ino,
-        mtimeMs: stat.mtimeMs,
-        ctimeMs: stat.ctimeMs,
+        mtimeMs: msFromNs(stat.mtimeNs),
+        ctimeMs: msFromNs(stat.ctimeNs),
         birthtimeMs: usableBirthtimeMs(stat),
       };
     } catch {
@@ -158,8 +158,19 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return Date.now() - latestIdentityTime >= EMPTY_ROLLOUT_RECOVERY_GRACE_MS;
   }
 
-  function usableBirthtimeMs(stat: fs.Stats): number | null {
-    return Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0 ? stat.birthtimeMs : null;
+  function msFromNs(ns: bigint): number {
+    let seconds = ns / 1_000_000_000n;
+    let nanoseconds = ns % 1_000_000_000n;
+    if (nanoseconds < 0n) {
+      seconds -= 1n;
+      nanoseconds += 1_000_000_000n;
+    }
+    return Number(seconds) * 1e3 + Number(nanoseconds) / 1e6;
+  }
+
+  function usableBirthtimeMs(stat: fs.BigIntStats): number | null {
+    const birthtimeMs = msFromNs(stat.birthtimeNs);
+    return Number.isFinite(birthtimeMs) && birthtimeMs > 0 ? birthtimeMs : null;
   }
 
   function emptyRolloutStillMatches(
@@ -177,20 +188,20 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   function readRegularEmptyRolloutSnapshot(filePath: string): EmptyRolloutSnapshot | null {
     try {
-      const before = fs.lstatSync(filePath);
-      if (!before.isFile() || before.size !== 0) return null;
-      const after = fs.lstatSync(filePath);
+      const before = fs.lstatSync(filePath, { bigint: true });
+      if (!before.isFile() || before.size !== 0n) return null;
+      const after = fs.lstatSync(filePath, { bigint: true });
       if (
         !after.isFile()
-        || after.size !== 0
+        || after.size !== 0n
         || before.dev !== after.dev
         || before.ino !== after.ino
       ) return null;
       return {
         dev: after.dev,
         ino: after.ino,
-        mtimeMs: after.mtimeMs,
-        ctimeMs: after.ctimeMs,
+        mtimeMs: msFromNs(after.mtimeNs),
+        ctimeMs: msFromNs(after.ctimeNs),
         birthtimeMs: usableBirthtimeMs(after),
       };
     } catch {
@@ -213,21 +224,21 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   function readNonEmptyRolloutSnapshot(filePath: string): NonEmptyRolloutSnapshot | null {
     try {
-      const before = fs.lstatSync(filePath);
-      if (!before.isFile() || before.size <= 0) return null;
-      const stat = fs.lstatSync(filePath);
+      const before = fs.lstatSync(filePath, { bigint: true });
+      if (!before.isFile() || before.size <= 0n) return null;
+      const stat = fs.lstatSync(filePath, { bigint: true });
       if (
         !stat.isFile()
-        || stat.size <= 0
+        || stat.size <= 0n
         || before.dev !== stat.dev
         || before.ino !== stat.ino
       ) return null;
       return {
         dev: stat.dev,
         ino: stat.ino,
-        size: stat.size,
-        mtimeMs: stat.mtimeMs,
-        ctimeMs: stat.ctimeMs,
+        size: Number(stat.size),
+        mtimeMs: msFromNs(stat.mtimeNs),
+        ctimeMs: msFromNs(stat.ctimeNs),
         birthtimeMs: usableBirthtimeMs(stat),
       };
     } catch {
@@ -295,17 +306,18 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
     let fd: number | null = null;
     try {
-      const before = fs.lstatSync(filePath);
-      if (!before.isFile() || before.size !== expected.length) return null;
+      const expectedSize = BigInt(expected.length);
+      const before = fs.lstatSync(filePath, { bigint: true });
+      if (!before.isFile() || before.size !== expectedSize) return null;
 
       const noFollow = typeof fs.constants.O_NOFOLLOW === 'number'
         ? fs.constants.O_NOFOLLOW
         : 0;
       fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow);
-      const opened = fs.fstatSync(fd);
+      const opened = fs.fstatSync(fd, { bigint: true });
       if (
         !opened.isFile()
-        || opened.size !== expected.length
+        || opened.size !== expectedSize
         || opened.dev !== before.dev
         || opened.ino !== before.ino
       ) return null;
@@ -321,7 +333,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
       if (fs.readSync(fd, chunk, 0, 1, null) !== 0) return null;
 
-      const after = fs.lstatSync(filePath);
+      const after = fs.lstatSync(filePath, { bigint: true });
       if (
         !after.isFile()
         || after.dev !== opened.dev
@@ -332,9 +344,9 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       return {
         dev: after.dev,
         ino: after.ino,
-        size: after.size,
-        mtimeMs: after.mtimeMs,
-        ctimeMs: after.ctimeMs,
+        size: Number(after.size),
+        mtimeMs: msFromNs(after.mtimeNs),
+        ctimeMs: msFromNs(after.ctimeNs),
         birthtimeMs: usableBirthtimeMs(after),
       };
     } catch {
@@ -1882,19 +1894,19 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   type PrivateRolloutPathState = 'missing' | 'empty-file' | 'non-empty-file' | 'unsafe';
 
   function readRegularRolloutPathState(candidate: string): PrivateRolloutPathState {
-    let before: fs.Stats;
+    let before: fs.BigIntStats;
     try {
-      before = fs.lstatSync(candidate);
+      before = fs.lstatSync(candidate, { bigint: true });
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unsafe';
     }
     if (!before.isFile()) return 'unsafe';
     try {
-      const after = fs.lstatSync(candidate);
+      const after = fs.lstatSync(candidate, { bigint: true });
       if (!after.isFile() || before.dev !== after.dev || before.ino !== after.ino) {
         return 'unsafe';
       }
-      return after.size > 0 ? 'non-empty-file' : 'empty-file';
+      return after.size > 0n ? 'non-empty-file' : 'empty-file';
     } catch {
       return 'unsafe';
     }
@@ -1911,11 +1923,11 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   function readPrivateRolloutPathState(targetHome: string, candidate: string): PrivateRolloutPathState {
     try {
-      const before = fs.lstatSync(candidate);
+      const before = fs.lstatSync(candidate, { bigint: true });
       if (!before.isFile() || !isPathInside(targetHome, candidate)) return 'unsafe';
-      const after = fs.lstatSync(candidate);
+      const after = fs.lstatSync(candidate, { bigint: true });
       if (!after.isFile() || before.dev !== after.dev || before.ino !== after.ino) return 'unsafe';
-      return after.size > 0 ? 'non-empty-file' : 'empty-file';
+      return after.size > 0n ? 'non-empty-file' : 'empty-file';
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unsafe';
     }
@@ -1923,8 +1935,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   function sameRegularFileIdentity(leftPath: string, rightPath: string): boolean {
     try {
-      const left = fs.lstatSync(leftPath);
-      const right = fs.lstatSync(rightPath);
+      const left = fs.lstatSync(leftPath, { bigint: true });
+      const right = fs.lstatSync(rightPath, { bigint: true });
       return left.isFile()
         && right.isFile()
         && left.dev === right.dev
@@ -1939,7 +1951,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     expected: EmptyRolloutSnapshot,
   ): boolean {
     try {
-      const current = fs.lstatSync(filePath);
+      const current = fs.lstatSync(filePath, { bigint: true });
       return current.isFile()
         && current.dev === expected.dev
         && current.ino === expected.ino;
@@ -2234,14 +2246,14 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       threadIdFromRolloutPath(rolloutPath) !== threadId
     ) return null;
     try {
-      const stateDb = fs.lstatSync(stateDbPath);
-      const rollout = fs.lstatSync(rolloutPath);
+      const stateDb = fs.lstatSync(stateDbPath, { bigint: true });
+      const rollout = fs.lstatSync(rolloutPath, { bigint: true });
       if (!stateDb.isFile() || !rollout.isFile()) return null;
       return async () => {
         let db: Database.Database | null = null;
         try {
-          const currentDb = fs.lstatSync(stateDbPath);
-          const currentRollout = fs.lstatSync(rolloutPath);
+          const currentDb = fs.lstatSync(stateDbPath, { bigint: true });
+          const currentRollout = fs.lstatSync(rolloutPath, { bigint: true });
           if (
             !currentDb.isFile() || currentDb.dev !== stateDb.dev || currentDb.ino !== stateDb.ino ||
             !currentRollout.isFile() || currentRollout.dev !== rollout.dev || currentRollout.ino !== rollout.ino
@@ -2936,16 +2948,16 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   ): boolean {
     if (!isPathInside(targetHome, candidatePath)) return false;
     try {
-      const before = fs.lstatSync(candidatePath);
+      const before = fs.lstatSync(candidatePath, { bigint: true });
       if (
         !before.isFile()
-        || before.size <= 0
+        || before.size <= 0n
         || before.dev !== publication.snapshot.dev
         || before.ino !== publication.snapshot.ino
       ) return false;
-      const after = fs.lstatSync(candidatePath);
+      const after = fs.lstatSync(candidatePath, { bigint: true });
       return after.isFile()
-        && after.size > 0
+        && after.size > 0n
         && after.dev === before.dev
         && after.ino === before.ino
         && isPathInside(targetHome, candidatePath);
