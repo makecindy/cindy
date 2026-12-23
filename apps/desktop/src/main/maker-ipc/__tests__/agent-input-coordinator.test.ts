@@ -24256,7 +24256,6 @@ describe('usage-limit wait (ordinary tasks)', () => {
     h.coordinator.enqueue(sid, makeItem('automatic', 'scheduled work', {
       origin: { kind: 'scheduler', scheduleId: 'sch', scheduleName: 'Check', runId: 'run' },
     }));
-    // Channel turns have no direct receipt, so queued automatic work does not claim them.
     expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(true);
     h.coordinator.enqueue(sid, makeItem('typed', 'new instruction'));
     expect(h.coordinator.isUnclaimedRemoteTurn(sid)).toBe(false);

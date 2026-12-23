@@ -9974,11 +9974,14 @@ export class AgentInputCoordinator {
     const state = this.states.get(sessionId);
     if (state?.activeTurn || hasPendingUserInput(state)
       || state?.queueInteractionLocks.includes('execution-pause')) return false;
-    // A remembered direct input is recovered by onTurnEvent, which needs an idle queue; without that it would
-    // be dropped, so leave the run to manual recovery. Channel turns (no receipt) are recovered by the hook runner.
+    return !this.rememberedDirectInputNeedsIdleQueue(sessionId, state);
+  }
+
+  private rememberedDirectInputNeedsIdleQueue(sessionId: string, state: SessionInputState | undefined): boolean {
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
-    const directOwned = Boolean(runtime && this.directInputReceipts.has(runtime));
-    return !(directOwned && (state?.pendingQueue.length || state?.recovery || state?.queuePaused || state?.queueAbortPending));
+    const hasRememberedDirectInput = Boolean(runtime && this.directInputReceipts.has(runtime));
+    return hasRememberedDirectInput
+      && Boolean(state?.pendingQueue.length || state?.recovery || state?.queuePaused || state?.queueAbortPending);
   }
 
   remoteReadSchedulerOrigin(sessionId: string, owner: SuppressedTurnErrorOwner): AgentInputQueuedMessage['origin'] {
