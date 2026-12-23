@@ -598,7 +598,7 @@ export function WorktreeBranchSheet({
           <Section>
             <ComposerNativeRow
               modifiers={ROW_INSETS}
-              title={t('session.new.worktreeBranchesRetry')}
+              title={t(failed ? 'session.new.worktreeBranchesRetry' : 'session.new.worktreeBranchesEmpty')}
               leading={
                 <Image
                   systemName="arrow.clockwise"

@@ -267,6 +267,7 @@ export interface MenubarUsageBreakdownInput {
 
 export interface MenubarModelSeries {
   models: { name: string; harness: MenubarHarness | 'auxiliary' }[];
+  otherModelTokens?: { name: string; tokens: number }[];
   daily: number[][];
   tokens: number[][];
 }
@@ -1781,11 +1782,11 @@ class Builder {
 
   private subscriptionDetail(source: MenubarSubscriptionInput): MenubarDetail {
     const state = this.state(source);
-    const ownerName = this.sharedIdentity(source)?.ownerName;
+    const sharedLabel = this.sharedIdentity(source)?.label;
     const custom = this.customLabel(source);
     const providerName = this.customProviderName(source);
-    const title = ownerName
-      ? `${ownerName} · ${source.brand}`
+    const title = sharedLabel && sharedLabel !== source.brand
+      ? `${sharedLabel} · ${source.brand}`
       : source.device && !source.shared
         ? this.who(source)
         : (custom ?? providerName ?? source.brand);

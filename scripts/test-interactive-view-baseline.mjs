@@ -22,6 +22,7 @@ const suites = [
     'src/main/cindy-brain/__tests__/mobilePageService.test.ts',
     'src/main/mcp-apps/__tests__/ipcPrRefs.test.ts',
     'src/main/mcp-apps/__tests__/retentionParity.test.ts',
+    'src/main/mcp-apps/__tests__/retentionV2Flag.test.ts',
     'src/main/mcp-apps/__tests__/sandboxBridge.test.ts',
     'src/main/mcp-apps/__tests__/viewStateSdk.test.ts',
     'src/main/right-sidebar-window/__tests__/controller.test.ts',

@@ -1,4 +1,5 @@
 import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
+import { TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
@@ -13,9 +14,14 @@ import { useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups'
 import { getPermissionModeLabel } from '@/lib/permissionModeCycle';
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
+import { findModelGroupRoute, modelGroupRouteEffort } from '../../../shared/modelGroups';
 import { isPluginEngineSelectable } from '../../../shared/pluginEngines';
 import { orcaTeamEngineName } from './OrcaTeamEngineMark';
-import { WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, workerRuntimeFeatures } from './existingWorkerRuntime';
+import {
+  changeWorkerRouteTaskEffort, pendingWorkerSourceRoute, pickWorkerMergedRoute,
+  sameWorkerModelGroup, sameWorkerModelLocation, selectWorkerModelGroup,
+  WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, workerRuntimeFeatures,
+} from './existingWorkerRuntime';
 import type { ExistingWorkerRuntimeState } from './useExistingWorkerRuntime';
 import type { WorkerTeamExistingMember } from './workerTeamDraft';
 import { useWorkerModelName } from './workerModelName';
@@ -34,6 +40,7 @@ function Feedback({ value }: { value: ExistingWorkerRuntimeState['runtimeFeedbac
   const code = extractIpcError(cause)?.code;
   const reason = cause instanceof WorkerRuntimeContextConfirmationRequired ? t(`${baseKey}.contextConfirmationRequired`)
     : cause instanceof WorkerRuntimeUnavailable ? t(`${baseKey}.${cause.reason}`)
+    : cause instanceof Error && cause.message === '[CONFLICT]' ? t(`${baseKey}.identityConflict`)
     : code ? t(mapIpcErrorToI18nKey(cause, { fallback: 'orca.editWorker.saveFailed' })) : null;
   return <p role="alert" className="text-12 text-[var(--error-fg)]">
     {error instanceof WorkerRuntimePartial ? t(`${baseKey}.partial`) : reason ?? t('orca.editWorker.saveFailed')}
@@ -64,7 +71,7 @@ function RuntimeValues({ member, editor, leadDeviceId }: {
   </p>;
 }
 
-export function useWorkerRuntimeFields(member: WorkerTeamExistingMember, editor: ExistingWorkerRuntimeState, leadDeviceId?: string) {
+export function useWorkerRuntimeFields(member: WorkerTeamExistingMember | undefined, editor: ExistingWorkerRuntimeState, leadDeviceId?: string) {
   const loaded = editor.loaded;
   const taskDeviceId = loaded?.target.deviceId;
   const worker = loaded?.read.effective;
@@ -72,7 +79,7 @@ export function useWorkerRuntimeFields(member: WorkerTeamExistingMember, editor:
   const modelName = useWorkerModelName(draft ? {
     agent: draft.agentKind, modelId: draft.model, providerId: draft.providerId ?? undefined,
     agentDeviceId: draft.agentDeviceId ?? undefined, executionDeviceId: taskDeviceId,
-  } : member, loaded ? undefined : leadDeviceId);
+  } : member ?? {}, loaded ? undefined : leadDeviceId);
   const hostAgent = worker?.agentKind === 'acp' ? 'codex' : worker?.agentKind;
   const capabilities = useAgentCapabilities(hostAgent, taskDeviceId ?? undefined);
   const features = loaded ? workerRuntimeFeatures(loaded.target, capabilities.capabilities) : null;
@@ -94,7 +101,7 @@ export function useWorkerRuntimeFields(member: WorkerTeamExistingMember, editor:
   const localGroups = useModelGroups(canReadGroups && taskDeviceId === null);
   const remoteGroups = useDeviceModelGroups(canReadGroups ? taskDeviceId : null, canReadGroups);
   const groups = taskDeviceId ? remoteGroups.config : localGroups.config;
-  const mode = loaded?.read.session.permissionMode ?? member.permissionMode;
+  const mode = loaded?.read.session.permissionMode ?? member?.permissionMode;
   const permissionModes = worker?.agentKind === 'acp' ? effectivePlugin?.permissionModes : capabilities.capabilities?.permissionModes;
   const modelLoading = editor.loading || (!!loaded && (capabilities.loading
     || (draft?.agentKind === 'acp' && !pluginPicker.isDeviceSettled?.(draft.agentDeviceId))));
@@ -113,7 +120,7 @@ export function useWorkerRuntimeFields(member: WorkerTeamExistingMember, editor:
     ? 'loadFailed' : readOnlyReason;
   const displayAgent = draft?.agentKind === 'acp' ? 'codex' : draft?.agentKind ?? 'codex';
   const vendorKey: 'cc' | 'codex' | 'pi' = displayAgent === 'claude-code' ? 'cc' : displayAgent;
-  const permissionAgent = worker?.agentKind ?? member.agent ?? 'codex';
+  const permissionAgent = worker?.agentKind ?? member?.agent ?? 'codex';
   return {
     loaded, taskDeviceId, worker, draft, modelName, features, localId, catalogDeviceId, agentDevices,
     pluginPicker, activePlugin, canReadGroups, groups, mode, permissionModes, permissionEditable,
@@ -135,13 +142,31 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
     modelEditable, modelLoading, permissionLoading, modelReadOnlyReason, readOnlyReason, displayAgent, vendorKey, permissionAgent,
   } = controls;
   const fallbackMode = mode ? getPermissionModeLabel(t, mode, permissionModes ?? [], permissionAgent) : '—';
+  const selectedRoute = draft?.group && groups ? findModelGroupRoute(groups, draft.group) : null;
+  const shownEffort = draft?.group
+    ? draft.routeTaskEffort ?? (selectedRoute ? modelGroupRouteEffort(selectedRoute) : null) ?? draft.effort ?? ''
+    : draft?.effort ?? '';
+  const runtimeBaseline = loaded ? loaded.read.pending ?? loaded.read.effective : null;
+  const pending = loaded?.read.pending;
+  const pendingSource = pendingWorkerSourceRoute(loaded?.read, groups);
+  const draftBinding = pendingSource && draft && sameWorkerModelGroup(draft.group, pendingSource.binding.selection)
+    ? { ...pendingSource.binding, deferredEffort: draft.routeTaskEffort ?? undefined } : undefined;
+  const pendingModelName = useWorkerModelName(pending ? {
+    agent: pending.agentKind, modelId: pendingSource ? pendingSource.model : pending.model,
+    providerId: pending.providerId ?? undefined,
+    agentDeviceId: pending.agentDeviceId ?? undefined, executionDeviceId: taskDeviceId,
+    modelGroupRouteName: pending.group ? loaded?.read.binding?.routeName : undefined,
+  } : {});
+  const modelNote = modelLoading ? 'loading' : modelReadOnlyReason;
+  const permissionNote = permissionLoading ? 'loading' : readOnlyReason;
+  const sharedNote = !modelEditable && !permissionEditable && modelNote === permissionNote;
 
   return (
     <>
-      <section className="grid gap-2 border-t border-[var(--border-default)] pt-3" aria-label={t(`${baseKey}.runtime`)}>
+      <section data-existing-runtime tabIndex={editor.runtimeDirty ? -1 : undefined} className="grid gap-2 border-t border-[var(--border-default)] pt-3" aria-label={t(`${baseKey}.runtime`)}>
         <h3 className="text-13 font-medium">{t(`${baseKey}.runtime`)}</h3>
         {loaded?.read.pending && <p role="status" className="text-12 text-[var(--text-secondary)]">
-          {t(`${baseKey}.deferred`)} · {loaded.read.pending.group ? loaded.read.binding?.routeName ?? loaded.read.pending.model : loaded.read.pending.model}
+          {[t(`${baseKey}.deferred`), pendingModelName].filter(Boolean).join(' · ')}
         </p>}
         {modelEditable && draft && features ? <>
           <ModelSelector
@@ -152,7 +177,9 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
             unifiedAgents={features.engine ? builtin : [displayAgent]}
             vendorKey={vendorKey} deviceId={catalogDeviceId}
             modelId={draft.model} currentProviderId={draft.providerId}
-            effort={draft.effort ?? ''} fastMode={draft.fastMode}
+            currentSelection={draftBinding && worker && worker.agentKind !== 'acp'
+              ? { ...worker, agentKind: worker.agentKind } : undefined}
+            effort={shownEffort} fastMode={draft.fastMode}
             agentDevice={draft.agentDeviceId ? {
               deviceId: draft.agentDeviceId,
               name: agentDevices.find(device => device.deviceId === draft.agentDeviceId)?.name ?? null,
@@ -164,8 +191,8 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
               catalogHostDeviceId: taskDeviceId ?? undefined,
               selfDeviceId: localId,
             } : undefined}
-            onModelChange={model => editor.changeRuntime({ ...draft, model, group: null })}
-            onEffortChange={effort => editor.changeRuntime({ ...draft, effort })}
+            onModelChange={model => editor.changeRuntime({ ...draft, model, group: null, routeTaskEffort: null })}
+            onEffortChange={effort => editor.changeRuntime(changeWorkerRouteTaskEffort(draft, effort))}
             onFastModeChange={fastMode => editor.changeRuntime({ ...draft, fastMode })}
             onUnifiedSelect={choice => {
               const agentKind = choice.engine === 'cc' ? 'claude-code' : choice.engine;
@@ -174,17 +201,20 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
                 || (!features.relocate && agentDeviceId !== worker?.agentDeviceId)) return false;
               editor.changeRuntime({
                 ...draft, agentKind, providerId: choice.providerId, model: choice.modelId, agentDeviceId,
-                effort: choice.effort ?? null, fastMode: choice.fast, group: null,
+                effort: choice.effort ?? null, fastMode: choice.fast, group: null, routeTaskEffort: null,
               });
               return true;
             }}
             modelGroups={canReadGroups && groups ? {
               config: groups, active: draft.group,
-              onSelect: group => editor.changeRuntime({ ...draft, group }),
-              onPickMerged: (group, context) => editor.changeRuntime({
-                ...draft, group, effort: context.effort ?? null, fastMode: context.fastMode ?? false,
-              }),
-              onDetach: () => { editor.changeRuntime({ ...draft, group: null }); return Promise.resolve(true); },
+              managedMeta: draftBinding,
+              taskEffort: {
+                value: draft.routeTaskEffort,
+                onChange: effort => editor.changeRuntime(changeWorkerRouteTaskEffort(draft, effort)),
+              },
+              onSelect: group => editor.changeRuntime(selectWorkerModelGroup(draft, group, runtimeBaseline)),
+              onPickMerged: (group, context) => editor.changeRuntime(pickWorkerMergedRoute(draft, group, context, runtimeBaseline)),
+              onDetach: () => { editor.changeRuntime({ ...draft, group: null, routeTaskEffort: null }); return Promise.resolve(true); },
             } : undefined}
             pluginEngines={features.engine ? {
               engines: pluginPicker.engines.filter(engine => (!engine.deviceId || features.relocate
@@ -194,7 +224,7 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
               onSelect: selection => {
                 editor.changeRuntime({
                   agentKind: 'acp', agentDeviceId: selection.deviceId ?? null, providerId: selection.providerId,
-                  model: selection.modelId, effort: selection.effort ?? null, fastMode: false, group: null,
+                  model: selection.modelId, effort: selection.effort ?? null, fastMode: false, group: null, routeTaskEffort: null,
                 });
               },
               readCatalogue: pluginPicker.readCatalogue,
@@ -202,55 +232,46 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
             pluginEngineSession={activePlugin && draft.providerId ? {
               engine: activePlugin, engineName: activePlugin.name, providerId: draft.providerId,
               agentDeviceId: draft.agentDeviceId, modelId: draft.model, effort: draft.effort,
-              onSelectModel: (model, effort) => editor.changeRuntime({ ...draft, model, effort: effort ?? draft.effort, fastMode: false, group: null }),
+              onSelectModel: (model, effort) => editor.changeRuntime({ ...draft, model, effort: effort ?? draft.effort, fastMode: false, group: null, routeTaskEffort: null }),
               onSelectEffort: effort => editor.changeRuntime({ ...draft, effort, fastMode: false }),
               readCatalogue: pluginPicker.readCatalogue,
             } : undefined}
           />
-          {features.engine ? <p className="text-12 text-[var(--text-secondary)]">{t(`${baseKey}.engineHint`)}</p>
-            : <p className="text-12 text-[var(--text-secondary)]">{t(`${baseKey}.switchUnsupported`)}</p>}
+          {features.engine && runtimeBaseline && !sameWorkerModelLocation(runtimeBaseline, draft)
+            && <p className="text-12 text-[var(--text-secondary)]">{t(`${baseKey}.engineHint`)}</p>}
         </> : <>
           <RuntimeValues member={member} editor={editor} leadDeviceId={leadDeviceId} />
-          <p className="text-12 text-[var(--text-secondary)]" role={modelLoading ? 'status' : undefined}>{t(`${baseKey}.${modelLoading ? 'loading' : modelReadOnlyReason}`)}</p>
-          {editor.loadError && <div>
+          <p tabIndex={editor.runtimeDirty ? -1 : undefined} className="text-12 text-[var(--text-secondary)]" role={modelLoading ? 'status' : undefined}>
+            {t(`${baseKey}.${modelNote}`)}
+          </p>
+          {(editor.loadError || modelNote === 'loadFailed') && <div>
             <Button type="button" size="sm" variant="secondary" disabled={blocked} onClick={editor.retryLoad}>{t('commonUi.retry')}</Button>
           </div>}
         </>}
-        {(modelEditable || editor.runtimeDirty) && <div className="flex flex-wrap justify-end gap-2">
-          {editor.runtimeDirty && <Button type="button" size="sm" variant="secondary" tone="quiet"
-            disabled={blocked} onClick={editor.discardRuntime}>{t(`${baseKey}.discard`)}</Button>}
-          <Button type="button" size="sm" variant="secondary" loading={editor.saving === 'runtime'}
-            disabled={blocked || !modelEditable || !editor.runtimeDirty} onClick={() => void editor.save('runtime')}>
-            {t(`${baseKey}.saveRuntime`)}
-          </Button>
-        </div>}
         <Feedback value={editor.runtimeFeedback} />
       </section>
-      <section className="grid gap-2 border-t border-[var(--border-default)] pt-3" aria-label={t('orca.createWorker.permissionLabel')}>
+      <section data-existing-permission tabIndex={editor.permissionDirty ? -1 : undefined} className="grid gap-2 border-t border-[var(--border-default)] pt-3" aria-label={t('orca.createWorker.permissionLabel')}>
         <h3 className="text-13 font-medium">{t('orca.createWorker.permissionLabel')}</h3>
         {permissionEditable && editor.permission ? <>
-          <PermissionSelector triggerVariant="field" dense ariaContext={t('orca.createWorker.permissionLabel')}
+          <div data-testid="worker-permission-mode" className="grid min-w-0"><PermissionSelector triggerVariant="field" dense ariaContext={t('orca.createWorker.permissionLabel')}
             permissionMode={editor.permission} onPermissionModeChange={editor.changePermission}
             deviceId={taskDeviceId ?? undefined}
             vendorKey={permissionAgent === 'claude-code' ? 'cc' : permissionAgent === 'pi' ? 'pi' : 'codex'}
             pluginEngineModes={permissionAgent === 'acp' ? permissionModes : undefined}
             disabled={blocked}
-          />
+          /></div>
           {loaded && requiresFullAccessConfirmation(loaded.read.session.permissionMode, editor.permission) && (
-            <p className="text-12 text-[var(--warning-fg)]">{t('orca.teamView.existingEdit.fullAccessInlineHint')}</p>
+            <p className="flex items-start gap-1.5 text-12 text-[var(--text-secondary)]">
+              <TriangleAlert size={14} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" aria-hidden />
+              {t('orca.teamView.existingEdit.fullAccessInlineHint')}
+            </p>
           )}
         </> : <>
           <p className="text-13">{fallbackMode}</p>
-          <p className="text-12 text-[var(--text-secondary)]">{t(`${baseKey}.${permissionLoading ? 'loading' : readOnlyReason}`)}</p>
+          {!sharedNote && <p tabIndex={editor.permissionDirty ? -1 : undefined} className="text-12 text-[var(--text-secondary)]">
+            {t(`${baseKey}.${permissionNote}`)}
+          </p>}
         </>}
-        {(permissionEditable || editor.permissionDirty) && <div className="flex flex-wrap justify-end gap-2">
-          {editor.permissionDirty && <Button type="button" size="sm" variant="secondary" tone="quiet"
-            disabled={blocked} onClick={editor.discardPermission}>{t(`${baseKey}.discard`)}</Button>}
-          <Button type="button" size="sm" variant="secondary" loading={editor.saving === 'permission'}
-            disabled={blocked || !permissionEditable || !editor.permissionDirty} onClick={() => void editor.save('permission')}>
-            {t(`${baseKey}.savePermission`)}
-          </Button>
-        </div>}
         <Feedback value={editor.permissionFeedback} />
       </section>
     </>

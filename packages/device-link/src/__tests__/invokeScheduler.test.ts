@@ -517,3 +517,63 @@ it('gives older work the next free slot even when a promoted detail finishes imm
     await Promise.all(active);
   }
 });
+
+it.each(['mobile', 'renderer'] as const)('lets %s switch tasks past an old latest read without giving a duplicate the reserved send slot', async source => {
+  const scheduler = new InvokeScheduler();
+  const gate = deferred();
+  const started: string[] = [];
+  const page = (name: string, task: string) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(name); return gate.promise; },
+    { channel: 'local-db:messages:view', request: name, source, latestHistory: true }, undefined, task);
+  const active = [page('old', 'A'), ...Array.from({ length: 11 }, () =>
+    scheduler.run('host', 'foreground', 30_000, () => gate.promise))];
+  const pending = [page('duplicate', 'A'), page('current', 'B'), page('next', 'C'),
+    scheduler.run('host', 'interactive', 30_000, () => { started.push('send'); return gate.promise; })];
+  try {
+    expect(started).toEqual(['old', 'current', 'send']);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 14, queued: 2 });
+    expect(JSON.stringify(scheduler.snapshot('host'))).not.toContain('"B"');
+  } finally {
+    gate.resolve();
+    await Promise.all([...active, ...pending]);
+  }
+});
+
+it('rescues a waiting foreground detail only after the latest page gets first choice, keeping a send slot', async () => {
+  vi.useFakeTimers();
+  const scheduler = new InvokeScheduler();
+  const gate = deferred();
+  const started: string[] = [];
+  const dump = Array.from({ length: 12 }, () => scheduler.run('host', 'foreground', 30_000, () => gate.promise));
+  const detail = (request: string) => scheduler.run('host', 'foreground', 12_000,
+    () => { started.push(request); return gate.promise; },
+    { channel: 'local-db:sessions:get', source: 'mobile', request });
+  const tasks = [detail('active'), detail('second')];
+  try {
+    await vi.advanceTimersByTimeAsync(249);
+    expect(started).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    tasks.push(scheduler.run('host', 'interactive', 12_000, () => { started.push('send'); return gate.promise; }));
+    expect(started).toEqual(['active', 'send']);
+  } finally {
+    gate.resolve();
+    await Promise.all([...dump, ...tasks]);
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('cancels a waiting detail without opening the spare slot or leaving its timer behind', async () => {
+  vi.useFakeTimers();
+  const scheduler = new InvokeScheduler();
+  const gate = deferred(), controller = new AbortController();
+  const busy = Array.from({ length: 12 }, () => scheduler.run('host', 'foreground', 30_000, () => gate.promise));
+  const start = vi.fn(async () => {});
+  const detail = scheduler.run('host', 'foreground', 12_000, start,
+    { channel: 'local-db:sessions:get', source: 'renderer', request: 'get' }, controller.signal);
+  controller.abort();
+  await expect(detail).rejects.toBe(controller.signal.reason);
+  expect(vi.getTimerCount()).toBe(0);
+  gate.resolve();
+  await Promise.all(busy);
+  expect(start).not.toHaveBeenCalled();
+});

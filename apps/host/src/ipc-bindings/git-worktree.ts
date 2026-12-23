@@ -651,14 +651,23 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     'worktree:branch-sync-status': (args, ctx) => read(ctx, async (admission) => {
       const request: BranchSyncRequest = parseBranchSyncRequest(args[0]);
       const shared = budgetFor(ctx);
-      const { physical, scope } = await authorizedDirectory(request.baseRepo, ctx, admission);
-      await repoInsideScope(physical, scope, shared);
+      const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+      const owned = await resolveOwnedDirectory(request.baseRepo, scope);
+      const physical = owned ?? await runBoundedWorkdirOperation(
+        request.baseRepo, Symbol('worktree-branch-sync-base'), 5_000,
+        () => deps.getWorktree().browse.branchSyncBase(request.baseRepo, { scope, owner: admission.owner }),
+      ).catch(() => null);
+      ctx.signal.throwIfAborted();
+      if (!physical) throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
+      const gitScope = owned ? scope : { ...scope, roots: [...scope.roots, physical] };
+      await repoInsideScope(physical, gitScope, shared);
       try {
         return await deps.getWorktree().branchSyncStatus({ ...request, baseRepo: physical }, {
           ...shared,
           resolveAuthorizedCheckout: async (checkout) => {
+            if (path.isAbsolute(checkout) && path.relative(path.resolve(checkout), physical) === '') return physical;
             const directory = path.isAbsolute(checkout) ? await resolveOwnedDirectory(checkout, scope) : null;
-            if (!directory || (directory !== physical && !(await repoInsideScope(directory, scope, shared)))) {
+            if (!directory || (directory !== physical && !(await repoInsideScope(directory, gitScope, shared)))) {
               throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
             }
             return directory;

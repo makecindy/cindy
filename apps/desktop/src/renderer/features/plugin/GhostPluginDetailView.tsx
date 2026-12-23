@@ -386,6 +386,7 @@ export function GhostPluginDetailView({
           versionLabel={updateVersion ? 'installed' : 'current'}
           iconDataUrl={detailIcon.iconDataUrl}
           placeholderIconDataUrl={detailIcon.placeholderIconDataUrl}
+          iconAbsent={detailIcon.iconAbsent}
           onIconLoad={detailIcon.onIconLoad}
           onIconLoadError={
             detailIcon.onIconLoadError

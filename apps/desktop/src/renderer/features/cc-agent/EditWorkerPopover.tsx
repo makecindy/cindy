@@ -58,7 +58,9 @@ export function EditWorkerPopover({
   }, [open, worker]);
 
   const activeRole = customRole || role;
-  const validation = validateWorkerIdentityEdit({ role, customRole, label }, baselineRef.current);
+  const validation = validateWorkerIdentityEdit({ role, customRole, label }, baselineRef.current, {
+    keepLabelWhenBlank: true,
+  });
   const customRoleError = validation.reservedRole ? t('orca.createWorker.customRolePredefinedError') : null;
   const labelError = validation.invalidLabel ? t('orca.editWorker.labelInvalid') : null;
   const canSave = !isSubmitting && !!worker && validation.valid;

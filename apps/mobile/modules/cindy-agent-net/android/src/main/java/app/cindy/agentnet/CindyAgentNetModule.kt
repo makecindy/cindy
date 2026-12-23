@@ -62,6 +62,16 @@ class CindyAgentNetModule : Module() {
   }
   private val pumps = java.util.concurrent.ConcurrentHashMap<String, Pump>()
   private val waitThreads = Executors.newCachedThreadPool()
+  private fun executeOnWaitThreads(promise: Promise, task: Runnable) {
+    submitWaitTask(
+      executor = waitThreads,
+      isDestroyed = { synchronized(lock) { destroyed } },
+      task = task,
+      onRejected = {
+        promise.reject(CodedException("AGENT_NET_ENGINE_CLOSED", "AGENT_NET_ENGINE_CLOSED", null))
+      },
+    )
+  }
   private fun waitForWork(id: String, maxMs: Int): Boolean {
     var ready = false
     val pump = synchronized(lock) {
@@ -117,10 +127,20 @@ class CindyAgentNetModule : Module() {
     AsyncFunction("updateLan") { id: String, raw: String -> lan[id]?.update(lanText(raw)); Unit }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopLan") { id: String -> lan.remove(id)?.close(); Unit }.runOnQueue(Queues.MAIN)
     AsyncFunction("localIpAddresses") { promise: Promise ->
-      waitThreads.execute { promise.resolve(enumerateLocalIpAddresses()) }
+      submitWaitTask(
+        executor = waitThreads,
+        isDestroyed = { synchronized(lock) { destroyed } },
+        task = Runnable { promise.resolve(enumerateLocalIpAddresses()) },
+        onRejected = { promise.resolve(emptyList<String>()) },
+      )
     }
     AsyncFunction("resolveHost") { host: String, promise: Promise ->
-      waitThreads.execute { promise.resolve(resolveIpv4Host(host)) }
+      submitWaitTask(
+        executor = waitThreads,
+        isDestroyed = { synchronized(lock) { destroyed } },
+        task = Runnable { promise.resolve(resolveIpv4Host(host)) },
+        onRejected = { promise.resolve(null) },
+      )
     }
     AsyncFunction("create") { options: String ->
       synchronized(lock) {
@@ -138,7 +158,7 @@ class CindyAgentNetModule : Module() {
       }
     }
     AsyncFunction("wait") { id: String, maxMs: Int, promise: Promise ->
-      waitThreads.execute {
+      executeOnWaitThreads(promise) {
         try { promise.resolve(waitForWork(id, maxMs)) }
         catch (error: CodedException) { promise.reject(error) }
         catch (_: Throwable) { promise.reject(CodedException("AGENT_NET_COMMAND_FAILED", "AGENT_NET_COMMAND_FAILED", null)) }
@@ -150,7 +170,7 @@ class CindyAgentNetModule : Module() {
         catch (error: CodedException) { promise.reject(error) }
         catch (_: Throwable) { promise.reject(CodedException("AGENT_NET_COMMAND_FAILED", "AGENT_NET_COMMAND_FAILED", null)) }
       }
-      if (waitMs > 0) waitThreads.execute(run) else run.run()
+      if (waitMs > 0) executeOnWaitThreads(promise, run) else run.run()
     }
     Function("kick") { id: String -> pumps[id]?.kick(); Unit }
     AsyncFunction("destroy") { id: String ->

@@ -21,7 +21,7 @@ export function LocalModelCatalogNotice({
   onRetry,
 }: {
   failure: LocalCatalogFailure;
-  onRetry: () => Promise<boolean>;
+  onRetry: () => Promise<boolean> | void;
 }) {
   const { t } = useTranslation();
   const [retrying, setRetrying] = useState(false);
@@ -36,7 +36,7 @@ export function LocalModelCatalogNotice({
         loading={retrying}
         onClick={() => {
           setRetrying(true);
-          void onRetry().catch(() => undefined).finally(() => setRetrying(false));
+          void Promise.resolve(onRetry()).catch(() => undefined).finally(() => setRetrying(false));
         }}
       >
         {t('settings.providers.catalogRecovery.retry')}

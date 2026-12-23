@@ -60,7 +60,7 @@ import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerFocusSync } from './hooks/useOrcaWorkerSelection';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
 import { orcaAgentLabel } from './lib/orcaAgentDisplay';
-import { getWorkerDisplayIdentity, shouldShowWorkerLabel } from './workerLabel';
+import { getBuiltinWorkerPillLabel, getWorkerDisplayIdentity, shouldShowWorkerLabel } from './workerLabel';
 import { useWorkerModelName } from './workerModelName';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { confirmWorkerArchive, getWorkerArchiveDisplayName, workerDeviceName } from './workerArchive';
@@ -1104,8 +1104,10 @@ function CreateWorkerTabButton({
 const WORKER_DETAILS_OPEN_DELAY_MS = 250;
 const WORKER_DETAILS_CLOSE_DELAY_MS = 180;
 
-function WorkerPillName({ identity, className, title }: {
+function WorkerPillName({ identity, builtinLabel, selected, className, title }: {
   identity: ReturnType<typeof getWorkerDisplayIdentity>;
+  builtinLabel: string | null;
+  selected?: boolean;
   className?: string;
   title?: string;
 }) {
@@ -1116,8 +1118,15 @@ function WorkerPillName({ identity, className, title }: {
         <>
           <span className="sr-only">{identity.name}</span>
           <span aria-hidden className="flex min-w-0 items-baseline gap-1">
-            <span className="min-w-0 truncate">{identity.displayName}</span>
-            <span className="max-w-[60%] shrink-0 truncate">{qualifier}</span>
+            <span className={builtinLabel ? 'shrink-0' : 'min-w-0 truncate'}>{identity.displayName}</span>
+            <span className={cn(
+              'truncate',
+              builtinLabel
+                ? cn('min-w-0', selected
+                  ? '[color:color-mix(in_srgb,var(--surface-on-card)_75%,var(--accent-cta-bg))]'
+                  : 'text-[var(--text-secondary)]')
+                : 'max-w-[60%] shrink-0',
+            )}>{builtinLabel ?? qualifier}</span>
           </span>
         </>
       ) : identity.name}
@@ -1198,6 +1207,9 @@ function WorkerTab({
   const focusSyncLabel = useWorkerFocusSyncLabel(selected ? focusSync : null, identity.name);
   const label = BUILTIN_WORKER_ROLES.includes(worker.role) || duplicateRole || shouldShowWorkerLabel(worker.role, worker.label)
     ? worker.label : null;
+  const detailsTitle = label && label === identity.label
+    ? [identity.displayName, identity.role].filter(Boolean).join(' · ')
+    : identity.name;
   const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker, workers, t) });
   const editLabel = t('orca.rolePill.editWorkerAria', { name: identity.name });
   const copyLabel = t('orca.rolePill.copyIdentifier');
@@ -1324,7 +1336,7 @@ function WorkerTab({
               compact
               focusSyncStatus={focusSyncLabel ? focusSync?.status : undefined}
             />
-            <WorkerPillName identity={identity}
+            <WorkerPillName identity={identity} builtinLabel={getBuiltinWorkerPillLabel(worker, workers, t)} selected={selected}
               className={selected ? 'text-[var(--surface-on-card)]' : undefined} />
             <WorkerAttentionDot
               kind={attentionKind}
@@ -1395,8 +1407,8 @@ function WorkerTab({
             </Button>
           </Tip>}
         </div>
-        <h2 id={`${detailsId}-role`} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
-          {identity.name}
+        <h2 id={`${detailsId}-role`} aria-label={identity.name} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
+          {detailsTitle}
         </h2>
         <dl className="mt-[13px] grid gap-2 border-t border-[var(--border-default)] pt-3 text-13 leading-[1.45] empty:hidden">
           <WorkerMetadata worker={worker} />
@@ -1960,7 +1972,7 @@ export function RolePillDropdown({
           compact
           focusSyncStatus={focusSyncLabel ? focusSync?.status : undefined}
         />
-        <WorkerPillName identity={identity}
+        <WorkerPillName identity={identity} builtinLabel={getBuiltinWorkerPillLabel(worker, workers, t)}
           className="text-[var(--text-primary)]" title={worker.label || undefined} />
         <WorkerAttentionDot kind={triggerAttention} />
         {open ? (

@@ -240,10 +240,26 @@ describe('reuse of owner-selected existing OAuth accounts', () => {
   it('does not bind to an incompatible service', async () => {
     const h = setup();
     const secret = h.consumerManifest.network!.secrets![0]!;
-    secret.inject.hosts = ['outside.example.com'];
+    Object.assign(secret.inject, { hosts: ['outside.example.com'] });
     expect(h.mgr.listReusableAccounts(h.consumer, KEY, secret.oauth!)).toEqual([]);
     expect(await h.mgr.reuseAccount(h.consumer, KEY, secret.oauth!, h.selection)).toMatchObject({ ok: false });
     expect(h.mgr.listAccounts(h.consumer, KEY, secret.oauth!)).toEqual([]);
+  });
+
+  it('reuses an account only when every consumer header is covered by a source header', () => {
+    const h = setup();
+    const consumer = h.consumerManifest.network!.secrets![0]!;
+    const source = h.sourceManifest.network!.secrets![0]!;
+    const bearer = { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] };
+    const user = { header: 'X-User-Token', format: '{value}', hosts: ['api.example.com'] };
+    source.inject = [bearer, user];
+    consumer.inject = [{ ...user, header: 'x-user-token' }];
+    expect(h.mgr.listReusableAccounts(h.consumer, KEY, consumer.oauth!)).toHaveLength(1);
+    consumer.inject = [bearer, { ...user, format: 'token {value}' }];
+    expect(h.mgr.listReusableAccounts(h.consumer, KEY, consumer.oauth!)).toEqual([]);
+    source.inject = bearer;
+    consumer.inject = [bearer, user];
+    expect(h.mgr.listReusableAccounts(h.consumer, KEY, consumer.oauth!)).toEqual([]);
   });
 
   it('disconnects only the consumer reference and preserves the original account', async () => {

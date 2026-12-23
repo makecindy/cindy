@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 
 import { SessionEntryError, sessionEntryFailure } from '@/features/cc-agent/SessionEntryError';
 import { Spinner } from '@/components/ui/spinner';
+import { useTabGroupHost } from '@/features/right-sidebar/tabGroupHost';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
 import { useCompanionCloud } from './companionCloudStore';
@@ -126,6 +127,13 @@ function BotSessionGateView() {
     && !!cloudCompanionAt(cloud, cloud.selfDeviceId ?? undefined, botId)
     && !localCompanionNeedsRecovery(cloud, botId);
   const verifiedLocalHome = canonicalHomeHere && gate.verified;
+  const setCompanionVerificationPending = useTabGroupHost()?.setCompanionVerificationPending;
+  const verifying = !shadowed && (gate.kind === 'loading' || (gate.kind === 'ready' && !gate.verified));
+  useLayoutEffect(() => {
+    if (!verifying || !setCompanionVerificationPending) return;
+    setCompanionVerificationPending(true);
+    return () => setCompanionVerificationPending(false);
+  }, [setCompanionVerificationPending, verifying]);
   const oldRemoteOrigin = useStickyRemoteSessionDeviceId(canonicalHomeHere ? sessionId : undefined);
   useLayoutEffect(() => {
     if (verifiedLocalHome && sessionId) remoteProjectsStore.claimLocalCompanionSessionOrigin(sessionId);

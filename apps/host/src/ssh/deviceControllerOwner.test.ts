@@ -4,13 +4,14 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { loadDedicatedKey } from '../../../desktop/src/main/ssh-access/dedicatedKey.js';
 import { test, type TestContext } from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { hostIpcFingerprint, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -25,18 +26,17 @@ import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { createHostServer } from '../server.mjs';
+import { withSshDirectoryWriteLease } from './directory-write-lease.js';
+import { createDeviceControllerLifecycleCore } from './deviceControllerLifecycleCore.js';
 import { createDeviceControllerOwner, type DeviceControllerBinding, type DeviceControllerPorts } from './deviceControllerOwner.js';
 
-const channel = 'fixture:device-hosts';
-const entry: HostIpcEntry = {
-  channel, audience: ['local'], nativeOnly: true, documentScope: 'connection', access: 'read',
-  contractVersion: 1, sender: 'trusted-app-renderer', params: [{ type: 'json' }], result: { type: 'json' },
-};
+const channel = 'ssh-device-hosts:request';
+const entry = findHostIpcEntry(channel)!;
 const read = { operation: 'read' };
 const restore = { operation: 'restore', deviceId: 'desktop' };
 const publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + 'A'.repeat(43);
 
-async function fixture(t: TestContext, fenced = true) {
+async function fixture(t: TestContext, fenced = true, lazy = false) {
   const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'ssh-device-owner-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   process.env.CINDY_HOST_APP_DATA_DIR = root;
@@ -120,11 +120,45 @@ async function fixture(t: TestContext, fenced = true) {
     admission: () => occupancy.admission, binding: () => state.missing ? null : binding,
     holdGeneration: () => state.cycle, captureDocument: confirmations.captureDocument,
   };
-  const api = await createDeviceControllerOwner(ports);
+  const listeners = new Set<() => void>();
+  const drains = new Set<() => Promise<void>>();
+  const lifetime = new AbortController();
+  const waiting = Promise.withResolvers<void>();
+  const link = {
+    signal: lifetime.signal,
+    self: () => instance.selfDeviceId(),
+    changed(fn: () => void) {
+      listeners.add(fn);
+      waiting.resolve();
+      return () => { listeners.delete(fn); };
+    },
+    onDrain(fn: () => Promise<void>) {
+      drains.add(fn);
+      return () => { drains.delete(fn); };
+    },
+  };
+  let starts = 0;
+  const handle = createDeviceControllerLifecycleCore(() => ({
+    ports, link, check() { assert.ok(!state.missing); },
+    create() { starts++; return { ...instance }; },
+  }));
+  const api = lazy ? {
+    async close() {
+      lifetime.abort();
+      await Promise.all([...drains].map(fn => fn()));
+    },
+    request(ctx: Parameters<typeof handle>[1], input: unknown) { return handle([input], ctx); },
+  } : await createDeviceControllerOwner(ports);
+  const life = {
+    waiting: waiting.promise,
+    starts: () => starts,
+    watchers: () => listeners.size,
+    signal() { for (const fn of listeners) fn(); },
+  };
   cleanup.push(api.close);
   const token = randomUUID(), instanceId = randomUUID();
   const route = createHostIpcRoute({
-    instanceId, entries: [entry], readOwnerStamp: getActiveDataOwnerPushStamp,
+    instanceId, entries: [entry], assertWritable: () => { assert.ok(occupancy.admission); occupancy.admission.assertCurrent(); }, readOwnerStamp: getActiveDataOwnerPushStamp,
     bindings: { async [channel](args, ctx) {
       const result = await api.request(ctx, args[0]);
       state.beforeReply();
@@ -194,6 +228,8 @@ async function fixture(t: TestContext, fenced = true) {
     fence: () => { state.fence = false; },
     ports: () => { state.ready = false; },
     peer: () => { state.peer = false; },
+    self: () => { instance.selfDeviceId = () => 'different-device'; },
+    disabled: () => { instance.controlDisabled = () => true; },
     account: () => login('other'),
     epoch: () => login(),
     database: () => setCurrentDbClient(client, ownerId),
@@ -204,7 +240,7 @@ async function fixture(t: TestContext, fenced = true) {
   const next = (generation = 2) => createDeviceControllerOwner({ ...ports,
     binding: () => ({ ...binding, generation, controllerInstance: replacement }) });
   const replacement = { ...instance };
-  return { state, changes, one, two, api, ports, instance, initial, file, key, effects, next };
+  return { life, state, changes, one, two, api, ports, instance, initial, file, key, effects, next };
 }
 
 test('restore refreshes a real deleted host and a second restore cannot publish twice', async t => {
@@ -314,7 +350,7 @@ for (const port of ['generateKeyPair', 'probeAddress', 'upsertHost', 'invoke', '
   });
 }
 
-for (const reason of ['hold', 'cycle', 'fence', 'document', 'database'] as const) {
+for (const reason of ['hold', 'cycle', 'fence', 'document', 'database', 'self', 'peer', 'disabled'] as const) {
   test('record publication rechecks ' + reason, async t => {
     const f = await fixture(t);
     const original = fsp.writeFile;
@@ -355,15 +391,24 @@ test('host registration checks the fence again at publication', async t => {
 });
 
 for (const reason of ['hold', 'account', 'epoch', 'profile', 'lease', 'instance', 'generation', 'scope',
-  'database', 'document', 'controller'] as const) {
+  'database', 'document', 'controller', 'self', 'peer', 'disabled'] as const) {
   test('final HTTP receipt on ' + reason, async t => {
     const f = await fixture(t);
     f.state.beforeReply = f.changes[reason];
-    const committed = ['account', 'epoch', 'document', 'lease', 'database'].includes(reason);
+    const committed = ['account', 'epoch', 'document', 'lease', 'database', 'peer', 'disabled'].includes(reason);
     const reply = await f.one.call(committed ? restore : read);
     assert.equal(f.effects.writes.length, committed ? 1 : 0);
     assert.equal(reply.ok, reason === 'hold');
     assert.equal(reply.result?.length, reason === 'hold' ? 1 : undefined);
+    if (reason === 'document') {
+      f.state.beforeReply = () => {};
+      const committedBytes = fs.readFileSync(f.file);
+      assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+      assert.equal((await f.two.call(restore)).result?.[0].state, 'ready');
+      assert.deepEqual(fs.readFileSync(f.file), committedBytes);
+      assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+      assert.equal(f.effects.writes.length, 1);
+    }
   });
 }
 
@@ -378,4 +423,384 @@ test('hold during refresh blocks the next record publication', async t => {
   assert.equal((await f.one.call(restore)).ok, true);
   assert.equal(writes, 2);
   assert.equal((await readSshDeviceAccessRecord(f.file)).record?.keyDeviceId, null);
+});
+
+test('both original documents wait for local identity and share one controller', async t => {
+  const f = await fixture(t, true, true);
+  f.instance.selfDeviceId = () => null;
+  const request = f.one.call(restore);
+  await f.life.waiting;
+  assert.equal(f.life.starts(), 0);
+  assert.deepEqual(f.effects.requests, []);
+  f.instance.selfDeviceId = () => 'local';
+  f.life.signal();
+  const second = f.two.call(read);
+  const response = await request; assert.equal(response.ok, true, JSON.stringify(response));
+  assert.equal((await second).ok, true);
+  assert.equal(f.life.starts(), 1);
+  assert.equal(f.life.watchers(), 0);
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+  await f.api.close();
+  assert.equal(f.effects.drained, 1);
+  assert.equal(f.state.tunnel, null);
+});
+
+for (const reason of ['document', 'controller', 'cycle', 'missing', 'account'] as const) {
+  test('identity wait refuses retirement before startup: ' + reason, async t => {
+    const f = await fixture(t, true, true);
+    f.instance.selfDeviceId = () => null;
+    const request = f.one.call(restore);
+    await f.life.waiting;
+    f.changes[reason]();
+    f.instance.selfDeviceId = () => 'local';
+    f.life.signal();
+    assert.equal((await request).ok, false);
+    assert.equal(f.life.starts(), 0);
+    assert.equal(f.life.watchers(), 0);
+    assert.equal(fs.readFileSync(f.file, 'utf8'), f.initial);
+  });
+}
+
+for (const edge of ['private', 'known-hosts'] as const) {
+  test('publication rechecks peer while staging ' + edge, async t => {
+    const f = await fixture(t);
+    const original = fsp.writeFile;
+    let intercepted = 0;
+    t.mock.method(fsp, 'writeFile', async (...args: Parameters<typeof original>) => {
+      await original(...args);
+      if (edge === 'private' ? String(args[0]).startsWith(f.key + '.') : String(args[0]).includes('.cindy_known_hosts.cindy-')) {
+        intercepted++;
+        f.changes.disabled();
+      }
+    });
+    assert.equal((await f.one.call(restore)).ok, false);
+    assert.equal(intercepted, 1);
+    assert.equal(fs.existsSync(edge === 'private' ? f.key : join(f.ports.directory.homeDir, '.ssh', 'cindy_known_hosts')), false);
+    assert.equal(f.effects.writes.length, 0);
+  });
+}
+
+async function savedTunnel(t: TestContext) {
+  const f = await fixture(t, true, true);
+  const target = { ...emptySshDeviceTarget(1), alias: 'cindy-studio', displayName: 'Studio',
+    status: 'ready', hostAdded: true, endpoint: {
+      hostname: '127.0.0.1', port: 42700, transport: 'tunnel', user: 'fixture', hostKeys: [publicKey],
+    } };
+  fs.writeFileSync(f.file, JSON.stringify({ version: 1, keyDeviceId: null, targets: { desktop: target } }));
+  let epoch = 0;
+  f.instance.capturePeer = () => {
+    const captured = epoch;
+    return () => assert.equal(epoch, captured, 'peer retired');
+  };
+  const changes = new Set<() => Promise<void>>();
+  Object.assign(f.instance, {
+    onPeerChange(fn: () => Promise<void>) {
+      changes.add(fn);
+      return () => changes.delete(fn);
+    },
+  });
+  return { ...f, revoke() { epoch++; }, subscribed: () => changes.size,
+    notify: () => Promise.all([...changes].map(fn => fn())) };
+}
+
+test('saved tunnel rejects a revoked generation between probe and direct publication', async t => {
+  const f = await savedTunnel(t);
+  f.state.probe = async () => { f.revoke(); return true; };
+  const response = await f.one.call(read);
+  assert.equal(f.effects.probes, 1);
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+  assert.equal(fs.existsSync(join(f.ports.directory.homeDir, '.ssh', 'cindy_known_hosts')), false);
+  assert.deepEqual(f.effects.writes, []);
+  assert.notEqual(response.result?.[0].state, 'ready');
+});
+
+test('saved tunnel waits for peer presence then restores once and unsubscribes on close', async t => {
+  const f = await savedTunnel(t);
+  f.state.peer = false;
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  assert.equal(f.state.tunnel, null);
+  assert.deepEqual(f.effects.requests, []);
+  f.state.peer = true;
+  await Promise.all([f.notify(), f.notify()]);
+  assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+  assert.equal(f.state.tunnel, 42700);
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+  assert.equal(f.effects.writes.length, 1);
+  assert.equal(f.subscribed(), 1);
+  await f.api.close();
+  assert.equal(f.subscribed(), 0);
+  assert.equal(f.state.tunnel, null);
+  await f.notify();
+  assert.equal(f.effects.writes.length, 1);
+});
+
+test('saved tunnel drains notifications without writing during hold or after retirement', async t => {
+  const f = await savedTunnel(t);
+  f.state.peer = false;
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  f.state.peer = true;
+  f.changes.hold();
+  await f.notify();
+  assert.deepEqual(f.effects.requests, []);
+  f.state.held = false;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<boolean>();
+  f.state.probe = () => { entered.resolve(); return release.promise; };
+  const refreshing = f.notify();
+  await entered.promise;
+  const closing = f.api.close();
+  await turn();
+  assert.equal(f.effects.drained, 0);
+  release.resolve(true);
+  await Promise.all([refreshing, closing]);
+  assert.equal(f.effects.drained, 1);
+  assert.equal(f.subscribed(), 0);
+  assert.equal(fs.existsSync(join(f.ports.directory.homeDir, '.ssh', 'cindy_known_hosts')), false);
+  assert.deepEqual(f.effects.writes, []);
+});
+
+test('saved tunnel queues peer presence while the directory writer is busy', async t => {
+  const f = await savedTunnel(t);
+  f.state.peer = false;
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  f.state.peer = true;
+  await withSshDirectoryWriteLease(f.ports.directory, async () => {
+    await Promise.all([f.notify(), f.notify()]);
+    assert.deepEqual(f.effects.requests, []);
+  });
+  await t.waitFor(async () => {
+    assert.equal(f.effects.writes.length, 1);
+    assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+  }, { timeout: 10_000 });
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+});
+
+test('saved tunnel delayed retry acquires a new writer after the original lease expires', async t => {
+  const f = await savedTunnel(t);
+  const invoke = f.instance.invoke;
+  let failed = false;
+  f.instance.invoke = async (...args) => {
+    if (!failed) {
+      failed = true;
+      throw new Error('temporary transport failure');
+    }
+    return invoke(...args);
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  assert.equal(failed, true);
+  assert.equal(f.effects.writes.length, 0);
+  t.mock.timers.tick(34_000);
+  t.mock.timers.reset();
+  await t.waitFor(async () => {
+    assert.equal(f.effects.writes.length, 1);
+    assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+  }, { timeout: 10_000 });
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+});
+
+test('saved tunnel retains a fired retry across temporary write refusal', async t => {
+  const f = await savedTunnel(t);
+  const invoke = f.instance.invoke;
+  let attempts = 0;
+  f.instance.invoke = async (...args) => {
+    if (++attempts === 1) throw new Error('temporary transport failure');
+    return invoke(...args);
+  };
+  const refused = Promise.withResolvers<void>();
+  f.instance.log.warn = () => refused.resolve();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  f.state.writable = false;
+  t.mock.timers.tick(34_000);
+  t.mock.timers.reset();
+  await refused.promise;
+  assert.equal(attempts, 1);
+  assert.equal(f.effects.writes.length, 0);
+  f.state.writable = true;
+  await t.waitFor(async () => {
+    assert.equal(f.effects.writes.length, 1);
+    assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+  }, { timeout: 10_000 });
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+});
+
+test('saved tunnel keeps peer presence arriving during a refused flush', async t => {
+  const f = await savedTunnel(t);
+  f.state.peer = false;
+  assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+  const capture = f.ports.directory.captureWriteAdmission;
+  let interrupted = false;
+  f.ports.directory.captureWriteAdmission = () => {
+    if (!interrupted) {
+      interrupted = true;
+      f.state.peer = true;
+      void f.notify();
+      throw new Error('temporary refusal');
+    }
+    return capture();
+  };
+  await f.notify();
+  assert.equal(interrupted, true);
+  await t.waitFor(async () => {
+    assert.equal(f.effects.writes.length, 1);
+    assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+  }, { timeout: 10_000 });
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+});
+
+for (const atStartup of [true, false]) {
+  test('saved tunnel records control-off ' + (atStartup ? 'at startup' : 'on settings change') + ' and recovers on enable', async t => {
+    const f = await savedTunnel(t);
+    let disabled = atStartup;
+    f.instance.controlDisabled = () => disabled;
+    if (!atStartup) {
+      assert.equal((await f.one.call(read)).result?.[0].state, 'ready');
+      assert.equal(f.state.tunnel, 42700);
+      disabled = true;
+      await f.notify();
+    }
+    assert.equal((await f.one.call(read)).result?.[0].state, 'control-off');
+    assert.equal(f.state.tunnel, null);
+    const previous = atStartup ? 0 : 1;
+    assert.equal(f.effects.writes.length, previous);
+    assert.equal(f.effects.requests.length, previous * 2);
+    disabled = false;
+    await f.notify();
+    assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+    assert.equal(f.state.tunnel, 42700);
+    assert.equal(f.effects.writes.length, previous + 1);
+  });
+}
+
+test('saved tunnel direct host records control-off and rechecks on enable', async t => {
+  const f = await savedTunnel(t);
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  saved.targets.desktop.endpoint = { ...saved.targets.desktop.endpoint, transport: 'direct', hostname: '192.0.2.1', port: 22 };
+  fs.writeFileSync(f.file, JSON.stringify(saved));
+  let disabled = false;
+  f.instance.controlDisabled = () => disabled;
+  assert.equal((await f.one.call(read)).result?.[0].state, 'ready');
+  disabled = true;
+  await f.notify();
+  assert.equal((await f.one.call(read)).result?.[0].state, 'control-off');
+  assert.deepEqual(f.effects.requests, []);
+  disabled = false;
+  await f.notify();
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+  assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+});
+
+for (const verify of ['read', 'refresh']) {
+  test('saved tunnel recovers ' + verify + ' after transient identity failure at scheduling', async t => {
+    const f = await savedTunnel(t);
+    let arm = true, fail = false, failures = 0;
+    f.instance.controlDisabled = () => {
+      if (arm) { arm = false; fail = true; }
+      return false;
+    };
+    f.instance.selfDeviceId = () => {
+      if (!fail) return 'self';
+      fail = false;
+      failures++;
+      return null;
+    };
+    f.state.peer = false;
+    assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
+    f.state.peer = true;
+    await f.notify();
+    assert.equal(failures, 1);
+    if (verify === 'read') {
+      const response = await f.two.call(read);
+      assert.equal(response.ok, true);
+      assert.equal(response.result?.[0].deviceId, 'desktop');
+    } else {
+      await t.waitFor(() => assert.equal(f.effects.writes.length, 1), { timeout: 10_000 });
+      assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+    }
+  });
+}
+
+test('saved tunnel retries startup capture without another peer event', async t => {
+  const f = await savedTunnel(t);
+  let arm = true, fail = false, failures = 0;
+  f.instance.controlDisabled = () => {
+    if (arm) { arm = false; fail = true; }
+    return false;
+  };
+  f.instance.selfDeviceId = () => {
+    if (!fail) return 'self';
+    fail = false;
+    failures++;
+    return null;
+  };
+  const response = await f.one.call(read);
+  assert.equal(failures, 1);
+  assert.equal(response.ok, true);
+  await t.waitFor(() => assert.equal(f.effects.writes.length, 1), { timeout: 10_000 });
+  assert.deepEqual(f.effects.requests, ['status', 'enroll']);
+  assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
+});
+
+test('saved tunnel key repair survives a synchronous microtask capture failure', async t => {
+  const f = await savedTunnel(t);
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  saved.targets.other = { ...saved.targets.desktop, alias: 'cindy-other', displayName: 'Other', enrolledFingerprint: 'SHA256:' + 'A'.repeat(43),
+    endpoint: { ...saved.targets.desktop.endpoint, transport: 'direct', hostname: '192.0.2.2', port: 22 } };
+  fs.writeFileSync(f.file, JSON.stringify(saved));
+  let fail = false, failures = 0;
+  f.instance.log.info = message => {
+    if (message.includes('created its dedicated key')) queueMicrotask(() => { fail = true; });
+  };
+  f.instance.selfDeviceId = () => {
+    if (!fail) return 'self';
+    failures++;
+    fail = false;
+    return null;
+  };
+  f.instance.peer = id => ({ desktop: true, name: id === 'desktop' ? 'Studio' : 'Other' });
+  const invoke = f.instance.invoke;
+  const repaired: string[] = [];
+  f.instance.invoke = async (id, request, check) => {
+    if (id === 'other') repaired.push(request.action);
+    return invoke('desktop', request, check);
+  };
+  const response = await f.one.call(read);
+  assert.equal(failures, 1);
+  assert.equal(response.ok, true);
+  await t.waitFor(() => assert.deepEqual(repaired, ['status', 'enroll']), { timeout: 10_000 });
+  assert.equal((await f.two.call(read)).ok, true);
+});
+
+test('saved tunnel preserves the previous key pair on refusal and rotates on retry', async t => {
+  const f = await savedTunnel(t);
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  fs.writeFileSync(f.file, JSON.stringify({ ...saved, keyDeviceId: 'previous-device' }));
+  fs.mkdirSync(dirname(f.key), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(f.key, 'previous fixture', { mode: 0o600 });
+  fs.writeFileSync(f.key + '.pub', publicKey);
+  const old = await loadDedicatedKey(dirname(f.key));
+  assert.ok(old);
+  const original = fsp.writeFile;
+  let refused = false;
+  t.mock.method(fsp, 'writeFile', async (...args: Parameters<typeof original>) => {
+    await original(...args);
+    if (!refused && String(args[0]).startsWith(f.key + '.')) {
+      refused = true;
+      f.state.writable = false;
+    }
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await f.one.call(read);
+  assert.equal(refused, true);
+  assert.equal((await loadDedicatedKey(dirname(f.key)))?.fingerprint === old.fingerprint, true);
+  assert.equal(fs.readFileSync(f.key, 'utf8') === 'previous fixture', true);
+  assert.deepEqual(f.effects.requests, []);
+  f.state.writable = true;
+  t.mock.timers.tick(34_000);
+  t.mock.timers.reset();
+  await t.waitFor(() => assert.equal(f.effects.writes.length, 1), { timeout: 10_000 });
+  assert.equal(f.effects.keys, 2);
+  assert.equal(fs.readFileSync(f.key, 'utf8') === 'invalid fixture', true);
+  assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
 });

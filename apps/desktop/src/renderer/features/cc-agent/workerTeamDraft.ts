@@ -46,6 +46,7 @@ export interface WorkerTeamExistingMember {
   projectLabel?: string;
   projectPath?: string;
   worktreeBranch?: string;
+  worktreePath?: string;
   status?: OrcaWorkerStatus;
   avatar?: BotAvatarProps['bot'];
 }

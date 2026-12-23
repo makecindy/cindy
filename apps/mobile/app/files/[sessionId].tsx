@@ -52,6 +52,7 @@ import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
 import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
+import { FileBrowserEmptyState } from '@/components/FileBrowserEmptyState';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -83,7 +84,6 @@ import {
   buildFileBrowserGridItems,
   buildWorkdirPathLevels,
   fileThumbKind,
-  filterFileNameMatches,
   normalizeRemoteOpDirEntries,
   parentRelPath,
   summarizeFileBrowserGrid,
@@ -117,12 +117,17 @@ import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionSt
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
 import { lacksInlinePreview } from '@/session/pdfSystemOpen';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import {
+  filterFileNameMatchesFromIndex,
+  precomputeFileNameSearchIndex,
+} from '@cindy/maker-shared/file-browser-grid';
 import type { RemoteSession } from '@/session/types';
 import { fontWeight, lineHeight, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { docThumbSnippetType, iconSize, iconStroke, radius, spacing, typeScale } from '@/theme/tokens';
 
 const GRID_COLUMNS = 3;
 const NOTICE_DISMISS_MS = 2500;
+const REVALIDATE_MIN_INTERVAL_MS = 10_000;
 const SEARCH_FILES_CAP = 20000;
 
 export default function RemoteFileBrowserScreen() {
@@ -218,6 +223,8 @@ function RemoteFileBrowserContent() {
   const showConnectionBanner = useShowConnectionBanner(status, bannerError, connectionIssue, deviceUnresponsive);
 
   const loadSeqRef = useRef(0);
+  const lastLoadStartedAtRef = useRef(0);
+  const hasLoadedRef = useRef(false);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sortModeRef = useRef(sortMode);
@@ -287,9 +294,10 @@ function RemoteFileBrowserContent() {
   const loadDirectory = useCallback(async (opts?: { refreshing?: boolean }) => {
     if (!deviceId || !workdir) return;
     const seq = ++loadSeqRef.current;
-    const hasCached = rawEntriesRef.current.length > 0;
+    lastLoadStartedAtRef.current = Date.now();
+    const loadedBefore = hasLoadedRef.current || rawEntriesRef.current.length > 0;
     if (opts?.refreshing) setRefreshing(true);
-    else if (!hasCached) setLoading(true);
+    else if (!loadedBefore) setLoading(true);
     setError(null);
     try {
       const raw = await withTransientRemoteRetry(async () => {
@@ -297,6 +305,7 @@ function RemoteFileBrowserContent() {
         return maker.fileBrowser.listDir(workdir, relPath);
       });
       if (seq !== loadSeqRef.current) return;
+      hasLoadedRef.current = true;
       rawEntriesRef.current = normalizeRemoteOpDirEntries(raw);
       storeCachedListing(maker.fileBrowser.cacheScope, workdir, relPath, rawEntriesRef.current);
       setItems(buildFileBrowserGridItems(rawEntriesRef.current, sortModeRef.current, Date.now()));
@@ -326,6 +335,7 @@ function RemoteFileBrowserContent() {
 
   useEffect(() => {
     if (!workdir) return undefined;
+    hasLoadedRef.current = false;
     let cancelled = false;
     const memoryCached = getCachedListingSync(maker.fileBrowser.cacheScope, workdir, relPath);
     if (memoryCached) {
@@ -692,9 +702,13 @@ function RemoteFileBrowserContent() {
     return () => { cancelled = true; };
   }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, searchRetry, workdir]));
 
+  const nameSearchIndex = useMemo(
+    () => (fileIndex ? precomputeFileNameSearchIndex(fileIndex.files) : null),
+    [fileIndex],
+  );
   const searchMatches = useMemo(
-    () => (searchOpen && searchMode === 'name' && fileIndex ? filterFileNameMatches(fileIndex.files, query) : []),
-    [fileIndex, query, searchMode, searchOpen],
+    () => (searchOpen && searchMode === 'name' && nameSearchIndex ? filterFileNameMatchesFromIndex(nameSearchIndex, query) : []),
+    [nameSearchIndex, query, searchMode, searchOpen],
   );
 
   useFocusEffect(useCallback(() => {
@@ -730,6 +744,12 @@ function RemoteFileBrowserContent() {
       const owner = `files-watch:${sessionId}:${relPath}`;
       const topics = [fsWatchTopic(workdir), `session:${sessionId}`];
       void subscribe(owner, deviceId, topics).catch(() => undefined);
+      if (
+        (hasLoadedRef.current || rawEntriesRef.current.length > 0)
+        && Date.now() - lastLoadStartedAtRef.current > REVALIDATE_MIN_INTERVAL_MS
+      ) {
+        void loadDirectory();
+      }
       const off = onFileBrowserWatchEvent((event) => {
         if (event.workdir !== workdir) return;
         if (watchReloadTimerRef.current) clearTimeout(watchReloadTimerRef.current);
@@ -964,7 +984,7 @@ function RemoteFileBrowserContent() {
             contentContainerStyle={styles.gridContent}
             data={items}
             directoryKey={JSON.stringify([deviceId, sessionId, workdir, relPath])}
-            ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
+            ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
             numColumns={gridColumns}
             refreshControl={
               <RefreshControl
@@ -983,7 +1003,7 @@ function RemoteFileBrowserContent() {
           ItemSeparatorComponent={ListSeparator}
           key="list"
           keyExtractor={(item) => item.key}
-          ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
+          ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
           refreshControl={
             <RefreshControl
               onRefresh={() => void loadDirectory({ refreshing: true })}

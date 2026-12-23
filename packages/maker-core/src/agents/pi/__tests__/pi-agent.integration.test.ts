@@ -94,7 +94,11 @@ function sse(events: Array<{ event: string; data: unknown }>): string {
     .join('');
 }
 
-function anthropicStreamBody(text: string, model = 'pi-test-model'): string {
+function anthropicStreamBody(
+  text: string,
+  model = 'pi-test-model',
+  usage: { inputTokens?: number; outputTokens?: number } = {},
+): string {
   return sse([
     {
       event: 'message_start',
@@ -107,7 +111,7 @@ function anthropicStreamBody(text: string, model = 'pi-test-model'): string {
           model,
           content: [],
           stop_reason: null,
-          usage: { input_tokens: 42, output_tokens: 0 },
+          usage: { input_tokens: usage.inputTokens ?? 42, output_tokens: 0 },
         },
       },
     },
@@ -116,7 +120,7 @@ function anthropicStreamBody(text: string, model = 'pi-test-model'): string {
     { event: 'content_block_stop', data: { type: 'content_block_stop', index: 0 } },
     {
       event: 'message_delta',
-      data: { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 7 } },
+      data: { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: usage.outputTokens ?? 7 } },
     },
     { event: 'message_stop', data: { type: 'message_stop' } },
   ]);
@@ -1494,6 +1498,68 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { rmSync(workingDir, { recursive: true, force: true }); }
   });
 
+  it('compresses real Pi skill descriptions while preserving task prompts and reading the original skill', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-skill-budget-real-'));
+    const shortPath = path.join(workingDir, '.agents', 'skills', 'short-skill', 'SKILL.md');
+    const longPath = path.join(workingDir, '.agents', 'skills', 'long-skill', 'SKILL.md');
+    mkdirSync(path.dirname(shortPath), { recursive: true });
+    mkdirSync(path.dirname(longPath), { recursive: true });
+    const shortBody = 'Short skill body that stays unchanged.';
+    const longDescription = 'Long skill with &amp; &apos; &lt; &gt; and 😀. ' + 'Bilingual 中文内容 '.repeat(30);
+    const longBody = '完整技能正文：' + 'Do not rewrite this body. '.repeat(30) + '😀 & < >';
+    writeFileSync(shortPath, `---\nname: short-skill\ndescription: Short skill\n---\n${shortBody}`);
+    writeFileSync(longPath, `---\nname: long-skill\ndescription: "${longDescription}"\n---\n${longBody}`);
+    const deps = buildDeps();
+    deps.getManagedSkills = async () => [
+      { kind: 'agent-skill', name: 'short-skill', path: shortPath, source: 'skill', enabled: true, claudeCommandName: 'short-skill' },
+      { kind: 'agent-skill', name: 'long-skill', path: longPath, source: 'skill', enabled: true, claudeCommandName: 'long-skill' },
+    ];
+    let handle: AgentSessionHandle | undefined;
+    const taskPrompt = 'taskSystemPrompt REAL INTEGRATION';
+    const before = seenRequests.length;
+    try {
+      scriptedResponses.push(anthropicToolUseBody('read', { path: longPath }), anthropicStreamBody('read complete'));
+      handle = await new PiAgent(deps).startSession({
+        sessionId: 'skill-budget-real', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+        [TASK_SYSTEM_PROMPT]: taskPrompt,
+      });
+      const done = (async () => { for await (const event of handle!.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Read the long skill and report its contents.' });
+      await done;
+      const requests = seenRequests.slice(before).map(request => JSON.parse(request.body));
+      expect(requests.length).toBeGreaterThanOrEqual(2);
+      const system = typeof requests[0].system === 'string' ? requests[0].system
+        : requests[0].system.map((block: { text: string }) => block.text).join('\n');
+      expect(system).toContain(taskPrompt);
+      expect(system).toMatch(/<name>short-skill<\/name>\s*<description>Short skill<\/description>/);
+      const long = system.match(/<name>long-skill<\/name>\s*<description>(.*?)<\/description>/s)?.[1];
+      expect(long).toBeTruthy();
+      expect(long!.endsWith('…')).toBe(true);
+      const decoded = long!.replace(/&(#(?:x[0-9a-f]+|[0-9]+)|amp|lt|gt|quot|apos);/giu, (match: string, entity: string) => {
+        if (entity === 'amp') return '&';
+        if (entity === 'lt') return '<';
+        if (entity === 'gt') return '>';
+        if (entity === 'quot') return '"';
+        if (entity === 'apos') return "'";
+        const radix = entity[1]?.toLowerCase() === 'x' ? 16 : 10;
+        return String.fromCodePoint(Number.parseInt(entity.slice(radix === 16 ? 2 : 1), radix));
+      });
+      expect(Array.from(decoded).length).toBeLessThanOrEqual(160);
+      expect(long).not.toMatch(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)/iu);
+      expect(long).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
+      expect(system).toContain(`<location>${longPath}</location>`);
+      expect(JSON.stringify(requests[1].messages)).toContain(longBody);
+      expect(readFileSync(longPath, 'utf8')).toContain(longBody);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('restores static fragments after selecting, deselecting and reselecting on resumed history', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-static-prompt-reselect-'));
     const runtimeHome = path.join(workingDir, 'runtime');
@@ -1706,6 +1772,120 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         rmSync(workingDir, { recursive: true, force: true });
       }
     });
+
+  it('keeps cross-window model switches hot and applies each routed window reserve before compaction', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-router-window-reserve-'));
+    const deps = buildDeps();
+    deps.capabilityAdditions = {
+      ...deps.capabilityAdditions,
+      availableModels: (deps.capabilityAdditions?.availableModels ?? []).map(model => ({
+        ...model,
+        contextWindow: model.id === 'pi-test-model' ? 32_000 : 20_000,
+      })),
+    };
+    deps.runtimeConfig.piAutoCompactThresholdPct = 75;
+    const agent = new PiAgent(deps);
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await agent.startSession({
+        sessionId: 'router-window-reserve', workingDir, model: 'pi-test-model',
+        providerId: 'xd', permissionMode: 'bypassPermissions',
+      });
+      const nativeId = handle.id;
+      const sendTurn = async (
+        content: string,
+        usage: { inputTokens?: number; outputTokens?: number },
+        route?: string,
+      ) => {
+        scriptedResponses.push(anthropicStreamBody(
+          `reply ${content}`, route ?? 'pi-test-model', usage,
+        ));
+        return sendCompletedTurn(handle!, content);
+      };
+      const controlledSend = async (
+        content: string,
+        usage: { inputTokens?: number; outputTokens?: number },
+        route?: string,
+        extraResponses: string[] = [],
+      ) => {
+        scriptedResponses.push(
+          anthropicStreamBody(`reply ${content}`, route ?? 'pi-test-model', usage),
+          ...extraResponses,
+        );
+        const events: AgentEvent[] = [];
+        const done = (async () => {
+          for await (const event of handle!.events()) {
+            events.push(event);
+            if (event.type === 'done') break;
+          }
+        })();
+        await handle!.send({ type: 'user', content }, {
+          [MODEL_REQUEST_CONTROL]: async input => input.phase === 'select' && route
+            ? { route: { providerId: 'xd', model: route } }
+            : {},
+        });
+        await done;
+        return events;
+      };
+      await sendTurn(`ordinary history turn ${'history detail '.repeat(2_500)}`, { inputTokens: 10_000 });
+      expect(handle.getUsageSnapshot().contextWindow).toBe(32_000);
+      expect(await handle.previewModelSwitch!('pi-test-small-model', { providerId: 'xd' }))
+        .toMatchObject({ action: 'hot' });
+      await handle.setModel!('pi-test-small-model', { providerId: 'xd' });
+      expect(handle.id).toBe(nativeId);
+      expect(handle.getUsageSnapshot().contextWindow).toBe(20_000);
+      expect(await handle.previewModelSwitch!('pi-test-model', { providerId: 'xd' }))
+        .toMatchObject({ action: 'hot' });
+      await handle.setModel!('pi-test-model', { providerId: 'xd' });
+      expect(handle.getUsageSnapshot().contextWindow).toBe(32_000);
+
+      await controlledSend('routed baseline turn', { inputTokens: 10_000 }, 'pi-test-model');
+      expect(await handle.previewModelSwitch!('pi-test-small-model', { providerId: 'xd' }))
+        .toMatchObject({ action: 'hot' });
+      await handle.setModel!('pi-test-small-model', { providerId: 'xd' });
+      expect(handle.id).toBe(nativeId);
+      expect(handle.getUsageSnapshot().contextWindow).toBe(20_000);
+      const belowSmallThreshold = await controlledSend(
+        'routed small-window below threshold', { inputTokens: 13_000 }, 'pi-test-small-model',
+      );
+      expect(belowSmallThreshold.some(event => event.type === 'compact_boundary')).toBe(false);
+      const stillBelow = await controlledSend(
+        'routed small-window still below threshold', { inputTokens: 13_000 }, 'pi-test-small-model',
+      );
+      expect(stillBelow.some(event => event.type === 'compact_boundary')).toBe(false);
+      const crossingSmallThreshold = await controlledSend(
+        'routed small-window crosses threshold', { inputTokens: 16_000 }, 'pi-test-small-model',
+        [anthropicStreamBody('SMALL_WINDOW_SUMMARY', 'pi-test-small-model')],
+      );
+      expect(crossingSmallThreshold.some(event => event.type === 'compact_boundary')).toBe(true);
+      const afterCompaction = await controlledSend(
+        'routed small-window after compaction', { inputTokens: 1_000 }, 'pi-test-small-model',
+      );
+      expect(afterCompaction.some(event => event.type === 'compact_boundary')).toBe(false);
+
+      await handle.close();
+      handle = await agent.startSession({
+        sessionId: 'router-window-reserve', workingDir, model: 'pi-test-small-model',
+        providerId: 'xd', permissionMode: 'bypassPermissions', resumeSessionId: nativeId,
+      });
+      expect(handle.id).toBe(nativeId);
+      expect(handle.getUsageSnapshot().contextWindow).toBe(20_000);
+      const resumed = await controlledSend(
+        `resumed small-window turn ${'resumed detail '.repeat(2_000)}`,
+        { inputTokens: 13_000 }, 'pi-test-small-model',
+      );
+      expect(resumed.some(event => event.type === 'compact_boundary')).toBe(false);
+      const resumedCrossing = await controlledSend(
+        'resumed small-window crosses threshold', { inputTokens: 16_000 }, 'pi-test-small-model',
+        [anthropicStreamBody('RESUMED_SMALL_WINDOW_SUMMARY', 'pi-test-small-model')],
+      );
+      expect(resumedCrossing.some(event => event.type === 'compact_boundary')).toBe(true);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
 
   it('applies configured windows on creation and same-history resume, then restores the default',
     { timeout: 60_000 }, async () => {
@@ -3423,10 +3603,11 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       scriptedResponses.push(anthropicToolUseBody('cindy_project_query', {
         operation: 'snapshot_read', arguments_json: '{"path":"README.md"}',
       }), anthropicStreamBody('snapshot inspected'));
+      const workspaceTools = ['bash', 'edit', 'write', 'read', 'grep', 'find', 'ls'];
       const pending = await send('Inspect pinned snapshot');
       expect(read).toHaveBeenCalledOnce();
       expect(activate).not.toHaveBeenCalled();
-      for (const name of ['bash', 'edit', 'write']) expect(pending[0].tools.map(tool => tool.name)).not.toContain(name);
+      for (const name of workspaceTools) expect(pending[0].tools.map(tool => tool.name)).not.toContain(name);
       const nativeFile = rows.get(session.id)!.sdkSessionId!;
       const transcriptBefore = readFileSync(nativeFile, 'utf8');
       scriptedResponses.push(anthropicToolUseBody('cindy_request_worktree', {}),
@@ -3434,13 +3615,13 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const converted = await send('Apply the change');
       expect(activate).toHaveBeenCalledOnce();
       expect(rows.get(session.id)!.sdkSessionId).toBe(nativeFile);
-      expect(converted.at(-1)!.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(converted.at(-1)!.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(workspaceTools));
       expect(readFileSync(nativeFile, 'utf8').startsWith(transcriptBefore)).toBe(true);
       expect(JSON.stringify(converted.at(-1)!.messages)).toContain('Inspect pinned snapshot');
       scriptedResponses.push(anthropicToolUseBody('write', { path: 'result.txt', content: 'synthetic checkout write' }),
         anthropicStreamBody('write complete'));
       const hot = await send('Ordinary hot continuation');
-      expect(hot[0].tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(hot[0].tools.map(tool => tool.name)).toEqual(expect.arrayContaining(workspaceTools));
       expect(readFileSync(path.join(root, 'result.txt'), 'utf8')).toBe('synthetic checkout write');
       await maker.shutdown();
       const agent = new PiAgent(deps);
@@ -3455,7 +3636,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       };
       cold = await agent.startSession(options);
       const restored = await coldSend('Ordinary cold continuation');
-      expect(restored.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(restored.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(workspaceTools));
       expect(JSON.stringify(restored.messages)).toContain('Inspect pinned snapshot');
       await cold.callNativeToolCatalog!('setActiveTools', [['read']]);
       expect((await coldSend('Keep only my selected read tool')).tools.map(tool => tool.name)).toEqual(['read']);

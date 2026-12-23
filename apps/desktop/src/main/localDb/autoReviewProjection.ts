@@ -5,6 +5,8 @@ import {
   type AutoReviewUserIntent,
 } from '@cindy/maker-shared/auto-review-intent';
 
+export const AUTO_REVIEW_PROJECTION_VERSION = 5;
+
 export interface StoredAutoReviewProjection {
   revision: number;
   sessionIntent: AutoReviewUserIntent;

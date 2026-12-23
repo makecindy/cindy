@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -20,12 +20,25 @@ import {
   startRelayServer,
   type RelayServerHandle,
 } from '../../../../packages/device-link-relay/src/index.ts';
+import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { readRelayHandover, writeRelayHandover, type RelayHandoverProof } from '../../../desktop/src/main/device-link/selfHostedRelayHandoverCore.js';
 import { createRelayHostRunner } from '../../../desktop/src/main/device-link/selfHostedRelayHostRunnerCore.js';
+import { createRequestDocumentRegistry } from '../assembly/request-document.js';
 import { assembleHostRelayHost } from '../assembly/self-hosted-relay-host.js';
-import { createHostRelayHost, RelayHostNotInitialized, relayHostDataDir, relayHostLockFile } from './selfHostedRelayHostCore.js';
+import {
+  createHostRelayHost,
+  RelayHostNotInitialized,
+  relayHandoverFile,
+  relayHostDataDir,
+  relayHostLockFile,
+  type HostRelayHandBackResult,
+  type HostRelayHostAdmission,
+  type HostRelayTakeOverResult,
+} from './selfHostedRelayHostCore.js';
 
 const HOST_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CHILD = path.join(HOST_ROOT, 'src/test-support/self-hosted-relay-host-child.ts');
+const HOST_CHILD = path.join(HOST_ROOT, 'src/test-support/self-hosted-relay-host-takeover-child.ts');
 const FAKE_CHILD = path.join(HOST_ROOT, 'src/test-support/self-hosted-relay-fake-stand-in.ts');
 
 const profiles: string[] = [];
@@ -316,12 +329,76 @@ function desktop(t: TestContext, profileDir: string, owner: string, mode = 'norm
   return standIn(t, CHILD, [profileDir, owner, mode]);
 }
 
+async function until(check: () => boolean, what: string) {
+  const deadline = performance.now() + RELAY_FETCH_MS;
+  while (!check()) {
+    if (performance.now() > deadline) assert.fail(`${what} did not happen within ${RELAY_FETCH_MS} ms`);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
 async function freePort() {
   const server = net.createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
   const { port } = server.address() as net.AddressInfo;
   await new Promise(resolve => server.close(resolve));
   return port;
+}
+
+function windows(owner: string) {
+  const state = { owner: { dataOwnerId: owner, ownerGeneration: 1 } as HostIpcOwnerStamp, boundary: false, hold: 1, held: false };
+  const registry = createRequestDocumentRegistry();
+  const admission: HostRelayHostAdmission = {
+    readOwnerStamp: () => state.owner,
+    isOwnerBoundaryPending: () => state.boundary,
+    profileHoldGeneration: () => state.hold,
+    isHeldForDesktop: () => state.held,
+    captureDocument: ctx => registry.capture(ctx, () => state.owner, { assertCurrent() {} }),
+  };
+  function open(name = 'relay-window') {
+    const lifetime = new AbortController();
+    const registration = { connection: Symbol(name), document: name, owner: { ...state.owner }, signal: lifetime.signal };
+    let authorized = true;
+    const request = () => {
+      const replyChecks: Array<() => boolean> = [];
+      const finished: Array<() => void> = [];
+      const ctx = {
+        caller: 'local', callerDocument: name, owner: { ...registration.owner }, signal: new AbortController().signal,
+        assertCallerAuthorized() { if (!authorized) throw Object.assign(new Error('caller revoked'), { code: 'PERMISSION_DENIED' }); },
+        registerReplyCheck(check: () => boolean) { replyChecks.push(check); },
+        onReplyFinished(release: () => void) { finished.push(release); },
+      } as unknown as HostIpcHandlerContext;
+      registry.bindAuthenticatedRequest(ctx, registration);
+      const replyWritten = () => {
+        const written = replyChecks.every(check => check());
+        finished.splice(0).forEach(release => release());
+        return written;
+      };
+      return { ctx, replyWritten };
+    };
+    return { request, registration, close: () => lifetime.abort(), revoke: () => { authorized = false; } };
+  }
+  return { state, admission, open };
+}
+
+type Retirement = { handoverId: string; reason: string; returned: HostRelayHandBackResult };
+
+function retirements() {
+  const seen: Retirement[] = [];
+  const waiters: Array<(event: Retirement) => void> = [];
+  return {
+    onRetired(event: Retirement) {
+      const waiter = waiters.shift();
+      if (waiter) waiter(event);
+      else seen.push(event);
+    },
+    next: () => seen.length ? Promise.resolve(seen.shift()!) : new Promise<Retirement>(resolve => waiters.push(resolve)),
+  };
+}
+
+function handoverPhase(profileDir: string, owner: string) {
+  const read = readRelayHandover(relayHandoverFile(profileDir, owner));
+  return read.status === 'record' ? `${read.record.phase}:${read.record.handoverId}` : read.status;
 }
 
 function lockAvailable(file: string) {
@@ -388,14 +465,17 @@ test('an unconfirmed Desktop stop keeps Host out until the Desktop process has e
   assert.equal((await relayInfo(host.server()!.port)).relayId, relayId);
 });
 
-function gated(profileDir: string, owner: string, overrides: { closeFails?: boolean } = {}) {
+function gated(profileDir: string, owner: string, overrides: { closeFails?: boolean; admission?: HostRelayHostAdmission } = {}) {
   const launches: Array<{ release: () => void; server?: RelayServerHandle }> = [];
   const servers: RelayServerHandle[] = [];
   let gate = false;
   let closeGate: PromiseWithResolvers<void> | null = null;
+  let closeFails = overrides.closeFails === true;
+  let launchFails = false;
   const host = createHostRelayHost<RelayServerHandle>({
     profileDir,
     owner,
+    admission: overrides.admission,
     lock(file) {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       return createSqliteExclusiveFileLock(file, openLockDatabase);
@@ -405,6 +485,7 @@ function gated(profileDir: string, owner: string, overrides: { closeFails?: bool
       const entry: { release: () => void; server?: RelayServerHandle } = { release: () => {} };
       launches.push(entry);
       if (gate) await new Promise<void>(resolve => { entry.release = resolve; });
+      if (launchFails) throw Object.assign(new Error('synthetic launch failure'), { code: 'EADDRINUSE' });
       const server = await startRelayServer(options);
       servers.push(server);
       entry.server = server;
@@ -415,7 +496,7 @@ function gated(profileDir: string, owner: string, overrides: { closeFails?: bool
         updateTls: tls => server.updateTls(tls),
         async close(closeOptions) {
           if (closeGate) await closeGate.promise;
-          if (overrides.closeFails) throw new Error('close was not confirmed');
+          if (closeFails) throw new Error('close was not confirmed');
           await server.close(closeOptions);
         },
       };
@@ -426,6 +507,8 @@ function gated(profileDir: string, owner: string, overrides: { closeFails?: bool
     launches,
     servers,
     gate(value: boolean) { gate = value; },
+    failCloses(value: boolean) { closeFails = value; },
+    failLaunches(value: boolean) { launchFails = value; },
     holdClose() { closeGate = Promise.withResolvers<void>(); return closeGate; },
     async closeAll() { await Promise.all(servers.map(server => server.close().catch(() => {}))); },
   };
@@ -462,19 +545,31 @@ test('a late start never replaces the newer start that superseded it', async t =
   const g = gated(profileDir, owner);
   t.after(() => g.closeAll());
   t.after(() => stopped(`${owner} gated`, g.host));
+  const port = await freePort();
   g.gate(true);
-  const first = g.host.start({ port: 0 });
-  while (g.launches.length === 0) await new Promise(resolve => setImmediate(resolve));
-  g.gate(false);
-  const second = g.host.start({ port: await freePort() });
-  g.launches[0]!.release();
-  assert.deepEqual(await first, { status: 'superseded' });
+  const first = g.host.start({ port });
+  let second!: ReturnType<typeof g.host.start>;
+  try {
+    await until(() => g.launches.length === 1, 'the first launch');
+    second = g.host.start({ port });
+    g.launches[0]!.release();
+    assert.deepEqual(await first, { status: 'superseded' });
+    assert.equal(g.servers.length, 1);
+    assert.equal(g.servers[0]!.port, port);
+    await until(() => g.launches.length === 2, 'the newer launch');
+    await refused(port);
+  } finally {
+    g.gate(false);
+    for (const launch of g.launches) launch.release();
+  }
   const next = await second;
   assert.equal(next.status, 'running');
   assert.equal(g.launches.length, 2);
-  await refused(g.servers[0]!.port);
-  assert.equal(g.host.server()!.port, g.servers[1]!.port);
-  assert.equal((await relayInfo(g.host.server()!.port)).relayId, relayId);
+  assert.equal(g.servers.length, 2);
+  assert.notEqual(g.servers[1], g.servers[0]);
+  assert.equal(g.servers[1]!.port, port);
+  assert.equal(g.host.server()!.port, port);
+  assert.equal((await relayInfo(port)).relayId, relayId);
   assert.equal(g.host.state().status, 'running');
   assert.equal(g.host.holdsLock(), true);
 });
@@ -542,27 +637,44 @@ test('the shared runner itself closes a late server even when a launch skips its
   });
   const started: RelayServerHandle[] = [];
   t.after(() => Promise.all(started.map(server => server.close().catch(() => {}))));
+  const port = await freePort();
   const release = Promise.withResolvers<void>();
   const late = runner.start('first', async () => {
     await release.promise;
-    const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port: 0 });
+    const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port });
     started.push(server);
     return server;
   });
-  while (runner.state().status !== 'starting') await new Promise(resolve => setImmediate(resolve));
-  const successor = runner.start('second', async () => {
-    const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port: 0 });
-    started.push(server);
-    return server;
-  });
-  release.resolve();
-  assert.deepEqual(await late, { status: 'superseded' });
+  const bind = Promise.withResolvers<void>();
+  let waiting = false;
+  let successor!: ReturnType<typeof runner.start>;
+  try {
+    await until(() => runner.state().status === 'starting', 'the late launch');
+    successor = runner.start('second', async () => {
+      waiting = true;
+      await bind.promise;
+      const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port });
+      started.push(server);
+      return server;
+    });
+    release.resolve();
+    assert.deepEqual(await late, { status: 'superseded' });
+    assert.equal(started.length, 1);
+    assert.equal(started[0]!.port, port);
+    await until(() => waiting, 'the successor launch');
+    await refused(port);
+  } finally {
+    release.resolve();
+    bind.resolve();
+  }
   const next = await successor;
   assert.equal(next.status, 'running');
   assert.equal(started.length, 2);
-  await refused(started[0]!.port);
+  assert.equal(started[1]!.port, port);
   assert.equal(runner.server(), started[1]);
-  assert.equal((await relayInfo(started[1]!.port)).relayId, relayId);
+  assert.equal(runner.state().status, 'running');
+  assert.equal(lockAvailable(lockFile), false);
+  assert.equal((await relayInfo(port)).relayId, relayId);
   assert.equal(await runner.stop(), 'stopped');
   assert.equal(lockAvailable(lockFile), true);
 });
@@ -617,63 +729,270 @@ test('across processes a late Desktop start that cannot confirm its close keeps 
   assert.equal((await relayInfo(host.server()!.port)).relayId, relayId);
 });
 
-test('Desktop hands the relay to Host only after a confirmed stop and Host retires its lease when it hands it back', async t => {
+test('Desktop hands the relay to Host through a durable record and the original window, and gets it back only from the same handover', async t => {
   const profileDir = await profile();
   const owner = 'synthetic-owner-handover';
   const relayId = await setUpRelay(profileDir, owner);
   const desk = desktop(t, profileDir, owner);
   const { port: deskPort } = await desk.next('running') as { port: number };
-  const host = assembleHostRelayHost({ profileDir, owner });
+  const gate = windows(owner);
+  const host = assembleHostRelayHost({ profileDir, owner, admission: gate.admission });
   t.after(() => stopped(owner, host));
-  assert.deepEqual(await host.takeOver(null, { port: 0 }), { status: 'not-released' });
-  assert.deepEqual(await host.takeOver({ status: 'released', lockFile: relayHostLockFile(profileDir, 'someone-else'), releasedAt: 1 },
-    { port: 0 }), { status: 'not-released' });
-  assert.deepEqual(await host.takeOver({ status: 'released', lockFile: host.lockFile, releasedAt: 1 }, { port: 0 }), { status: 'busy' });
+  const window = gate.open();
+  const forged: RelayHandoverProof = { status: 'released', handoverId: 'forged', owner, lockFile: host.lockFile, releasedAt: 1 };
+  assert.deepEqual(await host.takeOver(window.request().ctx, null, { port: 0 }), { status: 'not-released' });
+  assert.deepEqual(await host.takeOver(window.request().ctx, forged, { port: 0 }), { status: 'busy' });
   assert.equal((await relayInfo(deskPort)).relayId, relayId);
+  assert.equal(handoverPhase(profileDir, owner), 'none');
 
   desk.send('handover');
-  const handed = await desk.next('handed-over') as { proof: { status: 'released'; lockFile: string; releasedAt: number }; holdsLock: boolean };
-  assert.equal(handed.proof.status, 'released');
-  assert.equal(handed.proof.lockFile, host.lockFile);
+  const handed = await desk.next('handed-over') as { result: string; proof: RelayHandoverProof; handoverId: string; holdsLock: boolean };
+  assert.equal(handed.result, 'released');
+  assert.equal(handed.proof.handoverId, handed.handoverId);
+  assert.equal(handed.proof.owner, owner);
   assert.equal(handed.holdsLock, false);
+  assert.equal(handoverPhase(profileDir, owner), `released:${handed.handoverId}`);
   await refused(deskPort);
   desk.send('start');
   assert.deepEqual(await desk.next('start'), { event: 'start', status: 'held' });
 
-  const taken = await host.takeOver(handed.proof, { port: 0 });
+  assert.deepEqual(await host.takeOver(window.request().ctx, forged, { port: 0 }), { status: 'not-released' });
+  assert.deepEqual(await host.takeOver(window.request().ctx, { ...handed.proof, owner: 'synthetic-someone-else' }, { port: 0 }),
+    { status: 'not-released' });
+  const another = gate.open('another-window');
+  assert.deepEqual(await host.takeOver(another.request().ctx, handed.proof, { port: 0 }).then(r => r.status), 'running');
+  await host.handBack(handed.handoverId, another.registration);
+  assert.equal(handoverPhase(profileDir, owner), `returned:${handed.handoverId}`);
+  assert.deepEqual(await host.takeOver(window.request().ctx, handed.proof, { port: 0 }), { status: 'not-released' });
+
+  desk.send(`resume ${handed.handoverId}`);
+  assert.deepEqual(await desk.next('resumed'), { event: 'resumed', result: 'resumed' });
+  const { port: again } = await desk.next('running') as { port: number };
+  assert.equal(handoverPhase(profileDir, owner), 'none');
+  desk.send('handover');
+  const second = await desk.next('handed-over') as { result: string; proof: RelayHandoverProof; handoverId: string };
+  assert.equal(second.result, 'released');
+  assert.notEqual(second.handoverId, handed.handoverId);
+  await refused(again);
+  assert.deepEqual(await host.takeOver(window.request().ctx, handed.proof, { port: 0 }), { status: 'not-released' });
+
+  const request = window.request();
+  const taken = await host.takeOver(request.ctx, second.proof, { port: 0 });
   assert.equal(taken.status, 'running');
   assert.ok(taken.status === 'running');
-  assert.equal(taken.lease.signal.aborted, false);
+  assert.equal(request.replyWritten(), true);
+  assert.equal(host.holdsLock(), true);
   assert.equal((await relayInfo(taken.server.port)).relayId, relayId);
-  desk.send('resume');
-  assert.deepEqual(await desk.next('start'), { event: 'start', status: 'busy' });
+  assert.deepEqual(host.handoverStatus(), { status: 'record', handoverId: second.handoverId, phase: 'host-running', live: true });
+  assert.deepEqual(await host.takeOver(window.request().ctx, second.proof, { port: 0 }), { status: 'not-released' });
+  assert.equal(host.server(), taken.server);
+  desk.send(`resume ${second.handoverId}`);
+  assert.deepEqual(await desk.next('resumed'), { event: 'resumed', result: 'not-returned' });
+  desk.send(`resume ${handed.handoverId}`);
+  assert.deepEqual(await desk.next('resumed'), { event: 'resumed', result: 'mismatch' });
+  const rival = desktop(t, profileDir, owner);
+  assert.deepEqual(await rival.next('start'), { event: 'start', status: 'busy' });
+  await rival.kill();
 
-  const back = await host.handBack();
-  assert.equal(back.status, 'released');
+  assert.deepEqual(await host.handBack(second.handoverId, window.registration), { status: 'returned', handoverId: second.handoverId });
   assert.equal(taken.lease.signal.aborted, true);
   await refused(taken.server.port);
-  assert.deepEqual(await host.start({ port: 0 }), { status: 'held' });
-  desk.send('start');
-  const { port: again } = await desk.next('running') as { port: number };
-  assert.equal((await relayInfo(again)).relayId, relayId);
+  assert.deepEqual(await host.handBack(second.handoverId, window.registration), { status: 'returned', handoverId: second.handoverId });
+  assert.deepEqual(await host.takeOver(window.request().ctx, second.proof, { port: 0 }), { status: 'not-released' });
+  assert.equal(lockAvailable(host.lockFile), true);
+  desk.send(`resume ${second.handoverId}`);
+  assert.deepEqual(await desk.next('resumed'), { event: 'resumed', result: 'resumed' });
+  const { port: back } = await desk.next('running') as { port: number };
+  assert.equal((await relayInfo(back)).relayId, relayId);
+  assert.equal(handoverPhase(profileDir, owner), 'none');
 });
 
-test('an unconfirmed Desktop handover gives Host nothing, even with a forged release proof', async t => {
+test('an unconfirmed Desktop handover gives Host nothing and only that Desktop process or its restart can take the relay back', async t => {
   const profileDir = await profile();
   const owner = 'synthetic-owner-unconfirmed-handover';
   const relayId = await setUpRelay(profileDir, owner);
   const desk = desktop(t, profileDir, owner, 'close-fails');
   const { port: deskPort } = await desk.next('running') as { port: number };
   desk.send('handover');
-  assert.deepEqual(await desk.next('handed-over'), { event: 'handed-over', proof: { status: 'unconfirmed' }, holdsLock: true });
-  const host = assembleHostRelayHost({ profileDir, owner });
+  const handed = await desk.next('handed-over') as { result: string; proof: RelayHandoverProof | null; handoverId: string; holdsLock: boolean };
+  assert.deepEqual({ ...handed, handoverId: undefined }, { event: 'handed-over', result: 'unconfirmed', proof: null, handoverId: undefined,
+    holdsLock: true });
+  assert.equal(handoverPhase(profileDir, owner), `stopping:${handed.handoverId}`);
+  const gate = windows(owner);
+  const host = assembleHostRelayHost({ profileDir, owner, admission: gate.admission });
   t.after(() => stopped(owner, host));
-  assert.deepEqual(await host.takeOver({ status: 'unconfirmed' }, { port: 0 }), { status: 'not-released' });
-  assert.deepEqual(await host.takeOver({ status: 'released', lockFile: host.lockFile, releasedAt: Date.now() }, { port: 0 }), { status: 'busy' });
+  const guessed: RelayHandoverProof = { status: 'released', handoverId: handed.handoverId, owner, lockFile: host.lockFile, releasedAt: Date.now() };
+  assert.deepEqual(await host.takeOver(gate.open().request().ctx, guessed, { port: 0 }), { status: 'busy' });
+  assert.deepEqual(await host.handBack(handed.handoverId, gate.open().registration), { status: 'busy' });
   assert.equal(host.server(), null);
   assert.equal((await relayInfo(deskPort)).relayId, relayId);
-  desk.send('resume');
+  desk.send(`resume ${handed.handoverId}`);
+  assert.deepEqual(await desk.next('resumed'), { event: 'resumed', result: 'resumed' });
   assert.deepEqual(await desk.next('start'), { event: 'start', status: 'stop-unconfirmed' });
+
+  await desk.kill();
+  await refused(deskPort);
+  assert.deepEqual(await host.takeOver(gate.open().request().ctx, guessed, { port: 0 }), { status: 'not-released' });
+  assert.equal(lockAvailable(host.lockFile), true);
+  const restarted = desktop(t, profileDir, owner);
+  const { port } = await restarted.next('running') as { port: number };
+  assert.equal((await relayInfo(port)).relayId, relayId);
+  assert.equal(handoverPhase(profileDir, owner), 'none');
+});
+
+test('a restarted Desktop stays stopped, and a restarted Host never restarts the relay from an old proof', async t => {
+  const profileDir = await profile();
+  const owner = 'synthetic-owner-restart';
+  const relayId = await setUpRelay(profileDir, owner);
+  const desk = desktop(t, profileDir, owner);
+  await desk.next('running');
+  desk.send('handover');
+  const handed = await desk.next('handed-over') as { result: string; proof: RelayHandoverProof; handoverId: string };
+  assert.equal(handed.result, 'released');
+  await desk.kill();
+  const rebooted = desktop(t, profileDir, owner);
+  assert.deepEqual(await rebooted.next('start'), { event: 'start', status: 'handed-over' });
+  rebooted.send('status');
+  assert.deepEqual(await rebooted.next('status'), { event: 'status', status: 'record', handoverId: handed.handoverId, phase: 'released' });
+
+  const firstHost = standIn(t, HOST_CHILD, [profileDir, owner]);
+  const { instance: firstInstance } = await firstHost.next('ready') as { instance: string };
+  firstHost.send(`takeover ${JSON.stringify(handed.proof)}`);
+  const taken = await firstHost.next('takeover') as { status: string; port: number };
+  assert.equal(taken.status, 'running');
+  assert.equal((await relayInfo(taken.port)).relayId, relayId);
+  firstHost.send(`takeover ${JSON.stringify(handed.proof)}`);
+  assert.deepEqual(await firstHost.next('takeover'), { event: 'takeover', status: 'not-released' });
+  rebooted.send('start');
+  assert.deepEqual(await rebooted.next('start'), { event: 'start', status: 'busy' });
+  const successorGate = windows(owner);
+  const successor = assembleHostRelayHost({ profileDir, owner, admission: successorGate.admission });
+  t.after(() => stopped(`${owner} successor`, successor));
+  assert.deepEqual(await successor.takeOver(successorGate.open().request().ctx, handed.proof, { port: 0 }), { status: 'busy' });
+  assert.deepEqual(await successor.handBack(handed.handoverId, successorGate.open().registration), { status: 'busy' });
+  assert.deepEqual(await successor.start({ port: 0 }), { status: 'busy' });
+  assert.equal(successor.server(), null);
+  assert.equal(handoverPhase(profileDir, owner), `host-running:${handed.handoverId}`);
+  assert.equal((await relayInfo(taken.port)).relayId, relayId);
+  await firstHost.kill();
+  await refused(taken.port);
+
+  const read = readRelayHandover(relayHandoverFile(profileDir, owner));
+  assert.ok(read.status === 'record');
+  assert.equal(read.record.phase, 'host-running');
+  assert.equal(read.record.hostInstance, firstInstance);
+  rebooted.send('start');
+  assert.deepEqual(await rebooted.next('start'), { event: 'start', status: 'handed-over' });
+
+  const gate = windows(owner);
+  const host = assembleHostRelayHost({ profileDir, owner, admission: gate.admission });
+  t.after(() => stopped(owner, host));
+  assert.deepEqual(host.handoverStatus(), { status: 'record', handoverId: handed.handoverId, phase: 'host-running', live: false });
+  assert.deepEqual(await host.takeOver(gate.open().request().ctx, handed.proof, { port: 0 }), { status: 'not-released' });
+  assert.equal(host.server(), null);
+  const recovering = gate.open();
+  assert.deepEqual(await host.handBack('a-different-handover', recovering.registration), { status: 'not-found' });
+  assert.deepEqual(await host.handBack(handed.handoverId, recovering.registration), { status: 'returned', handoverId: handed.handoverId });
+  rebooted.send(`resume ${handed.handoverId}`);
+  assert.deepEqual(await rebooted.next('resumed'), { event: 'resumed', result: 'resumed' });
+  const { port } = await rebooted.next('running') as { port: number };
+  assert.equal((await relayInfo(port)).relayId, relayId);
+});
+
+test('Host gives the relay back when the original window is revoked, closed, or its account or hold changes, and withholds a late reply', async t => {
+  const profileDir = await profile();
+  const owner = 'synthetic-owner-window';
+  const relayId = await setUpRelay(profileDir, owner);
+  const desk = desktop(t, profileDir, owner);
+  await desk.next('running');
+  const gate = windows(owner);
+  const retired = retirements();
+  let pause: { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | null = null;
+  const lockFile = relayHostLockFile(profileDir, owner);
+  const host = createHostRelayHost<RelayServerHandle>({
+    profileDir,
+    owner,
+    lock: file => createSqliteExclusiveFileLock(file, openLockDatabase),
+    isInitialized: () => true,
+    async startServer(options) {
+      if (pause) {
+        pause.entered.resolve();
+        await pause.release.promise;
+      }
+      return startRelayServer(options);
+    },
+    admission: gate.admission,
+    onRetired: retired.onRetired,
+  });
+  t.after(() => stopped(owner, host));
+  const handOver = async () => {
+    desk.send('handover');
+    const handed = await desk.next('handed-over') as { result: string; proof: RelayHandoverProof; handoverId: string };
+    assert.equal(handed.result, 'released');
+    return handed;
+  };
+  const giveBack = async (handoverId: string) => {
+    assert.equal(handoverPhase(profileDir, owner), `returned:${handoverId}`);
+    assert.equal(lockAvailable(lockFile), true);
+    desk.send(`resume ${handoverId}`);
+    assert.deepEqual(await desk.next('resumed'), { event: 'resumed', result: 'resumed' });
+    const { port } = await desk.next('running') as { port: number };
+    assert.equal((await relayInfo(port)).relayId, relayId);
+  };
+
+  const late = await handOver();
+  const lateWindow = gate.open('late-reply');
+  const lateRequest = lateWindow.request();
+  const lateTaken = await host.takeOver(lateRequest.ctx, late.proof, { port: 0 });
+  assert.ok(lateTaken.status === 'running');
+  lateWindow.revoke();
+  assert.equal(lateRequest.replyWritten(), false);
+  assert.deepEqual(await retired.next(), { handoverId: late.handoverId, reason: 'reply-withheld',
+    returned: { status: 'returned', handoverId: late.handoverId } });
+  assert.equal(lateTaken.lease.signal.aborted, true);
+  await refused(lateTaken.server.port);
+  assert.deepEqual(await host.takeOver(gate.open().request().ctx, late.proof, { port: 0 }), { status: 'not-released' });
+  await giveBack(late.handoverId);
+
+  const closing = await handOver();
+  const closingWindow = gate.open('closed-later');
+  const closingTaken = await host.takeOver(closingWindow.request().ctx, closing.proof, { port: 0 });
+  assert.ok(closingTaken.status === 'running');
+  closingWindow.close();
+  assert.equal((await retired.next()).reason, 'window-closed');
+  await refused(closingTaken.server.port);
+  await giveBack(closing.handoverId);
+
+  for (const change of ['account', 'hold', 'held-for-desktop'] as const) {
+    const handed = await handOver();
+    const taken = await host.takeOver(gate.open(change).request().ctx, handed.proof, { port: 0 });
+    assert.ok(taken.status === 'running');
+    assert.equal(host.revalidate(), true);
+    if (change === 'account') gate.state.owner = { dataOwnerId: 'synthetic-owner-other', ownerGeneration: 2 };
+    if (change === 'hold') gate.state.hold += 1;
+    if (change === 'held-for-desktop') gate.state.held = true;
+    assert.equal(host.revalidate(), false);
+    assert.deepEqual(await retired.next(), { handoverId: handed.handoverId, reason: 'admission-changed',
+      returned: { status: 'returned', handoverId: handed.handoverId } });
+    await refused(taken.server.port);
+    gate.state.owner = { dataOwnerId: owner, ownerGeneration: 1 };
+    gate.state.held = false;
+    assert.deepEqual(await host.takeOver(gate.open().request().ctx, handed.proof, { port: 0 }), { status: 'not-released' });
+    await giveBack(handed.handoverId);
+  }
+
+  const midway = await handOver();
+  const midwayWindow = gate.open('closed-midway');
+  pause = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+  const pending = host.takeOver(midwayWindow.request().ctx, midway.proof, { port: 0 });
+  await pause.entered.promise;
+  assert.equal(handoverPhase(profileDir, owner), `host-running:${midway.handoverId}`);
+  midwayWindow.close();
+  pause.release.resolve();
+  pause = null;
+  assert.deepEqual(await pending, { status: 'window-retired', returned: { status: 'returned', handoverId: midway.handoverId } });
+  assert.equal(host.server(), null);
+  await giveBack(midway.handoverId);
 });
 
 test('a partial start whose cleanup fails keeps the lock while a fully failed or fully closed start releases it', async t => {
@@ -721,26 +1040,28 @@ test('a partial start whose cleanup fails keeps the lock while a fully failed or
   assert.equal(stuck.holdsLock(), true);
   assert.equal(await stuck.stop(), 'unconfirmed');
   assert.equal(await stuck.drained(), 'unconfirmed');
-  assert.equal(await stuck.handOver(), 'unconfirmed');
+  assert.deepEqual(await stuck.handOver(), { status: 'unconfirmed' });
   assert.deepEqual(await stuck.start('b', startReal), { status: 'stop-unconfirmed' });
   assert.equal(lockAvailable(lockFile), false);
   assert.deepEqual(await assembleHostRelayHost({ profileDir, owner }).start({ port: 0 }), { status: 'busy' });
 });
 
-test('a takeover that a stop overtakes after the launch returned never hands out a lease for the closed relay', async t => {
+test('a takeover that a stop or a hand-back overtakes after the launch returned never hands out a lease for the closed relay', async t => {
   const profileDir = await profile();
   const owner = 'synthetic-owner-overtaken';
   const relayId = await setUpRelay(profileDir, owner);
   const outcomes: string[] = [];
-  for (let yields = 0; yields <= 12; yields++) {
+  for (const action of ['stop', 'hand-back'] as const) for (let yields = 0; yields <= 12; yields++) {
     const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
     let started: RelayServerHandle | null = null;
+    const access = windows(owner);
     const host = createHostRelayHost<RelayServerHandle>({
       profileDir,
       owner,
       lock: file => createSqliteExclusiveFileLock(file, openLockDatabase),
       isInitialized: () => true,
+      admission: access.admission,
       async startServer(options) {
         started = await startRelayServer(options);
         entered.resolve();
@@ -748,23 +1069,235 @@ test('a takeover that a stop overtakes after the launch returned never hands out
         return started;
       },
     });
-    const taking = host.takeOver({ status: 'released', lockFile: host.lockFile, releasedAt: Date.now() }, { port: 0 });
+    const handoverId = `overtaken-${action}-${yields}`;
+    writeRelayHandover(host.handoverFile, { version: 1, handoverId, owner, phase: 'released', desktopInstance: 'synthetic-desktop',
+      hostInstance: null, updatedAt: Date.now() });
+    const taker = access.open();
+    const taking = host.takeOver(taker.request().ctx,
+      { status: 'released', handoverId, owner, lockFile: host.lockFile, releasedAt: Date.now() }, { port: 0 });
     await entered.promise;
     assert.equal((await relayInfo(started!.port)).relayId, relayId);
     gate.resolve();
     for (let i = 0; i < yields; i++) await Promise.resolve();
-    const stopping = host.stop();
+    const stopping = action === 'stop' ? host.stop() : host.handBack(handoverId, taker.registration).then(result => result.status);
     const [taken, stopped] = await Promise.all([taking, stopping]);
     const servingAfterStop = await fetch(`http://127.0.0.1:${started!.port}/api/device-link/relay/info`).then(() => true, () => false);
     const liveLease = taken.status === 'running' && !taken.lease.signal.aborted;
-    outcomes.push(`${yields}:${taken.status}:${stopped}:${liveLease}:${host.holdsLock()}:${servingAfterStop}`);
+    outcomes.push(`${action}:${yields}:${taken.status}:${stopped}:${liveLease}:${host.holdsLock()}:${servingAfterStop}`);
     assert.equal(servingAfterStop, false);
     assert.equal(host.holdsLock(), false);
     assert.equal(lockAvailable(host.lockFile), true);
     assert.equal(liveLease && host.server() === null, false, `a live lease survived a stop: ${outcomes.at(-1)}`);
+    assert.equal(handoverPhase(profileDir, owner), `returned:${handoverId}`);
   }
-  assert.ok(outcomes.length === 13, outcomes.join(' '));
+  assert.ok(outcomes.length === 26, outcomes.join(' '));
 });
+
+function competingProcess(file: string) {
+  const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    import Database from 'better-sqlite3';
+    import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
+    const lock = createSqliteExclusiveFileLock(process.argv[1], name => new Database(name, { timeout: 0 }));
+    const acquired = lock.tryAcquire();
+    try { console.log(JSON.stringify({ pid: process.pid, acquired, held: lock.isHeld() })); } finally { lock.release(); }
+  `, file], { cwd: HOST_ROOT, timeout: STAND_IN_WAIT_MS, encoding: 'utf8', windowsHide: true });
+  assert.equal(child.status, 0, `the competing process failed (${String(child.stderr).length} bytes of stderr)`);
+  const result = JSON.parse(child.stdout) as { pid: number; acquired: boolean; held: boolean };
+  assert.notEqual(result.pid, process.pid);
+  assert.equal(result.acquired, result.held);
+  return result.acquired;
+}
+
+function releasedHandover(host: { handoverFile: string; lockFile: string }, owner: string, handoverId: string) {
+  const releasedAt = Date.now();
+  writeRelayHandover(host.handoverFile, { version: 1, handoverId, owner, phase: 'released', desktopInstance: 'synthetic-desktop',
+    hostInstance: null, updatedAt: releasedAt });
+  return { status: 'released' as const, handoverId, owner, lockFile: host.lockFile, releasedAt };
+}
+
+test('a stop in the same turn as a queued takeover refuses that takeover, while a takeover asked for after the stop runs', async t => {
+  const profileDir = await profile();
+  const owner = 'synthetic-owner-queued-stop';
+  const relayId = await setUpRelay(profileDir, owner);
+  const access = windows(owner);
+  const host = assembleHostRelayHost({ profileDir, owner, admission: access.admission });
+  t.after(() => stopped(owner, host));
+  const proof = releasedHandover(host, owner, 'queued');
+  const first = host.takeOver(access.open('first').request().ctx, proof, { port: 0 });
+  const second = host.takeOver(access.open('second').request().ctx, proof, { port: 0 });
+  assert.equal(await host.stop(), 'idle');
+  assert.deepEqual(await first, { status: 'window-retired' });
+  assert.deepEqual(await second, { status: 'window-retired' });
+  assert.equal(host.server(), null);
+  assert.equal(host.holdsLock(), false);
+  assert.equal(lockAvailable(host.lockFile), true);
+  assert.equal(handoverPhase(profileDir, owner), 'released:queued');
+
+  const fresh = await host.takeOver(access.open('fresh').request().ctx, proof, { port: 0 });
+  assert.equal(fresh.status, 'running');
+  assert.ok(fresh.status === 'running');
+  assert.equal(fresh.lease.signal.aborted, false);
+  assert.equal((await relayInfo(fresh.server.port)).relayId, relayId);
+  assert.equal(handoverPhase(profileDir, owner), 'host-running:queued');
+  assert.equal(await host.stop(), 'stopped');
+  assert.equal(fresh.lease.signal.aborted, true);
+  await refused(fresh.server.port);
+  assert.equal(handoverPhase(profileDir, owner), 'returned:queued');
+});
+
+for (const order of ['hand-over-alone', 'hand-over-then-stop', 'stop-then-hand-over'] as const) {
+  for (const close of ['confirmed', 'unconfirmed'] as const) {
+    test(`a relay closed by ${order} keeps its lock across processes until the ${close} close settles, closing it once`, async t => {
+      const profileDir = await profile();
+      const owner = `synthetic-owner-${order}-${close}`;
+      const relayId = await setUpRelay(profileDir, owner);
+      const file = relayHostLockFile(profileDir, owner);
+      const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port: 0 });
+      t.after(() => server.close().catch(() => {}));
+      const entered = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      let closes = 0;
+      let sealed = 0;
+      const runner = createRelayHostRunner({ lock: () => createSqliteExclusiveFileLock(file, openLockDatabase) });
+      const started = await runner.start('original', async (check, _signal, adopt) => {
+        check();
+        return adopt({ port: server.port, async close() {
+          closes++;
+          entered.resolve();
+          await gate.promise;
+          if (close === 'unconfirmed') throw new Error('synthetic close was not confirmed');
+          await server.close();
+        } });
+      });
+      assert.equal(started.status, 'running');
+      const stopFirst = order === 'stop-then-hand-over' ? runner.stop() : null;
+      const handing = runner.handOver({ seal() { sealed++; } });
+      const stopAfter = order === 'hand-over-then-stop' ? runner.stop() : null;
+      try {
+        await entered.promise;
+        assert.equal((await relayInfo(server.port)).relayId, relayId);
+        assert.equal(competingProcess(file), false, 'another process took the lock while the old relay still served');
+        assert.equal((await relayInfo(server.port)).relayId, relayId);
+        assert.equal(sealed, 0);
+      } finally {
+        gate.resolve();
+      }
+      const [handed, stopBefore, stopLater] = await Promise.all([handing, stopFirst, stopAfter]);
+      assert.equal(closes, 1);
+      if (close === 'confirmed') {
+        assert.deepEqual(handed, { status: 'released' });
+        assert.equal(sealed, 1);
+        await refused(server.port);
+        if (stopBefore !== null) assert.equal(stopBefore, 'stopped');
+        if (stopLater !== null) assert.equal(stopLater, 'idle');
+        assert.equal(runner.holdsLock(), false);
+        assert.equal(competingProcess(file), true);
+      } else {
+        assert.deepEqual(handed, { status: 'unconfirmed' });
+        assert.equal(sealed, 0);
+        for (const result of [stopBefore, stopLater]) if (result !== null) assert.equal(result, 'unconfirmed');
+        assert.equal(runner.holdsLock(), true);
+        assert.equal(competingProcess(file), false);
+        assert.deepEqual(runner.state(), { status: 'stop-unconfirmed' });
+      }
+    });
+  }
+}
+
+const HELD_TAKEOVERS = ['a stale proof', 'a taken lock', 'a failed launch', 'a stop while starting', 'a newer plain start',
+  'an unconfirmed close'] as const;
+
+for (const attempt of HELD_TAKEOVERS) {
+  test(`after a hand-back, a takeover refused by ${attempt} never lets a plain start serve, and a released successor still can`, async t => {
+    const profileDir = await profile();
+    const owner = `synthetic-owner-held-${HELD_TAKEOVERS.indexOf(attempt)}`;
+    const relayId = await setUpRelay(profileDir, owner);
+    const access = windows(owner);
+    const g = gated(profileDir, owner, { admission: access.admission });
+    t.after(() => g.closeAll());
+    const taker = access.open();
+    const take = (proof: RelayHandoverProof) => g.host.takeOver(taker.request().ctx, proof, { port: 0 });
+    const launched = async (count: number) => {
+      while (g.launches.length < count) await new Promise(resolve => setImmediate(resolve));
+    };
+    const first = releasedHandover(g.host, owner, 'first');
+    assert.equal((await take(first)).status, 'running');
+    assert.deepEqual(await g.host.handBack('first', taker.registration), { status: 'returned', handoverId: 'first' });
+    assert.deepEqual(await g.host.start({ port: 0 }), { status: 'held' });
+
+    const next = attempt === 'a stale proof' ? first : releasedHandover(g.host, owner, 'next');
+    let refusedWith: HostRelayTakeOverResult<RelayServerHandle>;
+    let phaseAfter = 'returned:next';
+    if (attempt === 'a stale proof') {
+      refusedWith = await take(next);
+      assert.deepEqual(refusedWith, { status: 'not-released' });
+      phaseAfter = 'returned:first';
+    } else if (attempt === 'a taken lock') {
+      const holder = createSqliteExclusiveFileLock(g.host.lockFile, openLockDatabase);
+      assert.equal(holder.tryAcquire(), true);
+      try {
+        refusedWith = await take(next);
+      } finally {
+        holder.release();
+      }
+      assert.deepEqual(refusedWith, { status: 'busy' });
+      phaseAfter = 'released:next';
+    } else if (attempt === 'a failed launch') {
+      g.failLaunches(true);
+      refusedWith = await take(next);
+      g.failLaunches(false);
+      assert.equal(refusedWith.status, 'failed');
+      assert.deepEqual(refusedWith.status === 'failed' && refusedWith.returned, { status: 'returned', handoverId: 'next' });
+    } else {
+      g.gate(true);
+      const taking = take(next);
+      await launched(2);
+      g.gate(false);
+      assert.equal(handoverPhase(profileDir, owner), 'host-running:next');
+      let overtaking: Promise<unknown>;
+      if (attempt === 'a newer plain start') {
+        overtaking = g.host.start({ port: 0 });
+      } else {
+        if (attempt === 'an unconfirmed close') g.failCloses(true);
+        overtaking = g.host.stop();
+      }
+      g.launches[1]!.release();
+      refusedWith = await taking;
+      if (attempt === 'a newer plain start') assert.deepEqual(await overtaking, { status: 'held' });
+      else if (attempt === 'a stop while starting') assert.equal(await overtaking, 'idle');
+      else assert.equal(await overtaking, 'unconfirmed');
+      if (attempt === 'an unconfirmed close') {
+        assert.deepEqual(refusedWith, { status: 'stop-unconfirmed' });
+        assert.deepEqual(g.host.state(), { status: 'stop-unconfirmed' });
+        assert.equal(g.host.holdsLock(), true);
+        assert.equal(competingProcess(g.host.lockFile), false);
+        assert.deepEqual(await g.host.start({ port: 0 }), { status: 'stop-unconfirmed' });
+        assert.deepEqual(await take(releasedHandover(g.host, owner, 'successor')), { status: 'stop-unconfirmed' });
+        assert.equal(g.launches.length, 2);
+        return;
+      }
+      assert.deepEqual(refusedWith, { status: 'window-retired', returned: { status: 'returned', handoverId: 'next' } });
+      await refused(g.servers[1]!.port);
+    }
+
+    assert.equal(handoverPhase(profileDir, owner), phaseAfter);
+    assert.deepEqual(await g.host.start({ port: 0 }), { status: 'held' });
+    assert.deepEqual(g.host.state(), { status: 'idle', held: true });
+    assert.equal(g.host.server(), null);
+    assert.equal(g.host.holdsLock(), false);
+    assert.equal(competingProcess(g.host.lockFile), true);
+
+    const successor = await take(releasedHandover(g.host, owner, 'successor'));
+    assert.equal(successor.status, 'running');
+    assert.ok(successor.status === 'running');
+    assert.equal((await relayInfo(successor.server.port)).relayId, relayId);
+    assert.equal(handoverPhase(profileDir, owner), 'host-running:successor');
+    assert.equal(competingProcess(g.host.lockFile), false);
+    assert.deepEqual(await g.host.handBack('successor', taker.registration), { status: 'returned', handoverId: 'successor' });
+    await refused(successor.server.port);
+    assert.deepEqual(await g.host.start({ port: 0 }), { status: 'held' });
+  });
+}
 
 test('a lock a test keeps on purpose is reclaimed once its holder exits, and the profile then goes in one pass', async t => {
   const profileDir = await profile();

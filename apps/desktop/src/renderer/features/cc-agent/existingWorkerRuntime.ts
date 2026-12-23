@@ -9,7 +9,7 @@ import { resolveDeviceModelGroup } from '@/features/model-groups/remoteModelGrou
 import { resolveModelGroup } from '@/features/model-groups/modelGroupsClient';
 import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 import {
-  MODEL_GROUPS_IPC, modelGroupSelectionForOwner,
+  findModelGroupRoute, isModelGroupTaskEffort, modelGroupSelectionForOwner, type ModelGroupsConfig,
   type ModelGroupBindSessionResult, type ModelGroupDeferredChoice, type ModelGroupSelection, type ModelGroupSessionBindingView,
 } from '../../../shared/modelGroups';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
@@ -27,6 +27,7 @@ export type WorkerRuntimeSelection = {
   effort: string | null;
   fastMode: boolean | 'ultrafast';
   group: ModelGroupSelection | null;
+  routeTaskEffort: string | null;
 };
 export type WorkerRuntimeDecision = 'effective' | 'deferred';
 type WorkerRuntimeWrite = {
@@ -41,6 +42,7 @@ export type WorkerRuntimeRead = {
   binding: ModelGroupSessionBindingView | null;
   groupSupport: 'available' | 'unsupported' | 'loadFailed';
   intentKnown: boolean;
+  intentFailed: boolean;
 };
 
 export class WorkerRuntimeUnavailable extends Error {
@@ -127,6 +129,7 @@ export function workerRuntimeSelection(session: Session): WorkerRuntimeSelection
     effort: effective ? effective.effort : session.effort ?? null,
     fastMode: effective?.fastMode ?? session.fastMode ?? false,
     group: null,
+    routeTaskEffort: null,
   };
 }
 
@@ -148,25 +151,30 @@ export async function readWorkerRuntime(target: WorkerRuntimeTarget, team: Worke
   const effective = workerRuntimeSelection(session);
   const binding = group.status === 'fulfilled' ? group.value ?? null : session.modelGroupBinding ?? null;
   effective.group = binding?.currentSelection ?? (!binding?.pendingSwitch ? binding?.selection ?? null : null);
+  effective.routeTaskEffort = effective.group && binding?.taskEffort && binding.taskEffortLevel
+    ? binding.taskEffortLevel : null;
   const future = session.runtimePending?.profile;
   const switchIntent = intent.status === 'fulfilled' ? intent.value : null;
-  const pending = future ? {
+  const intentFailed = !!switchIntent && 'preparation' in switchIntent && switchIntent.preparation === 'failed';
+  const pending = switchIntent && (!future || !intentFailed) ? {
+    ...effective, agentKind: switchIntent.targetAgentKind, model: switchIntent.model, providerId: switchIntent.providerId,
+    agentDeviceId: 'agentDeviceId' in switchIntent ? (switchIntent.agentDeviceId as string | null) ?? null : effective.agentDeviceId,
+    effort: switchIntent.effort ?? (future ? null : effective.effort),
+    fastMode: switchIntent.fastMode ?? (future ? false : effective.fastMode),
+  } : future ? {
     ...effective, ...future, agentDeviceId: future.agentDeviceId === undefined ? effective.agentDeviceId : future.agentDeviceId,
-  }
-    : switchIntent ? {
-        ...effective, agentKind: switchIntent.targetAgentKind, model: switchIntent.model, providerId: switchIntent.providerId,
-        agentDeviceId: 'agentDeviceId' in switchIntent ? (switchIntent.agentDeviceId as string | null) ?? null : effective.agentDeviceId,
-        effort: switchIntent.effort ?? effective.effort, fastMode: switchIntent.fastMode ?? effective.fastMode,
-      } : binding?.pendingSwitch ? effective : null;
+  } : binding?.pendingSwitch ? effective : null;
   return {
     session, effective,
     pending: pending && binding?.pendingSwitch ? {
       ...pending,
       group: binding.selection,
       effort: binding.deferredEffort ?? pending.effort,
+      routeTaskEffort: binding.taskEffort ? binding.taskEffortLevel ?? null : binding.deferredEffort ?? null,
       fastMode: binding.deferredFastMode ?? pending.fastMode,
     } : pending,
     binding,
+    intentFailed,
     groupSupport: group.status === 'fulfilled' ? 'available' : extractRemoteOptionalReadMiss(group.reason, 'model-groups:get-session-binding') !== null ? 'unsupported' : 'loadFailed',
     intentKnown: intent.status === 'fulfilled' || extractRemoteOptionalReadMiss(intent.reason, 'maker:get-session-agent-switch-intent') !== null,
   };
@@ -205,6 +213,16 @@ export function sameWorkerModelGroup(a: ModelGroupSelection | null, b: ModelGrou
   return a?.type === b?.type && a?.id === b?.id && (a?.deviceId ?? null) === (b?.deviceId ?? null);
 }
 
+export function pendingWorkerSourceRoute(read: WorkerRuntimeRead | undefined, groups: ModelGroupsConfig | null | undefined) {
+  const binding = read?.binding;
+  if (!read?.pending?.group || !binding?.pendingSwitch || !binding.isSourceRoute
+    || !sameWorkerModelGroup(read.pending.group, binding.selection)) return undefined;
+  const route = groups && findModelGroupRoute(groups, binding.selection);
+  const model = route?.candidates.some(candidate => !candidate.off && candidate.agentKind !== 'acp')
+    ? route.parent?.model : undefined;
+  return { binding, model };
+}
+
 export function sameWorkerModelLocation(a: WorkerRuntimeSelection, b: WorkerRuntimeSelection): boolean {
   return a.agentKind === b.agentKind && a.agentDeviceId === b.agentDeviceId
     && (a.agentKind !== 'acp' || a.providerId === b.providerId);
@@ -212,12 +230,45 @@ export function sameWorkerModelLocation(a: WorkerRuntimeSelection, b: WorkerRunt
 
 export function sameWorkerRuntime(a: WorkerRuntimeSelection, b: WorkerRuntimeSelection): boolean {
   return sameWorkerModelLocation(a, b) && a.providerId === b.providerId && a.model === b.model
-    && a.effort === b.effort && a.fastMode === b.fastMode && sameWorkerModelGroup(a.group, b.group);
+    && a.effort === b.effort && a.fastMode === b.fastMode && sameWorkerModelGroup(a.group, b.group)
+    && (a.routeTaskEffort ?? null) === (b.routeTaskEffort ?? null);
+}
+
+export function selectWorkerModelGroup(
+  current: WorkerRuntimeSelection, group: ModelGroupSelection, baseline?: WorkerRuntimeSelection | null,
+): WorkerRuntimeSelection {
+  const routeTaskEffort = sameWorkerModelGroup(group, current.group)
+    ? current.routeTaskEffort
+    : baseline?.routeTaskEffort && sameWorkerModelGroup(group, baseline.group)
+      ? baseline.routeTaskEffort
+      : null;
+  return { ...current, group, routeTaskEffort };
+}
+
+export function changeWorkerRouteTaskEffort(
+  current: WorkerRuntimeSelection, effort: string | null,
+): WorkerRuntimeSelection {
+  if (!current.group) return { ...current, effort };
+  return { ...current, routeTaskEffort: isModelGroupTaskEffort(effort) ? effort : null };
+}
+
+export function pickWorkerMergedRoute(
+  current: WorkerRuntimeSelection, group: ModelGroupSelection,
+  context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
+  baseline?: WorkerRuntimeSelection | null,
+): WorkerRuntimeSelection {
+  const explicit = context.taskEffort === true && isModelGroupTaskEffort(context.effort) ? context.effort : null;
+  const routeTaskEffort = explicit ?? selectWorkerModelGroup(current, group, baseline).routeTaskEffort;
+  return {
+    ...current, group, effort: context.effort ?? null, fastMode: context.fastMode ?? false, routeTaskEffort,
+  };
 }
 
 export function confirmWorkerRuntimeWrite(
   read: WorkerRuntimeRead, write: WorkerRuntimeWrite,
 ): WorkerRuntimeDecision {
+  if (!read.intentKnown) throw new WorkerRuntimeUnavailable('loadFailed');
+  if (read.intentFailed) throw new Error('[CONFLICT]');
   const selection = write.selection;
   const matches = (candidate: WorkerRuntimeSelection) =>
     sameWorkerRuntime({
@@ -246,7 +297,8 @@ export function confirmWorkerRuntimeWrite(
 }
 
 function requireFinalWindowConfirmation(receipt: object | undefined | null) {
-  if (Boolean((receipt as { contextWindowConfirmationRequired?: unknown } | null | undefined)?.contextWindowConfirmationRequired)) {
+  const required = (receipt as { contextWindowConfirmationRequired?: unknown } | null | undefined)?.contextWindowConfirmationRequired;
+  if (required) {
     throw new WorkerRuntimeContextConfirmationRequired();
   }
 }
@@ -329,16 +381,18 @@ export async function saveWorkerRuntime(
   features: Features, check: Check,
 ): Promise<WorkerRuntimeWrite> {
   const { deviceId, sessionId } = target;
-  let next = desired.agentKind === 'acp' ? { ...desired, fastMode: false as const } : desired;
-  const group = desired.group;
+  const normalized = desired.group ? desired : { ...desired, routeTaskEffort: null };
+  let next = normalized.agentKind === 'acp' ? { ...normalized, fastMode: false as const } : normalized;
+  const group = normalized.group;
   const bindingChanged = !sameWorkerModelGroup(read.binding?.selection ?? null, group);
   if ((group || bindingChanged) && read.groupSupport !== 'available') throw new WorkerRuntimeUnavailable('unsupported');
   const selection = group && (deviceId ? modelGroupSelectionForOwner(group) : group);
   let decision;
   if (group && selection) {
     await check();
-    const context = { ...(desired.effort ? { effort: desired.effort, taskEffort: true as const } : {}),
-      ...(desired.fastMode ? { fastMode: desired.fastMode } : {}) };
+    const routeTaskEffort = normalized.routeTaskEffort ?? null;
+    const context = { ...(routeTaskEffort ? { effort: routeTaskEffort, taskEffort: true as const } : {}),
+      ...(normalized.fastMode ? { fastMode: normalized.fastMode } : {}) };
     const options = { existingSession: true as const, throwOnError: true as const };
     const result = deviceId
       ? await resolveDeviceModelGroup(deviceId, group, context, undefined, { ...options, remoteInvocableOnly: true })
@@ -352,6 +406,7 @@ export async function saveWorkerRuntime(
       effort: result.route.effort ?? null,
       fastMode: result.route.agentKind === 'acp' ? false : result.route.fastMode ?? false,
       group: selection,
+      routeTaskEffort,
     };
     if ((!sameWorkerModelLocation(next, read.effective) && !features.engine)
       || (next.agentDeviceId !== read.effective.agentDeviceId && !features.relocate)) {
@@ -360,7 +415,9 @@ export async function saveWorkerRuntime(
     const writeBinding = (request: Parameters<typeof window.electronAPI.modelGroups.bindSession>[0]) => deviceId
       ? window.electronAPI.deviceLink.invoke(deviceId, 'model-groups:bind-session', [request]) as Promise<ModelGroupBindSessionResult>
       : window.electronAPI.modelGroups.bindSession(request);
-    if (result.supportsDeferredSessionSelection && !sameWorkerModelLocation(next, read.effective)) {
+    const changesSource = next.agentKind !== 'acp'
+      && (next.model !== read.effective.model || next.providerId !== read.effective.providerId);
+    if (result.supportsDeferredSessionSelection && (read.pending || changesSource || !sameWorkerModelLocation(next, read.effective))) {
       await check();
       const staged = await writeBinding({ sessionId, selection, deferSelection: context });
       if (!staged?.deferred) throw new Error('[PRECONDITION_FAILED]');
@@ -369,9 +426,9 @@ export async function saveWorkerRuntime(
     decision = await writeSelection(target, read.effective, next, !!read.pending && !sameWorkerRuntime(read.pending, next), features, check);
     try {
       await check();
-      const bound = await confirmSessionRoute(sessionId, selection, result, {
-        taskEffort: !!desired.effort, taskEffortLevel: desired.effort ?? undefined,
-      }, writeBinding);
+      const bound = await confirmSessionRoute(sessionId, selection, result, routeTaskEffort
+        ? { taskEffort: true, taskEffortLevel: routeTaskEffort }
+        : { taskEffort: false }, writeBinding);
       if (!bound) throw new WorkerRuntimePartial();
       if (result.decisionId) {
         await check();

@@ -24,6 +24,7 @@ import {
 } from '../../../desktop/src/main/host-cutover-launch.js';
 import { cutoverProofV2, parseCutoverReleaseIdentity } from '../../../desktop/src/main/hostReleaseIdentityCore.js';
 import { hostPackagedReleaseIdentity } from '../runtime-layout.mjs';
+import { knownHostLeaseFileState, type HostRuntimeLease } from '../runtime-lock.js';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 
@@ -74,6 +75,22 @@ export function monitorOriginalRegistration(profile: string) {
 
 export async function listenForCutoverClient(lease: AdmissionLease, endpoint: CutoverEndpoint, token: string,
   acquireBarrier = acquireClientBarrier, onLost?: () => void) {
+  return listenForProfileClient(lease, endpoint, token, acquireBarrier, onLost);
+}
+
+export function listenForServiceClient(profile: string, service: HostRuntimeLease, endpoint: CutoverEndpoint,
+  token: string, onLost: () => void) {
+  if (!parseCutoverReleaseIdentity(endpoint)?.region || service.lockPath !== join(profile, 'cindy-host-service.lock.db'))
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const assertCurrent = () => {
+    const stamp = lstatSync(service.lockPath, { bigint: true });
+    if (knownHostLeaseFileState(service.lockPath, stamp) !== 'held') throw new AdmissionError('HANDOVER_UNVERIFIED');
+  };
+  return listenForProfileClient({ profile, assertCurrent }, endpoint, token, async () => undefined, onLost);
+}
+
+async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'assertCurrent'>,
+  endpoint: CutoverEndpoint, token: string, acquireBarrier: typeof acquireClientBarrier, onLost?: () => void) {
   lease.assertCurrent();
   const scope = cutoverScope(lease.profile);
   const socket = cutoverSocket(scope, endpoint.instanceId);
@@ -396,8 +413,9 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
 }
 
 export async function startHostProfileCutover(profile: string, startup: Awaited<ReturnType<typeof captureCutoverStartup>>,
-  drizzle: string, held: () => boolean, releaseServiceLease: () => void) {
+  drizzle: string, held: () => boolean, releaseServiceLease: () => void, serviceClient?: HostRuntimeLease) {
   const open = async () => {
+    if (serviceClient && startup) throw new AdmissionError('HANDOVER_UNVERIFIED');
     if (startup && 'linux' in startup) {
       if (!startup.linux || startup.linux.paths.target !== profile) throw new AdmissionError('HANDOVER_UNVERIFIED');
       return openLinuxCutover(startup.linux.paths, undefined, startup.linux.receipt);
@@ -418,13 +436,15 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
     admission: lease,
     bindSharedTaskRetirement: bind && lease ? (current: Parameters<typeof bind>[1]) => bind(lease, current) : undefined,
     signal: cutover?.signal,
-    clientRegistry(directory: string) { return occupancy.admission ? join(directory, CLIENT_REGISTRY_DIRECTORY) : directory; },
+    clientRegistry(directory: string) { return occupancy.admission || serviceClient ? join(directory, CLIENT_REGISTRY_DIRECTORY) : directory; },
     listen(endpoint: CutoverEndpoint, token: string, lost: () => void) {
-      if (!occupancy.admission || !cutover) throw new AdmissionError('HANDOVER_UNVERIFIED');
       const packaged = endpoint.version === undefined && endpoint.commit === undefined
         ? hostPackagedReleaseIdentity() : null;
       const boundEndpoint: CutoverEndpoint = packaged ? { ...endpoint, ...packaged } : endpoint;
-      opening = listenForCutoverClient(occupancy.admission, boundEndpoint, token, async () => cutover.clientBarrier, lost);
+      if (serviceClient) opening = listenForServiceClient(profile, serviceClient, boundEndpoint, token, lost);
+      else if (occupancy.admission && cutover)
+        opening = listenForCutoverClient(occupancy.admission, boundEndpoint, token, async () => cutover.clientBarrier, lost);
+      else throw new AdmissionError('HANDOVER_UNVERIFIED');
       return opening;
     },
     async drainClients(stopProxy: () => Promise<unknown>) {

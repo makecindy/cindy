@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:session-share:inspect",
+  "row": "| `local-db:session-share:inspect` | invoke | contract | — | 0 | `localDb/ipc/session-share.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

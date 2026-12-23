@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
+
+export const CloudRemoteDesktopContext = createContext(true);
 
 export function CloudDesktopFallback({
   deviceId,
@@ -10,14 +12,18 @@ export function CloudDesktopFallback({
   label,
   description,
   disabled = false,
+  canOpenRemoteDesktop,
 }: {
   deviceId: string;
   name: string;
   label?: string;
   description?: ReactNode;
   disabled?: boolean;
+  canOpenRemoteDesktop?: boolean;
 }) {
   const { t } = useTranslation();
+  const contextAllowsRemoteDesktop = useContext(CloudRemoteDesktopContext);
+  const showOpenRemoteDesktop = canOpenRemoteDesktop ?? contextAllowsRemoteDesktop;
   const [opening, setOpening] = useState(false);
   const mounted = useRef(true);
   useEffect(
@@ -35,24 +41,26 @@ export function CloudDesktopFallback({
         <p className="min-w-0 flex-1 text-12 leading-[1.6] text-[var(--settings-section-desc)]">
           {description ?? t('bots.remoteSettings.finishOnHost', { device: name })}
         </p>
-        <Button
-          variant="secondary"
-          size="md"
-          loading={opening}
-          disabled={opening || disabled}
-          onClick={() => {
-            setOpening(true);
-            void window.electronAPI
-              .openRemoteDesktop({ deviceId, name })
-              .catch(() => toast.error(t('remoteDesktop.connectionError')))
-              .finally(() => {
-                if (mounted.current) setOpening(false);
-              });
-          }}
-        >
-          <ExternalLink size={14} />
-          {t('cloudSettings.openInCloudDesktop')}
-        </Button>
+        {showOpenRemoteDesktop && (
+          <Button
+            variant="secondary"
+            size="md"
+            loading={opening}
+            disabled={opening || disabled}
+            onClick={() => {
+              setOpening(true);
+              void window.electronAPI
+                .openRemoteDesktop({ deviceId, name })
+                .catch(() => toast.error(t('remoteDesktop.connectionError')))
+                .finally(() => {
+                  if (mounted.current) setOpening(false);
+                });
+            }}
+          >
+            <ExternalLink size={14} />
+            {t('cloudSettings.openInCloudDesktop')}
+          </Button>
+        )}
       </div>
     </section>
   );
