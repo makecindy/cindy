@@ -5,6 +5,8 @@ import { Readable } from 'node:stream';
 import {
   appendProviderRequestPath,
   buildUserProvider,
+  isLegacyMiniMaxPlanSeed,
+  miniMaxPlanModelMetadata,
   providerBaseUrlForApi,
   storedCustomProviderId,
   type CatalogModel,
@@ -13,7 +15,7 @@ import {
 import type { AgentKind } from '@cindy/maker-core';
 import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
 import { matchesHostModelProviderAllowlist } from '../../shared/pluginEngines.js';
-import { getActiveCatalog, getBaseOfficialCatalog } from './active-catalog.js';
+import { getActiveCatalog, getBaseOfficialCatalog, getPublishedProviderPresets } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
 import {
   getProviderRouteCredentialRevision,
@@ -234,7 +236,7 @@ function allowedInferencePath(protocol: Exclude<GhostHarnessModelProtocol, 'goog
 }
 
 function resolveUpstreamEndpointUrl(
-  route: PluginHarnessModelProxyRoute,
+  route: Pick<PluginHarnessModelProxyRoute, 'protocol' | 'upstreamBaseUrl' | 'requestPath'>,
   incomingPath: string,
   baseUrlOverride?: string,
 ): string {
@@ -707,7 +709,7 @@ function buildHostProxyProvider(config: CustomProviderConfig) {
   const { presets: activePresets } = getActiveCatalog();
   const { presets: basePresets, modelRegistry } = getBaseOfficialCatalog();
   const presets = activePresets?.length ? activePresets : basePresets;
-  const provider = buildUserProvider(config, presets?.length ? { presets } : undefined);
+  const provider = buildUserProvider(config, { presets, publishedPresets: getPublishedProviderPresets() });
   const openCodeAgents = RUNTIME_PREFERENCE.filter(agent => {
     const presetId = config.runtimes[agent]?.catalogPresetId;
     return presetId === 'opencode' || presetId === 'opencode-go';
@@ -722,6 +724,33 @@ function buildHostProxyProvider(config: CustomProviderConfig) {
     routing: { ...provider.routing, ...openCode.routing },
     models: { ...provider.models, ...openCode.models },
   };
+}
+
+function miniMaxRegistryProxyLimits(
+  config: CustomProviderConfig,
+  target: ResolvedCustomRuntimeTarget & { upstreamModelId: string },
+): HostModelProxyLimits {
+  const { agent, protocol, baseUrl, requestPath, upstreamModelId } = target;
+  const runtime = config.runtimes[agent];
+  if (runtime?.catalogPresetId !== 'minimax-cn' || config.auth?.method !== 'oauth'
+      || (protocol !== 'anthropic-messages' && protocol !== 'openai-responses')
+      || !miniMaxPlanModelMetadata(upstreamModelId, config.auth.oauth, { baseUrl, wireProtocol: protocol, requestPath })) {
+    return {};
+  }
+  const model = runtime.models.find(entry => entry.id === upstreamModelId);
+  if (!model) return {};
+  const modelForProjection = isLegacyMiniMaxPlanSeed(agent, config.auth.oauth, runtime, model)
+    ? { ...model, contextWindow: undefined, supportsImageInput: undefined }
+    : model;
+  const route = {
+    baseUrl, wireProtocol: protocol,
+    requestPath: requestPath ?? (protocol === 'anthropic-messages' ? '/v1/messages' : '/responses'),
+  };
+  const { presets, modelRegistry } = getBaseOfficialCatalog();
+  const projected = buildUserProvider({
+    ...config, runtimes: { [agent]: { ...runtime, models: [{ ...modelForProjection, route }] } },
+  }, { presets, modelRegistry, publishedPresets: getPublishedProviderPresets() });
+  return hostModelProxyLimits(projected.models[agent]?.find(entry => entry.id === upstreamModelId));
 }
 
 export async function resolveHostModelProxyRoute(
@@ -896,6 +925,7 @@ export async function resolveHostModelProxyRoute(
     ...hostModelProxyLimits(modelListedOnAnyRuntime ? provider.models[agent]?.find(entry =>
       stripCustomProviderModelPrefix(entry.id, hostProviderId, storedId) === upstreamModelId,
     ) : undefined),
+    ...(modelListedOnAnyRuntime ? miniMaxRegistryProxyLimits(custom, matched) : {}),
     assertAuthorized: assertCustomCoherent,
     ...(authMethod === 'oauth'
       ? {

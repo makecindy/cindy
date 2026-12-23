@@ -1,4 +1,4 @@
-import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
 import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryViewCache, writeHistoryDisk } from './remoteHistoryDiskCache';
@@ -7,6 +7,7 @@ import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTas
 import { clearMessageReadingPositions } from './messageReadingPosition';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
 
 const HISTORY_PERSIST_DEBOUNCE_MS = 1_200;
 export const HISTORY_PERSIST_MAX_WAIT_MS = 15_000;
@@ -29,7 +30,7 @@ function snapshotHasStreamingWork(snapshot: HistoryViewSnapshot<RemoteMessage>):
 
 type Reader = Pick<MobileMakerTransport, 'readHistoryView' | 'readWorkDetails' | 'setHistoryExpanded'>;
 type Entry = { deviceId: string; sessionId: string; reader: Reader;
-  view: HistoryViewController<RemoteMessage>; consumers: number };
+  view: HistoryViewController<RemoteMessage>; consumers: number; resets: number };
 const views = new Map<string, Entry>();
 const keyFor = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
 
@@ -45,6 +46,26 @@ export function subscribeHistoryEvictions(listener: (key: string) => void) {
 
 function evictView(key: string) {
   if (views.delete(key)) evictionListeners.forEach(listener => listener(key));
+}
+
+export function countRemoteHistoryHolders(): { historyConsumerCount: number; detachedCount: number } {
+  let historyConsumerCount = 0;
+  let detachedCount = 0;
+  for (const { consumers } of views.values()) {
+    historyConsumerCount += consumers;
+    if (!consumers) detachedCount += 1;
+  }
+  return { historyConsumerCount, detachedCount };
+}
+
+export function countHeldHistoryMessages(): number {
+  let count = 0;
+  for (const { view } of views.values()) {
+    const { items, details } = view.getSnapshot();
+    for (const item of historyViewLeaves(items)) if (item.type === 'messages') count += item.messages.length;
+    for (const { messages } of details.values()) count += messages.length;
+  }
+  return count;
 }
 
 export function releaseDetachedRemoteHistoryViews() {
@@ -82,6 +103,26 @@ export function findRemoteHistoryView(deviceId: string, sessionId: string) {
   return views.get(keyFor(deviceId, sessionId))?.view;
 }
 
+export function buildRemoteHistoryFreshnessKey(scope: {
+  ownerAccountKey: string;
+  ownerGeneration: number;
+  ownerSwitching?: boolean;
+  deviceId: string;
+  sessionId: string;
+  connectionEpoch: number;
+  subscriptionIdentity: number | null | undefined;
+}): string | false {
+  if (scope.ownerSwitching || scope.subscriptionIdentity == null) return false;
+  return JSON.stringify([
+    scope.ownerAccountKey,
+    scope.ownerGeneration,
+    scope.deviceId,
+    scope.sessionId,
+    scope.connectionEpoch,
+    scope.subscriptionIdentity,
+  ]);
+}
+
 export function isRemoteHistoryViewMounted(deviceId: string, sessionId: string): boolean {
   return (views.get(keyFor(deviceId, sessionId))?.consumers ?? 0) > 0;
 }
@@ -116,11 +157,17 @@ export function updateDetachedRemoteHistoryView(
   pruneDetachedViews();
 }
 
+function historyFallbackReason(error: unknown): string {
+  const text = String(error);
+  if (text.includes('UNSUPPORTED_CAPABILITY')) return 'unsupported_capability';
+  return text.includes('CHANNEL_NOT_ALLOWED') ? 'channel_not_allowed' : 'not_registered';
+}
+
 export function getRemoteHistoryView(deviceId: string, sessionId: string, reader: Reader): Entry {
   const key = keyFor(deviceId, sessionId);
   const existing = views.get(key);
   if (existing) return existing;
-  const entry: Entry = { deviceId, sessionId, reader, consumers: 0,
+  const entry: Entry = { deviceId, sessionId, reader, consumers: 0, resets: 0,
     view: new HistoryViewController<RemoteMessage>({
       refreshOnResume: false,
       maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
@@ -145,6 +192,14 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
         const trace = sessionOpenFor(deviceId, sessionId);
         if (event.source === 'cache') trace?.cached();
         if (event.source === 'latest') trace?.published(entry.view.getSnapshot().readReceipt);
+        if (event.source === 'reset') entry.resets += 1;
+        if (event.source === 'fallback' && event.previousItemCount > 0 && entry.consumers > 0) {
+          recordMobileHealth({
+            code: 'MOBILE_HISTORY_FALLBACK',
+            action: historyFallbackReason(entry.view.getSnapshot().error),
+            previousItemCount: event.previousItemCount,
+          });
+        }
         mobileDebugLog(
           event.failure ? 'warn' : event.gap?.capped || event.gap?.fallbackOnError ? 'info' : 'debug',
           'recovery',

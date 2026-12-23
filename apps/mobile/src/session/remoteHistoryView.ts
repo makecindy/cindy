@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { getRemoteHistoryView, mountRemoteHistoryView } from './remoteHistoryViews';
-export { findRemoteHistoryView } from './remoteHistoryViews';
+export { buildRemoteHistoryFreshnessKey, findRemoteHistoryView } from './remoteHistoryViews';
 
 export function useRemoteHistoryView(deviceId: string | null | undefined, sessionId: string, maker: MobileMakerTransport, isActive: () => boolean, networkAvailable = true) {
   const activeRef = useRef(isActive);
@@ -24,5 +24,5 @@ export function useRemoteHistoryView(deviceId: string | null | undefined, sessio
     && !snapshot.ready
     && !isHistoryViewUnavailable(snapshot.error)
     && cacheCheckedEntry !== entry;
-  return { view, snapshot, cacheRestoring };
+  return { view, snapshot, cacheRestoring, resets: entry.resets };
 }
