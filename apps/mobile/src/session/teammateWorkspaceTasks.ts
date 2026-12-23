@@ -41,13 +41,15 @@ export interface MobileTeammateTaskSignals {
 export function collectMobileOrcaLeadFollowingKeys(
   sessions: readonly RemoteSession[],
   hasActiveFollowUp: (sessionId: string, deviceId?: string | null) => boolean,
+  isLeadHeldFollowing: (sessionId: string) => boolean = () => false,
 ): ReadonlySet<string> {
   const keys = new Set<string>();
   const workerIndex = indexActiveOrcaWorkersByLead(sessions);
   for (const session of sessions) {
     if (session.status !== 'active' || session.orcaRole !== 'lead') continue;
     const workers = getActiveOrcaWorkersForLead(workerIndex, session);
-    if (!workers.some(worker => hasActiveFollowUp(worker.sessionId, worker.deviceId))) continue;
+    if (!isLeadHeldFollowing(session.id)
+      && !workers.some(worker => hasActiveFollowUp(worker.sessionId, worker.deviceId))) continue;
     keys.add(orcaLeadSessionKey(session.id, session.deviceLinkDeviceId));
     if (session.canonicalDeviceId) keys.add(orcaLeadSessionKey(session.id, session.canonicalDeviceId));
   }

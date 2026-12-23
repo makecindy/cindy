@@ -171,6 +171,14 @@
       "throttled": "剛剛重新整理過餘額，請稍後重試。",
       "unknown": "Cindy 無法載入供應商餘額，請稍後重試。"
     },
+    "vercel": {
+      "balance": "團隊 API 餘額 {{amount}}",
+      "passRemaining": "Token Pass 剩餘 {{amount}}",
+      "passUnreadable": "Token Pass 餘額暫時無法讀取",
+      "passResetsAt": "Token Pass 恢復時間 {{at}}",
+      "windowUsed": "5 小時視窗已用 {{used}} / {{limit}}",
+      "windowResetsAt": "5 小時視窗恢復時間 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "剩餘 {{remaining}} / {{total}} credits"
     },
@@ -15991,7 +15999,7 @@
         "reactions": "表情回應",
         "reactionsHint": "收到訊息時，自動以表情符號回應。",
         "progressCard": "工作進度卡",
-        "progressCardHint": "關閉後，不顯示工作進度，任務完成時以新訊息傳送結果。",
+        "progressCardHint": "關閉後不顯示工作進度。通常等任務完成後以新訊息傳送回覆。在提問或要求確認前，仍可能先傳出部分回覆文字。",
         "saveFailed": "沒有儲存成功，請重試。"
       },
       "externalNote": "Telegram 和飛書/Lark 繫結後只接收已繫結使用者的私訊。群組依各平台的參與設定接收訊息，工具沿用 {{name}} 的權限。獨立任務共用資料與記憶。",
@@ -21404,6 +21412,7 @@
       "confirmDelete": {
         "title": "刪除任務",
         "description": "確定要刪除這個任務嗎？刪除後無法恢復。",
+        "collaborationHint": "刪除協同任務不會自動結束協同。若協同仍在進行，請先確認是否需要結束協同。",
         "dirtyWorktreeWarning": "該任務的 worktree 有未提交的更改；刪除前會自動儲存為 git 快照（分支保留，可用 git 找回）。",
         "gitOperationWorktreeWarning": "該任務的 worktree 有進行中的 Git 操作或未解決的衝突；刪除前會自動儲存為 git 快照（分支保留，可用 git 找回）。",
         "unknownWorktreeWarning": "未能確認該任務的 worktree 狀態；刪除前會自動保護其中可能存在的未提交更改。",
@@ -22896,7 +22905,7 @@
         "manually": "手動",
         "session": "任務",
         "silentRun": "靜默執行",
-        "silentRunTooltip": "開啟後，任務成功完成時預設不提醒。若任務說明中要求在特定情況提醒，AI 會在滿足條件時主動上報；失敗和異常仍會提醒。",
+        "silentRunTooltip": "靜默執行時，成功結果預設不提醒，也不自動傳送到飛書、企業微信或群組。任務說明要求在特定情況提醒時，AI 可申請通知。失敗仍依通知設定提醒，相同錯誤未恢復前可能不再提醒。",
         "finishSendToFeishu": "完成時傳送到飛書機器人",
         "finishSendToWecomGroup": "完成時傳送到企業微信群",
         "configWecomGroup": "設定企業微信群通知",

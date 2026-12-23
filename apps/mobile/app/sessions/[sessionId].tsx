@@ -86,6 +86,7 @@ import { CompanionThreadRoot } from '@/session/CompanionThreads';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
 import { MakerMemoryEntrySheet, type MobileMemoryEntryTarget } from '@/session/MakerMemoryEntrySheet';
 import { CompanionHeader } from '@/session/CompanionHeader';
+import { usePartnerConversationVisit } from '@/session/partnerConversationVisits';
 import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained } from '@/session/CloudHomeUnreachableNotice';
 import { PendingCloudHomeNotice } from '@/session/PendingCloudHomeNotice';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -4673,7 +4674,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const activityEpochAtFetchStart = remoteSessionStore.captureActiveSessionSnapshotEpoch();
       const activeSessions = await maker.listActiveSessions().catch((error) => {
         if (isTransientRemoteError(error)) throw error;
-        return [];
+        return null;
       });
       return { activeSessions, activityEpochAtFetchStart };
     };
@@ -7184,6 +7185,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     cursor: historyView.snapshot.ready ? historyView.snapshot.nextCursor : oldestLoadedMessageCursor,
   }, () => { void loadEarlierMessages(); });
   const companionDisplay = useCompanionDisplayResource(deviceId, sessionId, companionResource, companionChat);
+  usePartnerConversationVisit({
+    enabled: liveScreensFocused && appStateActive && companionChat && !isCompanionSubpage && companionResource?.ref.kind === 'bot' && hasRenderedMessages,
+    userId: auth.user?.id ?? '',
+    deviceId,
+    botId: companionResource?.ref.id ?? '',
+  });
   const companionWallpaperTargetKey =
     companionChat && companionDisplay?.ref.id
       ? companionWallpaperKey(

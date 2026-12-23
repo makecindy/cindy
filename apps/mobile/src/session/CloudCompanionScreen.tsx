@@ -2,7 +2,7 @@ import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
 import { companionWallpaperKey, isWallpaperActive, useClearCompanionWallpaper, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Alert, BackHandler, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { Stack, useFocusEffect, useIsFocused, useNavigation } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
@@ -52,6 +52,7 @@ import { staleCompanionChatCount } from './teammateNavigation';
 import { useTeammateNavigation } from './useTeammateNavigation';
 import { TEAMMATE_COLLECTION_ID, useTeammateRoster } from './useTeammateRoster';
 import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
+import { usePartnerConversationVisit } from './partnerConversationVisits';
 
 const PRESENCE_DOT = 6;
 const REPLY_AVATAR_GAP = 10;
@@ -63,6 +64,11 @@ const NO_MENTIONS: readonly string[] = [];
 const noRemoteMedia = async (): Promise<never> => { throw new Error('REMOTE_MEDIA_UNAVAILABLE'); };
 
 type PickerStatus = 'loading' | 'ready' | 'noTargets' | 'devicesFailed';
+
+function subscribeAppForegroundChanges(listener: () => void): () => void {
+  const subscription = subscribeAppForegroundState(listener);
+  return () => subscription.remove();
+}
 
 export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title }: {
   actorId: string; botId: string; deviceId: string; deviceName: string; title: string;
@@ -267,6 +273,11 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   }, [tick, waiting]);
 
   const messages = useMemo(() => cloudCompanionMessages(room.messages, actorId), [actorId, room.messages]);
+  const appActive = useSyncExternalStore(subscribeAppForegroundChanges, getEffectiveAppState, getEffectiveAppState) === 'active';
+  usePartnerConversationVisit({
+    enabled: focused && appActive && room.status === 'ready' && messages.length > 0,
+    userId: user?.id ?? '', deviceId: currentHome, botId,
+  });
   const scrollRef = useRef<ScrollViewInstance>(null);
   const stickToBottom = useRef(true);
   const userScrolling = useRef(false);

@@ -706,7 +706,7 @@ export function buildInboxHomeSections(
   const ctx = collectInboxHomePriorityContext(items, priorityContext.runningSessionIds, {
     heldPriorityRanks: new Map(priorityContext.heldPriorityRanks),
     recentlyViewedAtMs: new Map(priorityContext.recentlyViewedAtMs),
-  });
+  }, priorityContext.offlineSignals);
   for (const section of original) {
     if (section.key === 'pinned') continue;
     for (const row of section.data) {
@@ -719,7 +719,8 @@ export function buildInboxHomeSections(
             projectAliases, orcaLeadFollowingKeys: extraFollowingSessionKeys,
           }),
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
-          turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
+          turnInboxPolicy: item.liveActivity?.turnInboxPolicy
+            ?? priorityContext.offlineSignals?.get(task.id)?.turnInboxPolicy,
           autoRuns: inboxAutoRuns(item.scheduleInfo),
         }, nowMs);
         if (!group) continue;
