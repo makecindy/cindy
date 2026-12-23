@@ -1,3 +1,4 @@
+import { movieFixture } from '../../__tests__/movieFixture.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -464,6 +465,7 @@ describe('TelegramIM', () => {
       contextId: String(BOT.id),
       text: 'hi',
       messageId: '111|2',
+      verifiedOwnerRespondentId: OWNER_ID,
     });
   });
 
@@ -2699,7 +2701,7 @@ describe('TelegramIM', () => {
     api.pushUpdates([reply(222)]);
     await vi.waitFor(() => expect(seen).toHaveLength(2));
     expect(messages).toHaveLength(0);
-    expect(seen[1]).toMatchObject({ messageId: sent.messageId, buttonId: 'question:reply', payload: { answerText: 'PDF' } });
+    expect(seen[1]).toMatchObject({ messageId: sent.messageId, buttonId: 'question:reply', actorIsOwner: false, payload: { answerText: 'PDF' } });
     await im.updateInteractiveCard(sent.messageId, { body: 'Answered', buttons: [] },
       { questionRespondentId: '222', questionClosed: true });
     api.pushUpdates([reply(111), reply(333)]);
@@ -3651,6 +3653,136 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
       text: 'look <b>',
       fileNames: ['photo'],
     });
+  });
+
+  it('sends the rotated default track and duration even with a custom display name', async () => {
+    await connect();
+    const upload = vi.spyOn(api, 'callForm');
+    const file = path.join(tmpDir, 'merged.mp4');
+    fs.writeFileSync(file, movieFixture());
+    expect(await im.sendFile(OWNER_ID, file, '年度回顾')).toMatchObject({ ok: true });
+    const [method, form] = upload.mock.calls[0]!;
+    expect(method).toBe('sendVideo');
+    expect([form.get('width'), form.get('height'), form.get('duration')]).toEqual(['144', '256', '52']);
+    await im.sendMedia(OWNER_ID, { kind: 'document', absPath: file });
+    const [document, raw] = upload.mock.calls[1]!;
+    expect(document).toBe('sendDocument');
+    expect(['width', 'height', 'duration'].some(key => raw.has(key))).toBe(false);
+  });
+
+  it('keeps duration but omits ambiguous dimensions for scaled, perspective or non-unique tracks', async () => {
+    await connect();
+    const upload = vi.spyOn(api, 'callForm');
+    const file = path.join(tmpDir, 'uncertain.mp4');
+    for (const variant of ['scale', 'perspective', 'disabled', 'multiple']) {
+      const bytes = movieFixture();
+      const header = bytes.lastIndexOf('tkhd') + 4;
+      if (variant === 'scale') {
+        bytes.writeInt32BE(32768, header + 44);
+        bytes.writeInt32BE(-32768, header + 52);
+      } else if (variant === 'perspective') {
+        bytes.writeInt32BE(1, header + 48);
+      } else if (variant === 'disabled') {
+        bytes[header + 3] = 0;
+      } else {
+        bytes[bytes.indexOf('tkhd') + 7] = 1;
+      }
+      fs.writeFileSync(file, bytes);
+      expect(await im.sendFile(OWNER_ID, file)).toMatchObject({ ok: true });
+      const [method, form] = upload.mock.calls.at(-1)!;
+      expect(method).toBe('sendVideo');
+      expect([form.get('width'), form.get('height'), form.get('duration')]).toEqual([null, null, '52']);
+    }
+  });
+
+  it('includes MP3 duration and falls back only on a definite animation rejection', async () => {
+    await connect();
+    const upload = vi.spyOn(api, 'callForm');
+    const track = path.join(tmpDir, 'music.mp3');
+    const frame = Buffer.alloc(417);
+    frame.writeUInt32BE(0xfffb9000);
+    fs.writeFileSync(track, Buffer.concat(Array(77).fill(frame)));
+    await im.sendFile(OWNER_ID, track);
+    expect(upload.mock.calls[0]?.[0]).toBe('sendAudio');
+    expect(upload.mock.calls[0]?.[1].get('duration')).toBe('2');
+    const gif = path.join(tmpDir, 'motion.gif');
+    fs.writeFileSync(gif, Buffer.from('47494638396178005600', 'hex'));
+    upload.mockRejectedValueOnce(new TelegramApiError('sendAnimation', 400, 'ANIMATION_INVALID'));
+    await im.sendFile(OWNER_ID, gif);
+    expect(upload.mock.calls.slice(1).map(([method]) => method)).toEqual(['sendAnimation', 'sendDocument']);
+    expect(upload.mock.calls[2]?.[1].has('width')).toBe(false);
+    upload.mockRejectedValueOnce(new Error('timeout'));
+    expect(await im.sendFile(OWNER_ID, gif)).toMatchObject({ ok: false });
+    expect(upload).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps GIFs animated between photo groups without changing their order', async () => {
+    await connect();
+    const handle = await im.startStreamingText(OWNER_ID);
+    for (const name of ['a.png', 'b.png', 'moving.GIF', 'c.png']) {
+      const file = path.join(tmpDir, name);
+      fs.writeFileSync(file, 'image');
+      handle.addExtraImageAbsPath?.(file);
+    }
+    await handle.finalize('图片');
+    expect(api.calls.map(c => c.method).filter(method => ['sendMediaGroup', 'sendAnimation', 'sendPhoto'].includes(method)))
+      .toEqual(['sendMediaGroup', 'sendAnimation', 'sendPhoto']);
+  });
+
+  it('sendFile prefers a playable MP4 in the original topic and keeps other files as documents', async () => {
+    await connect();
+    const apiForm = vi.spyOn(api, 'callForm');
+    const file = path.join(tmpDir, 'clip.MP4');
+    fs.writeFileSync(file, 'video-bytes');
+    expect(await im.sendFile('g/-100200/9', file, 'demo.mp4')).toMatchObject({ ok: true });
+    const [method, form] = apiForm.mock.calls[0]!;
+    expect(method).toBe('sendVideo');
+    expect(form.get('chat_id')).toBe('-100200');
+    expect(form.get('message_thread_id')).toBe('9');
+    expect(form.get('video')).toMatchObject({ name: 'demo.mp4', type: 'video/mp4' });
+    const other = path.join(tmpDir, 'note.txt');
+    fs.writeFileSync(other, 'text');
+    await im.sendFile(OWNER_ID, other);
+    expect(apiForm.mock.calls[1]?.[0]).toBe('sendDocument');
+  });
+
+  it('keeps oversized photos intact and rechecks the destination before format fallback', async () => {
+    await connect();
+    const file = path.join(tmpDir, 'image.png');
+    fs.writeFileSync(file, 'photo');
+    fs.truncateSync(file, 10 * 1024 * 1024 + 1);
+    const upload = vi.spyOn(api, 'callForm');
+    await im.sendMedia(OWNER_ID, { kind: 'photo', absPath: file });
+    expect(upload.mock.calls[0]?.[0]).toBe('sendDocument');
+    expect(upload.mock.calls[0]?.[1].get('document')).toMatchObject({ size: 10 * 1024 * 1024 + 1 });
+    fs.writeFileSync(file, 'photo');
+    upload.mockClear().mockRejectedValueOnce(new TelegramApiError('sendPhoto', 400, 'PHOTO_INVALID_DIMENSIONS'));
+    const assertCurrent = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error('changed'); });
+    await expect(im.sendMedia(OWNER_ID, { kind: 'photo', absPath: file, assertCurrent })).rejects.toThrow('changed');
+    expect(upload).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to a document only after explicit MP4 format rejection', async () => {
+    await connect();
+    const file = path.join(tmpDir, 'clip.mp4');
+    fs.writeFileSync(file, 'video-bytes');
+    const apiForm = vi.spyOn(api, 'callForm')
+      .mockRejectedValueOnce(new TelegramApiError('sendVideo', 400, 'VIDEO_CONTENT_TYPE_INVALID'));
+    const input = { kind: 'video' as const, absPath: file, caption: 'demo', disableNotification: true };
+    await im.sendMedia('g/-100200/9', input);
+    expect(apiForm.mock.calls.map(([method]) => method)).toEqual(['sendVideo', 'sendDocument']);
+    const form = apiForm.mock.calls[1]![1];
+    expect(form.get('document')).toMatchObject({ name: 'clip.mp4' });
+    expect(form.has('video')).toBe(false);
+    expect(form.get('message_thread_id')).toBe('9');
+    expect(form.get('caption')).toBe('demo');
+    expect(form.get('disable_notification')).toBe('true');
+    for (const err of [new Error('timeout'), new TelegramApiError('sendVideo', 400, 'chat not found'),
+      new TelegramApiError('sendVideo', 429, 'Too Many Requests')]) {
+      apiForm.mockClear().mockRejectedValueOnce(err);
+      await expect(im.sendMedia(OWNER_ID, input)).rejects.toBe(err);
+      expect(apiForm).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('sendMedia: 本地文件走 multipart, 贴纸不带说明, 缺来源直接报错', async () => {

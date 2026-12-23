@@ -552,6 +552,7 @@ function getBrowserMcpDeps(): {
 
 async function getBrowserAvailability(): Promise<BrowserAvailability> {
   const res = await externalBackend.call({ action: 'status' });
+  if (!res.ok) throw new Error('BROWSER_STATUS_FAILED');
   const useRealProfile = readBrowserBackendSettings().useRealProfile === true;
   return resolveBrowserAvailability(res.data, {
     useRealProfile,

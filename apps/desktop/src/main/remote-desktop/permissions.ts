@@ -23,6 +23,8 @@ export class RemoteDesktopPermissionsService {
         signal: AbortSignal,
       ): Promise<boolean>;
       openSettings(permission: DesktopPermission, separateWindow: boolean): Promise<void>;
+      settingsOpened?(permission: DesktopPermission): void;
+      closeAccessory?(): void;
       showGuide(): void;
       guideChanged?(): void;
     },
@@ -52,9 +54,12 @@ export class RemoteDesktopPermissionsService {
     this.deps.showGuide();
     this.deps.guideChanged?.();
   }
-  async showIfNeeded(stillEnabled: () => boolean): Promise<void> {
+  async showIfNeeded(
+    stillEnabled: () => boolean,
+    read: () => Promise<RemoteDesktopPermissions> = () => this.read(),
+  ): Promise<void> {
     const generation = this.generation;
-    const status = await this.read();
+    const status = await read();
     if (
       generation === this.generation &&
       stillEnabled() &&
@@ -66,6 +71,7 @@ export class RemoteDesktopPermissionsService {
   dismiss(): void {
     this.generation++;
     this.requestAbort?.abort();
+    this.deps.closeAccessory?.();
     this.openedSettings.clear();
     if (!this.guideOpen) return;
     this.guideOpen = false;
@@ -80,6 +86,7 @@ export class RemoteDesktopPermissionsService {
     const abort = new AbortController();
     this.requestAbort = abort;
     this.opening = true;
+    this.deps.closeAccessory?.();
     try {
       if (this.openedSettings.get(permission) === 'standard') {
         this.openedSettings.set(permission, 'separate');
@@ -90,6 +97,7 @@ export class RemoteDesktopPermissionsService {
             await this.deps.openSettings(permission, false);
           }
         }
+        if (generation === this.generation) this.deps.settingsOpened?.(permission);
         return;
       }
       const granted = await this.deps
@@ -102,6 +110,7 @@ export class RemoteDesktopPermissionsService {
       }
       if (!this.openedSettings.has(permission)) this.openedSettings.set(permission, 'standard');
       await this.deps.openSettings(permission, false);
+      if (generation === this.generation) this.deps.settingsOpened?.(permission);
     } finally {
       if (this.requestAbort === abort) this.requestAbort = null;
       this.opening = false;

@@ -136,7 +136,14 @@ export async function readNativeAccount(
         : {}),
     };
   }
-  return parseNativeCodexAccount(await codexAccountRpc(directory, 'account/read', { refreshToken: false }, options?.codexCanDispatch));
+  try {
+    return parseNativeCodexAccount(await codexAccountRpc(directory, 'account/read', { refreshToken: false }, options?.codexCanDispatch));
+  } catch (error) {
+    if (error instanceof CodexAccountConnectionClosedError) {
+      throw new AccountServiceUnreachableError('Codex account connection closed', { cause: error });
+    }
+    throw error;
+  }
 }
 
 export async function readExistingLogin(provider: SubscriptionProvider, directory: string) {

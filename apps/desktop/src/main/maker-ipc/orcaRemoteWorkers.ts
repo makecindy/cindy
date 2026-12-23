@@ -1552,8 +1552,6 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       },
       getWorkerQueuePaused: (sessionId) =>
         remote(sessionId) ? false : base.getWorkerQueuePaused(sessionId),
-      getWorkerQueueHeld: (sessionId) =>
-        remote(sessionId) ? false : base.getWorkerQueueHeld(sessionId),
       getSessionQueueSnapshot: async (sessionId) =>
         (await isRemoteWorker(sessionId))
           ? unsupportedQueue

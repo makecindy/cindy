@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+mod menu;
+
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::os::windows::ffi::OsStrExt;
@@ -138,6 +140,10 @@ fn keep_alive(
 
 fn main() {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "--desktop-menu" {
+        menu::run();
+        return;
+    }
     if args.len() != 5
         || !Path::new(&args[0]).is_absolute()
         || args[2] != "supervise"

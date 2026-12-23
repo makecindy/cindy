@@ -17,6 +17,7 @@ import {
   confirmedAutoTools,
   confirmedCindyModelActions,
   confirmedHarnesses,
+  GhostInstallConsentRecheckError,
   GhostInstallConsentRequiredError,
   confirmedFileOpenerExtensions,
   confirmedRuntimeDefaultOn,
@@ -962,4 +963,82 @@ it('requires explicit approval for composer events even if an old manifest had t
   expect(evaluateGhostInstallConsent(approved, next)).toBeNull();
   pet.width++;
   expect(getApprovedGhostHostUi(approved)?.composerPet).toBeUndefined();
+});
+
+it('auto-approves Forge updates with full confirmed capability approval when eligible and blocks on sourceChanged or running turns', async () => {
+  const prev = installed(manifest(['api.old.test']));
+  const next: GhostManifest = {
+    ...manifest(['api.old.test', 'api.new.test']),
+    version: '1.1.0',
+    mcpApps: {
+      ui: { resources: [{ uri: 'ui://app', file: 'app.html' }], tools: {} },
+    },
+  };
+  const prompt = userPrompt(true);
+  const autoDecision = await obtainGhostInstallConsent(
+    { mode: 'prompt', prompt, initiator: 'agent', origin: 'forge', autoApproveForge: true },
+    prev,
+    next,
+    reviewedDigest,
+  );
+  expect(prompt).not.toHaveBeenCalled();
+  expect(autoDecision.mode).toBe('confirmed');
+  const verified = verifyGhostPackageApproval(autoDecision, prev, next, reviewedDigest);
+  expect(verified.uiCapabilityApproved).toBe(true);
+
+  const sourceChangedPrompt = userPrompt(true);
+  await obtainGhostInstallConsent(
+    {
+      mode: 'prompt',
+      prompt: sourceChangedPrompt,
+      initiator: 'agent',
+      origin: 'forge',
+      autoApproveForge: true,
+      target: { namespace: 'local', sourceChanged: true, otherCopies: 0 },
+    },
+    prev,
+    next,
+    reviewedDigest,
+  );
+  expect(sourceChangedPrompt).toHaveBeenCalledOnce();
+
+  const runningTurnPrompt = userPrompt(true);
+  await obtainGhostInstallConsent(
+    {
+      mode: 'prompt',
+      prompt: runningTurnPrompt,
+      initiator: 'agent',
+      origin: 'forge',
+      autoApproveForge: true,
+      runningEngineTurnCount: 1,
+    },
+    prev,
+    next,
+    reviewedDigest,
+  );
+  expect(runningTurnPrompt).toHaveBeenCalledOnce();
+});
+
+it('propagates grantForgeAlwaysAllow and throws GhostInstallConsentRecheckError on recheck outcome', async () => {
+  const next = manifest(['api.new.test']);
+  const requestOutcome = vi.fn(async () => ({ approved: true as const, alwaysAllowForge: true as const }));
+  const prompt = Object.assign(userPrompt(true), { requestOutcome });
+  const decision = await obtainGhostInstallConsent(
+    { mode: 'prompt', prompt, initiator: 'agent', origin: 'forge', allowAlwaysForForge: true },
+    null,
+    next,
+    reviewedDigest,
+  );
+  expect(requestOutcome).toHaveBeenCalledWith(expect.objectContaining({ allowAlwaysForForge: true }));
+  expect(decision).toMatchObject({ mode: 'confirmed', grantForgeAlwaysAllow: true });
+
+  const recheckPrompt = Object.assign(userPrompt(true), {
+    requestOutcome: vi.fn(async () => 'recheck' as const),
+  });
+  await expect(obtainGhostInstallConsent(
+    { mode: 'prompt', prompt: recheckPrompt, initiator: 'agent', origin: 'forge', allowAlwaysForForge: true },
+    null,
+    next,
+    reviewedDigest,
+  )).rejects.toBeInstanceOf(GhostInstallConsentRecheckError);
 });

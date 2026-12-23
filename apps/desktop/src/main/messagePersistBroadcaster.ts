@@ -467,6 +467,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       lastTopLevelAssistantPersistIdBySession.delete(sessionId);
     }
     clearPluginProgressState(sessionId);
+    pendingPiToolUseRowsBySession.delete(sessionId);
     samplingRuntimeIds.set(sessionId, createId());
     dbAgentKindBySession.set(sessionId, dbAgentKind);
   }
@@ -946,6 +947,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     string,
     Map<string, { toolName: string; mcpToolName?: string; input?: unknown; isSnapshot?: boolean }>
   >();
+  const pendingPiToolUseRowsBySession = new Map<string, Map<string, string>>();
 
   function retainToolUseInputForTurn(
     toolName: string,
@@ -1538,6 +1540,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         : !acpTool && isUpdatableToolUse(toolName) && toolUseId
           ? updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId)
           : undefined;
+    const persistId = existingPersistId ?? createId();
+    if (toolUseId && !isSnapshot && getSessionDbAgentKind(sessionId) === 'pi') {
+      getOrCreateSessionMap(pendingPiToolUseRowsBySession, sessionId).set(toolUseId, persistId);
+    }
     if (existingPersistId) {
       const content = { toolUseId, toolName, input: persistedInput };
       enqueueWrite(sessionId, `tool_use_update:${sessionId}:${existingPersistId}`, () =>
@@ -1547,7 +1553,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       notePersistedMessage(sessionId, 'tool_use', existingPersistId);
       return existingPersistId;
     }
-    const persistId = createId();
     const meta = agentTaskMetaForToolUse(
       sessionId,
       toolUseId,
@@ -1570,6 +1575,26 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!acpTool || acpPlan) rememberCodexPlanRow(sessionId, toolName, toolUseId, persistId, persistedInput);
     notePersistedMessage(sessionId, 'tool_use', persistId);
     return persistId;
+  }
+
+  function markPiToolResultsUnconfirmed(sessionId: string, toolUseIds: readonly string[]): void {
+    const tools = pendingPiToolUseRowsBySession.get(sessionId);
+    if (!tools) return;
+    const clearBoundary = clearBoundaryBySession.get(sessionId);
+    for (const toolUseId of new Set(toolUseIds)) {
+      const persistId = tools.get(toolUseId);
+      if (!persistId) continue;
+      tools.delete(toolUseId);
+      enqueueWrite(sessionId, `pi_tool_result_unknown:${sessionId}:${persistId}`, async (ownerScope) => {
+        if (clearBoundaryBySession.get(sessionId) !== clearBoundary) return;
+        const patched = await patchMessageAgentMetaWithResult(sessionId, persistId, {
+          piToolResultUnconfirmed: true,
+        });
+        if (patched && clearBoundaryBySession.get(sessionId) === clearBoundary) {
+          await broadcastMessageAgentMetaUpdate(sessionId, persistId, ownerScope);
+        }
+      });
+    }
   }
 
   function persistCodexPlanOnDone(
@@ -1924,6 +1949,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       releaseBackgroundStateForToolUses(sessionId, backgroundState, ids);
       return null;
     }
+    if (scope === 'turn') {
+      const piRows = pendingPiToolUseRowsBySession.get(sessionId);
+      if (piRows) for (const id of ids) piRows.delete(id);
+    }
     const idMap =
       backgroundState?.toolResultIdByToolUseId ??
       getOrCreateSessionMap(toolResultIdByToolUseId, sessionId);
@@ -2099,6 +2128,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       releaseBackgroundStateForToolUses(sessionId, backgroundState, [toolUseId]);
       return null;
     }
+    if (scope === 'turn') pendingPiToolUseRowsBySession.get(sessionId)?.delete(toolUseId);
     const toolInfo =
       backgroundState?.toolUseInfo?.get(toolUseId) ??
       toolUseInfoBySession.get(sessionId)?.get(toolUseId);
@@ -2216,6 +2246,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         agentMeta: meta,
         createdAt,
       });
+      if (req.delivery === 'async') rememberPendingAsyncQuestion(sessionId, requestId, persistId, req.questions ?? []);
       notePersistedMessage(sessionId, 'ask_user', persistId);
       return persistId;
     }
@@ -2239,6 +2270,30 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   const finalizedInteractionPersistIdsBySession = new Map<string, Set<string>>();
+  const pendingAsyncQuestionPersistIdsBySession = new Map<string, Map<string, {
+    persistId: string;
+    request: { requestId: string; questions: unknown; delivery: 'async' };
+  }>>();
+
+  function rememberPendingAsyncQuestion(
+    sessionId: string,
+    requestId: string,
+    persistId: string,
+    questions: unknown,
+  ): void {
+    let entries = pendingAsyncQuestionPersistIdsBySession.get(sessionId);
+    if (!entries) {
+      entries = new Map();
+      pendingAsyncQuestionPersistIdsBySession.set(sessionId, entries);
+    }
+    entries.set(requestId, { persistId, request: { requestId, questions, delivery: 'async' } });
+  }
+
+  function forgetPendingAsyncQuestion(sessionId: string, requestId: string): void {
+    const entries = pendingAsyncQuestionPersistIdsBySession.get(sessionId);
+    entries?.delete(requestId);
+    if (entries?.size === 0) pendingAsyncQuestionPersistIdsBySession.delete(sessionId);
+  }
 
   function claimInteractionPersistId(sessionId: string, persistId: string): boolean {
     let claimed = finalizedInteractionPersistIdsBySession.get(sessionId);
@@ -2258,10 +2313,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     request: { requestId?: unknown; questions?: unknown; delivery?: unknown; plan?: unknown; planFilePath?: unknown },
     decision: Record<string, unknown>,
     replyClientId?: string,
+    planCancellationSource?: import('./maker-ipc/sessionExecutionActions').PlanDecisionSource,
   ): void {
     if (!persistId) return;
     const requestId = typeof request.requestId === 'string' ? request.requestId : '';
     if (!requestId) return;
+    if (kind === 'ask_user_question') forgetPendingAsyncQuestion(sessionId, requestId);
     if (!claimInteractionPersistId(sessionId, persistId)) return;
     const acceptedAt = Date.now();
 
@@ -2361,9 +2418,21 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
               : dismissed
                 ? ''
                 : (feedback ?? ''),
+          ...(planCancellationSource ? { planCancellationSource } : {}),
         },
       );
       if (updated) broadcastMessageRow(sessionId, updated, ownerScope);
+    });
+  }
+
+  function reconcileAsyncQuestionNotPending(sessionId: string, requestId: string): void {
+    const entries = pendingAsyncQuestionPersistIdsBySession.get(sessionId);
+    const entry = entries?.get(requestId);
+    if (!entry) return;
+    forgetPendingAsyncQuestion(sessionId, requestId);
+    onInteractionResolved(sessionId, entry.persistId, 'ask_user_question', entry.request, {
+      answers: {},
+      dismissed: true,
     });
   }
 
@@ -2447,6 +2516,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     knownToolUseIdsBySession.delete(sessionId);
     toolUseCreatedAtBySession.delete(sessionId);
     toolUseInfoBySession.delete(sessionId);
+    pendingPiToolUseRowsBySession.delete(sessionId);
     updatableToolUsePersistIdBySession.delete(sessionId);
     lastAgentMetaBySession.delete(sessionId);
     _turnStartedAtBySession.delete(sessionId);
@@ -3242,6 +3312,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     knownToolUseIdsBySession.delete(sessionId);
     toolUseCreatedAtBySession.delete(sessionId);
     toolUseInfoBySession.delete(sessionId);
+    pendingPiToolUseRowsBySession.delete(sessionId);
     updatableToolUsePersistIdBySession.delete(sessionId);
     clearAgentTaskPersistState(sessionId);
     clearHostMcpPresentationReceipts(sessionId);
@@ -3255,6 +3326,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     clearPluginProgressState(sessionId);
     lastAssistantTranscriptUuidBySession.delete(sessionId);
     finalizedInteractionPersistIdsBySession.delete(sessionId);
+    pendingAsyncQuestionPersistIdsBySession.delete(sessionId);
     dbAgentKindBySession.delete(sessionId);
     _turnStartedAtBySession.delete(sessionId);
     _turnAttemptTokenBySession.delete(sessionId);
@@ -3299,6 +3371,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     preserveTurnPersistStateForBackground,
     onToolUseEvent,
     persistAcpPlanTerminal,
+    markPiToolResultsUnconfirmed,
     persistCodexPlanOnDone,
     persistCodexPlanOnTerminalError,
     prepareSyntheticToolEventForBroadcast,
@@ -3308,6 +3381,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     onToolResultFullEvent,
     onInteractionMessage,
     onInteractionResolved,
+    reconcileAsyncQuestionNotPending,
     flushOrphanToolResults,
     resetTurnPersistState,
     onStandaloneTextEvent,

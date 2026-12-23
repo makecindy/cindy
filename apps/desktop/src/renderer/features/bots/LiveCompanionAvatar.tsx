@@ -1,8 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react';
-import {
-  mergeTeammateTaskStatus,
-  resolveTeammateStatus,
-} from '@cindy/maker-shared/teammate-status';
+import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import {
   getDataOwnerGeneration,
   subscribeDataOwnerGeneration,
@@ -19,6 +16,7 @@ import { taskCreatorFilterKey } from './cindyDeviceRoster';
 import { usePartnerTaskDoneAckMap } from './partnerTaskDoneAckStore';
 import { isRemoteBotUnread } from './remoteBotRoster';
 import { resolveCompanionCatState, type CompanionCatState } from './companionCatState';
+import { companionCatTaskStatus } from './companionCatTaskStatus';
 import {
   isCompanionTypingActive,
   isCompanionVoiceActive,
@@ -105,7 +103,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
     const online = remote ? remote.online : true;
     return resolveCompanionCatState({
       hasPendingChoice: remote?.hasPendingChoice,
-      status: mergeTeammateTaskStatus(status ?? 'idle', nestedSummary, 'bot', { taskDoneAck }),
+      status: companionCatTaskStatus(status ?? 'idle', nestedSummary, { taskDoneAck }),
       activity: directActivity ?? remote?.teammateActivity,
       workingPhase: directActivity?.workingPhase ?? remote?.generation?.phase,
       online,
@@ -135,7 +133,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
 
   return resolveCompanionCatState({
     hasPendingChoice: localBot?.hasPendingChoice,
-    status: mergeTeammateTaskStatus(status ?? 'idle', nestedSummary, 'bot', { taskDoneAck }),
+    status: companionCatTaskStatus(status ?? 'idle', nestedSummary, { taskDoneAck }),
     activity,
     workingPhase: activity?.workingPhase,
     online: true,

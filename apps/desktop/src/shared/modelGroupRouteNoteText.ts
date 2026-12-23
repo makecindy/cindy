@@ -88,9 +88,10 @@ export function modelGroupSourceLabel(
   locationName: ModelGroupLocationName,
   t: ModelGroupTranslate,
 ): string {
-  return entry.agentDeviceId
-    ? t('newChat.modelSelector.unified.railRemoteProvider', { provider: entry.sourceName, device: locationName(entry.agentDeviceId) })
-    : entry.sourceName;
+  if (!entry.agentDeviceId) return entry.sourceName;
+  const device = locationName(entry.agentDeviceId);
+  if (device.startsWith(`${entry.sourceName} · `)) return device;
+  return t('newChat.modelSelector.unified.railRemoteProvider', { provider: entry.sourceName, device });
 }
 
 export function modelGroupSwitchOfferModelLabel(

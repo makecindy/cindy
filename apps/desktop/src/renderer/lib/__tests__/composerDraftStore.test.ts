@@ -33,6 +33,7 @@ import {
   setComposerDraftOwner,
   setDraftPermissionOverride,
   setBotGroupThreadAttachmentUrls,
+  setBotGroupOutboxAttachmentUrls,
   setRemoteOptimisticAttachmentUrls,
   subscribeDraft,
   subscribeDraftPresence,
@@ -66,6 +67,45 @@ it('appends a local MCP attachment without replacing the existing draft', () => 
   expect(getDraft(key)).toEqual({ ...existing, attachments: [...existing.attachments, added] });
   appendMcpAppComposerAttachment(key, added);
   expect(getDraft(key)?.attachments).toHaveLength(2);
+  clearDraft(key);
+});
+
+it('keeps the creator skill intent and pending plugin when a browser comment is appended', () => {
+  const key = 'browser-comment-keeps-draft-markers';
+  const intent = { name: 'cindy-plugin-creator', commandName: 'cindy:cindy-plugin-creator' };
+  const text = plainTextToTiptapDoc('/cindy:cindy-plugin-creator make a page');
+  saveDraft(key, { text, attachments: [], builtInSkillIntent: intent, pendingGhostId: 'plugin-1' });
+  appendBrowserCommentToDraft(key, browserComment('comment-a', 1));
+  appendBrowserCommentToDraft(key, browserComment('comment-b', 2));
+  expect(getDraft(key)).toMatchObject({ text, builtInSkillIntent: intent, pendingGhostId: 'plugin-1' });
+  expect(getDraft(key)?.browserComments?.map((comment) => comment.id)).toEqual(['comment-a', 'comment-b']);
+  clearDraft(key);
+});
+
+it('keeps a group reply quote, topic title, mentions and an edit in progress when a browser comment is appended', () => {
+  const key = 'bot-group:browser-comment';
+  const groupFields = {
+    botGroupQuote: {
+      messageId: 'message-1',
+      authorName: 'Leo',
+      authorKind: 'user' as const,
+      excerpt: 'original message',
+      attachmentCount: 0,
+      attachmentName: null,
+      sequence: 7,
+    },
+    botGroupTopicTitle: 'Release notes',
+    botGroupMentions: [{ botId: 'mimi', label: 'Mimi', start: 0 }],
+    botGroupEdit: {
+      clientId: 'edit-1',
+      source: { groupId: 'browser-comment', clientId: 'message-2', revision: 3 },
+      signature: 'signature-1',
+    },
+  };
+  saveDraft(key, { text: plainTextToTiptapDoc('@Mimi please check'), attachments: [], ...groupFields });
+  appendBrowserCommentToDraft(key, browserComment('comment-a', 1));
+  expect(getDraft(key)).toMatchObject(groupFields);
+  expect(getDraft(key)?.browserComments?.map((comment) => comment.id)).toEqual(['comment-a']);
   clearDraft(key);
 });
 
@@ -296,6 +336,47 @@ describe('owner isolation', () => {
       clearDraft(key);
       clearDraft(remoteKey);
       setComposerDraftOwner(null);
+    }
+  });
+
+  it('reports staged paths only to the attached host and marks overflowing protection as incomplete', () => {
+    const reportDraftUrls = vi.fn();
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { electronAPI: { hostClientMode: true, cindyMediaStorage: { reportDraftUrls } } },
+    });
+    const key = 'synthetic-stage';
+    try {
+      setComposerDraftOwner('attached');
+      saveDraft(key, draft({ attachments: [
+        { ...attachment('first'), path: '/cache/file.cmd.bin', remoteStagedPath: '/cache/other.cmd.bin' },
+        { ...attachment('second'), path: '/private/original.png' },
+      ] }));
+      const last = () => reportDraftUrls.mock.calls.at(-1)?.[0] as string[];
+      expect(last()).toEqual(expect.arrayContaining(['/cache/file.cmd.bin', '/cache/other.cmd.bin']));
+      expect(last()).not.toContain('/private/original.png');
+      setBotGroupOutboxAttachmentUrls([], [{ ...attachment('outbox'), path: '/cache/send.bin' }]);
+      setBotGroupThreadAttachmentUrls([], [{ ...attachment('thread'), remoteStagedPath: '/cache/reply.bin' }]);
+      expect(last()).toEqual(expect.arrayContaining(['/cache/send.bin', '/cache/reply.bin']));
+      expect(getAllDraftAttachmentUrls().some(url => url.endsWith('.bin'))).toBe(false);
+      setBotGroupOutboxAttachmentUrls([]);
+      expect(last()).not.toContain('/cache/send.bin');
+      expect(last()).toContain('/cache/reply.bin');
+      setRemoteOptimisticAttachmentUrls(Array.from({ length: 1001 }, (_, i) => 'xdt-image://s/' + i));
+      expect(last()).toEqual(['attachment-inventory:incomplete']);
+      setRemoteOptimisticAttachmentUrls([]);
+      expect(last()).toContain('/cache/file.cmd.bin');
+      clearDraft(key);
+      expect(last()).not.toContain('/cache/file.cmd.bin');
+    } finally {
+      setBotGroupOutboxAttachmentUrls([]);
+      setBotGroupThreadAttachmentUrls([]);
+      setRemoteOptimisticAttachmentUrls([]);
+      clearDraft(key);
+      setComposerDraftOwner(null);
+      if (previous) Object.defineProperty(globalThis, 'window', previous);
+      else Reflect.deleteProperty(globalThis, 'window');
     }
   });
 

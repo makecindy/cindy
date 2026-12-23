@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -9,6 +11,7 @@ import {
   versionDirectoryFor,
 } from '../paths.js';
 import { buildPlatformServiceSpec } from '../service/platformService.js';
+import { readDaemonRelease } from '../service/release.js';
 
 describe('remote-daemon paths and install boundaries', () => {
   it('resolves independent roots outside main Cindy app directories on all 3 platforms', () => {
@@ -76,7 +79,8 @@ describe('remote-daemon paths and install boundaries', () => {
       nodeExecutable: '/usr/local/bin/node',
     });
     expect(mac.unitPath).toBe('/Users/tester/Library/LaunchAgents/app.cindy.remote-daemon.plist');
-    expect(mac.content).toContain('<key>KeepAlive</key>');
+    expect(mac.content).toMatch(/<key>KeepAlive<\/key>\s*<true\/>/);
+    expect(mac.content).toMatch(/<key>ThrottleInterval<\/key>\s*<integer>60<\/integer>/);
     expect(mac.content).toContain('/remote-daemon/state/supervisor.mjs');
 
     const linux = buildPlatformServiceSpec({
@@ -107,5 +111,51 @@ describe('remote-daemon paths and install boundaries', () => {
     expect(win.content).toContain("O''Connor");
     expect(win.content).toContain('state\\supervisor.mjs" supervise');
     expect(win.content).toContain('--root "C:\\Users\\O\'\'Connor\\AppData\\Local\\CindyGlobal\\remote-daemon"');
+  });
+
+  it('rejects a macOS daemon release missing cindy-viewer-display and accepts a complete release', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-release-check-'));
+    try {
+      const sourceDir = path.join(dir, 'release');
+      const manifestFile = path.join(dir, 'manifest.json');
+      const metadata = { version: '0.1.999', platform: 'darwin', arch: 'arm64' };
+      const manifest = { ...metadata, sha256: 'a'.repeat(64) };
+      await fs.mkdir(sourceDir, { recursive: true });
+      await fs.writeFile(path.join(sourceDir, 'version.json'), JSON.stringify(metadata));
+      await fs.writeFile(manifestFile, JSON.stringify(manifest));
+
+      const helpers = [
+        'cindy-remote-media',
+        'cindy-macos-h264-capture',
+        'cindy-macos-desktop-input',
+        'cindy-recovery-key',
+        'cindy-remote-desktop-menu',
+        'cindy-viewer-display',
+      ];
+      const files = [
+        'daemon.mjs',
+        'core.wasm',
+        'native/node',
+        ...helpers.map((name) => `native/${name}`),
+        'CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon',
+        'CindyRemoteDaemon.app/Contents/Resources/core.wasm',
+        ...helpers.map((name) => `CindyRemoteDaemon.app/Contents/Resources/tools/remote-desktop/${name}`),
+      ];
+      for (const rel of files) {
+        const abs = path.join(sourceDir, rel);
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        await fs.writeFile(abs, 'ok');
+      }
+
+      const ok = await readDaemonRelease(sourceDir, manifestFile, { platform: 'darwin', arch: 'arm64' });
+      expect(ok.version).toBe('0.1.999');
+
+      await fs.rm(path.join(sourceDir, 'native/cindy-viewer-display'));
+      await expect(
+        readDaemonRelease(sourceDir, manifestFile, { platform: 'darwin', arch: 'arm64' }),
+      ).rejects.toThrow();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

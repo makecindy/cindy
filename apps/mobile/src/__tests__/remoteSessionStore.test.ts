@@ -1,6 +1,9 @@
+import { clearComposerDraft, saveComposerDraft } from '@/session/composerDraftStore';
+import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
-import { clampLiveRowCreatedAt } from '@/session/messagePaging';
+import { clampLiveRowCreatedAt, listMessagesWithPayloadRetry } from '@/session/messagePaging';
+import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
 import { remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
@@ -3064,6 +3067,52 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.isSessionMessageWindowSynced('s1', meta)).toBe(false);
   });
 
+  it('treats a canonical preview change as stale even when timestamp and count are unchanged', () => {
+    const meta = session('s1', {
+      updatedAt: '2026-01-01T00:00:01.000Z',
+      preview: 'old reply',
+      _count: { messages: 2 },
+    });
+    remoteSessionStore.markSessionMessagesSynced('s1', meta);
+
+    expect(remoteSessionStore.isSessionMessageWindowSynced('s1', {
+      ...meta,
+      preview: 'new reply',
+    })).toBe(false);
+    expect(remoteSessionStore.isSessionMessageWindowSynced('s1', {
+      ...meta,
+      preview: 'new reply',
+      _count: undefined,
+    })).toBe(false);
+    expect(remoteSessionStore.isSessionMessageWindowSynced('s1', meta)).toBe(true);
+  });
+
+  const emptyPreviews = [undefined, null, '', '   '];
+  it.each([
+    ...emptyPreviews.flatMap(previous => emptyPreviews.map(next => ({ previous, next, reads: 0 }))),
+    { previous: 'old reply', next: 'new reply', reads: 1 },
+    { previous: 'old reply', next: '', reads: 1 },
+    { previous: null, next: 'new reply', reads: 1 },
+  ])('reads the raw latest page $reads time(s) on reopen for preview [$previous] → [$next]', async ({ previous, next, reads }) => {
+    const storedSession = session('s1', { source: 'bot', preview: previous, _count: { messages: 1 } });
+    const rows = [message('m1', 's1')];
+    remoteSessionStore.setMessages('s1', rows);
+    remoteSessionStore.markSessionMessagesSynced('s1', storedSession);
+    const listMessages = vi.fn(async () => rows);
+
+    await syncSessionMessageWindow({
+      isReopen: true,
+      storedSession,
+      readMetadata: async () => ({ ...storedSession, preview: next }),
+      isWindowSynced: meta => remoteSessionStore.isSessionMessageWindowSynced('s1', meta),
+      readLatest: () => listMessagesWithPayloadRetry(listMessages),
+      isCurrent: () => true,
+      commit: vi.fn(),
+    });
+
+    expect(listMessages).toHaveBeenCalledTimes(reads);
+  });
+
   it('appends local mobile system cards as transient messages', () => {
     const id = remoteSessionStore.appendLocalSystemCard(
       's1',
@@ -4840,6 +4889,7 @@ describe('remoteSessionStore', () => {
   });
 
   it('applies realtime message and interaction pushes', () => {
+    expect(remoteSessionStore.hasKnownPendingInteractions('s1', 'dev-1')).toBe(false);
     remoteSessionStore.applyRemotePush('dev-1', 'local-db:messages:created', {
       sessionId: 's1',
       message: message('m1', 's1'),
@@ -4858,6 +4908,8 @@ describe('remoteSessionStore', () => {
     });
 
     expect(remoteSessionStore.getPendingInteractions('s1')).toHaveLength(0);
+    expect(remoteSessionStore.hasKnownPendingInteractions('s1', 'dev-1')).toBe(true);
+    expect(remoteSessionStore.hasKnownPendingInteractions('s1', 'other-device')).toBe(false);
   });
 
   it('reconciles untouched requests while preserving a push and a dismissal not yet in the store', async () => {
@@ -6312,9 +6364,9 @@ describe('remoteSessionStore', () => {
 });
 
 describe('maker:session-model-pref:changed push 路由', () => {
-  it('路由进 sessionModelMirror(镜像可读),非法 payload 静默忽略', async () => {
-    const { makeSessionMirrorAccessors, clearSessionMirror } = await import('@/session/sessionModelMirror');
-    const acc = makeSessionMirrorAccessors('s-pref', vi.fn());
+  it('记到发来推送的那台电脑名下，之后在它上面开的任务都能读到', async () => {
+    const { draftModelMemoryFor, __resetForTest } = await import('@/session/draftModelMemory');
+    __resetForTest();
     remoteSessionStore.applyRemotePush('dev-1', 'maker:session-model-pref:changed', {
       sessionId: 's-pref',
       agent: 'codex',
@@ -6323,12 +6375,10 @@ describe('maker:session-model-pref:changed push 路由', () => {
       effort: 'xhigh',
       fast: true,
     });
-    expect(acc.getEffort('codex', 'xd', 'gpt-5.5')).toBe('xhigh');
-    expect(acc.getFast('codex', 'xd', 'gpt-5.5')).toBe(true);
-
-    remoteSessionStore.applyRemotePush('dev-1', 'maker:session-model-pref:changed', { nope: 1 });
-    expect(acc.getEffort('codex', 'xd', 'nope')).toBeUndefined();
-    clearSessionMirror('s-pref');
+    expect(draftModelMemoryFor('dev-1').getEffort('codex', 'xd', 'gpt-5.5')).toBe('xhigh');
+    expect(draftModelMemoryFor('dev-1').getFast('codex', 'xd', 'gpt-5.5')).toBe(true);
+    expect(draftModelMemoryFor('dev-2').getEffort('codex', 'xd', 'gpt-5.5')).toBeUndefined();
+    __resetForTest();
   });
 });
 
@@ -6908,6 +6958,47 @@ describe('任务消息内存治理', () => {
       sessionId: 's1', listMessage: true, message: messageAt('s1-new', 's1', '2026-01-01T01:00:00.000Z'),
     });
     expect(remoteSessionStore.getMessages('s1')).toHaveLength(121);
+  });
+
+  it('reclaims only idle message windows under memory pressure, retaining visible, running, interactive, draft and unsent work', () => {
+    const ids = ['visible', 'busy', 'interactive', 'draft', 'unsent', 'queued', 'local', 'idle'];
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', ids.map(id => session(id)));
+    remoteSessionStore.enterSessionMessageDetail('visible');
+    remoteSessionStore.setSessionRunning('busy', true);
+    remoteSessionStore.setPendingInteractions('interactive', [pending('plan_review', 'review')]);
+    remoteSessionStore.setInputProjection('queued', projection('queued'));
+    saveComposerDraft('draft', 'not sent');
+    const work = remoteSessionStore.acquireSessionMessageWork('unsent', true);
+    try {
+      for (const id of ids) remoteSessionStore.setMessages(id, manyMessages(id, 10));
+      const local = { ...message('local-only', 'local'), id: '', role: 'user' as const };
+      remoteSessionStore.setMessages('local', [local]);
+      expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(1);
+      expect(remoteSessionStore.getMessages('idle')).toHaveLength(0);
+      expect(remoteSessionStore.getMessages('local')).toEqual([local]);
+      expect(remoteSessionStore.getInputProjection('queued').pendingQueue[0]?.clientId).toBe('q-1');
+      for (const id of ['visible', 'busy', 'interactive', 'draft', 'unsent', 'queued']) {
+        expect(remoteSessionStore.getMessages(id), id).toHaveLength(10);
+      }
+      expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(0);
+    } finally {
+      clearComposerDraft('draft');
+      work.release();
+    }
+  });
+
+  it('protects the focused task while its detail lease is being reacquired on resume', () => {
+    const release = focusRecoverySession('dev-1', 'focus');
+    try {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('focus'), session('idle')]);
+      for (const id of ['focus', 'idle']) remoteSessionStore.setMessages(id, manyMessages(id, 4));
+      expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(1);
+      expect(remoteSessionStore.getMessages('focus')).toHaveLength(4);
+      expect(remoteSessionStore.getMessages('idle')).toHaveLength(0);
+    } finally {
+      release();
+    }
+    expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(1);
   });
 
   it('regular 全局 LRU 不淘汰当前详情，且总量压回约 800 条', () => {
@@ -8660,4 +8751,22 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       off();
     }
   });
+});
+
+it('keeps the raw remote Worker and invalidates list membership when the binding is cleared', () => {
+  remoteSessionStore.clear();
+  try {
+    const row = {
+      ...session('entity'), orcaRole: null,
+      orcaRemoteLead: { leadDeviceId: 'a', leadDeviceName: 'A', leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
+    };
+    remoteSessionStore.setDeviceSessions('exec', 'Execution', [row]);
+    expect(remoteSessionStore.getDeviceSessions('exec')[0].orcaRemoteLead).toEqual(row.orcaRemoteLead);
+    const epoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch('exec');
+    remoteSessionStore.applySessionPatch('exec', row.id, { orcaRemoteLead: null });
+    expect(remoteSessionStore.captureDeviceSessionListMembershipEpoch('exec')).toBeGreaterThan(epoch);
+    expect(remoteSessionStore.getDeviceSessions('exec')[0].orcaRemoteLead).toBeNull();
+  } finally {
+    remoteSessionStore.clear();
+  }
 });

@@ -462,9 +462,22 @@ export class Companions {
         this.openedDirectRooms.set(room.actor, result.id);
       }
       const activity = room.group && !room.thread && !older ? this.api('/conversations/' + room.id + '/executions').catch(() => undefined) : undefined;
+      const clearBoundaryFetch = !room.group && !older && room.actor
+        ? this.api('/preferences?key=' + encodeURIComponent('companion.session-clear.v1'), undefined, 'GET', room.actor).catch(() => undefined)
+        : undefined;
       const page = await this.api('/conversations/' + room.id + '/messages?limit=100' + (room.thread ? '&threadRootId=' + room.thread : '') + (older ? '&before=' + room.before : ''));
       if (!current()) return;
       if (!Array.isArray(page)) throw feedbackError('room_history_invalid');
+      if (clearBoundaryFetch) {
+        const rows = await clearBoundaryFetch;
+        if (!current()) return;
+        const entry = Array.isArray(rows) ? rows.find(item => item && item.key === 'companion.session-clear.v1') : undefined;
+        const ms = entry?.value && typeof entry.value === 'object' ? entry.value.clearedAtMs : null;
+        if (typeof ms === 'number' && Number.isSafeInteger(ms) && ms > 0) {
+          room.clearedAt = typeof room.clearedAt === 'number' ? Math.max(room.clearedAt, ms) : ms;
+        }
+      }
+      const clearBoundary = !room.group && typeof room.clearedAt === 'number' ? room.clearedAt : null;
       const before = page.length === 100 ? page[99]?.seq : null;
       if (before !== null && (!chatCursor(before) || (older && BigInt(before) >= BigInt(room.before)))) throw feedbackError('room_history_invalid');
       const retain = !older && room.loadedOlder && before;
@@ -476,12 +489,25 @@ export class Companions {
         room.gap = { before: room.before, previousHead };
       }
       if (!older && !before) room.gap = undefined;
+      let hitClearBoundary = false;
       if (!older) {
-        for (const [id, old] of room.messages) if (!retain || BigInt(old.seq) >= BigInt(before)) room.messages.delete(id);
+        for (const [id, old] of room.messages) {
+          const cleared = clearBoundary !== null && old.time <= clearBoundary;
+          if (cleared) hitClearBoundary = true;
+          if (!retain || BigInt(old.seq) >= BigInt(before) || cleared) {
+            room.messages.delete(id);
+          }
+        }
         if (!retain) room.loadedOlder = false;
       }
       for (const message of page) {
         if (!message?.id || !chatCursor(message.seq)) continue;
+        const messageTime = Date.parse(message.createdAt);
+        if (clearBoundary !== null && Number.isFinite(messageTime) && messageTime <= clearBoundary) {
+          room.messages.delete(message.id);
+          hitClearBoundary = true;
+          continue;
+        }
         if (message.deleted || (message.threadRootId || '') !== (room.thread || '') || (!room.group && message.origin === 'system')) {
           room.messages.delete(message.id); continue;
         }
@@ -490,10 +516,14 @@ export class Companions {
         else room.messages.delete(message.id);
       }
       if (older) room.loadedOlder = true;
-      if (reachedGap) {
+      const nextBefore = hitClearBoundary ? null : before;
+      if (hitClearBoundary) {
+        room.before = null;
+        room.gap = undefined;
+      } else if (reachedGap) {
         room.before = room.gap.before;
         room.gap = undefined;
-      } else if (!retain || !overlaps) room.before = before;
+      } else if (!retain || !overlaps) room.before = nextBefore;
       this.present(room);
       if (activity) {
         const executions = await activity;

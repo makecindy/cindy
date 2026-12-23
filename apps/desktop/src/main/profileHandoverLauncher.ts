@@ -14,8 +14,16 @@ import {
 } from './profileHandoverRecoveryCore.js';
 import { AdmissionError, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import {
-  authenticateCutoverClient, cutoverScope, retirementFileIdentity, type CutoverEndpoint,
+  authenticateCutoverClient, cutoverScope, probeIncompatibleHost, retirementFileIdentity, type CutoverEndpoint,
 } from './host-cutover-launch.js';
+import {
+  cutoverReleaseMatches,
+  parseCutoverReleaseIdentity,
+  requestControlledHostStop,
+  type ControlledHostStopResult,
+  type CutoverReleaseIdentity,
+  type CutoverReleaseMatchFailure,
+} from './hostAttachConsistencyCore.js';
 import { linuxCutoverPaths, linuxDesktopTarget, readLinuxCutover, type LinuxPaths } from './linuxCutoverBinding.js';
 import {
   resolveVerifiedWindowsPhysicalPath,
@@ -28,6 +36,7 @@ type Context = Readonly<{
   platform: NodeJS.Platform;
   region: 'global' | 'cn';
   version: string;
+  commit?: string;
   appData: string;
   source: string;
   boot: string;
@@ -144,26 +153,66 @@ function readEndpoint(profile: string): CutoverEndpoint {
     'pid' in current && typeof current.pid === 'number' && Number.isSafeInteger(current.pid) && current.pid > 0 &&
     'instanceId' in current && typeof current.instanceId === 'string' && /^[a-f0-9-]{36}$/.test(current.instanceId) &&
     'baseUrl' in current && typeof current.baseUrl === 'string' && /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(current.baseUrl));
-  const endpoint = current as CutoverEndpoint;
+  const raw = current as Record<string, unknown>;
+  requireMatch(
+    (raw.version === undefined || (typeof raw.version === 'string' && raw.version.length <= 128)) &&
+    (raw.commit === undefined || (typeof raw.commit === 'string' && raw.commit.length <= 128)) &&
+    (raw.region === undefined || (typeof raw.region === 'string' && raw.region.length <= 32)),
+  );
+  const endpoint: CutoverEndpoint = {
+    pid: raw.pid as number,
+    instanceId: raw.instanceId as string,
+    baseUrl: raw.baseUrl as string,
+    ...(raw.version !== undefined ? { version: raw.version as string } : {}),
+    ...(raw.commit !== undefined ? { commit: raw.commit as string } : {}),
+    ...(raw.region !== undefined ? { region: raw.region as string } : {}),
+  };
   const url = new URL(endpoint.baseUrl);
   requireMatch(url.origin === endpoint.baseUrl && url.port && Number(url.port) > 0);
   return endpoint;
 }
 
 function sameEndpoint(a: CutoverEndpoint, b: CutoverEndpoint) {
-  return a.pid === b.pid && a.instanceId === b.instanceId && a.baseUrl === b.baseUrl;
+  return a.pid === b.pid
+    && a.instanceId === b.instanceId
+    && a.baseUrl === b.baseUrl
+    && a.version === b.version
+    && a.commit === b.commit
+    && a.region === b.region;
 }
 
 function endpointMatches(profile: string, expected: CutoverEndpoint) {
   requireMatch(sameEndpoint(readEndpoint(profile), expected));
 }
 
+function expectedReleaseFor(input: Pick<Installation, 'version' | 'region' | 'commit'>): CutoverReleaseIdentity | undefined {
+  if (input.commit === undefined) return undefined;
+  const parsed = parseCutoverReleaseIdentity({
+    version: input.version,
+    commit: input.commit,
+    region: input.region,
+  });
+  if (!parsed) throw recoveryFailure('VERIFY');
+  return parsed;
+}
+
 type HostEndpointProbe =
   | { status: 'absent' }
   | { status: 'stale'; endpoint: CutoverEndpoint }
-  | { status: 'live'; endpoint: CutoverEndpoint };
+  | { status: 'live'; endpoint: CutoverEndpoint }
+  | { status: 'incompatible'; endpoint: CutoverEndpoint; reason: CutoverReleaseMatchFailure['reason'] };
 
-async function probeHostEndpoint(profile: string): Promise<HostEndpointProbe> {
+function confirmStaleEndpoint(profile: string, endpoint: CutoverEndpoint): HostEndpointProbe {
+  try {
+    endpointMatches(profile, endpoint);
+    return { status: 'stale', endpoint };
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return { status: 'absent' };
+    throw error;
+  }
+}
+
+async function probeHostEndpoint(profile: string, expectedRelease?: CutoverReleaseIdentity): Promise<HostEndpointProbe> {
   if (!present(join(profile, 'host-endpoint.json'))) return { status: 'absent' };
   let endpoint: CutoverEndpoint;
   try { endpoint = readEndpoint(profile); }
@@ -171,12 +220,25 @@ async function probeHostEndpoint(profile: string): Promise<HostEndpointProbe> {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'absent' };
     throw recoveryFailure('ENDPOINT');
   }
+  if (expectedRelease) {
+    const match = cutoverReleaseMatches(parseCutoverReleaseIdentity(endpoint), expectedRelease);
+    if (!match.ok) {
+      try {
+        await probeIncompatibleHost(profile, endpoint);
+        endpointMatches(profile, endpoint);
+        return { status: 'incompatible', endpoint, reason: match.reason };
+      } catch (error) {
+        if (recoveryStage(error) === 'OFFLINE') return confirmStaleEndpoint(profile, endpoint);
+        throw error;
+      }
+    }
+  }
   try {
-    await authenticateCutoverClient(profile, endpoint);
+    await authenticateCutoverClient(profile, endpoint, expectedRelease);
     endpointMatches(profile, endpoint);
     return { status: 'live', endpoint };
   } catch (error) {
-    if (recoveryStage(error) === 'OFFLINE') return { status: 'stale', endpoint };
+    if (recoveryStage(error) === 'OFFLINE') return confirmStaleEndpoint(profile, endpoint);
     throw error;
   }
 }
@@ -412,7 +474,7 @@ export function readManagedReceipt(raw: string, windows: boolean): TransportSnap
   } finally { db.close(); }
 }
 
-type Installation = Pick<Context, 'platform' | 'version' | 'source' | 'appData' | 'region'>;
+type Installation = Pick<Context, 'platform' | 'version' | 'commit' | 'source' | 'appData' | 'region'>;
 type Phase = 'coordinate' | 'preflight' | 'start';
 function locations(input: Installation) {
   const { platform, version, region, source: rawSource } = input;
@@ -449,7 +511,8 @@ export async function managedRoute(input: Installation, result?: string) {
       const checkpoint = loadCheckpoint(input);
       if (isHostProfileAdopted(target)) {
         requireMatch(input.platform !== 'linux');
-        const probe = await probeHostEndpoint(target);
+        const expectedRelease = expectedReleaseFor(input);
+        const probe = await probeHostEndpoint(target, expectedRelease);
         const { transport, reboot } = readManagedReceipt(file, input.platform === 'win32');
         requireMatch(reboot && verifyAdoptedRebootRoute({
           platform: input.platform,
@@ -461,6 +524,9 @@ export async function managedRoute(input: Installation, result?: string) {
           witness: reboot,
           checkpoint,
         }));
+        if (probe.status === 'absent') requireMatch(!present(join(target, 'host-endpoint.json')));
+        else if (probe.status === 'stale') confirmStaleEndpoint(target, probe.endpoint);
+        else requireMatch(false);
         throw recoveryFailure('REBOOT');
       }
       requireMatch(checkpoint && !checkpoint.started);
@@ -482,8 +548,12 @@ export async function managedRoute(input: Installation, result?: string) {
   }
   if (isHostProfileAdopted(target)) {
     if (input.platform === 'linux' && verifyLinuxTarget(paths, !result) === 'pending') return 'coordinate';
-    const probe = await probeHostEndpoint(target);
+    const probe = await probeHostEndpoint(target, expectedReleaseFor(input));
     if (probe.status === 'live') return 'attach';
+    if (probe.status === 'incompatible') {
+      if (result) throw recoveryFailure('VERIFY');
+      return 'coordinate';
+    }
     if (result) throw recoveryFailure('OFFLINE');
     return 'coordinate';
   }
@@ -548,10 +618,18 @@ export function pendingManagedRetirement(profile: string, owner: Owner) {
   };
 }
 
-export async function enterManagedDesktop(input: Installation, resources: string, verify: () => Promise<() => void>, result?: string) {
+export async function enterManagedDesktop(
+  input: Installation,
+  resources: string,
+  verify: () => Promise<(() => void) & { readonly release?: CutoverReleaseIdentity }>,
+  result?: string,
+) {
   try {
     const check = await verify();
-    const route = await managedRoute(input, result);
+    const verifiedInput: Installation = check.release && input.commit === undefined
+      ? { ...input, commit: check.release.commit }
+      : input;
+    const route = await managedRoute(verifiedInput, result);
     check();
     if (route === 'attach') return route;
     assertSamePhysicalFile(process.execPath, bundle(resources, input).desktop, input.platform);
@@ -640,6 +718,7 @@ function loadCheckpoint(input: Installation): Checkpoint | null {
 type ChildPorts = {
   preflight(signal: AbortSignal): Promise<number | null>;
   start(): Promise<Pick<ReturnType<typeof spawn>, 'pid' | 'exitCode' | 'signalCode'>>;
+  stopHost?(endpoint: CutoverEndpoint, signal: AbortSignal): Promise<ControlledHostStopResult>;
 };
 
 export async function runManagedCoordinator(input: Context, pid: number, binding: string, processes: ChildPorts) {
@@ -655,7 +734,8 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
     const checkpoint = checkpointPath(input);
     const endpointFile = join(target, 'host-endpoint.json');
     const windows = input.platform === 'win32';
-    const probe = await probeHostEndpoint(target);
+    const expectedRelease = expectedReleaseFor(input);
+    const probe = await probeHostEndpoint(target, expectedRelease);
     const stale = probe.status === 'stale' ? probe.endpoint : undefined;
     const initialLive = probe.status === 'live';
     let launched: Awaited<ReturnType<ChildPorts['start']>> | undefined;
@@ -736,10 +816,19 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
         result = 'CLIENT';
       } else {
         const signal = AbortSignal.timeout(30_000);
+        if (probe.status === 'incompatible') {
+          const stopped = await (processes.stopHost
+            ? processes.stopHost(probe.endpoint, signal)
+            : requestControlledHostStop(target, probe.endpoint, { upgrade: true, signal }));
+          if (stopped.status === 'timeout') throw recoveryFailure('BUSY');
+          if (stopped.status !== 'stopped') throw recoveryFailure('VERIFY');
+          const afterStop = await probeHostEndpoint(target, expectedRelease);
+          if (afterStop.status !== 'absent') throw recoveryFailure('VERIFY');
+        }
         try {
           await ports.start(plan, signal);
           const endpoint = await ports.waitForAdmission(plan, signal);
-          await authenticateCutoverClient(target, endpoint);
+          await authenticateCutoverClient(target, endpoint, expectedRelease);
           endpointMatches(target, endpoint);
           if (input.platform === 'linux') verifyLinuxTarget(paths, false);
           check();
@@ -815,10 +904,11 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
   return result;
 }
 
-export async function managedServe(layout: { packaged: boolean; version: string }, appData: string, region: string,
+export async function managedServe(layout: { packaged: boolean; version: string; commit?: string }, appData: string, region: string,
   target: string, readBoot: () => Promise<{ machine: string; boot: string }>) {
   requireMatch(region === 'cn' || region === 'global');
   const input = { region, appData, platform: process.platform, version: layout.version,
+    ...(layout.commit !== undefined ? { commit: layout.commit } : {}),
     source: linuxCutoverPaths(appData, region).source } as const;
   const { phase, pid, binding } = validateManagedServe(input, target, layout.packaged, process.argv.slice(2), process.env);
   const resources = dirname(dirname(dirname(process.argv[1])));

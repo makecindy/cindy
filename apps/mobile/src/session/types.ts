@@ -60,6 +60,7 @@ export interface RemoteSession {
   activeTurnStartedAt?: number | null;
   interruptedTurnStartedAt?: number | null;
   lastTurnEndedAt?: number | null;
+  lastTurnInboxPolicy?: 'silent' | 'notify' | null;
   status: RemoteSessionStatus;
   agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   agentDeviceId?: string | null;
@@ -117,7 +118,12 @@ export interface RemoteSession {
   cacheSeeded?: boolean;
   pendingLocalCreation?: boolean;
   creationPreviewOnly?: boolean;
-  sideChatCreationError?: 'session.sideChat.unsupported' | 'session.sideChat.waitForReply' | 'session.sideChat.createFailed';
+  sideChatCreationError?:
+    | 'session.sideChat.unsupported'
+    | 'session.sideChat.waitForReply'
+    | 'session.sideChat.unavailable'
+    | 'message.queue.codexResumeNotReady'
+    | 'session.sideChat.createFailed';
 }
 
 export interface RemoteSessionModelGroupBinding {
@@ -221,6 +227,7 @@ export interface RemoteSerializedAttachment {
 export interface QueuedRemoteMessage {
   waitingForRemoteAccount?: true;
   durableDelivery?: true;
+  held?: true;
   clientId: string;
   text: string;
   persistedContent: string;
@@ -277,6 +284,7 @@ export interface QueueProjectionSource {
 }
 
 export interface InputProjection {
+  clearBoundary?: { deviceId: string; value: number | null };
   queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
@@ -285,6 +293,7 @@ export interface InputProjection {
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
   queuePaused: boolean;
+  queueHoldPerMessage?: boolean;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];

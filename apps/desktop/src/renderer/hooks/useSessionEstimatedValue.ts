@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 
 import { useChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessageProjection';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { estimatedSessionValueFor } from '@/lib/makerTransport';
 import { legacyEstimateMoney, turnEstimateAmounts } from '../../shared/turnEstimateAmounts';
@@ -136,6 +141,8 @@ function sumCosts(costs: Map<string, RegionalMoney[]>): RegionalMoney[] {
 
 const NOOP_UNSUBSCRIBE = () => {};
 
+const sessionEstimatedValueCache = createOwnerScopedLruCache<string, RegionalMoney[]>(64);
+
 export function useSessionEstimatedAmounts(
   sessionId: string | undefined,
   enabled: boolean,
@@ -147,7 +154,10 @@ export function useSessionEstimatedAmounts(
   const storeClientIdsRef = useRef<string[]>([]);
   const transcriptClearedRef = useRef(false);
   const removedClientIdsRef = useRef(new Set<string>());
-  const [valueMoney, setValueMoney] = useState<RegionalMoney[]>([]);
+  const ownerForCache = getDataOwnerGeneration();
+  const [valueMoney, setValueMoney] = useState<RegionalMoney[]>(() => (
+    enabled && sessionId ? (sessionEstimatedValueCache.get(sessionId, ownerForCache) ?? []) : []
+  ));
   const subscribeSnapshot = useCallback(
     (cb: () => void) =>
       !enabled || !sessionId || displaySnapshot
@@ -187,7 +197,8 @@ export function useSessionEstimatedAmounts(
     storeClientIdsRef.current = [];
     transcriptClearedRef.current = false;
     removedClientIdsRef.current.clear();
-    setValueMoney([]);
+    const cached = enabled && sessionId ? sessionEstimatedValueCache.get(sessionId) : undefined;
+    setValueMoney(cached ?? []);
   }, [enabled, sessionId]);
 
   useEffect(() => {
@@ -207,6 +218,8 @@ export function useSessionEstimatedAmounts(
     if (!enabled || !sessionId || !storeSnapshot) return;
     if (isAuthoritativeEmptyTranscript(storeSnapshot)) {
       transcriptClearedRef.current = true;
+      sessionEstimatedValueCache.delete(sessionId);
+      setValueMoney((previous) => (previous.length > 0 ? [] : previous));
     }
     const result = syncEstimatedValueCostsFromStoreSnapshot(
       costsRef.current,
@@ -218,16 +231,23 @@ export function useSessionEstimatedAmounts(
     storeClientIdsRef.current = result.storeClientIds;
     if (areCostMapsEqual(costsRef.current, result.costs)) return;
     costsRef.current = result.costs;
-    setValueMoney(sumCosts(result.costs));
+    const summed = sumCosts(result.costs);
+    if (summed.length > 0 || transcriptClearedRef.current) {
+      sessionEstimatedValueCache.set(sessionId, summed);
+    }
+    setValueMoney(summed);
   }, [enabled, sessionId, storeSnapshot]);
 
   useEffect(() => {
     if (!enabled || !sessionId) return undefined;
+    const owner = getDataOwnerGeneration();
     let cancelled = false;
     const applyCosts = (next: Map<string, RegionalMoney[]>): void => {
-      if (cancelled || areCostMapsEqual(costsRef.current, next)) return;
+      if (cancelled || !isDataOwnerGenerationCurrent(owner) || areCostMapsEqual(costsRef.current, next)) return;
       costsRef.current = next;
-      setValueMoney(sumCosts(next));
+      const summed = sumCosts(next);
+      sessionEstimatedValueCache.set(sessionId, summed, owner);
+      setValueMoney(summed);
     };
     const canMerge = (clientId: string): boolean => {
       if (cancelled || !clientId || removedClientIdsRef.current.has(clientId)) return false;

@@ -20,8 +20,11 @@ const app = {
     process.exit(0);
   },
 };
+function simulateArm64Startup() {
+  Object.defineProperty(process, 'arch', { value: 'arm64' });
+}
 const boundaries = {
-  electron: { app, protocol: { registerSchemesAsPrivileged: noop } },
+  electron: { app, protocol: { registerSchemesAsPrivileged: simulateArm64Startup } },
   'fix-path': noop,
   './gpuCompositingBroadcast.js': { registerGpuCompositingBroadcast: noop },
   './releaseHandoverCore.js': {
@@ -46,15 +49,23 @@ const boundaries = {
   './provider-import/local/sourceEnvironment.js': { stripAnthropicEnvPreservingImportDirectory: () => [] },
   '@cindy/anthropic-compat-proxy': { stripInheritedCliProxyBridgeEnv: () => [] },
   './device-link/invoke-registry.js': { installInvokeCapture: noop },
-  './process-monitor/v8-regexp-policy.js': { applyRegExpPolicy: () => ({ interpretAll: false, reason: 'not-applicable' }) },
+  './unattendedHostCore.js': { usesDefaultDesktop: () => false },
+  './unattendedDesktop.js': {
+    clearInheritedServiceAttachment: noop, installedService: () => null,
+    attachUnattendedDesktop: noop, desktopServiceRelease: noop, rejectDirectServiceOpen: noop,
+  },
 };
 const real = new Set(['./desktopStartupLifecycle.js', './devCliFlags.js', './devKeychainName.js',
   './devKeychainMarkerIo.js', './logger.js', './hostDelegationEnv.js', '@cindy/maker-shared/brand-identity']);
 const load = Module._load;
 Module._load = function (id, parent, isMain) {
-  if (parent?.filename === entry && !id.startsWith('node:') && !real.has(id)) {
+  if (parent?.filename === entry && !id.startsWith('node:') && !id.startsWith('./process-monitor/') && !real.has(id)) {
     return boundaries[id] ?? {};
   }
   return load.call(this, id, parent, isMain);
+};
+delete process.env.XDT_REGEXP_NATIVE;
+require('node:v8').setFlagsFromString = flags => {
+  assert.doesNotMatch(flags, /regexp[-_]interpret[-_]all|regexp[-_]tier[-_]up/);
 };
 require(entry);
