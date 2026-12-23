@@ -3072,6 +3072,8 @@
       "soundAria": "切换任务胶囊音效",
       "soundSelectAria": "{{event}}的音效",
       "soundPreviewAria": "预览{{event}}音效",
+      "soundVolume": "音量",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "切换{{skin}}的预览动画",
       "skins": {
         "cindy": {

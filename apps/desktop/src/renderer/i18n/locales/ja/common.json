@@ -3072,6 +3072,8 @@
       "soundAria": "Agent Notch サウンドを切り替え",
       "soundSelectAria": "{{event}} のサウンド",
       "soundPreviewAria": "{{event}} のサウンドをプレビュー",
+      "soundVolume": "音量",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "{{skin}} のプレビューアニメーションを切り替え",
       "skins": {
         "cindy": {

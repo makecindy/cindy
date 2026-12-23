@@ -3107,6 +3107,8 @@
       "soundAria": "Alihkan suara Agent Notch",
       "soundSelectAria": "Suara {{event}}",
       "soundPreviewAria": "Pratinjau suara {{event}}",
+      "soundVolume": "Volume",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "Ganti animasi pratinjau {{skin}}",
       "skins": {
         "cindy": {
