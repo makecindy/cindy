@@ -54,7 +54,7 @@ describe('image input override editor', () => {
     else set.mockReturnValue(pending.promise);
     const hook = renderHook(() => useModelImageInputOverride(target));
     await act(async () => {});
-    let saving: Promise<void> | undefined;
+    let saving: Promise<boolean> | undefined;
     if (operation === 'save') act(() => { saving = hook.result.current.setValue(true); });
     expect(hook.result.current.loading).toBe(true);
     await act(async () => {
@@ -78,7 +78,7 @@ describe('image input override editor', () => {
       set.mockReturnValue(pending.promise);
       const hook = renderHook(() => useModelImageInputOverride(target));
       await act(async () => {});
-      let saving!: Promise<void>;
+      let saving!: Promise<boolean>;
       act(() => {
         saving = hook.result.current.setValue(value);
       });
@@ -126,6 +126,32 @@ describe('image input override editor', () => {
       await expect(saving).resolves.toBe(true);
     });
     expect(hook.result.current.value).toBeNull();
+    hook.unmount();
+  });
+  // Unit: a delayed config save invokes the old setter after the next model has loaded.
+  // The old write still commits, while provider notifications refresh the new model.
+  it('keeps a delayed setter from replacing the selected model', async () => {
+    const pending = deferred<ReturnType<typeof view>>();
+    get.mockResolvedValue(view(false));
+    set.mockReturnValue(pending.promise);
+    const hook = renderHook(({ modelId }) => useModelImageInputOverride({ ...target, modelId }), {
+      initialProps: { modelId: 'vision' },
+    });
+    await act(async () => {});
+    const oldSetter = hook.result.current.setValue;
+    hook.rerender({ modelId: 'other' });
+    await act(async () => {});
+    let saving!: Promise<boolean>;
+    act(() => { saving = oldSetter(true); });
+    expect(hook.result.current).toMatchObject({ value: false, loading: false });
+    expect(set).toHaveBeenCalledWith(target, true, { dataOwnerId: 'owner-a', ownerGeneration: 1 });
+    await act(async () => {
+      changed();
+      pending.resolve(view(true));
+      await expect(saving).resolves.toBe(true);
+    });
+    expect(hook.result.current).toMatchObject({ value: false, loading: false, error: false });
+    expect(get).toHaveBeenLastCalledWith({ ...target, modelId: 'other' });
     hook.unmount();
   });
   it('keeps a committed override successful when its post-save refresh fails', async () => {
