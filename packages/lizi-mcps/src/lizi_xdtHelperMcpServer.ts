@@ -134,6 +134,7 @@ import { registerRemoteControlRequestTool, registerListMachinesTool, registerWak
 import { registerTeammateHomeTools, type TeammateHomeCallbacks } from './xdt-helper/teammate_home.js';
 import { registerWorkspaceMigrationTool, type WorkspaceMigrationCallbacks } from './xdt-helper/workspace_migration.js';
 import {
+  HOST_SELF_PROFILE_TOOL_NAMES,
   registerBotCapabilityTools,
   registerAppDefaultModelTools,
   withCindyGatedBotToolDescriptions,
@@ -578,7 +579,7 @@ export interface XdtHelperMcpDeps {
   botMessaging?: BotMessagingCallbacks;
   botDmThreads?: BotDmThreadCallbacks;
   botProfiles?: CreateTeammateCallbacks;
-  teammateManagement?: TeammateManagementCallbacks;
+  teammateManagement?: Partial<TeammateManagementCallbacks>;
   botSkills?: BotSkillCallbacks;
   teammateProjects?: TeammateProjectsCallback;
   appSettings?: AppSettingsCallbacks;
@@ -672,7 +673,16 @@ function createXdtHelperCore(
       const botAllow = allow(new Set([...categories, 'bots']));
       const topicsAllowed = surface === 'bot-main' && !context.hostCaller && !context.remoteHostId &&
         await deps.botDmThreads?.canUse(context).catch(() => false);
-      return topicsAllowed ? botAllow : { ...botAllow, excludedTools: BOT_DM_THREAD_TOOLS };
+      const excludeSelfProfile = Boolean(deps.botCapabilities?.canUseSelfProfile) && (
+        Boolean(context.hostCaller)
+        || Boolean(context.remoteHostId)
+        || !(await Promise.resolve(deps.botCapabilities!.canUseSelfProfile!(sessionId)).catch(() => false))
+      );
+      if (topicsAllowed && !excludeSelfProfile) return botAllow;
+      const excluded = new Set<string>();
+      if (!topicsAllowed) for (const name of BOT_DM_THREAD_TOOLS) excluded.add(name);
+      if (excludeSelfProfile) for (const name of HOST_SELF_PROFILE_TOOL_NAMES) excluded.add(name);
+      return { ...botAllow, excludedTools: excluded };
     }
     if (surface === 'restricted') return NONE_ALLOW;
     return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
@@ -1366,7 +1376,13 @@ export function createXdtHelperMcpServer(
         ...(await ownerInteractionListing()),
         ...(await machineListing()),
         ...(allowed.categories?.has('bots')
-          ? withCindyGatedBotToolDescriptions(shared.botTools, cindyAvailableForSession(sessionCtx)) : []),
+          ? withCindyGatedBotToolDescriptions(
+              deps.botCapabilities?.canUseSelfProfile && allowed.excludedTools
+                ? shared.botTools.filter(tool => !HOST_SELF_PROFILE_TOOL_NAMES.has(tool.name) || !allowed.excludedTools!.has(tool.name))
+                : shared.botTools,
+              cindyAvailableForSession(sessionCtx),
+            )
+          : []),
       ] };
     }));
   } else {

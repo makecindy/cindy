@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parsePeerAttachmentRef, type PeerAttachment } from '@cindy/device-link';
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
 import { createPluginResourceProjection } from '../../../desktop/src/main/cindy-brain/pluginResourceProjection.js';
-import { RemotePluginManagement } from '../../../desktop/src/main/cindy-brain/remotePluginManagement.js';
+import { RemotePluginManagement, type RemotePluginManagementDeps } from '../../../desktop/src/main/cindy-brain/remotePluginManagement.js';
 import { RemoteResourceRegistryError, type RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE, findInstalledGhostForDeliveryTarget } from '../../../desktop/src/shared/pluginIdentity.js';
@@ -41,6 +41,7 @@ export function createHostRemotePluginManagement(options: {
   captureReceipt(peer: string): () => boolean;
   takePackage?: (peer: string, ref: PeerAttachment, destination: string, assertCurrent: () => void) => Promise<void>;
   publication?: () => ContributionDevicePublication | null;
+  market?: RemotePluginManagementDeps['market'];
 }) {
   const { runtime, takePackage } = options;
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
@@ -137,6 +138,7 @@ export function createHostRemotePluginManagement(options: {
     uninstall: (id, approval, check, fingerprint) => runtime.uninstall(id, approval, check, fingerprint),
     prepareAgentPluginUninstall: (...args) => runtime.prepareAgentPluginUninstall(...args),
     ...(takePackage ? { installFile } : {}),
+    ...(options.market ? { market: options.market } : {}),
     ...(options.publication ? {
       publication: hostPublication(options.publication),
       publicationOffered: () => options.publication?.()?.offered() === true,

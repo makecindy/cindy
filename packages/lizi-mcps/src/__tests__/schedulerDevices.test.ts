@@ -1,6 +1,9 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import type { Scheduler } from "@cindy/maker-scheduler";
 
+import { createSchedulerMcpServer } from "../cindy_schedulerMcpServer.js";
 import {
   SchedulerToolRegistry,
   type SchedulerToolResult,
@@ -668,4 +671,213 @@ it.each([{ events: ['issues.opened'] }, null])('forwards remote webhook update/c
   expect(result.ok).toBe(true);
   expect(s.invoke).toHaveBeenCalledWith('mbp', 'update', ['r1', { webhookTrigger }]);
   expect(s.scheduler.updateFromCurrent).not.toHaveBeenCalled();
+});
+
+describe('read-only remote scheduler capability', () => {
+  it('allows read-only cross-device queries, matches self deviceId locally, propagates partial directory flags, and blocks all remote writes', async () => {
+    const scheduler = {
+      list: vi.fn(async () => LOCAL),
+      get: vi.fn(async (id: string) => LOCAL.find((row) => row.id === id) ?? null),
+      listRuns: vi.fn(async () => [{ id: 'run-local' }]),
+      create: vi.fn(async () => ({ id: 'local-created' })),
+      updateFromCurrent: vi.fn(async (id: string) => ({ id })),
+      pause: vi.fn(async (id: string) => ({ id, status: 'paused' })),
+      resume: vi.fn(async (id: string) => ({ id, status: 'active' })),
+      delete: vi.fn(async () => undefined),
+      runNow: vi.fn(async () => ({ runId: 'run-local' })),
+      resolveInflightRunForSession: vi.fn(() => undefined),
+    };
+    const invoke = vi.fn(async (_deviceId: string, op: string): Promise<SchedulerRemoteResult> => {
+      if (op === 'list') return { ok: true, data: REMOTE };
+      if (op === 'get') return { ok: true, data: REMOTE[0] };
+      if (op === 'list-runs') return { ok: true, data: [{ id: 'run-remote' }] };
+      return { ok: true, data: { unexpected: true } };
+    });
+    let available = true;
+    let partialDirectory = false;
+    let staleDirectory = false;
+    const remote: SchedulerRemoteDeps & {
+      readOnly?: boolean;
+      isAvailable?: () => boolean;
+      listDeviceDirectory?: () => Promise<{ devices: SchedulerDevice[]; partial?: boolean; stale?: boolean }>;
+    } = {
+      readOnly: true,
+      isAvailable: () => available,
+      listDevices: async () => [DEVICES[0]!, DEVICES[1]!],
+      listDeviceDirectory: async () => ({
+        devices: [DEVICES[0]!, DEVICES[1]!],
+        ...(partialDirectory ? { partial: true } : {}),
+        ...(staleDirectory ? { stale: true } : {}),
+      }),
+      invoke,
+    };
+    const registry = new SchedulerToolRegistry();
+    const deps = {
+      getScheduler: () => scheduler as unknown as Scheduler,
+      getLocalDeviceId: () => 'host-self-id',
+      remote,
+    };
+    registerScheduleListTool(registry, deps);
+    registerScheduleGetTool(registry, deps);
+    registerScheduleListRunsTool(registry, deps);
+    registerScheduleCreateTool(registry, deps);
+    registerScheduleUpdateTool(registry, deps);
+    registerSchedulePauseTool(registry, deps);
+    registerScheduleResumeTool(registry, deps);
+    registerScheduleRunNowTool(registry, deps);
+    registerScheduleDeleteTool(registry, deps);
+
+    const all = parse(await registry.call('schedule_list', { device: 'all' }));
+    expect(all.ok).toBe(true);
+    expect(all.partial).toBe(false);
+    expect(all.groups).toHaveLength(2);
+    expect(all.groups[1]).toMatchObject({ deviceId: 'mbp', ok: true });
+
+    invoke.mockClear();
+    const selfById = parse(await registry.call('schedule_list', { device: 'host-self-id' }));
+    expect(selfById.ok).toBe(true);
+    expect(selfById.partial).toBe(false);
+    expect(selfById.groups).toEqual([expect.objectContaining({ deviceId: 'local', local: true, ok: true, data: LOCAL })]);
+    expect(invoke).not.toHaveBeenCalled();
+
+    partialDirectory = true;
+    staleDirectory = true;
+    const partialAll = parse(await registry.call('schedule_list', { device: 'all' }));
+    expect(partialAll.ok).toBe(true);
+    expect(partialAll.partial).toBe(true);
+    expect(partialAll.discoveryPartial).toBe(true);
+    expect(partialAll.discoveryStale).toBe(true);
+
+    const missingInPartial = parse(await registry.call('schedule_list', { device: 'other-mac' }));
+    expect(missingInPartial).toMatchObject({ ok: false, code: 'DEVICE_DISCOVERY_FAILED' });
+
+    available = false;
+    const localOffline = parse(await registry.call('schedule_list', {}));
+    expect(localOffline).toEqual({ ok: true, data: LOCAL, scope: 'local' });
+
+    invoke.mockClear();
+    const writeCalls: Array<[string, Record<string, unknown>]> = [
+      ['schedule_create', {
+        device: 'mbp', name: 'n', prompt: 'p', cronExpr: '0 9 * * *',
+        timezone: 'UTC', recurring: true, agentKind: 'pi',
+      }],
+      ['schedule_update', { device: 'mbp', id: 'r1', name: 'renamed' }],
+      ['schedule_pause', { device: 'mbp', id: 'r1' }],
+      ['schedule_resume', { device: 'mbp', id: 'r1' }],
+      ['schedule_delete', { device: 'mbp', id: 'r1' }],
+      ['schedule_run_now', { device: 'mbp', id: 'r1' }],
+    ];
+    for (const [tool, args] of writeCalls) {
+      const reply = await registry.call(tool, args);
+      expect(reply.isError).toBe(true);
+      expect(parse(reply)).toMatchObject({ ok: false, code: 'REMOTE_UNSUPPORTED' });
+    }
+    expect(invoke).not.toHaveBeenCalled();
+    expect(scheduler.create).not.toHaveBeenCalled();
+    expect(scheduler.updateFromCurrent).not.toHaveBeenCalled();
+    expect(scheduler.pause).not.toHaveBeenCalled();
+    expect(scheduler.resume).not.toHaveBeenCalled();
+    expect(scheduler.delete).not.toHaveBeenCalled();
+    expect(scheduler.runNow).not.toHaveBeenCalled();
+  });
+
+  it('declares read-only remote capability accurately in list_tools metadata', async () => {
+    const scheduler = {
+      list: vi.fn(async () => LOCAL),
+      get: vi.fn(async () => null),
+      listRuns: vi.fn(async () => []),
+      resolveInflightRunForSession: vi.fn(() => undefined),
+    };
+    const server = createSchedulerMcpServer({
+      getScheduler: () => scheduler as unknown as Scheduler,
+      remote: {
+        readOnly: true,
+        listDevices: async () => [DEVICES[0]!],
+        invoke: async () => ({ ok: false, code: 'REMOTE_UNSUPPORTED', message: 'read-only' }),
+      },
+    });
+    const client = new Client({ name: 'test', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const overview = JSON.parse(
+        ((await client.callTool({ name: 'list_tools', arguments: {} })).content as Array<{ text: string }>)[0]!.text,
+      );
+      expect(overview.categories[0].description).toContain('只读查询');
+      expect(overview.categories[0].description).toContain('REMOTE_UNSUPPORTED');
+
+      const createMeta = JSON.parse(
+        ((await client.callTool({ name: 'list_tools', arguments: { name: 'schedule_create' } })).content as Array<{ text: string }>)[0]!.text,
+      );
+      expect(createMeta.tool.inputSchema.properties.device.description).toContain('REMOTE_UNSUPPORTED');
+
+      const deleteMeta = JSON.parse(
+        ((await client.callTool({ name: 'list_tools', arguments: { name: 'schedule_delete' } })).content as Array<{ text: string }>)[0]!.text,
+      );
+      expect(deleteMeta.tool.inputSchema.properties.device.description).toContain('REMOTE_UNSUPPORTED');
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('allows only run-now write when readOnly is paired with allowedWriteOps=["run-now"] and rejects batch/offline/other writes', async () => {
+    const scheduler = {
+      list: vi.fn(async () => LOCAL),
+      get: vi.fn(async () => null),
+      listRuns: vi.fn(async () => []),
+      runNow: vi.fn(async () => ({ runId: 'local-run' })),
+      delete: vi.fn(async () => undefined),
+      resolveInflightRunForSession: vi.fn(() => undefined),
+    };
+    const invoke = vi.fn(async (_deviceId: string, op: string): Promise<SchedulerRemoteResult> => {
+      if (op === 'run-now') return { ok: true, data: { runId: 'remote-run-1' } };
+      return { ok: false, code: 'REMOTE_UNSUPPORTED', message: 'blocked' };
+    });
+    const server = createSchedulerMcpServer({
+      getScheduler: () => scheduler as unknown as Scheduler,
+      remote: {
+        readOnly: true,
+        allowedWriteOps: ['run-now'],
+        listDevices: async () => DEVICES,
+        listDeviceDirectory: async () => ({ devices: DEVICES }),
+        invoke,
+      },
+    });
+    const client = new Client({ name: 'test', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const overview = JSON.parse(
+        ((await client.callTool({ name: 'list_tools', arguments: {} })).content as Array<{ text: string }>)[0]!.text,
+      );
+      expect(overview.categories[0].description).toContain('schedule_run_now');
+      expect(overview.categories[0].description).toContain('REMOTE_UNSUPPORTED');
+
+      const okRun = JSON.parse(
+        ((await client.callTool({ name: 'call_tool', arguments: { name: 'schedule_run_now', args: { id: 'r1', device: 'mbp' } } })).content as Array<{ text: string }>)[0]!.text,
+      );
+      expect(okRun).toMatchObject({ ok: true, deviceId: 'mbp', data: { runId: 'remote-run-1' } });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(scheduler.runNow).not.toHaveBeenCalled();
+
+      invoke.mockClear();
+      const offlineRun = JSON.parse(
+        ((await client.callTool({ name: 'call_tool', arguments: { name: 'schedule_run_now', args: { id: 'r1', device: 'off' } } })).content as Array<{ text: string }>)[0]!.text,
+      );
+      expect(offlineRun).toMatchObject({ ok: false, code: 'REMOTE_DEVICE_OFFLINE' });
+      expect(invoke).not.toHaveBeenCalled();
+
+      const del = JSON.parse(
+        ((await client.callTool({ name: 'call_tool', arguments: { name: 'schedule_delete', args: { id: 'r1', device: 'mbp' } } })).content as Array<{ text: string }>)[0]!.text,
+      );
+      expect(del).toMatchObject({ ok: false, code: 'REMOTE_UNSUPPORTED' });
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });

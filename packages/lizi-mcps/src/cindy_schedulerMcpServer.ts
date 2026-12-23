@@ -60,11 +60,18 @@ export const SCHEDULER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[numb
     '定时任务（自动化 / 心跳）的查询与管理。定时任务保存在各自的电脑上：查询、修改、暂停、恢复、删除、立即运行，以及 schedule_create(device=) 新建，均可指定电脑（查询可传 all）；检查脚本安装、当前运行的通知设置、插件事件来源列表（schedule_list_event_sources）只在本机。Webhook 触发配置可指定电脑；密钥与更换地址由用户在目标电脑详情操作。地址清单与名额释放覆盖账号全部电脑，重新连接可指定电脑。本机定时任务可完整选择本机、远程或分享来源的模型（schedule_list_models 查位置与模型），并为自动化显式指定模型运行位置。',
 };
 
+const READ_ONLY_REMOTE_SCHEDULER_DESCRIPTION =
+  '定时任务（自动化 / 心跳）的查询与管理。定时任务保存在各自的电脑上：当前宿主支持跨电脑只读查询（schedule_list / schedule_get / schedule_list_runs 可传 device="all" 或目标电脑的 deviceId）；创建、修改、暂停、恢复、删除、立即运行与 Webhook 重连仅支持本机，跨电脑写操作会返回 REMOTE_UNSUPPORTED。检查脚本安装、当前运行的通知设置、插件事件来源列表（schedule_list_event_sources）只在本机。';
+
+const READ_AND_RUN_NOW_REMOTE_SCHEDULER_DESCRIPTION =
+  '定时任务（自动化 / 心跳）的查询与管理。定时任务保存在各自的电脑上：当前宿主支持跨电脑只读查询（schedule_list / schedule_get / schedule_list_runs 可传 device="all" 或目标电脑的 deviceId），以及对指定单台已授权在线电脑上的已有定时任务立即运行（schedule_run_now 传单台 deviceId，返回受理 runId，不支持 all）；跨电脑创建、修改、暂停、恢复、删除与 Webhook 重连仍仅支持本机，传其它 deviceId 会返回 REMOTE_UNSUPPORTED。检查脚本安装、当前运行的通知设置、插件事件来源列表（schedule_list_event_sources）只在本机。';
+
 function registerListToolsEntry(
   server: McpServer,
   getRegistry: () => SchedulerToolRegistry,
   access: AccountDataAccess | undefined,
   getSessionContext: () => LiziMcpSessionContext,
+  remoteMode: 'full' | 'read-only' | 'read-and-run-now',
 ): void {
   server.tool(
     'list_tools',
@@ -117,7 +124,12 @@ function registerListToolsEntry(
               categories: getRegistry().listCategories().map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
-                description: SCHEDULER_CATEGORY_DESCRIPTIONS[c],
+                description:
+                  c === 'scheduler' && remoteMode === 'read-and-run-now'
+                    ? READ_AND_RUN_NOW_REMOTE_SCHEDULER_DESCRIPTION
+                    : c === 'scheduler' && remoteMode === 'read-only'
+                      ? READ_ONLY_REMOTE_SCHEDULER_DESCRIPTION
+                      : SCHEDULER_CATEGORY_DESCRIPTIONS[c],
               })),
               hint: '用 list_tools({category}) 查看某类目下的工具列表',
             }),
@@ -245,7 +257,10 @@ export function createSchedulerMcpServer(
   });
   const { getRegistry, getSessionContext, call } = createSchedulerCore(deps, sessionCtx);
 
-  registerListToolsEntry(server, getRegistry, deps.withAccountDataAccess, getSessionContext);
+  const remoteMode = deps.remote?.readOnly
+    ? (deps.remote.allowedWriteOps?.includes('run-now') ? 'read-and-run-now' : 'read-only')
+    : 'full';
+  registerListToolsEntry(server, getRegistry, deps.withAccountDataAccess, getSessionContext, remoteMode);
   registerCallToolEntry(server, call);
 
   return Object.assign(server, { hostTools: buildSchedulerHostTools(getRegistry, call, () => server.close()) });

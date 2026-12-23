@@ -14,10 +14,15 @@ export interface SchedulerDevice {
   unavailableReason?: string;
 }
 
-export type SchedulerRemoteOp =
-  | "list"
-  | "get"
-  | "list-runs"
+export interface SchedulerDeviceDirectorySnapshot {
+  devices: SchedulerDevice[];
+  partial?: boolean;
+  stale?: boolean;
+}
+
+export type SchedulerRemoteReadOp = "list" | "get" | "list-runs";
+
+export type SchedulerRemoteWriteOp =
   | "create"
   | "update"
   | "pause"
@@ -26,11 +31,38 @@ export type SchedulerRemoteOp =
   | "run-now"
   | "webhook-restore";
 
+export type SchedulerRemoteOp = SchedulerRemoteReadOp | SchedulerRemoteWriteOp;
+
+const READ_OPS: ReadonlySet<SchedulerRemoteOp> = new Set<SchedulerRemoteReadOp>([
+  "list",
+  "get",
+  "list-runs",
+]);
+
+export function isSchedulerRemoteReadOp(
+  op: SchedulerRemoteOp,
+): op is SchedulerRemoteReadOp {
+  return READ_OPS.has(op);
+}
+
+export function isSchedulerRemoteOpAllowed(
+  remote: Pick<SchedulerRemoteDeps, "readOnly" | "allowedWriteOps"> | undefined,
+  op: SchedulerRemoteOp,
+): boolean {
+  if (!remote) return false;
+  if (!remote.readOnly || isSchedulerRemoteReadOp(op)) return true;
+  return Boolean(remote.allowedWriteOps?.includes(op));
+}
+
 export type SchedulerRemoteResult =
   { ok: true; data: unknown } | { ok: false; code: string; message: string };
 
 export interface SchedulerRemoteDeps {
+  readOnly?: boolean;
+  allowedWriteOps?: readonly SchedulerRemoteWriteOp[];
+  isAvailable?(): boolean;
   listDevices(): Promise<SchedulerDevice[]>;
+  listDeviceDirectory?(): Promise<SchedulerDeviceDirectorySnapshot>;
   invoke(
     deviceId: string,
     op: SchedulerRemoteOp,
@@ -51,6 +83,29 @@ export const writeDeviceShape = {
     "local（默认，本机）或目标定时任务所在电脑的 deviceId。schedule id 只在它所在的电脑上有效。",
   ),
 };
+
+const readOnlyWriteDeviceShape = {
+  device: DEVICE_ID.optional().describe(
+    "仅支持 local（默认，本机）。当前宿主不支持跨电脑创建、修改或控制定时任务，传其它 deviceId 会返回 REMOTE_UNSUPPORTED。",
+  ),
+};
+
+const runNowOnlyWriteDeviceShape = {
+  device: DEVICE_ID.optional().describe(
+    'local（默认，本机）或目标定时任务所在电脑的 deviceId（仅支持指定单台已授权在线电脑，不支持 "all"）。返回的是目标电脑受理本次手动触发后的 runId，不代表最终执行结果，需用 schedule_list_runs 查看最终状态；遇 REMOTE_TIMEOUT / REMOTE_RESULT_UNKNOWN 请先查询再决定是否重试，不要自动重发。',
+  ),
+};
+
+export function writeDeviceShapeFor(
+  deps: Pick<SchedulerMcpDeps, "remote">,
+  op?: SchedulerRemoteWriteOp,
+) {
+  if (!deps.remote?.readOnly) return writeDeviceShape;
+  if (op === "run-now" && isSchedulerRemoteOpAllowed(deps.remote, "run-now")) {
+    return runNowOnlyWriteDeviceShape;
+  }
+  return readOnlyWriteDeviceShape;
+}
 
 export function qualifyRemoteSessionIds(
   data: unknown,
@@ -94,12 +149,43 @@ export async function runOnDevice(
       "invalid device: 写操作一次只能作用于一台电脑，请传 local 或具体 deviceId",
     );
   }
-  if (!deps.remote)
+  if (!isSchedulerRemoteOpAllowed(deps.remote, remote.op))
     return failure(
       "REMOTE_UNSUPPORTED",
       "当前宿主不支持操作其它电脑上的定时任务",
     );
-  const result = await deps.remote.invoke(device!, remote.op, remote.args);
+  const localDeviceId = deps.getLocalDeviceId?.();
+  if (localDeviceId && device === localDeviceId) {
+    return withScheduler(deps, local);
+  }
+  if (deps.remote!.readOnly && deps.remote!.listDeviceDirectory) {
+    let directory: SchedulerDeviceDirectorySnapshot;
+    try {
+      directory = await deps.remote!.listDeviceDirectory();
+    } catch {
+      return failure("DEVICE_DISCOVERY_FAILED", "无法取得电脑列表，请稍后重试");
+    }
+    const target = directory.devices.find((d) => d.deviceId === device);
+    if (!target) {
+      return directory.partial
+        ? failure(
+            "DEVICE_DISCOVERY_FAILED",
+            "电脑列表不完整，无法确认目标电脑是否在当前账号下，请稍后重试",
+          )
+        : failure("DEVICE_NOT_FOUND", "这台电脑不在当前账号的电脑列表中");
+    }
+    if (!target.available) {
+      const code = target.unavailableReason ?? "REMOTE_UNAVAILABLE";
+      const message =
+        code === "REMOTE_DEVICE_OFFLINE"
+          ? "目标电脑不在线"
+          : code === "REMOTE_DISABLED"
+            ? "目标电脑未开启远程控制"
+            : "目标电脑当前不可用";
+      return failure(code, message);
+    }
+  }
+  const result = await deps.remote!.invoke(device!, remote.op, remote.args);
   if (!result.ok) return failure(result.code, result.message);
   const qualified = qualifyRemoteSessionIds(result.data, device!);
   return buildJsonResult({
@@ -142,7 +228,7 @@ export async function readOnDevices(
         })
       : failure(result.code, result.message);
   }
-  if (!deps.remote)
+  if (!deps.remote || (deps.remote.readOnly && !isSchedulerRemoteReadOp(remote.op)))
     return failure(
       "REMOTE_UNSUPPORTED",
       "当前宿主不支持查询其它电脑上的定时任务",
@@ -150,8 +236,17 @@ export async function readOnDevices(
 
   let devices: SchedulerDevice[];
   let discoveryFailed = false;
+  let directoryPartial = false;
+  let directoryStale = false;
   try {
-    devices = await deps.remote.listDevices();
+    if (deps.remote.listDeviceDirectory) {
+      const directory = await deps.remote.listDeviceDirectory();
+      devices = directory.devices;
+      directoryPartial = directory.partial === true;
+      directoryStale = directory.stale === true;
+    } else {
+      devices = await deps.remote.listDevices();
+    }
   } catch {
     if (device !== "all")
       return failure("DEVICE_DISCOVERY_FAILED", "无法取得电脑列表，请稍后重试");
@@ -160,10 +255,23 @@ export async function readOnDevices(
       { deviceId: "local", deviceName: "Local", local: true, available: true },
     ];
   }
+  const localDeviceId = deps.getLocalDeviceId?.();
   const targets =
-    device === "all" ? devices : devices.filter((d) => d.deviceId === device);
-  if (!targets.length)
-    return failure("DEVICE_NOT_FOUND", "这台电脑不在当前账号的电脑列表中");
+    device === "all"
+      ? devices
+      : devices.filter(
+          (d) =>
+            d.deviceId === device
+            || (d.local && Boolean(localDeviceId) && device === localDeviceId),
+        );
+  if (!targets.length) {
+    return directoryPartial
+      ? failure(
+          "DEVICE_DISCOVERY_FAILED",
+          "电脑列表不完整，无法确认目标电脑是否在当前账号下，请稍后重试",
+        )
+      : failure("DEVICE_NOT_FOUND", "这台电脑不在当前账号的电脑列表中");
+  }
 
   const groups: Record<string, unknown>[] = [];
   for (let start = 0; start < targets.length; start += 3) {
@@ -213,7 +321,12 @@ export async function readOnDevices(
   return buildJsonResult({
     ok: true,
     groups,
-    partial: discoveryFailed || groups.some((group) => group.ok !== true),
+    partial:
+      discoveryFailed
+      || directoryPartial
+      || groups.some((group) => group.ok !== true),
     ...(discoveryFailed ? { discoveryError: "DEVICE_DISCOVERY_FAILED" } : {}),
+    ...(directoryPartial ? { discoveryPartial: true } : {}),
+    ...(directoryStale ? { discoveryStale: true } : {}),
   });
 }

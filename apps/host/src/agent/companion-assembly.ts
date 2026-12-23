@@ -3,13 +3,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { isHostRunnableCompanionLane } from '../feishu-companion-routes.js';
 import type WebSocket from 'ws';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { EngineKind } from '@cindy/maker-core';
 import { COMPANION_CLOUD_STORE_READ_VERSION, COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION, isScopedPeer } from '@cindy/device-link';
 import {
   getCurrentDbClientSnapshot, type CurrentDbClientSnapshot,
 } from '../../../desktop/src/main/localDb/client/current.js';
-import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { parseJson } from '../../../desktop/src/main/localDb/ipc/botProfileWriterCore.js';
 import { loadAgentInputQueueSnapshotCounts, readInputDeliveryReceipts } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -17,8 +18,13 @@ import type { CompanionLog } from '../../../desktop/src/main/companion-cloud/typ
 import type { createInputQueue } from './input-queue.mjs';
 import type { createEventHub } from '../events.mjs';
 import type { createHostCompanionEntry } from './companion-entry.js';
-import { createHostCompanionLocal } from './companion-local.js';
-import { createHostCompanionAuthority, startHostCompanionRuntime, type HostCompanionReadSource } from './companion-runtime.js';
+import { createHostCompanionLocal, type CompanionProfileSyncOptions } from './companion-local.js';
+import {
+  createHostCompanionAuthority,
+  startHostCompanionRuntime,
+  type CompanionProfileSyncResult,
+  type HostCompanionReadSource,
+} from './companion-runtime.js';
 import { createCompanionAttachmentStage, createHostCompanionMedia } from './companion-media.js';
 
 type InputQueue = ReturnType<typeof createInputQueue>;
@@ -78,7 +84,12 @@ export function createHostCompanionAssembly(ports: {
   log: CompanionLog;
   media?: RuntimePorts['media'];
 }) {
-  let bound: { scope: Scope; runtime: ReturnType<typeof startHostCompanionRuntime>; local: ReturnType<typeof createHostCompanionLocal> } | null = null;
+  let bound: {
+    scope: Scope;
+    runtime: ReturnType<typeof startHostCompanionRuntime>;
+    local: ReturnType<typeof createHostCompanionLocal>;
+    notifyLocalChange(botId: string, options?: CompanionProfileSyncOptions): void;
+  } | null = null;
   type SyncWrite = NonNullable<ReturnType<typeof createHostCompanionLocal>['host']['writeCloudSync']>;
   const observeSync = new AsyncLocalStorage<(write: SyncWrite) => SyncWrite>();
   let binding = Symbol();
@@ -162,6 +173,12 @@ export function createHostCompanionAssembly(ports: {
       heldReads = projection;
     },
     local: () => bound?.local ?? null,
+    notifyLocalChange(botId: string, options?: CompanionProfileSyncOptions) {
+      bound?.notifyLocalChange(botId, options);
+    },
+    syncProfileNow(botId: string, options?: CompanionProfileSyncOptions): Promise<CompanionProfileSyncResult> {
+      return bound?.runtime.syncProfileNow(botId, options) ?? Promise.resolve({ synced: false, reason: 'unavailable' });
+    },
     receiveVersion() {
       if (!bound?.runtime.ready()) return 0;
       return ports.supportsProjectAutomation() ? COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION : COMPANION_CLOUD_STORE_READ_VERSION;
@@ -186,6 +203,12 @@ export function createHostCompanionAssembly(ports: {
       const current = () => isCurrent(scope);
       const assertCurrent = () => { if (!current()) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed'); };
       const listeners = new Set<(botId: string) => void>();
+      const notifyLocalChange = (botId: string, options?: CompanionProfileSyncOptions) => {
+        if (!current()) return;
+        ports.onProfileChanged?.(botId);
+        for (const notify of listeners) notify(botId);
+        bound?.runtime.notifyProfileChanged(botId, options);
+      };
       const local = createHostCompanionLocal({
         ...ports.local(scope, current), current, selfDeviceId: () => scope.device,
         captureDelivery: async botId => (await bound?.runtime.captureHome(botId)) ?? null,
@@ -217,11 +240,7 @@ export function createHostCompanionAssembly(ports: {
         closeSession: ports.input.closeRuntime,
         stopRetiredTask: ports.input.stopCompanion,
         withTaskInputSuspended: ports.input.withTaskInputSuspended,
-        onChanged(botId) {
-          if (!current()) return;
-          ports.onProfileChanged?.(botId);
-          for (const notify of listeners) notify(botId);
-        },
+        onChanged: notifyLocalChange,
         localChanges(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         coordination: {
           ...ports.coordination,
@@ -244,10 +263,27 @@ export function createHostCompanionAssembly(ports: {
         request: (...args) => ports.request(scope, ...args),
         token: ports.token, refreshToken: ports.refreshToken, openSocket: ports.openSocket,
         async readProfiles() {
-          const profiles = await scope.snapshot.client.drizzle.select({
-            id: botProfiles.id, status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId,
-          }).from(botProfiles);
+          const rows = await scope.snapshot.client.drizzle.select({
+            id: botProfiles.id,
+            status: botProfiles.status,
+            canonicalSessionId: botProfiles.canonicalSessionId,
+            displayName: botProfiles.displayName,
+            avatar: botProfiles.avatar,
+            capabilitiesJson: botProfileVersions.capabilitiesJson,
+          }).from(botProfiles)
+            .leftJoin(botProfileVersions, and(
+              eq(botProfileVersions.botId, botProfiles.id),
+              eq(botProfileVersions.version, botProfiles.currentVersion),
+            ));
           assertCurrent();
+          const profiles = rows.map(row => ({
+            id: row.id,
+            status: row.status,
+            canonicalSessionId: row.canonicalSessionId,
+            displayName: row.displayName,
+            avatar: row.avatar,
+            keepCloudAvatar: row.capabilitiesJson ? parseJson(row.capabilitiesJson).cloudAvatarFallback === true : false,
+          }));
           for (const profile of profiles) if (profile.canonicalSessionId) knownSessions.set(profile.canonicalSessionId, profile.id);
           return profiles;
         },
@@ -276,7 +312,7 @@ export function createHostCompanionAssembly(ports: {
         },
         log: ports.log,
       });
-      bound = { scope, runtime, local };
+      bound = { scope, runtime, local, notifyLocalChange };
     },
   };
 }

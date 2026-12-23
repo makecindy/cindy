@@ -126,6 +126,7 @@ export function createHostSessionControl(ports: {
       () => getSessionRowSnapshotStrict(id),
     ),
     getSessionRuntimeDetails: async id => {
+      await ports.runtime.restorePendingSwitch?.(id);
       const builtin = await ports.runtime.readSessionRuntimeProfiles(id);
       const profiles = builtin ?? await readAcpSessionRuntimeProfiles(
         id,

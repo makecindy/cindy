@@ -47,6 +47,7 @@ export interface MarketInstallAccess {
   api: Pick<PluginMarketApi, 'resolve' | 'detail' | 'download'>;
   endpoint(): string;
   fetch: typeof fetch;
+  initiator?: 'user' | 'agent';
   urlOptions?: PluginObjectUrlOptions;
   signal?: AbortSignal;
   assertWritable?(): void;
@@ -213,7 +214,7 @@ async function install(runtime: Runtime, owner: ActiveAppSession, admitted: () =
       }
     }
     assertCurrent();
-    const decision = await obtainGhostInstallConsent({ mode: 'prompt', initiator: 'user', prompt: progress.consentPrompt(prompt),
+    const decision = await obtainGhostInstallConsent({ mode: 'prompt', initiator: access.initiator ?? 'user', prompt: progress.consentPrompt(prompt),
       ...(existing && originalRoute && !rename && !seed && (custom || prior?.serverRoot === replacement.serverRoot)
         ? { allowDeferAfterEngineTurns: true as const } : {}), origin: custom ? 'custom-market' : 'market',
       ...(managed ? { retainByokDownloadConfirmation: true as const } : {}),

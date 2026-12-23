@@ -30,6 +30,8 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     MODEL_DOCUMENT_CONTROL: 'none: updates only the connected model picker document registry in memory and cancels retired reads',
     '/chat': 'refused: a new task at the entry check before it is created; input to an existing task by the queue',
     '/control/remote': 'refused for enable and Agent-Net on/off; exception for disable and revoke; status reads',
+    '/control/plugins': 'refused for mutating actions (assertWritable checks profileHold and holdGeneration); list and search read',
+    '/control/teammates': 'refused for rename and sync (assertWritable checks profileHold and holdGeneration); list reads',
     '/control/telegram': 'refused: every action, list included, refuses with the hold reason (telegram.ts control → assertCurrent → assertWritable)',
     '/control/feishu': 'refused: every action, list included, refuses with the hold reason (feishu.ts control → assertCurrent → assertWritable)',
     '/control/discord': 'refused: every action, list included, refuses with the hold reason (discord.ts control → assertCurrent → assertWritable)',

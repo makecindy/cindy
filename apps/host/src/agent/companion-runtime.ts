@@ -1,5 +1,6 @@
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import type WebSocket from 'ws';
 import { readTranscriptPage } from '../../../desktop/src/main/companion-cloud/room.js';
 import { readPreference } from '../../../desktop/src/main/companion-cloud/store.js';
@@ -24,14 +25,41 @@ import { createHostCompanionWork, type CompanionRoom } from './companion-work.js
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { CompanionDeviceIdentityMismatch, type createHostCompanionEntry } from './companion-entry.js';
-import type { createHostCompanionLocal } from './companion-local.js';
+import type { CompanionProfileSyncOptions, createHostCompanionLocal } from './companion-local.js';
 import type { CompanionCloudControl } from '../../../desktop/src/main/companion-cloud/control.js';
 
 import { RequestNotSentError } from '../../../desktop/src/main/serverApiClient.js';
 
-type Profiles = Array<{ id: string; status: string; canonicalSessionId?: string | null }>;
+type Profiles = Array<{
+  id: string;
+  status: string;
+  canonicalSessionId?: string | null;
+  displayName?: string;
+  avatar?: string | null;
+  keepCloudAvatar?: boolean;
+}>;
 type Registry = NonNullable<Awaited<ReturnType<ReturnType<typeof createHostCompanionEntry>['readRegistry']>>>;
 type RoomMedia = ReturnType<typeof createChatMediaCore> & { dispose?(): void };
+
+export type CompanionProfileSyncResult =
+  | { synced: true; name: string; avatar: string | null; avatarSource: string | null }
+  | { synced: false; reason: 'local_only' | 'not_home' | 'unavailable' | 'offline' | 'failed' };
+
+export function needsCompanionActorProfileSync(
+  profile: { status: string; displayName?: string; avatar?: string | null; keepCloudAvatar?: boolean },
+  actor: Pick<CompanionRuntimeActor, 'name' | 'avatar' | 'avatarSource'>,
+): boolean {
+  if (profile.status !== 'active') return false;
+  if (profile.displayName === undefined && profile.avatar === undefined) return false;
+  if (profile.displayName !== undefined && profile.displayName !== actor.name) return true;
+  if (profile.keepCloudAvatar || profile.avatar === undefined) return false;
+  const saved = profile.avatar;
+  const expectedSource = saved?.startsWith('cindy-media://')
+    ? createHash('sha256').update(saved).digest('hex')
+    : null;
+  if (expectedSource) return (actor.avatarSource ?? null) !== expectedSource;
+  return (actor.avatar ?? null) !== (saved || null) || (actor.avatarSource ?? null) !== null;
+}
 
 const REGISTRY_REFRESH_MS = 45_000;
 const REFRESH_TIMEOUT_MS = 30_000;
@@ -40,6 +68,8 @@ const DELETE_CLEANUP_WAIT_MS = 2_000;
 const SOCKET_PING_MS = 30_000;
 const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 60_000;
+const PROFILE_SYNC_RETRY_MIN_MS = 5_000;
+const PROFILE_SYNC_RETRY_MAX_MS = 60_000;
 const isIdentityFailure = (code: unknown) => code === 'IDENTITY_MISMATCH';
 const identityReadFailed = (error: unknown) =>
   error instanceof CompanionDeviceIdentityMismatch || (error instanceof Error && isIdentityFailure(error.message));
@@ -158,6 +188,9 @@ export function startHostCompanionRuntime(ports: {
   const removing = new Set<string>();
   const retirements = new Map<string, Promise<boolean>>();
   const retirementRetryAt = new Map<string, number>();
+  const profileSyncFlights = new Map<string, Promise<CompanionProfileSyncResult>>();
+  const profileSyncPending = new Map<string, CompanionProfileSyncOptions | undefined>();
+  const profileSyncRetry = new Map<string, { timer?: ReturnType<typeof setTimeout>; delayMs: number; loggedAt: number }>();
   const actionAccess = new AsyncLocalStorage<{ assertAccess(): void; signal?: AbortSignal; trackReply?: (check: () => void) => void; active: boolean }>();
   const readAccess = new AsyncLocalStorage<RoomRead>();
   const cloudSyncAction = new AsyncLocalStorage<{ botId: string; active: boolean }>();
@@ -537,6 +570,164 @@ export function startHostCompanionRuntime(ports: {
     catchUp = false;
   }
 
+  function findActiveHomeActor(botId: string): CompanionRuntimeActor | undefined {
+    const active = registry?.registeredActors.find(
+      candidate => candidate.kind === 'bot' && !candidate.disabled && candidate.externalId === botId,
+    );
+    if (!active || active.homeDeviceId !== ports.selfDeviceId) return undefined;
+    return active;
+  }
+
+  function clearProfileSyncRetry(botId: string) {
+    const state = profileSyncRetry.get(botId);
+    if (state?.timer) clearTimeout(state.timer);
+    profileSyncRetry.delete(botId);
+  }
+
+  function clearAllProfileSyncState() {
+    for (const state of profileSyncRetry.values()) {
+      if (state.timer) clearTimeout(state.timer);
+    }
+    profileSyncRetry.clear();
+    profileSyncPending.clear();
+  }
+
+  function applySyncedActorLocally(botId: string, actor: CompanionRuntimeActor) {
+    const mapped = registry?.actors.get(botId);
+    if (mapped && mapped.id === actor.id) {
+      mapped.name = actor.name;
+      mapped.avatar = actor.avatar ?? null;
+    }
+    const profile = profiles.find(candidate => candidate.id === botId);
+    if (profile && profile.displayName !== undefined) {
+      profile.displayName = actor.name;
+    }
+    ports.entry.invalidate();
+    publish();
+  }
+
+  async function runProfileSyncOnce(
+    botId: string,
+    options: CompanionProfileSyncOptions | undefined,
+  ): Promise<CompanionProfileSyncResult> {
+    if (!ports.syncProfile) return { synced: false, reason: 'unavailable' };
+    const settle = () => localCloudSyncSettled(shutdown.signal);
+    await settle();
+    if (!current() || identityBlocked) return { synced: false, reason: 'unavailable' };
+    if (runtime?.isLocalOnly(botId)) return { synced: false, reason: 'local_only' };
+    const actor = findActiveHomeActor(botId);
+    if (!actor || runtime?.isShadowed(botId)) return { synced: false, reason: 'not_home' };
+    if (!canRun(botId)) return { synced: false, reason: 'unavailable' };
+    const actorId = actor.id;
+    const assertCurrent = () => {
+      check();
+      assertActionAccess();
+      const latest = findActiveHomeActor(botId);
+      if (!latest || latest.id !== actorId || !canRun(botId)) throw new Error('NOT_HOME');
+    };
+    const guardedApi: CompanionApi = async <T>(route: string, method?: string, body?: unknown, targetActorId?: string) => {
+      await settle();
+      assertCurrent();
+      return api<T>(route, method, body, targetActorId);
+    };
+    assertCurrent();
+    await ports.syncProfile(actor, guardedApi, assertCurrent, settle, options);
+    applySyncedActorLocally(botId, actor);
+    return {
+      synced: true,
+      name: actor.name,
+      avatar: actor.avatar ?? null,
+      avatarSource: actor.avatarSource ?? null,
+    };
+  }
+
+  function syncActorProfile(
+    botId: string,
+    options: CompanionProfileSyncOptions | undefined,
+  ): Promise<CompanionProfileSyncResult> {
+    const existing = profileSyncFlights.get(botId);
+    if (existing) {
+      const prior = profileSyncPending.get(botId);
+      const merged: CompanionProfileSyncOptions | undefined = !profileSyncPending.has(botId)
+        ? options
+        : { preserveCloudAvatar: prior?.preserveCloudAvatar === true && options?.preserveCloudAvatar === true };
+      profileSyncPending.set(botId, merged);
+      return existing;
+    }
+    clearProfileSyncRetry(botId);
+    let flight: Promise<CompanionProfileSyncResult> | undefined;
+    flight = (async (): Promise<CompanionProfileSyncResult> => {
+      let currentOptions = options;
+      let lastResult: CompanionProfileSyncResult = { synced: false, reason: 'unavailable' };
+      try {
+        for (;;) {
+          try {
+            lastResult = await runProfileSyncOnce(botId, currentOptions);
+            if (lastResult.synced) clearProfileSyncRetry(botId);
+          } catch (error) {
+            const code = error instanceof Error ? error.message : 'PROFILE_SYNC_FAILED';
+            const offline = (error as { status?: number } | null)?.status === undefined;
+            lastResult = {
+              synced: false,
+              reason: code === 'NOT_HOME' ? 'not_home' : offline ? 'offline' : 'failed',
+            };
+            if (current() && !identityBlocked && code !== 'NOT_HOME' && code !== 'PROFILE_UNAVAILABLE') {
+              const prev = profileSyncRetry.get(botId);
+              const delayMs = prev
+                ? Math.min(PROFILE_SYNC_RETRY_MAX_MS, prev.delayMs * 2)
+                : PROFILE_SYNC_RETRY_MIN_MS;
+              const now = Date.now();
+              const shouldLog = !prev || now - prev.loggedAt >= PROFILE_SYNC_RETRY_MAX_MS;
+              if (shouldLog) {
+                ports.log.warn('Companion actor profile sync will retry', {
+                  botId,
+                  code: /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'PROFILE_SYNC_FAILED',
+                });
+              }
+              const timer = setTimeout(() => {
+                const entry = profileSyncRetry.get(botId);
+                if (entry) entry.timer = undefined;
+                scheduleProfileSyncs();
+              }, Math.min(2_147_483_647, Math.max(delayMs, gate.until - now)));
+              timer.unref?.();
+              profileSyncRetry.set(botId, {
+                timer,
+                delayMs,
+                loggedAt: shouldLog ? now : prev.loggedAt,
+              });
+            }
+            break;
+          }
+          if (!profileSyncPending.has(botId)) break;
+          currentOptions = profileSyncPending.get(botId);
+          profileSyncPending.delete(botId);
+          if (!current() || identityBlocked) break;
+        }
+        return lastResult;
+      } finally {
+        if (profileSyncFlights.get(botId) === flight) profileSyncFlights.delete(botId);
+      }
+    })();
+    profileSyncFlights.set(botId, flight);
+    return flight;
+  }
+
+  function scheduleProfileSyncs() {
+    if (!ports.syncProfile || !current() || identityBlocked || !registryFresh()) return;
+    for (const profile of profiles) {
+      if (!canRun(profile.id)) continue;
+      const actor = findActiveHomeActor(profile.id);
+      if (!actor) continue;
+      if (!needsCompanionActorProfileSync(profile, actor)) {
+        clearProfileSyncRetry(profile.id);
+        continue;
+      }
+      if (profileSyncFlights.has(profile.id)) continue;
+      if (profileSyncRetry.get(profile.id)?.timer) continue;
+      void syncActorProfile(profile.id, undefined);
+    }
+  }
+
   function publish() {
     if (!current()) return;
     ports.host.homes.update(companionSnapshot({ enabled: registry?.enabled === true, selfDeviceId: registry ? ports.selfDeviceId : null,
@@ -548,6 +739,7 @@ export function startHostCompanionRuntime(ports: {
     }
     queueNewRooms();
     ports.wakeQueued?.();
+    scheduleProfileSyncs();
   }
 
   function invalidate() {
@@ -709,21 +901,10 @@ export function startHostCompanionRuntime(ports: {
           await refresh();
         },
         syncProfile: ports.syncProfile && (async botId => {
-          const settle = () => localCloudSyncSettled(shutdown.signal);
-          await settle();
-          const actor = registry?.registeredActors.find(candidate => candidate.externalId === botId && candidate.kind === 'bot');
-          const assertCurrent = () => {
-            check();
-            assertActionAccess();
-            if (!actor || !canRun(botId) || actor.homeDeviceId !== ports.selfDeviceId) throw new Error('NOT_HOME');
-          };
-          const guardedApi: CompanionApi = async <T>(path: string, method?: string, body?: unknown, actorId?: string) => {
-            await settle();
-            assertCurrent();
-            return api<T>(path, method, body, actorId);
-          };
-          assertCurrent();
-          await ports.syncProfile!(actor!, guardedApi, assertCurrent, settle);
+          const result = await runProfileSyncOnce(botId, undefined);
+          if (!result.synced) {
+            throw new Error(result.reason === 'not_home' ? 'NOT_HOME' : 'PROFILE_SYNC_UNAVAILABLE');
+          }
         }),
         media,
         deleteDisposition: () => registry?.companionDeleteDisposition === true,
@@ -795,6 +976,7 @@ export function startHostCompanionRuntime(ports: {
 
   function blockIdentity() {
     identityBlocked = true;
+    clearAllProfileSyncState();
     publishReadAuthority(null);
     revision += 1;
     registry = null;
@@ -977,6 +1159,9 @@ export function startHostCompanionRuntime(ports: {
     shadowCheck(): ((botId: string) => boolean) | null {
       const active = runtime;
       return active ? botId => active.isShadowed(botId) : null;
+    },
+    isLocalOnly(botId: string): boolean {
+      return runtime?.isLocalOnly(botId) === true;
     },
     runCloudAction<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions & CompanionSyncAction) => T | Promise<T>) {
       check();
@@ -1185,6 +1370,37 @@ export function startHostCompanionRuntime(ports: {
       }
       return refreshAndConnect();
     },
+    notifyProfileChanged(botId: string, options?: CompanionProfileSyncOptions) {
+      if (!current() || identityBlocked) return;
+      clearProfileSyncRetry(botId);
+      void ports.readProfiles().then(next => {
+        if (!current() || identityBlocked) return;
+        profiles = next;
+        if (ports.syncProfile && canRun(botId)) {
+          const profile = profiles.find(candidate => candidate.id === botId);
+          const actor = findActiveHomeActor(botId);
+          if (profile && actor && needsCompanionActorProfileSync(profile, actor)) {
+            void syncActorProfile(botId, options);
+          }
+        }
+        publish();
+      }).catch(() => undefined);
+    },
+    async syncProfileNow(botId: string, options?: CompanionProfileSyncOptions): Promise<CompanionProfileSyncResult> {
+      if (!ports.syncProfile || !current() || identityBlocked) return { synced: false, reason: 'unavailable' };
+      if (!registryFresh()) await refreshAndConnect();
+      if (cloudSyncSettling) await localCloudSyncSettled(shutdown.signal).catch(() => undefined);
+      if (!current() || identityBlocked) return { synced: false, reason: 'unavailable' };
+      try {
+        const next = await ports.readProfiles();
+        if (current() && !identityBlocked) profiles = next;
+      } catch {}
+      if (runtime?.isLocalOnly(botId)) return { synced: false, reason: 'local_only' };
+      if (!registry?.enabled || !registryFresh()) return { synced: false, reason: 'offline' };
+      if (runtime?.isShadowed(botId) || !findActiveHomeActor(botId)) return { synced: false, reason: 'not_home' };
+      if (!canRun(botId)) return { synced: false, reason: 'unavailable' };
+      return syncActorProfile(botId, options);
+    },
     onMessage(sessionId: string) {
       const botId = profiles.find(profile => profile.canonicalSessionId === sessionId)?.id;
       if (botId && canRun(botId)) {
@@ -1195,6 +1411,7 @@ export function startHostCompanionRuntime(ports: {
     ready: () => current() && registryFresh() && registry?.enabled === true && runtime !== null,
     dispose(keepAttachments = false) {
       shutdown.abort();
+      clearAllProfileSyncState();
       const abort = refreshAbort;
       refreshAbort = undefined;
       refreshFlight = undefined;

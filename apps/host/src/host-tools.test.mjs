@@ -904,3 +904,152 @@ test('Node Host host_devices enforces session isolation, restricted surface, and
     sqlite.close();
   }
 });
+
+test('Node plugin remote scheduler calls enforce both upstream #23564 shell approval and Host remote read-only + run-now + profileHold boundaries', async () => {
+  const database = { drizzle: {} };
+  setCurrentDbClient(database, 'owner');
+  let held = null;
+  const ghost = {
+    enabled: true,
+    dir: '/fixture/remote-automation',
+    approvedHostToolGroups: ['scheduler'],
+    approval: { state: 'approved', revision: 'r1' },
+    manifest: {
+      schemaVersion: 3,
+      id: 'remote-automation',
+      name: 'Remote Automation',
+      version: '1.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      agent: { hostTools: ['scheduler'] },
+    },
+  };
+  const remoteSchedules = new Map([
+    ['remote-shell', {
+      id: 'remote-shell',
+      name: 'Remote Shell',
+      prompt: 'run',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: false,
+      agentKind: 'codex',
+      workingDir: '/remote/project',
+      workspaceKind: 'project',
+      targetSessionId: 'peer-mac::sess-shell',
+      sessionId: 'peer-mac::sess-shell',
+      enabled: true,
+      preRunHook: { command: 'node /remote/project/check.mjs' },
+    }],
+    ['remote-safe', {
+      id: 'remote-safe',
+      name: 'Remote Safe',
+      prompt: 'summarize',
+      kind: 'cron',
+      cronExpr: '0 10 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: false,
+      agentKind: 'codex',
+      workingDir: '/remote/project',
+      workspaceKind: 'project',
+      targetSessionId: 'peer-mac::sess-safe',
+      sessionId: 'peer-mac::sess-safe',
+      enabled: true,
+    }],
+  ]);
+  const remoteInvocations = [];
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({
+    profileDir: '/fixture',
+    ownerId: 'owner',
+    current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+    deviceId: () => 'host-linux',
+    profileHold: () => held,
+    getGhost: id => (id === 'remote-automation' ? ghost : null),
+    getSession: () => undefined,
+    confirmations,
+    t: key => key,
+    scheduler: { getScheduler: () => null },
+    crossDevice: {
+      canUseDeviceLink: () => true,
+      captureAccess: () => () => {},
+      listDeviceDirectory: async () => ({
+        devices: [
+          {
+            deviceId: 'peer-mac',
+            name: 'Mac',
+            app: 'cindy',
+            platform: 'darwin',
+            isSelf: false,
+            online: true,
+            controlEnabled: true,
+            remoteControlEnabled: true,
+          },
+        ],
+      }),
+      invokeScheduleCall: async (deviceId, channel, args) => {
+        remoteInvocations.push({ deviceId, channel, args });
+        if (channel === 'maker:schedule:get') {
+          const schedule = remoteSchedules.get(String(args[0]));
+          return schedule ? { ok: true, result: schedule } : { ok: false, error: { code: 'NOT_FOUND', message: '[NOT_FOUND] missing' } };
+        }
+        if (channel === 'maker:schedule:get-runtime-state') {
+          return { ok: true, result: { deferredSchedules: [] } };
+        }
+        if (channel === 'maker:schedule:run-now') {
+          return { ok: true, result: { id: 'run-remote-1', status: 'queued' } };
+        }
+        throw new Error(`unexpected remote scheduler channel: ${channel}`);
+      },
+    },
+  });
+  const call = (tool, args) =>
+    service.request('remote-automation', { type: 'host-tool-request', server: 'cindy_scheduler', tool, args }, () => true);
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  try {
+    const blockedShell = body(await call('schedule_run_now', { id: 'remote-shell', device: 'peer-mac' }));
+    assert.equal(blockedShell.ok, false);
+    assert.equal(blockedShell.errorCode, 'UNSUPPORTED_CAPABILITY');
+    assert.equal(remoteInvocations.filter(item => item.channel === 'maker:schedule:run-now').length, 0);
+
+    const ranSafe = body(await call('schedule_run_now', { id: 'remote-safe', device: 'peer-mac' }));
+    assert.equal(ranSafe.ok, true, JSON.stringify(ranSafe));
+    const runNowCalls = remoteInvocations.filter(item => item.channel === 'maker:schedule:run-now');
+    assert.equal(runNowCalls.length, 1);
+    assert.equal(runNowCalls[0].deviceId, 'peer-mac');
+    assert.equal(runNowCalls[0].args[0], 'remote-safe');
+    assert.equal(runNowCalls[0].args.length, 2, 'upstream #23564 scheduleGuard must be forwarded as expectedSchedule');
+    assert.equal(runNowCalls[0].args[1]?.expectedSchedule?.id, 'remote-safe');
+    assert.equal(runNowCalls[0].args[1]?.expectedSchedule?.targetSessionId, 'sess-safe');
+    assert.equal(runNowCalls[0].args[1]?.expectedSchedule?.sessionId, 'sess-safe');
+
+    const refusedUpdate = body(await call('schedule_update', { id: 'remote-safe', device: 'peer-mac', name: 'Renamed' }));
+    assert.equal(refusedUpdate.ok, false);
+    assert.equal(refusedUpdate.code, 'REMOTE_UNSUPPORTED');
+    const refusedResume = body(await call('schedule_resume', { id: 'remote-safe', device: 'peer-mac' }));
+    assert.equal(refusedResume.ok, false);
+    assert.equal(refusedResume.code, 'REMOTE_UNSUPPORTED');
+    assert.equal(
+      remoteInvocations.filter(item =>
+        item.channel !== 'maker:schedule:get'
+        && item.channel !== 'maker:schedule:get-runtime-state'
+        && item.channel !== 'maker:schedule:run-now').length,
+      0,
+    );
+
+    held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop is using this profile.';
+    const readWhileHeld = body(await call('schedule_get', { id: 'remote-safe', device: 'peer-mac' }));
+    assert.equal(readWhileHeld.ok, true, JSON.stringify(readWhileHeld));
+    const runWhileHeld = body(await call('schedule_run_now', { id: 'remote-safe', device: 'peer-mac' }));
+    assert.equal(runWhileHeld.ok, false);
+    assert.equal(runWhileHeld.errorCode, 'PRECONDITION_FAILED');
+    assert.equal(remoteInvocations.filter(item => item.channel === 'maker:schedule:run-now').length, 1);
+  } finally {
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(database);
+  }
+});

@@ -149,7 +149,9 @@ export function registerScheduleListTool(
             return compact ? compactSchedules(filtered) : filtered;
           },
         },
-        deps.remote ? { note: '仅本机；其它电脑用 device="all"。' } : {},
+        deps.remote && deps.remote.isAvailable?.() !== false
+          ? { note: '仅本机；其它电脑用 device="all"。' }
+          : {},
       ),
   });
 }

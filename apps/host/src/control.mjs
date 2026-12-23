@@ -140,3 +140,15 @@ export async function requestHostDiscord(profile, action, input) {
   if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
   return controlRequest(profile, endpoint, '/control/discord', { action, ...input }, 45_000);
 }
+
+export async function requestHostPlugins(profile, payload) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/plugins', { ...payload, instanceId: endpoint.instanceId }, 120_000);
+}
+
+export async function requestHostTeammates(profile, action, input = {}) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/teammates', { action, ...input }, 30_000);
+}

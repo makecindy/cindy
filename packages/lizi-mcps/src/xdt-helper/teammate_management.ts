@@ -364,12 +364,12 @@ export function registerTeammateManagementTools(
   registry: XdtHelperToolRegistry,
   deps: {
     getSessionContext: () => LiziMcpSessionContext;
-    callbacks: TeammateManagementCallbacks;
+    callbacks: Partial<TeammateManagementCallbacks>;
   },
 ): void {
   const { getSessionContext, callbacks } = deps;
 
-  registry.register({
+  if (callbacks.deleteTeammate) registry.register({
     name: 'delete_teammate',
     category: 'bots',
     description:
@@ -386,7 +386,7 @@ export function registerTeammateManagementTools(
       const ctx = getSessionContext();
       const caller = requireLocalTask(ctx);
       if (!caller) return unavailableCaller(ctx);
-      const result = await callbacks.deleteTeammate({
+      const result = await callbacks.deleteTeammate!({
         ...caller,
         teammateId: teammate_id,
         confirmName: confirm_name,
@@ -396,7 +396,7 @@ export function registerTeammateManagementTools(
     },
   });
 
-  registry.register({
+  if (callbacks.controlTeammate) registry.register({
     name: 'control_teammate',
     category: 'bots',
     description:
@@ -411,7 +411,7 @@ export function registerTeammateManagementTools(
       const ctx = getSessionContext();
       const caller = requireLocalTask(ctx);
       if (!caller) return unavailableCaller(ctx);
-      const result = await callbacks.controlTeammate({
+      const result = await callbacks.controlTeammate!({
         ...caller,
         teammateId: teammate_id,
         operation,
@@ -420,7 +420,7 @@ export function registerTeammateManagementTools(
     },
   });
 
-  registry.register({
+  if (callbacks.manageProfile) registry.register({
     name: 'manage_teammate_profile',
     category: 'bots',
     description:
@@ -435,7 +435,7 @@ export function registerTeammateManagementTools(
       const ctx = getSessionContext();
       const caller = requireLocalTask(ctx);
       if (!caller) return unavailableCaller(ctx);
-      const result = await callbacks.manageProfile({
+      const result = await callbacks.manageProfile!({
         ...caller,
         teammateId: teammate_id,
         operation,
@@ -444,7 +444,7 @@ export function registerTeammateManagementTools(
     },
   });
 
-  registry.register({
+  if (callbacks.manageCapabilities) registry.register({
     name: 'manage_teammate_capabilities',
     category: 'bots',
     description:
@@ -458,7 +458,7 @@ export function registerTeammateManagementTools(
       const ctx = getSessionContext();
       const caller = requireLocalTask(ctx);
       if (!caller) return unavailableCaller(ctx);
-      const result = await callbacks.manageCapabilities({
+      const result = await callbacks.manageCapabilities!({
         ...caller,
         teammateId: teammate_id,
         operation,
@@ -467,7 +467,7 @@ export function registerTeammateManagementTools(
     },
   });
 
-  registry.register({
+  if (callbacks.manageMemory) registry.register({
     name: 'manage_teammate_memory',
     category: 'bots',
     description:
@@ -481,7 +481,7 @@ export function registerTeammateManagementTools(
       const ctx = getSessionContext();
       const caller = requireLocalTask(ctx);
       if (!caller) return unavailableCaller(ctx);
-      const result = await callbacks.manageMemory({
+      const result = await callbacks.manageMemory!({
         ...caller,
         teammateId: teammate_id,
         operation,
@@ -490,7 +490,7 @@ export function registerTeammateManagementTools(
     },
   });
 
-  registry.register({
+  if (callbacks.manageVoice) registry.register({
     name: 'manage_teammate_voice',
     category: 'bots',
     description:
@@ -513,7 +513,7 @@ export function registerTeammateManagementTools(
               ...(operation.sentence_playback !== undefined ? { sentencePlayback: operation.sentence_playback } : {}),
             }
           : operation;
-      const result = await callbacks.manageVoice({
+      const result = await callbacks.manageVoice!({
         ...caller,
         teammateId: teammate_id,
         request,
@@ -522,7 +522,7 @@ export function registerTeammateManagementTools(
     },
   });
 
-  registry.register({
+  if (callbacks.manageChannels) registry.register({
     name: 'manage_teammate_channels',
     category: 'bots',
     description:
@@ -537,7 +537,7 @@ export function registerTeammateManagementTools(
       const ctx = getSessionContext();
       const caller = requireLocalTask(ctx);
       if (!caller) return unavailableCaller(ctx);
-      const result = await callbacks.manageChannels({
+      const result = await callbacks.manageChannels!({
         ...caller,
         teammateId: teammate_id,
         operation,

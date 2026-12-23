@@ -17,6 +17,7 @@ import type {
   RemotePluginCallerGuard,
   RemotePluginCallService,
 } from '../../../desktop/src/main/device-link/remotePluginCallService.js';
+import { createPluginMarketAgentTools } from '../../../desktop/src/main/plugin-market/agentTools.js';
 import { createRemotePluginAgent } from '../../../desktop/src/main/mcp-integrations/remotePluginAgent.js';
 import { createGhostAttachmentResolver } from '../../../desktop/src/main/mcp-integrations/ghostAttachmentResolveCore.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
@@ -61,6 +62,7 @@ interface GatewayOptions {
   fileConfirmation: GhostGrantConfirmBridge;
   requestHostPermission: CindyGhostsHostDeps['requestHostPermission'];
   pluginDevices: NonNullable<CindyGhostsHostDeps['pluginDevices']>;
+  pluginMarket?: CindyGhostsHostDeps['pluginMarket'];
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'captureNewInput' | 'allowPendingPage'>;
   isProfileHeld?(): boolean;
   assertWritable?(): void;
@@ -237,6 +239,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     captureGhostMutationOwnerForMcp: runtime.captureMutationOwner,
     acquireGhostMutationLeaseForMcp: runtime.acquireMutationLease,
     createTaskInstallConsentPrompt: (...args) => runtime.forgeInstall.createTaskInstallConsentPrompt(...args),
+    createPluginMarketAgentTools: (...args) => createPluginMarketAgentTools(...args),
     ghostForgeForbiddenRootDirs: () => runtime.forgeInstall.ghostForgeForbiddenRootDirs(),
     installOrUpdateLocalGhostPackageFromForge: (...args) => runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(...args),
     isGhostAvailableForActiveSession: id => runtime.current() && runtime.getGhost(id) !== null,
@@ -261,6 +264,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     getAppVersion: () => options.version,
     requestHostPermission: options.requestHostPermission,
     pluginDevices: options.pluginDevices,
+    ...(options.pluginMarket ? { pluginMarket: options.pluginMarket } : {}),
     getLiveSessionGrantState(id, instanceId) {
       const snapshot = resolveGhostFsSessionSnapshot(options.getSession, id, instanceId);
       if (!snapshot || !runtime.current()) return null;

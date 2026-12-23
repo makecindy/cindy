@@ -97,6 +97,7 @@ import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud
 import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
 import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import {
+  DeviceLinkError,
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers,
   remoteDesktopVideoIcePath, resolveDesktopVideoIceConfig,
@@ -105,6 +106,16 @@ import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
+import {
+  createHostBotModelGroupSupport,
+  createHostCompanionRuntimeRefresher,
+  createHostCompanionSettingsService,
+  validateHostBotModelRoute,
+} from './agent/companion-settings.js';
+import { createHostTeammatesControl } from './agent/teammates-control.js';
+import { companionHomes } from '../../desktop/src/main/companion-cloud/homes.js';
+import { createHostLocalMediaFetcher } from './agent/host-media-fetch.js';
+import { readModelGroupsConfig } from '../../desktop/src/main/model-groups/store.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
 import { createHostWriteAdmission, createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
@@ -397,6 +408,8 @@ import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromi
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
+import { createHostHeadlessPluginMarket, type HostPluginControlScope } from './plugins/headless-market.js';
+import { configureHostPluginSourceArchive } from './plugins/source-archive.js';
 import { assertGhostComposerOwner, createHostGhostsIpcService } from './plugins/ghosts-ipc-service.js';
 import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.js';
 import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.js';
@@ -406,7 +419,7 @@ import { PluginMarketApi } from '../../desktop/src/main/plugin-market/api.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { isPluginEngineKind } from '../../desktop/src/shared/pluginEngines.js';
-import type { createHostToolService } from './agent/host-tools.js';
+import { createHostCrossDeviceRequestCapturer, type createHostToolService } from './agent/host-tools.js';
 import type { createHostConfirmations } from './host-confirmations.js';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { createHostMcpDuplicateChoices } from './agent/mcp-duplicate-choices.js';
@@ -524,6 +537,8 @@ import { runFeishuCommand } from './feishu-cli.mjs';
 import { runDiscordCommand } from './discord-cli.mjs';
 import { formatUnknownCommand } from './cli-help.ts';
 import { runProvidersCommand } from './providers-cli.ts';
+import { runPluginsCommand } from './plugins-cli.ts';
+import { runTeammatesCommand } from './teammates-cli.ts';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 
 const DEFAULT_VOICE_INPUT_SETTINGS = getDefaultVoiceInputSettings();
@@ -589,6 +604,16 @@ const proxyWarmup = command === undefined || command === 'serve' || command === 
   }) : undefined;
 if (command === 'providers') {
   process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
+    stdout: text => console.log(text),
+    stderr: text => console.error(text),
+  });
+} else if (command === 'plugins') {
+  process.exitCode = await runPluginsCommand(resolveHostDataDir(), process.argv.slice(3), {
+    stdout: text => console.log(text),
+    stderr: text => console.error(text),
+  });
+} else if (command === 'teammates') {
+  process.exitCode = await runTeammatesCommand(resolveHostDataDir(), process.argv.slice(3), {
     stdout: text => console.log(text),
     stderr: text => console.error(text),
   });
@@ -1128,6 +1153,8 @@ registerPersistedInboxBinding(createPersistedInboxBinding(() => {
   return scope && scope.root === ownerScopedUserDataPath() ? scope : null;
 }, dialogueWorkspaceRoots, createLogger('host-inbox')));
 let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
+let companionSettingsService: ReturnType<typeof createHostCompanionSettingsService> | null = null;
+let hostTeammatesControl: ReturnType<typeof createHostTeammatesControl> | null = null;
 let groupEntry: ReturnType<typeof createHostGroupEntry> | null = null;
 let groupTaskHandoff: ReturnType<typeof createHostSessionHandoff> | null = null;
 let refreshCompanionRuntime: ((authChanged?: boolean) => void) | undefined;
@@ -1880,11 +1907,73 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       });
     },
   };
+  const isHostSessionCallerBlocked = (id: string): boolean => {
+    const groupInput = inputQueue.activeGroupInput(id);
+    return !inputQueue.isActiveInputAccountScoped(id)
+      || isSessionSharedTaskActive(id)
+      || isSharedGuestTurnActive(id)
+      || Boolean(groupInput && !hostGroupTools.readOwnerSource(id, groupInput));
+  };
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
     assertNewWork: maintenance.assertAccepting,
     hasFeishuConnection: () => telegram?.hasFeishuConnection() === true,
     sessionControl: hostSessionControl,
-    isSessionCallerBlocked: id => !inputQueue.isActiveInputAccountScoped(id) || isSessionSharedTaskActive(id),
+    isSessionCallerBlocked: isHostSessionCallerBlocked,
+    crossDevice: {
+      canUseDeviceLink: () => Boolean(toolOwnerCurrent() && deviceLink?.canUseAccountDeviceDirectory()),
+      isBoundaryPending: isAppSessionBoundaryPending,
+      listDeviceDirectory: async () => {
+        if (!toolOwnerCurrent() || !deviceLink) {
+          throw new Error('[DEVICE_LINK_NOT_CONNECTED] Device directory is unavailable');
+        }
+        return deviceLink.listAccountDeviceDirectory();
+      },
+      captureAccess: () => {
+        const capturedLink = deviceLink;
+        const assertCurrent = () => {
+          if (!toolOwnerCurrent() || !capturedLink || deviceLink !== capturedLink) {
+            throw new Error('History owner changed');
+          }
+        };
+        assertCurrent();
+        return assertCurrent;
+      },
+      invokeScheduleRead: async (peer, channel, args, request) => {
+        request?.preSend?.();
+        if (!toolOwnerCurrent() || !deviceLink) {
+          throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
+        }
+        return deviceLink.invokeSameAccountScheduleRead(peer, channel, args, request);
+      },
+      invokeScheduleCall: async (peer, channel, args, request) => {
+        request?.preSend?.();
+        if (!toolOwnerCurrent() || !deviceLink) {
+          throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
+        }
+        return deviceLink.invokeSameAccountScheduleCall(peer, channel, args, request);
+      },
+      invokeTool: async (peer, channel, args, request) => {
+        request?.preSend?.();
+        if (!toolOwnerCurrent() || !deviceLink) {
+          throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
+        }
+        return deviceLink.invokeSameAccountTool(peer, channel, args, request);
+      },
+      inboundAccessBlock: peer => deviceLink?.inboundAccessBlock(peer) ?? null,
+      captureRequest: createHostCrossDeviceRequestCapturer({
+        getAcceptedInputProvenance: sessionId => inputQueue.acceptedInputProvenance(sessionId),
+        getSession: sessionId => agentGraph?.maker.getSession(sessionId),
+        isSessionCallerBlocked: isHostSessionCallerBlocked,
+        isActiveInputOwnerContinuation: sessionId => inputQueue.isActiveInputOwnerContinuation(sessionId),
+      }),
+    },
+    invokeRemote: async (peer, channel, args, request) => {
+      request?.preSend?.();
+      if (!toolOwnerCurrent() || !deviceLink) {
+        throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
+      }
+      return deviceLink.invokeSameAccountTool(peer, channel, args, request);
+    },
     botDmThreads: createBotDmThreadToolCallbacks({
       capture(context) {
         const id = context.sessionId;
@@ -1962,6 +2051,20 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
     }),
+    groupTaskReporting: {
+      activeGroupInput: inputQueue.activeGroupInput,
+      reportTaskCreated: hostGroupTools.reportTaskCreated,
+      readOwnerSource: hostGroupTools.readOwnerSource,
+    },
+    onBotResponsibilityChanged: botId => {
+      if (!toolOwnerCurrent() || inputQueue.profileHoldReason()) return;
+      eventHub.publish({
+        type: 'plugin_push',
+        channel: MAKER_PUSH.BOT_PROFILE_CHANGED,
+        payload: { botId, change: 'updated' },
+        ownerStamp: getActiveDataOwnerPushStamp(),
+      });
+    },
     listActiveSessionIds: () => {
       const running = [...listHostInTurnSessionIds(), ...inputQueue.listSessionsPreparingHandoffFirstInput()];
       return hostWorktreeProvisioning?.listRunningAndProvisioningSessionIds(running) ?? running;
@@ -1984,7 +2087,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
     taskModels: async params => {
       const id = params.callerSessionId;
-      const canRead = () => id && toolOwnerCurrent() && inputQueue.isActiveInputAccountScoped(id) && !isSessionSharedTaskActive(id);
+      const canRead = () => Boolean(id && toolOwnerCurrent() && !isHostSessionCallerBlocked(id));
       if (!id || !canRead()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task unavailable' };
       const result = await orcaMcp.listTaskModels(params);
       if (!result.ok || !params.overview) return result;
@@ -2008,6 +2111,36 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     getPluginPendingCallLookup: () => plugins?.dispatcher ?? null,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
+    },
+    companionSelfProfile: {
+      settings: () => companionSettingsService,
+      readEffectiveBotModelChain: config => botModelChainStore.readEffectiveBotModelChain(config),
+      readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+      availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => (kind === 'claude-code' ? 'cc' : kind))),
+      modelVisibilityOverride: readHostModelVisibility,
+      listPluginEngines: listPluginEngineViews,
+      readModelDisableOverrides,
+      defaultModelGroups: () => readModelGroupsConfig(),
+      previewModelGroup: groupId => hostBotModelGroupSupport.previewModelGroup(groupId),
+      profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+    },
+    teammateProfile: {
+      readProfile: async id => {
+        if (!companionSettingsService) throwIpcError('PRECONDITION_FAILED', 'Teammates service is unavailable');
+        return companionSettingsService.readProfile(id);
+      },
+      updateProfile: async (input, version, guard, opts) => {
+        if (!companionSettingsService) throwIpcError('PRECONDITION_FAILED', 'Teammates service is unavailable');
+        const updated = await companionSettingsService.updateProfile(input, version, guard, opts);
+        if (!updated) throwIpcError('PRECONDITION_FAILED', 'Teammates service is unavailable');
+        return updated;
+      },
+      readEffectiveModelChain: config => botModelChainStore.readEffectiveBotModelChain(config),
+      cloudSnapshot: () => companionHomes.snapshot(),
+      isShadowed: id => companionAssembly?.runtime()?.shadowCheck()?.(id) ?? companionHomes.isShadowed(id),
+      isLocalOnly: id => companionAssembly?.runtime()?.isLocalOnly(id) === true,
+      syncCloudProfile: (id, opts) =>
+        companionAssembly?.syncProfileNow(id, opts) ?? Promise.resolve({ synced: false as const, reason: 'unavailable' as const }),
     },
   });
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
@@ -2101,6 +2234,15 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   maintenanceLifecycle.registerPluginRuntime(plugins, getActiveDataOwnerPushStamp());
   const held = inputQueue.profileHoldReason();
   if (held) plugins.pauseForDesktop(held);
+  configureHostPluginSourceArchive(plugins, () => ({
+    check: () => {
+      if (!plugins || !plugins.current() || !toolOwnerCurrent()) {
+        throwIpcError('OWNER_CHANGED', 'Plugin runtime owner changed');
+      }
+      assertHostIpcWritable();
+      plugins.assertPluginAvailable();
+    },
+  }));
   pluginEngines = createHostPluginEngines({
     availabilityPolicy: availabilityPolicy!,
     remoteAccessStore: remoteProviderAccessStore!,
@@ -2111,6 +2253,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 
   pluginGateway = createHostPluginGateway({ maintenance, runtime: plugins, profileDir: dataDir, ownerId,
     version: layout.version, credentials, fileConfirmation,
+    pluginMarket: headlessPluginMarket.agentMarket,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     assertWritable: () => assertHostIpcWritable(),
     getSession: id => agentGraph?.maker.getSession(id),
@@ -3422,7 +3565,7 @@ configureBotCanonicalReplacementCoordinator((id, operation) => withSendToSession
 configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
   acquireSessionLock: acquireSendToSessionLock,
   cancelRecovery: () => {},
-  invalidate: () => {},
+  invalidate: (sessionId) => runtimeSelection.invalidateBotModelRoute(sessionId),
 }));
 
 let startupQueuedResumeRunner: StartupQueuedInputResumeRunner | null = null;
@@ -3550,6 +3693,12 @@ const runtimeSelection = createHostRuntimeSelection({
   readProviderGroupBinding: sessionId => hostProviderBindings.readProviderGroupBinding(sessionId),
   readProviderGroup: providerId => hostProviderGroups.readProviderGroup(providerId),
   modelGroups: hostModelGroups,
+  botModelChain: {
+    readEffectiveBotModelSelection: config => botModelChainStore.readEffectiveBotModelSelection(
+      config && typeof config === 'object' && !Array.isArray(config) ? (config as Record<string, unknown>) : {},
+    ),
+    isShadowed: botId => hostCompanionShadow()?.(botId) === true,
+  },
   log: createLogger('runtime-selection'),
 });
 const hostSessionControl = createHostSessionControl({
@@ -3750,6 +3899,21 @@ const readImProjectionProviders = () => readImProviders({
 const { reason: hostWriteRefusal, assertWritable: assertHostIpcWritable } = createHostWriteAdmission(
   inputQueue.profileHoldReason, () => nativeSkillDraining?.('owner') ?? false,
 );
+const headlessPluginMarketEndpoint = createModelMarketEndpointReader(pluginMarketRealm, layout.configDir);
+const headlessPluginMarket = createHostHeadlessPluginMarket({
+  runtime: () => plugins,
+  serverApi,
+  endpoint: headlessPluginMarketEndpoint,
+  version: () => layout.version,
+  packaged: () => layout.packaged,
+  account: () => account,
+  accountUser: () => accountUser,
+  currentSessionToken: () => currentSessionToken,
+  assertWritable: () => assertHostIpcWritable(),
+  onAfterMutation: () => pluginGateway?.refresh(),
+  sourceArchiveConfigured: true,
+  log: hostLog,
+});
 const hostAuxiliaryModelChain = createHostAuxiliaryModelChain({ userDataDir: profileDir });
 const ghostsIpcService = createHostGhostsIpcService({
   getMaker: () => agentGraph?.maker ?? null,
@@ -3885,6 +4049,9 @@ let ensureHostCompanionExecutionAuthority: CompanionProfileIpcPorts['ensureExecu
   throw new Error('Host companion runtime is not ready');
 };
 
+const hostBotModelGroupSupport = createHostBotModelGroupSupport(hostModelGroups.pickModelGroupRoute);
+botModelChainStore.setBotModelGroupPreview(hostBotModelGroupSupport.previewModelGroup);
+
 const companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & {
   readProviderViews: () => Promise<ProviderView[]>;
   ensureExecutionAuthority: CompanionProfileIpcPorts['ensureExecutionAuthority'];
@@ -3894,10 +4061,15 @@ const companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & {
   readProviderViews: () => providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? Promise.resolve([]),
   ensureExecutionAuthority: (...args) => ensureHostCompanionExecutionAuthority(...args),
   async validateTaskModel(route) {
-    if (route.harness === 'acp') return false;
-    const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
-    return providers.some(provider => provider.id === route.providerId && provider.connected
-      && (provider.models[route.harness === 'claude' ? 'claude-code' : route.harness] ?? []).some(model => model.id === route.model));
+    return validateHostBotModelRoute(route, {
+      readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+      availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => (kind === 'claude-code' ? 'cc' : kind))),
+      modelVisibilityOverride: readHostModelVisibility,
+      listPluginEngines: listPluginEngineViews,
+      readModelDisableOverrides,
+      defaultModelGroups: () => readModelGroupsConfig(),
+      previewModelGroup: hostBotModelGroupSupport.previewModelGroup,
+    });
   },
   closeSession: inputQueue.closeRuntime,
   onProjectAliasesChanged: () => eventHub.publish({ type: 'project_aliases_changed' }),
@@ -4860,7 +5032,7 @@ const serverDeps = {
       thinking,
     });
   },
-  getSessionAgentSwitchIntent: (sessionId: string) => runtimeSelection.projectIntent(sessionId),
+  getSessionAgentSwitchIntent: (sessionId: string) => runtimeSelection.restoreAndProjectIntent(sessionId),
   autoTitle: (input: { sessionId?: unknown; text?: unknown; isUserText?: unknown; agentKind?: unknown }) =>
     hostAutoTitle.runAutoTitle(input),
   getSession: async (sessionId: string, ordinaryOnly?: boolean) => {
@@ -5168,6 +5340,8 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   unsubscribeCompanionAuth = undefined;
   stopCompanionRuntime();
   companionAssembly = null;
+  companionSettingsService = null;
+  hostTeammatesControl = null;
   hostProviderUse?.stop();
   hostProviderUse = null;
   hostPeerInbox?.dispose();
@@ -5594,6 +5768,11 @@ const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey:
     if (action === 'rejoin') return deviceLink.rejoin();
     if (action.startsWith('ssh-access-') || action.startsWith('ssh-key-')) return deviceLink.sshAccess(action, body);
     throw new Error('Unknown remote control command');
+  },
+  pluginsControl: (body: Record<string, unknown>, scope: HostPluginControlScope) => headlessPluginMarket.control(body, scope),
+  teammatesControl: (body: Record<string, unknown>, scope: { assertWritable(): void }) => {
+    if (!hostTeammatesControl) throwIpcError('PRECONDITION_FAILED', 'Teammates service is unavailable');
+    return hostTeammatesControl(body, scope);
   },
 });
 
@@ -6304,6 +6483,44 @@ function startDeviceLink(): void {
     createId: createBusinessSessionId,
     warn: message => hostLog.warn(message),
   });
+  const requestCompanionRuntimeRefresh = createHostCompanionRuntimeRefresher({
+    refreshBotModelRoute: runtimeSelection.refreshBotModelRoute,
+    refreshCompanionResources: inputQueue.refreshCompanionResources,
+    warn: (message, details) => companionLog.warn(message, details),
+  });
+  let isHostBotProfileVisible: (botId: string) => Promise<boolean> = async () => false;
+  const hostCompanionSettings = createHostCompanionSettingsService({
+    ...companionProfilePorts,
+    onChanged(id, change) {
+      companionEntry.invalidate();
+      if (companionAssembly?.runtime()) {
+        companionAssembly.notifyLocalChange(id, change?.nameOnly ? { preserveCloudAvatar: true } : undefined);
+      } else {
+        publishCompanionProfileChanged(id, 'updated');
+      }
+    },
+    syncCloudProfile: (id, opts) =>
+      companionAssembly?.syncProfileNow(id, opts) ?? Promise.resolve({ synced: false as const, reason: 'unavailable' as const }),
+    isBotVisible: botId => isHostBotProfileVisible(botId),
+    isTurnRunning: inputQueue.isTurnRunning,
+    isProfileHeld: inputQueue.isHeldForDesktop,
+    requestRuntimeRefresh: requestCompanionRuntimeRefresh,
+    defaultModelChain: async () => (await botModelChainStore.readBotModelChainSettingsState()).value.modelChain,
+    setDefaultModelChain: async (chain, assertWritable) =>
+      (await botModelChainStore.writeBotModelChainSettings({ modelChain: chain }, { assertWritable })).value.modelChain,
+    defaultModelGroups: () => readModelGroupsConfig(),
+    fillModelGroups: hostBotModelGroupSupport.fillModelGroups,
+    deleteCompanion: async (botId, options, guard) => {
+      const active = companionAssembly?.runtime();
+      if (!active) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
+      const home = await active.captureHome(botId);
+      if (!home) throwIpcError('PRECONDITION_FAILED', 'Buddy is no longer available on this computer');
+      await guard();
+      const result = await active.deleteHere(botId, home.actorId, options, () => home.assertCurrent());
+      return { cleanupPending: result.cleanupPending };
+    },
+  });
+  companionSettingsService = hostCompanionSettings;
   const companionEntry = createHostCompanionEntry({
     selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
     projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
@@ -6311,6 +6528,14 @@ function startDeviceLink(): void {
       const active = companionAssembly?.runtime();
       if (!active) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
       return active.deleteHere(...args);
+    },
+    settings: {
+      read: (botId, assertAccess) => hostCompanionSettings.readRemoteSettingsSource(botId, assertAccess),
+      update: (input, version, assertAccess) => hostCompanionSettings.updateProfile(input, version, assertAccess),
+      avatar: (botId, bytes, version, expectedAvatar, assertAccess) =>
+        hostCompanionSettings.setAvatar(botId, bytes, version, expectedAvatar, assertAccess),
+      modelGroups: () => readModelGroupsConfig(),
+      fillModelGroups: hostBotModelGroupSupport.fillModelGroups,
     },
     async setPinned(botId, pinned, assertAccess) {
       const local = companionAssembly?.local();
@@ -6355,6 +6580,7 @@ function startDeviceLink(): void {
       agent: await createHostWebSocketAgent(url.href) }),
     local: ({ snapshot }, current) => ({
       ...companionProfilePorts,
+      requestRuntimeRefresh: requestCompanionRuntimeRefresh,
       listMcpServers: async () => await pluginGateway?.customMcp.listRegistrableCustomMcpServers() ?? [],
       projectIo: createCompanionProjectIo({
         async prepareProject(botId, assertCurrent) {
@@ -6433,6 +6659,19 @@ function startDeviceLink(): void {
     },
     log: companionLog,
   });
+  hostTeammatesControl = createHostTeammatesControl({
+    updateProfile: async (input, version, guard, opts) => {
+      const updated = await hostCompanionSettings.updateProfile(input, version, guard, opts);
+      if (!updated) throwIpcError('PRECONDITION_FAILED', 'Teammates service is unavailable');
+      return updated;
+    },
+    syncCloudProfile: (id, opts) =>
+      companionAssembly?.syncProfileNow(id, opts) ?? Promise.resolve({ synced: false as const, reason: 'unavailable' as const }),
+    isShadowed: id => companionAssembly?.runtime()?.shadowCheck()?.(id) ?? companionHomes.isShadowed(id),
+    isLocalOnly: id => companionAssembly?.runtime()?.isLocalOnly(id) === true,
+    invalidateEntry: () => companionEntry.invalidate(),
+    publishProfileChanged: id => publishCompanionProfileChanged(id, 'updated'),
+  });
   const refreshCompanionAndDirectory = (authChanged?: boolean) => {
     companionAssembly?.refresh(authChanged);
     void botDirectory.prepareDefault();
@@ -6467,7 +6706,7 @@ function startDeviceLink(): void {
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
-  const isHostBotProfileVisible = async (botId: string) => {
+  isHostBotProfileVisible = async (botId: string) => {
     if (!(await companionEntry.verifyLocalHome(botId))) return false;
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot) return false;
@@ -6558,6 +6797,13 @@ function startDeviceLink(): void {
       holdGeneration: inputQueue.profileHoldGeneration,
       directory: () => readHostCompanionDirectory(serverApi, endpoint),
     },
+    companionSettings: {
+      isBotVisible: isHostBotProfileVisible,
+      ops: hostCompanionSettings.toBotSettingsOps(),
+    },
+    fetchLocalMediaToOss: createHostLocalMediaFetcher({
+      uploadLocalFile: (absPath, opts) => hostMediaTransfer.uploadLocalFile(absPath, opts),
+    }),
     groupBotSettings: {
       isBotVisible: isHostBotProfileVisible,
       async list(groupId, assertCurrent) {
@@ -6643,6 +6889,7 @@ function startDeviceLink(): void {
     },
     remotePlugins: plugins ? {
       runtime: plugins,
+      market: headlessPluginMarket.remoteMarket,
       transfer: chromiumReadiness?.available && chromiumExecutable ? {
         executablePath: chromiumExecutable,
         iceServers: () => resolveDesktopIceServers(() => serverApi(REMOTE_DESKTOP_ICE_CONFIG_PATH, {

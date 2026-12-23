@@ -23,6 +23,7 @@ import {
   type TaskActionDeliveryGuard,
 } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { buildSessionCreatedBy } from '../../../desktop/src/shared/sessionOrigin.js';
+import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import { remoteSessionCreationSchema } from '../../../desktop/src/shared/remoteSessionCreation.js';
 import type { SessionHandoffSendParams } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
 import type { createHostGroupToolAuthority } from './group-execution-local.js';
@@ -40,7 +41,8 @@ export function createHostGroupTaskTool(ports: {
   authority: ReturnType<typeof createHostGroupToolAuthority>;
   deviceId(): string | null;
   readSource(sessionId: string): Promise<{ title: string; projectDir?: string | null; workingDir?: string | null;
-    workspaceKind?: string | null; permissionMode?: string | null; agentKind?: string | null; model?: string | null } | null | undefined>;
+    workspaceKind?: string | null; permissionMode?: string | null; agentKind?: string | null; model?: string | null;
+    providerId?: string | null } | null | undefined>;
 }): Send {
   return async ({
     dispatcherSessionId,
@@ -64,33 +66,77 @@ export function createHostGroupTaskTool(ports: {
     const input = ports.activeInput(dispatcherSessionId);
     const handoff = ports.handoff();
     if (!handoff || target === dispatcherSessionId) return unavailable;
+    const entryClientId = ports.provenance(dispatcherSessionId)?.clientId;
     const returningResult = !input && Boolean(target && ports.isTaskCardOpener(dispatcherSessionId, target));
     const taskAction = captureTaskActionDeliveryGuard();
     const privateCallerCurrent = () => ports.isActiveInputAccountScoped?.(dispatcherSessionId) === true &&
       !isSessionSharedTaskActive(dispatcherSessionId) && !isSharedGuestTurnActive(dispatcherSessionId);
     const privateTopic = !input && !returningResult && target && taskAction && privateCallerCurrent()
       ? await handoff.capturePrivateTopicDelivery(dispatcherSessionId, target).catch(() => null) : null;
-    if (!input && !returningResult && !privateTopic) return unavailable;
+    const accountLocal = !input && !returningResult && !privateTopic && privateCallerCurrent();
+    if (!input && !returningResult && !privateTopic && !accountLocal) {
+      if (isSessionSharedTaskActive(dispatcherSessionId) || isSharedGuestTurnActive(dispatcherSessionId) || ports.isActiveInputAccountScoped?.(dispatcherSessionId) === false) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task handoff requires an account-scoped task.' } as const;
+      }
+      return unavailable;
+    }
     const dispatchReceipt = readTaskActionDispatchReceipt(target, dispatcherSessionId);
     const proof = input ? await ports.authority.authorizeOwnerAction(dispatcherSessionId, input).catch(() => null) : null;
     if (input && !proof) return unavailable;
+    const entryOwnerScope = accountLocal && !proof && !taskAction ? activeOwnerScopeKey() : null;
+    const entryDb = accountLocal && !proof && !taskAction ? getCurrentDbClientSnapshot() : null;
     const assertGroupCurrent = () => {
       if (!proof) return;
       if (ports.activeInput(dispatcherSessionId) !== input) throw ports.authority.deny();
       proof.assertCurrent();
     };
+    const assertOrdinaryDeliveryCurrent = () => {
+      if (!accountLocal || proof || taskAction) return;
+      if (
+        isAppSessionBoundaryPending()
+        || !entryOwnerScope
+        || activeOwnerScopeKey() !== entryOwnerScope
+        || !entryDb
+        || getCurrentDbClientSnapshot() !== entryDb
+        || isSessionSharedTaskActive(dispatcherSessionId)
+        || isSharedGuestTurnActive(dispatcherSessionId)
+      ) {
+        throw ports.authority.deny();
+      }
+    };
+    const assertOrdinaryCallerCurrent = () => {
+      if (!accountLocal || proof || taskAction) return;
+      assertOrdinaryDeliveryCurrent();
+      if (
+        !privateCallerCurrent()
+        || (entryClientId !== undefined && ports.provenance(dispatcherSessionId)?.clientId !== entryClientId)
+      ) {
+        throw ports.authority.deny();
+      }
+    };
     let lastVerified = Date.now();
     const guard: TaskActionDeliveryGuard = async () => {
       assertGroupCurrent();
+      assertOrdinaryCallerCurrent();
       await taskAction?.();
       if (proof && Date.now() - lastVerified >= 2_000) { await proof.refresh(); lastVerified = Date.now(); }
       assertGroupCurrent();
+      assertOrdinaryCallerCurrent();
     };
+    const deliveryGuard: TaskActionDeliveryGuard = !proof && !taskAction && accountLocal
+      ? async () => {
+          assertOrdinaryDeliveryCurrent();
+        }
+      : guard;
     if (!proof && taskAction) copyLocalTaskActionDeliveryBaseline(guard, taskAction);
     const source = await ports.readSource(dispatcherSessionId);
     if (!source) return { ok: false, errorCode: 'NOT_FOUND', message: 'The group task is no longer available.' };
-    if (returningResult || privateTopic) await assertTaskActionCurrent();
-    await guard();
+    if (taskAction && (returningResult || privateTopic || accountLocal)) await assertTaskActionCurrent();
+    try {
+      await guard();
+    } catch {
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task handoff requires an account-scoped task.' } as const;
+    }
     const id = target ?? randomUUID();
     const provenance = ports.provenance(dispatcherSessionId);
     const dbDrizzle = getCurrentDbClientSnapshot()?.client.drizzle;
@@ -121,11 +167,33 @@ export function createHostGroupTaskTool(ports: {
     let created: Extract<Awaited<ReturnType<typeof handoff.create>>, { ok: true }> | undefined;
     if (!target) {
       const agent = source.agentKind === 'cc' ? 'claude-code' : source.agentKind;
-      const storedAgent = agent === 'claude-code' || agent === 'codex' || agent === 'pi' ? agent : undefined;
+      const storedAgent = agent === 'claude-code' || agent === 'codex' || agent === 'pi' || agent === 'acp' ? agent : undefined;
+      const hasModelGroup = options.modelGroup !== undefined;
+      const requestedProviderId = options.providerId;
+      const requestedIsPluginEngine = typeof requestedProviderId === 'string' && pluginEngineKeyFromProviderId(requestedProviderId) !== null;
+      const effectiveAgent = hasModelGroup ? undefined : (options.agentKind ?? (requestedIsPluginEngine ? 'acp' : storedAgent));
+      const isAcpTarget = effectiveAgent === 'acp';
+      const useLocalBuiltinProvider = !hasModelGroup && requestedProviderId !== undefined && !isAcpTarget;
+      const { providerId: _ignoredProviderId, ...optionsWithoutProvider } = options;
+      const inheritedAcpProviderId =
+        !hasModelGroup && isAcpTarget && requestedProviderId === undefined && storedAgent === 'acp' && source.providerId
+          ? source.providerId
+          : undefined;
+      const effectiveAcpProviderId = requestedProviderId ?? inheritedAcpProviderId;
+      const inheritedModel =
+        !hasModelGroup && options.model === undefined && source.model && (
+          isAcpTarget
+            ? (storedAgent === 'acp' && (!effectiveAcpProviderId || effectiveAcpProviderId === source.providerId))
+            : (!options.agentKind || options.agentKind === storedAgent)
+        )
+          ? source.model
+          : undefined;
       const parsed = remoteSessionCreationSchema.safeParse({
-        ...options, title: options.title?.trim() || normalizeAutoTitle(message),
-        ...(options.agentKind === undefined && storedAgent ? { agentKind: storedAgent } : {}),
-        ...(options.model === undefined && (!options.agentKind || options.agentKind === storedAgent) && source.model ? { model: source.model } : {}),
+        ...(useLocalBuiltinProvider ? optionsWithoutProvider : options),
+        title: options.title?.trim() || normalizeAutoTitle(message),
+        ...(!hasModelGroup && options.agentKind === undefined && effectiveAgent ? { agentKind: effectiveAgent } : {}),
+        ...(inheritedAcpProviderId ? { providerId: inheritedAcpProviderId } : {}),
+        ...(inheritedModel ? { model: inheritedModel } : {}),
         projectDir: options.projectDir !== undefined ? options.projectDir : source.projectDir ?? null,
         permissionMode: permissionModeOrAsk(source.permissionMode),
       });
@@ -133,7 +201,7 @@ export function createHostGroupTaskTool(ports: {
       if (signal?.aborted) {
         return { ok: false, errorCode: 'REQUEST_CANCELLED', message: 'Task creation cancelled by caller.' } as const;
       }
-      const result = await handoff.create(id, parsed.data, guard, {
+      const createOpts = {
         createdBySession: buildSessionCreatedBy({
           sessionId: dispatcherSessionId,
           title: source.title,
@@ -145,12 +213,19 @@ export function createHostGroupTaskTool(ports: {
         }) ?? undefined,
         ...(signal ? { signal } : {}),
         ...(onLocalSessionAllocationChanged ? { onLocalSessionAllocationChanged } : {}),
-      });
+      };
+      const result = useLocalBuiltinProvider
+        ? await handoff.createOnLocalProvider(id, parsed.data, requestedProviderId, guard, createOpts)
+        : await handoff.create(id, parsed.data, guard, createOpts);
       if (!result.ok) {
         const errorCode =
           result.errorCode === 'DELIVERY_UNKNOWN' ||
           result.errorCode === 'WORKTREE_UNAVAILABLE' ||
-          result.errorCode === 'REQUEST_CANCELLED'
+          result.errorCode === 'REQUEST_CANCELLED' ||
+          result.errorCode === 'PROVIDER_ROUTE_UNAVAILABLE' ||
+          result.errorCode === 'BUDGET_MODEL_REQUIRES_API_MODE' ||
+          result.errorCode === 'UNSUPPORTED_CAPABILITY' ||
+          result.errorCode === 'PERMISSION_DENIED'
             ? result.errorCode
             : 'INVALID_ARGS';
         return {
@@ -177,7 +252,7 @@ export function createHostGroupTaskTool(ports: {
           ...(senderMessageClientId ? { senderMessageClientId } : {}),
           ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}),
           ...(dispatchReceipt ? { dispatchReceipt } : {}) },
-        taskActionDeliveryGuard: guard, resumeWithStoredPermissionMode: true,
+        taskActionDeliveryGuard: deliveryGuard, resumeWithStoredPermissionMode: true,
         ...(silent === true
           ? {
               silent: true,
@@ -193,9 +268,16 @@ export function createHostGroupTaskTool(ports: {
           : {}),
       };
       const opening = created;
-      if (privateTopic) {
-        await assertTaskActionCurrent();
-        if (!privateCallerCurrent()) return unavailable;
+      if (privateTopic || accountLocal) {
+        if (taskAction) await assertTaskActionCurrent();
+        try {
+          assertOrdinaryCallerCurrent();
+        } catch {
+          return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task handoff requires an account-scoped task.' } as const;
+        }
+        if (!privateCallerCurrent()) {
+          return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Task handoff requires an account-scoped task.' } as const;
+        }
       }
       const result = opening && input
         ? await handoff.sendFirstGroupTaskInput(delivery, () =>
@@ -229,7 +311,7 @@ export function createHostGroupTaskTool(ports: {
           });
         }
       }
-      if (result.ok && created && input) {
+      if (result.ok && created) {
         return { ...created, wakeKind: created.worktreeStatus === 'provisioning' ? 'provisioning' : 'created',
           targetLastUserSendAt: result.targetLastUserSendAt };
       }

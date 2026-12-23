@@ -60,6 +60,7 @@ export function wireGroupChat(ports: GroupChatServices) {
       },
       onChanged(id, change) {
         ports.publishCompanionProfileChanged(id, change);
+        if (change === 'updated') ports.companionAssembly?.notifyLocalChange(id);
         if (change === 'created') ports.companionAssembly?.refresh();
       },
     },
