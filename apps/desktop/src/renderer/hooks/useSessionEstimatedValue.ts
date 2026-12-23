@@ -11,6 +11,7 @@ import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { estimatedSessionValueFor } from '@/lib/makerTransport';
 import { legacyEstimateMoney, turnEstimateAmounts } from '../../shared/turnEstimateAmounts';
+import { mediaValueEstimates } from '../../shared/mediaValueEstimates';
 import {
   addCompatibleRegionalMoney,
   normalizeRegionalMoney,
@@ -35,11 +36,17 @@ interface EstimatedValueTurnCostPayload {
   turnCostUsd?: number;
   turnCostIsEstimate?: boolean;
   turnUsageDetails?: unknown;
+  mediaValueEstimates?: unknown;
 }
 
 type EstimateEntry = { clientId: string; money: RegionalMoney; additionalEstimates?: RegionalMoney[] };
 
 function estimateFromChatMessage(message: ChatMessage): EstimateEntry | null {
+  if (message.role === 'user') {
+    return message.mediaValueEstimates
+      ? resolveEstimatedValueTurnCostEntry({ clientId: message.clientId, mediaValueEstimates: message.mediaValueEstimates })
+      : null;
+  }
   return message.role === 'assistant' ? resolveEstimatedValueTurnCostEntry(message) : null;
 }
 
@@ -131,6 +138,10 @@ export function resolveEstimatedValueTurnCostEntry(
   payload: EstimatedValueTurnCostPayload,
 ): EstimateEntry | null {
   if (!payload.clientId) return null;
+  if (payload.mediaValueEstimates !== undefined) {
+    const [media, ...moreMedia] = mediaValueEstimates(payload.mediaValueEstimates);
+    return media ? { clientId: payload.clientId, money: media, ...(moreMedia.length > 0 && { additionalEstimates: moreMedia }) } : null;
+  }
   const [money, ...additionalEstimates] = turnEstimateAmounts({ ...payload, turnCost: payload.turnMoney });
   return money ? { clientId: payload.clientId, money, ...(additionalEstimates.length > 0 && { additionalEstimates }) } : null;
 }
