@@ -1572,3 +1572,73 @@ describe('managed llama.cpp native architecture replacement', () => {
     await service.dispose();
   });
 });
+
+describe('managed llama.cpp start deadline', () => {
+  async function slowServer() {
+    const runtime = path.join(root, 'llamacpp-runtime');
+    await mkdir(runtime);
+    await writeFile(path.join(runtime, 'server'), 'stub');
+    await writeFile(
+      path.join(runtime, 'current.json'),
+      JSON.stringify({ binary: 'server', version: 'test', backend: 'cuda' }),
+    );
+    const child = Object.assign(new EventEmitter(), {
+      pid: 1234,
+      kill: vi.fn(() => queueMicrotask(() => child.emit('exit'))),
+    });
+    let spawned!: () => void;
+    const started = new Promise<void>((resolve) => { spawned = resolve; });
+    let spawnedAt = Number.NaN;
+    mocks.spawn.mockImplementation(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      spawnedAt = Date.now();
+      spawned();
+      return child;
+    });
+    let healthyAfterMs = Number.POSITIVE_INFINITY;
+    const health = vi.fn(async () => {
+      if (Date.now() - spawnedAt >= healthyAfterMs) return Response.json({ status: 'ok' });
+      throw new TypeError('fetch failed');
+    });
+    vi.stubGlobal('fetch', health);
+    return {
+      health,
+      child,
+      healthyAfter(ms: number) { healthyAfterMs = ms; },
+      async advance(ms: number) {
+        await started;
+        for (let elapsed = 0; elapsed < ms; elapsed += 1_000) await vi.advanceTimersByTimeAsync(1_000);
+      },
+    };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('keeps waiting for a slow first start well past the old 120-poll budget', async () => {
+    const server = await slowServer();
+    server.healthyAfter(60_000);
+    const service = createLlamaCppService(root);
+    const started = service.start();
+    await server.advance(61_000);
+    vi.useRealTimers();
+    await expect(started).resolves.toBeUndefined();
+    expect(server.health.mock.calls.length).toBeGreaterThan(120);
+    expect((await service.snapshot()).running).toBe(true);
+    expect(server.child.kill).not.toHaveBeenCalled();
+  });
+
+  it('stops the server and reports START_TIMEOUT only after the 120 second deadline', async () => {
+    const server = await slowServer();
+    const service = createLlamaCppService(root);
+    const started = service.start().catch((error: Error) => error.message);
+    await server.advance(119_000);
+    expect(server.child.kill).not.toHaveBeenCalled();
+    expect(server.health.mock.calls.length).toBeGreaterThan(120);
+    await server.advance(2_000);
+    vi.useRealTimers();
+    expect(await started).toBe('START_TIMEOUT');
+    expect(server.child.kill).toHaveBeenCalled();
+  });
+});

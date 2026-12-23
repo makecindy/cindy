@@ -61,6 +61,7 @@ const direct: Writer = operation => operation();
 const exec = promisify(execFile);
 const log = createLogger('llamacpp-runtime');
 const RETIRABLE_RUNTIME_DIR = /^[A-Za-z0-9.]+-install-[A-Za-z0-9]+$/;
+const LLAMACPP_START_DEADLINE_MS = 120_000;
 
 export interface LlamaCppRuntimeHost {
   platform: NodeJS.Platform;
@@ -125,7 +126,7 @@ export function createLlamaCppService(
   let stopping: Promise<void> | undefined;
   const binaryArchProbes = new Map<string, Promise<string | null>>();
 
-  async function installed(): Promise<{ binary: string; version: string } | undefined> {
+  async function installed(): Promise<{ binary: string; version: string; backend?: string } | undefined> {
     try {
       const saved = JSON.parse(await readFile(path.join(root, 'current.json'), 'utf8'));
       if (typeof saved?.binary !== 'string' || typeof saved?.version !== 'string') return;
@@ -134,7 +135,10 @@ export function createLlamaCppService(
       const physicalRoot = await realpath(root);
       const target = await realpath(binary);
       if (!target.startsWith(physicalRoot + path.sep)) throw new Error('RUNTIME_OWNED_ELSEWHERE');
-      return { binary, version: saved.version };
+      const backend = typeof saved.backend === 'string' && /^[a-z0-9.-]{1,32}$/.test(saved.backend)
+        ? saved.backend
+        : undefined;
+      return { binary, version: saved.version, ...(backend ? { backend } : {}) };
     } catch (error) {
       if (isMissingOrCorruptRecord(error)) return;
       throw error;
@@ -676,8 +680,10 @@ export function createLlamaCppService(
               ready = false;
             }
           });
+          const startedAt = Date.now();
+          let lastHealth: number | 'unreachable' = 'unreachable';
           try {
-            for (let attempt = 0; attempt < 120; attempt++) {
+            while (Date.now() - startedAt < LLAMACPP_START_DEADLINE_MS) {
               signal.throwIfAborted();
               if (failed) throw new Error('START_FAILED');
               let healthy = false;
@@ -687,8 +693,10 @@ export function createLlamaCppService(
                   redirect: 'error',
                 });
                 await res.body?.cancel();
+                lastHealth = res.status;
                 healthy = res.ok;
               } catch {
+                lastHealth = 'unreachable';
               }
               signal.throwIfAborted();
               if (failed || child !== running) throw new Error('START_FAILED');
@@ -722,6 +730,10 @@ export function createLlamaCppService(
                   if (failed || child !== running) throw new Error('START_FAILED');
                   ownerProof = proof;
                   ready = true;
+                  log.info('llama.cpp server ready', {
+                    elapsedMs: Date.now() - startedAt,
+                    backend: runtime.backend ?? 'unknown',
+                  });
                   return;
                 } finally {
                   if (ownerProof !== proof) await proof.close();
@@ -729,6 +741,11 @@ export function createLlamaCppService(
               }
               await new Promise((resolve) => setTimeout(resolve, 250));
             }
+            log.warn('llama.cpp server did not become healthy before the start deadline', {
+              elapsedMs: Date.now() - startedAt,
+              lastHealth,
+              backend: runtime.backend ?? 'unknown',
+            });
             throw new Error('START_TIMEOUT');
           } catch (error) {
             await stopAndWait();
