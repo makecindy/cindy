@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
-import type { ChatMessage, PendingAskUser } from '@/lib/makerChatStore';
+import type { AskUserDraft, ChatMessage, PendingAskUser } from '@/lib/makerChatStore';
 import { AskUserQuestionBubble } from '../components/chat/AskUserQuestionBubble';
 import { AskUserQuestionPrompt } from '../components/new-chat/AskUserQuestionPrompt';
 
@@ -43,7 +43,7 @@ afterEach(() => {
 
 function renderPrompt(
   pending: PendingAskUser,
-  options?: { allowImageAttachments?: boolean; onAnswer?: ReturnType<typeof vi.fn> },
+  options?: { allowImageAttachments?: boolean; onAnswer?: ReturnType<typeof vi.fn>; draft?: AskUserDraft },
 ) {
   const onAnswer = options?.onAnswer ?? vi.fn();
   const view = render(
@@ -54,7 +54,7 @@ function renderPrompt(
       onAnswer,
       viewerState: 'expanded',
       onViewerStateChange: () => {},
-      draft: null,
+      draft: options?.draft ?? null,
       onDraftChange: () => {},
     }),
   );
@@ -222,6 +222,32 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
 });
 
 describe('AskUserQuestionPrompt single-select answers without image attachments', () => {
+  it.each(['继续', '取消', 'Skip'])('ignores a restored note when answering a restricted question with %s', (choice) => {
+    const requestId = 'req-confirm';
+    const choices = ['继续', '取消'];
+    const { view, onAnswer } = renderPrompt({
+      requestId,
+      questions: [{
+        question: 'Proceed?',
+        options: choices.map((label) => ({ label })),
+        answerConstraints: { required: false, choices },
+      }],
+    }, {
+      draft: { requestId, currentIndex: 0, answers: {}, showCustomInput: true, customInput: '继续' },
+    });
+
+    expect(view.queryByText('Type something else…')).toBeNull();
+    expect(view.queryByTestId('interaction-answer-composer')).toBeNull();
+    expect(onAnswer).not.toHaveBeenCalled();
+    fireEvent.click(view.getByText(choice));
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    if (choice === 'Skip') {
+      expect(onAnswer).toHaveBeenCalledWith(requestId, { 'Proceed?': '' }, { skippedKeys: ['Proceed?'] });
+    } else {
+      expect(onAnswer).toHaveBeenCalledWith(requestId, { 'Proceed?': choice });
+    }
+  });
+
   it.each([
     { scenario: 'remote async', delivery: 'async' as const, allowImageAttachments: false },
     { scenario: 'local blocking', delivery: undefined, allowImageAttachments: true },
@@ -310,6 +336,7 @@ describe('AskUserQuestionPrompt single-select answers without image attachments'
   });
 
   it.each([
+    { scenario: 'a Pi select with optional free text', delivery: undefined, answerConstraints: { required: false }, allowImageAttachments: false },
     { scenario: 'a blocking question with answer constraints', delivery: undefined, answerConstraints: { required: true }, allowImageAttachments: false },
     { scenario: 'an async question with answer constraints', delivery: 'async' as const, answerConstraints: { required: true }, allowImageAttachments: true },
   ])('immediately submits only the option for $scenario', ({ delivery, answerConstraints, allowImageAttachments }) => {
@@ -332,6 +359,23 @@ describe('AskUserQuestionPrompt single-select answers without image attachments'
 
     expect(onAnswer).toHaveBeenCalledTimes(1);
     expect(onAnswer).toHaveBeenCalledWith('req-option-only', { 'Which option?': 'Plan A' });
+  });
+
+  it.each(['send', 'cancel'])('keeps array-like text separate from Pi select options on %s', (action) => {
+    const { view, onAnswer } = renderPrompt({
+      requestId: 'req-pi-select',
+      questions: [{
+        question: 'Pick a color',
+        options: [{ label: 'Red' }, { label: 'Blue (Recommended)' }],
+        answerConstraints: { required: false },
+      }],
+    });
+    const text = '["Blue (Recommended)","note"]';
+    fireEvent.click(view.getByText('Type something else…'));
+    fireEvent.change(view.getByPlaceholderText('Type your answer…'), { target: { value: text } });
+    const name = action === 'send' ? 'Send answer' : i18n.t('newChat.permissionPrompt.mcpCancel');
+    fireEvent.click(view.getByRole('button', { name }));
+    expect(onAnswer).toHaveBeenCalledExactlyOnceWith('req-pi-select', action === 'send' ? { 'Pick a color': text } : {});
   });
 });
 

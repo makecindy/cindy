@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { measureTraceOperation } from '../../performance-trace/measure';
-import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
+import { isDeliveryProseText, isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
-  HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
+  HISTORY_VIEW_LIMIT_MESSAGES, HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
   HISTORY_WORK_LINE_LIMIT, completesHistoryTurn, projectHistoryView, projectHistoryWorkLines, historySubagentScopes, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries,
   type HistoryMessageSource, type HistoryWorkLine, type HistoryViewItem, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkReference,
 } from '@cindy/maker-shared/message-window';
@@ -98,23 +98,6 @@ function isHistoryPageBoundary(row: HistoryMessageSource): boolean {
     && typeof row.content === 'string' && isDeliveryProseText(row.content);
 }
 
-function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: number, knownScopes?: ReadonlyMap<string, string>): boolean {
-  const tools = new Set<string>();
-  for (let i = start; i < rows.length; i++) {
-    if (rows[i].role !== 'tool_use') continue;
-    const id = parseMessageToolUse(rows[i]).toolUseId;
-    if (id) tools.add(id);
-  }
-  for (let i = start; i < rows.length; i++) {
-    const row = rows[i];
-    const parent = knownScopes ? knownScopes.get(row.id)
-      : (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid;
-    if (typeof parent === 'string' && parent && !tools.has(parent)) return true;
-    if (!knownScopes && row.role === 'tool_result' && row.toolUseId && !tools.has(row.toolUseId)) return true;
-  }
-  return false;
-}
-
 function historyPageSafeStarts(rows: readonly HistoryMessageSource[]): Set<string> {
   const scopes = historySubagentScopes(rows);
   const headers = new Map<string, number>();
@@ -134,24 +117,59 @@ function historyPageSafeStarts(rows: readonly HistoryMessageSource[]): Set<strin
   return safe;
 }
 
+interface HistoryCallIndexes { subagent: number; tool: number }
+
+function historyCallIndexes(rows: readonly HistoryMessageSource[]): HistoryCallIndexes[] {
+  const parentOf = (row: HistoryMessageSource) => {
+    const parent = (row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid;
+    return typeof parent === 'string' && parent ? parent : undefined;
+  };
+  const calls = new Map<string, { index: number; parent?: string }>();
+  rows.forEach((row, index) => {
+    const id = row.role === 'tool_use' ? parseMessageToolUse(row).toolUseId : undefined;
+    if (id) calls.set(id, { index, parent: parentOf(row) });
+  });
+  return rows.map((row, index) => {
+    const parent = parentOf(row);
+    const subagent = parent ?? (row.toolUseId ? calls.get(row.toolUseId)?.parent : undefined);
+    const related = [parent, row.role === 'tool_result' ? row.toolUseId : undefined];
+    return {
+      subagent: subagent ? Math.min(index, calls.get(subagent)?.index ?? (isSubagentParentToolUseId(subagent) ? -1 : index)) : index,
+      tool: Math.min(index, ...related.map((id) => id ? calls.get(id)?.index ?? -1 : index)),
+    };
+  });
+}
+
+function historyPageBoundary(rows: readonly HistoryMessageSource[], calls: readonly HistoryCallIndexes[]): number {
+  let boundary = -1;
+  let subagent = rows.length;
+  let tool = rows.length;
+  for (let index = rows.length - 1; index >= 0; index--) {
+    subagent = Math.min(subagent, calls[index].subagent);
+    tool = Math.min(tool, calls[index].tool);
+    if (subagent >= index && isHistoryPageBoundary(rows[index])
+      && (rows[index].role !== 'assistant' || tool >= index)) boundary = index;
+  }
+  return boundary;
+}
+
 function historyPageStart<T extends HistoryMessageSource>(
   items: readonly HistoryViewItem<T>[], safeStarts: ReadonlySet<string>, measureBytes: boolean,
 ): number {
   let start = items.length;
+  let split = items.length;
   let bytes = 1024;
   for (let index = items.length - 1; index >= 0; index--) {
     if (measureBytes) {
       bytes += Buffer.byteLength(JSON.stringify(items[index]), 'utf8');
       if (index < items.length - 1 && bytes > HISTORY_VIEW_PAGE_BYTES) break;
     }
+    if (items.length - split < HISTORY_VIEW_PAGE_ITEMS) split = index;
     if (!safeStarts.has(firstId(items[index]))) continue;
     start = index;
     if (items.length - index >= HISTORY_VIEW_PAGE_ITEMS) break;
   }
-  if (items.length && start === items.length) {
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'History page would split tool context');
-  }
-  return start;
+  return start === items.length ? split : start;
 }
 
 export function createHistoryViewReader<T extends HistoryMessageSource>(deps: HistoryViewReaderDependencies<T>) {
@@ -178,20 +196,29 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let live: T[] = [];
       let scannedRows = 0;
       let scannedBytes = 0;
-      const project = (live: T[]) => {
-        const boundary = exhausted ? 0 : raw.findIndex(isHistoryPageBoundary);
+      const project = (live: T[], split = false) => {
+        const rows = [...raw, ...live];
+        const calls = historyCallIndexes(rows);
+        let boundary = exhausted ? 0 : split ? raw.findIndex(isHistoryPageBoundary) : historyPageBoundary(rows, calls);
         if (boundary < 0) return [];
-        if (!exhausted && raw[boundary].role === 'assistant'
-          && cutsHistoryToolContext([...raw, ...live], boundary)) return [];
+        if (split) {
+          for (let reach = boundary; ; boundary = reach) {
+            for (let index = boundary; index < rows.length; index++) {
+              if (calls[index].subagent >= 0) reach = Math.min(reach, calls[index].subagent);
+            }
+            if (reach === boundary) break;
+          }
+        }
         const context = beforeAnchor?.role === 'assistant' && completesHistoryTurn(beforeAnchor)
           ? beforeAnchor : undefined;
         const projected = projectHistoryView(
-          [...raw.slice(boundary), ...live, ...(context ? [context] : [])],
+          [...rows.slice(boundary), ...(context ? [context] : [])],
           !before && deps.running(sessionId), lazyDetails,
+          new Set(rows.filter((_, index) => index >= boundary && calls[index].subagent < boundary).map((row) => row.id)),
         );
         return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
       };
-      const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', 'History view scan budget exceeded');
+      const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', HISTORY_VIEW_LIMIT_MESSAGES['scan-budget']);
       const liveRows = (stored: readonly T[]) => {
         const ids = new Set(stored.map((row) => row.clientId));
         const live: T[] = [];
@@ -244,7 +271,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         } else if (outlined && !exhausted) {
           if (boundaryRows < HISTORY_VIEW_PAGE_ITEMS + 1) continue;
           projectAll();
-          if (items.length === 0) {
+          if (items.length < HISTORY_VIEW_PAGE_ITEMS) {
             boundaryRows = 0;
             continue;
           }
@@ -258,6 +285,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           || Buffer.byteLength(JSON.stringify(items), 'utf8') + 1024 >= HISTORY_VIEW_PAGE_BYTES) break;
       }
       if (stale) projectAll();
+      if (cut && items.length === 0) items = project(live, true);
       if (cut && items.length === 0) unavailable();
       const safeStarts = historyPageSafeStarts([...raw, ...live]);
       if (outlined) {

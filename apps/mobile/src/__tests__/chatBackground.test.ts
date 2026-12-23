@@ -66,4 +66,18 @@ describe('automatic Android notification delivery', () => {
     await notifications.getDevicePushTokenAsync();
     expect(readAndroidPushAvailability()).toBe('unavailable');
   });
+  it('serializes overlapping chat background writes and waits for them before reading', async () => {
+    let releaseFirstStop!: () => void;
+    native.stop.mockImplementationOnce(() => new Promise<void>(resolve => { releaseFirstStop = resolve; }));
+    const first = writeChatBackgroundMode('off');
+    const second = writeChatBackgroundMode('on');
+    const pendingRead = readChatBackgroundMode();
+    await vi.waitFor(() => {
+      expect(releaseFirstStop).toBeTypeOf('function');
+    });
+    releaseFirstStop();
+    await Promise.all([first, second]);
+    expect(state.stored).toBe('1');
+    expect(await pendingRead).toBe('on');
+  });
 });

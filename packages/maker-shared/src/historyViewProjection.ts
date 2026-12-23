@@ -164,6 +164,7 @@ export function projectHistoryView<T extends HistoryMessageSource>(
   rows: readonly T[],
   streaming: boolean,
   lazyDetails = false,
+  detachedSubagentRows?: ReadonlySet<string>,
 ): HistoryViewItem<T>[] {
   const rowFactsFor = withGeneratedImageFacts(rows);
   if (lazyDetails) {
@@ -184,7 +185,8 @@ export function projectHistoryView<T extends HistoryMessageSource>(
     const visible = rows.filter((row) => {
       const parent = scopes.get(row.id);
       const toolId = row.role === 'tool_use' ? parseMessageToolUse(row).toolUseId : row.toolUseId;
-      if (!parent || (toolId && visibleTools.has(toolId))) return true;
+      if ((!parent && !detachedSubagentRows?.has(row.id)) || (toolId && visibleTools.has(toolId))) return true;
+      if (!parent) return false;
       const bucket = children.get(parent) ?? [];
       bucket.push(row);
       children.set(parent, bucket);

@@ -385,6 +385,80 @@ describe("Pi provider-aware model routing", () => {
     await restored.close();
   });
 
+  describe('cold subscription routing', () => {
+    const model = 'chatgpt/gpt-6.2-sol';
+    function coldAgent(route: 'missing' | 'absent' | 'failed' | 'retained' | 'alias') {
+      return new PiAgent({
+        auth: {
+          getState: async () => ({ authenticated: true }),
+          triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {},
+          getAuthEnv: async () => ({}),
+        },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:9' },
+        binaryPath: path.join(agentHome, 'pi'),
+        logger: noopLogger,
+        resolvePiAgentHome: () => agentHome,
+        capabilityAdditions: { availableModels: [] },
+        resolvePiRuntimeModels: () => [],
+        resolvePiRuntimeModelDescriptor: () => route === 'retained' ? {
+          id: model, displayName: 'Retained', contextWindow: 200_000, efforts: ['low'], defaultEffort: 'low',
+        } : null,
+        resolvePiGatewayModelApi: () => 'openai-responses',
+        resolvePiNativeProviders: async () => {
+          if (route === 'failed') throw new Error('catalog read failed');
+          return {
+            providers: route === 'missing' || route === 'alias' ? [{
+              id: 'openai-codex', sourceProviderId: 'openai', name: 'OpenAI',
+              baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses',
+              models: [{ id: 'native-sol' }],
+              modelIdAliases: route === 'alias' ? { [model]: 'native-sol' } : undefined,
+            }] : [],
+            env: {},
+          };
+        },
+      });
+    }
+
+    function savedTask(resume: boolean) {
+      const resumeSessionId = resume ? path.join(agentHome, 'saved.jsonl') : undefined;
+      if (resumeSessionId) writeFileSync(resumeSessionId, '{"type":"session","id":"saved"}\n');
+      return { workingDir: cwd, model, resumeSessionId, isNewMakerTask: async () => false };
+    }
+
+    it.each([
+      ['missing', undefined, false], ['missing', undefined, true],
+      ['absent', 'openai', false], ['absent', 'openai', true],
+    ] as const)('prompts before spawn for %s (source %s, resume %s)', async (route, providerId, resume) => {
+      await expect(coldAgent(route).startSession({ ...savedTask(resume), providerId }))
+        .rejects.toThrow("Choose a different model for this task.");
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it('keeps the explicit native-source rejection on resume', async () => {
+      await expect(coldAgent('missing').startSession({ ...savedTask(true), providerId: 'openai' }))
+        .rejects.toMatchObject({ message: `Model '${model}' is unavailable in the current Pi catalog.` });
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it('keeps explicit gateway selection separate from an unstored source', async () => {
+      await expect(coldAgent('absent').startSession({ ...savedTask(true), providerId: null }))
+        .rejects.toThrow('[PI_GATEWAY_PROTOCOL_UNAVAILABLE]');
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it.each([
+      ['alias', undefined], ['retained', 'openai'], ['failed', undefined], ['failed', 'openai'],
+    ] as const)('preserves %s routing on resume (source %s)', async (route, providerId) => {
+      const task = { ...savedTask(true), providerId };
+      const handle = await coldAgent(route).startSession(task);
+      expect(captured.requests).toContainEqual({ type: 'switch_session', sessionPath: task.resumeSessionId });
+      expect(captured.initialProvider).toBe(route === 'alias' ? 'openai-codex' : 'cindy');
+      expect(captured.initialModel).toBe(route === 'alias' ? 'native-sol' : model);
+      await handle.close();
+    });
+  });
+
   it('projects the upgraded subscription model into the next Pi launch', async () => {
     const oldModel = 'gpt-6.1-sol';
     const newModel = 'gpt-6.2-sol';
@@ -3474,6 +3548,55 @@ describe("Pi provider-aware model routing", () => {
     expect(routes["gpt-5.5-pro"]).toEqual([
       { provider: "magpie", model: "gpt-5.5-pro", sourceProviderId: "magpie" },
     ]);
+    await handle.close();
+  });
+
+  it("keeps parent-only native auth out of child routes after a live catalog refresh", async () => {
+    const providerId = "google-ai-ultra";
+    const model = "gemini-4-neon";
+    const sessionId = "subagent-refresh-native-auth";
+    const authFile = path.join(agentHome, "profile-auth.json");
+    writeFileSync(authFile, "{}", { mode: 0o600 });
+    const gatewayModel: ModelDescriptor = {
+      id: "new-gateway-model",
+      displayName: "New Gateway Model",
+      contextWindow: 200_000,
+      efforts: [],
+      defaultEffort: null,
+    };
+    const deps = byomDeps(async () => ({
+      providers: [{
+        id: providerId,
+        name: "Native fixture",
+        baseUrl: "http://native.test",
+        nativeAuth: { file: authFile, assertCurrent: () => {}, persistSessionAuth: () => {} },
+        inheritModels: true,
+        models: [{ id: model, contextWindow: 200_000 }],
+      }],
+      env: {},
+    }), []);
+    let gatewayModels: ModelDescriptor[] = [];
+    deps.resolvePiRuntimeModels = () => gatewayModels;
+    deps.isNativeProviderSourceConnected = () => true;
+    captured.requestHandler = async (command) => ({
+      success: true,
+      data: command.type === "get_available_models"
+        ? { models: [{ provider: providerId, id: model, contextWindow: 200_000 }] }
+        : command.type === "get_state"
+          ? { sessionFile: "/mock/s.jsonl", model: { contextWindow: 200_000 } }
+          : {},
+    });
+    const handle = await new PiAgent(deps).startSession({ sessionId, workingDir: cwd, model, providerId });
+    const readRoutes = (): Record<string, Array<{ provider: string; model: string }>> =>
+      JSON.parse(readFileSync(runtimeFileOf("subagent", sessionId), "utf8")).modelRoutes;
+
+    expect(readRoutes()[model]).toBeUndefined();
+    gatewayModels = [gatewayModel];
+    expect(await handle.previewModelSwitch?.(model, { providerId })).toMatchObject({ action: "refresh" });
+    await handle.setModel!(model, { providerId });
+    const routes = readRoutes();
+    expect(routes[gatewayModel.id]).toEqual([{ provider: "cindy", model: gatewayModel.id }]);
+    expect(routes[model]).toBeUndefined();
     await handle.close();
   });
 

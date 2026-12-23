@@ -126,7 +126,17 @@ export function taskMoveBannerKind(
   if (session.taskMove?.state === 'moved' || move?.stage === 'complete') return 'moved';
   if (move?.waitingForTurn && move.stage === 'preparing') return 'waiting';
   if (move?.running) return 'moving';
-  if (move?.stage === 'transferring') return 'confirming';
+  if (move?.stage === 'transferring') {
+    if (
+      !move.confirming &&
+      (move.error === 'MIGRATION_PEER_REJECTED' ||
+        move.error === 'MIGRATION_NO_SPACE' ||
+        move.error === 'MIGRATION_RELAY_BLOCKED' ||
+        move.error === 'MIGRATION_UNSUPPORTED')
+    )
+      return 'interrupted';
+    return 'confirming';
+  }
   if (move?.stage === 'preparing') return 'interrupted';
   if (session.taskMove?.state === 'moving') return 'moving';
   if (move?.stage === 'cancelled' && move.error) return 'failed';

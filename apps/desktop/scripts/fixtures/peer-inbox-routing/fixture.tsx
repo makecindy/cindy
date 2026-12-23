@@ -6,6 +6,7 @@ import {
   type PeerInboxAction,
   type PeerInboxSnapshot,
 } from '@/../shared/peerInbox';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { PeerInboxFeatureLayout } from '@/features/peer-inbox/PeerInboxFeatureLayout';
 import { mountPage } from '../../ui-page/harness';
 
@@ -100,6 +101,7 @@ function resetState() {
 function PeerInboxFixture({ scenario }: { scenario: string }) {
   const [ready, setReady] = useState(false);
   useEffect(() => {
+    setDataOwnerGeneration('me', 1);
     resetState();
     setReady(true);
   }, [scenario]);
@@ -143,7 +145,11 @@ void mountPage({
           ...snapshotState,
           messages: snapshotState.messages.map(item => (
             item.id === action.messageId
-              ? { ...item, ...(action.here ? { routeDeviceId: 'device-studio' } : {}) }
+              ? {
+                  ...item,
+                  requestedAt: '2026-12-21T08:13:00.000Z',
+                  ...(action.here ? { routeDeviceId: 'device-studio' } : {}),
+                }
               : item
           )),
         };
