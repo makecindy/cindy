@@ -279,6 +279,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
   let attempt = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retryAttempt = 0;
+  let lastWarning: { fingerprint: string; code: string } | null = null;
   let lastFailedFingerprint: string | null = null;
   let inboundHandler: ((peer: string, raw: unknown, relayId: string, generation: number) => Promise<unknown>) | null = null;
   const routeListeners = new Set<(event: TaskCopyPrivateRelayRouteEvent) => void>();
@@ -632,6 +633,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
         if (isOfficialAddress(baseUrl)) throw new Error('PRIVATE_RELAY_OFFICIAL_ADDRESS');
         const agentNetClient = new AgentNetClient(baseUrl, validated.identity, validated.certificate, validated.rootPublicKey,
           undefined, {
+            ownerPinnedHttp: true,
             fetch: ports.runtime.fetch,
             createWebSocket: ports.runtime.createWebSocket as unknown as AgentNetClientTransport['createWebSocket'],
             now,
@@ -782,6 +784,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
       clearRetry();
       retryAttempt = 0;
       lastFailedFingerprint = null;
+      lastWarning = null;
       closeCurrent(!ports.current() || (connection !== null && connection.ownerId !== ownerId) ? 'owner'
         : ports.delegatedToDaemon() ? 'delegated'
           : ports.isHeld() ? 'held'
@@ -796,6 +799,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
       clearRetry();
       retryAttempt = 0;
       lastFailedFingerprint = null;
+      lastWarning = null;
       closeCurrent('config');
       return;
     }
@@ -807,6 +811,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
       connectingFingerprint = null;
       clearRetry();
       lastFailedFingerprint = null;
+      lastWarning = null;
       closeCurrent('config');
       return;
     }
@@ -859,9 +864,15 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
       if (token !== attempt || connection !== next) throw new Error('PRIVATE_RELAY_CONNECTION_SUPERSEDED');
       retryAttempt = 0;
       lastFailedFingerprint = null;
+      lastWarning = null;
       clearRetry();
     })().catch((error) => {
-      ports.log.warn('private relay channel unavailable', errorCode(error));
+      if (stopped || token !== attempt) return;
+      const code = errorCode(error);
+      if (lastWarning?.fingerprint !== fingerprint || lastWarning.code !== code) {
+        lastWarning = { fingerprint, code };
+        ports.log.warn('private relay channel unavailable', code);
+      }
       if (connection && connection.generation === generation) {
         const failed = connection;
         connection = null;
@@ -893,6 +904,7 @@ export function createHostTaskCopyPrivateRelayManager(ports: TaskCopyPrivateRela
       clearRetry();
       retryAttempt = 0;
       lastFailedFingerprint = null;
+      lastWarning = null;
       closeCurrent(reason);
     },
     onRouteEvent(listener: (event: TaskCopyPrivateRelayRouteEvent) => void): () => void {

@@ -30,7 +30,7 @@ import type { ProfileHold } from '../agent/profile-hold.js';
 import {
   TaskCopyPeerDiscardError, TaskCopyPeerUploadError, createHostDeviceLink, type HostDeviceLinkPorts,
 } from '../device-link.ts';
-import { schedulePrivateRelayExpiry } from './taskCopyPrivateRelayChannelCore.ts';
+import { createHostTaskCopyPrivateRelayManager, schedulePrivateRelayExpiry } from './taskCopyPrivateRelayChannelCore.ts';
 import { evaluateTaskCopyPeerAttachmentPolicy } from './taskCopyPeerAttachmentCore.ts';
 
 const sha256Hex = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
@@ -1674,4 +1674,40 @@ test('the private relay channel accepts only task-copy FILE_PEER_CHANNEL request
   assert.equal(taskCaps.ok, true);
   assert.equal(taskCaps.ok === true ? (taskCaps.result as { purpose?: unknown })?.purpose : null, 'task-copy');
   assert.equal(countOfficialAttachmentFrames(env.relay.frames), 0);
+});
+
+test('validated LAN relay reaches HTTP transport and repeat failures log once per state', async t => {
+  const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'private-lan-'));
+  t.after(() => fs.rm(profileDir, { recursive: true, force: true }));
+  const owner = 'owner-lan';
+  const network = await startPrivateRelayNetwork(t, owner, 'device-beta');
+  const secrets = new Map<string, string>();
+  const active = {
+    relayId: network.relayId, name: 'LAN', baseUrl: 'http://192.168.1.20:47820',
+    role: 'owner', origin: 'server', deviceId: 'device-alpha', ownerPublicKey: network.rootPublicKey,
+  };
+  const valid = privateRelaySecretJson(network.ownerIdentity, network.ownerCertificate, network.rootPublicKey);
+  await writePrivateRelayState(profileDir, owner, active, secrets, valid);
+  secrets.clear();
+  const reads = { count: 0 };
+  const warnings: unknown[][] = [];
+  const urls: string[] = [];
+  const manager = createHostTaskCopyPrivateRelayManager({
+    profileDir, current: () => true, ownerId: () => owner, selfDeviceId: () => active.deviceId,
+    remoteControlEnabled: () => true, canRegister: () => true, isHeld: () => false,
+    delegatedToDaemon: () => false, appVersion: () => '1.0.0', deviceName: () => 'LAN',
+    log: { debug() {}, info() {}, warn(...args) { warnings.push(args); }, error() {} },
+    runtime: {
+      ...privateRelayRuntime(secrets, { reads }),
+      async fetch(input) { urls.push(String(input)); throw new Error('unreachable'); },
+      async createWebSocket(url) { urls.push(url); throw new Error('unreachable'); },
+    },
+  });
+  t.after(() => manager.stop());
+  manager.sync();
+  await until(() => reads.count >= 2, 5000);
+  assert.deepEqual(warnings, [['private relay channel unavailable', 'PRIVATE_RELAY_SECRET_MISSING']]);
+  secrets.set(active.relayId, valid);
+  await until(() => urls.length > 0, 6000);
+  assert.equal(new URL(urls[0]).host, '192.168.1.20:47820');
 });
