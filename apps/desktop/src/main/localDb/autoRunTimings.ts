@@ -1,7 +1,7 @@
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import type { AutoRunTiming } from '@cindy/maker-shared/live-task-priority';
 import type { DbClient } from './client/DbClient.js';
-import { latestUnresolvedFailureId } from '../scheduler-host/scheduleUnread.js';
+import { failureRecoveredSql, latestUnresolvedFailureId, quietPrecheckFailureSql } from '../scheduler-host/scheduleUnread.js';
 import { schedules } from './schema.js';
 
 export async function queryAutoRunTimings(
@@ -15,6 +15,10 @@ export async function queryAutoRunTimings(
       eq(schedules.status, 'active'),
       eq(schedules.manual, false),
       sql`${latestUnresolvedFailureId(schedules.targetSessionId)} IS NULL`,
+      sql`NOT EXISTS (SELECT 1 FROM schedule_runs AS failed
+        WHERE failed.schedule_id = ${schedules.id} AND failed.status IN ('failed', 'interrupted')
+          AND NOT ${quietPrecheckFailureSql('failed')}
+          AND NOT ${failureRecoveredSql('failed')})`,
       sessionId ? eq(schedules.targetSessionId, sessionId) : isNotNull(schedules.targetSessionId),
     ));
   const timings = new Map<string, AutoRunTiming[]>();

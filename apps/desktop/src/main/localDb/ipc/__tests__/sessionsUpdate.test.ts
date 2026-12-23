@@ -3630,7 +3630,7 @@ it('reads the next automatic run of a task unless its last turn explicitly notif
 });
 
 it('counts an unread teammate main conversation without counting its channel result', async () => {
-  h.sqlite!.exec('CREATE TABLE schedules (status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
+  h.sqlite!.exec('CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
   h.sqlite!.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT)');
   const dir = '/cindy-test/owners/owner/bots/teammate/workspace';
   const insert = h.sqlite!.prepare(
