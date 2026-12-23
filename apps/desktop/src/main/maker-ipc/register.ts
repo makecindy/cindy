@@ -1726,8 +1726,11 @@ import { createScheduledSessionBootstrap, type ScheduledSessionBootstrap } from 
 import {
   createImSessionBootstrap,
   runProviderGroupBeforeSend,
+  startImSessionFromHolder,
   type ImSessionBootstrap,
 } from './imSessionBootstrap.js';
+import { prepareImFreshStart } from './imFreshStartPreparation.js';
+import { enterImBootstrapSession } from './imStartupDiagnostics.js';
 import {
   hydrateProviderIdBeforeSessionStart as restoreProviderIdBeforeSessionStart,
   persistAndHydrateSessionProvider,
@@ -6624,8 +6627,7 @@ export function updateImQueuedWorkingDir(sessionId: string, directory: string): 
 }
 
 export function bootstrapImSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void): ReturnType<Maker['createSession']> {
-  if (!imSessionBootstrapHolder) throw new Error('IM session startup is not initialized');
-  return imSessionBootstrapHolder(options, signal, assertOwner);
+  return startImSessionFromHolder(imSessionBootstrapHolder, options, signal, assertOwner);
 }
 
 function withModelGroupStartSettlement(record: (sessionId: string, clientId: string) => void) {
@@ -11427,6 +11429,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
   }> {
+    enterImBootstrapSession();
     let session: Awaited<ReturnType<typeof maker.createSession>> | undefined;
     let insertedSession: Session | undefined;
     const creationObserver = {
@@ -14841,35 +14844,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return resolvedSelection;
   };
   scheduledSessionBootstrapHolder = createScheduledSessionBootstrap((options, assertAccess, inheritDesktopPrompt) =>
-    bootstrapSession(options as MakerSessionCreateOpts, assertAccess, false, undefined, inheritDesktopPrompt), async (options, assertAccess) => {
-      if (!options.id || options.resumeSessionId || maker.getSession(options.id)) return false;
-      assertAccess();
-      const existing = await getSessionRowSnapshotStrict(options.id);
-      assertAccess();
-      if (existing) {
-        const moved = await prepareUnhealthySessionForSend(options.id);
-        if (moved) {
-          const recovered = await getSessionRowSnapshotStrict(options.id);
-          assertAccess();
-          if (!recovered) throw new Error('The task route changed');
-          options.providerId = recovered.providerId;
-        }
-        return moved;
-      }
-      const row = { status: 'active', title: null, userSendAt: null, workingDir: options.workingDir ?? null,
-        workspaceKind: null, providerId: options.providerId ?? null,
-        agentKind: options.agentKind, model: options.model, sdkSessionId: null,
-        agentDeviceId: options.agentDeviceId, remoteHostId: options.remoteHostId };
-      const deps = {
-        readSession: async () => row, isRunning: () => false, invokeRemote: remoteBackgroundInvoke,
-        rebuild: async (_id: string, assertCurrent: () => void) => { assertAccess(); assertCurrent(); },
-        moveRoute: async (_id: string, providerId: string, assertCurrent: () => void) => {
-          assertAccess(); assertCurrent(); row.providerId = providerId; options.providerId = providerId;
-        },
-      };
-      return await prepareSubscriptionAccountForSend(options.id, deps)
-        || await prepareSubscriptionAccountFailover(options.id, deps);
-    });
+    bootstrapSession(options as MakerSessionCreateOpts, assertAccess, false, undefined, inheritDesktopPrompt),
+  (options, assertAccess) => prepareImFreshStart(options, assertAccess, {
+    hasLiveSession: (sessionId) => maker.getSession(sessionId),
+    getSessionRowSnapshotStrict,
+    prepareUnhealthySessionForSend,
+    remoteBackgroundInvoke,
+    prepareSubscriptionAccountForSend,
+    prepareSubscriptionAccountFailover,
+  }));
   imSessionBootstrapHolder = createImSessionBootstrap({
     getLiveSession: sessionId => maker.getSession(sessionId),
     wireLiveSession: session => wireSessionToIpc(session),

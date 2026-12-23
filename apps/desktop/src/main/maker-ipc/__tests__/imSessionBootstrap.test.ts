@@ -4,8 +4,12 @@ vi.mock('electron', () => ({
   app: { getPath: (name: string) => `/tmp/cindy-im-bootstrap-${name}` },
 }));
 
+const log = vi.hoisted(() => ({
+  info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(),
+}));
+
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  createLogger: () => log,
 }));
 
 vi.mock('../../maker-host/override-settings-file.js', () => ({
@@ -19,6 +23,7 @@ import { commitActiveAppSession } from '../../appSessionState.js';
 import {
   activateImAccountBoundary,
   deactivateImAccountBoundary,
+  ImAccountScopeClosedError,
   isImAccountScopeClosedError,
 } from '../../im/accountBoundary.js';
 import { ProviderGroupMemberBlockedError } from '../../provider-group/service.js';
@@ -27,7 +32,11 @@ import {
   captureImSessionOwnerGuard,
   createImSessionBootstrap,
   runProviderGroupBeforeSend,
+  startImSessionFromHolder,
+  type ImSessionBootstrap,
 } from '../imSessionBootstrap.js';
+import { prepareImFreshStart, type ImFreshStartPreparationDeps } from '../imFreshStartPreparation.js';
+import { enterImBootstrapSession } from '../imStartupDiagnostics.js';
 
 type LiveSession = NonNullable<ReturnType<Parameters<typeof createImSessionBootstrap>[0]['getLiveSession']>>;
 type CreateOpts = Parameters<ScheduledSessionStarter>[0];
@@ -56,8 +65,56 @@ function makeCreateOpts(overrides: Partial<CreateOpts> = {}): CreateOpts {
   } as CreateOpts;
 }
 
+type StartupEvent = {
+  kind: string;
+  sessionId?: string;
+  stage: string;
+  outcome: 'success' | 'failure' | 'cancelled';
+  at: number;
+  errorCode?: string;
+};
+
+function startupEvents(): StartupEvent[] {
+  const events: StartupEvent[] = [];
+  for (const call of log.info.mock.calls) {
+    const line = call[0];
+    if (typeof line !== 'string' || !line.startsWith('im-session-startup ')) continue;
+    events.push(JSON.parse(line.slice('im-session-startup '.length)) as StartupEvent);
+  }
+  return events;
+}
+
+function makeFreshStartDeps(
+  overrides: Partial<ImFreshStartPreparationDeps> = {},
+): ImFreshStartPreparationDeps {
+  return {
+    hasLiveSession: () => undefined,
+    getSessionRowSnapshotStrict: async () => null,
+    prepareUnhealthySessionForSend: async () => false,
+    remoteBackgroundInvoke: vi.fn() as unknown as ImFreshStartPreparationDeps['remoteBackgroundInvoke'],
+    prepareSubscriptionAccountForSend: async () => false,
+    prepareSubscriptionAccountFailover: async () => false,
+    ...overrides,
+  };
+}
+
+function expectSanitizedEvents(events: StartupEvent[], rawSessionId: string): void {
+  const serialized = JSON.stringify(events);
+  expect(serialized).not.toContain(rawSessionId);
+  expect(serialized).not.toContain('PRIVATE_EXCEPTION');
+  expect(serialized).not.toContain('account-alice');
+  expect(serialized).not.toContain('user-ou-private');
+  expect(serialized).not.toContain('custom-model');
+  for (const event of events) {
+    expect(event.kind).toBe('im-session-startup');
+    expect(event.sessionId).toMatch(/^session:[a-f0-9]{12}$/);
+    expect(Number.isFinite(event.at)).toBe(true);
+  }
+}
+
 describe('createImSessionBootstrap', () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     commitActiveAppSession('cloud', 'owner-a');
     deactivateImAccountBoundary();
     activateImAccountBoundary();
@@ -196,6 +253,261 @@ describe('createImSessionBootstrap', () => {
       caught = error;
     }
     expect(isImAccountScopeClosedError(caught)).toBe(true);
+  });
+});
+
+describe('IM startup diagnostics', () => {
+  const rawSessionId = 'feishu_bot-secret_user-ou-private_account-alice';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    commitActiveAppSession('cloud', 'owner-a');
+    deactivateImAccountBoundary();
+    activateImAccountBoundary();
+  });
+
+  function makePrivateChatBootstrap(
+    starter: ScheduledSessionStarter,
+    prepareOverrides: Partial<ImFreshStartPreparationDeps> = {},
+  ): ImSessionBootstrap {
+    const scheduled = createScheduledSessionBootstrap(
+      starter,
+      (options, assertAccess) => prepareImFreshStart(options, assertAccess, makeFreshStartDeps(prepareOverrides)),
+    );
+    return createImSessionBootstrap({
+      getLiveSession: () => undefined,
+      wireLiveSession: vi.fn(),
+      bootstrap: scheduled,
+    });
+  }
+
+  it('records ordered success stages for a new private chat task with hashed session id', async () => {
+    const started = makeLiveSession(rawSessionId);
+    const starter = vi.fn<ScheduledSessionStarter>(async (_options, assertAccess) => {
+      enterImBootstrapSession();
+      assertAccess();
+      return { session: started };
+    });
+    const startImSession = makePrivateChatBootstrap(starter);
+
+    const session = await startImSessionFromHolder(
+      startImSession,
+      makeCreateOpts({ id: rawSessionId, model: 'custom-model', providerId: 'custom-provider', resumeSessionId: undefined }),
+      undefined,
+      () => {},
+    );
+
+    expect(session).toBe(started);
+    const events = startupEvents();
+    expect(events.map(event => [event.stage, event.outcome])).toEqual([
+      ['im.bootstrap.init', 'success'],
+      ['im.bootstrap.guard', 'success'],
+      ['im.bootstrap.snapshot', 'success'],
+      ['im.bootstrap.account-precheck', 'success'],
+      ['im.bootstrap.prepare', 'success'],
+      ['im.bootstrap.session-entry', 'success'],
+      ['im.bootstrap.start-session', 'success'],
+    ]);
+    expectSanitizedEvents(events, rawSessionId);
+  });
+
+  it('records active reuse without preparing or starting a new bootstrap', async () => {
+    const live = makeLiveSession(rawSessionId);
+    const wireLiveSession = vi.fn();
+    const bootstrap = vi.fn();
+    const startImSession = createImSessionBootstrap({
+      getLiveSession: id => (id === rawSessionId ? live : undefined),
+      wireLiveSession,
+      bootstrap,
+    });
+
+    const session = await startImSessionFromHolder(
+      startImSession,
+      makeCreateOpts({ id: rawSessionId, model: 'custom-model', providerId: 'custom-provider', resumeSessionId: undefined }),
+      undefined,
+      () => {},
+    );
+
+    expect(session).toBe(live);
+    expect(wireLiveSession).toHaveBeenCalledWith(live);
+    expect(bootstrap).not.toHaveBeenCalled();
+    const events = startupEvents();
+    expect(events.map(event => [event.stage, event.outcome])).toEqual([
+      ['im.bootstrap.init', 'success'],
+      ['im.bootstrap.guard', 'success'],
+      ['im.bootstrap.active-reuse', 'success'],
+    ]);
+    expectSanitizedEvents(events, rawSessionId);
+  });
+
+  it('records the init stage when IM session startup is not initialized and rethrows the original error', () => {
+    let caught: unknown;
+    try {
+      startImSessionFromHolder(null, makeCreateOpts({ id: rawSessionId, model: 'custom-model', resumeSessionId: undefined }));
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe('IM session startup is not initialized');
+    const events = startupEvents();
+    expect(events).toEqual([
+      expect.objectContaining({
+        stage: 'im.bootstrap.init',
+        outcome: 'failure',
+        errorCode: 'PRECONDITION_FAILED',
+        at: expect.any(Number),
+      }),
+    ]);
+    expectSanitizedEvents(events, rawSessionId);
+  });
+
+  it('records the snapshot stage when the strict snapshot throws without leaking the original error', async () => {
+    const secretError = new Error(
+      'PRIVATE_EXCEPTION snapshot body raw-session-id account-alice user-ou-private',
+    );
+    const startImSession = makePrivateChatBootstrap(
+      vi.fn<ScheduledSessionStarter>(async () => ({ session: makeLiveSession('never') })),
+      { getSessionRowSnapshotStrict: async () => { throw secretError; } },
+    );
+
+    await expect(startImSessionFromHolder(
+      startImSession,
+      makeCreateOpts({ id: rawSessionId, model: 'custom-model', resumeSessionId: undefined }),
+      undefined,
+      () => {},
+    )).rejects.toBe(secretError);
+
+    const events = startupEvents();
+    const firstFailure = events.find(event => event.outcome === 'failure');
+    expect(firstFailure).toEqual(expect.objectContaining({
+      stage: 'im.bootstrap.snapshot',
+      outcome: 'failure',
+      errorCode: 'unknown_startup_failure',
+      at: expect.any(Number),
+    }));
+    expectSanitizedEvents(events, rawSessionId);
+    expect(JSON.stringify(log.info.mock.calls)).not.toContain('PRIVATE_EXCEPTION');
+  });
+
+  it('records the account precheck stage when the new account precheck throws', async () => {
+    const secretError = new Error(
+      'PRIVATE_EXCEPTION precheck body raw-session-id account-alice user-ou-private',
+    );
+    const startImSession = makePrivateChatBootstrap(
+      vi.fn<ScheduledSessionStarter>(async () => ({ session: makeLiveSession('never') })),
+      { prepareSubscriptionAccountForSend: async () => { throw secretError; } },
+    );
+
+    await expect(startImSessionFromHolder(
+      startImSession,
+      makeCreateOpts({ id: rawSessionId, model: 'custom-model', resumeSessionId: undefined }),
+      undefined,
+      () => {},
+    )).rejects.toBe(secretError);
+
+    const events = startupEvents();
+    const firstFailure = events.find(event => event.outcome === 'failure');
+    expect(firstFailure).toEqual(expect.objectContaining({
+      stage: 'im.bootstrap.account-precheck',
+      outcome: 'failure',
+      errorCode: 'unknown_startup_failure',
+      at: expect.any(Number),
+    }));
+    expectSanitizedEvents(events, rawSessionId);
+    expect(JSON.stringify(log.info.mock.calls)).not.toContain('PRIVATE_EXCEPTION');
+  });
+
+  it('records the startup stage and allowed error code when session bootstrap throws', async () => {
+    const secretError = Object.assign(
+      new Error('PRIVATE_EXCEPTION start body raw-session-id account-alice user-ou-private'),
+      { code: 'SESSION_CLOSING' },
+    );
+    const starter = vi.fn<ScheduledSessionStarter>(async () => {
+      enterImBootstrapSession();
+      throw secretError;
+    });
+    const startImSession = makePrivateChatBootstrap(starter);
+
+    await expect(startImSessionFromHolder(
+      startImSession,
+      makeCreateOpts({ id: rawSessionId, model: 'custom-model', resumeSessionId: undefined }),
+      undefined,
+      () => {},
+    )).rejects.toBe(secretError);
+
+    const events = startupEvents();
+    const firstFailure = events.find(event => event.outcome === 'failure');
+    expect(firstFailure).toEqual(expect.objectContaining({
+      stage: 'im.bootstrap.start-session',
+      outcome: 'failure',
+      errorCode: 'SESSION_CLOSING',
+      at: expect.any(Number),
+    }));
+    expect(events.some(event => event.stage === 'im.bootstrap.session-entry' && event.outcome === 'success')).toBe(true);
+    expectSanitizedEvents(events, rawSessionId);
+    expect(JSON.stringify(log.info.mock.calls)).not.toContain('PRIVATE_EXCEPTION');
+  });
+
+  it('does not emit IM startup diagnostics for the non-IM scheduled bootstrap path', async () => {
+    const started = makeLiveSession('scheduled-session');
+    const starter = vi.fn<ScheduledSessionStarter>(async (_options, assertAccess) => {
+      assertAccess();
+      return { session: started };
+    });
+    const scheduled = createScheduledSessionBootstrap(
+      starter,
+      (options, assertAccess) => prepareImFreshStart(options, assertAccess, makeFreshStartDeps()),
+    );
+
+    const session = await scheduled(
+      makeCreateOpts({ id: 'scheduled-session', resumeSessionId: undefined }),
+      undefined,
+      () => {},
+    );
+
+    expect(session).toBe(started);
+    expect(starter).toHaveBeenCalledOnce();
+    expect(startupEvents()).toEqual([]);
+  });
+
+  it('keeps cancellation and ownership failures unchanged while recording fixed stages', async () => {
+    const startImSession = makePrivateChatBootstrap(
+      vi.fn<ScheduledSessionStarter>(async () => ({ session: makeLiveSession('never') })),
+    );
+    const controller = new AbortController();
+    const cancelReason = new Error('PRIVATE_EXCEPTION cancelled raw-session-id account-alice');
+    controller.abort(cancelReason);
+
+    await expect(startImSession(
+      makeCreateOpts({ id: rawSessionId, resumeSessionId: undefined }),
+      controller.signal,
+      () => {},
+    )).rejects.toBe(cancelReason);
+    expect(startupEvents()).toEqual([
+      expect.objectContaining({ stage: 'im.bootstrap.guard', outcome: 'cancelled' }),
+    ]);
+
+    log.info.mockClear();
+    const startWithOwner = createImSessionBootstrap({
+      getLiveSession: () => undefined,
+      wireLiveSession: vi.fn(),
+      bootstrap: createScheduledSessionBootstrap(async () => ({ session: makeLiveSession('never') })),
+    });
+    const guard = vi.fn(() => {
+      throw new ImAccountScopeClosedError();
+    });
+    await expect(startWithOwner(makeCreateOpts({ id: rawSessionId, resumeSessionId: undefined }), undefined, guard))
+      .rejects.toThrow(ImAccountScopeClosedError);
+    const events = startupEvents();
+    expect(events).toEqual([
+      expect.objectContaining({
+        stage: 'im.bootstrap.guard',
+        outcome: 'failure',
+        errorCode: 'IM_ACCOUNT_SCOPE_CLOSED',
+      }),
+    ]);
+    expectSanitizedEvents(events, rawSessionId);
   });
 });
 
