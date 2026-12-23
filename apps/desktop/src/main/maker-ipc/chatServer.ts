@@ -831,10 +831,16 @@ function createChatServer(
       const activeJoined = new Set<string>();
       const dissolvedRooms = new Set<string>();
       const includeHidden = supportsListRemoval;
+      const cursors = new Set<string>();
       let after: string | undefined;
       do {
         const page = await readChatRooms(requestFn, after, includeHidden);
         if (!current()) return;
+        const next = page.length === 100 ? page.at(-1)?.id : undefined;
+        if (next) {
+          if (cursors.has(next)) return;
+          cursors.add(next);
+        }
         for (const room of page) {
           if (room.dissolved_at) {
             dissolvedRooms.add(room.id);
@@ -842,8 +848,6 @@ function createChatServer(
             activeJoined.add(room.id);
           }
         }
-        const next = page.length === 100 ? page.at(-1)?.id : undefined;
-        if (next && after && next === after) return;
         after = next;
       } while (after);
       if (!current()) return;

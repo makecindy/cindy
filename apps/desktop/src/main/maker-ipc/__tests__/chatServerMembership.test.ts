@@ -8,6 +8,13 @@ vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ 
 vi.mock('../chatInviteShares.js', () => ({ chatInviteShareBase: () => 'https://share.example',
   createChatInviteShare: async () => 'https://share.example/chat-invite/test', notifyChatInviteRevoked: vi.fn(), resolveChatInviteShare: vi.fn() }));
 vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ canDisplay: () => false, read: () => null, save: vi.fn(), forget: vi.fn(), flush: vi.fn(), dispose: vi.fn() }) }));
+const forgetThreadIndex = vi.hoisted(() => vi.fn());
+vi.mock('../chatThreadIndexCache.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../chatThreadIndexCache.js')>(),
+  createChatThreadIndexCache: () => ({
+    peek: () => undefined, load: async () => null, save: vi.fn(), forget: forgetThreadIndex, flush: vi.fn(), dispose: vi.fn(),
+  }),
+}));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
 vi.mock('node:fs', async (importOriginal) => {
@@ -615,6 +622,31 @@ describe('Chat Server membership notices', () => {
     };
     const first = listedRooms(0, 100);
     const second = listedRooms(100, 100);
+
+    it('stops a cyclic reconnect before cleanup and reconciles again on actor reset', async () => {
+      const pages = [first, second, first];
+      servePages(() => pages.shift() ?? []);
+      await vi.advanceTimersByTimeAsync(2000);
+      const socket = fixture.sockets[0]!;
+      Object.defineProperty(socket, 'readyState', { value: 1 });
+      const list = '/conversations?limit=100&includeHidden=true';
+      const requests = [list, `${list}&after=${first[99]!.id}`, `${list}&after=${second[99]!.id}`];
+
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listRequests()).toEqual(requests);
+      expect(forgetThreadIndex).not.toHaveBeenCalled();
+      expect(archiveGroupLanes).not.toHaveBeenCalled();
+
+      const third = listedRooms(200, 100);
+      pages.push(first, second, third, [first[99]!]);
+      socket.emit('message', JSON.stringify({ type: 'scope_error', scope: `actor:${selfId}`, error: { code: 'RESET_REQUIRED', details: { head: '42' } } }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listRequests()).toEqual([...requests, ...requests, `${list}&after=${third[99]!.id}`]);
+      expect(forgetThreadIndex).toHaveBeenCalledWith(missingRoomId);
+      expect(archiveGroupLanes).toHaveBeenCalledWith(missingRoomId, expect.any(Function));
+      expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `actor:${selfId}`, after: '42' }));
+    });
 
     it.each([
       { name: 'the same full page', pages: [first], requests: 2 },
