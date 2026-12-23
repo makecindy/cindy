@@ -800,8 +800,8 @@ const releaseService = () => {
 };
 process.once('exit', releaseService);
 const layout = hostRuntimeLayout();
-const chromiumExecutable = resolveHostChromiumExecutable(layout.packaged, layout.chromiumExecutable);
-const probeChromium = createHostChromiumProbe({ executablePath: chromiumExecutable, release: layout.chromiumInventory });
+let chromiumExecutable: string | null = null;
+let probeChromium: ReturnType<typeof createHostChromiumProbe> | undefined;
 let chromiumReadiness: HostChromiumReadiness | undefined;
 
 interface RuntimeState {
@@ -2011,6 +2011,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
   });
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
+  if (!probeChromium) {
+    chromiumExecutable = await resolveHostChromiumExecutable(layout.packaged, layout.chromiumExecutable);
+    probeChromium = createHostChromiumProbe({ executablePath: chromiumExecutable, release: layout.chromiumInventory });
+  }
   chromiumReadiness = await probeChromium();
   plugins = await createHostPluginRuntime({ maintenance, profileDir: dataDir, ownerId, manager: pluginManager, credentials,
     oneshotText: createHostPluginOneshotTextPorts({ graph: () => agentGraph, modelAccess: () => modelAccess,

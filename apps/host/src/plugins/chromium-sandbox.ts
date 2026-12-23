@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chromium, type Browser, type BrowserContext, type Page, type JSHandle } from 'playwright-core';
+import type { Browser, BrowserContext, Page, JSHandle } from 'playwright-core';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
@@ -77,9 +77,9 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
   function browser() {
     if (closed) return Promise.reject(new Error('PLUGIN_RUNTIME_STOPPED'));
     if (!browserPromise) {
-      const pending = chromium.launch({
+      const pending = import('playwright-core').then(({ chromium }) => chromium.launch({
         headless: true, chromiumSandbox: true, executablePath: ports.executablePath,
-      }).then(instance => ({ instance, browserId: randomUUID() }));
+      })).then(instance => ({ instance, browserId: randomUUID() }));
       browserPromise = pending;
       void pending.then(({ instance, browserId }) => {
         instance.once('disconnected', () => {

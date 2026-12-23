@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { transform } from 'esbuild';
-import { asciiHostEntry, hostAsciiOptions } from '../scripts/host-package-ascii.ts';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build, transform } from 'esbuild';
+import { asciiHostEntry, hostAsciiOptions, hostEntryOptions, writeHostEntry } from '../scripts/host-package-ascii.ts';
 
 test('Host preserves tagged raw text with invalid escapes and original notices', async () => {
   const source = 'String.raw' + '`中文\\xZ`';
@@ -30,4 +34,21 @@ test('Host rejects unexpected high bytes and avoids expanding dense chunks', () 
   assert.throws(() => asciiHostEntry('const 变量 = 1;'), /Unexpected non-ASCII/);
   const dense = '/中文中文中文/';
   assert.equal(asciiHostEntry(dense).code, dense);
+});
+
+test('Host release keeps its launcher and loads the encoded feature chunk on demand', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'host-entry-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(path.join(dir, 'main.ts'), "export const load = () => import('./feature.js');");
+  await writeFile(path.join(dir, 'feature.ts'), "export const text = /中文/u.test('中文') && require('node:path').basename('a/b');");
+  const { outputFiles } = await build({
+    ...hostEntryOptions, absWorkingDir: dir, platform: 'node', target: 'node22',
+    bundle: true, entryPoints: ['main.ts'], outdir: dir,
+  });
+  await writeHostEntry(outputFiles);
+  const entry = path.join(dir, 'host.mjs');
+  assert.match(await readFile(entry, 'utf8'), /import\("\.\/host-part-[\w-]+\.mjs"\)/);
+  for (const file of outputFiles) assert.doesNotMatch(await readFile(file.path, 'utf8'), /[^\x00-\x7f]/);
+  const { load } = await import(pathToFileURL(entry).href);
+  assert.equal((await load()).text, 'b');
 });

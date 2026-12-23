@@ -39,6 +39,9 @@ test('qualification binds every packaged probe before admitting a Host', async t
   const source = inputs.join('\n');
   const fixture = instrumentHost(source);
   assert.match(fixture,/options=\{\.\.\.options,codec:/);
+  const rename = (name: string) => source.replace(/createCredentialStore\(options\b/, 'createCredentialStore(' + name);
+  assert.match(instrumentHost(rename('options2')), /options2=\{\.\.\.options2,codec:/);
+  assert.throws(() => instrumentHost(rename('other')), assert.AssertionError);
   assert.doesNotMatch(fixture,/await readClaudeCliLoginStatusBySpawn\(|await launch\(\{ executablePath/);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'qualification-copy-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

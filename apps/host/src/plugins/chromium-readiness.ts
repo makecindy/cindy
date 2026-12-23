@@ -4,7 +4,7 @@ import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright-core';
+import type { chromium } from 'playwright-core';
 
 const exec = promisify(execFile);
 const PROBE_TIMEOUT_MS = 10_000;
@@ -36,9 +36,9 @@ const versionMismatch: HostChromiumReadiness = {
   message: 'Chromium does not match this Host release. Ask an administrator to update it. Restart the Host after fixing it.',
 };
 
-export function resolveHostChromiumExecutable(packaged: boolean, bundled: string | null): string | null {
+export async function resolveHostChromiumExecutable(packaged: boolean, bundled: string | null): Promise<string | null> {
   const configured = process.platform === 'linux' ? process.env.CINDY_HOST_CHROMIUM_EXECUTABLE?.trim() : undefined;
-  return packaged ? (bundled ? configured || bundled : null) : chromium.executablePath();
+  return packaged ? (bundled ? configured || bundled : null) : (await import('playwright-core')).chromium.executablePath();
 }
 
 async function matchesRelease(executable: string, { inventory, entry }: NonNullable<ChromiumProbeOptions['release']>) {
@@ -71,7 +71,7 @@ async function appArmorRestrictsUserns() {
 
 export function createHostChromiumProbe(options: ChromiumProbeOptions, deps: ChromiumProbeDeps = {}) {
   let result: Promise<HostChromiumReadiness> | undefined;
-  const launch = deps.launch ?? (opts => chromium.launch(opts));
+  const launch = deps.launch ?? (async opts => (await import('playwright-core')).chromium.launch(opts));
   const linux = deps.linux ?? process.platform === 'linux';
   const missingLibraries = deps.missingLibraries ?? readMissingLibraries;
   const restricted = deps.appArmorRestrictsUserns ?? appArmorRestrictsUserns;

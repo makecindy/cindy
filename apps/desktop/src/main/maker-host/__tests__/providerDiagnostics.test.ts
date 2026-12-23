@@ -2069,7 +2069,10 @@ describe('automatic Pi protocol connection test', () => {
     }));
     try {
       const pending = probeProviderProtocols(spec, true, fetcher);
-      await vi.advanceTimersByTimeAsync(15_000);
+      for (const elapsed of [6_000, 6_000, 3_000]) {
+        await vi.dynamicImportSettled();
+        await vi.advanceTimersByTimeAsync(elapsed);
+      }
       const result = await pending;
       expect(result).toMatchObject({ ok: false, decision: 'inconclusive', code: 'TIMEOUT', latencyMs: 15_000 });
       expect(result.attempts).toHaveLength(3);
@@ -2354,7 +2357,7 @@ it('isolates concurrent SDK-owned requests and removes observers after settlemen
     const spec = { agent: 'pi' as const, baseUrl: upstream, modelId: row.id,
       api: 'google-vertex' as const, apiKey: 'fixture' };
     const first = runProviderProbe(spec), second = runProviderProbe(spec);
-    expect(complete).toHaveLength(2);
+    await vi.waitFor(() => expect(complete).toHaveLength(2));
     const unrelated = {};
     start.publish({ request: unrelated });
     failed.publish({ request: unrelated, error: { code: 'CERT_HAS_EXPIRED' } });

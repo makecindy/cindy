@@ -1668,6 +1668,9 @@ importers:
       '@cindy/model-providers':
         specifier: workspace:*
         version: link:../model-providers
+      '@earendil-works/pi-ai':
+        specifier: 0.85.1
+        version: 0.85.1(patch_hash=63d1fd030fcce30cb4c41c935e2e720a94781429b5d20c35a8b8ad7c07c9697b)(@modelcontextprotocol/sdk@1.32.2(supports-color@8.1.1)(zod@4.6.7))(supports-color@8.1.1)(ws@8.23.2)(zod@4.6.7)
       better-sqlite3:
         specifier: '*'
         version: 12.11.1

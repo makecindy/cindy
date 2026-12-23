@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { loadPiProviderAdapter } from '@cindy/maker-core/pi-provider-adapters';
 import { parseBase64DataUrl } from '@cindy/maker-shared';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
@@ -7,15 +8,7 @@ import { withCopilotInferenceHeaders } from './copilot-account-url.js';
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { ChatSseTranslator, translateResponsesRequestWithContext, isUnsupportedResponsesFeatureError, unsupportedFeatureErrorBody, type ResponsesRequest } from '@cindy/responses-chat-bridge';
-import type { Api, Model, Context, AssistantMessage, TextContent, ImageContent, ThinkingLevel, ProviderStreams } from '@earendil-works/pi-ai';
-import * as openaiCompletions from '@earendil-works/pi-ai/api/openai-completions';
-import * as openaiResponses from '@earendil-works/pi-ai/api/openai-responses';
-import * as anthropicMessages from '@earendil-works/pi-ai/api/anthropic-messages';
-import * as googleGenerativeAi from '@earendil-works/pi-ai/api/google-generative-ai';
-import * as googleVertex from '@earendil-works/pi-ai/api/google-vertex';
-import * as azureOpenaiResponses from '@earendil-works/pi-ai/api/azure-openai-responses';
-import * as bedrockConverseStream from '@earendil-works/pi-ai/api/bedrock-converse-stream';
-import * as mistralConversations from '@earendil-works/pi-ai/api/mistral-conversations';
+import type { Api, Model, Context, AssistantMessage, TextContent, ImageContent, ThinkingLevel } from '@earendil-works/pi-ai';
 import { copilotModelsUrl, PI_REASONING_EFFORTS, PROVIDER_MODEL_CATALOG, providerEndpointBindings, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, type CatalogModel, type ProviderModelRecord, type PiModelApi } from '@cindy/model-providers';
 
 export function invocationModelRecord(model: CatalogModel, upstream: string, api?: PiModelApi): ProviderModelRecord | undefined {
@@ -94,16 +87,6 @@ export async function readBoundedResponseText(
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8');
 }
 
-const adapters: Record<string, ProviderStreams> = {
-  'openai-completions': openaiCompletions,
-  'openai-responses': openaiResponses,
-  'anthropic-messages': anthropicMessages,
-  'google-generative-ai': googleGenerativeAi,
-  'google-vertex': googleVertex,
-  'azure-openai-responses': azureOpenaiResponses,
-  'bedrock-converse-stream': bedrockConverseStream,
-  'mistral-conversations': mistralConversations,
-};
 const zeroUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
@@ -253,8 +236,7 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
 
 export async function probePiProvider(options: PiProviderTransportOptions, signal: AbortSignal, maxTokens?: number): Promise<AssistantMessage> {
   const model = nativeInvocationModel(options, options.row.id);
-  const adapter = adapters[model.api];
-  if (!adapter) throw new Error('Native API is not supported by the bundled Pi adapter');
+  const adapter = await loadPiProviderAdapter(model.api);
   const cloudflare = model.provider === 'cloudflare-ai-gateway';
   return adapter.streamSimple(model, { messages: [{ role: 'user', content: 'ping', timestamp: 0 }] }, {
     apiKey: cloudflare ? undefined : options.apiKey,
@@ -320,8 +302,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     }
     context.tools = converted.request.tools?.map(tool => ({ name: tool.function.name,
       description: tool.function.description ?? '', parameters: tool.function.parameters as never }));
-    const adapter = adapters[model.api];
-    if (!adapter) throw new Error('Native API is not supported by the bundled Pi adapter');
+    const adapter = await loadPiProviderAdapter(model.api);
     const abort = new AbortController();
     const signal = init?.signal ? AbortSignal.any([init.signal, abort.signal]) : abort.signal;
     let httpStatus: number | undefined;

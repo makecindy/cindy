@@ -37,8 +37,10 @@ export function instrumentHost(source: string) {
       const start = s.body.getStart(ast) + 1;
       if (Object.hasOwn(ports, key)) replace(key, start, s.body.end - 1, ports[key]);
       if (key === 'createCredentialStore') {
-        assert.equal(s.parameters[0].name.getText(ast), 'options');
-        replace(key, start, start, 'options={...options,codec:' + codec + '};');
+        const parameter = s.parameters[0].name;
+        assert(ts.isIdentifier(parameter));
+        assert.match(parameter.text, /^options\d*$/);
+        replace(key, start, start, parameter.text + '={...' + parameter.text + ',codec:' + codec + '};');
       }
     }
     if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations) {

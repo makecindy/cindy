@@ -1,8 +1,30 @@
+import { writeFile } from 'node:fs/promises';
+import type { OutputFile } from 'esbuild';
 import { parse, tokTypes } from 'acorn';
 import MagicString from 'magic-string';
 import { asciiPattern } from '../../desktop/main-ascii.ts';
 
 export const hostAsciiOptions = { charset: 'ascii', supported: { 'template-literal': false } } as const;
+
+export const hostEntryOptions = {
+  ...hostAsciiOptions,
+  entryNames: 'host',
+  chunkNames: 'host-part-[hash]',
+  outExtension: { '.js': '.mjs' },
+  format: 'esm',
+  splitting: true,
+  minifyWhitespace: true,
+  write: false,
+  banner: { js: 'import { createRequire as hostCreateRequire } from "node:module"; const require = hostCreateRequire(import.meta.url);' },
+} as const;
+
+export async function writeHostEntry(files: OutputFile[]) {
+  for (const file of files) {
+    const { code, notices } = asciiHostEntry(file.text);
+    await writeFile(file.path, code);
+    if (notices) await writeFile(file.path + '.licenses.txt', notices);
+  }
+}
 
 const nonAscii = /[^\x00-\x7f]/;
 
