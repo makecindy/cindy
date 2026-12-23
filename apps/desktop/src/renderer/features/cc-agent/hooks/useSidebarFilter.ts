@@ -575,7 +575,10 @@ export function useSidebarFilter(
 
   useLayoutEffect(() => {
     if (hiddenProjectKeys.size === 0) return;
-    void updateProjects(prev => removeProjectsFromFilter(prev, hiddenProjectKeys, projectKeyScope));
+    void updateProjects((prev) => {
+      const next = removeProjectsFromFilter(prev, hiddenProjectKeys, projectKeyScope);
+      return next;
+    });
   }, [hiddenProjectKeys, mode, projectKeyScope, updateProjects]);
 
   useEffect(() => {
