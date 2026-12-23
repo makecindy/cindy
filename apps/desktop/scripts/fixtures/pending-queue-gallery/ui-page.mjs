@@ -26,6 +26,7 @@ export default {
       paused: '停止后队列暂停',
       stopping: '正在确认停止',
       error: '发送错误',
+      'missing-workdir': '本机工作目录缺失，仅未投递的队首消息显示原因并保留操作菜单',
       'cleanup-failure': '本机 Codex 发送前失败，原消息保留在队首',
       'codex-metadata-stale': '本机 Codex 版本与 Cindy 期望的不一致，队首显示启动失败而不是「排队中」',
       credential: '等待切换凭证',
@@ -55,6 +56,17 @@ export default {
     if (ui.case === 'credential' || ui.case === 'own-credential') {
       const banner = page.getByText(await ui.t('chat.credentialSwitchWait.waiting'), { exact: true });
       await banner.waitFor({ state: ui.case === 'credential' ? 'visible' : 'hidden' });
+    }
+    if (ui.case === 'missing-workdir') {
+      const first = page.locator('[data-pending-queue-message="first"]');
+      const second = page.locator('[data-pending-queue-message="second"]');
+      const blocked = first.getByRole('button', { name: await ui.t('newChat.pendingQueue.workdirMissing'), exact: true });
+      await blocked.waitFor();
+      await second.getByRole('button', { name: await ui.t('newChat.pendingQueue.queued'), exact: true }).waitFor();
+      await ui.capture('blocked-head');
+      await blocked.click();
+      await page.getByRole('menuitem', { name: await ui.t('newChat.pendingQueue.editAction'), exact: true }).waitFor();
+      await page.keyboard.press('Escape');
     }
     if (ui.case === 'cleanup-failure') {
       await page.getByText(await ui.t('chat.errorBanner.queuedSendRecovery'), { exact: true }).waitFor();

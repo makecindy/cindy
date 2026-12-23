@@ -40,6 +40,7 @@ export interface PendingQueueBubbleProps {
   retainedUnsent?: boolean;
   hideRetryDelivery?: boolean;
   localSend?: boolean;
+  missingWorkdirClientId?: string;
   simplifiedBotConversation?: boolean;
   onEdit(entry: QueuedMessage): void;
   onSteer?(clientId: string): Promise<boolean>;
@@ -119,6 +120,7 @@ export function PendingQueueBubble({
   retainedUnsent,
   hideRetryDelivery,
   localSend,
+  missingWorkdirClientId,
   simplifiedBotConversation = false,
   onEdit,
   onSteer,
@@ -140,9 +142,12 @@ export function PendingQueueBubble({
   const editing = editingClientId === entry.clientId;
   const holdRow = resolveQueueHoldRow(stopIndex, index, { held: entry.held === true, perMessage: holdPerMessage });
   const heldStatus = holdPerMessage && holdRow.isHeld;
+  const workdirMissing = !heldStatus && !entry.waitingForRemoteAccount && entry.clientId === missingWorkdirClientId;
   const queueStatus = t(heldStatus
     ? 'newChat.pendingQueue.heldStatus'
-    : entry.waitingForRemoteAccount ? 'newChat.pendingQueue.waitingForDevice' : 'newChat.pendingQueue.queued');
+    : entry.waitingForRemoteAccount
+      ? 'newChat.pendingQueue.waitingForDevice'
+      : workdirMissing ? 'newChat.pendingQueue.workdirMissing' : 'newChat.pendingQueue.queued');
   const sending = entry.isPendingEnqueue || steeringClientIds.includes(entry.clientId);
   const availability = buildQueueRowPresentation({
     item: entry,
@@ -222,7 +227,7 @@ export function PendingQueueBubble({
               aria-label={queueStatus}
               title={heldStatus ? t('newChat.pendingQueue.heldMessageHint') : undefined}
             >
-              {heldStatus ? <Pause size={14} /> : <ListEnd size={14} />}
+              {heldStatus ? <Pause size={14} /> : workdirMissing ? <CircleAlert size={14} /> : <ListEnd size={14} />}
               <span>{queueStatus}</span>
               {!menuDisabled && <ChevronDown size={12} />}
             </button>
