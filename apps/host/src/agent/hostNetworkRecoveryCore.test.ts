@@ -82,7 +82,7 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
   });
   const state = {
     scope: 'owner' as string | null, held: false, online: false, probes: 0, sent: [] as string[], running: false,
-    autoResume: true, recovery: null as HostNetworkRecovery | null, failSends: 0,
+    autoResume: true, recovery: null as HostNetworkRecovery | null, failSends: 0, eligibilityFault: null as null | 'throw' | 'reject', duringGoalProbe: null as null | (() => void),
   };
   client.drizzle.insert(sessions).values({
     id: SID, source: 'desktop', status: 'active', title: SID, workingDir: '/project', agentKind: 'codex', model: 'gpt-5',
@@ -134,8 +134,15 @@ async function fixture(t: TestContext, options: { wireProjection?: boolean } = {
     held: () => state.held,
     readRow: getSessionRowSnapshot,
     autoResumeEnabled: () => state.autoResume,
-    isSharedTaskActive: () => false,
-    goalOwnsProbe: async () => false,
+    isSharedTaskActive: () => {
+      if (state.eligibilityFault === 'throw') throw new Error('database is closed');
+      return false;
+    },
+    goalOwnsProbe: async () => {
+      if (state.eligibilityFault === 'reject') throw new Error('goal store unavailable');
+      state.duringGoalProbe?.();
+      return false;
+    },
     companionShadow: () => null,
     readCompanion: async () => null,
     probeConnectivity: async () => { state.probes++; return state.online; },
@@ -320,4 +327,77 @@ for (const wireProjection of [true, false]) test(`after the maximum wait the rec
   assert.ok(projection.error, 'the original error is shown');
   assert.equal(projection.networkRecoveryWait ?? null, null);
   assert.equal(f.clock.pending(), 0, 'no probe timer remains');
+});
+
+for (const order of ['close-then-coordinator', 'coordinator-then-close'] as const) test(`closing the session drops the saved wait so a later restart does not continue a closed turn (${order})`, async t => {
+  const f = await fixture(t, { wireProjection: order === 'close-then-coordinator' });
+  await f.dropSend();
+  assert.equal(f.saved().length, 1);
+  if (order === 'close-then-coordinator') {
+    f.state.recovery!.noteSessionClosed(SID);
+    f.coordinator.onSessionClosed(SID);
+  } else {
+    f.coordinator.onSessionClosed(SID);
+    f.state.recovery!.noteSessionClosed(SID);
+  }
+  await f.settle();
+  assert.equal(f.saved().length, 0, 'the closed session no longer blocks startup resume');
+  assert.equal(f.store.blocksStartupQueueResume(SID), false);
+
+  f.state.online = true;
+  await f.restart();
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.length, 1, 'the closed turn is never continued after a restart');
+});
+
+for (const fault of ['throw', 'reject'] as const) test(`a failing eligibility read keeps the saved wait without crashing, and the next restore continues once (${fault})`, async t => {
+  const f = await fixture(t);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => { process.off('unhandledRejection', onUnhandled); });
+  await f.dropSend();
+  assert.equal(f.saved().length, 1);
+
+  f.state.eligibilityFault = fault;
+  f.state.online = true;
+  f.state.recovery!.notifyConnectivityConfirmed();
+  await f.advance(10 * 60_000);
+  assert.deepEqual(unhandled, [], 'the eligibility failure is contained');
+  assert.equal(f.state.sent.length, 1, 'nothing is continued while eligibility cannot be read');
+  assert.equal(f.saved().length, 1, 'the saved wait survives a transient read failure');
+
+  await f.restart();
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.length, 1, 'restore during the fault leaves the record for later');
+  assert.equal(f.saved().length, 1, 'an ineligible restore only cancels, it does not erase the record');
+
+  f.state.eligibilityFault = null;
+  await f.restart();
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.length, 2, 'once eligibility reads again the turn continues exactly once');
+  assert.equal(f.saved().length, 0);
+  assert.deepEqual(unhandled, []);
+});
+
+test('a hold that lands during the eligibility check pauses the wait instead of cancelling it, and release continues once', async t => {
+  const f = await fixture(t);
+  await f.dropSend();
+  const before = fs.readFileSync(f.waitsFile, 'utf8');
+  f.state.duringGoalProbe = () => { f.state.held = true; };
+  f.state.online = true;
+  f.state.recovery!.notifyConnectivityConfirmed();
+  await f.advance(5_000);
+  f.state.duringGoalProbe = null;
+  assert.equal(f.state.sent.length, 1, 'nothing continues once the hold lands');
+  assert.equal(f.waiting(), true, 'the coordinator wait is not cancelled as an error');
+  assert.equal(fs.readFileSync(f.waitsFile, 'utf8'), before, 'the saved wait is untouched while held');
+
+  f.state.recovery!.suspend();
+  f.state.held = false;
+  f.state.recovery!.resume();
+  await f.settle();
+  await f.advance(10 * 60_000);
+  assert.equal(f.state.sent.length, 2, 'after release the turn continues exactly once');
+  assert.equal(f.saved().length, 0);
 });

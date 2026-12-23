@@ -18,7 +18,8 @@ export const HOST_NETWORK_RECOVERY_NOTES = {
   role: 'Host 的断网自动恢复只建一份桌面 NetworkRecoveryAutoResume；协调器每次现取（解除 hold 会重建），存储用 Host 已有的属主作用域那份，不另建。',
   once: '等待先落盘再计入；续跑前先从存储取走记录，取不到就不续。启动续跑分发器只看存储文件，所以落盘的等待会挡住它，一个会话恰好续一次。',
   boundary: '属主切换、hold 和关闭时 suspend：卸下协调器里的等待和内存计时，不删存储；解除或新属主就绪后由 resume 从存储重新判断。期间存储写入一律带可写检查。',
-  unsupported: '远端读取续接（remoteRead）、已结束远端轮次（endedRemoteRun）和启动中断的记录 Host 暂不能续，原样留在存储里；远端轮次已结束的新错误拒绝落盘，直接显示错误、不重发。调度来源的输入不在这里等待，交回协调器显示错误。',
+  transient: '资格判断读失败（库报错、伙伴运行时未就绪、目标探测失败）只取消本次内存等待并显示错误，存储记录保留，下次恢复再判断；恢复时判定不合格也只取消、不删记录，与桌面相同。',
+  unsupported: '远端读取续接（remoteRead）、已结束远端轮次（endedRemoteRun）、启动中断和休眠挂起（sleepHeld）的记录 Host 暂不能续，原样留在存储里；远端轮次已结束的新错误拒绝落盘，直接显示错误、不重发。调度来源的输入不在这里等待，交回协调器显示错误。',
   signals: 'Host 没有系统网络变化、系统唤醒、设备上线和分享对端可达的公开事件；这些信号没接时靠退避探测（15 秒到 5 分钟）兜底，远端设备等待按普通联网探测，最多三次在线尝试。',
 } as const;
 
@@ -85,7 +86,7 @@ export function savedWaitRoute(row: SessionRowSnapshot | null | undefined): stri
 
 function hostCannotContinue(record: SavedNetworkRecoveryWait): boolean {
   return record.remoteRead !== undefined || record.endedRemoteRun !== undefined || record.startupInterruptedAt !== undefined
-    || record.errorReason === REMOTE_RUN_ENDED_REASON;
+    || record.errorReason === REMOTE_RUN_ENDED_REASON || record.sleepHeld === true;
 }
 
 export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
@@ -123,7 +124,20 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
       && (row.userSendAt ?? 0) <= record.savedAt && savedWaitRoute(row) === record.route;
   }
 
+  const unsettled = new Set<string>();
+
   async function eligible(sessionId: string, waitToken?: number, sleepHeld = false): Promise<boolean> {
+    unsettled.delete(sessionId);
+    try {
+      return await judge(sessionId, waitToken, sleepHeld);
+    } catch (error) {
+      unsettled.add(sessionId);
+      ports.log('network-recovery eligibility read failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
+  }
+
+  async function judge(sessionId: string, waitToken: number | undefined, sleepHeld: boolean): Promise<boolean> {
     const scope = ports.scope();
     const coordinator = ports.coordinator();
     if (sleepHeld || !coordinator || !live(scope) || !ports.autoResumeEnabled()) return false;
@@ -132,10 +146,11 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
     if (!row || row.status !== 'active') return false;
     if (row.orcaRole === 'worker' || parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
     if (ports.isSharedTaskActive(sessionId)) return false;
-    if (await ports.goalOwnsProbe(sessionId).catch(() => true)) return false;
+    if (await ports.goalOwnsProbe(sessionId)) return false;
     if (row.source === 'bot') {
       const isShadowed = ports.companionShadow();
-      if (!isShadowed || !isStartupResumableBotSession(await ports.readCompanion(sessionId, isShadowed))) return false;
+      if (!isShadowed) throw new Error('companion runtime is not ready');
+      if (!isStartupResumableBotSession(await ports.readCompanion(sessionId, isShadowed))) return false;
     }
     return live(scope) && ports.coordinator() === coordinator && !coordinator.isExecutionPaused(sessionId);
   }
@@ -187,8 +202,11 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
       return false;
     },
     cancel(sessionId, token) {
+      const keepRecord = unsettled.delete(sessionId);
+      if (!live(waitScope(sessionId, token))) return;
       const coordinator = ports.coordinator();
       const held = coordinator?.isSleepRecoveryPending(sessionId, token) === true;
+      if (keepRecord && saved.get(sessionId)?.token === token) saved.delete(sessionId);
       coordinator?.cancelNetworkRecoveryWait(sessionId, token);
       forget(sessionId, token);
       if (held) ports.surfaceSuppressedError?.(sessionId);
@@ -232,11 +250,11 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
       return;
     }
     pending.token = token;
-    if (!(await eligible(sessionId, token)) || !live(scope) || saved.get(sessionId) !== pending) {
-      if (live(scope) && ports.coordinator() === coordinator) {
-        coordinator.cancelNetworkRecoveryWait(sessionId, token);
-        forget(sessionId, token);
-      }
+    const restorable = await eligible(sessionId, token);
+    unsettled.delete(sessionId);
+    if (!restorable || !live(scope) || saved.get(sessionId) !== pending) {
+      if (saved.get(sessionId) === pending) saved.delete(sessionId);
+      if (live(scope) && ports.coordinator() === coordinator) coordinator.cancelNetworkRecoveryWait(sessionId, token);
       return;
     }
     const restored = auto.restore(sessionId, token, {
@@ -316,7 +334,10 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
     },
     noteSessionClosed(sessionId: string): void {
       auto.noteSessionClosed(sessionId);
-      saved.delete(sessionId);
+      const entry = saved.get(sessionId);
+      if (entry && entry.token > 0 && ports.coordinator()?.hasNetworkRecoveryCandidate(sessionId, entry.token) !== true) {
+        forget(sessionId, entry.token);
+      }
     },
     notifyNetworkChanged(source?: 'network-change' | 'system-resume' | 'device-link-connected'): void {
       auto.notifyNetworkChanged(source);
