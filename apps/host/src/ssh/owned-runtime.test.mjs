@@ -643,7 +643,7 @@ test('a transient restart record read failure keeps the deferred Codex restart q
   assert.deepEqual(await readdir(dir), []);
 });
 
-test('SSH hydration replays a pending Codex restart to a newly attached window', async t => {
+test('SSH hydration replays a pending Codex restart to a newly attached renderer window', async t => {
   let live = true;
   const f = await ownedProxyFixture(t, { live: () => live, keepHostOnReload: true });
   await f.connect();
