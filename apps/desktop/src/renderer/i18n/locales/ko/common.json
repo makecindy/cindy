@@ -14233,6 +14233,10 @@
       "avatarFailed": "아바타를 변경할 수 없습니다. 5MB 미만의 PNG, JPEG 또는 WebP 이미지를 선택하세요.",
       "summary": "자기소개",
       "summaryPlaceholder": "예: 웹소설 쓰기를 사랑하는 소설가. 유머가 있고 등장인물의 속마음을 상상하는 것을 좋아해요.",
+      "keepAnimation": "애니메이션 유지",
+      "avatarOriginal": "자르지 않고 애니메이션 전체를 저장하며 EXIF 및 XMP 메타데이터는 삭제합니다.",
+      "avatarStaticCrop": "자르면 한 프레임만 남아 프로필 사진이 움직이지 않습니다.",
+      "avatarAnimationTooLarge": "애니메이션이 5 MB를 초과합니다. 정지 이미지로만 자를 수 있습니다.",
       "avatarSelectionFailed": "이미지를 읽지 못했어요. 5 MB 이하의 PNG, JPEG, WebP 이미지를 선택해 주세요.",
       "personality": "성격과 대화 방식",
       "sourceLength": "{{length}} / {{limit}} UTF-16 코드 단위(앞뒤 공백 제외).",
@@ -14423,7 +14427,15 @@
       "title": "동반자",
       "rosterNote": "기본 제공되는 구성원은 버전마다 늘어납니다.",
       "showReplyTarget": "답장 대상 메시지 표시",
-      "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다."
+      "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다.",
+      "pendingTaskOpenTarget": {
+        "label": "처리 대기 작업 기본 열기 방식",
+        "hint": "사이드바에서 동반자 아래의 처리 대기 작업을 클릭할 때 오른쪽 분할 패널에서 열지 메인 화면에서 바로 열지 선택합니다.",
+        "options": {
+          "split": "오른쪽 분할",
+          "main": "메인 화면"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}}이(가) 연 작업",
@@ -16425,6 +16437,7 @@
       "canContinue": "계속할 수 있음",
       "prevTask": "이전 작업",
       "nextTask": "다음 작업",
+      "openInSplit": "오른쪽 분할에서 열기",
       "summaryNeedsYou_other": "확인 필요 {{count}}건",
       "summaryInProgress_other": "진행 중 {{count}}건",
       "summaryTotal_other": "최근 작업 {{count}}건",
