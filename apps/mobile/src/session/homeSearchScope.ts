@@ -7,7 +7,7 @@ import {
 } from '@cindy/maker-shared/conversation-search';
 import { automationGroupKey, type RemoteAutomationSessionGroup, type RemoteSessionListItem } from '@cindy/maker-shared/session-list';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
-import { useOrcaQuestionRows } from './orcaQuestionRows';
+import { useOrcaQuestionRows } from './useOrcaQuestionRows';
 import {
   cachedHomeSearchOrigins, createHomeSearchSessionFilter, homeSearchDeviceIdentity, selectedProjectDirectories,
   type ConversationSearchDeviceModel, type ConversationSearchDeviceOrigin,

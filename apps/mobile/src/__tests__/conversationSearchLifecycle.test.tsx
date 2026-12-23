@@ -11,7 +11,7 @@ import {
 } from '@/session/homeSearchScope';
 import { buildRemoteSessionSections, type RemoteAutomationSessionGroup } from '@/session/sessionList';
 import type { RemoteSession } from '@/session/types';
-import { useOrcaQuestionRows } from '@/session/orcaQuestionRows';
+import { useOrcaQuestionRows } from '@/session/useOrcaQuestionRows';
 import { applyHomeContentFilters, createOrcaLeadHomeVisibilityPredicate } from '@/session/homeContentFilters';
 import { remoteSessionStore as store, useRemoteHomeStatusVersion } from '@/session/remoteSessionStore';
 import { HomeViewSession } from '@/session/homeViewSession';

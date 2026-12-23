@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   remoteModels: null as string[] | null,
   placement: {} as Record<string, string>,
   accountNames: {} as Record<string, string>,
+  strategies: {} as Record<string, string>,
   created: {} as Record<string, import('../placement.js').CreatedSubscriptionProvider>,
   placementChecks: vi.fn(),
   apiMembers: {} as Record<string, { id: string; connectionId: string; providerId: string }>,
@@ -87,13 +88,14 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
     ? {
         invalidateIfChanged: h.placementChecks,
         isUnreadable: () => h.placementUnreadable,
-        read: () => ({ accounts: h.placement, providers: h.created, strategies: {}, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) }),
-        updateAtomic: async (edit: (input: { value: { accounts: typeof h.placement; providers: typeof h.created; strategies: Record<string, never>; accountNames?: typeof h.accountNames } }) => { accounts?: typeof h.placement; providers?: typeof h.created; accountNames?: typeof h.accountNames }) => {
+        read: () => ({ accounts: h.placement, providers: h.created, strategies: h.strategies, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) }),
+        updateAtomic: async (edit: (input: { value: { accounts: typeof h.placement; providers: typeof h.created; strategies: typeof h.strategies; accountNames?: typeof h.accountNames } }) => { accounts?: typeof h.placement; providers?: typeof h.created; strategies?: typeof h.strategies; accountNames?: typeof h.accountNames }) => {
           h.beforeWrite?.();
-          const next = edit({ value: { accounts: h.placement, providers: h.created, strategies: {}, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) } });
+          const next = edit({ value: { accounts: h.placement, providers: h.created, strategies: h.strategies, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) } });
           if (h.placementWriteFails) throw new Error('placement write unavailable');
           if (next.accounts) h.placement = next.accounts;
           if (next.providers) h.created = next.providers;
+          if (next.strategies) h.strategies = next.strategies;
           if ('accountNames' in next) h.accountNames = next.accountNames ?? {};
         },
       }
@@ -168,8 +170,11 @@ import {
   placeSubscriptionAccount,
   readMergedLegacyCodexAccountId,
   readOpenAiMergedLegacyAccountsIfReadable,
+  readProviderStrategy,
   readSubscriptionAccountName,
+  renameCreatedSubscriptionProvider,
   restoreAutoMergedLegacyCodexAccounts,
+  writeProviderStrategy,
   writeSubscriptionAccountName,
 } from '../placement.js';
 import { findUpgradeSplitRepair, recordUpgradeSplitRepairStarted, settleUpgradeSplitRepairs, type UpgradeSplitRepairDeps } from '../upgradeSplitRepair.js';
@@ -185,6 +190,24 @@ it.each(['anthropic', 'openai'] as const)('persists CLI-origin %s placement with
   await placeSubscriptionAccount(kind, 'default', kind);
   expect(accountProviderId(kind, 'default')).toBe(kind);
   expect(accountDirectory(kind, 'default')).toBe(directory);
+});
+
+it('writes a pool strategy or a provider name only while its caller is still current inside the placement lock', async () => {
+  const provider = await createSubscriptionProvider('openai', 'default', 'Account', () => '12345678');
+  let current = true;
+  const assertCurrent = () => { if (!current) throw new Error('Profile held'); };
+  h.beforeWrite = () => { current = false; };
+  await expect(writeProviderStrategy(provider, 'weighted', assertCurrent)).rejects.toThrow('Profile held');
+  await expect(renameCreatedSubscriptionProvider(provider, 'ChatGPT', { assertCurrent })).rejects.toThrow('Profile held');
+  expect(readProviderStrategy(provider)).toBeUndefined();
+  expect(h.created[provider].name).toBe('Account');
+
+  h.beforeWrite = undefined;
+  current = true;
+  await writeProviderStrategy(provider, 'weighted', assertCurrent);
+  await renameCreatedSubscriptionProvider(provider, 'ChatGPT', { assertCurrent });
+  expect(readProviderStrategy(provider)).toBe('weighted');
+  expect(h.created[provider].name).toBe('ChatGPT');
 });
 
 it('forwards scoped reset invalidation without marking ordinary pool changes', () => {
@@ -211,6 +234,7 @@ beforeEach(() => {
   h.remoteModels = null;
   h.placement = {};
   h.accountNames = {};
+  h.strategies = {};
   h.order = [];
   h.apiMembers = {};
   h.created = {};

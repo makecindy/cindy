@@ -715,7 +715,7 @@
         "usageHint": "If you agree, {{name}}’s sessions can run on this computer, and usage counts under {{owner}}",
         "approve": "Agree",
         "reject": "Decline",
-        "summaryUsing_one": "{{count}} person uses it through {{owner}}’s provider group",
+        "summaryUsing_one": "{{count}} person uses it through {{owner}}’s computer group",
         "summaryUsing_other": "{{count}} people use it through {{owner}}’s computer group",
         "summaryOwner": "Through {{owner}}’s computer group",
         "summaryDeclined_one": "{{count}} declined",
@@ -1189,9 +1189,9 @@
       "pasteLink": "Paste Share Link"
     },
     "toast": {
-      "added_one": "Added {{count}} computer to the {{provider}} provider group",
+      "added_one": "Added {{count}} computer to the {{provider}} computer group",
       "added_other": "Added {{count}} computers to the {{provider}} computer group",
-      "addedAccounts_one": "Added {{count}} account to the {{provider}} provider group",
+      "addedAccounts_one": "Added {{count}} account to the {{provider}} account group",
       "addedAccounts_other": "Added {{count}} accounts to the {{provider}} account group",
       "removed": "Removed {{name}} from the computer group",
       "deleted": "Deleted the {{provider}} computer group"
@@ -3044,7 +3044,7 @@
       "macRestartNote": "On macOS, restart the app for changes to take effect.",
       "awayGuard": {
         "label": "Use privacy screen instead of locking",
-        "hint": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
+        "hint": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "permission": "Allow Cindy in System Settings > Privacy & Security > Accessibility so it can lock the screen as soon as someone touches this Mac. Until then, the screen sleeps and locks as usual.",
         "preview": "Try it now",
         "previewStarting": "Opening the privacy screen. Once it covers the screen, press any key to test locking.",
@@ -3058,7 +3058,7 @@
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "Display-off time"
         },
-        "hintWindows": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
+        "hintWindows": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
@@ -3582,13 +3582,13 @@
         "remoteMediaClearTitle": "Clear remote image cache?",
         "remoteMediaClearDescription": "Free {{size}} on this computer. Images will download again when opened; original files and saved attachments are kept.",
         "legacyImagesLabel": "Image cache directory",
-        "legacyImagesDescription": "Cindy does not scan or clean this directory automatically. Deleting files may make images in message history unavailable; review them before deleting.",
+        "legacyImagesDescription": "The entire directory is emptied only after you click and confirm. Deleting sessions or removing attachments may still delete individual attachments. Clearing affects all accounts on this computer that share the same data directory. It may contain images, files, and folder attachments. This cannot be undone. Related content may no longer open. Back up needed files first.",
         "legacyImagesOpenButton": "Open directory",
         "legacyImagesClearButton": "Clear image cache",
         "legacyImagesDirectoryMissing": "The image cache directory was not found",
         "legacyImagesOpenFailed": "Could not open the image cache directory. Try again.",
         "legacyImagesClearConfirmTitle": "Clean up the image cache?",
-        "legacyImagesClearConfirmDescription": "Only files in the image cache directory will be deleted; the message database will not be queried. Images in message history may become unavailable, and this cannot be undone.",
+        "legacyImagesClearConfirmDescription": "This empties the entire image cache directory. Clearing affects all accounts on this computer that share the same data directory. It may contain images, files, and folder attachments. This cannot be undone. Related content may no longer open. Back up needed files first. The message database will not be queried.",
         "legacyImagesClearConfirmButton": "Clear image cache",
         "legacyImagesCleared": "Image cache cleaned up",
         "legacyImagesClearFailed": "Could not clean up the image cache. Try again.",
@@ -3795,7 +3795,7 @@
           "failure": {
             "credentialsMissing": "Required credentials are missing. Complete the setup first.",
             "authenticationFailed": "Authentication failed. Check the credentials for this service.",
-            "routeUnavailable": "The AI gateway does not support or has not enabled this realtime ASR route.",
+            "routeUnavailable": "The speech service does not support or has not enabled this realtime ASR route.",
             "timeout": "Connection timed out. Check the network and service status, then try again.",
             "network": "Could not connect. Check the network, address, and certificate settings.",
             "serviceError": "The service handshake failed. Try again later or check the service setup.",
@@ -3826,7 +3826,7 @@
             "label": "WebSocket URL",
             "hint": "A complete wss:// URL. Local loopback services may use ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Enter a valid wss:// URL without embedded credentials. Only local loopback services may use ws://."
+            "invalid": "Enter a valid wss:// URL (ws:// only for local loopback) without credentials, a #fragment, or unsupported query parameters."
           },
           "model": {
             "label": "ASR model",
@@ -5145,6 +5145,7 @@
           "pricing": "Pricing",
           "pricingLabel": "Pricing",
           "noPricing": "No pricing data for this route",
+          "mediaPrice": "{{price}} per million tokens, billed on actual usage",
           "perMtok": "/ million tokens",
           "discount": "Discount",
           "reasoningToggle": "Auto · Thinking on/off",
@@ -5258,7 +5259,7 @@
         "modelsTitle": "Available Models",
         "modelsEmpty": "This provider has no models available on that computer yet.",
         "rowLabelGroup": "{{provider}} · {{device}} · Computer Group",
-        "groupBadge_one": "Provider Group · {{count}} computer",
+        "groupBadge_one": "Computer Group · {{count}} computer",
         "groupBadge_other": "Computer Group · {{count}} computers",
         "groupNote": "{{device}} made this provider a computer group. When you start a session with it, {{device}} assigns the session to one of the computers below by its group strategy, and moves it to another one if that computer runs into a problem. While {{device}} is online, use Remote & Sharing here to manage the group and its shares.",
         "groupMembersTitle": "Computers in the Group",
@@ -5700,7 +5701,8 @@
         "fetchFailed": "The model catalog is unavailable. You can still add reference models.",
         "saveFailed": "Could not add models. Reopen this page and try again.",
         "manualSource": "Manual",
-        "manualHint": "Enter the speech model ID provided by your supplier."
+        "manualHint": "Enter the speech model ID provided by your supplier.",
+        "openAiSpeechRetirementNotice": "OpenAI plans to retire this model on 2027-01-06. The suggested replacement, gpt-realtime-2.1-mini, requires the Realtime API and does not work with /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Enter your API key to continue.",
@@ -8479,7 +8481,7 @@
           "clearFilter": "Clear filter",
           "expand": "Expand",
           "collapse": "Collapse",
-          "groupTitle": "{{provider}} provider group",
+          "groupTitle": "{{provider}} computer group",
           "groupCount": "{{count}} total",
           "groupIdleSummary": "{{count}} other members: {{online}} online · {{offline}} offline",
           "filter": {
@@ -8567,10 +8569,22 @@
           "interopNote": "Applies only to this computer. When two devices use different protocols, they automatically fall back to a shared protocol."
         },
         "refused": "This device's Agent-Net identity was refused, so it fell back to Device Link. Other devices using Agent-Net won't be able to connect to it.",
-        "refusedNeedsApproval": "This device's Agent-Net identity doesn't match the cloud record, so it fell back to Device Link and other Agent-Net devices can't connect to it. Try rejoining below, or remove this device from My Devices on another device first, then rejoin here.",
+        "refusedNeedsApproval": "This computer’s Agent-Net identity differs from the cloud record. It has fallen back to Device Link.",
         "refusedRejoin": "Rejoin Agent-Net",
         "refusedRejoining": "Rejoining…",
-        "refusedRejoinRequiresRemoval": "An older Agent-Net identity for this device is still active. Remove this device from My Devices on another device first, then select Rejoin Agent-Net here.",
+        "refusedRejoinRequiresRemoval": "The current device list could not be verified. Open My devices on another computer in the same account and organization with Agent-Net working. Wait until this computer is offline. Delete its old entry only if certain and authorized, then select “Rejoin Agent-Net” here.",
+        "rejoinGuide": {
+          "reason": "The cloud still has this computer’s old Agent-Net identity",
+          "denied": "No permission to read the device list. Check your account and access.",
+          "ambiguous": "This computer’s old entry is missing, unnamed or ambiguous. Refresh the list. Don’t delete anything if unsure.",
+          "phone": "On a phone such as {{names}}, open Device Management and swipe left on the entry.",
+          "computer": "On a computer such as {{names}}, open My devices. Wait for this computer to go offline before deleting.",
+          "unknown": "Other devices’ names or online status could not be verified.",
+          "offline": "No suitable online device was found.",
+          "target": "Use the same account and organization with Agent-Net working. Remove only this computer’s old entry “{{name}}” if unique and permitted. Then select “Rejoin Agent-Net” here.",
+          "connect": "Connect another computer, open My devices and wait until this computer appears offline.",
+          "steps": "Open My devices on another computer in the same account and organization with Agent-Net working. Wait until this computer is offline. Delete its old entry only if certain and authorized, then select “Rejoin Agent-Net” here."
+        },
         "unreadableCredentials": {
           "bannerMessage": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Regular shared providers continue over Device Link, while encrypted Agent-Net features are paused.",
           "bannerMessageOnlyEncrypted": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Encrypted-only connections and sharing are paused until local credentials are reset.",
@@ -8717,7 +8731,7 @@
       "title": "Device Link",
       "description": "Devices signed in with the same Feishu account can discover each other. Once “Allow control” is on, your other devices can remotely control {{appName}} on this machine.",
       "allowControl": "Allow same-account devices to control this machine",
-      "allowControlHint": "When enabled, other devices signed in with the same account can control this machine without per-connection approval. A visible indicator is shown while being controlled, and you can disconnect at any time.",
+      "allowControlHint": "This setting is saved on this machine and stays the same when you switch accounts. When enabled, other devices on the current account can control this machine without per-connection approval. A visible indicator is shown while being controlled, and you can disconnect at any time.",
       "keepAwake": "Keep computer awake",
       "linkStatus": {
         "stopped": "Not connected",
@@ -10699,7 +10713,7 @@
         "hostTools_handoff": "Session Messaging",
         "hostTools_handoffDetail": "Use Cindy’s session tools to send messages to existing sessions. Operations needing a current session require an explicit session target.",
         "hostTools_usage": "Read usage and computer group status",
-        "hostTools_usageDetail": "Read IDs, plans, quota windows and update times for local Claude/Codex accounts connected to your Cindy account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on this computer or other authorized computers on the same account. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings. Read quota for a session you can access, including on an authorized computer on your account or through a share that allows quota viewing.",
+        "hostTools_usageDetail": "Read IDs, plans, quota windows and update times for Claude/Codex accounts connected to your Cindy account on this computer or other authorized computers on the same account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on those computers. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings. Read quota for a session you can access, including on an authorized computer on your account or through a share that allows quota viewing.",
         "hostTools_github": "GitHub PRs and session associations",
         "hostTools_githubDetail": "On this computer or other connected computers on the same Cindy account, read GitHub pull request status, changes and details, and find or manage links between pull requests and sessions.",
         "hostTools_settings": "App Settings",
@@ -12599,7 +12613,7 @@
     "confirm": "Continue",
     "migrating": "Migrating data…",
     "failedTitle": "Migration incomplete",
-    "failedDescription": "The data migration could not be completed this time. You can keep using {{appName}} — it will retry automatically the next time you sign in.",
+    "failedDescription": "The data migration could not be completed this time. You can keep using {{appName}}.",
     "continueUsing": "Continue Using",
     "stage": {
       "db": "Migrating database…",
@@ -13789,6 +13803,7 @@
     "backgroundTasks": {
       "running": "Running",
       "completed": "Completed",
+      "unconfirmed": "Status unconfirmed",
       "empty": "No background tasks in this session yet",
       "stop": "Stop",
       "stopping": "Stopping…",
@@ -14003,6 +14018,8 @@
     "backToSessions": "Back to sessions",
     "taskAttentionCount": "Sessions needing attention: {{count}}",
     "teammateUnreadCount": "Unread chats: {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} unread message",
+    "teammateUnreadMessageCount_other": "{{count}} unread messages",
     "vendorReadiness": {
       "loading": "Checking availability",
       "ready": "Ready",
@@ -14288,6 +14305,10 @@
       "avatarFailed": "Couldn’t change the avatar. Choose a PNG, JPEG, or WebP image under 5 MB.",
       "summary": "Self-introduction",
       "summaryPlaceholder": "For example: a novelist who loves serial fiction, has a dry sense of humor, and is fascinated by what makes characters tick.",
+      "keepAnimation": "Keep animation",
+      "avatarOriginal": "Saves the full animation without cropping and removes EXIF and XMP metadata.",
+      "avatarStaticCrop": "Cropping keeps just one frame. Your avatar won’t animate.",
+      "avatarAnimationTooLarge": "This animation exceeds 5 MB. You can only crop it to a still image.",
       "avatarSelectionFailed": "Couldn’t read the image. Choose a PNG, JPEG, or WebP image up to 5 MB.",
       "personality": "Personality & conversation",
       "sourceLength": "{{length}} / {{limit}} UTF-16 units (surrounding whitespace excluded).",
@@ -14478,7 +14499,15 @@
       "title": "Buddies",
       "rosterNote": "The shipped roster grows with each release.",
       "showReplyTarget": "Show which message a reply answers",
-      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this."
+      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this.",
+      "pendingTaskOpenTarget": {
+        "label": "Pending session click behavior",
+        "hint": "Choose whether clicking a buddy’s pending session in the sidebar opens it in the right split panel or directly in the main view.",
+        "options": {
+          "split": "Right split",
+          "main": "Main view"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Opened by {{name}}",
@@ -15015,8 +15044,8 @@
         "replyingTo": "Replying to “{{name}}”: {{text}}",
         "filesUnavailable": "Some links point to folders, empty files, or files that are no longer there. These items were left out of the attachments.",
         "filesOutsideWorkingDir": "Files outside the working directory were not attached.",
-        "modelFallback": "The selected model isn't on this computer, so this reply uses {{model}}.",
-        "modelFallbackUnnamed": "The selected model isn't on this computer, so this reply uses a model available here.",
+        "modelFallback": "The default model isn't set or can't be used, so Cindy switched to {{model}} on the execution computer.",
+        "modelFallbackUnnamed": "The default model isn't set or can't be used, so Cindy switched to a model available on the execution computer.",
         "earlierOmitted": "(Earlier messages omitted)",
         "checkout": {
           "preparing": "(Cindy) The group's project {{repo}} is being downloaded into this folder on this computer and should be ready within a few minutes. Until then the folder may be empty: answer right away when it is just a conversation; when the work needs the code, wait until the project's files are here.",
@@ -15682,6 +15711,7 @@
       },
       "learned": {
         "group": "Learned skills",
+        "loadFailed": "Couldn’t load learned skills.",
         "empty": "No learned skills yet. Nightly learning saves approaches that keep coming up as skills, or you can ask it to remember one in chat.",
         "meta": "Learned · Updated {{date}}",
         "metaUndated": "Learned",
@@ -16035,7 +16065,7 @@
         "reactions": "Emoji reactions",
         "reactionsHint": "Automatically react to incoming messages with an emoji.",
         "progressCard": "Progress card",
-        "progressCardHint": "Turn off to skip progress cards and get the result in a new message when it’s ready.",
+        "progressCardHint": "Turn off to hide progress. Replies are usually sent in a new message after the work is finished. Before asking a question or requesting confirmation, some of the reply text may still be sent.",
         "saveFailed": "Couldn’t save. Try again."
       },
       "externalNote": "After binding, Telegram and Feishu/Lark accept private messages only from the owner. Groups follow each platform’s participation settings and {{name}}’s tool permissions. Separate sessions share files and memory.",
@@ -16484,6 +16514,7 @@
       "canContinue": "Ready to continue",
       "prevTask": "Previous session",
       "nextTask": "Next session",
+      "openInSplit": "Open in right split",
       "summaryNeedsYou_one": "{{count}} needs you",
       "summaryNeedsYou_other": "{{count}} needs you",
       "summaryInProgress_one": "{{count}} in progress",
@@ -16989,7 +17020,7 @@
           "autoReviewQuotaExhausted": "An automatic review provider has exhausted its quota. Check its usage or billing, or customize Auxiliary models in Settings on the computer running the Agent. Actions that need review still require your confirmation.",
           "autoReviewNoAvailableModel": "No automatic review model is available. On the computer running the Agent, enable and connect a review provider in Model providers, or customize Auxiliary models in Settings. Actions that need review still require your confirmation.",
           "autoReviewUnavailable": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Switch this session to Full access if you would rather not be interrupted. That mode is higher risk.",
-          "autoReviewUnavailableWechat": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Personal WeChat cannot use Full access. Confirm this action directly.",
+          "autoReviewUnavailableWechat": "Auto-review is currently unavailable, so actions that need review now need your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
           "autoReviewConfirmUndelivered": "Auto-review didn't finish, and the confirmation either wasn't delivered or wasn't answered. This denial didn't come from you.",
           "rateLimitRetrying": "Rate limited. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "The model service is busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
@@ -19772,11 +19803,26 @@
       "sentToChat": "Added to the composer",
       "sendToChatFailed": "Failed to send to chat",
       "annotate": "Annotate",
-      "annotateUndo": "Undo last stroke",
+      "annotateUndo": "Undo",
       "annotateDiscard": "Discard annotations",
       "annotateSave": "Save annotations",
       "annotateSaveFailed": "Failed to save annotations",
       "annotateRedo": "Redo",
+      "annotateTools": "Annotation tools",
+      "annotateSelect": "Select",
+      "annotatePolygon": "Polygon",
+      "annotateFill": "Translucent fill",
+      "annotateHide": "Hide annotations",
+      "annotateShow": "Show annotations",
+      "annotateClear": "Clear annotations",
+      "annotateDelete": "Delete annotation",
+      "annotateCrop": "Send marked area only",
+      "annotateCropHint": "Sends only the framed part, so details stay sharp",
+      "annotateCropEmpty": "Annotate the image first, then send just that part",
+      "annotateCropFull": "The annotations already cover the whole image",
+      "annotatePolygonHint": "Click the first point or press Enter to finish",
+      "annotateSelectHint": "Select an annotation to move, recolor or delete it",
+      "annotateTextPlaceholder": "Type text",
       "annotateDiscardConfirmTitle": "Discard annotation changes?",
       "annotateDiscardConfirmDescription": "The annotations will go back to how they were when you opened this image.",
       "annotateDiscardConfirmAction": "Discard",
@@ -20034,6 +20080,7 @@
         "ghApiCall": "Call GitHub API"
       },
       "status": {
+        "resultUnknown": "Result unknown",
         "running": "Running",
         "done": "Completed",
         "failed": "Failed"
@@ -20474,7 +20521,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "An automatic review provider has exhausted its quota. Check its usage or billing, or customize Auxiliary models in Settings on the computer running the Agent. Actions that need review still require your confirmation.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "No automatic review model is available. On the computer running the Agent, enable and connect a review provider in Model providers, or customize Auxiliary models in Settings. Actions that need review still require your confirmation.",
       "AUTO_REVIEW_UNAVAILABLE": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Switch this session to Full access if you would rather not be interrupted. That mode is higher risk.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Auto-review could not reach a decision, so actions that need review now need your confirmation. Personal WeChat cannot use Full access. Confirm this action directly.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Auto-review is currently unavailable, so actions that need review now need your confirmation. Personal WeChat sessions may not support Full access. Confirm this action directly only if a request is pending and you want to allow it.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "Automatic review was unavailable, and the confirmation request was not completed. This is not a user rejection.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Remote sessions cannot use this computer’s compatibility route. Switch to Cindy AI, or continue in a local session.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI credentials are not ready yet (issued automatically after sign-in). Try again shortly; if this persists, check the Cindy AI status in Settings → Model Providers.",
@@ -20955,8 +21002,8 @@
       "breakdownCategoryTools": "Tools",
       "breakdownCategoryMedia": "Media",
       "breakdownCategoryUnattributed": "Unattributed",
-      "breakdownTruncatedBadge": "Truncated",
-      "breakdownTruncatedNote": "Some persisted tool outputs were truncated and are partially estimated; remaining runtime usage is shown under Unattributed.",
+      "breakdownTruncatedBadge": "Partial",
+      "breakdownTruncatedNote": "Some tool results are incomplete. The related usage is estimated.",
       "breakdownJumpHint": "Jump to message in chat"
     },
     "contextWindowBudget": {
@@ -21471,6 +21518,7 @@
       "confirmDelete": {
         "title": "Delete session",
         "description": "Delete this session? This cannot be undone.",
+        "collaborationHint": "Deleting a collaboration session does not automatically stop collaboration. If collaboration is still in progress, first check whether it needs to be stopped.",
         "dirtyWorktreeWarning": "This session's worktree has uncommitted changes; they will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
         "gitOperationWorktreeWarning": "This session’s worktree has an in-progress Git operation or unresolved conflicts; this state will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
         "unknownWorktreeWarning": "Could not verify this session’s worktree status; any uncommitted changes will be protected before deletion.",
@@ -22971,7 +23019,7 @@
           "sessions_dispatch": "Create or wake {{appName}} sessions and deliver messages",
           "feishu_read": "List recently-active chats; fetch recent messages from a chat (group or DM)",
           "settings_read": "Read your share members and allowed models on this computer or other authorized computers on the same account; no changes",
-          "usage_read": "Read IDs, plans, quota windows and update times for local Claude/Codex accounts connected to your Cindy account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on this computer or other authorized computers on the same account. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings."
+          "usage_read": "Read IDs, plans, quota windows and update times for Claude/Codex accounts connected to your Cindy account on this computer or other authorized computers on the same account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on those computers. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings."
         },
         "capabilityWarn": {
           "ghostMissing": "Requires the “{{name}}” plugin, which is not installed — this capability will fail at run time",
@@ -22988,7 +23036,7 @@
         "manually": "Manually",
         "session": "Session",
         "silentRun": "Silent run",
-        "silentRunTooltip": "When enabled, successful runs do not notify by default. If the task prompt asks to notify under specific conditions, AI will report when those conditions are met. Failures and errors still notify.",
+        "silentRunTooltip": "In silent runs, successful results don't notify or auto-post to Feishu, WeCom, or groups by default. If the task prompt asks to notify under specific conditions, AI can request a notification. Failures still follow your notification settings; the same error may not notify again until it recovers.",
         "finishSendToFeishu": "Send result to Feishu bot",
         "finishSendToWecomGroup": "Send result to WeCom group",
         "configWecomGroup": "Configure WeCom group notifications",
@@ -24928,6 +24976,7 @@
       "qrExpired": "QR code expired. Start again.",
       "registrationFailed": "Creation failed. Try again later.",
       "silentStopExhausted": "An empty response was detected. Automatic continuation is paused.",
+      "piToolResultUnknown": "Pi exited before the tool returned a result. The outcome is unknown.",
       "executionResultUnavailable": "Unable to retrieve the execution result. Automatic continuation has stopped. Ask the assistant to check the existing execution result.",
       "worktreeReservationConflict": "Extra files or folders blocked checkout. All were kept. Only if this session’s workspace is still awaiting checkout, check hidden items on the computer running the session. Leave .git in place, move only confirmed extras out and retry.",
       "unexecutedToolMarkup": "The model wrote a tool call as text. Execution could not be confirmed, so this turn did not complete.",
@@ -28332,6 +28381,7 @@
     "boundUnavailable": "Account unavailable",
     "codexLoginUnconfirmed": "Couldn’t verify your ChatGPT sign-in. Check that you signed in to Codex with a ChatGPT account, then try again.",
     "providerManagedAuth": "The current Codex provider does not expose a ChatGPT account. When adding the provider, choose “$t(subscriptionAccounts.signIn.anotherAccount)” to use a separate folder.",
+    "providerManagedAuthRow": "The current Codex provider does not expose a ChatGPT account. After you switch back to a setup that signs in with ChatGPT, you can sign in again.",
     "signIn": {
       "checking": "Checking local account…",
       "useAccount": "Use the {{cli}} account on this computer",
@@ -28531,7 +28581,7 @@
     "strategy": {
       "expiring": {
         "title": "Automatic",
-        "hint": "Uses subscription quota that is plentiful and about to reset first, so none is wasted. Sources without readable quota come after."
+        "hint": "Prefers subscriptions with more quota left and a reset coming up sooner, and also considers current load. Some groups may also pick sources whose quota is unknown."
       },
       "order": {
         "title": "In order",

@@ -115,6 +115,7 @@ export const {
   getConfirmedReceivedShareIds,
   assertReceivedShareNotRemoved,
   isReceivedShareExplicitlyLeft,
+  receivedShareRemoved,
   findReceivedShare,
   receivedShareCredentialTrustInfo,
   skipsReceivedShareCredentialConsent,

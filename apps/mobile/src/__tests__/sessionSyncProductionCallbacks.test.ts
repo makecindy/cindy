@@ -8,12 +8,13 @@ import { createTransientTopicSubscriptionCoordinator } from '@/device-link/trans
 import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowledgements';
 import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSnapshotSingleFlight, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
-import type { PendingInteraction } from '@/session/types';
+import type { PendingInteraction, RemoteSession } from '@/session/types';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
+import { buildRemoteHistoryFreshnessKey } from '@/session/remoteHistoryViews';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldClearOperationErrorAfterSync } from '@/session/sessionSyncErrorRecovery';
 import { createLatestWriteGuard } from '@/session/swipeRowRegistry';
-import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
+import { SESSION_CONTROL_FIELDS, SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
 import {
   bridgeLatestMessagePage,
@@ -22,6 +23,7 @@ import {
 } from '@/session/messagePaging';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { HistoryViewController, historyViewEndMs, isHistoryViewUnavailable, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 
 const source = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -125,10 +127,12 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     returnFromMissingSession: vi.fn(() => { leavingMissingSession.current = isRestoringSession(); }),
     params: { resourceKind: '' }, readRouteParam: (value: string) => value, t: (key: string) => key,
     mobileDebugLog: vi.fn(), sessionOpenFor, historyViewEndMs,
+    getMobileAuthOwner: () => ({ accountId: 'u1', accountKey: 'global:u1', generation: 1 }),
+    buildRemoteHistoryFreshnessKey,
     remoteHistoryAvailable,
     deviceId: 'd1', deviceName: 'test', sessionId: 's1',
     historyView: { snapshot: { ready: false }, view: { refreshLatest: async (): Promise<unknown> => undefined, getSnapshot: (): { ready: boolean; error: unknown } => ({ ready: false, error: new Error('[CHANNEL_NOT_ALLOWED] legacy host') }) } },
-    remoteSessionStore: store, sessionMetaWriteGuard: createLatestWriteGuard(), SESSION_MODEL_SELECTION_FIELDS, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
+    remoteSessionStore: store, sessionMetaWriteGuard: createLatestWriteGuard(), SESSION_CONTROL_FIELDS, SESSION_MODEL_SELECTION_FIELDS, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
     readAckEpochRef: { current: 1 }, readAckGateGenRef: { current: 1 },
     sessionSubscriptionIdentityRef: { current: JSON.stringify(['d1', 's1', 1]) },
     createRemoteSyncReopenCoordinator: () => ({ captureVersion: () => 0 }),
@@ -145,7 +149,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     listMessagesWithPayloadRetry: (read: (limit: number) => unknown) => read(20),
     withTransientRemoteRetry: (read: () => unknown) => read(),
     REOPEN_MESSAGE_WINDOW_LIMITS: [20],
-    getSubscriptionIdentity: (): number | null => null, notificationResponse: null,
+    getSubscriptionIdentity: (): number | null => null, notificationResponse: null as string | null,
     syncedNotificationResponseRef: { current: null },
     shouldKeepOlderMessagesAffordance, hasOlderMessagesAfterReopen,
     bridgeLatestMessagePage,
@@ -641,6 +645,165 @@ describe('production session recovery callbacks', () => {
     }
   });
 
+  it.each(['rebuild-first', 'sync-first', 'shared-task'] as const)(
+    'coalesces foreground recovery and syncSession history reads into one RPC without raw fallback (%s)',
+    async (mode) => {
+      const f = fixture();
+      const deviceId = mode === 'shared-task' ? 'shared-task:st-1' : 'd1';
+      f.bindings.deviceId = deviceId;
+      f.bindings.sessionSubscriptionIdentityRef.current = JSON.stringify([deviceId, 's1', 1]);
+      f.bindings.getSubscriptionIdentity = () => 10;
+      const tailPage = {
+        version: 1 as const,
+        items: [{
+          type: 'messages' as const,
+          key: 'm-1',
+          messages: [{ id: '1', clientId: 'c1', sessionId: 's1', role: 'assistant' as const, content: 'fresh', createdAt: '2026-12-22T00:00:00Z' }],
+        }],
+        hasMore: false,
+        nextCursor: null,
+      };
+      const inFlight = deferred<typeof tailPage>();
+      const read = vi.fn(() => inFlight.promise);
+      const view = new HistoryViewController({
+        page: read,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+        refreshOnResume: false,
+      });
+      f.bindings.historyView.view = view;
+      const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+      coordinator.setContext(`${deviceId}:s1:1`);
+      const freshKey = buildRemoteHistoryFreshnessKey({
+        ownerAccountKey: 'global:u1',
+        ownerGeneration: 1,
+        deviceId,
+        sessionId: 's1',
+        connectionEpoch: 1,
+        subscriptionIdentity: 10,
+      });
+
+      let syncPromise: Promise<void>;
+      let recoveryPromise: Promise<void>;
+      if (mode === 'sync-first') {
+        syncPromise = coordinator.request({ reason: 'passive-refresh', replaceMessages: false });
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        recoveryPromise = view.refresh(false, freshKey);
+      } else {
+        recoveryPromise = view.refresh(false, freshKey);
+        syncPromise = coordinator.request({ reason: 'subscription-acked', replaceMessages: false });
+      }
+      inFlight.resolve(tailPage);
+      await Promise.all([recoveryPromise, syncPromise]);
+
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(f.maker.listMessages).not.toHaveBeenCalled();
+      expect(f.bindings.setMessageHistoryRead).toHaveBeenCalledWith(expect.objectContaining({ source: 'outline', synced: true }));
+      expect(view.getSnapshot()).toMatchObject({ ready: true, stale: false, error: null });
+    },
+  );
+
+  it('isolates single-party cancellation so cancelling syncSession does not fail a coalesced recovery read', async () => {
+    const f = fixture();
+    f.bindings.getSubscriptionIdentity = () => 10;
+    const tailPage = { version: 1 as const, items: [], hasMore: false, nextCursor: null };
+    const inFlight = deferred<typeof tailPage>();
+    const read = vi.fn(() => inFlight.promise);
+    const view = new HistoryViewController({
+      page: read,
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+      refreshOnResume: false,
+    });
+    f.bindings.historyView.view = view;
+    const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+    coordinator.setContext('d1:s1:1');
+    const freshKey = buildRemoteHistoryFreshnessKey({
+      ownerAccountKey: 'global:u1',
+      ownerGeneration: 1,
+      deviceId: 'd1',
+      sessionId: 's1',
+      connectionEpoch: 1,
+      subscriptionIdentity: 10,
+    });
+
+    const recovery = view.refresh(false, freshKey);
+    const sync = coordinator.request({ reason: 'passive-refresh', replaceMessages: false });
+    coordinator.setContext('d1:s1:2');
+    inFlight.resolve(tailPage);
+    await Promise.all([recovery, sync]);
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(view.getSnapshot()).toMatchObject({ ready: true, stale: false, error: null });
+  });
+
+  it.each(['manual', 'pushRefresh', 'replaceMessages', 'rewind-commit'] as const)(
+    'exempts explicit force refresh (%s) from coalescing onto an older in-flight read',
+    async (kind) => {
+      const f = fixture();
+      f.bindings.getSubscriptionIdentity = () => 10;
+      if (kind === 'pushRefresh') f.bindings.notificationResponse = 'notif-1';
+      const first = deferred<{ version: 1; items: []; hasMore: false; nextCursor: null }>();
+      const second = deferred<{ version: 1; items: []; hasMore: false; nextCursor: null }>();
+      const read = vi.fn()
+        .mockImplementationOnce(() => first.promise)
+        .mockImplementationOnce(() => second.promise);
+      const view = new HistoryViewController({
+        page: read,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+        refreshOnResume: false,
+      });
+      f.bindings.historyView.view = view;
+      const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+      coordinator.setContext('d1:s1:1');
+      const freshKey = buildRemoteHistoryFreshnessKey({
+        ownerAccountKey: 'global:u1',
+        ownerGeneration: 1,
+        deviceId: 'd1',
+        sessionId: 's1',
+        connectionEpoch: 1,
+        subscriptionIdentity: 10,
+      });
+
+      const recovery = view.refresh(false, freshKey);
+      const forced = coordinator.request({
+        reason: kind === 'manual' ? 'manual' : kind === 'rewind-commit' ? 'rewind-commit' : 'passive-refresh',
+        replaceMessages: kind === 'replaceMessages' || kind === 'rewind-commit',
+      });
+      first.resolve({ version: 1, items: [], hasMore: false, nextCursor: null });
+      await recovery;
+      second.resolve({ version: 1, items: [], hasMore: false, nextCursor: null });
+      await forced;
+
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(f.maker.listMessages).not.toHaveBeenCalled();
+    },
+  );
+
+  it('isolates owner identity, switching state, and revoked subscriptions in buildRemoteHistoryFreshnessKey', () => {
+    const base = {
+      ownerAccountKey: 'global:u1',
+      ownerGeneration: 1,
+      deviceId: 'shared-task:st-1',
+      sessionId: 's1',
+      connectionEpoch: 1,
+      subscriptionIdentity: 10 as number | null,
+    };
+    const a = buildRemoteHistoryFreshnessKey(base);
+    const otherOwner = buildRemoteHistoryFreshnessKey({ ...base, ownerAccountKey: 'global:u2' });
+    const nextGen = buildRemoteHistoryFreshnessKey({ ...base, ownerGeneration: 2 });
+    const nextEpoch = buildRemoteHistoryFreshnessKey({ ...base, connectionEpoch: 2 });
+    const nextSub = buildRemoteHistoryFreshnessKey({ ...base, subscriptionIdentity: 11 });
+    expect(typeof a).toBe('string');
+    expect(a).not.toBe(otherOwner);
+    expect(a).not.toBe(nextGen);
+    expect(a).not.toBe(nextEpoch);
+    expect(a).not.toBe(nextSub);
+    expect(buildRemoteHistoryFreshnessKey({ ...base, ownerSwitching: true })).toBe(false);
+    expect(buildRemoteHistoryFreshnessKey({ ...base, subscriptionIdentity: null })).toBe(false);
+  });
+
   it.each([false, true])('keeps late history and pagination after projection rejects (reopen=%s)', async (reopen) => {
     const f = fixture(reopen);
     const history = deferred<typeof page>();
@@ -880,6 +1043,230 @@ describe('production session recovery callbacks', () => {
       { preserveFields: ['model', 'providerId', 'modelGroupBinding'] },
     );
   });
+
+  it('invalidates keyed history reuse before consuming a resync-required pending refresh', () => {
+    const invalidate = vi.fn();
+    const consumePendingRefresh = vi.fn(() => true);
+    const load = vi.fn();
+    const refreshPendingHistory = pageCallback('refreshPendingHistory', {
+      hasPendingRefresh: true,
+      loading: false,
+      deviceId: 'd1',
+      sessionId: 's1',
+      historyView: { view: { invalidate } },
+      remoteSessionStore: { consumePendingRefresh },
+      load,
+    });
+
+    refreshPendingHistory();
+
+    expect(consumePendingRefresh).toHaveBeenCalledWith('s1');
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('fences stale in-flight getSession metadata against permission, plan mode, and extraDirs writes', async () => {
+    const f = fixture();
+    const pendingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(pendingMeta.promise);
+    const run = f.sync();
+    await tick();
+    f.bindings.sessionMetaWriteGuard.begin('s1', ['permissionMode', 'planModeEnabled', 'extraDirs']).markSettled();
+    pendingMeta.resolve(session);
+    await run;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith(
+      'd1',
+      'test',
+      session,
+      { preserveFields: ['permissionMode', 'planModeEnabled', 'extraDirs'] },
+    );
+  });
+
+  it('protects permission mode and plan mode writes against stale snapshots and recovers authoritative state on rejection', async () => {
+    const {
+      recoverOptimisticControlPatch,
+      refreshAuthoritativeSessionModelState,
+    } = await import('@/session/sessionModelSwitchControl');
+    const {
+      sessionMetaWriteGuard,
+      sessionPendingWrites,
+    } = await import('@/session/remoteSessionStore');
+    const baseRow: RemoteSession = {
+      id: 's-perm',
+      userId: 'u-1',
+      title: 'Task',
+      status: 'active',
+      workingDir: '/work',
+      workspaceKind: 'project',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      effort: 'medium',
+      fastMode: false,
+      createdAt: '2026-09-06T00:00:00Z',
+      updatedAt: '2026-09-06T00:00:00Z',
+      userSendAt: null,
+      permissionMode: 'bypassPermissions',
+      planModeEnabled: false,
+      extraDirs: [],
+    };
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('d-perm', 'Mac', [baseRow]);
+    const setPerm = deferred<void>();
+    const pendingPermRefetch = deferred<RemoteSession>();
+    const maker = {
+      setPermissionMode: vi.fn(() => setPerm.promise),
+      setPlanMode: vi.fn<() => Promise<void>>(async () => undefined),
+      getSession: vi.fn<() => Promise<RemoteSession>>(() => pendingPermRefetch.promise),
+      getSessionAgentSwitchIntent: vi.fn(async () => null),
+    };
+    const setError = vi.fn();
+    let busy = false;
+    const baseBindings = {
+      controlBusy: false,
+      canUseRemoteSessionControls: true,
+      setControlBusy: (next: boolean) => { busy = next; },
+      outboxConnectionDispatchBlocked: false,
+      setError,
+      deviceId: 'd-perm',
+      sessionId: 's-perm',
+      currentSession: baseRow,
+      maker,
+      remoteSessionStore,
+      sessionPendingWrites,
+      sessionMetaWriteGuard,
+      recoverOptimisticControlPatch,
+      requestPostSettleModelSync: vi.fn((deviceId: string, sessionId: string, extraFields?: readonly string[]) => {
+        remoteSessionStore.requestReseed(deviceId);
+        void refreshAuthoritativeSessionModelState({
+          deviceId,
+          sessionId,
+          maker,
+          store: remoteSessionStore,
+          guard: sessionMetaWriteGuard,
+          pendingWrites: sessionPendingWrites,
+          extraFields,
+        });
+      }),
+      formatRemoteError: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    };
+    const runControlAction = pageCallback('runControlAction', baseBindings);
+    const selectSessionPermissionMode = pageCallback('selectSessionPermissionMode', {
+      currentSession: baseRow,
+      maker,
+      runControlAction,
+      sessionId: 's-perm',
+    });
+
+    const epochBefore = remoteSessionStore.captureDeviceSessionListMutationEpoch('d-perm');
+    selectSessionPermissionMode('acceptEdits');
+    await tick();
+
+    expect(busy).toBe(true);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('acceptEdits');
+    expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('d-perm', epochBefore)).toBe(false);
+
+    remoteSessionStore.setDeviceSessions('d-perm', 'Mac', [{ ...baseRow, permissionMode: 'bypassPermissions' }]);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('acceptEdits');
+
+    setPerm.reject(new Error('permission policy denied'));
+    await vi.waitFor(() => {
+      expect(busy).toBe(false);
+    });
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('bypassPermissions');
+    expect(setError).toHaveBeenCalledWith('permission policy denied');
+    expect(maker.getSession).toHaveBeenCalledWith('s-perm');
+
+    pendingPermRefetch.resolve({ ...baseRow, permissionMode: 'ask' });
+    await vi.waitFor(() => {
+      expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('ask');
+    });
+
+    const fallbackRow = { ...baseRow, permissionMode: 'ask' };
+    const setPlan = deferred<void>();
+    const pendingPlanRefetch = deferred<RemoteSession>();
+    maker.setPlanMode.mockReturnValueOnce(setPlan.promise);
+    maker.getSession.mockReturnValueOnce(pendingPlanRefetch.promise);
+    const runPlan = pageCallback('runControlAction', { ...baseBindings, currentSession: fallbackRow });
+    const togglePlanMode = pageCallback('togglePlanMode', {
+      canUseRemoteSessionControls: true,
+      currentSession: fallbackRow,
+      maker,
+      planModeCapability: true,
+      prePlanPermissionModeRef: { current: null },
+      runControlAction: runPlan,
+      runtimeOptions: { permissionOptions: [{ id: 'ask' }, { id: 'plan' }] },
+      sessionId: 's-perm',
+    });
+    togglePlanMode(true);
+    await tick();
+    expect(busy).toBe(true);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(true);
+    remoteSessionStore.setDeviceSessions('d-perm', 'Mac', [{ ...fallbackRow, planModeEnabled: false }]);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(true);
+
+    setPlan.reject(new Error('plan mode rejected'));
+    await vi.waitFor(() => {
+      expect(busy).toBe(false);
+    });
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(false);
+    expect(setError).toHaveBeenCalledWith('plan mode rejected');
+
+    pendingPlanRefetch.resolve({ ...fallbackRow, planModeEnabled: true });
+    await vi.waitFor(() => {
+      expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.planModeEnabled).toBe(true);
+    });
+
+    const setLegacyPlan = deferred<void>();
+    const pendingLegacyPlanRefetch = deferred<RemoteSession>();
+    maker.setPermissionMode.mockReturnValueOnce(setLegacyPlan.promise);
+    maker.getSession.mockReturnValueOnce(pendingLegacyPlanRefetch.promise);
+    const runLegacyPlan = pageCallback('runControlAction', { ...baseBindings, currentSession: fallbackRow });
+    const toggleLegacyPlan = pageCallback('togglePlanMode', {
+      canUseRemoteSessionControls: true,
+      currentSession: fallbackRow,
+      maker,
+      planModeCapability: false,
+      prePlanPermissionModeRef: { current: null },
+      runControlAction: runLegacyPlan,
+      runtimeOptions: { permissionOptions: [{ id: 'ask' }, { id: 'plan' }] },
+      sessionId: 's-perm',
+    });
+    toggleLegacyPlan(true);
+    await tick();
+    expect(busy).toBe(true);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('plan');
+    remoteSessionStore.setDeviceSessions('d-perm', 'Mac', [{ ...fallbackRow, permissionMode: 'ask' }]);
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('plan');
+
+    setLegacyPlan.reject(new Error('legacy plan rejected'));
+    await vi.waitFor(() => {
+      expect(busy).toBe(false);
+    });
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('ask');
+    expect(setError).toHaveBeenCalledWith('legacy plan rejected');
+
+    pendingLegacyPlanRefetch.resolve({ ...fallbackRow, permissionMode: 'plan' });
+    await vi.waitFor(() => {
+      expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('plan');
+    });
+
+    maker.getSession.mockClear();
+    maker.setPermissionMode.mockResolvedValueOnce(undefined);
+    const okRow = { ...fallbackRow, permissionMode: 'plan' };
+    const runOk = pageCallback('runControlAction', { ...baseBindings, currentSession: okRow });
+    const selectOk = pageCallback('selectSessionPermissionMode', {
+      currentSession: okRow,
+      maker,
+      runControlAction: runOk,
+      sessionId: 's-perm',
+    });
+    selectOk('default');
+    await tick();
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-perm')?.permissionMode).toBe('default');
+    expect(maker.getSession).not.toHaveBeenCalled();
+
+    remoteSessionStore.clear();
+  });
 });
 
 describe('destructive remote history pushes', () => {
@@ -912,8 +1299,8 @@ describe('destructive remote history pushes', () => {
     const push = { channel: 'local-db:sessions:patched', payload: { sessionId: 's', patch: operation === 'clear'
       ? { clearedAt: '2026-09-08T01:00:00Z' } : { status: 'archived' } } };
     const compiled = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const route = new Function('push', 'env', 'findRemoteHistoryView', 'remoteSessionStore', compiled);
-    route(push, { src: 'device-a' }, (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined, store);
+    const route = new Function('push', 'env', 'findRemoteHistoryView', 'remoteSessionStore', 'SESSION_SYNC_CHANNEL', compiled);
+    route(push, { src: 'device-a' }, (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined, store, SESSION_SYNC_CHANNEL);
     expect(raw).toEqual([]);
     expect(view.getSnapshot().items).toEqual([]);
     expect(view.getSnapshot().details.size).toBe(0);
@@ -922,5 +1309,137 @@ describe('destructive remote history pushes', () => {
     expect(view.isActive()).toBe(operation !== 'archive');
     if (operation === 'clear') expect(store.invalidateSessionMessageWindow).toHaveBeenCalledWith('s', 'device-a');
     view.setActive(false);
+  });
+
+  it('re-fetches instead of swallowing cold-start messages:created after in-flight coalescing and stays idle when dormant', async () => {
+    vi.useFakeTimers();
+    try {
+      const context = readFileSync(resolve(process.cwd(), 'src/device-link/DeviceLinkContext.tsx'), 'utf8');
+      const parsed = ts.createSourceFile('context.tsx', context, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const routeFunction = parsed.statements.find((node): node is ts.FunctionDeclaration =>
+        ts.isFunctionDeclaration(node) && node.name?.text === 'routeFrame');
+      if (!routeFunction?.body) throw new Error('Missing production routeFrame body');
+      const routeBody = routeFunction.body.getText(parsed).slice(1, -1);
+      const historyStart = routeBody.indexOf('  const historySessionId =');
+      if (historyStart < 0) throw new Error('Missing production history routing');
+      const compiled = ts.transpileModule(routeBody.slice(historyStart), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+      const route = new Function(
+        'push',
+        'env',
+        'findRemoteHistoryView',
+        'remoteSessionStore',
+        'BOT_DM_THREAD_ANCHOR_PREFIX',
+        'remoteBotChangedListeners',
+        'SESSION_SYNC_CHANNEL',
+        compiled,
+      );
+      const oldMsg = { id: 'm1', clientId: 'm1', role: 'user', content: 'old', createdAt: '2026-09-08T00:00:00Z' };
+      const liveMsg = { id: 'm2', clientId: 'm2', role: 'assistant', content: 'live', createdAt: '2026-09-08T00:00:05Z' };
+      const oldPage = { version: 1 as const, items: projectHistoryView([oldMsg], false), hasMore: false, nextCursor: null };
+      const freshPage = { version: 1 as const, items: projectHistoryView([oldMsg, liveMsg], false), hasMore: false, nextCursor: null };
+      const createdPush = { channel: 'local-db:messages:created', payload: { sessionId: 's', message: liveMsg } };
+      const store = { applyRemotePush: vi.fn(), invalidateSessionMessageWindow: vi.fn() };
+      const freshKey = 'owner:1:device-a:s:1:10';
+      const idsOf = (v: HistoryViewController<typeof oldMsg>) =>
+        v.getSnapshot().items.flatMap((item) => item.type === 'messages' ? item.messages.map((m) => m.id) : []);
+      const invokeRoute = (
+        view: HistoryViewController<typeof oldMsg>,
+        push: { channel: string; payload: unknown } = createdPush,
+      ) => route(
+        push,
+        { src: 'device-a' },
+        (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined,
+        store,
+        'bot-dm-thread:',
+        [],
+        SESSION_SYNC_CHANNEL,
+      );
+
+      const firstJoined = deferred<typeof oldPage>();
+      const secondJoined = deferred<typeof freshPage>();
+      const joinedPage = vi.fn()
+        .mockImplementationOnce(() => firstJoined.promise)
+        .mockImplementationOnce(() => secondJoined.promise);
+      const joinedView = new HistoryViewController({
+        page: joinedPage,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+      });
+      const readOne = joinedView.refresh(false, freshKey);
+      const readTwo = joinedView.refreshLatest(freshKey);
+      expect(joinedView.getSnapshot().ready).toBe(false);
+      expect(joinedPage).toHaveBeenCalledTimes(1);
+      invokeRoute(joinedView);
+      firstJoined.resolve(oldPage);
+      await readOne;
+      await Promise.resolve();
+      expect(joinedPage).toHaveBeenCalledTimes(2);
+      secondJoined.resolve(freshPage);
+      const joinedReceipt = await readTwo;
+      expect(joinedReceipt).toBe(joinedView.getSnapshot().readReceipt);
+      expect(idsOf(joinedView)).toEqual(['m1', 'm2']);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(joinedPage).toHaveBeenCalledTimes(2);
+      joinedView.setActive(false);
+
+      const firstSingle = deferred<typeof oldPage>();
+      const singlePage = vi.fn()
+        .mockImplementationOnce(() => firstSingle.promise)
+        .mockResolvedValueOnce(freshPage);
+      const singleView = new HistoryViewController({
+        page: singlePage,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+      });
+      const singleRead = singleView.refresh(false, freshKey);
+      expect(singleView.getSnapshot().ready).toBe(false);
+      invokeRoute(singleView);
+      firstSingle.resolve(oldPage);
+      await singleRead;
+      await vi.advanceTimersByTimeAsync(600);
+      expect(singlePage).toHaveBeenCalledTimes(2);
+      expect(idsOf(singleView)).toEqual(['m1', 'm2']);
+      singleView.setActive(false);
+
+      const dormantPage = vi.fn().mockResolvedValue(freshPage);
+      const dormantView = new HistoryViewController({
+        page: dormantPage,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+      });
+      invokeRoute(dormantView);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(dormantPage).not.toHaveBeenCalled();
+      dormantView.setActive(false);
+
+      const resyncPage = vi.fn()
+        .mockResolvedValueOnce(oldPage)
+        .mockResolvedValueOnce(freshPage);
+      const resyncView = new HistoryViewController({
+        page: resyncPage,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+      });
+      await resyncView.refreshLatest(freshKey);
+      expect(resyncPage).toHaveBeenCalledTimes(1);
+      invokeRoute(resyncView, { channel: SESSION_SYNC_CHANNEL, payload: { sessionId: 's', resyncRequired: true } });
+      await resyncView.refreshLatest(freshKey);
+      expect(resyncPage).toHaveBeenCalledTimes(2);
+      expect(idsOf(resyncView)).toEqual(['m1', 'm2']);
+      resyncView.setActive(false);
+
+      const unchangedPage = vi.fn().mockResolvedValue(oldPage);
+      const unchangedView = new HistoryViewController({
+        page: unchangedPage,
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => undefined,
+      });
+      await unchangedView.refreshLatest(freshKey);
+      await unchangedView.refreshLatest(freshKey);
+      expect(unchangedPage).toHaveBeenCalledTimes(1);
+      unchangedView.setActive(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
