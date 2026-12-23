@@ -3582,13 +3582,13 @@
         "remoteMediaClearTitle": "Cache für Remote-Bilder leeren?",
         "remoteMediaClearDescription": "Gibt {{size}} auf diesem Computer frei. Bilder werden beim Öffnen erneut heruntergeladen; Originaldateien und gespeicherte Anhänge bleiben erhalten.",
         "legacyImagesLabel": "Bildcache-Verzeichnis",
-        "legacyImagesDescription": "Cindy durchsucht oder bereinigt dieses Verzeichnis nicht automatisch. Durch das Löschen von Dateien können Bilder im Nachrichtenverlauf nicht mehr verfügbar sein. Prüfe sie vor dem Löschen.",
+        "legacyImagesDescription": "Das gesamte Verzeichnis wird erst nach Klick auf Bereinigen und Bestätigung geleert. Beim Löschen von Aufgaben oder Entfernen von Anhängen können trotzdem einzelne Anhänge gelöscht werden. Das Leeren betrifft alle Konten auf diesem Computer, die dasselbe Datenverzeichnis nutzen. Enthalten sein können Bilder, Dateien und Ordneranhänge. Es kann nicht rückgängig gemacht werden. Zugehörige Inhalte lassen sich dann möglicherweise nicht mehr öffnen. Sichere vorher benötigte Dateien.",
         "legacyImagesOpenButton": "Verzeichnis öffnen",
         "legacyImagesClearButton": "Bildcache leeren",
         "legacyImagesDirectoryMissing": "Das Bildcache-Verzeichnis wurde nicht gefunden",
         "legacyImagesOpenFailed": "Das Bildcache-Verzeichnis konnte nicht geöffnet werden. Versuch es erneut.",
         "legacyImagesClearConfirmTitle": "Bildcache bereinigen?",
-        "legacyImagesClearConfirmDescription": "Es werden nur Dateien im Bildcache-Verzeichnis gelöscht; die Nachrichtendatenbank wird nicht abgefragt. Bilder im Nachrichtenverlauf sind danach möglicherweise nicht mehr verfügbar. Dies kann nicht rückgängig gemacht werden.",
+        "legacyImagesClearConfirmDescription": "Das gesamte Bildcache-Verzeichnis wird geleert. Das Leeren betrifft alle Konten auf diesem Computer, die dasselbe Datenverzeichnis nutzen. Enthalten sein können Bilder, Dateien und Ordneranhänge. Es kann nicht rückgängig gemacht werden. Zugehörige Inhalte lassen sich dann möglicherweise nicht mehr öffnen. Sichere vorher benötigte Dateien. Die Nachrichtendatenbank wird nicht abgefragt.",
         "legacyImagesClearConfirmButton": "Bildcache leeren",
         "legacyImagesCleared": "Bildcache geleert",
         "legacyImagesClearFailed": "Der Bildcache konnte nicht bereinigt werden. Versuch es erneut.",
@@ -3795,7 +3795,7 @@
           "failure": {
             "credentialsMissing": "Erforderliche Zugangsdaten fehlen. Schließe zuerst die Einrichtung ab.",
             "authenticationFailed": "Authentifizierung fehlgeschlagen. Prüfe die Zugangsdaten für diesen Dienst.",
-            "routeUnavailable": "Das KI-Gateway unterstützt diese Echtzeit-ASR-Route nicht oder hat sie nicht aktiviert.",
+            "routeUnavailable": "Der Sprachdienst unterstützt diese Echtzeit-ASR-Route nicht oder hat sie nicht aktiviert.",
             "timeout": "Zeitüberschreitung bei der Verbindung. Prüfe das Netzwerk und den Dienststatus und versuch es erneut.",
             "network": "Verbindung konnte nicht hergestellt werden. Prüfe das Netzwerk, die Adresse und die Zertifikatseinstellungen.",
             "serviceError": "Der Handshake mit dem Dienst ist fehlgeschlagen. Versuch es später erneut oder prüfe die Diensteinrichtung.",
@@ -3826,7 +3826,7 @@
             "label": "WebSocket-URL",
             "hint": "Eine vollständige wss://-URL. Lokale Loopback-Dienste können ws:// verwenden.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Gib eine gültige wss://-URL ohne eingebettete Zugangsdaten ein. Nur lokale Loopback-Dienste dürfen ws:// verwenden."
+            "invalid": "Gib eine gültige wss://-URL ein (ws:// nur für lokales Loopback), ohne Zugangsdaten, #Fragment oder nicht unterstützte Abfrageparameter."
           },
           "model": {
             "label": "ASR-Modell",
@@ -14016,6 +14016,8 @@
     "backToSessions": "Zurück zu den Aufgaben",
     "taskAttentionCount": "Aufgaben, die Aufmerksamkeit benötigen: {{count}}",
     "teammateUnreadCount": "Ungelesene Chats: {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} ungelesene Nachricht",
+    "teammateUnreadMessageCount_other": "{{count}} ungelesene Nachrichten",
     "vendorReadiness": {
       "loading": "Verfügbarkeit wird geprüft",
       "ready": "Bereit",
@@ -20970,8 +20972,8 @@
       "breakdownCategoryTools": "Werkzeuge",
       "breakdownCategoryMedia": "Medien",
       "breakdownCategoryUnattributed": "Nicht zugeordnet",
-      "breakdownTruncatedBadge": "Gekürzt",
-      "breakdownTruncatedNote": "Einige gespeicherte Tool-Ausgaben wurden gekürzt und sind teilweise geschätzt; die verbleibende Laufzeitnutzung wird unter Nicht zugeordnet aufgeführt.",
+      "breakdownTruncatedBadge": "Teilinhalt",
+      "breakdownTruncatedNote": "Von einigen Tool-Ergebnissen liegt nur ein Teil vor. Die zugehörige Nutzung ist geschätzt.",
       "breakdownJumpHint": "Zur Nachricht im Chat springen"
     },
     "contextWindowBudget": {
@@ -28547,7 +28549,7 @@
     "strategy": {
       "expiring": {
         "title": "Automatisch",
-        "hint": "Nutzt zuerst das Abo-Kontingent, von dem viel übrig ist und das bald zurückgesetzt wird, damit nichts verfällt. Quellen ohne lesbares Kontingent kommen danach."
+        "hint": "Bevorzugt Abos mit mehr verbleibendem Kontingent und baldigem Zurücksetzen und berücksichtigt auch die aktuelle Auslastung. Manche Gruppen wählen auch Quellen mit unbekanntem Kontingent."
       },
       "order": {
         "title": "Der Reihe nach",

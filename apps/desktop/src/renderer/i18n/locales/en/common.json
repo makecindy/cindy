@@ -3582,13 +3582,13 @@
         "remoteMediaClearTitle": "Clear remote image cache?",
         "remoteMediaClearDescription": "Free {{size}} on this computer. Images will download again when opened; original files and saved attachments are kept.",
         "legacyImagesLabel": "Image cache directory",
-        "legacyImagesDescription": "Cindy does not scan or clean this directory automatically. Deleting files may make images in message history unavailable; review them before deleting.",
+        "legacyImagesDescription": "The entire directory is emptied only after you click and confirm. Deleting sessions or removing attachments may still delete individual attachments. Clearing affects all accounts on this computer that share the same data directory. It may contain images, files, and folder attachments. This cannot be undone. Related content may no longer open. Back up needed files first.",
         "legacyImagesOpenButton": "Open directory",
         "legacyImagesClearButton": "Clear image cache",
         "legacyImagesDirectoryMissing": "The image cache directory was not found",
         "legacyImagesOpenFailed": "Could not open the image cache directory. Try again.",
         "legacyImagesClearConfirmTitle": "Clean up the image cache?",
-        "legacyImagesClearConfirmDescription": "Only files in the image cache directory will be deleted; the message database will not be queried. Images in message history may become unavailable, and this cannot be undone.",
+        "legacyImagesClearConfirmDescription": "This empties the entire image cache directory. Clearing affects all accounts on this computer that share the same data directory. It may contain images, files, and folder attachments. This cannot be undone. Related content may no longer open. Back up needed files first. The message database will not be queried.",
         "legacyImagesClearConfirmButton": "Clear image cache",
         "legacyImagesCleared": "Image cache cleaned up",
         "legacyImagesClearFailed": "Could not clean up the image cache. Try again.",
@@ -3795,7 +3795,7 @@
           "failure": {
             "credentialsMissing": "Required credentials are missing. Complete the setup first.",
             "authenticationFailed": "Authentication failed. Check the credentials for this service.",
-            "routeUnavailable": "The AI gateway does not support or has not enabled this realtime ASR route.",
+            "routeUnavailable": "The speech service does not support or has not enabled this realtime ASR route.",
             "timeout": "Connection timed out. Check the network and service status, then try again.",
             "network": "Could not connect. Check the network, address, and certificate settings.",
             "serviceError": "The service handshake failed. Try again later or check the service setup.",
@@ -3826,7 +3826,7 @@
             "label": "WebSocket URL",
             "hint": "A complete wss:// URL. Local loopback services may use ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Enter a valid wss:// URL without embedded credentials. Only local loopback services may use ws://."
+            "invalid": "Enter a valid wss:// URL (ws:// only for local loopback) without credentials, a #fragment, or unsupported query parameters."
           },
           "model": {
             "label": "ASR model",
@@ -14015,6 +14015,8 @@
     "backToSessions": "Back to sessions",
     "taskAttentionCount": "Sessions needing attention: {{count}}",
     "teammateUnreadCount": "Unread chats: {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} unread message",
+    "teammateUnreadMessageCount_other": "{{count}} unread messages",
     "vendorReadiness": {
       "loading": "Checking availability",
       "ready": "Ready",
@@ -20968,8 +20970,8 @@
       "breakdownCategoryTools": "Tools",
       "breakdownCategoryMedia": "Media",
       "breakdownCategoryUnattributed": "Unattributed",
-      "breakdownTruncatedBadge": "Truncated",
-      "breakdownTruncatedNote": "Some persisted tool outputs were truncated and are partially estimated; remaining runtime usage is shown under Unattributed.",
+      "breakdownTruncatedBadge": "Partial",
+      "breakdownTruncatedNote": "Some tool results are incomplete. The related usage is estimated.",
       "breakdownJumpHint": "Jump to message in chat"
     },
     "contextWindowBudget": {
@@ -28545,7 +28547,7 @@
     "strategy": {
       "expiring": {
         "title": "Automatic",
-        "hint": "Uses subscription quota that is plentiful and about to reset first, so none is wasted. Sources without readable quota come after."
+        "hint": "Prefers subscriptions with more quota left and a reset coming up sooner, and also considers current load. Some groups may also pick sources whose quota is unknown."
       },
       "order": {
         "title": "In order",

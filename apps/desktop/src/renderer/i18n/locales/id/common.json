@@ -3579,13 +3579,13 @@
         "remoteMediaClearTitle": "Bersihkan cache gambar jarak jauh?",
         "remoteMediaClearDescription": "Membebaskan {{size}} di komputer ini. Gambar akan diunduh ulang ketika dibuka; berkas asli dan lampiran tersimpan tetap ada.",
         "legacyImagesLabel": "Direktori cache gambar",
-        "legacyImagesDescription": "Cindy tidak memindai atau membersihkan direktori ini secara otomatis. Setelah berkas dihapus, gambar di riwayat pesan mungkin tidak tampil; pastikan dulu sebelum bertindak.",
+        "legacyImagesDescription": "Seluruh direktori dikosongkan hanya setelah Anda mengklik dan mengonfirmasi. Menghapus tugas atau membuang lampiran tetap dapat menghapus lampiran tertentu. Pengosongan berdampak pada semua akun di komputer ini yang memakai direktori data yang sama. Isinya mungkin gambar, berkas, dan lampiran folder. Tindakan ini tidak dapat dibatalkan. Konten terkait mungkin tidak bisa dibuka lagi. Cadangkan dulu berkas yang diperlukan.",
         "legacyImagesOpenButton": "Buka direktori",
         "legacyImagesClearButton": "Bersihkan cache gambar",
         "legacyImagesDirectoryMissing": "Direktori cache gambar tidak ditemukan",
         "legacyImagesOpenFailed": "Tidak dapat membuka direktori cache gambar. Coba lagi.",
         "legacyImagesClearConfirmTitle": "Bersihkan cache gambar?",
-        "legacyImagesClearConfirmDescription": "Hanya berkas di direktori cache gambar yang dihapus; basis data pesan tidak dibaca. Setelah dibersihkan, gambar di riwayat pesan mungkin tidak tampil dan tidak dapat dipulihkan.",
+        "legacyImagesClearConfirmDescription": "Seluruh direktori cache gambar akan dikosongkan. Pengosongan berdampak pada semua akun di komputer ini yang memakai direktori data yang sama. Isinya mungkin gambar, berkas, dan lampiran folder. Tindakan ini tidak dapat dibatalkan. Konten terkait mungkin tidak bisa dibuka lagi. Cadangkan dulu berkas yang diperlukan. Basis data pesan tidak dibaca.",
         "legacyImagesClearConfirmButton": "Bersihkan cache gambar",
         "legacyImagesCleared": "Cache gambar sudah dibersihkan",
         "legacyImagesClearFailed": "Tidak dapat membersihkan cache gambar. Coba lagi.",
@@ -3792,7 +3792,7 @@
           "failure": {
             "credentialsMissing": "Kredensial yang diperlukan belum ada. Selesaikan pengaturannya dulu.",
             "authenticationFailed": "Autentikasi gagal. Periksa kredensial layanan ini.",
-            "routeUnavailable": "Gateway AI tidak mendukung atau belum mengaktifkan rute ASR real-time yang dipilih.",
+            "routeUnavailable": "Layanan suara tidak mendukung atau belum mengaktifkan rute ASR real-time yang dipilih.",
             "timeout": "Koneksi habis waktu. Periksa jaringan dan status layanan, lalu coba lagi.",
             "network": "Tidak bisa terhubung ke layanan. Periksa jaringan, alamat, dan pengaturan sertifikat.",
             "serviceError": "Handshake layanan gagal. Coba lagi nanti atau periksa pengaturan layanan.",
@@ -3823,7 +3823,7 @@
             "label": "Alamat WebSocket",
             "hint": "Isi alamat wss:// lengkap; layanan loopback lokal boleh memakai ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Masukkan alamat wss:// yang valid tanpa kredensial di dalamnya; hanya layanan loopback lokal yang boleh memakai ws://."
+            "invalid": "Masukkan URL wss:// yang valid (ws:// hanya untuk loopback lokal), tanpa kredensial, #fragmen, atau parameter kueri yang tidak didukung."
           },
           "model": {
             "label": "Model ASR",
@@ -13999,6 +13999,7 @@
     "backToSessions": "Kembali ke tugas",
     "taskAttentionCount": "{{count}} tugas perlu perhatian",
     "teammateUnreadCount": "{{count}} obrolan belum dibaca",
+    "teammateUnreadMessageCount_other": "{{count}} pesan belum dibaca",
     "vendorReadiness": {
       "loading": "Memeriksa ketersediaan",
       "ready": "Siap",
@@ -20949,8 +20950,8 @@
       "breakdownCategoryMedia": "Media",
       "breakdownCategoryUnattributed": "Belum teratribusi",
       "breakdownJumpHint": "Lompat ke pesan terkait dalam percakapan",
-      "breakdownTruncatedBadge": "Terpotong",
-      "breakdownTruncatedNote": "Sebagian output alat dipotong saat disimpan sehingga hanya diestimasi sebagian; selisih runtime lainnya masuk ke Belum teratribusi."
+      "breakdownTruncatedBadge": "Sebagian",
+      "breakdownTruncatedNote": "Beberapa hasil alat tidak lengkap. Penggunaan terkait merupakan estimasi."
     },
     "contextWindowBudget": {
       "menuTitle": "Jendela konteks tugas",
@@ -28493,7 +28494,7 @@
     "strategy": {
       "expiring": {
         "title": "Yang hampir kedaluwarsa dulu",
-        "hint": "Kuota langganan yang masih banyak dan hampir di-reset dipakai lebih dulu agar tidak terbuang; sumber yang kuotanya tidak terbaca ada di belakang."
+        "hint": "Mengutamakan langganan dengan sisa kuota lebih banyak dan waktu reset lebih dekat, serta mempertimbangkan beban saat ini. Beberapa grup juga dapat memilih sumber yang kuotanya tidak diketahui."
       },
       "order": {
         "title": "Berurutan",

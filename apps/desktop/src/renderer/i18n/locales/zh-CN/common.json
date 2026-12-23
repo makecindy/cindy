@@ -3544,13 +3544,13 @@
         "remoteMediaClearTitle": "清理远程图片缓存？",
         "remoteMediaClearDescription": "释放本机 {{size}}。再次查看时会重新下载，原始文件和已保存的附件会保留。",
         "legacyImagesLabel": "图片缓存目录",
-        "legacyImagesDescription": "Cindy 不会自动扫描或清理此目录。删除文件后，历史消息中的图片可能无法显示，请自行确认后操作。",
+        "legacyImagesDescription": "只有点击清理并确认后，才会清空整个目录。删除任务或移除附件时，仍可能删除个别附件。清空会影响此电脑上共用同一数据目录的所有账号。目录中可能含图片、文件和文件夹附件。清空不可撤销。相关内容可能无法再打开。请先备份需要的文件。",
         "legacyImagesOpenButton": "打开目录",
         "legacyImagesClearButton": "清理图片缓存",
         "legacyImagesDirectoryMissing": "没有找到图片缓存目录",
         "legacyImagesOpenFailed": "无法打开图片缓存目录，请重试",
         "legacyImagesClearConfirmTitle": "清理图片缓存？",
-        "legacyImagesClearConfirmDescription": "只会删除图片缓存目录中的文件，不会读取消息数据库。清理后，历史消息中的图片可能无法显示，且无法恢复。",
+        "legacyImagesClearConfirmDescription": "将清空整个图片缓存目录。清空会影响此电脑上共用同一数据目录的所有账号。目录中可能含图片、文件和文件夹附件。清空不可撤销。相关内容可能无法再打开。请先备份需要的文件。不会读取消息数据库。",
         "legacyImagesClearConfirmButton": "清理图片缓存",
         "legacyImagesCleared": "图片缓存已清理",
         "legacyImagesClearFailed": "无法清理图片缓存，请重试",
@@ -3757,7 +3757,7 @@
           "failure": {
             "credentialsMissing": "缺少所需凭证，请先完成配置。",
             "authenticationFailed": "鉴权失败，请检查当前服务的凭证。",
-            "routeUnavailable": "AI 网关不支持或未启用所选实时 ASR 路由。",
+            "routeUnavailable": "语音服务不支持或未启用所选实时 ASR 路由。",
             "timeout": "连接超时，请检查网络和服务状态后重试。",
             "network": "无法连接服务，请检查网络、地址和证书配置。",
             "serviceError": "服务握手失败，请稍后重试或检查服务配置。",
@@ -3788,7 +3788,7 @@
             "label": "WebSocket 地址",
             "hint": "填写完整的 wss:// 地址；本机回环服务可以使用 ws://。",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "请输入不包含凭证的有效 wss:// 地址；只有本机回环服务可以使用 ws://。"
+            "invalid": "请输入有效的 wss:// 地址（仅本机回环服务可用 ws://），且不含凭证、#片段或不支持的查询参数。"
           },
           "model": {
             "label": "ASR 模型",
@@ -13948,6 +13948,7 @@
     "backToSessions": "返回任务",
     "taskAttentionCount": "{{count}} 个任务待关注",
     "teammateUnreadCount": "{{count}} 段对话未读",
+    "teammateUnreadMessageCount_other": "{{count}} 条未读消息",
     "vendorReadiness": {
       "loading": "正在检查可用状态",
       "ready": "已就绪",
@@ -20855,8 +20856,8 @@
       "breakdownCategoryTools": "工具",
       "breakdownCategoryMedia": "媒体",
       "breakdownCategoryUnattributed": "未归因",
-      "breakdownTruncatedBadge": "已截断",
-      "breakdownTruncatedNote": "部分工具输出在落库时已截断，仅按已保存片段估算；未计入部分归入「未归因」。",
+      "breakdownTruncatedBadge": "部分内容",
+      "breakdownTruncatedNote": "部分工具结果不完整，相关用量为估算值。",
       "breakdownJumpHint": "定位到对话中的对应消息"
     },
     "contextWindowBudget": {
@@ -28378,7 +28379,7 @@
     "strategy": {
       "expiring": {
         "title": "自动",
-        "hint": "剩得多又快重置的订阅配额先用，不浪费；读不到配额的来源排在后面。"
+        "hint": "优先使用剩余配额较多、离重置较近的订阅，也会考虑当前负载。部分分组也会选择配额未知的来源。"
       },
       "order": {
         "title": "按顺序用",

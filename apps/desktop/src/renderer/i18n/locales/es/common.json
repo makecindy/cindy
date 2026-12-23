@@ -3630,13 +3630,13 @@
         "remoteMediaClearTitle": "¿Borrar caché de imágenes remotas?",
         "remoteMediaClearDescription": "Libera {{size}} en esta computadora. Las imágenes se volverán a descargar al abrirlas; se conservan los archivos originales y los adjuntos guardados.",
         "legacyImagesLabel": "Directorio de caché de imágenes",
-        "legacyImagesDescription": "Cindy no escanea ni limpia este directorio automáticamente. Eliminar archivos puede hacer que las imágenes del historial de mensajes dejen de estar disponibles; revísalos antes de eliminarlos.",
+        "legacyImagesDescription": "Todo el directorio se vacía solo después de hacer clic y confirmar. Al eliminar tareas o quitar adjuntos aún pueden borrarse adjuntos concretos. Vaciarlo afecta a todas las cuentas de este equipo que comparten el mismo directorio de datos. Puede contener imágenes, archivos y carpetas adjuntas. Esto no se puede deshacer. Es posible que el contenido relacionado no se pueda volver a abrir. Haz antes una copia de seguridad de lo necesario.",
         "legacyImagesOpenButton": "Abrir directorio",
         "legacyImagesClearButton": "Borrar caché de imágenes",
         "legacyImagesDirectoryMissing": "No se encontró el directorio de caché de imágenes",
         "legacyImagesOpenFailed": "No se pudo abrir el directorio de caché de imágenes. Inténtalo de nuevo.",
         "legacyImagesClearConfirmTitle": "¿Limpiar el caché de imágenes?",
-        "legacyImagesClearConfirmDescription": "Sólo se eliminarán los archivos del directorio de caché de imágenes; la base de datos de mensajes no será consultada. Es posible que las imágenes del historial de mensajes dejen de estar disponibles y esto no se puede deshacer.",
+        "legacyImagesClearConfirmDescription": "Se vaciará todo el directorio de caché de imágenes. Vaciarlo afecta a todas las cuentas de este equipo que comparten el mismo directorio de datos. Puede contener imágenes, archivos y carpetas adjuntas. Esto no se puede deshacer. Es posible que el contenido relacionado no se pueda volver a abrir. Haz antes una copia de seguridad de lo necesario. La base de datos de mensajes no será consultada.",
         "legacyImagesClearConfirmButton": "Borrar caché de imágenes",
         "legacyImagesCleared": "Caché de imágenes limpiado",
         "legacyImagesClearFailed": "No se pudo limpiar el caché de imágenes. Inténtalo de nuevo.",
@@ -3843,7 +3843,7 @@
           "failure": {
             "credentialsMissing": "Faltan las credenciales requeridas. Completa primero la configuración.",
             "authenticationFailed": "La autenticación falló. Revisa las credenciales de este servicio.",
-            "routeUnavailable": "La puerta de enlace de IA no admite esta ruta ASR en tiempo real o no la ha habilitado.",
+            "routeUnavailable": "El servicio de voz no admite esta ruta ASR en tiempo real o no la ha habilitado.",
             "timeout": "Se agotó el tiempo de conexión. Revisa el estado de la red y del servicio y vuelve a intentarlo.",
             "network": "No se pudo conectar. Revisa la configuración de red, dirección y certificado.",
             "serviceError": "El protocolo de enlace del servicio falló. Vuelve a intentarlo más tarde o revisa la configuración del servicio.",
@@ -3874,7 +3874,7 @@
             "label": "WebSocket URL",
             "hint": "Una URL wss:// completa. Los servicios locales de loopback pueden usar ws://.",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "Introduce una URL wss:// válida sin credenciales incrustadas. Solo los servicios locales de loopback pueden usar ws://."
+            "invalid": "Introduce una URL wss:// válida (ws:// solo para loopback local), sin credenciales, #fragmento ni parámetros de consulta no admitidos."
           },
           "model": {
             "label": "Modelo ASR",
@@ -14133,6 +14133,9 @@
     "backToSessions": "Volver a las tareas",
     "taskAttentionCount": "Tareas que requieren atención: {{count}}",
     "teammateUnreadCount": "Chats sin leer: {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} mensaje sin leer",
+    "teammateUnreadMessageCount_other": "{{count}} mensajes sin leer",
+    "teammateUnreadMessageCount_many": "{{count}} mensajes sin leer",
     "vendorReadiness": {
       "loading": "Comprobando disponibilidad",
       "ready": "Listo",
@@ -21188,8 +21191,8 @@
       "breakdownCategoryTools": "Herramientas",
       "breakdownCategoryMedia": "Medios",
       "breakdownCategoryUnattributed": "No atribuido",
-      "breakdownTruncatedBadge": "Truncado",
-      "breakdownTruncatedNote": "Algunas salidas de herramientas guardadas se truncaron y se estiman parcialmente; el uso restante en ejecución se muestra en No atribuido.",
+      "breakdownTruncatedBadge": "Parcial",
+      "breakdownTruncatedNote": "Algunos resultados de herramientas están incompletos. El uso correspondiente es estimado.",
       "breakdownJumpHint": "Ir al mensaje en el chat"
     },
     "contextWindowBudget": {
@@ -28885,7 +28888,7 @@
     "strategy": {
       "expiring": {
         "title": "Automático",
-        "hint": "Usa primero la cuota de suscripción que más sobra y que está a punto de restablecerse, para no desperdiciarla. Las fuentes sin cuota legible van después."
+        "hint": "Da prioridad a las suscripciones con más cuota restante y un restablecimiento más próximo, y también tiene en cuenta la carga actual. Algunos grupos también pueden elegir fuentes con cuota desconocida."
       },
       "order": {
         "title": "En orden",

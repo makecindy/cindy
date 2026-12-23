@@ -3544,13 +3544,13 @@
         "remoteMediaClearTitle": "清理远程图缓存乎？",
         "remoteMediaClearDescription": "释此机 {{size}}。再览时将重取，原卷与已存附件皆留。",
         "legacyImagesLabel": "图缓存目录",
-        "legacyImagesDescription": "Cindy 不自扫描或清理此目录。删卷之后，历史讯中之图或不能显，请自核后再为之。",
+        "legacyImagesDescription": "惟点选清理且确认后，方空其全目录。删任务或去附件，仍或删个别附件。空之则本机共用同一数据目录之诸账号皆受其影响。其中或有图、卷及卷夹附件。既空不可复原。相关内容或不能复启。请先备份所需之卷。",
         "legacyImagesOpenButton": "启目录",
         "legacyImagesClearButton": "清图缓存",
         "legacyImagesDirectoryMissing": "未见图缓存目录",
         "legacyImagesOpenFailed": "未能启图缓存目录，请再试",
         "legacyImagesClearConfirmTitle": "清理图缓存乎？",
-        "legacyImagesClearConfirmDescription": "仅删图缓存目录中之卷，不读讯之数据库。清理之后，历史讯中之图或不能显，且不可复原。",
+        "legacyImagesClearConfirmDescription": "将空图缓存之全目录。空之则本机共用同一数据目录之诸账号皆受其影响。其中或有图、卷及卷夹附件。既空不可复原。相关内容或不能复启。请先备份所需之卷。不读讯之数据库。",
         "legacyImagesClearConfirmButton": "清图缓存",
         "legacyImagesCleared": "图缓存已清",
         "legacyImagesClearFailed": "未能清图缓存，请再试",
@@ -3757,7 +3757,7 @@
           "failure": {
             "credentialsMissing": "缺所需凭证，请先毕其设。",
             "authenticationFailed": "鉴权未成，请察此服务之凭证。",
-            "routeUnavailable": "AI 网关不支持或未启所择实时 ASR 路由。",
+            "routeUnavailable": "语音服务不支持或未启所择实时 ASR 路由。",
             "timeout": "连接逾时，请察网络与服务状态后再试。",
             "network": "未能连服务，请察网络、地址与证书之设。",
             "serviceError": "服务握手未成，请稍后再试，或察服务之设。",
@@ -3788,7 +3788,7 @@
             "label": "WebSocket 地址",
             "hint": "填完整 wss:// 地址；此机回环服务可用 ws://。",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "请输有效且不含凭证之 wss:// 地址；唯此机回环服务可用 ws://。"
+            "invalid": "请输有效之 wss:// 地址（唯此机回环服务可用 ws://），毋含凭证、#片段及不支持之查询参数。"
           },
           "model": {
             "label": "ASR 模型",
@@ -13948,6 +13948,7 @@
     "backToSessions": "归差事",
     "taskAttentionCount": "{{count}} 件差事待顾",
     "teammateUnreadCount": "{{count}} 段言谈未读",
+    "teammateUnreadMessageCount_other": "{{count}} 则未读之讯",
     "vendorReadiness": {
       "loading": "方察可用与否",
       "ready": "已备",
@@ -20855,8 +20856,8 @@
       "breakdownCategoryTools": "百工",
       "breakdownCategoryMedia": "丹青圖影",
       "breakdownCategoryUnattributed": "未歸因",
-      "breakdownTruncatedBadge": "已截斷",
-      "breakdownTruncatedNote": "部分器械輸出錄存時已截斷，僅依所留斷片估量；未計入者歸於「未歸因」。",
+      "breakdownTruncatedBadge": "部分內容",
+      "breakdownTruncatedNote": "部分器械之果未全，相關用量為估算之數。",
       "breakdownJumpHint": "詣此條消息"
     },
     "contextWindowBudget": {
@@ -28376,7 +28377,7 @@
     "strategy": {
       "expiring": {
         "title": "自择",
-        "hint": "订阅限额余多而将重设者先用，不使虚掷；限额不可读之源居后。"
+        "hint": "先用限额余多而近重设之订阅，亦量当下负载。亦有分组兼择限额未明之源。"
       },
       "order": {
         "title": "依序而用",
