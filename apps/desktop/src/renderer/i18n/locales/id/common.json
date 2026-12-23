@@ -3579,13 +3579,13 @@
         "remoteMediaClearTitle": "Bersihkan cache gambar jarak jauh?",
         "remoteMediaClearDescription": "Membebaskan {{size}} di komputer ini. Gambar akan diunduh ulang ketika dibuka; berkas asli dan lampiran tersimpan tetap ada.",
         "legacyImagesLabel": "Direktori cache gambar",
-        "legacyImagesDescription": "Cindy tidak memindai atau membersihkan direktori ini secara otomatis. Setelah berkas dihapus, gambar di riwayat pesan mungkin tidak tampil; pastikan dulu sebelum bertindak.",
+        "legacyImagesDescription": "Seluruh direktori dikosongkan hanya setelah Anda mengklik dan mengonfirmasi. Menghapus tugas atau membuang lampiran tetap dapat menghapus lampiran tertentu. Pengosongan berdampak pada semua akun di komputer ini yang memakai direktori data yang sama. Isinya mungkin gambar, berkas, dan lampiran folder. Tindakan ini tidak dapat dibatalkan. Konten terkait mungkin tidak bisa dibuka lagi. Cadangkan dulu berkas yang diperlukan.",
         "legacyImagesOpenButton": "Buka direktori",
         "legacyImagesClearButton": "Bersihkan cache gambar",
         "legacyImagesDirectoryMissing": "Direktori cache gambar tidak ditemukan",
         "legacyImagesOpenFailed": "Tidak dapat membuka direktori cache gambar. Coba lagi.",
         "legacyImagesClearConfirmTitle": "Bersihkan cache gambar?",
-        "legacyImagesClearConfirmDescription": "Hanya berkas di direktori cache gambar yang dihapus; basis data pesan tidak dibaca. Setelah dibersihkan, gambar di riwayat pesan mungkin tidak tampil dan tidak dapat dipulihkan.",
+        "legacyImagesClearConfirmDescription": "Seluruh direktori cache gambar akan dikosongkan. Pengosongan berdampak pada semua akun di komputer ini yang memakai direktori data yang sama. Isinya mungkin gambar, berkas, dan lampiran folder. Tindakan ini tidak dapat dibatalkan. Konten terkait mungkin tidak bisa dibuka lagi. Cadangkan dulu berkas yang diperlukan. Basis data pesan tidak dibaca.",
         "legacyImagesClearConfirmButton": "Bersihkan cache gambar",
         "legacyImagesCleared": "Cache gambar sudah dibersihkan",
         "legacyImagesClearFailed": "Tidak dapat membersihkan cache gambar. Coba lagi.",
@@ -8552,10 +8552,22 @@
           "interopNote": "Hanya berlaku untuk komputer ini. Jika dua perangkat memakai protokol berbeda, keduanya otomatis menggunakan protokol yang sama-sama didukung."
         },
         "refused": "Identitas Agent-Net perangkat ini ditolak sehingga beralih kembali ke Device Link. Perangkat lain yang memakai Agent-Net tidak dapat terhubung ke perangkat ini.",
-        "refusedNeedsApproval": "Identitas Agent-Net perangkat ini tidak cocok dengan catatan cloud sehingga beralih kembali ke Device Link. Coba gabung ulang di bawah, atau hapus perangkat ini di Perangkat Saya dari perangkat lain terlebih dahulu.",
+        "refusedNeedsApproval": "Identitas Agent-Net komputer ini berbeda dari catatan cloud. Koneksi beralih ke Device Link.",
         "refusedRejoin": "Gabung ulang ke Agent-Net",
         "refusedRejoining": "Menggabung ulang…",
-        "refusedRejoinRequiresRemoval": "Identitas Agent-Net lama untuk perangkat ini masih aktif. Hapus perangkat ini terlebih dahulu dari Perangkat Saya di perangkat lain, lalu pilih Gabung ulang ke Agent-Net di sini.",
+        "refusedRejoinRequiresRemoval": "Daftar perangkat saat ini tidak dapat diverifikasi. Buka Perangkat milikku di komputer lain dengan akun dan organisasi yang sama serta Agent-Net yang berfungsi. Tunggu hingga komputer ini offline. Hapus entri lamanya hanya jika yakin dan berwenang, lalu pilih “Gabung ulang ke Agent-Net” di sini.",
+        "rejoinGuide": {
+          "reason": "Identitas Agent-Net lama komputer ini masih tersimpan di cloud",
+          "denied": "Tidak ada akses ke daftar perangkat. Periksa akun dan izin.",
+          "ambiguous": "Entri lama tidak ditemukan atau namanya tidak unik. Muat ulang daftar. Jangan hapus jika ragu.",
+          "phone": "Di ponsel seperti {{names}}, buka Manajemen perangkat lalu geser entri ke kiri.",
+          "computer": "Di komputer seperti {{names}}, buka Perangkat milikku. Tunggu hingga komputer ini offline sebelum menghapus.",
+          "unknown": "Nama atau status online perangkat lain belum pasti.",
+          "offline": "Tidak ditemukan perangkat online yang sesuai.",
+          "target": "Gunakan akun dan organisasi yang sama dengan Agent-Net yang berfungsi. Hapus hanya entri lama “{{name}}” milik komputer ini jika namanya unik dan Anda berwenang. Lalu pilih “Gabung ulang ke Agent-Net” di sini.",
+          "connect": "Hubungkan komputer lain, buka Perangkat milikku dan tunggu hingga komputer ini terlihat offline.",
+          "steps": "Buka Perangkat milikku di komputer lain dengan akun dan organisasi yang sama serta Agent-Net yang berfungsi. Tunggu hingga komputer ini offline. Hapus entri lamanya hanya jika yakin dan berwenang, lalu pilih “Gabung ulang ke Agent-Net” di sini."
+        },
         "unreadableCredentials": {
           "bannerMessage": "Kredensial Agent-Net terenkripsi lokal di komputer ini tidak dapat didekripsi. Penyedia bersama reguler tetap berjalan lewat Device Link, sedangkan fitur Agent-Net terenkripsi dijeda.",
           "bannerMessageOnlyEncrypted": "Kredensial Agent-Net terenkripsi lokal di komputer ini tidak dapat didekripsi. Koneksi dan berbagi khusus terenkripsi tetap dijeda hingga kredensial lokal direset.",
@@ -13987,6 +13999,7 @@
     "backToSessions": "Kembali ke tugas",
     "taskAttentionCount": "{{count}} tugas perlu perhatian",
     "teammateUnreadCount": "{{count}} obrolan belum dibaca",
+    "teammateUnreadMessageCount_other": "{{count}} pesan belum dibaca",
     "vendorReadiness": {
       "loading": "Memeriksa ketersediaan",
       "ready": "Siap",
@@ -14999,8 +15012,8 @@
         "replyingTo": "Membalas “{{name}}”: {{text}}",
         "filesUnavailable": "Beberapa tautan mengarah ke folder, berkas kosong, atau berkas yang sudah tidak ada. Item tersebut tidak dilampirkan.",
         "filesOutsideWorkingDir": "Berkas di luar direktori kerja tidak dilampirkan.",
-        "modelFallback": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai {{model}}.",
-        "modelFallbackUnnamed": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai model yang tersedia di sini.",
+        "modelFallback": "Model default belum ditentukan atau tidak dapat digunakan, jadi diganti dengan {{model}} di komputer pelaksana.",
+        "modelFallbackUnnamed": "Model default belum ditentukan atau tidak dapat digunakan, jadi diganti dengan model yang tersedia di komputer pelaksana.",
         "earlierOmitted": "(Pesan sebelumnya tidak ditampilkan)",
         "checkout": {
           "preparing": "(Cindy) Proyek grup {{repo}} sedang diunduh ke folder ini di komputer ini dan biasanya selesai dalam beberapa menit. Sebelum selesai, folder bisa kosong: jawab langsung jika hanya obrolan atau pertanyaan; kalau butuh kodenya, tunggu sampai berkas proyek muncul di folder ini.",
@@ -20937,8 +20950,8 @@
       "breakdownCategoryMedia": "Media",
       "breakdownCategoryUnattributed": "Belum teratribusi",
       "breakdownJumpHint": "Lompat ke pesan terkait dalam percakapan",
-      "breakdownTruncatedBadge": "Terpotong",
-      "breakdownTruncatedNote": "Sebagian output alat dipotong saat disimpan sehingga hanya diestimasi sebagian; selisih runtime lainnya masuk ke Belum teratribusi."
+      "breakdownTruncatedBadge": "Sebagian",
+      "breakdownTruncatedNote": "Beberapa hasil alat tidak lengkap. Penggunaan terkait merupakan estimasi."
     },
     "contextWindowBudget": {
       "menuTitle": "Jendela konteks tugas",
@@ -28481,7 +28494,7 @@
     "strategy": {
       "expiring": {
         "title": "Yang hampir kedaluwarsa dulu",
-        "hint": "Kuota langganan yang masih banyak dan hampir di-reset dipakai lebih dulu agar tidak terbuang; sumber yang kuotanya tidak terbaca ada di belakang."
+        "hint": "Mengutamakan langganan dengan sisa kuota lebih banyak dan waktu reset lebih dekat, serta mempertimbangkan beban saat ini. Beberapa grup juga dapat memilih sumber yang kuotanya tidak diketahui."
       },
       "order": {
         "title": "Berurutan",

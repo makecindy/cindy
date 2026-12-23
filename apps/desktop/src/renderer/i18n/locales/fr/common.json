@@ -3630,13 +3630,13 @@
         "remoteMediaClearTitle": "Vider le cache des images distantes ?",
         "remoteMediaClearDescription": "Libère {{size}} sur cet ordinateur. Les images seront à nouveau téléchargées à l'ouverture ; les fichiers d'origine et les pièces jointes enregistrées sont conservés.",
         "legacyImagesLabel": "Répertoire du cache d'images",
-        "legacyImagesDescription": "Cindy n'analyse ni ne nettoie ce répertoire automatiquement. Supprimer des fichiers peut rendre indisponibles des images de l'historique des messages ; vérifiez-les avant de les supprimer.",
+        "legacyImagesDescription": "Tout le répertoire est vidé seulement après un clic et une confirmation. Supprimer des tâches ou retirer des pièces jointes peut tout de même effacer certaines pièces jointes. Le vider concerne tous les comptes de cet ordinateur qui partagent le même répertoire de données. Il peut contenir des images, des fichiers et des dossiers joints. Cette action est irréversible. Les contenus associés risquent de ne plus pouvoir être ouverts. Sauvegardez d'abord les fichiers utiles.",
         "legacyImagesOpenButton": "Ouvrir le répertoire",
         "legacyImagesClearButton": "Vider le cache d'images",
         "legacyImagesDirectoryMissing": "Répertoire du cache d'images introuvable",
         "legacyImagesOpenFailed": "Impossible d'ouvrir le répertoire du cache d'images. Réessayez.",
         "legacyImagesClearConfirmTitle": "Nettoyer le cache d'images ?",
-        "legacyImagesClearConfirmDescription": "Seuls les fichiers du répertoire du cache d'images seront supprimés ; la base de données des messages ne sera pas interrogée. Des images de l'historique des messages pourront devenir indisponibles, et cette action est irréversible.",
+        "legacyImagesClearConfirmDescription": "Tout le répertoire du cache d'images sera vidé. Le vider concerne tous les comptes de cet ordinateur qui partagent le même répertoire de données. Il peut contenir des images, des fichiers et des dossiers joints. Cette action est irréversible. Les contenus associés risquent de ne plus pouvoir être ouverts. Sauvegardez d'abord les fichiers utiles. La base de données des messages ne sera pas interrogée.",
         "legacyImagesClearConfirmButton": "Vider le cache d'images",
         "legacyImagesCleared": "Cache d'images nettoyé",
         "legacyImagesClearFailed": "Impossible de nettoyer le cache d'images. Réessayez.",
@@ -8657,10 +8657,22 @@
           "interopNote": "S’applique uniquement à cet ordinateur. Si deux appareils utilisent des protocoles différents, ils basculent automatiquement sur un protocole commun."
         },
         "refused": "L'identité Agent-Net de cet appareil a été refusée et il est repassé sur Device Link. Les autres appareils utilisant Agent-Net ne pourront pas s'y connecter.",
-        "refusedNeedsApproval": "L'identité Agent-Net de cet appareil ne correspond pas à l'enregistrement cloud et il est repassé sur Device Link. Essayez de rejoindre à nouveau ci-dessous, ou supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil.",
+        "refusedNeedsApproval": "L’identité Agent-Net de cet ordinateur diffère de celle du cloud. Device Link a pris le relais.",
         "refusedRejoin": "Rejoindre Agent-Net",
         "refusedRejoining": "Reconnexion en cours…",
-        "refusedRejoinRequiresRemoval": "Une ancienne identité Agent-Net de cet appareil est encore active. Supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil, puis sélectionnez Rejoindre Agent-Net ici.",
+        "refusedRejoinRequiresRemoval": "Impossible de vérifier la liste des appareils. Ouvrez « Mes appareils » sur un autre ordinateur du même compte et de la même organisation avec Agent-Net opérationnel. Attendez que cet ordinateur soit hors ligne. Ne supprimez son ancienne entrée que si vous êtes sûr et autorisé, puis choisissez « Rejoindre Agent-Net » ici.",
+        "rejoinGuide": {
+          "reason": "Le cloud conserve l’ancienne identité Agent-Net de cet ordinateur",
+          "denied": "Accès à la liste refusé. Vérifiez le compte et les droits.",
+          "ambiguous": "L’ancienne entrée est absente ou ambiguë. Actualisez la liste. En cas de doute, ne supprimez rien.",
+          "phone": "Sur un téléphone comme {{names}}, ouvrez « Gestion des appareils » et balayez l’entrée vers la gauche.",
+          "computer": "Sur un ordinateur comme {{names}}, ouvrez « Mes appareils ». Attendez que cet ordinateur soit hors ligne avant de supprimer.",
+          "unknown": "Le nom ou l’état de connexion des autres appareils est incertain.",
+          "offline": "Aucun appareil adapté trouvé en ligne.",
+          "target": "Utilisez le même compte et la même organisation avec Agent-Net opérationnel. Supprimez uniquement l’ancienne entrée « {{name}} » de cet ordinateur si elle est unique et si vous y êtes autorisé. Choisissez ensuite « Rejoindre Agent-Net » ici.",
+          "connect": "Connectez un autre ordinateur, ouvrez « Mes appareils » et attendez que celui-ci apparaisse hors ligne.",
+          "steps": "Ouvrez « Mes appareils » sur un autre ordinateur du même compte et de la même organisation avec Agent-Net opérationnel. Attendez que cet ordinateur soit hors ligne. Ne supprimez son ancienne entrée que si vous êtes sûr et autorisé, puis choisissez « Rejoindre Agent-Net » ici."
+        },
         "unreadableCredentials": {
           "bannerMessage": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les fournisseurs partagés classiques continuent via Device Link tandis que les fonctions chiffrées Agent-Net sont en pause.",
           "bannerMessageOnlyEncrypted": "Les identifiants Agent-Net chiffrés locaux de cet ordinateur ne peuvent pas être déchiffrés. Les connexions et partages uniquement chiffrés restent en pause jusqu’à la réinitialisation des identifiants locaux.",
@@ -14121,6 +14133,9 @@
     "backToSessions": "Retour aux tâches",
     "taskAttentionCount": "Tâches nécessitant votre attention : {{count}}",
     "teammateUnreadCount": "Conversations non lues : {{count}}",
+    "teammateUnreadMessageCount_one": "{{count}} message non lu",
+    "teammateUnreadMessageCount_other": "{{count}} messages non lus",
+    "teammateUnreadMessageCount_many": "{{count}} messages non lus",
     "vendorReadiness": {
       "loading": "Vérification de la disponibilité",
       "ready": "Prêt",
@@ -15145,8 +15160,8 @@
         "replyingTo": "En réponse à « {{name}} » : {{text}}",
         "filesUnavailable": "Certains liens pointent vers des dossiers ou des fichiers vides ou disparus. Ces éléments n’ont pas été joints.",
         "filesOutsideWorkingDir": "Les fichiers situés hors du répertoire de travail n’ont pas été joints.",
-        "modelFallback": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc {{model}}.",
-        "modelFallbackUnnamed": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc un modèle disponible ici.",
+        "modelFallback": "Le modèle par défaut n’est pas défini ou ne peut pas être utilisé ; il a été remplacé par {{model}} sur l’ordinateur d’exécution.",
+        "modelFallbackUnnamed": "Le modèle par défaut n’est pas défini ou ne peut pas être utilisé ; il a été remplacé par un modèle disponible sur l’ordinateur d’exécution.",
         "earlierOmitted": "(Messages plus anciens omis)",
         "checkout": {
           "preparing": "(Cindy) Le projet {{repo}} de ce groupe est en cours de téléchargement dans ce dossier sur cet ordinateur et devrait être prêt d'ici quelques minutes. D'ici là, le dossier peut être vide : réponds tout de suite s'il s'agit seulement de discuter ; pour un travail qui a besoin du code, attends que les fichiers du projet soient là.",
@@ -21176,8 +21191,8 @@
       "breakdownCategoryTools": "Outils",
       "breakdownCategoryMedia": "Médias",
       "breakdownCategoryUnattributed": "Non attribué",
-      "breakdownTruncatedBadge": "Tronqué",
-      "breakdownTruncatedNote": "Certaines sorties d'outils enregistrées ont été tronquées et sont partiellement estimées; l'utilisation restante à l'exécution est indiquée sous Non attribué.",
+      "breakdownTruncatedBadge": "Partiel",
+      "breakdownTruncatedNote": "Certains résultats d’outils sont incomplets. L’utilisation correspondante est estimée.",
       "breakdownJumpHint": "Aller au message dans la discussion"
     },
     "contextWindowBudget": {
@@ -28873,7 +28888,7 @@
     "strategy": {
       "expiring": {
         "title": "Automatique",
-        "hint": "Utilise d'abord le quota d'abonnement le plus fourni et sur le point d'être réinitialisé, pour ne rien perdre. Les sources sans quota lisible passent après."
+        "hint": "Privilégie les abonnements avec plus de quota restant et une réinitialisation plus proche, en tenant aussi compte de la charge actuelle. Certains groupes peuvent aussi choisir des sources dont le quota est inconnu."
       },
       "order": {
         "title": "Dans l'ordre",
