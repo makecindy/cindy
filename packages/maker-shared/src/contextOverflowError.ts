@@ -82,18 +82,27 @@ const REQUEST_BODY_TOO_LARGE_PROXY_REASONS = new Set([
   'attachment_recovery_unavailable',
 ]);
 
-function isRequestBodyTooLargeEnvelope(body: string): boolean {
-  if (!body.startsWith('{')) return false;
+function readRequestBodyError(body: string): { type?: string; reason?: string } | undefined {
+  if (!body.startsWith('{')) return undefined;
   try {
     const envelope = JSON.parse(body);
-    const error = envelope?.error ?? envelope;
-    return error?.reason !== 'attachment_recovery_storage_exhausted' && (
-      error?.type === 'request_too_large' ||
-      (error?.type === 'proxy_error' && REQUEST_BODY_TOO_LARGE_PROXY_REASONS.has(error.reason))
-    );
+    return envelope?.error ?? envelope;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+function isRequestBodyTooLargeEnvelope(body: string): boolean {
+  const error = readRequestBodyError(body);
+  return error?.reason !== 'attachment_recovery_storage_exhausted' && (
+    error?.type === 'request_too_large' ||
+    (error?.type === 'proxy_error' && REQUEST_BODY_TOO_LARGE_PROXY_REASONS.has(error.reason ?? ''))
+  );
+}
+
+export function isRecoveredRequestBodyTooLargeErrorMessage(message: string): boolean {
+  const error = readRequestBodyError(unwrapUpstreamErrorBody(message));
+  return error?.type === 'proxy_error' && error.reason === 'recovered_body_too_large';
 }
 
 export function isRequestBodyTooLargeRejection(raw: string): boolean {

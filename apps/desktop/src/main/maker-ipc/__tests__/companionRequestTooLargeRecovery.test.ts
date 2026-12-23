@@ -6,6 +6,9 @@ import {
   type CompanionRequestTooLargeRecoveryDeps,
 } from '../companionRequestTooLargeRecovery';
 
+const recoveredBodyTooLarge =
+  '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large: >40000000 bytes exceeds proxy limit of 33554432 bytes"}}';
+
 function makeHarness(overrides: Partial<CompanionRequestTooLargeRecoveryDeps> = {}) {
   const queue = [{ clientId: 'queued-1', text: 'Continue after compaction' }];
   const sent: string[] = [];
@@ -193,10 +196,13 @@ describe('compactOversizedCompanionSession', () => {
     expect(h.sent).toEqual([]);
   });
 
-  it('blocks repeated recovery immediately when text still exceeds 32 MiB after a prior rebuild', async () => {
+  it.each([
+    '413 {"error":{"type":"request_too_large","message":"Request text exceeds the local 32 MiB request budget after image recovery."}}',
+    recoveredBodyTooLarge,
+  ])('blocks repeated recovery immediately after a prior rebuild: %s', async sdkError => {
     const h = makeHarness({
       latestError: {
-        sdkError: '413 {"error":{"type":"request_too_large","message":"Request text exceeds the local 32 MiB request budget after image recovery."}}',
+        sdkError,
         createdAt: 300,
         rowid: 30,
       },
@@ -205,9 +211,30 @@ describe('compactOversizedCompanionSession', () => {
     await expect(compactOversizedCompanionSession(h.deps)).rejects.toThrow(COMPACT_STILL_TOO_LARGE_MARKER);
     expect(h.deps.tryCompactLive).not.toHaveBeenCalled();
     expect(h.deps.rebuildSession).not.toHaveBeenCalled();
+    expect(h.deps.persistCompactRecovery).not.toHaveBeenCalled();
     expect(h.deps.onCompactRecovered).not.toHaveBeenCalled();
     expect(h.isErrorCleared()).toBe(false);
     expect(h.sent).toEqual([]);
+    expect(h.queue).toEqual([{ clientId: 'queued-1', text: 'Continue after compaction' }]);
+  });
+
+  it.each([
+    { sdkError: recoveredBodyTooLarge, latestRebuildMeta: null },
+    {
+      sdkError: '413 {"error":{"type":"proxy_error","reason":"request_body_too_large","message":"request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes"}}',
+      latestRebuildMeta: { createdAt: 250, rowid: 25 },
+    },
+  ])('allows recovery for a recoverable 413: %j', async ({ sdkError, latestRebuildMeta }) => {
+    const h = makeHarness({
+      latestError: { sdkError, createdAt: 300, rowid: 30 },
+      latestRebuildMeta,
+    });
+    await expect(compactOversizedCompanionSession(h.deps)).resolves.toEqual({
+      tokensBefore: 120_000,
+      estimatedTokensAfter: 25_000,
+    });
+    expect(h.deps.persistCompactRecovery).toHaveBeenCalledOnce();
+    expect(h.sent).toEqual(['Continue after compaction']);
   });
 
   it('rethrows guard errors from beforeDelivery without falling back to rebuild', async () => {

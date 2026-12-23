@@ -1,6 +1,7 @@
 import {
   COMPACT_RECOVERY_FAILED_MARKER,
   COMPACT_STILL_TOO_LARGE_MARKER,
+  isRecoveredRequestBodyTooLargeErrorMessage,
   isRequestBodyTooLargeAfterRecovery,
   isRequestBodyTooLargeErrorMessage,
 } from '@cindy/maker-shared/context-overflow-error';
@@ -64,7 +65,10 @@ export async function compactOversizedCompanionSession(
   const sdkError = deps.latestError?.sdkError ?? '';
   let sawTooLarge = isRequestBodyTooLargeAfterRecovery(sdkError);
 
-  if (sawTooLarge && isAfterPriorRebuild(deps.latestError, deps.latestRebuildMeta)) {
+  if (
+    isAfterPriorRebuild(deps.latestError, deps.latestRebuildMeta) &&
+    (sawTooLarge || isRecoveredRequestBodyTooLargeErrorMessage(sdkError))
+  ) {
     deps.log.warn('companion 413 recovery blocked: request text still exceeds limit after rebuild', {
       sessionId: deps.sessionId,
     });
