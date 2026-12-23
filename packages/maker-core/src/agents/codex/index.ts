@@ -1057,6 +1057,96 @@ const CODEX_TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
   'fileChange',
 ]);
 
+function stableCodexToolSignatureValue(value: unknown): string | null {
+  if (value === undefined) return '';
+  try {
+    const text = JSON.stringify(value, (_key, val: unknown) => {
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        return Object.fromEntries(
+          Object.entries(val).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        );
+      }
+      return val;
+    });
+    if (typeof text !== 'string') return null;
+    return text.length > 4096 ? `${text.slice(0, 4096)}:${text.length}` : text;
+  } catch {
+    return null;
+  }
+}
+
+function codexCompletedToolSignature(item: unknown): string | null {
+  if (!item || typeof item !== 'object') return null;
+  const rec = item as Record<string, unknown>;
+  const status = typeof rec.status === 'string' ? rec.status : null;
+  if (status !== null && status !== 'completed') return null;
+  const requiredString = (value: unknown): string | null =>
+    typeof value === 'string' && value.trim() ? value : null;
+  switch (rec.type) {
+    case 'commandExecution': {
+      const command = requiredString(rec.command);
+      if (!command) return null;
+      const cwd = typeof rec.cwd === 'string' ? rec.cwd : '';
+      return `commandExecution:${cwd}\n${command}`;
+    }
+    case 'mcpToolCall': {
+      const tool = requiredString(rec.tool);
+      if (!tool) return null;
+      const args = stableCodexToolSignatureValue(rec.arguments);
+      if (args === null) return null;
+      const server = typeof rec.server === 'string' ? rec.server : '';
+      return `mcpToolCall:${server}:${tool}:${args}`;
+    }
+    case 'dynamicToolCall': {
+      const tool = requiredString(rec.tool);
+      if (!tool) return null;
+      const args = stableCodexToolSignatureValue(rec.arguments);
+      if (args === null) return null;
+      const namespace = typeof rec.namespace === 'string' ? rec.namespace : '';
+      return `dynamicToolCall:${namespace}:${tool}:${args}`;
+    }
+    case 'collabAgentToolCall': {
+      const tool = requiredString(rec.tool);
+      if (!tool) return null;
+      const receivers = Array.isArray(rec.receiverThreadIds)
+        ? rec.receiverThreadIds.filter((id): id is string => typeof id === 'string').join(',')
+        : '';
+      const model = typeof rec.model === 'string' ? rec.model : '';
+      return `collabAgentToolCall:${tool}:${receivers}:${model}`;
+    }
+    case 'webSearch': {
+      if (rec.action === undefined || rec.action === null) return null;
+      const action = stableCodexToolSignatureValue(rec.action);
+      return action ? `webSearch:${action}` : null;
+    }
+    case 'imageGeneration': {
+      const target = requiredString(rec.savedPath) ?? requiredString(rec.revisedPrompt);
+      return target ? `imageGeneration:${target}` : null;
+    }
+    case 'imageView': {
+      const path = requiredString(rec.path);
+      return path ? `imageView:${path}` : null;
+    }
+    case 'fileChange': {
+      if (!Array.isArray(rec.changes)) return null;
+      const parts: string[] = [];
+      for (const change of rec.changes) {
+        if (!change || typeof change !== 'object') continue;
+        const entry = change as Record<string, unknown>;
+        const path = requiredString(entry.path);
+        if (!path) continue;
+        const kind = entry.kind && typeof entry.kind === 'object'
+          ? (entry.kind as Record<string, unknown>).type
+          : null;
+        parts.push(`${path}:${typeof kind === 'string' ? kind : 'update'}`);
+      }
+      return parts.length ? `fileChange:${parts.join(',')}` : null;
+    }
+    default:
+      return null;
+  }
+}
+
 function codexPermissionStrictnessRank(mode: PermissionMode): number {
   switch (mode) {
     case 'bypassPermissions':
@@ -9166,7 +9256,11 @@ assertRouteCurrent();
       const id = typeof rec.id === 'string' ? rec.id : null;
       if (!type || !id || !CODEX_TOOL_ITEM_TYPES.has(type)) return;
       if (phase === 'started') pendingToolItemIds.add(id);
-      else pendingToolItemIds.delete(id);
+      else {
+        pendingToolItemIds.delete(id);
+        const signature = codexCompletedToolSignature(item);
+        if (signature) compactionStormTracker.noteToolCompletion(signature);
+      }
       armUpstreamIdle();
     }
 
@@ -12635,7 +12729,10 @@ assertRouteCurrent();
           });
           if (totalInput > 0) return;
         }
-        const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now());
+        const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now(), {
+          reportedContextWindow: reportedWindow,
+          outputTokens: last.outputTokens ?? 0,
+        });
         if (stormDecision?.escalate) {
           const { reason, message } = buildCompactionStormTerminalError({
             ineffectiveCount: stormDecision.ineffectiveCount,
