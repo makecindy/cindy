@@ -997,82 +997,6 @@ it.each([
   }
 });
 
-describe('companion native read position', () => {
-  it('leaves ordinary task lists without the companion viewability observer', () => {
-    const acknowledge = vi.fn();
-    const items = buildMobileMessageRenderItems([msg('a', 'assistant', 'Task reply')], { isSessionStreaming: false });
-    renderClient(<MessageRenderer items={items} onCompanionReadThrough={acknowledge} />);
-    expect(viewportHarness.list.onViewableItemsChanged).toBeTypeOf('function');
-    viewportHarness.list.onViewableItemsChanged({ viewableItems: items.map(item => ({
-      item, key: item.key, isViewable: true,
-    })) });
-    expect(acknowledge).not.toHaveBeenCalled();
-  });
-
-  it('keeps unseen replies unread until reveal, measured tail and row visibility agree', async () => {
-    const { createRoot } = await import('react-dom/client');
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    vi.useFakeTimers();
-    const root = createRoot(document.createElement('div'));
-    const acknowledge = vi.fn();
-    let active = true;
-    const isActive = () => active;
-    const messages = [msg('a1', 'assistant', 'First reply', { agentMeta: { turnCompleted: true } }),
-      msg('a2', 'assistant', 'Latest reply', { agentMeta: { turnCompleted: true }, createdAt: '2026-01-01T00:01:00Z' })];
-    const items = companionConversationItems(buildMobileMessageRenderItems(messages, { isSessionStreaming: false }));
-    const visible = (rows = items) => viewportHarness.list.onViewableItemsChanged({ viewableItems: rows.map((item, index) => ({
-      item, key: item.key, index, containerId: index, isViewable: true,
-    })), changed: [], start: 0, end: rows.length, startBuffered: 0, endBuffered: rows.length });
-    const scroll = (offsetY: number) => viewportHarness.list.onScroll({ nativeEvent: {
-      contentSize: { height: 2000 }, layoutMeasurement: { height: 500 }, contentOffset: { y: offsetY },
-    } });
-    try {
-      await act(async () => root.render(<MessageRenderer items={items} companion onCompanionReadThrough={acknowledge} isReadingPositionActive={isActive} />));
-      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
-      expect(acknowledge).not.toHaveBeenCalled();
-      await act(async () => { visible(); scroll(0); });
-      expect(acknowledge).not.toHaveBeenCalled();
-      await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
-      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
-      expect(acknowledge).not.toHaveBeenCalled();
-      const first = items.filter(item => item.type === 'message' && item.message.source.clientId === 'a1');
-      expect(first).toHaveLength(1);
-      await act(async () => { visible(first); scroll(1500); });
-      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[0].createdAt));
-      acknowledge.mockClear();
-      active = false;
-      await act(async () => visible());
-      expect(acknowledge).not.toHaveBeenCalled();
-      active = true;
-      const rendersBeforeVisibility = viewportHarness.renders;
-      await act(async () => visible());
-      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[1].createdAt));
-      expect(viewportHarness.renders).toBe(rendersBeforeVisibility);
-      acknowledge.mockClear();
-      await act(async () => root.render(<MessageRenderer items={items} companion scrollResetKey="another-chat"
-        onCompanionReadThrough={acknowledge} isReadingPositionActive={isActive} />));
-      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
-      expect(acknowledge).not.toHaveBeenCalled();
-      await act(async () => {
-        visible();
-        viewportHarness.list.onLayout({ nativeEvent: { layout: { height: 500 } } });
-        viewportHarness.list.onContentSizeChange(400, 300);
-      });
-      expect(acknowledge).not.toHaveBeenCalled();
-      await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
-      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
-      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[1].createdAt));
-    } finally {
-      await act(async () => root.unmount());
-      vi.useRealTimers();
-    }
-  });
-});
-
-vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: () => null }));
-
-vi.mock('expo-blur', () => ({ BlurView: () => null }));
-
 const requestedTasks = [{ agent: 'worker', task: 'alpha-body', title: 'ALPHA' }, { agent: 'worker', task: 'beta-body', title: 'BETA' }];
 type RequestCountCase = {
   input?: unknown; toolName?: string; provider?: 'pi' | 'claude-code' | 'codex' | 'acp' | null;
@@ -1156,3 +1080,79 @@ describe('Pi subagent requested task count limit', () => {
     expect(await subagentCardText({ input: listed(count) })).not.toMatch(/请求 \d+ 项/);
   });
 });
+
+describe('companion native read position', () => {
+  it('leaves ordinary task lists without the companion viewability observer', () => {
+    const acknowledge = vi.fn();
+    const items = buildMobileMessageRenderItems([msg('a', 'assistant', 'Task reply')], { isSessionStreaming: false });
+    renderClient(<MessageRenderer items={items} onCompanionReadThrough={acknowledge} />);
+    expect(viewportHarness.list.onViewableItemsChanged).toBeTypeOf('function');
+    viewportHarness.list.onViewableItemsChanged({ viewableItems: items.map(item => ({
+      item, key: item.key, isViewable: true,
+    })) });
+    expect(acknowledge).not.toHaveBeenCalled();
+  });
+
+  it('keeps unseen replies unread until reveal, measured tail and row visibility agree', async () => {
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    vi.useFakeTimers();
+    const root = createRoot(document.createElement('div'));
+    const acknowledge = vi.fn();
+    let active = true;
+    const isActive = () => active;
+    const messages = [msg('a1', 'assistant', 'First reply', { agentMeta: { turnCompleted: true } }),
+      msg('a2', 'assistant', 'Latest reply', { agentMeta: { turnCompleted: true }, createdAt: '2026-01-01T00:01:00Z' })];
+    const items = companionConversationItems(buildMobileMessageRenderItems(messages, { isSessionStreaming: false }));
+    const visible = (rows = items) => viewportHarness.list.onViewableItemsChanged({ viewableItems: rows.map((item, index) => ({
+      item, key: item.key, index, containerId: index, isViewable: true,
+    })), changed: [], start: 0, end: rows.length, startBuffered: 0, endBuffered: rows.length });
+    const scroll = (offsetY: number) => viewportHarness.list.onScroll({ nativeEvent: {
+      contentSize: { height: 2000 }, layoutMeasurement: { height: 500 }, contentOffset: { y: offsetY },
+    } });
+    try {
+      await act(async () => root.render(<MessageRenderer items={items} companion onCompanionReadThrough={acknowledge} isReadingPositionActive={isActive} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      expect(acknowledge).not.toHaveBeenCalled();
+      await act(async () => { visible(); scroll(0); });
+      expect(acknowledge).not.toHaveBeenCalled();
+      await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      expect(acknowledge).not.toHaveBeenCalled();
+      const first = items.filter(item => item.type === 'message' && item.message.source.clientId === 'a1');
+      expect(first).toHaveLength(1);
+      await act(async () => { visible(first); scroll(1500); });
+      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[0].createdAt));
+      acknowledge.mockClear();
+      active = false;
+      await act(async () => visible());
+      expect(acknowledge).not.toHaveBeenCalled();
+      active = true;
+      const rendersBeforeVisibility = viewportHarness.renders;
+      await act(async () => visible());
+      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[1].createdAt));
+      expect(viewportHarness.renders).toBe(rendersBeforeVisibility);
+      acknowledge.mockClear();
+      await act(async () => root.render(<MessageRenderer items={items} companion scrollResetKey="another-chat"
+        onCompanionReadThrough={acknowledge} isReadingPositionActive={isActive} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      expect(acknowledge).not.toHaveBeenCalled();
+      await act(async () => {
+        visible();
+        viewportHarness.list.onLayout({ nativeEvent: { layout: { height: 500 } } });
+        viewportHarness.list.onContentSizeChange(400, 300);
+      });
+      expect(acknowledge).not.toHaveBeenCalled();
+      await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[1].createdAt));
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+});
+
+vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: () => null }));
+
+vi.mock('expo-blur', () => ({ BlurView: () => null }));
