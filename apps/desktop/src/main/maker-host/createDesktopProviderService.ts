@@ -378,6 +378,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
     const sourceKey = catalogSourceKey(source);
     void cleanupLegacyCatalogCache();
     let authorityCatalog: CatalogLoadResult['authorityCatalog'] = null;
+    let publishedPresets: CatalogLoadResult['publishedPresets'];
     let capabilityEvidence: CatalogCapabilityEvidence = 'fallback';
     let unverifiedXdMediaKinds: CatalogLoadResult['unverifiedXdMediaKinds'] = [
       'image',
@@ -388,6 +389,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
     let loadedRemoteEtag: CatalogRemoteEtag | null = null;
     activeInflight = loadCatalog(source, io, (result) => {
       authorityCatalog = result.authorityCatalog;
+      publishedPresets = result.publishedPresets;
       capabilityEvidence = result.capabilityEvidence;
       unverifiedXdMediaKinds = result.unverifiedXdMediaKinds;
       loadedSource = result.source;
@@ -399,7 +401,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
           loadedSource === 'remote' && capabilityEvidence === 'current' && loadedRemoteEtag
             ? { sourceKey, ...loadedRemoteEtag }
             : null;
-        setActiveCatalog(catalog, { authorityCatalog, capabilityEvidence, unverifiedXdMediaKinds });
+        setActiveCatalog(catalog, { authorityCatalog, publishedPresets, capabilityEvidence, unverifiedXdMediaKinds });
         syncLocalCatalogOverridesIntoActiveCatalog();
         getActiveCatalog();
         logModelPlaneWarnings();
@@ -455,6 +457,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
   broadcastReferenceModelPricing();
 
   let authorityCatalog: CatalogLoadResult['authorityCatalog'] = null;
+  let publishedPresets: CatalogLoadResult['publishedPresets'];
   let capabilityEvidence: CatalogCapabilityEvidence = 'fallback';
   let unverifiedXdMediaKinds: CatalogLoadResult['unverifiedXdMediaKinds'] = [
     'image',
@@ -465,6 +468,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
   let loadedRemoteEtag: CatalogRemoteEtag | null = null;
   const flight = loadCatalog(source, io, (result) => {
     authorityCatalog = result.authorityCatalog;
+    publishedPresets = result.publishedPresets;
     capabilityEvidence = result.capabilityEvidence;
     unverifiedXdMediaKinds = result.unverifiedXdMediaKinds;
     loadedSource = result.source;
@@ -482,7 +486,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
         loadedSource === 'remote' && capabilityEvidence === 'current' && loadedRemoteEtag
           ? { sourceKey, ...loadedRemoteEtag }
           : null;
-      setActiveCatalog(catalog, { authorityCatalog, capabilityEvidence, unverifiedXdMediaKinds });
+      setActiveCatalog(catalog, { authorityCatalog, publishedPresets, capabilityEvidence, unverifiedXdMediaKinds });
       broadcastReferenceModelPricing();
       return getActiveCatalog();
     })
@@ -520,7 +524,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
         }
       : baseSourceConfig;
   const flight = loadCatalogWithSource(sourceConfig, io)
-    .then(({ catalog, authorityCatalog, source, capabilityEvidence, unverifiedXdMediaKinds, notModified, remoteEtag }) => {
+    .then(({ catalog, authorityCatalog, publishedPresets, source, capabilityEvidence, unverifiedXdMediaKinds, notModified, remoteEtag }) => {
       if (source === 'bundled') {
         throw new Error('catalog refresh exhausted configured sources; keeping current snapshot');
       }
@@ -551,6 +555,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
         if (relation === 'same') {
           const changed = commitActiveCatalogSnapshot(catalog, {
             authorityCatalog,
+            publishedPresets,
             capabilityEvidence,
             unverifiedXdMediaKinds,
           });
@@ -577,6 +582,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
       }
       const changed = commitActiveCatalogSnapshot(catalog, {
         authorityCatalog,
+        publishedPresets,
         capabilityEvidence,
         unverifiedXdMediaKinds,
       });
