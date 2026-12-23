@@ -1396,7 +1396,9 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
       : undefined;
     if (scope !== undefined && deps.isOwnerScopeCurrent && !deps.isOwnerScopeCurrent(scope))
       throw Object.assign(new Error('Account changed'), { code: 'OWNER_CHANGED' });
-    let queued = row ? await isQueueOwnedPending(row) : false;
+    // A persisted user receipt already proves acceptance. Queue persistence
+    // may be unavailable during recovery and must not override that proof.
+    let queued = !receipt && row ? await isQueueOwnedPending(row) : false;
     if (queued && row?.recipientSessionId && deps.awaitQueuePersistence) {
       try {
         await deps.awaitQueuePersistence(row.recipientSessionId);
