@@ -3263,6 +3263,40 @@ describe('multi-device takeover and input recovery races', () => {
       }
     },
   );
+
+  it('advertises switchInputSource when wired and forwards requests while controlling', async () => {
+    const h = harness();
+    await expect(h.controller.request('phone', { op: 'capabilities' })).resolves.not.toMatchObject({
+      switchInputSource: true,
+    });
+    const switchInputSource = vi.fn(async () => true);
+    h.deps.switchInputSource = switchInputSource;
+    await expect(h.controller.request('phone', { op: 'capabilities' })).resolves.toMatchObject({
+      switchInputSource: true,
+    });
+    const { lease } = await h.start();
+    await expect(
+      h.controller.request('phone', { op: 'switchInputSource', lease }),
+    ).rejects.toThrow('DESKTOP_VIEW_ONLY');
+    await h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await expect(
+      h.controller.request('phone', { op: 'switchInputSource', lease }),
+    ).resolves.toEqual({ switched: true });
+    expect(switchInputSource).toHaveBeenCalledOnce();
+    switchInputSource.mockResolvedValueOnce(false);
+    await expect(
+      h.controller.request('phone', { op: 'switchInputSource', lease }),
+    ).resolves.toEqual({ switched: false });
+  });
+
+  it('rejects switchInputSource with DESKTOP_INPUT_UNSUPPORTED when host lacks a switcher', async () => {
+    const h = harness();
+    const { lease } = await h.start();
+    await h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await expect(
+      h.controller.request('phone', { op: 'switchInputSource', lease }),
+    ).rejects.toThrow('DESKTOP_INPUT_UNSUPPORTED');
+  });
 });
 
 describe('protected Windows desktop startup', () => {
@@ -3946,5 +3980,80 @@ describe('multi-display concurrent leases', () => {
     const lease2 = await queued;
     expect(h.controller.hasLease(lease1.lease)).toBe(true);
     expect(h.controller.hasLease(lease2.lease)).toBe(true);
+  });
+
+  it('unblocks switchDisplay, moveWindowHere, and switchInputSource after privacyScreen settles while keeping in-flight gating and settled idempotency', async () => {
+    const h = multiHarness(twoDisplays);
+    let releasePrivacy!: () => void;
+    let gatePrivacy = true;
+    const privacyScreen = vi.fn(async () => {
+      if (gatePrivacy) {
+        gatePrivacy = false;
+        await new Promise<void>((resolve) => {
+          releasePrivacy = resolve;
+        });
+      }
+    });
+    h.deps.privacyScreen = privacyScreen;
+    h.deps.windowDisplay = {
+      notify: vi.fn(),
+      switchInput: vi.fn(async () => true),
+      moveHere: vi.fn(async () => true),
+    };
+    h.deps.switchInput = vi.fn(async () => true);
+    h.deps.switchInputSource = vi.fn(async () => true);
+
+    const lease = (await h.controller.request('phone', {
+      op: 'start',
+      displayId: '1',
+      multiDisplay: true,
+      control: true,
+    })) as RemoteDesktopLease;
+
+    const disableInFlight = h.controller.request('phone', {
+      op: 'privacyScreen',
+      lease: lease.lease,
+      enabled: false,
+    });
+    await expect(
+      h.controller.request('phone', { op: 'switchDisplay', lease: lease.lease, displayId: '2' }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_BUSY');
+    await expect(
+      h.controller.request('phone', { op: 'moveWindowHere', lease: lease.lease }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_BUSY');
+    await expect(
+      h.controller.request('phone', { op: 'switchInputSource', lease: lease.lease }),
+    ).rejects.toThrow('DESKTOP_DISPLAY_BUSY');
+
+    releasePrivacy();
+    await expect(disableInFlight).resolves.toEqual({ enabled: false });
+
+    await expect(
+      h.controller.request('phone', { op: 'switchDisplay', lease: lease.lease, displayId: '2' }),
+    ).resolves.toMatchObject({ lease: lease.lease, display: { id: '2' }, controlling: true });
+    await expect(
+      h.controller.request('phone', { op: 'moveWindowHere', lease: lease.lease }),
+    ).resolves.toEqual({ moved: true });
+    await expect(
+      h.controller.request('phone', { op: 'switchInputSource', lease: lease.lease }),
+    ).resolves.toEqual({ switched: true });
+
+    await expect(
+      h.controller.request('phone', { op: 'privacyScreen', lease: lease.lease, enabled: true }),
+    ).resolves.toEqual({ enabled: true });
+    await expect(
+      h.controller.request('phone', { op: 'privacyScreen', lease: lease.lease, enabled: true }),
+    ).resolves.toEqual({ enabled: true });
+    expect(privacyScreen).toHaveBeenCalledTimes(2);
+
+    await expect(
+      h.controller.request('phone', { op: 'switchDisplay', lease: lease.lease, displayId: '1' }),
+    ).resolves.toMatchObject({ lease: lease.lease, display: { id: '1' }, controlling: true });
+    await expect(
+      h.controller.request('phone', { op: 'moveWindowHere', lease: lease.lease }),
+    ).resolves.toEqual({ moved: true });
+    await expect(
+      h.controller.request('phone', { op: 'switchInputSource', lease: lease.lease }),
+    ).resolves.toEqual({ switched: true });
   });
 });
