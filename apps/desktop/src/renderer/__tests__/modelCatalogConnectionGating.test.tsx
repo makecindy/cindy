@@ -1138,7 +1138,7 @@ describe('remote peer revocation fail-fast, routed settlement, and per-peer reco
 
     const staleRead = prefetchDeviceCapabilities('peer-restored', ['claude-code']);
     await flushMicrotasks();
-    invalidateModelCatalogTransportProbe();
+    invalidateModelCatalogTransportProbe('peer-restored');
     staleProbe.resolve({
       linkStatus: 'online',
       directDataDeviceIds: [],
@@ -1151,6 +1151,39 @@ describe('remote peer revocation fail-fast, routed settlement, and per-peer reco
     expect(getCachedCapabilities('claude-code', 'peer-restored')).not.toBeNull();
     expect(events).toContain('ready');
     expect(events).not.toContain('error');
+    unsubscribe();
+  });
+
+  it('keeps failing closed when only an unrelated peer invalidates the transport probe while a revoked probe is pending', async () => {
+    const probe = deferred<LinkStatePayload>();
+    const invoke = vi.fn(async () => sampleCapabilities);
+    const h = createDeviceLinkHarness({
+      initialState: { linkStatus: 'online', directDataDeviceIds: [], disabledControlDeviceIds: [], revokedByRemoteDeviceIds: [] },
+      invoke,
+    });
+    h.getState.mockReturnValueOnce(probe.promise);
+    const events: string[] = [];
+    const unsubscribe = subscribeDeviceCapabilities('peer-still-revoked', 'claude-code', (event) => {
+      events.push(event.status);
+    });
+
+    const read = prefetchDeviceCapabilities('peer-still-revoked', ['claude-code']);
+    await flushMicrotasks();
+    invalidateModelCatalogTransportProbe('some-other-peer');
+    probe.resolve({
+      linkStatus: 'online',
+      directDataDeviceIds: [],
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: ['peer-still-revoked'],
+    });
+    await read;
+    await flushMicrotasks();
+
+    expect(h.getState).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(getCachedCapabilities('claude-code', 'peer-still-revoked')).toBeNull();
+    expect(events).toContain('error');
+    expect(events).not.toContain('ready');
     unsubscribe();
   });
 

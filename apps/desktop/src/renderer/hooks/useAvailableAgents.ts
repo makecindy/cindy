@@ -534,7 +534,7 @@ function ensureRosterSource(key: string): void {
   });
   const offReopened = dl.onPeerLinkReopened?.((event) => {
     syncTransportOwner();
-    invalidateModelCatalogTransportProbe();
+    invalidateModelCatalogTransportProbe(event.deviceId);
     const existingFlight = peerRevocationProbeInFlight.get(event.deviceId);
     if (existingFlight) {
       existingFlight.dirty = true;

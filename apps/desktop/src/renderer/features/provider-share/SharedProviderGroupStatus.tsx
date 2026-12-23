@@ -158,7 +158,7 @@ export function SharedProviderGroupStatus({
     const offReopened = primaryTransport
       ? dl?.onPeerLinkReopened?.((event) => {
           if (event.deviceId === transportDeviceId) {
-            invalidateModelCatalogTransportProbe();
+            invalidateModelCatalogTransportProbe(event.deviceId);
             if (needsTransportRecovery || pending) requestReload(true);
           }
         })

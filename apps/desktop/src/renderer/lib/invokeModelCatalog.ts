@@ -150,19 +150,39 @@ export async function probeDeviceLinkState(
 }
 
 let transportProbeEpoch = 0;
+let transportProbeGlobalEpoch = 0;
+const transportProbePeerEpochs = new Map<string, number>();
 
-export function invalidateModelCatalogTransportProbe(): void {
+export function invalidateModelCatalogTransportProbe(peerDeviceId?: string): void {
   transportProbeEpoch += 1;
+  if (peerDeviceId === undefined) {
+    transportProbeGlobalEpoch += 1;
+    return;
+  }
+  transportProbePeerEpochs.set(peerDeviceId, (transportProbePeerEpochs.get(peerDeviceId) ?? 0) + 1);
 }
 
-export function captureModelCatalogTransportProbeStamp(): { epoch: number; revoked: ReadonlySet<string> } {
-  return { epoch: transportProbeEpoch, revoked: revokedDevicesStore.getSnapshot() };
+export interface ModelCatalogTransportProbeStamp {
+  globalEpoch: number;
+  peerDeviceId: string;
+  peerEpoch: number;
+  peerRevoked: boolean;
 }
 
-export function isModelCatalogTransportProbeStampCurrent(
-  stamp: { epoch: number; revoked: ReadonlySet<string> },
-): boolean {
-  return stamp.epoch === transportProbeEpoch && stamp.revoked === revokedDevicesStore.getSnapshot();
+export function captureModelCatalogTransportProbeStamp(key: string): ModelCatalogTransportProbeStamp {
+  const peerDeviceId = modelCatalogTransportDeviceId(key);
+  return {
+    globalEpoch: transportProbeGlobalEpoch,
+    peerDeviceId,
+    peerEpoch: transportProbePeerEpochs.get(peerDeviceId) ?? 0,
+    peerRevoked: revokedDevicesStore.has(peerDeviceId),
+  };
+}
+
+export function isModelCatalogTransportProbeStampCurrent(stamp: ModelCatalogTransportProbeStamp): boolean {
+  return stamp.globalEpoch === transportProbeGlobalEpoch
+    && stamp.peerEpoch === (transportProbePeerEpochs.get(stamp.peerDeviceId) ?? 0)
+    && stamp.peerRevoked === revokedDevicesStore.has(stamp.peerDeviceId);
 }
 
 const catalogTransportProbes = new WeakMap<Pick<ModelCatalogLinkShape, 'getState'>, {

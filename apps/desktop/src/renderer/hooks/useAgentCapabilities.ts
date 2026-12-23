@@ -431,7 +431,7 @@ async function fetchCapabilities(
     if (!dl) throw new Error('device-link IPC not available');
     if (canProbeModelCatalogTransport(dl, deviceId)) {
       const startOwner = getDataOwnerGeneration();
-      const probeStamp = captureModelCatalogTransportProbeStamp();
+      const probeStamp = captureModelCatalogTransportProbeStamp(deviceId);
       const status = await probeModelCatalogTransportReady(dl, deviceId);
       if (!isDataOwnerGenerationCurrent(startOwner)) {
         return null;

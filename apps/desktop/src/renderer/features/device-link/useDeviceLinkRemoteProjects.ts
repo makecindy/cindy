@@ -1738,7 +1738,7 @@ export function useDeviceLinkRemoteProjects(
 
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(({ deviceId }) => {
       if (unverifiedCatalogs.has(deviceId)) unverifiedCatalogs.set(deviceId, performance.now());
-      invalidateModelCatalogTransportProbe();
+      invalidateModelCatalogTransportProbe(deviceId);
       revocationSettledDeviceIds.add(deviceId);
       if (!isSharedTaskPeer(deviceId) && revokedDevicesStore.has(deviceId)) {
         clearPeerUpstreamDisconnected(deviceId);

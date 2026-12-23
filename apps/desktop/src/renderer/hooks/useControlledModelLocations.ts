@@ -905,7 +905,7 @@ function createEntry(
     });
     const offReopened = link.onPeerLinkReopened?.((event) => {
       if (!isDataOwnerGenerationCurrent(owner) || event.deviceId !== deviceId) return;
-      invalidateModelCatalogTransportProbe();
+      invalidateModelCatalogTransportProbe(event.deviceId);
       const wasUnavailable = !peerAvailable;
       peerAvailable = true;
       if (activeProbeFlight !== null) {
