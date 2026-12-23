@@ -19788,6 +19788,7 @@
       "networkReconnecting": "Conexão interrompida — reconectando ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "O provedor de modelos está temporariamente sobrecarregado. Tentando novamente ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Limite de solicitações atingido — tentando novamente automaticamente ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Limite de solicitações atingido — tentando novamente automaticamente ({{attempt}}/{{maxAttempts}})… Previsão de nova tentativa após {{resetAt}}.",
       "overloadBusy": "O provedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Clique em «Tentar novamente» ou troque de modelo.",
       "overloadBusyNoRetry": "O provedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Tente mais tarde ou troque de modelo.",
       "streamInterrupted": "A resposta do provedor de modelos foi interrompida no meio da transmissão. Clique em «Tentar novamente».",

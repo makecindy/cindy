@@ -2,6 +2,7 @@ import { isPiPlan, PiPlan } from './plan.js';
 import { markPiResponsesCompletion, type PiResponsesCompletion } from './responses-completion.js';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import { parseChineseTimeOfDayResetAt } from '@cindy/maker-shared/usage-limit-reset';
 import { nativeToolMediaFields } from '@cindy/maker-shared/tool-process-media';
 
 import { randomUUID } from 'node:crypto';
@@ -100,6 +101,7 @@ interface PiPendingAssistantError {
   message: string;
   sdkError: string;
   piCacheCompatibility?: import('./cache-compatibility.js').PiCacheCompatibility;
+  usageResetAt?: number;
   errorStatus?: number;
   usageLimit?: true;
   refusalCategory?: string;
@@ -831,17 +833,121 @@ function isPiConcurrencyLimit(message: string): boolean {
     && !matchesDeterministicUsageExhaustionText(message);
 }
 
+const PI_ABSOLUTE_RESET_KEYS = new Set([
+  'usageresetat',
+  'usageresetatms',
+  'usage_reset_at',
+  'resetat',
+  'resetatms',
+  'reset_at',
+  'resetsat',
+  'resets_at',
+]);
+const PI_RETRY_AFTER_MS_KEYS = new Set(['retryafterms', 'retry_after_ms']);
+const PI_RETRY_AFTER_SECONDS_KEYS = new Set([
+  'retryafter',
+  'retryafterseconds',
+  'retry_after',
+  'retry_after_seconds',
+  'retry-after',
+]);
+
+function piAbsoluteResetAt(value: unknown, nowMs: number): number | null {
+  let numeric: number | null = null;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    numeric = value;
+  } else if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())) {
+    numeric = Number(value.trim());
+  }
+  if (numeric !== null) {
+    const timestamp = Math.round(numeric >= 100_000_000_000 ? numeric : numeric * 1000);
+    return Number.isSafeInteger(timestamp) && timestamp > nowMs ? timestamp : null;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && parsed > nowMs ? parsed : null;
+  }
+  return null;
+}
+
+function piRetryAfterResetAt(value: unknown, nowMs: number, unit: 'ms' | 'seconds'): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const timestamp = Math.round(nowMs + value * (unit === 'ms' ? 1 : 1000));
+    return Number.isSafeInteger(timestamp) ? timestamp : null;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const trimmed = value.trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const delay = Number(trimmed);
+      if (delay > 0) {
+        const timestamp = Math.round(nowMs + delay * (unit === 'ms' ? 1 : 1000));
+        return Number.isSafeInteger(timestamp) ? timestamp : null;
+      }
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) && parsed > nowMs ? parsed : null;
+  }
+  return null;
+}
+
+function readPiUsageResetAt(value: unknown, nowMs: number, depth = 0, seen = new Set<unknown>()): number | null {
+  if (!value || typeof value !== 'object' || depth > 2 || seen.has(value)) return null;
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  for (const [rawKey, entry] of Object.entries(record)) {
+    const key = rawKey.toLowerCase();
+    const parsed = PI_ABSOLUTE_RESET_KEYS.has(key)
+      ? piAbsoluteResetAt(entry, nowMs)
+      : PI_RETRY_AFTER_MS_KEYS.has(key)
+        ? piRetryAfterResetAt(entry, nowMs, 'ms')
+        : PI_RETRY_AFTER_SECONDS_KEYS.has(key)
+          ? piRetryAfterResetAt(entry, nowMs, 'seconds')
+          : null;
+    if (parsed !== null) return parsed;
+  }
+  for (const entry of Object.values(record)) {
+    const nested = readPiUsageResetAt(entry, nowMs, depth + 1, seen);
+    if (nested !== null) return nested;
+  }
+  return null;
+}
+
+function parsePiErrorJsonPayload(text: string, start: number, end: number): unknown {
+  try {
+    return JSON.parse(text.slice(start, end + 1)) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function piUsageResetAtFromMessage(rawMessage: string, nowMs: number): number | null {
+  const trimmed = rawMessage.trim();
+  if (!trimmed) return null;
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const structured = readPiUsageResetAt(
+      parsePiErrorJsonPayload(trimmed, firstBrace, lastBrace),
+      nowMs,
+    );
+    if (structured !== null) return structured;
+  }
+  return parseChineseTimeOfDayResetAt(trimmed, nowMs);
+}
+
 function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
+  const usageResetAt = isSafetyRefusal ? null : piUsageResetAtFromMessage(rawError, Date.now());
   const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
     ? UPSTREAM_OVERLOAD_REASON : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
   return {
     message: redactedError,
     sdkError: redactedError,
+    ...(usageResetAt !== null ? { usageResetAt } : {}),
     ...(errorStatus !== undefined ? { errorStatus } : {}),
     ...(!isSafetyRefusal && signals.usageLimit ? { usageLimit: true } : {}),
     ...(isSafetyRefusal
@@ -1492,6 +1598,12 @@ function translatePiEventInternal(
       const concurrency = isPiConcurrencyLimit(rawMessage);
       const overload = parseOverloadError(rawMessage, errorStatus) !== null;
       const network = isNetworkishErrorMessage(rawMessage) || rawMessage === 'Stream ended without finish_reason';
+      const nowMs = Date.now();
+      const usageResetAt = readPiUsageResetAt(event, nowMs)
+        ?? readPiUsageResetAt(event.errorMessage, nowMs)
+        ?? piUsageResetAtFromMessage(rawMessage, nowMs)
+        ?? ctx.pendingAssistantError?.usageResetAt
+        ?? null;
       let message = rawMessage || 'Retrying the model request…';
       if (progress) {
         if (concurrency) message = formatTerminalRateLimitRetryMessage(rawMessage, progress.attempt, progress.maxAttempts);
@@ -1507,6 +1619,7 @@ function translatePiEventInternal(
           ...(progress ? { retryAttempt: progress.attempt, maxRetries: progress.maxAttempts } : {}),
           ...(sdkError ? { sdkError } : {}),
           ...(errorStatus !== undefined ? { errorStatus } : {}),
+          ...(usageResetAt !== null ? { usageResetAt } : {}),
         },
         source: 'pi',
       });
@@ -1535,9 +1648,16 @@ function translatePiEventInternal(
       const rawFinalError = typeof event.finalError === 'string' && event.finalError.trim()
         ? event.finalError.trim()
         : null;
+      const pendingError = ctx.pendingAssistantError;
       const finalError = rawFinalError
         ? piAssistantErrorOf(rawFinalError)
-        : ctx.pendingAssistantError ?? piAssistantErrorOf('pi auto-retry failed');
+        : pendingError ?? piAssistantErrorOf('pi auto-retry failed');
+      if (finalError.usageResetAt === undefined) {
+        const eventResetAt = readPiUsageResetAt(event, Date.now())
+          ?? readPiUsageResetAt(event.finalError, Date.now())
+          ?? pendingError?.usageResetAt;
+        if (eventResetAt !== undefined && eventResetAt !== null) finalError.usageResetAt = eventResetAt;
+      }
       ctx.pendingAssistantError = null;
       ctx.terminalAssistantErrorEmitted = true;
       applyRejectedContext(ctx, finalError);

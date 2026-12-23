@@ -930,7 +930,8 @@ export function useCCAgentChat(
     updateLastSystemCardData,
     updateSystemCardData,
     error: lightState.error ?? lightState.recoverableError,
-    usageLimitRecovery: lightState.error ? (lightState.usageLimitRecovery ?? null) : null,
+    usageLimitRecovery:
+      lightState.error || lightState.recoverableError ? (lightState.usageLimitRecovery ?? null) : null,
     errorSourceProviderId: lightState.error ? lightState.errorSourceProviderId : undefined,
     errorReason:
       lightState.error != null

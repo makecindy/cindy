@@ -4174,4 +4174,73 @@ describe('Pi request dispatch timestamps', () => {
       disposePiTranslateContext(ctx);
     }
   });
+
+  it('carries structured and Chinese retry reset times on auto_retry_start', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 3,
+        errorMessage: 'HTTP 429 Too Many Requests', retryAfter: 90,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 2, maxAttempts: 3,
+        errorMessage: 'HTTP 429 Too Many Requests', resets_at: 1769253600,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 3, maxAttempts: 3,
+        errorMessage: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      const retries = events.filter(event => event.type === 'error').map(event => event.data);
+      expect(retries).toEqual([
+        expect.objectContaining({
+          isTerminal: false, willRetry: true, errorStatus: 429,
+          usageResetAt: Date.parse('2026-01-24T10:01:30.000Z'),
+        }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-24T11:20:00.000Z'),
+        }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-24T10:58:00.000Z'),
+        }),
+      ]);
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
+
+  it('carries a retry reset time into the exhausted terminal error and omits untrusted times', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2,
+        errorMessage: 'HTTP 429 Too Many Requests',
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2,
+        errorMessage: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_end', success: false,
+        finalError: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      const errors = events.filter(event => event.type === 'error').map(event => event.data);
+      expect(errors[0]).toMatchObject({ isTerminal: false, willRetry: true });
+      expect(errors[0]).not.toHaveProperty('usageResetAt');
+      expect(errors[2]).toMatchObject({
+        isTerminal: true,
+        usageResetAt: Date.parse('2026-01-24T10:58:00.000Z'),
+      });
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
 });

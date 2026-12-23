@@ -19526,6 +19526,7 @@
       "networkReconnecting": "接続が中断されました。再接続中（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "モデルプロバイダーが一時的に混雑しています。自動再試行中（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "リクエストがレート制限されました。自動的に再試行しています（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "リクエストがレート制限されました。自動的に再試行しています（{{attempt}}/{{maxAttempts}}）。{{resetAt}} 以降に再試行できる見込みです。",
       "overloadBusy": "モデルプロバイダーが一時的に混雑しており、空き容量がありません。「再試行」を押すか、別のモデルに切り替えてください。",
       "overloadBusyNoRetry": "モデルプロバイダーが一時的に混雑しており、空き容量がありません。しばらくしてから再試行するか、別のモデルに切り替えてください。",
       "streamInterrupted": "モデルプロバイダーからの応答ストリームが途中で中断されました。「再試行」を押してください。",

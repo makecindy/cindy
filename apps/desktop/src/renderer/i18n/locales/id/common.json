@@ -19610,6 +19610,7 @@
       "networkReconnecting": "Koneksi terputus, menyambung ulang ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "Layanan model sedang sibuk, mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Permintaan dibatasi (rate limit), mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Permintaan dibatasi (rate limit), mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})… Diperkirakan dapat dicoba lagi setelah {{resetAt}}.",
       "overloadBusy": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Klik “Coba lagi”, atau ganti ke model lain.",
       "overloadBusyNoRetry": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Coba lagi nanti, atau ganti ke model lain.",
       "streamInterrupted": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara; klik “Coba lagi”.",

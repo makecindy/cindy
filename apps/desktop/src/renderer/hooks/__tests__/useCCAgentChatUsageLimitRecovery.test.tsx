@@ -340,6 +340,76 @@ describe('useCCAgentChat recoverable limit notice across mounts and projections'
       expect(screen.queryByText('chat.errorBanner.replyFailed')).toBeNull();
     });
 
+    it('exposes the trusted retry reset time and keeps it through queue snapshots', () => {
+      const { result } = start();
+      fire('error', {
+        message: retrying, sdkError: 'rate_limit', errorStatus: 429, usageResetAt: RESET_MS,
+        isTerminal: false, willRetry: true, retryAttempt: 2, maxRetries: 10,
+      });
+      expect(result.current.usageLimitRecovery).toEqual({ resetAtMs: RESET_MS });
+      expect(result.current.errorIsRecoverable).toBe(true);
+      act(() => push(settled()));
+      expect(result.current.usageLimitRecovery).toEqual({ resetAtMs: RESET_MS });
+      render(banner(result.current));
+      expect(screen.getByText(/^chat\.errorBanner\.rateLimitRetryingWithReset:/)).toBeTruthy();
+      expect(translateMock).toHaveBeenCalledWith('chat.errorBanner.rateLimitRetryingWithReset', {
+        attempt: 2, maxAttempts: 10, resetAt: expect.any(String),
+      });
+    });
+
+    it('parses a Chinese retry clock time into the banner reset time', () => {
+      const { result } = start();
+      fire('error', {
+        message: '请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+        errorStatus: 429, isTerminal: false, willRetry: true, retryAttempt: 2, maxRetries: 10,
+      });
+      expect(result.current.errorIsRecoverable).toBe(true);
+      expect(result.current.usageLimitRecovery).toEqual({
+        resetAtMs: Date.parse('2026-12-22T10:58:00.000Z'),
+      });
+      render(banner(result.current));
+      expect(screen.getByText(/^chat\.errorBanner\.rateLimitRetryingWithReset:/)).toBeTruthy();
+      expect(translateMock).toHaveBeenCalledWith('chat.errorBanner.rateLimitRetryingWithReset', {
+        attempt: 2, maxAttempts: 10, resetAt: expect.any(String),
+      });
+    });
+
+    it('clears the retry reset time after the turn succeeds', () => {
+      const { result } = start();
+      fire('error', {
+        message: retrying, sdkError: 'rate_limit', errorStatus: 429, usageResetAt: RESET_MS,
+        isTerminal: false, willRetry: true, retryAttempt: 2, maxRetries: 10,
+      });
+      expect(result.current.usageLimitRecovery).toEqual({ resetAtMs: RESET_MS });
+      fire('text', { text: 'answer', isFinal: true });
+      fire('status', { status: 'Done', isRunning: false });
+      fire('done', {});
+      expect(result.current.error).toBeNull();
+      expect(result.current.usageLimitRecovery).toBeNull();
+    });
+
+    it('shows the last failure, reset time and recovery actions after retries are exhausted', () => {
+      const { result } = start();
+      const finalError = '请求过于频繁，18:58 前不再请求（Asia/Shanghai）';
+      fire('error', { message: finalError, errorStatus: 429, isTerminal: true, usageResetAt: RESET_MS });
+      expect(result.current.error).toContain(finalError);
+      expect(result.current.errorIsRecoverable).toBe(false);
+      expect(result.current.usageLimitRecovery).toEqual({ resetAtMs: RESET_MS });
+      render(createElement(MemoryRouter, null, createElement(ErrorBanner, {
+        error: result.current.error!,
+        errorReason: result.current.errorReason,
+        isRecoverable: result.current.errorIsRecoverable,
+        usageLimitRecovery: result.current.usageLimitRecovery,
+        retryText: 'original message',
+        onRetry: vi.fn(),
+        modelGroupSwitch: { label: 'Switch model', onSwitch: vi.fn(async () => true) },
+        agentKind: 'pi',
+      })));
+      expect(screen.getByText(/^chat\.errorBanner\.usageLimitReachedWithReset:/)).toBeTruthy();
+      expect(screen.getByTitle('chat.errorBanner.retryTitle')).toBeTruthy();
+      expect(screen.getByText('Switch model')).toBeTruthy();
+    });
+
     it('repeats a busy notice for a queued message while the turn is retrying', () => {
       const { result } = start();
       const busy = settled({

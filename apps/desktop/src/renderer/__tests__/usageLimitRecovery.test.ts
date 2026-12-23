@@ -84,6 +84,70 @@ describe('usage limit recovery detection', () => {
     ).toBe(NOW + 75 * 60_000);
   });
 
+  it('parses Chinese retry clock wording with an explicit or trusted time zone', () => {
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 前不再请求（Asia/Shanghai）' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试 (UTC+8)' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，北京时间 18:58 后重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { message: '请求过于频繁，18:58 前不再请求（Asia/Shanghai）' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T10:58:00.000Z') });
+    const sameDay = new Date(NOW);
+    sameDay.setHours(18, 58, 0, 0);
+    if (sameDay.getTime() <= NOW) sameDay.setDate(sameDay.getDate() + 1);
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 前不再请求' },
+        NOW,
+      )?.resetAtMs,
+    ).toBe(sameDay.getTime());
+  });
+
+  it('leaves untrusted or ambiguous Chinese clock wording without a reset time', () => {
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 前不再请求' },
+        NOW,
+        { localTimeZoneTrusted: false },
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 前可重试（Asia/Shanghai）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 前不再请求（Mars/Phobos）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，25:70 前不再请求（Asia/Shanghai）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+  });
+
   it("parses Pi's approximate ChatGPT relative reset", () => {
     expect(
       extractUsageLimitRecoveryHint(

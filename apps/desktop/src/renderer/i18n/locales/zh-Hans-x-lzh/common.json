@@ -19517,6 +19517,7 @@
       "networkReconnecting": "网络连接中断，方重连（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "模型供方暂繁，方自重试（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "请求受限流，方自动再试（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "请求受限流，方自动再试（{{attempt}}/{{maxAttempts}}），预计 {{resetAt}} 后可再试…",
       "overloadBusy": "模型供方暂繁，无余力可承。可点「重试」，或更他型。",
       "overloadBusyNoRetry": "模型供方暂繁，无余力可承。可少顷再试，或更他型。",
       "streamInterrupted": "模型供方传覆中断，可点「重试」。",
