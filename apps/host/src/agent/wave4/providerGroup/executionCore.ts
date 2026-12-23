@@ -55,6 +55,11 @@ export interface ExecutionTurn {
   registerReplyCheck(check: () => boolean): void;
 }
 
+export interface ExecutionRouteRow {
+  readonly providerId: string | null;
+  readonly agentDeviceId: string | null;
+}
+
 export interface ExecutionTarget {
   assertCurrent(): void;
   persistRoute(check: Check): Promise<void>;
@@ -69,7 +74,7 @@ export type ExecutionRuntime = ProviderGroupRuntime & {
 export interface ProviderExecutionSources {
   assertDeviceAuthorized(peer: string, channel: string, sessionId: string): void;
   acquireAccount: AcquireMixedAccount;
-  reserveTarget(turn: ExecutionTurn, route: Readonly<ExecutionRoute>, check: Check): Promise<ExecutionTarget | null>;
+  reserveTarget(turn: ExecutionTurn, route: Readonly<ExecutionRoute>, check: Check, confirmed: ExecutionRouteRow): Promise<ExecutionTarget | null>;
   isMakerTurnRunning(sessionId: string): boolean;
   relocate?(sessionId: string, route: ProviderGroupRelocation, check: Check): Promise<void>;
 }
@@ -97,6 +102,13 @@ export interface ProviderExecutionCore {
 
 type Settlement<T> = { kind: 'completed'; result: T } | { kind: 'not-started'; error: unknown };
 export type Dispatch<T> = (route: Readonly<ExecutionRoute>, beforeSend: Check) => Promise<Settlement<T>>;
+
+const routeRow = (route: ExecutionRouteRow): ExecutionRouteRow =>
+  Object.freeze({ providerId: route.providerId, agentDeviceId: route.agentDeviceId });
+
+type BoundMember = { providerId: string; memberKey: string; groupDeviceId?: string } | null;
+const sameMember = (a: BoundMember, b: BoundMember) =>
+  a?.providerId === b?.providerId && a?.memberKey === b?.memberKey && (a?.groupDeviceId ?? null) === (b?.groupDeviceId ?? null);
 
 function refused(): never {
   throw new Error('[UNSUPPORTED_CAPABILITY] Provider execution authority unavailable');
@@ -174,6 +186,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         if (!isDeepStrictEqual(stored, expected)) refused();
       }
       await verifyRoute(row);
+      let confirmed = routeRow(row);
       let original = bindings.readProviderGroupBinding(id);
       const providerId = original?.providerId ?? row.providerId!;
       const config = groups.readProviderGroup(providerId);
@@ -236,11 +249,14 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           write();
           if (fresh.agentKind !== agentKind || fresh.model !== model || fresh.remoteHostId
             || (move.moved && (fresh.providerId !== move.route.providerId || fresh.agentDeviceId !== move.route.agentDeviceId))) refused();
+          const before = expected;
           row = { ...fresh };
           nativeId = row.sdkSessionId;
           original = expected = bindings.readProviderGroupBinding(id);
-          if (move.moved && !isDeepStrictEqual(original, move.binding)) refused();
+          if (move.moved ? !isDeepStrictEqual(original, move.binding)
+            : !isDeepStrictEqual(routeRow(fresh), confirmed) || !sameMember(original, before)) refused();
           located();
+          if (move.moved) confirmed = routeRow(fresh);
         }
       }
       const resuming = !!nativeId || phase === 'continue';
@@ -269,7 +285,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         destination = route.agentDeviceId ? connections.get(route.agentDeviceId) ?? refused() : undefined;
         current();
         const needsAccount = !route.agentDeviceId && isMixedOpenAiPoolRoute(id, route.providerId, nativeId);
-        const target = await ports.reserveTarget(input, Object.freeze({ ...route }), current) ?? refused();
+        const target = await ports.reserveTarget(input, Object.freeze({ ...route }), current, confirmed) ?? refused();
         let account: Awaited<ReturnType<typeof reserveMixedAccount>> | undefined;
         let live = true, failed = false;
         function selected() {
@@ -309,6 +325,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           selected();
           await target.persistRoute(selected);
           await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
+          confirmed = routeRow(route);
           const check = () => { selected(); account?.dispatch(); };
           check();
           running.add(id);
