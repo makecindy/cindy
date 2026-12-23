@@ -380,6 +380,11 @@
   color: var(--text-secondary);
   font-size: var(--text-12);
 }
+.remote-viewer-connection-status {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-weight: 500;
+}
 .remote-viewer-connection {
   position: absolute;
   left: 50%;
@@ -388,6 +393,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  width: max-content;
   max-width: 90%;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-xl);
