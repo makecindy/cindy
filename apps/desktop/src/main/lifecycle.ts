@@ -421,55 +421,123 @@ function reloadMainRendererAfterExternalKill(
       delete nextRecovery.timeout;
       if (!reloadMainRendererAfterExternalKill(contents, isQuitting)) shutDownAfterMainRendererRecoveryFailure();
     }, MAIN_RENDERER_RELOAD_TIMEOUT_MS);
-    log.warn(`main renderer was killed externally; reloading (${nextAttempt}/${MAIN_RENDERER_RELOAD_LIMIT})`);
+    log.warn(
+      `main renderer was killed externally; reloading (${nextAttempt}/${MAIN_RENDERER_RELOAD_LIMIT})` +
+        renderProcessGoneDiagnosticsSuffix(contents, 'main'),
+    );
     return true;
   } catch (err) {
     const current = mainRendererRecoveryStates.get(contents);
     if (current?.timeout) clearTimeout(current.timeout);
     mainRendererRecoveryStates.delete(contents);
-    log.error('failed to reload main renderer after external kill', err);
+    log.error(
+      `failed to reload main renderer after external kill${renderProcessGoneDiagnosticsSuffix(contents, 'main')}`,
+      err,
+    );
     return false;
   }
 }
 
 function retireSecondaryWindowAfterExternalKill(contents: Electron.WebContents): boolean {
   if (!findLiveSecondaryWindowByContents(contents)) return false;
-  log.warn('secondary window renderer was killed externally; closing the window');
+  log.warn(
+    `secondary window renderer was killed externally; closing the window${renderProcessGoneDiagnosticsSuffix(contents, 'secondary')}`,
+  );
   setImmediate(() => {
     if (_isDisposing) return;
     try {
       findLiveSecondaryWindowByContents(contents)?.destroy();
     } catch (err) {
-      log.error('failed to close secondary window after external kill', err);
+      log.error(
+        `failed to close secondary window after external kill${renderProcessGoneDiagnosticsSuffix(contents, 'secondary')}`,
+        err,
+      );
     }
   });
   return true;
 }
 
-function isolatedRendererDescription(contents: Electron.WebContents): string | undefined {
+interface IsolatedRendererGoneInfo {
+  role: string;
+  description: string;
+}
+
+function readWebContentsIdForDiagnostics(contents: Electron.WebContents): string {
+  try {
+    const id = contents.id;
+    return typeof id === 'number' && Number.isFinite(id) ? String(id) : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+function readRendererPidForDiagnostics(contents: Electron.WebContents): string {
+  try {
+    if (typeof contents.isDestroyed !== 'function' || contents.isDestroyed()) return 'unavailable';
+    if (typeof contents.getOSProcessId !== 'function') return 'unavailable';
+    const pid = contents.getOSProcessId();
+    return typeof pid === 'number' && Number.isInteger(pid) && pid > 0 ? String(pid) : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+function readElectronVersionForDiagnostics(): string {
+  const version = (process.versions as Record<string, string | undefined> | undefined)?.electron;
+  return typeof version === 'string' && version.length > 0 ? version : 'unknown';
+}
+
+function renderProcessGoneDiagnosticsSuffix(contents: Electron.WebContents, role: string): string {
+  return (
+    ` role=${role}` +
+    ` webContentsId=${readWebContentsIdForDiagnostics(contents)}` +
+    ` rendererPid=${readRendererPidForDiagnostics(contents)}` +
+    ` electron=${readElectronVersionForDiagnostics()}`
+  );
+}
+
+function isolatedRendererDescription(contents: Electron.WebContents): IsolatedRendererGoneInfo | undefined {
   if (currentMainRenderer?.deref() === contents) return;
   const tracked = isolatedRenderers.get(contents);
-  if (tracked) return `${tracked} render-process-gone (isolated, no shutdown)`;
-  if (mainRenderers.has(contents)) return 'retired main renderer render-process-gone (isolated, no shutdown)';
-  if (isCaptureWindowWebContents(contents)) return 'capture transport render-process-gone (isolated, no shutdown)';
+  if (tracked) {
+    return { role: 'tracked-isolated', description: `${tracked} render-process-gone (isolated, no shutdown)` };
+  }
+  if (mainRenderers.has(contents)) {
+    return { role: 'retired-main', description: 'retired main renderer render-process-gone (isolated, no shutdown)' };
+  }
+  if (isCaptureWindowWebContents(contents)) {
+    return { role: 'capture-transport', description: 'capture transport render-process-gone (isolated, no shutdown)' };
+  }
 
   let id: number;
   let type: string;
   try {
-    if (contents.isDestroyed()) return 'unidentified render-process-gone (isolated, no shutdown)';
+    if (contents.isDestroyed()) {
+      return { role: 'unidentified', description: 'unidentified render-process-gone (isolated, no shutdown)' };
+    }
     id = contents.id;
     type = contents.getType();
   } catch {
-    return 'unidentified render-process-gone (isolated, no shutdown)';
+    return { role: 'unidentified', description: 'unidentified render-process-gone (isolated, no shutdown)' };
   }
-  if (isGhostSandboxWebContentsId(id)) return 'ghost sandbox render-process-gone (isolated, no shutdown)';
-  if (type === 'webview') return 'webview guest render-process-gone (isolated, no shutdown)';
-  if (isRsbNativePopupWebContentsId(id)) return 'native popup render-process-gone (isolated, no shutdown)';
+  if (isGhostSandboxWebContentsId(id)) {
+    return { role: 'ghost-sandbox', description: 'ghost sandbox render-process-gone (isolated, no shutdown)' };
+  }
+  if (type === 'webview') {
+    return { role: 'webview', description: 'webview guest render-process-gone (isolated, no shutdown)' };
+  }
+  if (isRsbNativePopupWebContentsId(id)) {
+    return { role: 'native-popup', description: 'native popup render-process-gone (isolated, no shutdown)' };
+  }
   if (isResourceUsageWebContentsId(id) || isRemoteDesktopViewer(id) || isDeviceTerminalWindow(id) || isCloudLoginWindow(id)) {
-    return 'resource usage render-process-gone (isolated, no shutdown)';
+    return { role: 'resource-usage', description: 'resource usage render-process-gone (isolated, no shutdown)' };
   }
-  if (isRsbWindowWebContentsId(id)) return 'right sidebar render-process-gone (isolated, no shutdown)';
-  if (isReviewArtifactConfirmWebContentsId(id)) return 'Review artifact consent render-process-gone (isolated, access denied)';
+  if (isRsbWindowWebContentsId(id)) {
+    return { role: 'right-sidebar', description: 'right sidebar render-process-gone (isolated, no shutdown)' };
+  }
+  if (isReviewArtifactConfirmWebContentsId(id)) {
+    return { role: 'review-artifact-consent', description: 'Review artifact consent render-process-gone (isolated, access denied)' };
+  }
 }
 
 function beginShutdown(timeoutMs: number, reason: string): Promise<void> {
@@ -633,13 +701,25 @@ export function installQuitHandler(timeoutMs = 2000): void {
   app.on('render-process-gone', (_event, webContents, details) => {
     const isolated = isolatedRendererDescription(webContents);
     if (isolated) {
-      log.warn(`${isolated}: reason=${details.reason} exitCode=${details.exitCode}`);
+      log.warn(
+        `${isolated.description}: reason=${details.reason} exitCode=${details.exitCode}` +
+          renderProcessGoneDiagnosticsSuffix(webContents, isolated.role),
+      );
       return;
     }
+    const role =
+      currentMainRenderer?.deref() === webContents
+        ? 'main'
+        : findLiveSecondaryWindowByContents(webContents)
+          ? 'secondary'
+          : 'unregistered';
     if (details.reason === 'killed' && !_isDisposing && reloadMainRendererAfterExternalKill(webContents)) return;
     if (details.reason === 'killed' && !_isDisposing && retireSecondaryWindowAfterExternalKill(webContents)) return;
     armShutdownHardKillWatchdog();
-    log.error(`render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`);
+    log.error(
+      `render-process-gone: reason=${details.reason} exitCode=${details.exitCode}` +
+        renderProcessGoneDiagnosticsSuffix(webContents, role),
+    );
     if (_isDisposing) {
       flushMainLogSync({ enterSyncMode: true });
       return;
