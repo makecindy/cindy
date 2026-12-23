@@ -20,15 +20,20 @@ function areValuesEqual(a: unknown, b: unknown): boolean {
   if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
   const recA = a as Record<string, unknown>;
   const recB = b as Record<string, unknown>;
-  const keysA = Object.keys(recA);
-  const keysB = Object.keys(recB);
-  if (keysA.length !== keysB.length) return false;
-  for (let i = 0; i < keysA.length; i += 1) {
-    const key = keysA[i];
+  let countA = 0;
+  for (const key in recA) {
+    if (!Object.prototype.hasOwnProperty.call(recA, key)) continue;
+    countA += 1;
     if (!Object.prototype.hasOwnProperty.call(recB, key)) return false;
     if (!areValuesEqual(recA[key], recB[key])) return false;
   }
-  return true;
+  let countB = 0;
+  for (const key in recB) {
+    if (!Object.prototype.hasOwnProperty.call(recB, key)) continue;
+    countB += 1;
+    if (countB > countA) return false;
+  }
+  return countA === countB;
 }
 
 export function areSessionsStructurallyEqual(a: Session, b: Session): boolean {
@@ -47,30 +52,49 @@ export function reconcileSessionListIdentity(
       ? { sessions: previous as Session[], changed: false }
       : { sessions: incoming, changed: true };
   }
-  const prevById = new Map<string, Session>();
-  for (let i = 0; i < previous.length; i += 1) {
-    const item = previous[i];
-    prevById.set(item.id, item);
-  }
-  let sameOrderAndRefs = previous.length === incoming.length;
+  const sameLength = previous.length === incoming.length;
+  let prevById: Map<string, Session> | null = null;
+  let reconciled: Session[] | null = null;
+  let sameOrderAndRefs = sameLength;
   let reusedAny = false;
-  const reconciled = new Array<Session>(incoming.length);
   for (let i = 0; i < incoming.length; i += 1) {
     const next = incoming[i];
-    const prev = prevById.get(next.id);
+    let prev: Session | undefined;
+    if (i < previous.length && previous[i].id === next.id) {
+      prev = previous[i];
+    } else {
+      if (!prevById) {
+        prevById = new Map<string, Session>();
+        for (let j = 0; j < previous.length; j += 1) {
+          const item = previous[j];
+          prevById.set(item.id, item);
+        }
+      }
+      prev = prevById.get(next.id);
+    }
     if (prev && areSessionsStructurallyEqual(prev, next)) {
-      reconciled[i] = prev;
       reusedAny = true;
       if (sameOrderAndRefs && previous[i] !== prev) {
         sameOrderAndRefs = false;
       }
+      if (reconciled) {
+        reconciled[i] = prev;
+      } else if (!sameOrderAndRefs) {
+        reconciled = new Array<Session>(incoming.length);
+        for (let j = 0; j < i; j += 1) reconciled[j] = previous[j];
+        reconciled[i] = prev;
+      }
     } else {
-      reconciled[i] = next;
       sameOrderAndRefs = false;
+      if (!reconciled) {
+        reconciled = new Array<Session>(incoming.length);
+        for (let j = 0; j < i; j += 1) reconciled[j] = previous[j];
+      }
+      reconciled[i] = next;
     }
   }
   if (sameOrderAndRefs) {
     return { sessions: previous as Session[], changed: false };
   }
-  return { sessions: reusedAny ? reconciled : incoming, changed: true };
+  return { sessions: reusedAny && reconciled ? reconciled : incoming, changed: true };
 }
