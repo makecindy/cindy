@@ -58,6 +58,7 @@ import { manageAppModels } from '../app-settings/models.js';
 import { runProviderReadRequest } from './providerReadTools.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { createDesktopHostDevicesReader, isHostDevicesSessionBlocked, type HostDeviceDirectorySnapshot } from './historyDevices.js';
+import { setRemotePluginCallerGuard } from '../device-link/remotePluginCallService.js';
 import { runProviderSharingRequest } from './providerSharingTools.js';
 import { runProviderSettingsRequest } from './providerSettingsTools.js';
 import { handleProviderManagementRequest } from '../provider-group/management.js';
@@ -1306,9 +1307,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       hostServices: createHostServiceToolExecutor(hostServiceCatalog, {
         pluginCall: getPluginHostToolCaller,
         getGhost: findGhostForInstanceId,
-        listDevices: createDesktopHostDevicesReader({
-          withAccountDataAccess,
-          isSharedSessionBlocked: (sessionId) => {
+        listDevices: (() => {
+          const isSharedSessionBlocked = (sessionId: string) => {
             const lane = readChannelToolScope({
               sessionId,
               sessionInstanceId: getTaskActionSession(sessionId)?.instanceId,
@@ -1319,13 +1319,64 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               accountScopedInput: hasAccountScopedInput(sessionId, lane) && isActiveInputAccountScoped(sessionId),
               channelRequesterIsOwner: lane?.requesterIsOwner,
             });
-          },
-          canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink,
-          isBoundaryPending: isAppSessionBoundaryPending,
-          listDeviceDirectory: deps.machineDirectory?.listDeviceDirectory,
-          listDevices: deps.machineDirectory?.listDevices,
-          captureRemoteAccess: deps.historyRemote?.captureAccess,
-        }),
+          };
+          setRemotePluginCallerGuard((context) => {
+            if (getPluginHostToolCaller() || !context?.sessionId || !context?.sessionInstanceId) {
+              return {
+                allowed: false,
+                assertCurrent: () => {
+                  throw createIpcError('PERMISSION_DENIED', '当前任务身份不可用，无法访问同账号其他电脑上的插件。');
+                },
+              };
+            }
+            const sessionId = context.sessionId;
+            const sessionInstanceId = context.sessionInstanceId;
+            const callerCtx = {
+              sessionId,
+              sessionInstanceId,
+              workingDir: '',
+              agentKind: 'codex' as const,
+            };
+            const captured = sharedTaskCallerAccess.caller(callerCtx);
+            const hasOwnerInteractiveInput = (): boolean => {
+              const inputState = getTaskActionInputState(sessionId);
+              if (inputState.ownerInput) return true;
+              const lane = readChannelToolScope({ sessionId, sessionInstanceId });
+              return lane?.requesterIsOwner === true;
+            };
+            const check = (): boolean => {
+              if (getPluginHostToolCaller()) return false;
+              const live = sharedTaskCallerAccess.caller(callerCtx);
+              return (
+                captured.accountScoped
+                && captured.current
+                && live.accountScoped
+                && live.current
+                && live.key === captured.key
+                && hasOwnerInteractiveInput()
+                && !isSharedSessionBlocked(sessionId)
+              );
+            };
+            const allowed = check();
+            return {
+              allowed,
+              assertCurrent: () => {
+                if (!allowed || !check()) {
+                  throw createIpcError('PERMISSION_DENIED', '当前任务或账号权限已变化，禁止调用同账号其他电脑上的插件。');
+                }
+              },
+            };
+          });
+          return createDesktopHostDevicesReader({
+            withAccountDataAccess,
+            isSharedSessionBlocked,
+            canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink,
+            isBoundaryPending: isAppSessionBoundaryPending,
+            listDeviceDirectory: deps.machineDirectory?.listDeviceDirectory,
+            listDevices: deps.machineDirectory?.listDevices,
+            captureRemoteAccess: deps.historyRemote?.captureAccess,
+          });
+        })(),
       }),
       hostDiagnostics: {
         getPluginRuntimeStatus: async ({ device, pluginId }, context) => {
