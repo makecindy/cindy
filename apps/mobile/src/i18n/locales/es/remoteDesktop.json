@@ -166,6 +166,8 @@
   "videoRelay": "Retransmisión de vídeo del servidor",
   "screenshotRelay": "Retransmisión de captura de pantalla del servidor",
   "packetLoss": "Pérdida {{value}}",
+  "networkRoundTrip": "Ida y vuelta {{ms}} ms",
+  "frameFetchTime": "Tiempo de obtención del fotograma {{ms}} ms",
   "roundTrip": "RTT {{ms}} ms",
   "frameTime": "Preparación del fotograma {{ms}} ms",
   "rotate": "Girar pantalla",

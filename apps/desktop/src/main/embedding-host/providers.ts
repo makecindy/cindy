@@ -6,6 +6,7 @@ export interface EmbeddingJobForProvider {
 
 export interface EmbeddingProvider {
   source: string;
+  isPaused?(): boolean;
   getTextsForJobs(
     jobs: EmbeddingJobForProvider[],
   ): Promise<Array<{ rowid: number; text: string | null }>>;
@@ -24,6 +25,14 @@ export function getProvider(source: string): EmbeddingProvider | undefined {
 
 export function listProviderSources(): string[] {
   return Array.from(providers.keys());
+}
+
+export function isProviderPaused(source: string): boolean {
+  return providers.get(source)?.isPaused?.() === true;
+}
+
+export function listPausedProviderSources(): string[] {
+  return listProviderSources().filter(isProviderPaused);
 }
 
 export function setProviderSuspended(source: string, suspended: boolean): void {

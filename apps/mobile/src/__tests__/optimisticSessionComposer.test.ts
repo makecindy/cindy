@@ -413,9 +413,9 @@ describe('mobile optimistic composer while session is not ready', () => {
       expect(deps).toContain(dep);
     }
     expect(screen).toContain('settlingBaseline.queue === inputProjection.pendingQueue');
-    expect(screen).toContain('const settlingRetired = useCallback(');
-    expect(screen).toContain('const next = current.filter((item) => !settlingRetired(item.clientId));');
-    expect(screen).toContain('settlingQueueItems.filter((item) => !settlingRetired(item.clientId)),');
+    expect(screen).toContain('() => new Set([...confirmedUserClientIds, ...inputsThatDidNotDispatch]),');
+    expect(screen).toContain('const next = current.filter((item) => !settledClientIds.has(item.clientId));');
+    expect(screen).toContain('settlingQueueItems.filter((item) => !settledClientIds.has(item.clientId)),');
   });
 
   it('never renders the previous session\'s settling bubbles after an in-place switch', () => {
