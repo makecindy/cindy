@@ -39,6 +39,8 @@ export const awayFromComputerSettings = defineSettings({
     aliases: ['锁屏', '防窥', '隐私屏', '离开时继续工作', '遮挡屏幕', 'lock screen', 'privacy screen'],
     sectionKey: 'settings.awayFromComputer.title',
     descriptionKey: 'settings.windowBehavior.awayGuard.hint',
+    descriptionKeyForContext: ({ platform }) =>
+      platform === 'linux' ? 'settings.windowBehavior.awayGuard.hintLinux' : undefined,
     isVisible: ({ platform, managedCloudInstance }) => !managedCloudInstance && ['darwin', 'linux'].includes(platform),
   },
   awayGuardDelay: {
