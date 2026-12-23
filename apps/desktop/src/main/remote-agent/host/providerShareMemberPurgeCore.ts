@@ -79,7 +79,8 @@ export function createProviderShareMemberPurger(options: {
         const controllerKey = directoryKey(scope.controller);
         const guestKey = directoryKey(scope.relay ? `${scope.controller}\0relay:${scope.relay}` : scope.controller);
         const cleanupRoot = path.resolve(options.userDataDir, 'remote-agent');
-        for (const [directory, key] of [['workspaces', controllerKey], ['attachments', controllerKey], ['guest-homes', guestKey]] as const) {
+        for (const [directory, key] of [['workspaces', controllerKey], ['attachments', controllerKey],
+          ['guest-homes', guestKey], ['workspace-layouts', guestKey]] as const) {
           const target = path.resolve(cleanupRoot, directory, key);
           const relative = path.relative(cleanupRoot, target);
           if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Invalid guest cleanup directory');
