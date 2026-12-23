@@ -35,6 +35,10 @@ const DROP_WITH_CONTENT = new Set([
   'iframe', 'object', 'embed', 'template', 'svg', 'math', 'select',
 ]);
 
+const NON_SELF_CLOSING_DROP = new Set([
+  'script', 'textarea', 'title', 'xmp', 'noscript', 'noembed', 'noframes', 'iframe',
+]);
+
 const IMG_SRC_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|gif|webp)$/;
 
 const IMG_MODEL_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.glb$/;
@@ -127,6 +131,10 @@ function sanitizeCss(css: string, opts: CssOpts): string {
   let out = stripControlChars(css);
   out = out.replace(/\/\*[\s\S]*?\*\//g, '');
   if (out.includes('\\')) return '';
+  if (out.includes('<')) {
+    if (opts.keepAnimations) opts.violated.v = true;
+    return '';
+  }
   if (/@import/i.test(out) || /expression\s*\(/i.test(out)) return '';
   out = out.replace(/url\s*\(\s*(['"]?)([^)'"]*)\1\s*\)/gi, (_m, _q: string, inner: string) =>
     CSS_URL_ALLOWED_RE.test(inner.trim()) ? `url("${inner.trim()}")` : 'none',
@@ -139,8 +147,11 @@ function sanitizeCss(css: string, opts: CssOpts): string {
     validateKeyframes(out, opts.violated);
     return out;
   }
-  out = out.replace(/@[-a-z]*keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi, '');
+  out = out.replace(/@[-a-z]*keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi, ' ');
   out = out.replace(/(^|[;{])\s*(?:-[a-z]+-)?animation[a-z-]*\s*:[^;}]*/gi, '$1');
+  if (out.includes('\\') || out.includes('<') || /@import/i.test(out) || /expression\s*\(/i.test(out)) {
+    return '';
+  }
   return out;
 }
 
@@ -319,13 +330,18 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
   return parts.join('');
 }
 
-function skipToClose(input: string, pos: number, name: string): number {
+function findRawTextClose(input: string, pos: number, name: string): { index: number; end: number } | null {
   const re = new RegExp(`</${name}(?=[\\s>/])|</${name}$`, 'ig');
   re.lastIndex = pos;
   const m = re.exec(input);
-  if (!m) return input.length;
+  if (!m) return null;
   const gt = input.indexOf('>', m.index);
-  return gt === -1 ? input.length : gt + 1;
+  return { index: m.index, end: gt === -1 ? input.length : gt + 1 };
+}
+
+function skipToClose(input: string, pos: number, name: string): number {
+  const close = findRawTextClose(input, pos, name);
+  return close ? close.end : input.length;
 }
 
 export function sanitizeGhostCardHtml(html: string): SanitizeCardResult {
@@ -411,7 +427,7 @@ function rebuildGhostCardHtml(
       break;
     }
     if (DROP_WITH_CONTENT.has(name)) {
-      i = selfClosed ? afterTag : skipToClose(html, afterTag, name);
+      i = selfClosed && !NON_SELF_CLOSING_DROP.has(name) ? afterTag : skipToClose(html, afterTag, name);
       continue;
     }
     if (!ALLOWED_TAGS.has(name)) {
@@ -420,14 +436,15 @@ function rebuildGhostCardHtml(
     }
 
     if (name === 'style') {
-      const closeRe = /<\/style\s*>/gi;
-      closeRe.lastIndex = afterTag;
-      const cm = closeRe.exec(html);
-      const cssEnd = cm ? cm.index : n;
+      const close = findRawTextClose(html, afterTag, 'style');
+      const cssEnd = close ? close.index : n;
       const clean = sanitizeCss(html.slice(afterTag, cssEnd), opts);
-      const safe = clean.replace(/<\/(style)/gi, '');
-      if (safe.trim().length > 0) out.push(`<style>${safe}</style>`);
-      i = cm ? cm.index + cm[0].length : n;
+      if (clean.includes('<')) {
+        if (opts.keepAnimations) opts.violated.v = true;
+      } else if (clean.trim().length > 0) {
+        out.push(`<style>${clean}</style>`);
+      }
+      i = close ? close.end : n;
       continue;
     }
 
