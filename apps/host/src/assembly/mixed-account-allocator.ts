@@ -1,4 +1,5 @@
-import { createMixedAccountAllocator, type MixedAccountPorts } from '../agent/wave4/providerGroup/mixedAccountCore.js';
+import { createSubscriptionAccountCoolingStore } from '../../../desktop/src/main/provider-group/coolingStore.js';
+import { createMixedAccountAllocator, type MixedAccountPorts, type MixedCoolingStore } from '../agent/wave4/providerGroup/mixedAccountCore.js';
 import type { HostSubscriptionAccountFactsSource } from '../agent/wave4/providerGroup/subscriptionAccountFactsCore.js';
 
 export interface HostMixedAccountAllocatorDeps extends Omit<MixedAccountPorts, 'subscription' | 'knownSubscription'> {
@@ -21,4 +22,8 @@ export function createHostMixedAccountAllocator({ facts, ...ports }: HostMixedAc
       allocator.close();
     },
   };
+}
+
+export function createHostSubscriptionCoolingStore(epoch: () => number): MixedCoolingStore {
+  return { ...createSubscriptionAccountCoolingStore(), epoch };
 }
