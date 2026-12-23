@@ -3,6 +3,7 @@ import { parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, 
 import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity } from '../../remote-agent/controller/readRecovery.js';
 import { EventEmitter } from 'node:events';
 import { StartupInterruptedAutoResumeRunner } from '../startupInterruptedAutoResume.js';
+import { createStartupWorkerProviderReachability } from '../startupWorkerProviderReachability.js';
 import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1938,7 +1939,11 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'local remote-provider online',
     'local remote-provider offline',
     'offline start with remote provider recovering',
+    'offline start with remote provider recovering after 16 seconds',
     'offline start with remote provider still unreachable',
+    'offline start with remote provider and revoked Lead permissions',
+    'offline start with remote provider and unavailable Lead authority',
+    'offline start with remote provider and permanent provider rejection',
     'offline start with remote provider disabled before enqueue',
     'offline start with remote provider and update marker only',
     'local shared-provider reachable',
@@ -2021,8 +2026,18 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     });
     const saved = new Map<string, SavedNetworkRecoveryWait>();
     let online = false;
-    const peerRestored = placement !== 'offline start with remote provider still unreachable';
-    const probeProvider = vi.fn(async () => online && peerRestored);
+    const delayedProvider = placement === 'offline start with remote provider recovering after 16 seconds';
+    const lostLeadPermission = placement === 'offline start with remote provider and revoked Lead permissions';
+    const leadUnavailable = placement === 'offline start with remote provider and unavailable Lead authority';
+    const providerStaysDown = placement === 'offline start with remote provider still unreachable';
+    const providerRejected = placement === 'offline start with remote provider and permanent provider rejection';
+    let peerRestored = !delayedProvider && !lostLeadPermission && !leadUnavailable && !providerStaysDown && !providerRejected;
+    let allowLead = !leadUnavailable;
+    let testNow = Date.now();
+    const readLeadAuthority = vi.fn(async () => async () => {
+      if (!allowLead) throw new Error('Task permissions changed before delivery');
+    });
+    const probeProvider = vi.fn(async () => providerRejected ? 'ineligible' as const : online && peerRestored);
     const timers = new Map<object, () => void>();
     const settled = Promise.withResolvers<boolean>();
     const candidates = [{ sessionId, interruptedAt: row.activeTurnStartedAt }];
@@ -2052,7 +2067,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       activeStartupAutoResumeRunner: null, startupAutoResumeState: null, startupAutoResumeReadyScope: null,
       readInterruptedTurnAutoResumeSettings: () => ({ enabled: autoResumeEnabled }),
       latchStartupInterruptedResumeMarker: () => disabledBeforeEnqueue || updateMarkerOnly,
-      createStartupRunWorkerProviderReachability: () => probeProvider,
+      captureStartupOrcaLeadAuthority: readLeadAuthority,
+      Date: class extends Date { static now() { return testNow; } },
+      createStartupRunWorkerProviderReachability: () => createStartupWorkerProviderReachability({
+        isPeerOnline: () => false, probe: probeProvider, now: () => testNow,
+        setTimer: (callback, delay) => setTimeout(callback, delay),
+        clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+      }),
       listInterruptedResumeCandidateRows: async () => candidates, listInterruptedPendingRows: async () => [],
       hasStartupAutoResumeStopped: async () => false, probeHostOutboundConnectivity: async () => online,
       setTimeout: (callback: () => void) => {
@@ -2092,9 +2113,32 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       tick();
       await vi.waitFor(() => expect(timers.size).toBe(1));
       tick();
-      const continued = peerRestored && !disabledBeforeEnqueue;
+      if (delayedProvider || lostLeadPermission || providerStaysDown) {
+        await vi.waitFor(() => expect(runner.isWaitingForNetwork(sessionId)).toBe(true));
+        expect(dispatched).not.toHaveBeenCalled();
+        expect(readLeadAuthority).toHaveBeenCalledExactlyOnceWith('lead');
+        if (providerStaysDown) {
+          testNow += 120_000;
+          tick();
+        } else {
+          testNow += 16_000;
+          peerRestored = true;
+          allowLead = !lostLeadPermission;
+          runner.notifyNetworkChanged();
+          tick();
+          if (delayedProvider) {
+            await vi.waitFor(() => expect(runner.isWaitingForNetwork(sessionId)).toBe(false));
+            expect(probeProvider).toHaveBeenCalledTimes(2);
+            tick();
+          } else {
+            expect(probeProvider).toHaveBeenCalledOnce();
+          }
+        }
+      }
+      const continued = peerRestored && !disabledBeforeEnqueue && !lostLeadPermission;
       expect(await settled.promise).toBe(continued);
       expect(runner.isCovering(sessionId)).toBe(continued);
+      if (providerRejected) expect(readLeadAuthority).not.toHaveBeenCalled();
       if (continued) {
         await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
         expect(dispatched.mock.calls[0]?.[0].content).toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);

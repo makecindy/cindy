@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   STARTUP_WORKER_PROVIDER_PROBE_REUSE_MS,
   STARTUP_WORKER_PROVIDER_PROBE_TIMEOUT_MS,
+  classifyStartupWorkerProviderProbeFailure,
   createStartupWorkerProviderReachability,
   type StartupWorkerProviderReachabilityDeps,
 } from '../startupWorkerProviderReachability.js';
@@ -46,6 +47,15 @@ function createHarness(overrides: Partial<StartupWorkerProviderReachabilityDeps>
 }
 
 describe('createStartupWorkerProviderReachability', () => {
+  it.each([
+    [new Error('[DEVICE_LINK_STANDBY] device-link ownership is not ready'), false],
+    [{ code: 'IPC_ERROR', message: '[REMOTE_AGENT_UNAVAILABLE] CINDY_APP_UPGRADING' }, false],
+    [{ code: 'ACCESS_REVOKED', message: 'Access revoked' }, 'ineligible'],
+    [{ code: 'IPC_ERROR', message: '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED]' }, 'ineligible'],
+  ] as const)('separates transport failures from route refusal: %j', (error, expected) => {
+    expect(classifyStartupWorkerProviderProbeFailure(error)).toBe(expected);
+  });
+
   it('admits a provider already on the presence list without probing it', async () => {
     const { isReachable, probe } = createHarness({ isPeerOnline: (id) => id === 'provider-mac' });
 
@@ -69,6 +79,11 @@ describe('createStartupWorkerProviderReachability', () => {
     const { isReachable } = createHarness({ probe: vi.fn(answer) });
 
     await expect(isReachable(SHARED_PROVIDER)).resolves.toBe(false);
+  });
+
+  it('keeps a permanent provider rejection distinct from a transient failure', async () => {
+    const { isReachable } = createHarness({ probe: async () => 'ineligible' });
+    await expect(isReachable(SHARED_PROVIDER)).resolves.toBe('ineligible');
   });
 
   it('gives up on a provider that does not answer within the probe timeout', async () => {

@@ -6,6 +6,9 @@ import {
   NETWORK_RECOVERY_STAGGER_STEP_MS,
 } from './networkRecoveryAutoResume.js';
 
+export const STARTUP_WORKER_PROVIDER_MAX_WAIT_MS = 120_000;
+export type StartupInterruptedEligibility = boolean | 'provider-unreachable';
+
 export interface StartupInterruptedAutoResumeSummary {
   mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
   count: number;
@@ -22,8 +25,8 @@ export interface StartupInterruptedAutoResumeDeps {
   isEligible(sessionId: string): Promise<boolean | 'worker'>;
   isAutoResumeStopped(sessionId: string): Promise<boolean>;
   probeConnectivity(): Promise<boolean>;
-  isStillEligible(sessionId: string): Promise<boolean>;
-  resumeSessionNow(sessionId: string, isAttemptCurrent?: () => boolean): Promise<boolean>;
+  isStillEligible(sessionId: string): Promise<StartupInterruptedEligibility>;
+  resumeSessionNow(sessionId: string, isAttemptCurrent?: () => boolean): Promise<StartupInterruptedEligibility>;
   parkForNetworkRecovery(sessionId: string): Promise<boolean>;
   onBatchScheduled?(sessionIds: readonly string[]): void;
   onDispatchSettled?(sessionId: string, continued: boolean): void;
@@ -45,6 +48,7 @@ export class StartupInterruptedAutoResumeRunner {
   private networkChangedDuringProbe = false;
   private networkProbeStep = 0;
   private networkDeadline = 0;
+  private networkConfirmed = false;
   private pendingDispatches = 0;
   private settledWaiters: Array<() => void> = [];
   private cancelled = false;
@@ -138,11 +142,17 @@ export class StartupInterruptedAutoResumeRunner {
     if (this.cancelled || !eligible.length) return { mode: 'none', count: 0 };
 
     if (online) {
-      const reachable = await Promise.all(eligible.map(id =>
+      this.confirmNetwork();
+      const reachable = await Promise.all(eligible.map(async id =>
         !workers.has(id) || this.deps.isStillEligible(id).catch(() => false)));
-      const batch = eligible.filter((id, index) => reachable[index] && !this.stopped.has(id));
-      if (this.cancelled || batch.length === 0) return { mode: 'none', count: 0 };
-      this.deps.onBatchScheduled?.(batch);
+      if (this.cancelled) return { mode: 'none', count: 0 };
+      const batch = eligible.filter((id, index) => reachable[index] === true && !this.stopped.has(id));
+      const waiting = eligible.filter((id, index) => reachable[index] === 'provider-unreachable'
+        && this.canWaitForProvider(id));
+      if (batch.length === 0 && waiting.length === 0) return { mode: 'none', count: 0 };
+      this.deps.onBatchScheduled?.([...batch, ...waiting]);
+      for (const id of waiting) this.waitForProvider(id);
+      if (batch.length === 0) return { mode: 'waiting-network', count: waiting.length };
       this.scheduleDispatches(batch);
       this.deps.log('startup interrupted auto-resume scheduled (online)', { count: batch.length });
       return { mode: 'resumed', count: batch.length };
@@ -194,10 +204,18 @@ export class StartupInterruptedAutoResumeRunner {
 
   private scheduleNetworkProbe(delay: number): void {
     this.clearNetworkTimer();
+    const checkIn = this.networkConfirmed ? NETWORK_RECOVERY_EVENT_DEBOUNCE_MS : Infinity;
+    const probeAt = this.deps.now() + delay;
     this.networkTimer = this.deps.setTimer(() => {
       this.networkTimer = null;
+      if (this.releaseExpiredOrDisabledWorkers()) return;
+      const remaining = probeAt - this.deps.now();
+      if (remaining > 0) {
+        this.scheduleNetworkProbe(remaining);
+        return;
+      }
       void this.probeWaitingWorkers();
-    }, Math.max(0, Math.min(delay, this.networkDeadline - this.deps.now())));
+    }, Math.max(0, Math.min(delay, checkIn, this.networkDeadline - this.deps.now())));
   }
 
   private releaseExpiredOrDisabledWorkers(): boolean {
@@ -206,24 +224,71 @@ export class StartupInterruptedAutoResumeRunner {
     return true;
   }
 
+  private confirmNetwork(): void {
+    this.networkConfirmed = true;
+    this.networkDeadline = this.deps.now() + STARTUP_WORKER_PROVIDER_MAX_WAIT_MS;
+    this.networkProbeStep = 0;
+  }
+
+  private canWaitForProvider(sessionId: string): boolean {
+    return this.networkConfirmed && !this.cancelled && !this.stopped.has(sessionId)
+      && this.deps.now() < this.networkDeadline && this.deps.isAutoResumeEnabled();
+  }
+
+  private waitForProvider(sessionId: string): boolean {
+    if (!this.canWaitForProvider(sessionId)) return false;
+    this.waitingWorkers.add(sessionId);
+    this.covering.add(sessionId);
+    this.deps.onNetworkWaiting?.(sessionId);
+    if (this.networkTimer === null) this.scheduleNetworkProbe(this.networkProbePending
+      ? this.networkDeadline - this.deps.now() : NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    return true;
+  }
+
   private async probeWaitingWorkers(): Promise<void> {
     if (this.waitingWorkers.size === 0 || this.releaseExpiredOrDisabledWorkers()) return;
+    if (this.networkProbePending) return;
     this.networkProbePending = true;
-    const online = await this.deps.probeConnectivity().catch(() => false);
-    this.networkProbePending = false;
-    if (this.waitingWorkers.size === 0 || this.releaseExpiredOrDisabledWorkers()) return;
-    if (online) {
-      const workers = [...this.waitingWorkers];
-      this.waitingWorkers.clear();
-      this.deps.onNetworkRestored?.();
-      this.scheduleDispatches(workers, () => this.deps.isAutoResumeEnabled());
-      return;
+    try {
+      if (this.networkConfirmed) {
+        this.scheduleNetworkProbe(this.networkDeadline - this.deps.now());
+        await this.retryWaitingProviders();
+      } else if (await this.deps.probeConnectivity().catch(() => false)) {
+        if (this.waitingWorkers.size === 0 || this.releaseExpiredOrDisabledWorkers()) return;
+        this.confirmNetwork();
+        const workers = [...this.waitingWorkers];
+        this.waitingWorkers.clear();
+        this.deps.onNetworkRestored?.();
+        this.scheduleDispatches(workers, () => this.deps.isAutoResumeEnabled());
+      }
+    } finally {
+      this.networkProbePending = false;
     }
+    if (this.waitingWorkers.size === 0 || this.releaseExpiredOrDisabledWorkers()) return;
     const delay = this.networkChangedDuringProbe ? NETWORK_RECOVERY_EVENT_DEBOUNCE_MS
       : NETWORK_RECOVERY_PROBE_BACKOFF_MS[this.networkProbeStep]!;
     this.networkChangedDuringProbe = false;
     this.networkProbeStep = Math.min(this.networkProbeStep + 1, NETWORK_RECOVERY_PROBE_BACKOFF_MS.length - 1);
     this.scheduleNetworkProbe(delay);
+  }
+
+  private async retryWaitingProviders(): Promise<void> {
+    this.deps.onNetworkRestored?.();
+    const workers = [...this.waitingWorkers];
+    const verdicts = await Promise.all(workers.map(id => this.deps.isStillEligible(id).catch(() => false)));
+    if (this.waitingWorkers.size === 0 || this.releaseExpiredOrDisabledWorkers()) return;
+    const ready: string[] = [];
+    for (const [index, id] of workers.entries()) {
+      if (!this.waitingWorkers.has(id) || verdicts[index] === 'provider-unreachable') continue;
+      if (verdicts[index] === true) {
+        this.waitingWorkers.delete(id);
+        ready.push(id);
+      } else {
+        this.cancelSession(id);
+      }
+    }
+    if (this.waitingWorkers.size === 0) this.clearNetworkTimer();
+    this.scheduleDispatches(ready, () => this.deps.isAutoResumeEnabled());
   }
 
   private scheduleDispatches(sessionIds: readonly string[], isAttemptCurrent?: () => boolean): void {
@@ -242,28 +307,35 @@ export class StartupInterruptedAutoResumeRunner {
 
   private async dispatchStaggeredResume(sessionId: string, isAttemptCurrent?: () => boolean): Promise<void> {
     let continued = false;
+    let waiting = false;
     try {
       const canDispatch = () => !this.cancelled && !this.stopped.has(sessionId) && (isAttemptCurrent?.() ?? true);
       if (!canDispatch()) return;
-      if (!(await this.deps.isStillEligible(sessionId))) return;
+      const eligible = await this.deps.isStillEligible(sessionId);
       if (!canDispatch()) return;
-      continued = isAttemptCurrent
+      if (eligible !== true) {
+        waiting = eligible === 'provider-unreachable' && this.waitForProvider(sessionId);
+        return;
+      }
+      const result = isAttemptCurrent
         ? await this.deps.resumeSessionNow(sessionId, isAttemptCurrent)
         : await this.deps.resumeSessionNow(sessionId);
+      continued = result === true;
+      waiting = result === 'provider-unreachable' && this.waitForProvider(sessionId);
     } catch (error) {
       this.deps.log('startup interrupted auto-resume dispatch failed', {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      this.settle(sessionId, continued && !this.stopped.has(sessionId));
+      this.settle(sessionId, continued && !this.stopped.has(sessionId), waiting);
     }
   }
 
-  private settle(sessionId: string, continued: boolean): void {
-    if (!continued) this.covering.delete(sessionId);
+  private settle(sessionId: string, continued: boolean, waiting = false): void {
+    if (!continued && !waiting) this.covering.delete(sessionId);
     if (this.cancelled) return;
-    this.deps.onDispatchSettled?.(sessionId, continued);
+    if (!waiting) this.deps.onDispatchSettled?.(sessionId, continued);
     if (--this.pendingDispatches === 0) this.flushSettledWaiters();
   }
 }

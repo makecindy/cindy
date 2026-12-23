@@ -429,6 +429,131 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('continues a Worker once when its provider comes online after 16 seconds (online startup: %s)', async onlineAtStartup => {
+    let online = onlineAtStartup;
+    let providerReady = false;
+    const settled = vi.fn();
+    const h = createHarness({
+      listCandidates: async () => [
+        { sessionId: 'remote', interruptedAt: 2 },
+        { sessionId: 'local', interruptedAt: 1 },
+      ],
+      isEligible: async () => 'worker',
+      probeConnectivity: async () => online,
+      isStillEligible: async id => id === 'local' || providerReady ? true : 'provider-unreachable',
+      onDispatchSettled: settled,
+    });
+    expect(await h.runner.run()).toEqual(onlineAtStartup
+      ? { mode: 'resumed', count: 1 } : { mode: 'waiting-network', count: 2 });
+    if (!onlineAtStartup) {
+      online = true;
+      h.runner.notifyNetworkChanged();
+    }
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+    expect(vi.mocked(h.deps.resumeSessionNow).mock.calls.map(([id]) => id)).toEqual(['local']);
+    expect(h.runner.isCovering('remote')).toBe(true);
+    expect(h.runner.isWaitingForNetwork('remote')).toBe(true);
+    await h.advanceBy(16_000 - NETWORK_RECOVERY_STAGGER_STEP_MS);
+    providerReady = true;
+    h.runner.notifyNetworkChanged();
+    await h.advanceBy(0);
+    providerReady = false;
+    h.runner.notifyNetworkChanged();
+    await h.advanceBy(1_500);
+    providerReady = true;
+    h.runner.notifyNetworkChanged();
+    await h.advanceBy(120_000);
+    expect(vi.mocked(h.deps.resumeSessionNow).mock.calls.map(([id]) => id)).toEqual(['local', 'remote']);
+    expect(settled.mock.calls).toEqual([['local', true], ['remote', true]]);
+  });
+
+  it.each(['expiry', 'user', 'stop', 'disabled', 'ineligible'] as const)(
+    'releases the interrupted Worker during remote provider wait after %s',
+    async reason => {
+      let enabled = true;
+      let blocked = false;
+      const broadcastPatch = vi.fn();
+      const registry = new StartupAutoContinuePending({
+        currentScope: () => 'owner',
+        isEnabled: () => true,
+        readBootInterruption: async () => 1,
+        broadcastPatch,
+        setTimer: () => undefined,
+        clearTimer: () => {},
+        log: () => {},
+      });
+      const settled = vi.fn((id: string, continued: boolean) => {
+        if (!continued) registry.release(id);
+      });
+      const h = createHarness({
+        isAutoResumeEnabled: () => enabled,
+        listCandidates: async () => [{ sessionId: 'worker', interruptedAt: 1 }],
+        isEligible: async () => 'worker',
+        isStillEligible: async () => blocked ? false : 'provider-unreachable',
+        onBatchScheduled: ids => registry.decide('owner', ids),
+        onNetworkWaiting: id => registry.noteDispatchStarting(id, 1),
+        onDispatchSettled: settled,
+      });
+      expect(await h.runner.run()).toEqual({ mode: 'waiting-network', count: 1 });
+      await h.advanceBy(reason === 'expiry' ? 119_999 : 20_000);
+      expect(h.runner.isCovering('worker')).toBe(true);
+      expect(registry.isPending('worker', 1)).toBe(true);
+      expect(settled).not.toHaveBeenCalled();
+      if (reason === 'user') h.runner.cancelWaitingWorker('worker');
+      if (reason === 'stop') h.runner.cancelSession('worker');
+      if (reason === 'disabled') {
+        enabled = false;
+        await h.advanceBy(1_500);
+      }
+      if (reason === 'ineligible') blocked = true;
+      if (reason === 'ineligible') {
+        h.runner.notifyNetworkChanged();
+        await h.advanceBy(0);
+      } else if (reason === 'expiry') {
+        await h.advanceBy(1);
+      } else {
+        await h.advanceBy(0);
+      }
+      expect(h.runner.isCovering('worker')).toBe(false);
+      expect(h.runner.isWaitingForNetwork('worker')).toBe(false);
+      expect(registry.isPending('worker', 1)).toBe(false);
+      expect(broadcastPatch).toHaveBeenCalledWith('worker', {
+        interruptedTurnStartedAt: 1, autoContinuePending: false,
+      });
+      expect(settled).toHaveBeenCalledExactlyOnceWith('worker', false);
+      expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
+    },
+  );
+
+  it('expires two minutes after the first successful network probe even if a provider check is still pending', async () => {
+    let online = false;
+    const late = Promise.withResolvers<boolean>();
+    const settled = vi.fn();
+    const h = createHarness({
+      listCandidates: async () => [{ sessionId: 'worker', interruptedAt: 1 }],
+      isEligible: async () => 'worker',
+      probeConnectivity: async () => online,
+      isStillEligible: vi.fn<StartupInterruptedAutoResumeDeps['isStillEligible']>()
+        .mockResolvedValueOnce('provider-unreachable').mockReturnValue(late.promise),
+      onDispatchSettled: settled,
+    });
+    await h.runner.run();
+    await h.advanceBy(60_000);
+    online = true;
+    h.runner.notifyNetworkChanged();
+    await h.advanceBy(15_000);
+    h.runner.notifyNetworkChanged();
+    await h.advanceBy(104_999);
+    expect(h.runner.isCovering('worker')).toBe(true);
+    await h.advanceBy(1);
+    expect(h.runner.isCovering('worker')).toBe(false);
+    expect(settled).toHaveBeenCalledExactlyOnceWith('worker', false);
+    late.resolve(true);
+    await h.advanceBy(1_500);
+    expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
+    expect(settled).toHaveBeenCalledOnce();
+  });
+
   it('skips an interrupted turn whose previous startup wait already expired', async () => {
     const h = createHarness({
       listCandidates: vi.fn(async () => [
