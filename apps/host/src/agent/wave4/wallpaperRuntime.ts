@@ -15,6 +15,7 @@ import { createWallpaperAssets } from '../../../../desktop/src/main/wallpaperAss
 import {
   createWallpaperPublisher, createWallpaperSettingsOwner, type WallpaperAppearance,
 } from '../../../../desktop/src/main/wallpaperSettingsOwnerCore.js';
+import { readPrivacyScreenImageReferences } from '../../../../desktop/src/main/privacyScreenImageReferencesCore.js';
 import type { hostOutbound } from '../../outbound.mjs';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
 
@@ -82,7 +83,7 @@ function hostWriter(profile: string, source: Extract<Source, { mode: 'host' }>):
   };
   const settings = createWallpaperSettingsOwner(profile, source.appearance, cache.blobUrl, {
     writeBlob: input => cache.writeBlob({ ...input, scope: 'client-wallpaper' }), recycle,
-  });
+  }, () => readPrivacyScreenImageReferences(profile));
   const download = createDownloader();
   const lock = createProfileWallpaperLock(() => profile);
   const temp = realpathSync.native(source.temp);

@@ -254,11 +254,12 @@ describe('main window close behavior prompt', () => {
 
   it.each(['tray', 'minimize'] as const)(
     'persists and applies the %s fallback when no renderer ACK arrives',
-    (fallback) => {
+    async (fallback) => {
       const harness = createFallbackHarness(null, fallback);
 
       harness.controller.request();
       harness.fireFallback();
+      await new Promise((resolve) => setTimeout(resolve, 0));
 
       expect(harness.deps.showNativePrompt).toHaveBeenCalledTimes(1);
       expect(harness.deps.persistBehavior).toHaveBeenCalledWith(fallback);
@@ -309,6 +310,31 @@ describe('main window close behavior prompt', () => {
 
     expect(harness.deps.showRendererPrompt).toHaveBeenCalledTimes(2);
     expect(harness.deps.schedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the native fallback single-flight while saving the choice', async () => {
+    const harness = createFallbackHarness<'quit' | 'minimize'>(null, 'minimize');
+    let releaseSave: () => void = () => {};
+    harness.deps.persistBehavior.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseSave = resolve;
+        }),
+    );
+
+    harness.controller.request();
+    harness.fireFallback();
+    await Promise.resolve();
+    harness.controller.request();
+
+    expect(harness.deps.showNativePrompt).toHaveBeenCalledTimes(1);
+    expect(harness.deps.schedule).toHaveBeenCalledTimes(1);
+    expect(harness.deps.applyBehavior).not.toHaveBeenCalled();
+
+    releaseSave();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(harness.deps.applyBehavior).toHaveBeenCalledExactlyOnceWith('minimize');
   });
 });
 

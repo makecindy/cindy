@@ -110,9 +110,11 @@ async function fixture(t: TestContext, legacy = false) {
 
 test('all five setting operations share physical settings, preserve references and never evict the cache', async t => {
   const f = await fixture(t);
-  const url = f.cache.blobUrl('a'.repeat(64), '.webp', 'client-wallpaper');
+  const stored = await f.cache.writeBlob({ buffer: Buffer.from('privacy-cover'), mimeType: 'image/webp', scope: 'client-wallpaper' });
+  const url = stored.url;
   await fs.writeFile(f.globalFile, JSON.stringify({ url }));
   await fs.writeFile(f.file, JSON.stringify({ entries: { buddy: { customWallpaperUrl: url } } }));
+  await fs.writeFile(path.join(f.profile, 'window-behavior-settings.json'), JSON.stringify({ privacyScreenCustomImageUrl: url }));
   const call = f.capture();
   assert.equal((await f.commit())?.buddy.wallpaperId, scene);
   assert.deepEqual(await call.companion('reset', 'buddy'), { buddy: { customWallpaperUrl: url } });
@@ -123,6 +125,9 @@ test('all five setting operations share physical settings, preserve references a
   assert.equal(existsSync(f.file), false);
   assert.equal((await call.remove()).wallpaperId, 'none');
   assert.equal(existsSync(f.globalFile), false);
+  assert.ok(call.references().includes(url));
+  assert.ok(existsSync(f.cache.resolveHashRef(stored.hash, '.webp', 'client-wallpaper').absPath));
+  await fs.rm(path.join(f.profile, 'window-behavior-settings.json'));
   assert.ok(!call.references().includes(url));
   assert.ok(f.replies.every(check => check()));
 });
@@ -183,7 +188,7 @@ test('the original Desktop writer remains exclusive and stale requests cannot re
   assert.throws(() => createWallpaperRuntime(f.ports));
   const stale = f.capture();
   f.runtime.close();
-  const settings = createWallpaperSettingsOwner(f.profile, f.appearance, f.cache.blobUrl);
+  const settings = createWallpaperSettingsOwner(f.profile, f.appearance, f.cache.blobUrl, undefined, () => []);
   let delegated = 0;
   const runtime = createWallpaperRuntime({ ...f.ports, source: { mode: 'desktop', writer: {
     ...settings,

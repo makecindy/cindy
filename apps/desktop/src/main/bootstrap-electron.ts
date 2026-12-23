@@ -874,6 +874,7 @@ import {
 import { registerAiVirtualDisplayIpc } from './ai-virtual-display';
 import { registerLocalNetworkIpc } from './local-network/index.js';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
+import { importPrivacyScreenImage, setPrivacyScreenImage } from './remote-desktop/privacyScreenImage';
 import { DisplayDemand } from './remote-desktop/displayDemand';
 import {
   autoUpdateComputerDriver,
@@ -1461,7 +1462,10 @@ import { registerFolderContextMenu } from './folderContextMenu.js';
 import { healWindowsShortcuts } from './windowsShortcutSelfHeal.js';
 import { CURRENT_APP_ID, CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
 import {
+  inspectWindowBehaviorSettings,
+  readWindowBehaviorSettingsStrict,
   readWindowBehaviorSettings,
+  type WindowBehaviorSettings,
   writeLinuxCloseBehavior,
   writeAwayGuard,
   writeAwayGuardDelay,
@@ -4642,11 +4646,25 @@ registerMenubarIpc(async () => {
 });
 registerAwayGuardIpc({
   read: () => {
-    const settings = readWindowBehaviorSettings();
-    return { enabled: settings.awayGuard, delaySeconds: settings.awayGuardDelaySeconds };
+    let settings: WindowBehaviorSettings | null = null;
+    try {
+      settings = readWindowBehaviorSettingsStrict();
+    } catch {
+      const inspected = inspectWindowBehaviorSettings();
+      if (inspected.status === 'ready') settings = inspected.value;
+    }
+    return {
+      enabled: settings?.awayGuard ?? false,
+      delaySeconds: settings?.awayGuardDelaySeconds ?? null,
+      privacyScreenImage: settings?.privacyScreenImage ?? 'default',
+      privacyScreenImageUrl: settings?.privacyScreenImageUrl ?? '',
+      privacyScreenCustomImageUrl: settings?.privacyScreenCustomImageUrl ?? '',
+    };
   },
   writeEnabled: writeAwayGuard,
   writeDelay: writeAwayGuardDelay,
+  setImage: setPrivacyScreenImage,
+  importImage: importPrivacyScreenImage,
 });
 
 registerProcessMonitorIpc({
@@ -7595,7 +7613,7 @@ const registerIpcHandlers = () => {
       if (typeof enabled !== 'boolean') {
         throwIpcError('INVALID_PARAMS', 'swallowActivationClick required (boolean)');
       }
-      writeSwallowActivationClick(enabled);
+      await writeSwallowActivationClick(enabled);
       return { ok: true as const };
     },
   );
@@ -7609,7 +7627,7 @@ const registerIpcHandlers = () => {
         throwIpcError('INVALID_PARAMS', 'Windows close behavior required (quit|tray)');
       }
       windowsClosePromptFallback.acknowledge();
-      writeWindowsCloseBehavior(behavior);
+      await writeWindowsCloseBehavior(behavior);
       return behavior;
     },
   );
@@ -7630,7 +7648,7 @@ const registerIpcHandlers = () => {
         throwIpcError('INVALID_PARAMS', 'Linux close behavior required (quit|minimize)');
       }
       linuxClosePromptFallback.acknowledge();
-      writeLinuxCloseBehavior(behavior);
+      await writeLinuxCloseBehavior(behavior);
       return behavior;
     },
   );

@@ -26,7 +26,13 @@ function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false, hasB
   let enabled = initiallyEnabled;
   let keepAwake = false;
   let keepAwakeOnBattery = false;
-  const state = (): AwayGuardState => ({ available: true, enabled, delaySeconds: null, permission: 'granted' });
+  const state = (): AwayGuardState => ({
+    available: true,
+    enabled,
+    delaySeconds: null,
+    permission: 'granted',
+    image: { kind: 'default' },
+  });
   const privacyGate = deferred();
   const awakeGate = deferred();
   const setAwayGuardEnabled = vi.fn(async (next: boolean) => {
