@@ -366,8 +366,10 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     const verifiedShareTargetWindow = recheckExecutor
       ? targetContextWindow
       : (prefetchedHandoffWindow ?? undefined);
-    const remoteContextWindowBudget = rawRemoteContextWindowBudget !== null
-      ? (verifiedShareTargetWindow ?? rawRemoteContextWindowBudget)
+    const remoteContextWindowBudget: number | null | undefined = remoteTargetScope && resolvedShareTargetProviderId
+      ? (rawRemoteContextWindowBudget !== null
+          ? (verifiedShareTargetWindow ?? rawRemoteContextWindowBudget)
+          : null)
       : undefined;
     const remoteModelSwitchPrefs = {
       ...(remoteCompactionPolicy ? { compactionPolicy: remoteCompactionPolicy } : {}),

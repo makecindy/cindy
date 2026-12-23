@@ -282,4 +282,26 @@ describe('provider-share model-switch window pressure consistency', () => {
     expect(h.commitRebuild).toHaveBeenCalledOnce();
     expect(h.runtime.setModel).not.toHaveBeenCalled();
   });
+
+  it('sends an explicit null contextWindowBudget reset when switching to an uncustomized shared model', async () => {
+    writeModelContextLimit('claude-code', PROVIDER_ID, 'claude-sonnet-4-6', 100_000, SHARE_DEVICE_ID);
+    const h = createHarness({
+      catalogWindow: 400_000,
+      catalogMax: 400_000,
+      historyTokens: 20_000,
+      verifyExecutionRouteOnApply: true,
+      startSelectedDeviceRuntime: true,
+    });
+
+    await h.applySwitch();
+
+    expect(h.runtime.requiresModelSwitchRebuild).toHaveBeenCalledWith('claude-opus-4-7', expect.objectContaining({
+      contextWindowBudget: null,
+      compactionPolicy: { mode: 'native' },
+    }));
+    expect(h.runtime.setModel).toHaveBeenCalledWith('claude-opus-4-7', expect.objectContaining({
+      contextWindowBudget: null,
+      compactionPolicy: { mode: 'native' },
+    }));
+  });
 });
