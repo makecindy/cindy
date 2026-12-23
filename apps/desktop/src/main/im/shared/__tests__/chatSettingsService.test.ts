@@ -336,6 +336,22 @@ describe('im chat settings service', () => {
     expect(await saveImChatSettings('feishu', 'oc_g1', { members: false }, '项目群')).toMatchObject({ members: false, membersPaused: false });
   });
 
+  it('按群保存连续提问上限: 默认 10, 改上限同时解除暂停, 开关成员提问不丢上限', async () => {
+    fakeIm(async () => ({ data: { items: [{ chat_id: 'oc_g1', name: '项目群' }], has_more: false } }));
+    expect(await saveImChatSettings('feishu', 'oc_g1', { members: true }, '项目群')).toMatchObject({ memberLimit: 10 });
+    writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { membersPaused: true }, null);
+    expect(await saveImChatSettings('feishu', 'oc_g1', { memberLimit: 50 }, '项目群'))
+      .toMatchObject({ members: true, membersPaused: false, memberLimit: 50 });
+    await saveImChatSettings('feishu', 'oc_g1', { members: false }, '项目群');
+    await saveImChatSettings('feishu', 'oc_g1', { members: true }, '项目群');
+    expect(groupsOf(await listImChatSettingsForUi('feishu'))[0]).toMatchObject({ members: true, memberLimit: 50 });
+    await expect(saveImChatSettings('feishu', '@dm', { memberLimit: 50 }, null)).rejects.toThrow('IM_CHAT_SETTINGS_INVALID');
+  });
+
+  it.each([-1, 11, 1.5, '50', null])('拒绝不在可选范围内的连续提问上限 %s', (memberLimit) => {
+    expect(() => parseImChatSettingsPatch({ memberLimit })).toThrow('IM_CHAT_SETTINGS_INVALID');
+  });
+
   it('按群模型支持保存和回读插件引擎(acp)路由并拒绝非法 providerId', async () => {
     fakeIm(async () => ({ data: { items: [{ chat_id: 'oc_g1', name: '项目群' }], has_more: false } }));
     const acpRoute = {

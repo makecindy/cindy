@@ -25,7 +25,7 @@ export function remoteDesktopViewerHtml(
   :root{--desktop-picture-shadow:0 0 10px rgba(0,0,0,.16)}
   #image,#image:not([src])~#video{box-shadow:var(--desktop-picture-shadow)}
   :root{--surface:${color(surface)};--foreground:${color(foreground)}}
-  #keyboard-input{position:absolute;left:0;bottom:0;width:1px;height:1px;opacity:.01;font-size:16px;pointer-events:none;border:0;padding:0;resize:none}
+  #keyboard-input{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);width:1px;height:1px;opacity:.01;font-size:16px;pointer-events:none;border:0;padding:0;resize:none}
   #mouse-buttons{position:absolute;inset:0;pointer-events:none;display:none;color:var(--foreground);opacity:.85}
   #mouse-buttons button,#mouse-wheel{pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;color:inherit;background:color-mix(in srgb,var(--surface) 90%,var(--foreground));border:1px solid color-mix(in srgb,var(--foreground) 18%,transparent)}
   .mouse-button{position:absolute;width:56px;height:56px;border-radius:9999px;padding:14px}

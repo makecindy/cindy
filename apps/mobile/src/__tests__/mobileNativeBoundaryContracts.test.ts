@@ -3,6 +3,9 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
+import { resolveThemeColors } from '@/theme/tokens';
+import { contrastRatio } from './wallpaperContrast';
+
 it('invokes the composer attach bridge inline inside the worklet', () => {
   const source = readFileSync(
     resolve(process.cwd(), 'src/session/composerPullThrough.tsx'), 'utf8',
@@ -607,5 +610,54 @@ describe('android on-device speech pipe lifecycle', () => {
     expect(source).toContain('readFd = pipe[0]');
     expect(source).toContain('private fun closeReadEnd()');
     expect(source).toContain('override fun onReadyForSpeech(params: Bundle?) {\n      closeReadEnd()');
+  });
+});
+
+describe('iOS Live Activity lock screen banner colors', () => {
+  const widgets = resolve(process.cwd(), 'plugins/usage-widgets');
+  const activity = readFileSync(resolve(widgets, 'CindyAgentActivityWidget.swift'), 'utf8').replace(/\r\n/g, '\n');
+  const palette = readFileSync(resolve(widgets, 'WidgetPalette.swift'), 'utf8');
+  const between = (start: string, end: string) => {
+    const from = activity.indexOf(start);
+    const to = activity.indexOf(end, from);
+    expect(from, start).toBeGreaterThan(-1);
+    expect(to, end).toBeGreaterThan(from);
+    return activity.slice(from, to);
+  };
+
+  it.each(['running', 'attention', 'completed'])('keeps %s text legible on light and unchanged on dark', (status) => {
+    const background = palette.match(/static let background = dynamic\(rgb\(0x([0-9A-F]{6})\), rgb\(0x([0-9A-F]{6})\)\)/);
+    const ink = activity.match(new RegExp(`${status}: bannerInk\\(0x([0-9A-F]{6}), dark: standard\\.${status}\\)`));
+    expect(ink, `${status} banner ink`).not.toBeNull();
+    expect(contrastRatio(`#${ink![1]}`, `#${background![1]}`)).toBeGreaterThanOrEqual(4.5);
+    if (status === 'attention') {
+      expect(`#${ink![1]}`).toBe(resolveThemeColors('light', true).statusAwaiting);
+    }
+
+    expect(activity).toContain(`static let ${status} = Color("agent-island-${status}")`);
+    const { components } = JSON.parse(readFileSync(
+      resolve(widgets, `Assets.xcassets/agent-island-${status}.colorset/Contents.json`), 'utf8',
+    )).colors[0].color;
+    const dark = '#' + [components.red, components.green, components.blue]
+      .map((value) => Math.round(Number(value) * 255).toString(16).padStart(2, '0')).join('');
+    expect(contrastRatio(dark, `#${background![2]}`)).toBeGreaterThanOrEqual(4.5);
+    expect(activity).toContain('UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : light }');
+  });
+
+  it('applies banner inks only to lock screen status text and counts', () => {
+    const banner = between('private struct AgentActivityBanner: View', '\n}\n');
+    expect(banner).toContain('.foregroundStyle(state.tint(in: .banner))');
+    expect(banner).toContain('AgentActivityCounts(state: state, size: 18, tints: .banner)');
+    expect(banner).toContain('AgentActivityMascot(state: state, size: 38, showBadge: true)');
+    expect(activity.match(/: \.banner\)|in: \.banner\)/g)).toHaveLength(2);
+    expect(activity).toContain('var tint: Color { tint(in: .standard) }');
+    expect(activity).toContain('var tints = AgentActivityTints.standard');
+    expect(activity).toContain('static let standard = Self(running: AgentActivityPalette.running, attention: AgentActivityPalette.attention, completed: AgentActivityPalette.completed)');
+
+    const island = between('} dynamicIsland: { context in', '.keylineTint(state.tint)');
+    expect(island).toContain('AgentActivityCounts(state: state, size: 20, showLabels: true)');
+    expect(island).toContain('AgentActivityCounts(state: state, size: 13)');
+    expect(island).not.toContain('tints:');
+    expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.banner');
   });
 });

@@ -21,6 +21,7 @@ vi.mock('@/platform/appForegroundState', () => ({
 
 const h = vi.hoisted(() => ({
   push: vi.fn(),
+  routerPush: vi.fn(),
   alert: vi.fn(),
   invoke: vi.fn(),
   openLink: vi.fn(),
@@ -148,7 +149,7 @@ vi.mock('react-native-safe-area-context', async () => {
 
 vi.mock('expo-router', () => ({
   useIsFocused: () => h.focused,
-  useRouter: () => ({ back: vi.fn(), replace: vi.fn(), push: h.push }),
+  useRouter: () => ({ back: vi.fn(), replace: vi.fn(), push: h.routerPush }),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -336,10 +337,12 @@ vi.mock('@/session/SheetModal', async () => {
     SheetModal: ({
       visible,
       onRequestClose,
+      onBackdropPress,
       children,
     }: {
       visible: boolean;
       onRequestClose?: () => void;
+      onBackdropPress?: () => void;
       children?: ReactNode;
     }) =>
       visible
@@ -350,6 +353,12 @@ vi.mock('@/session/SheetModal', async () => {
               ? createElement('button', {
                   'data-testid': 'sheetModal.requestClose',
                   onClick: () => onRequestClose(),
+                })
+              : null,
+            onBackdropPress
+              ? createElement('button', {
+                  'data-testid': 'sheetModal.backdrop',
+                  onClick: () => onBackdropPress(),
                 })
               : null,
             children,
@@ -391,6 +400,7 @@ vi.mock('@/session/SheetSurface', async () => {
   return {
     SheetSurface: ({
       title,
+      onClose,
       headerLeading,
       headerTrailing,
       children,
@@ -399,6 +409,7 @@ vi.mock('@/session/SheetSurface', async () => {
       testID,
     }: {
       title: string;
+      onClose?: () => void;
       headerLeading?: ReactNode;
       headerTrailing?: ReactNode;
       children?: ReactNode;
@@ -409,6 +420,12 @@ vi.mock('@/session/SheetSurface', async () => {
       createElement(
         'div',
         { 'data-testid': testID },
+        onClose
+          ? createElement('button', {
+              'data-testid': 'sheetSurface.close',
+              onClick: () => onClose(),
+            })
+          : null,
         headerLeading,
         createElement('h2', null, title),
         headerTrailing,
@@ -496,6 +513,7 @@ describe('AutomationsScreen', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     h.push.mockReset();
+    h.routerPush.mockReset();
     h.alert.mockReset();
     h.invoke.mockReset();
     h.openLink.mockReset().mockResolvedValue({});
@@ -812,6 +830,81 @@ describe('AutomationsScreen', () => {
     const buttons = h.alert.mock.calls[0]![2] as Array<{ style?: string; onPress?: () => void }>;
     expect(buttons[0]?.style).toBe('cancel');
     expect(buttons[1]?.style).toBe('destructive');
+    await act(async () => buttons[1]?.onPress?.());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+  });
+
+  it.each([
+    ['the header X', 'automations.form.cancel'],
+    ['the backdrop', 'sheetModal.backdrop'],
+    ['a swipe-down', 'sheetSurface.close'],
+  ] as const)('closes a pristine automation form immediately from %s without a confirm dialog', async (_entry, close) => {
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    const createBtn = container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement;
+    await act(async () => createBtn.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).not.toBeNull();
+
+    const closeControl = container.querySelector(`[data-testid="${close}"]`) as HTMLElement;
+    expect(closeControl).not.toBeNull();
+    await act(async () => closeControl.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+    expect(h.alert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the header X', 'automations.form.cancel', false],
+    ['the backdrop', 'sheetModal.backdrop', false],
+    ['a swipe-down', 'sheetSurface.close', true],
+  ] as const)('confirms before discarding a typed automation form from %s and closes only from the alert', async (_entry, close, remountsSheet) => {
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    const createBtn = container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement;
+    await act(async () => createBtn.click());
+    await flush();
+
+    const promptInput = container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement;
+    await act(async () => {
+      const nativeValueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      nativeValueSetter.call(promptInput, 'Summarize yesterday commits');
+      promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const sheetBefore = container.querySelector('[data-testid="automations.formSheet"]') as HTMLDivElement;
+    const closeControl = container.querySelector(`[data-testid="${close}"]`) as HTMLElement;
+    expect(closeControl).not.toBeNull();
+    await act(async () => closeControl.click());
+    await flush();
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(h.alert.mock.calls[0]?.[0]).toBe('automations.form.unsavedTitle');
+    expect(h.alert.mock.calls[0]?.[1]).toBe('automations.form.unsavedBody');
+    const sheetAfter = container.querySelector('[data-testid="automations.formSheet"]');
+    expect(sheetAfter).not.toBeNull();
+    expect(sheetAfter !== sheetBefore, 'only a swipe-down leaves the sheet collapsed, so only that entry re-mounts it').toBe(remountsSheet);
+    expect((container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement).value).toBe('Summarize yesterday commits');
+
+    const buttons = h.alert.mock.calls[0]![2] as Array<{ style?: string; onPress?: () => void }>;
+    expect(buttons[0]?.style).toBe('cancel');
+    expect(buttons[1]?.style).toBe('destructive');
+    await act(async () => buttons[0]?.onPress?.());
+    await flush();
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBe(sheetAfter);
     await act(async () => buttons[1]?.onPress?.());
     await flush();
     expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
@@ -1468,6 +1561,24 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
     expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).toBeNull();
+  });
+
+  it('sends the empty-state Connect computer action through the guarded push and never through the raw router', async () => {
+    h.devices = [];
+    h.invoke.mockImplementation(async () => []);
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    const connect = container.querySelector('[data-testid="automations.empty.connectComputer"]');
+    expect(connect, 'the no-computer empty state offers Connect computer').not.toBeNull();
+    await act(async () => {
+      (connect as HTMLButtonElement).click();
+      (connect as HTMLButtonElement).click();
+    });
+    await flush();
+    expect.soft(h.routerPush).not.toHaveBeenCalled();
+    expect.soft(h.push).toHaveBeenCalledTimes(2);
+    expect(h.push).toHaveBeenNthCalledWith(1, '/devices/manage');
+    expect(h.push).toHaveBeenNthCalledWith(2, '/devices/manage');
   });
 
   it('disables autocorrect and auto-capitalisation on the automation search field', async () => {

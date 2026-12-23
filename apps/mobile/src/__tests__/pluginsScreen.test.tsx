@@ -503,6 +503,25 @@ it("keeps the shared no-host message as an empty state when the computer lookup 
   });
 });
 
+it("lets only the first of two Connect computer taps reach the router from the directory action", async () => {
+  await act(async () => root.render(createElement(PluginsScreen)));
+  const connect = fixture.props.get("directory").onConnectComputer as () => void;
+  await act(async () => { connect(); connect(); });
+  expect(fixture.push).toHaveBeenCalledTimes(1);
+  expect(fixture.push).toHaveBeenCalledWith("/devices/manage");
+});
+
+it("lets only the first of two Connect computer taps reach the router from the empty-state button", async () => {
+  fixture.platform = "android";
+  fixture.devicesAbsent = true;
+  await act(async () => root.render(createElement(PluginsScreen)));
+  const connect = [...element.querySelectorAll("button")].find((button) => button.textContent === "plugins.connectComputer");
+  expect(connect, "the no-computer empty state offers Connect computer").toBeDefined();
+  await act(async () => { connect!.click(); connect!.click(); });
+  expect(fixture.push).toHaveBeenCalledTimes(1);
+  expect(fixture.push).toHaveBeenCalledWith("/devices/manage");
+});
+
 it("guides setup to PC without opening configuration or creating a task", async () => {
   fixture.blocks = [
     {
