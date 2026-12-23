@@ -5093,6 +5093,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setReadAckSyncedKey,
     setSessionMetadataSyncedKey,
     setMessageHistoryRead,
+    noteRemoteHistoryChange: () => historyView.view.noteRemoteChange(),
     load,
   });
 
