@@ -472,7 +472,8 @@ describe('mobile home desktop-first surface', () => {
 
     expect(searchBar).toContain('<NativePullDownMenu');
     expect(source).toContain('<HomeSearchBar');
-    expect(source).toContain('onOpenFilter={() => setSearchFilterOpen(true)}');
+    expect(source).toContain('const openSearchFilter = useStableCallback(() => setSearchFilterOpen(true));');
+    expect(source).toContain('onOpenFilter={openSearchFilter}');
     expect(source).not.toContain('onOpenFilter={openDisplaySettings}');
     expect(source).toContain('<ConversationSearchFilterSheet');
     expect(searchBar).toMatch(/testID=\{testIDs\?\.filter \?\? ['"]home\.searchFilterButton['"]\}/);

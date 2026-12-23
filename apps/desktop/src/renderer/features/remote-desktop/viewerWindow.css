@@ -726,3 +726,33 @@
   margin-inline: var(--space-0_5);
   background: color-mix(in srgb, var(--segmented-option-fg) 35%, transparent);
 }
+.remote-viewer-shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+}
+.remote-viewer-shortcut-button {
+  justify-content: space-between;
+  width: 100%;
+  padding-inline: var(--space-2_5);
+}
+.remote-viewer-kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-1_5);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius);
+  background: var(--surface-chip);
+  color: var(--text-secondary);
+  font-size: var(--text-11);
+  line-height: 1.2;
+}
+.remote-viewer-shortcut-permission {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2_5);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
