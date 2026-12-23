@@ -6,7 +6,7 @@ import { createMobileMakerTransport, type MobileMakerTransport, type RemoteInvok
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { normalizeScheduleList, normalizeScheduleRuns } from '@/scheduler/scheduleModel';
-import type { RemoteScheduleRun } from '@/scheduler/types';
+import type { RemoteSchedule, RemoteScheduleRun } from '@/scheduler/types';
 import { buildSessionScheduleIndex, type RemoteSessionScheduleInfo } from '@/session/sessionList';
 
 const SCHEDULE_INDEX_RUN_LIMIT = 50;
@@ -15,20 +15,24 @@ type LoadSessionScheduleIndexOptions = {
   includeHistory?: boolean;
   throwOnTransientRunListError?: boolean;
   isDeviceUnresponsive?: () => boolean;
+  definitionsDeviceId?: string;
 };
 
 export async function loadSessionScheduleIndex(
   maker: Pick<MobileMakerTransport, 'schedule'>,
   options: LoadSessionScheduleIndexOptions = {},
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
-  const schedules = normalizeScheduleList(await maker.schedule.list(undefined, { summaryOnly: true }));
+  const definitionsDeviceId = maker.schedule.listSidebarIndexRuns ? options.definitionsDeviceId : undefined;
+  const known = definitionsDeviceId ? reusableScheduleDefinitions(definitionsDeviceId) : undefined;
+  const schedules = known ?? await loadScheduleDefinitions(maker, definitionsDeviceId);
   if (maker.schedule.listSidebarIndexRuns) {
     try {
+      const snapshot = await (options.includeHistory
+        ? maker.schedule.listSidebarIndexRuns()
+        : maker.schedule.listSidebarIndexRuns({ compact: true })) as LightweightScheduleSnapshot;
       return buildLightweightSessionScheduleIndex(
-        await (options.includeHistory
-          ? maker.schedule.listSidebarIndexRuns()
-          : maker.schedule.listSidebarIndexRuns({ compact: true })),
-        schedules,
+        snapshot,
+        known ? overlayScheduleRowFacts(known, snapshot) : schedules,
       );
     } catch (error) {
       if (!hasRemoteErrorMarker(error, 'CHANNEL_NOT_ALLOWED')
@@ -51,6 +55,75 @@ export async function loadSessionScheduleIndex(
     pairs.push([schedule.id, runs] as const);
   }
   return buildSessionScheduleIndex(schedules, new Map(pairs));
+}
+
+export const SCHEDULE_DEFINITIONS_MAX_AGE_MS = 5 * 60_000;
+
+interface ScheduleDefinitions {
+  loadedAt: number;
+  schedules: RemoteSchedule[];
+}
+
+const scheduleDefinitionsByDevice = new Map<string, ScheduleDefinitions>();
+const scheduleDefinitionVersions = new Map<string, number>();
+
+function reusableScheduleDefinitions(deviceId: string): RemoteSchedule[] | undefined {
+  const known = scheduleDefinitionsByDevice.get(deviceId);
+  if (!known) return undefined;
+  const age = Date.now() - known.loadedAt;
+  return age >= 0 && age < SCHEDULE_DEFINITIONS_MAX_AGE_MS ? known.schedules : undefined;
+}
+
+async function loadScheduleDefinitions(
+  maker: Pick<MobileMakerTransport, 'schedule'>,
+  deviceId: string | undefined,
+): Promise<RemoteSchedule[]> {
+  const generation = scheduleIndexCacheGeneration;
+  const version = deviceId ? scheduleDefinitionVersions.get(deviceId) ?? 0 : 0;
+  const schedules = normalizeScheduleList(await maker.schedule.list(undefined, { summaryOnly: true }));
+  if (deviceId && generation === scheduleIndexCacheGeneration
+    && version === (scheduleDefinitionVersions.get(deviceId) ?? 0)) {
+    scheduleDefinitionsByDevice.set(deviceId, { loadedAt: Date.now(), schedules });
+  }
+  return schedules;
+}
+
+function forgetScheduleDefinitions(deviceId: string): void {
+  scheduleDefinitionsByDevice.delete(deviceId);
+  scheduleDefinitionVersions.set(deviceId, (scheduleDefinitionVersions.get(deviceId) ?? 0) + 1);
+}
+
+function patchScheduleDefinitionTiming(deviceId: string, timing: { scheduleId: string; nextFireAt?: number }): void {
+  const known = scheduleDefinitionsByDevice.get(deviceId);
+  if (!known) {
+    forgetScheduleDefinitions(deviceId);
+    return;
+  }
+  const { scheduleId, nextFireAt } = timing;
+  scheduleDefinitionsByDevice.set(deviceId, {
+    ...known,
+    schedules: known.schedules.map(schedule => schedule.id === scheduleId ? { ...schedule, nextFireAt } : schedule),
+  });
+}
+
+function overlayScheduleRowFacts(
+  schedules: RemoteSchedule[],
+  snapshot: LightweightScheduleSnapshot,
+): RemoteSchedule[] {
+  const facts = new Map<string, Pick<RemoteSchedule, 'name' | 'status' | 'nextFireAt'>>();
+  for (const value of Array.isArray(snapshot?.runs) ? snapshot.runs : []) {
+    if (!value || typeof value !== 'object') continue;
+    const row = value as Record<string, unknown>;
+    if (typeof row.scheduleId !== 'string' || facts.has(row.scheduleId)) continue;
+    const schedule = normalizeScheduleList([{
+      id: row.scheduleId, name: row.scheduleName, status: row.scheduleStatus, nextFireAt: row.nextFireAt,
+    }])[0];
+    if (schedule) facts.set(row.scheduleId, { name: schedule.name, status: schedule.status, nextFireAt: schedule.nextFireAt });
+  }
+  return schedules.map(schedule => {
+    const fact = facts.get(schedule.id);
+    return fact ? { ...schedule, ...fact } : schedule;
+  });
 }
 
 export const SCHEDULE_INDEX_THROTTLE_TTL_MS = 30_000;
@@ -213,6 +286,7 @@ export function invalidateScheduleIndexesAfterLinkRecovery(
           && currentTime - lastRecoveryAt < SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS) continue;
         cache.lastRecoveryAt.set(key, currentTime);
       }
+      forgetScheduleDefinitions(key);
       invalidateScheduleIndexEntry(cache, key, false);
       cache.coalesced.get(key)?.flush();
     }
@@ -230,9 +304,17 @@ export const SCHEDULE_INDEX_EVENT_COALESCE_MS = 15_000;
 
 export function noteScheduleEventInIndexCache(
   deviceId: string,
-  change: { invalidate: boolean; sessionId: string | null; scheduleListChanged: boolean },
+  change: {
+    invalidate: boolean;
+    sessionId: string | null;
+    scheduleListChanged: boolean;
+    definitionsUnchanged?: boolean;
+    timing?: { scheduleId: string; nextFireAt?: number };
+  },
 ): void {
   if (!deviceId) return;
+  if (change.scheduleListChanged && !change.definitionsUnchanged) forgetScheduleDefinitions(deviceId);
+  else if (change.timing) patchScheduleDefinitionTiming(deviceId, change.timing);
   const known = scheduleBoundSessionsByDevice.get(deviceId);
   const wasCurrent = known !== undefined
     && known.invalidationVersion === getScheduleIndexInvalidationVersion(deviceId);
@@ -264,6 +346,7 @@ export function deviceHasFailedScheduleInIndexCache(deviceId: string, scheduleId
 
 export function invalidateScheduleIndexForDevice(deviceId: string): void {
   if (!deviceId) return;
+  forgetScheduleDefinitions(deviceId);
   for (const cache of scheduleIndexCaches) invalidateScheduleIndexEntry(cache, deviceId, false);
 }
 
@@ -290,6 +373,8 @@ export function isCurrentSessionScheduleIndex(
 
 export function clearSessionScheduleIndexCache(): void {
   scheduleIndexCacheGeneration += 1;
+  scheduleDefinitionsByDevice.clear();
+  scheduleDefinitionVersions.clear();
   for (const cache of scheduleIndexCaches) {
     cache.entries.clear();
     cache.versions.clear();
@@ -363,6 +448,7 @@ export async function loadSharedSessionScheduleIndex(
       }
       return loadSessionScheduleIndex(maker, {
         includeHistory,
+        definitionsDeviceId: deviceId,
         throwOnTransientRunListError: true,
         isDeviceUnresponsive: () => unresponsiveDevicesStore.has(deviceId),
       });
@@ -556,7 +642,7 @@ function buildLightweightSessionScheduleIndex(raw: LightweightScheduleSnapshot, 
       inflightSessions.set(policy.runId, policy.sessionId);
     }
   }
-  const schedules = new Map<string, import('@/scheduler/types').RemoteSchedule>();
+  const schedules = new Map<string, RemoteSchedule>();
   const runs = new Map<string, RemoteScheduleRun[]>();
   for (const value of raw.runs) {
     if (!value || typeof value !== 'object') throw new Error('Invalid schedule index row');

@@ -400,7 +400,7 @@ describe('remote schedule event store', () => {
     }
 
     expect(modernSessionsListCalls).toBe(0);
-    expect(modernScheduleListCalls).toBe(2);
+    expect(modernScheduleListCalls).toBe(0);
     expect(modernIndexRunsCalls).toBe(2);
     expect(modernEffectiveIndex().get('sess-1')?.nextFireAt).toBe(180_000);
     expect(legacyChangedReconciles).toBe(2);

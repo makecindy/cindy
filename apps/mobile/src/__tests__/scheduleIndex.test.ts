@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
 import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
@@ -17,11 +17,13 @@ import {
   noteScheduleEventInIndexCache,
   replaceSessionScheduleIndexEntries,
   resetScheduleIndexThrottleForTesting,
+  SCHEDULE_DEFINITIONS_MAX_AGE_MS,
   SCHEDULE_INDEX_EVENT_COALESCE_MS,
   SCHEDULE_INDEX_FAILURE_TTL_MS,
   SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS,
   SCHEDULE_INDEX_THROTTLE_TTL_MS,
 } from '@/session/scheduleIndex';
+import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import { resolveMobileSessionRightStatus } from '@/session/sessionRightStatus';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
@@ -136,7 +138,7 @@ describe('scheduleIndex', () => {
       await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS - 6_000);
       await Promise.all([joined, firstEvent, secondEvent]);
       expect(listSidebarIndexRuns.mock.calls).toEqual([[], []]);
-      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenCalledTimes(1);
 
       let focused = true;
       event();
@@ -144,7 +146,8 @@ describe('scheduleIndex', () => {
       focused = false;
       await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
       await abandoned;
-      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(listSidebarIndexRuns).toHaveBeenCalledTimes(2);
     } finally {
       resetScheduleIndexThrottleForTesting();
       vi.useRealTimers();
@@ -1056,7 +1059,9 @@ it('coalesces rapid event-invalidated schedule index refreshes over the 15s wind
     expect(invoke).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS - 10_000);
     await Promise.all([p1, p2, p3]);
-    expect(invoke).toHaveBeenCalledTimes(4);
+    expect(invoke.mock.calls.map(call => call[1])).toEqual([
+      'maker:schedule:list', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:list-sidebar-index-runs',
+    ]);
 
     const forcedLoad = vi.fn(async () => new Map<string, RemoteSessionScheduleInfo>());
     await loadSessionScheduleIndexThrottled('dev-burst', forcedLoad, { force: true });
@@ -1065,6 +1070,114 @@ it('coalesces rapid event-invalidated schedule index refreshes over the 15s wind
     resetScheduleIndexThrottleForTesting();
     vi.useRealTimers();
   }
+});
+
+describe('reusing the schedule list while only runs change', () => {
+  const device = 'dev-definitions';
+  const setup = () => {
+    let schedules = [{ id: 's1', name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 1_000 }];
+    let runs: Record<string, unknown>[] = [];
+    const invoke = vi.fn(async (_device: string, channel: string) => (
+      channel === 'maker:schedule:list' ? schedules : { runs }
+    ));
+    return {
+      load: () => loadDeviceSessionScheduleIndex(device, invoke as unknown as RemoteInvoke),
+      count: (channel: string) => invoke.mock.calls.filter(call => call[1] === channel).length,
+      setSchedules: (next: typeof schedules) => { schedules = next; },
+      setRuns: (next: typeof runs) => { runs = next; },
+    };
+  };
+  const event = async (payload: Record<string, unknown>) => {
+    remoteScheduleEventStore.apply(device, payload);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetScheduleIndexThrottleForTesting();
+    remoteScheduleEventStore.clearDevice(device);
+  });
+  afterEach(() => {
+    resetScheduleIndexThrottleForTesting();
+    remoteScheduleEventStore.clearDevice(device);
+    vi.useRealTimers();
+  });
+
+  it('reads only run status for fired, completed and skipped runs and keeps the shown state fresh', async () => {
+    const host = setup();
+    await host.load();
+    await event({ type: 'fired', scheduleId: 's1', runId: 'r1' });
+    host.setRuns([{
+      runId: 'r1', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'active',
+      sessionId: 'task-1', status: 'running', firedAt: 900, nextFireAt: 2_000,
+    }]);
+    expect((await host.load()).get('task-1')).toMatchObject({ running: true, nextFireAt: 2_000 });
+    await event({ type: 'completed', scheduleId: 's1', runId: 'r1', sessionId: 'task-1' });
+    host.setRuns([{
+      runId: 'r1', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'expired',
+      sessionId: 'task-1', status: 'success', firedAt: 900,
+    }]);
+    const finished = (await host.load()).get('task-1');
+    expect(finished).toMatchObject({ running: false, scheduleStatus: 'expired', allSchedulesStopped: true });
+    expect(finished).not.toHaveProperty('nextFireAt');
+    expect(host.count('maker:schedule:list')).toBe(1);
+    expect(host.count('maker:schedule:list-sidebar-index-runs')).toBe(3);
+  });
+
+  it('uses the time carried by a skipped run when no run row describes the schedule', async () => {
+    const host = setup();
+    await host.load();
+    await event({ type: 'fired', scheduleId: 's1', runId: 'r1' });
+    await event({ type: 'skipped', scheduleId: 's1', runId: 'r1', sessionId: '', nextFireAt: 5_000 });
+    await event({ type: 'changed', scheduleId: 's1', skippedRunId: 'r1' });
+    expect((await host.load()).get('task-1')?.nextFireAt).toBe(5_000);
+    expect(host.count('maker:schedule:list')).toBe(1);
+  });
+
+  it('downloads the list again when the skipped run itself never arrived', async () => {
+    const host = setup();
+    await host.load();
+    host.setSchedules([{ id: 's1', name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 7_000 }]);
+    await event({ type: 'changed', scheduleId: 's1', skippedRunId: 'lost' });
+    expect((await host.load()).get('task-1')?.nextFireAt).toBe(7_000);
+    expect(host.count('maker:schedule:list')).toBe(2);
+  });
+
+  it.each([
+    ['an edited schedule', () => remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId: 's1' })],
+    ['a restarted scheduler', () => remoteScheduleEventStore.apply(device, { type: 'ready' })],
+    ['a recovered link', () => invalidateScheduleIndexesAfterLinkRecovery(device)],
+    ['an expired copy', () => vi.advanceTimersByTime(SCHEDULE_DEFINITIONS_MAX_AGE_MS)],
+  ])('downloads the list again after %s', async (_name, change) => {
+    const host = setup();
+    await host.load();
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    host.setSchedules([{ id: 's1', name: 'Renamed', status: 'paused', targetSessionId: 'task-2', nextFireAt: 0 }]);
+    change();
+    const index = await host.load();
+    expect(index.has('task-1')).toBe(false);
+    expect(index.get('task-2')).toMatchObject({ scheduleName: 'Renamed', scheduleStatus: 'paused' });
+    expect(host.count('maker:schedule:list')).toBe(2);
+  });
+
+  it('does not keep a list that changed while it was downloading', async () => {
+    const list = vi.fn();
+    let finish: (value: unknown) => void = () => undefined;
+    list.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    list.mockResolvedValue([{ id: 's1', name: 'New', status: 'active', targetSessionId: 'task-2' }]);
+    const invoke = async (_device: string, channel: string) => (
+      channel === 'maker:schedule:list' ? list() : { runs: [] }
+    );
+    const load = () => loadDeviceSessionScheduleIndex(device, invoke as unknown as RemoteInvoke);
+    const first = load();
+    await vi.advanceTimersByTimeAsync(0);
+    remoteScheduleEventStore.apply(device, { type: 'changed', scheduleId: 's1' });
+    finish([{ id: 's1', name: 'Old', status: 'active', targetSessionId: 'task-1' }]);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    await first;
+    expect([...(await load()).keys()]).toEqual(['task-2']);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
 });
 
 it('throttles repeated link-recovery invalidations within the cooldown while preserving real reconnects and transient-failure recovery', async () => {
