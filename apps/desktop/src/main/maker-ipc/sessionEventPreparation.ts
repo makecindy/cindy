@@ -20,6 +20,10 @@ import { sessionHostProjectKey } from '../projectNotificationMuteStore.js';
 import { captureTurnUsageContext, type TurnUsageContext } from './turnUsageContext.js';
 import { isUserProviderSession } from '../maker-host/provider-route.js';
 import { contextSnapshotForEvent } from './sessionContextSnapshot.js';
+import {
+  forgetSessionZeroUsageFailure,
+  rememberSessionZeroUsageFailure,
+} from './sessionLastLiveUsage.js';
 import type { BotCompactRuntimeRefreshCoordinator } from './botCompactRuntimeRefresh.js';
 import type { AgentEvent, SendOrigin, Session } from '@cindy/maker-core';
 
@@ -244,6 +248,7 @@ export function prepareSessionEvent(
     (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data)) &&
     (event.data as { silentStop?: boolean } | null)?.silentStop !== true;
   if (isFinalNonErrorDoneForSilence) {
+    forgetSessionZeroUsageFailure(session.id);
     attributedEvent = stampTurnCompletionPolicy(deps.turnNotificationRegistry, session.id, attributedEvent, event);
   }
   const broadcastEvent = deps.redactEventForRenderer(attributedEvent);
@@ -261,6 +266,9 @@ export function prepareSessionEvent(
   }
   const pendingContextSnapshot = event.type === 'done' && session.agentKind === 'acp' && admitUsage?.() === false
     ? null : contextSnapshotForEvent(session, event);
+  if (pendingContextSnapshot && pendingContextSnapshot.contextTokens > 0) {
+    forgetSessionZeroUsageFailure(session.id);
+  }
   let pendingCodexAccountUsageSnapshot: unknown | null = null;
   let shouldMarkTurnStatusIdleAfterBroadcast = false;
   let shouldMarkTurnTerminalIdleAfterBroadcast = false;
@@ -458,15 +466,31 @@ export function prepareSessionEvent(
     if (admitUsage?.() !== false && (event.source === 'claude-code' || event.source === 'codex' || event.source === 'pi')) {
       deps.turnModelPromiseBySession.delete(session.id);
     }
+    const hasRecoverableSessionContext =
+      session.resumedFromNativeSession === true ||
+      deps.interruptedTurnAutoResumeGuard.hasObservedProgress?.(session.id) === true;
     const { errData, message: terminalErrorMessage, signals: terminalErrorSignals } =
       readTerminalTurnErrorSignals(attributedEvent, broadcastEvent, {
         providerId: getSessionProvider(session.id),
-        hasRecoverableSessionContext:
-          session.resumedFromNativeSession === true ||
-          deps.interruptedTurnAutoResumeGuard.hasObservedProgress?.(session.id) === true,
+        hasRecoverableSessionContext,
       });
     isPlannedUpgradeClose =
       errData?.reason === 'remote_daemon_closed' && isCcMgrUpgradeInFlight(session.id);
+    if (
+      session.sdkSessionId &&
+      event.turnScope !== 'background' &&
+      !event.runtimeRecovery &&
+      !hasRecoverableSessionContext &&
+      !isPlannedUpgradeClose &&
+      errData?.reason !== 'remote_daemon_closed'
+    ) {
+      rememberSessionZeroUsageFailure(
+        session.id,
+        session.sdkSessionId,
+        session.getUsageSnapshot?.(),
+        (errData as { usage?: unknown } | undefined)?.usage,
+      );
+    }
     if (errData?.reason !== ACP_ACTION_REQUIRED_REASON) {
       isRemoteAuthRetry = deps.isRemoteAuthRetryErrorEvent(session, event);
       isGatewayProxyTokenRecovery = deps.isGatewayProxyTokenRecoveryErrorEvent(session.id, event);

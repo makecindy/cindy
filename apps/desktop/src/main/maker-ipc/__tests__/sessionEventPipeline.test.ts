@@ -18,6 +18,10 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import { newRuntimeState, translateSdkMessage } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
 import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker.js';
 import { resolveModelSwitchContextTokens } from '../modelSwitchGateInput.js';
+import {
+  _resetSessionLastLiveUsageForTests,
+  hasSessionZeroUsageFailure,
+} from '../sessionLastLiveUsage.js';
 import { createPiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import { openAcpSession } from '../../../../../../packages/maker-core/src/agents/acp/session.js';
 import type { AcpLineTransport } from '../../../../../../packages/maker-core/src/agents/acp/line-transport.js';
@@ -340,6 +344,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     close: vi.fn(async () => {
       ended.resolve();
     }),
+    getUsageSnapshot: () => ({ contextTokens: 0, contextWindow: 0, tokenUsage: 0, costUsd: 0 }),
     setInteractionResolver: vi.fn(),
     async *events() {
       await ended.promise;
@@ -1063,6 +1068,39 @@ describe('production Session event pipeline', () => {
         { reason: 'acp-request-failed', providerId: AGY_PROVIDER, hasRecoverableSessionContext: true },
       ]);
     } finally {
+      await h.dispose();
+    }
+  });
+
+  it('records a zero-usage failure only when a fresh session fails before producing usage', async () => {
+    _resetSessionLastLiveUsageForTests();
+    const h = harness();
+    h.deps.redactEventForRenderer.mockImplementation(value => value);
+    Object.defineProperty(h.session, 'sdkSessionId', { value: 'pi-native-403', configurable: true });
+    try {
+      h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => false);
+      h.session.getUsageSnapshot = () => ({ contextTokens: 0, contextWindow: 250_000, tokenUsage: 0, costUsd: 0 });
+      h.emit(event('error', { message: '403 Forbidden', errorStatus: 403, isTerminal: true }, { source: 'pi' }));
+      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(true);
+
+      _resetSessionLastLiveUsageForTests();
+      Object.defineProperty(h.session, 'resumedFromNativeSession', { value: true, configurable: true });
+      h.emit(event('error', { message: '403 Forbidden', errorStatus: 403, isTerminal: true }, { source: 'pi' }));
+      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(false);
+
+      _resetSessionLastLiveUsageForTests();
+      Object.defineProperty(h.session, 'resumedFromNativeSession', { value: false, configurable: true });
+      h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => true);
+      h.emit(event('error', { message: '403 Forbidden', errorStatus: 403, isTerminal: true }, { source: 'pi' }));
+      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(false);
+
+      _resetSessionLastLiveUsageForTests();
+      h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => false);
+      h.session.getUsageSnapshot = () => ({ contextTokens: 1200, contextWindow: 250_000, tokenUsage: 1200, costUsd: 0 });
+      h.emit(event('error', { message: '403 Forbidden', errorStatus: 403, isTerminal: true }, { source: 'pi' }));
+      expect(hasSessionZeroUsageFailure(h.session.id, 'pi-native-403')).toBe(false);
+    } finally {
+      _resetSessionLastLiveUsageForTests();
       await h.dispose();
     }
   });
@@ -5704,6 +5742,7 @@ it('publishes a direct report terminal while the provider send is unresolved', a
   const h = harness({
     id: 'native', agentKind: 'claude-code', model: 'fixture',
     async send() { sendEntered.resolve(); await finishSend.promise; },
+    getUsageSnapshot: () => ({ contextTokens: 0, contextWindow: 0, tokenUsage: 0, costUsd: 0 }),
     isTurnRunning: () => false, setInteractionResolver() {},
     events: () => events, async close() { events.end(); },
   } as unknown as AgentSessionHandle, 'claude-code');

@@ -1592,6 +1592,8 @@ import {
 import { readGroupToolSource } from './botGroupToolAuthorization.js';
 import {
   applyPendingAgentSwitchIfIdle,
+  capturePendingAgentSwitchForClear,
+  clearPendingAgentSwitchIfUnchanged,
   createPendingAgentSwitchRegistry,
   isUserPendingAgentSwitchIntent,
   performSessionAgentSwitch,
@@ -17764,7 +17766,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await pauseGoalBeforeExplicitStop(id);
         assertCurrent();
         cleanupPendingInteractionsForSession(id, 'session_closed');
+        const pendingBeforeRebuild = await capturePendingAgentSwitchForClear(agentSwitchPending, id);
+        assertCurrent();
         await recovery.prepareNativeSessionRecovery(id, null, assertCurrent, signal);
+        if (pendingBeforeRebuild) {
+          assertCurrent();
+          try {
+            if (await clearPendingAgentSwitchIfUnchanged(agentSwitchPending, id, pendingBeforeRebuild)) {
+              publishCanceledAgentSwitch(id);
+            }
+          } catch (error) {
+            log.warn('bot restart: could not clear stale pending model choice after rebuild', {
+              sessionId: id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
       },
       onClosed: (id) => agentInputCoordinatorHolder?.onSessionClosed(id),
     });
