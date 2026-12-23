@@ -1167,11 +1167,7 @@ export function handleComposerVimKeyDown(
       return true;
     }
     if (key === 'd' || key === 'x' || key === 'y' || key === 'c' || key === 's') {
-      const range = resolveVisualRange(
-        view.state.doc,
-        pluginState.visualAnchor,
-        view.state.selection.head,
-      );
+      const range = resolveActiveVisualRange(view.state, pluginState);
       if (!range) {
         exitVisualMode(view);
         return true;
@@ -1390,6 +1386,18 @@ function resolveVisualRange(
     anchor.lineIndex < cursor.lineIndex ||
     (anchor.lineIndex === cursor.lineIndex && anchorUnitIdx <= cursorUnitIdx);
   return anchorFirst ? { from: anchorFrom, to: cursorTo } : { from: cursorFrom, to: anchorTo };
+}
+
+function resolveActiveVisualRange(
+  state: EditorState,
+  pluginState: ComposerVimPluginState,
+): { from: number; to: number } | null {
+  const { selection } = state;
+  if (!selection.empty) {
+    return selection.from < selection.to ? { from: selection.from, to: selection.to } : null;
+  }
+  const range = resolveVisualRange(state.doc, pluginState.visualAnchor, selection.head);
+  return range && range.to > range.from ? range : null;
 }
 
 function enterVisualMode(view: EditorView, pos: number): void {
@@ -1621,7 +1629,7 @@ function buildNormalCursorDecorations(
   if (lines.length === 0) return DecorationSet.empty;
 
   if (pluginState.mode === 'visual') {
-    const range = resolveVisualRange(state.doc, pluginState.visualAnchor, state.selection.head);
+    const range = resolveActiveVisualRange(state, pluginState);
     if (!range) return DecorationSet.empty;
     const decorations: Decoration[] = [];
     for (const line of lines) {
@@ -1638,8 +1646,10 @@ function buildNormalCursorDecorations(
         }
       }
     }
-    const cursorDecoration = buildSingleCursorDecoration(state, lines, state.selection.head);
-    if (cursorDecoration) decorations.push(cursorDecoration);
+    if (state.selection.empty) {
+      const cursorDecoration = buildSingleCursorDecoration(state, lines, state.selection.head);
+      if (cursorDecoration) decorations.push(cursorDecoration);
+    }
     return DecorationSet.create(state.doc, decorations);
   }
 
@@ -1653,8 +1663,7 @@ function buildNormalCursorDecorations(
 export function getComposerVimVisualRange(state: EditorState): { from: number; to: number } | null {
   const pluginState = composerVimPluginKey.getState(state);
   if (!pluginState?.enabled || pluginState.mode !== 'visual') return null;
-  const range = resolveVisualRange(state.doc, pluginState.visualAnchor, state.selection.head);
-  return range && range.to > range.from ? range : null;
+  return resolveActiveVisualRange(state, pluginState);
 }
 
 function handleVisualClipboard(view: EditorView, event: ClipboardEvent, cut: boolean): boolean {
@@ -1696,14 +1705,14 @@ function applyVisualRangeForPaste(view: EditorView, event: ClipboardEvent): bool
   const range = getComposerVimVisualRange(view.state);
   if (!range) return false;
 
-  view.dispatch(
-    view.state.tr
-      .setSelection(TextSelection.create(view.state.doc, range.from, range.to))
-      .setMeta(composerVimPluginKey, {
-        type: 'set-state',
-        next: { mode: 'normal', visualAnchor: null, ...CLEARED_PENDING },
-      } satisfies ComposerVimMeta),
-  );
+  const tr = view.state.tr.setMeta(composerVimPluginKey, {
+    type: 'set-state',
+    next: { mode: 'normal', visualAnchor: null, ...CLEARED_PENDING },
+  } satisfies ComposerVimMeta);
+  if (view.state.selection.empty) {
+    tr.setSelection(TextSelection.create(view.state.doc, range.from, range.to));
+  }
+  view.dispatch(tr);
   return false;
 }
 

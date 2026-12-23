@@ -735,6 +735,55 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
   });
 
+  it('honors a native selection over the stale Visual anchor', () => {
+    const editor = track(createTestEditor('<p>alpha beta</p>', true));
+    setCursor(editor, 8);
+    pressKey(editor, 'Escape');
+    pressKey(editor, 'v');
+    pressKey(editor, 'e');
+    expect(getComposerVimVisualRange(editor.state)).toEqual({ from: 7, to: 11 });
+
+    editor.commands.selectAll();
+    expect(getComposerVimVisualRange(editor.state)).toEqual({
+      from: 0,
+      to: editor.state.doc.content.size,
+    });
+
+    const dispatchClipboard = (type: 'copy' | 'cut' | 'paste', data: Record<string, string>) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', {
+        value: {
+          clearData: () => {},
+          setData: (mime: string, value: string) => {
+            data[mime] = value;
+          },
+          getData: (mime: string) => data[mime] ?? '',
+          items: [],
+        },
+      });
+      editor.view.dom.dispatchEvent(event);
+      return event;
+    };
+
+    const copied: Record<string, string> = {};
+    dispatchClipboard('copy', copied);
+    expect(copied['text/plain']).toBe('alpha beta');
+
+    dispatchClipboard('paste', { 'text/plain': 'X' });
+    expect(docPlainText(editor)).toBe('X');
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+
+    setCursor(editor, 1);
+    pressKey(editor, 'Escape');
+    pressKey(editor, 'v');
+    editor.commands.selectAll();
+    const cut: Record<string, string> = {};
+    dispatchClipboard('cut', cut);
+    expect(cut['text/plain']).toBe('X');
+    expect(docPlainText(editor)).toBe('');
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+  });
+
   it('maps the Visual anchor through document-changing transactions', () => {
     const editor = track(createTestEditor('<p>abc</p>', true));
     setCursor(editor, 4);
