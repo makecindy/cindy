@@ -6286,13 +6286,16 @@ function ProjectedToolInputButton({
   const styles = useThemedStyles(makeStyles);
   const [status, setStatus] = useState<'error' | 'idle' | 'loading'>('idle');
   const requestSeqRef = useRef(0);
+  const pendingRef = useRef(false);
 
   useEffect(() => () => {
     requestSeqRef.current += 1;
+    pendingRef.current = false;
   }, []);
 
   const openFullInput = useCallback(() => {
-    if (!actions.onLoadToolInput || !actions.onOpenPayload || status === 'loading') return;
+    if (!actions.onLoadToolInput || !actions.onOpenPayload || pendingRef.current) return;
+    pendingRef.current = true;
     const requestSeq = requestSeqRef.current + 1;
     requestSeqRef.current = requestSeq;
     setStatus('loading');
@@ -6305,8 +6308,10 @@ function ProjectedToolInputButton({
       ));
     }).catch(() => {
       if (requestSeqRef.current === requestSeq) setStatus('error');
+    }).finally(() => {
+      if (requestSeqRef.current === requestSeq) pendingRef.current = false;
     });
-  }, [actions, projection, status, t]);
+  }, [actions, projection, t]);
 
   const label = status === 'loading'
     ? t('message.renderer.loadingToolInput')
@@ -6498,6 +6503,27 @@ function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
   return parts;
 }
 
+const PI_SUBAGENT_MAX_TASKS_PER_CALL = 8;
+
+function piRequestedTaskCount(
+  item: MobileAgentTaskItem,
+  tool: ReturnType<typeof parseMessageToolUse> | undefined,
+): number | undefined {
+  if (item.update?.provider !== 'pi' || tool?.toolName !== 'subagent' || tool.acp || tool.mcpToolName) return;
+  const source = item.toolCall?.source;
+  if (source?.agentMeta?.remoteContentTruncated === true) return;
+  const isComplete = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object'
+    && !Array.isArray(value) && !('__deviceLinkTruncated' in value);
+  const { input } = tool;
+  if (!isComplete(source?.content) || !isComplete(input)) return;
+  if (input.action !== undefined && input.action !== 'run') return;
+  const { tasks } = input;
+  if (!Array.isArray(tasks) || tasks.length < 2 || tasks.length > PI_SUBAGENT_MAX_TASKS_PER_CALL) return;
+  const listed = tasks.every((task) => isComplete(task)
+    && [task.agent, task.task].every((value) => typeof value === 'string' && value.trim()));
+  return listed ? tasks.length : undefined;
+}
+
 function AgentTaskCard({
   item,
   actions,
@@ -6521,6 +6547,7 @@ function AgentTaskCard({
     }),
     [item.toolCall, item.update, tool],
   );
+  const requestedTaskCount = piRequestedTaskCount(item, tool);
   const title = model.title
     ? `${t('message.renderer.subagent')} · ${model.title}`
     : t('message.renderer.subagentTaskTitle');
@@ -6549,7 +6576,8 @@ function AgentTaskCard({
     return undefined;
   }, [model.lastToolName, model.lastToolSummary, model.recentActivities, model.status]);
   const hasDetails = !!(
-    model.description
+    requestedTaskCount
+    || model.description
     || model.summary
     || model.spawnedAgentName
     || model.recentActivities?.length
@@ -6587,6 +6615,11 @@ function AgentTaskCard({
     >
       {hasDetails ? (
         <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
+          {requestedTaskCount ? (
+            <Text style={styles.detailText}>
+              {t('message.renderer.subagentRequestedCount', { count: requestedTaskCount })}
+            </Text>
+          ) : null}
           {model.description ? (
             <Text style={styles.detailText}>{model.description}</Text>
           ) : null}
@@ -12424,12 +12457,12 @@ function GeneratedImageRetry({ imageId, onRetry }: { imageId: string; onRetry?: 
   const [failed, setFailed] = useState(false);
   return (
     <View>
-    <Text style={styles.imageDeliveryHint}>{t(failed ? 'chat:imageDelivery.retryFailed' : 'chat:imageDelivery.failed')}</Text>
+    <Text style={styles.imageDeliveryHint}>{t(failed ? 'chat.imageDelivery.retryFailed' : 'chat.imageDelivery.failed')}</Text>
     {onRetry && (
         <Pressable accessibilityRole="button" disabled={pending} style={styles.imageDeliveryRetry} onPress={async () => {
       setPending(true); setFailed(false);
       try { await onRetry(imageId); } catch { setFailed(true); } finally { setPending(false); }
-    }}><Text style={styles.imageDeliveryRetryText}>{t(pending ? 'chat:imageDelivery.retrying' : 'chat:imageDelivery.retry')}</Text></Pressable>
+    }}><Text style={styles.imageDeliveryRetryText}>{t(pending ? 'chat.imageDelivery.retrying' : 'chat.imageDelivery.retry')}</Text></Pressable>
       )}
   </View>
   );

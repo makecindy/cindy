@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type BotGroupRemoteChatData, type ChatMaskState } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupView, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
+import { CHAT_LOAD_MAX_BACKFILL_PAGES, chatGroupView, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -70,6 +70,7 @@ const h = vi.hoisted(() => ({
   placeCell: new Map<string, (y: number) => void>(),
   rowWindow: null as null | [number, number],
   retainListCells: false,
+  listAtEnd: false,
   omitPinnedCells: false,
   scrollToItem: vi.fn(),
   scrolls: {} as Record<string, any>,
@@ -124,7 +125,7 @@ vi.mock('@/components/ChatReplyIcon', () => ({ ChatReplyIcon: () => null }));
 vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, renderItem, ListHeaderComponent, ListFooterComponent, ...props }: any) => {
   h.scroll = props; h.scrolls[props.testID] = props;
   const positions = useMemo(() => new Map<string, number>(), []);
-  const state = useMemo(() => ({ data, positionByKey: (key: string) => positions.get(key),
+  const state = useMemo(() => ({ data, get isAtEnd() { return h.listAtEnd; }, positionByKey: (key: string) => positions.get(key),
     listen: () => () => {}, listenToPosition: () => () => {}, }), [positions]);
   state.data = data;
   const style = Object.assign({}, ...[props.contentContainerStyle].flat(Infinity).filter(Boolean));
@@ -630,7 +631,7 @@ beforeEach(() => {
   h.holdInformationalAlert = false;
   h.translate = null; h.themeMode = 'light'; h.accountGeneration = 1;
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null;
-  h.retainListCells = false;
+  h.retainListCells = false; h.listAtEnd = false;
   h.nativeMenus = true;
   shareSelectionStore.exit();
   clearChatServerMediaCache();
@@ -5157,6 +5158,523 @@ describe('mobile group threads', () => {
     await click('botGroup.thread.shared.reply');
     expect(h.replace).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', messageId: 'my-share' } });
     expect(all('botGroup.row.reply')).toHaveLength(1);
+  });
+
+  describe('first thread entry position', () => {
+    const replies = (count = 12) => Array.from({ length: count }, (_, i) => message('reply-' + (i + 2), i + 2,
+      { threadRootId: rootId, serverSequence: String(i + 2), isSelf: false, content: 'Reply ' + (i + 2) }));
+    const data = (count?: number) => threadGroup({ hasMoreBefore: false, messages: [{ ...rootMessage(), serverSequence: '1', replyCount: count ?? 12 }, ...replies(count)] });
+    const entry = () => h.scroll.initialScrollIndex as { index: number; viewOffset: number } | undefined;
+    const contextOffset = async () => {
+      await render(data(), 'ready', rootId, '');
+      return entry()!.viewOffset;
+    };
+
+    it.each([['6', 6, 'reply-7'], ['13', undefined, null]] as const)('opens readSeq=%s at the first unread reply with context or at the latest reply', async (readSeq, index, dividerRow) => {
+      h.chat.server = true;
+      h.chat.threadMeta = { shares: {}, readSeq };
+      await render(data(), 'ready', rootId, '');
+      if (index === undefined) {
+        expect(entry()).toBeUndefined();
+        expect(h.scroll.initialScrollAtEnd).toBe(true);
+        expect(byId('botGroup.newMessagesDivider')).toBeNull();
+        h.scrollToEnd.mockClear();
+        await act(async () => h.scroll.onContentSizeChange(390, 2400));
+        expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+        return;
+      }
+      expect(entry()).toEqual({ index, viewOffset: expect.any(Number) });
+      expect(h.scroll.initialScrollAtEnd).toBe(false);
+      expect(byId(`botGroup.row.${dividerRow}`)?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).not.toBeNull();
+      h.scrollToEnd.mockClear();
+      await act(async () => { h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } }); h.scroll.onContentSizeChange(390, 2400); });
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+    });
+
+    it('opens at the first unread capability notice when the unread replies are only notices', async () => {
+      h.chat.server = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      const current = data();
+      await render({ ...current, messages: current.messages.map(item => Number(item.serverSequence) > 6
+        ? { ...item, kind: 'notice', authorKind: 'bot', capabilityNoticeCode: 'ATTACHMENTS_UNAVAILABLE' } : item) } as typeof current, 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 6 });
+      expect(h.scroll.initialScrollAtEnd).toBe(false);
+      expect(byId('botGroup.row.reply-7')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).not.toBeNull();
+    });
+
+    it('leaves a little context above the first unread reply beyond the header inset', async () => {
+      h.chat.server = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      const offset = await contextOffset();
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '1' };
+      await render(group({ serverBacked: true, hasMoreBefore: false, messages: [message('m1', 1, { serverSequence: '1' }), message('m2', 2, { serverSequence: '2', isSelf: false })] }), 'ready', undefined, '');
+      expect(h.scroll.initialScrollIndex).toMatchObject({ index: 1 });
+      expect(offset - h.scroll.initialScrollIndex.viewOffset).toBe(64);
+      expect(offset).toBeGreaterThan(0);
+    });
+
+    it.each(['drag', 'jump'] as const)('keeps the first unread reply in place while earlier rows are measured until the reader takes over by %s', async (release) => {
+      h.chat.server = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      h.nativeMentionLayout = { id: 'reply-7', contentY: 0, height: 60, viewportY: 0, viewportHeight: 600, offset: 0, contentLength: 4000 };
+      await render(data(), 'ready', rootId, '');
+      const { viewOffset } = entry()!;
+      const place = async (y: number) => {
+        (byId('botGroup.row.reply-7') as any).nativeLayout({ nativeEvent: { layout: { y, height: 100 } } });
+        h.scroll.onContentSizeChange(390, 4000);
+      };
+      h.scrollTo.mockClear();
+      await act(async () => { h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } }); await place(1800); });
+      expect(h.scrollTo).not.toHaveBeenCalled();
+      await act(async () => h.scroll.onLoad());
+      expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 1800 - viewOffset, animated: false });
+      await act(async () => place(1500));
+      expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 1500 - viewOffset, animated: false });
+      if (release === 'drag') await act(async () => h.scroll.onScrollBeginDrag());
+      else {
+        await act(async () => h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 1500 - viewOffset }, contentSize: { height: 4000 }, layoutMeasurement: { height: 600 } } }));
+        await click('botGroup.jumpToLatest');
+      }
+      h.scrollTo.mockClear();
+      await act(async () => place(1200));
+      expect(h.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('stops at the first reply when every reply is unread and keeps the entry when the read position advances', async () => {
+      h.chat.server = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '1' };
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 1 });
+      expect(byId('botGroup.newMessagesDivider')).toBeNull();
+      h.chat.threadMeta = { shares: {}, readSeq: '13' };
+      h.scrollToEnd.mockClear();
+      await render(data(), 'ready', rootId, '');
+      await act(async () => h.scroll.onContentSizeChange(390, 2400));
+      expect(entry()).toMatchObject({ index: 1 });
+      expect(h.scroll.initialScrollAtEnd).toBe(false);
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+    });
+
+    it('opens at the latest reply without a read boundary and moves to the first unread once the boundary arrives before interaction', async () => {
+      h.chat.server = true;
+      h.chat.threadMeta = undefined;
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toBeUndefined();
+      expect(h.scroll.initialScrollAtEnd).toBe(true);
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 6 });
+      expect(h.scroll.initialScrollAtEnd).toBe(false);
+      h.chat.threadMeta = { shares: {}, readSeq: '13' };
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 6 });
+      expect(byId('botGroup.row.reply-7')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).not.toBeNull();
+    });
+
+    it('keeps a mentioned or searched reply as the entry anchor instead of the unread position', async () => {
+      h.chat.server = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      h.chat.loadOlder = vi.fn(async () => {});
+      h.chat = { ...h.chat, state: { kind: 'ready', group: threadGroup({ hasMoreBefore: true, pageOldestSequence: 8, messages: [rootMessage(), ...replies().slice(6)] }) } };
+      h.rowWindow = [0, 3];
+      await act(async () => root.render(el(BotGroupChatScreen, { groupId: 'g1', deviceId: '', deviceName: '', threadRootId: rootId, messageId: 'reply-11' })));
+      expect(entry()).toBeUndefined();
+      expect(h.scroll.initialScrollAtEnd).toBe(false);
+      expect(h.scrollToItem).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ kind: 'message', value: expect.objectContaining({ id: 'reply-11' }) }), animated: false }));
+      h.rowWindow = null;
+      h.scrollToEnd.mockClear();
+      await act(async () => root.render(el(BotGroupChatScreen, { groupId: 'g1', deviceId: '', deviceName: '', threadRootId: rootId, messageId: 'reply-11' })));
+      await act(async () => h.scroll.onContentSizeChange(390, 2400));
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      h.scrollTo.mockClear();
+      await act(async () => (byId('botGroup.row.reply-11') as any).nativeLayout({ nativeEvent: { layout: { y: 1000, height: 100 } } }));
+      expect(h.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ animated: false }));
+      expect(byId('botGroup.highlight.reply-11')).not.toBeNull();
+      expect(h.chat.loadOlder).not.toHaveBeenCalled();
+      expect(entry()).toBeUndefined();
+    });
+
+    it('finds the first unread across a page boundary, without reloading the same page', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '3' };
+      h.chat.loadOlder = vi.fn(async () => {});
+      const latest = threadGroup({ hasMoreBefore: true, pageOldestSequence: 8, messages: [rootMessage(), ...replies().slice(6)] });
+      await render(latest, 'ready', rootId, '');
+      await render(latest, 'ready', rootId, '');
+      expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 3 });
+      expect(byId('botGroup.row.reply-4')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).not.toBeNull();
+      expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+    });
+
+    it('bounds entry backfill', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '1' };
+      h.chat.loadOlder = vi.fn(async () => {});
+      const page = (first: number) => threadGroup({ hasMoreBefore: true, pageOldestSequence: first, messages: [rootMessage(), ...replies().slice(first - 2)] });
+      for (let first = 12; first >= 12 - CHAT_LOAD_MAX_BACKFILL_PAGES; first--) {
+        await render(page(first), 'ready', rootId, '');
+        h.chat.loadingOlder = true;
+        await render(page(first), 'ready', rootId, '');
+        h.chat.loadingOlder = false;
+        expect(entry()).toMatchObject({ index: 1 });
+      }
+      expect(h.chat.loadOlder).toHaveBeenCalledTimes(CHAT_LOAD_MAX_BACKFILL_PAGES);
+    });
+
+    const pageFrom = (first: number) => threadGroup({ hasMoreBefore: true, pageOldestSequence: first, messages: [rootMessage(), ...replies().slice(first - 2)] });
+    const earlierPage = () => pageFrom(8);
+    const flush = async () => { for (let i = 0; i < 4; i++) await act(async () => {}); };
+    const pendingOlder = () => {
+      type Options = { commit?: () => boolean; stale?: () => void };
+      const calls: Array<{ options?: Options; fail: () => void; discard: () => void; apply: () => boolean | undefined }> = [];
+      h.chat.loadOlder = vi.fn((options?: Options) => new Promise<void>((resolve, reject) => {
+        calls.push({ options, fail: () => reject(new Error('CHAT_READ_FAILED')), discard: () => { options?.stale?.(); resolve(); }, apply: () => { const committed = options?.commit?.(); resolve(); return committed; } });
+      }));
+      return calls;
+    };
+    const liveUpdate = (page: BotGroupRemoteChatData) => ({ ...page, messages: [...page.messages,
+      message('reply-14', 14, { threadRootId: rootId, serverSequence: '14', isSelf: false, content: 'Live reply' })] });
+
+    const withRichAnswer = (page: BotGroupRemoteChatData, id: string) => {
+      const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Reply', send: 'Visible rich reply' } }) + '\n```';
+      return { ...page, messages: page.messages.map(item => item.id === id ? { ...item, authorBotId: 'mimi', content } : item) };
+    };
+    const clampAtTail = async () => {
+      h.listAtEnd = true;
+      await act(async () => {
+        h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } });
+        h.scroll.onContentSizeChange(390, 450);
+        h.scroll.onLoad();
+      });
+      await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
+    };
+    const scrollToTail = (height: number) => act(async () => h.scroll.onScroll({ nativeEvent: {
+      contentOffset: { y: Math.max(0, height - 600) }, contentSize: { height }, layoutMeasurement: { height: 600 },
+    } }));
+    const startReceipts = (readSeq: string) => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq };
+      h.chat.markRead = vi.fn(async () => {});
+      return pendingOlder();
+    };
+
+    it('defers read receipts at a clamped tail through retries and page changes until entry backfill succeeds', async () => {
+      const calls = startReceipts('3');
+      await render(pageFrom(13), 'ready', rootId, '');
+      expect(calls).toHaveLength(1);
+      await clampAtTail();
+      await act(async () => calls[0]!.discard());
+      await flush();
+      expect(calls).toHaveLength(2);
+      await clampAtTail();
+      await render(pageFrom(12), 'ready', rootId, '');
+      await clampAtTail();
+      await act(async () => { expect(calls[1]!.apply()).toBe(true); });
+      await flush();
+      expect(calls).toHaveLength(3);
+      await clampAtTail();
+      await scrollToTail(450);
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+      await render(data(), 'ready', rootId, '');
+      await act(async () => { expect(calls[2]!.apply()).toBe(false); });
+      h.listAtEnd = false;
+      await act(async () => {
+        h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } });
+        h.scroll.onContentSizeChange(390, 2400);
+        h.scroll.onLoad();
+      });
+      expect(entry()).toMatchObject({ index: 3 });
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+      await scrollToTail(2400);
+      expect(h.chat.markRead).toHaveBeenLastCalledWith(replies().map(reply => reply.id));
+    });
+
+    it('defers read receipts before a cached thread page is verified', async () => {
+      const calls = startReceipts('3');
+      h.chat.verified = false;
+      await render(pageFrom(13), 'ready', rootId, '');
+      await clampAtTail();
+      expect(calls).toHaveLength(0);
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+      h.chat.verified = true;
+      await render(pageFrom(13), 'ready', rootId, '');
+      await clampAtTail();
+      expect(calls).toHaveLength(1);
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+    });
+
+    it('marks the visible tail immediately when no entry backfill is needed', async () => {
+      const calls = startReceipts('12');
+      await render(pageFrom(13), 'ready', rootId, '');
+      await clampAtTail();
+      expect(calls).toHaveLength(0);
+      expect(h.chat.markRead).toHaveBeenLastCalledWith(['reply-13']);
+    });
+
+    it('marks the visible tail after entry backfill reaches its page limit', async () => {
+      const calls = startReceipts('1');
+      const last = 13 - CHAT_LOAD_MAX_BACKFILL_PAGES;
+      await render(pageFrom(13), 'ready', rootId, '');
+      for (let first = 12; first >= last; first--) {
+        await clampAtTail();
+        await render(pageFrom(first), 'ready', rootId, '');
+        await act(async () => { expect(calls.at(-1)!.apply()).toBe(true); });
+        await flush();
+      }
+      expect(calls).toHaveLength(CHAT_LOAD_MAX_BACKFILL_PAGES);
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+      await clampAtTail();
+      expect(h.chat.markRead).toHaveBeenLastCalledWith(replies().slice(last - 2).map(reply => reply.id));
+    });
+
+    it.each(['failure', 'retry limit'] as const)('waits for the next visible tail before marking read after entry backfill ends by %s', async reason => {
+      const calls = startReceipts('3');
+      await render(pageFrom(13), 'ready', rootId, '');
+      await clampAtTail();
+      if (reason === 'failure') await act(async () => calls[0]!.fail());
+      else for (let attempt = 0; attempt < 3; attempt++) {
+        await act(async () => calls[attempt]!.discard());
+        await flush();
+      }
+      await render(pageFrom(13), 'ready', rootId, '');
+      await clampAtTail();
+      expect(calls).toHaveLength(reason === 'failure' ? 1 : 3);
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+      await scrollToTail(450);
+      expect(h.chat.markRead).toHaveBeenLastCalledWith(['reply-13']);
+    });
+
+    it.each(['composer', 'rich answer', 'jump to latest', 'drag'] as const)('resumes read receipts after %s cancels entry backfill', async action => {
+      const calls = startReceipts('3');
+      await render(withRichAnswer(pageFrom(13), 'reply-13'), 'ready', rootId, '');
+      await clampAtTail();
+      expect(calls).toHaveLength(1);
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+      if (action === 'composer') {
+        await act(async () => h.row.onChangeText('My reply'));
+        await click('botGroup.composer.send');
+      } else if (action === 'rich answer') await click('rich-group-send');
+      else if (action === 'jump to latest') {
+        await act(async () => h.scroll.onScroll({ nativeEvent: {
+          contentOffset: { y: 100 }, contentSize: { height: 1400 }, layoutMeasurement: { height: 600 },
+        } }));
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        await click('botGroup.jumpToLatest');
+      } else await act(async () => h.scroll.onScrollBeginDrag());
+      await act(async () => h.scroll.onContentSizeChange(390, 450));
+      expect(h.chat.markRead).toHaveBeenLastCalledWith(['reply-13']);
+      await act(async () => { expect(calls[0]!.apply()).toBe(false); });
+      expect(calls).toHaveLength(1);
+    });
+
+    it('retries entry backfill after a live update discards the fetched page and then finds the earlier first unread', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '3' };
+      const calls = pendingOlder();
+      await render(earlierPage(), 'ready', rootId, '');
+      expect(calls).toHaveLength(1);
+      await render(liveUpdate(earlierPage()), 'ready', rootId, '');
+      await act(async () => calls[0]!.discard());
+      await flush();
+      expect(calls).toHaveLength(2);
+      expect(entry()).toMatchObject({ index: 1 });
+      await act(async () => { expect(calls[1]!.apply()).toBe(true); });
+      await render(liveUpdate(data()), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(2);
+      expect(entry()).toMatchObject({ index: 3 });
+      expect(byId('botGroup.row.reply-4')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).not.toBeNull();
+    });
+
+    it('stops retrying entry backfill after a bounded number of discarded pages', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '3' };
+      const calls = pendingOlder();
+      await render(earlierPage(), 'ready', rootId, '');
+      for (let attempt = 0; attempt < 5 && calls[attempt]; attempt++) {
+        await render(liveUpdate(earlierPage()), 'ready', rootId, '');
+        await act(async () => calls[attempt]!.discard());
+        await flush();
+      }
+      expect(calls).toHaveLength(3);
+      await render(liveUpdate(earlierPage()), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(3);
+      expect(entry()).toMatchObject({ index: 1 });
+    });
+
+    it('keeps a page cursor published during a pending entry backfill available until that request finishes', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '3' };
+      const calls = pendingOlder();
+      await render(earlierPage(), 'ready', rootId, '');
+      expect(calls).toHaveLength(1);
+      await render(liveUpdate(pageFrom(6)), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(1);
+      await act(async () => calls[0]!.discard());
+      await flush();
+      expect(calls).toHaveLength(2);
+      await act(async () => { expect(calls[1]!.apply()).toBe(true); });
+      await render(liveUpdate(data()), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(2);
+      expect(entry()).toMatchObject({ index: 3 });
+      expect(byId('botGroup.row.reply-4')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).not.toBeNull();
+    });
+
+    it('replaces a discarded last backfill page with the current cursor without exceeding the page budget', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '1' };
+      const calls = pendingOlder();
+      const last = 13 - CHAT_LOAD_MAX_BACKFILL_PAGES;
+      for (let first = 12; first >= last; first--) {
+        await render(pageFrom(first), 'ready', rootId, '');
+        expect(calls).toHaveLength(13 - first);
+        if (first > last) await act(async () => { expect(calls.at(-1)!.apply()).toBe(true); });
+      }
+      await render(liveUpdate(pageFrom(last - 1)), 'ready', rootId, '');
+      expect(calls).toHaveLength(CHAT_LOAD_MAX_BACKFILL_PAGES);
+      await act(async () => calls.at(-1)!.discard());
+      await flush();
+      expect(calls).toHaveLength(CHAT_LOAD_MAX_BACKFILL_PAGES + 1);
+      await act(async () => { expect(calls.at(-1)!.apply()).toBe(true); });
+      await render(liveUpdate(pageFrom(last - 2)), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(CHAT_LOAD_MAX_BACKFILL_PAGES + 1);
+    });
+
+    it.each(['composer', 'rich answer'] as const)('stays at the latest reply when sending from the %s during entry backfill', async source => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '3' };
+      const calls = pendingOlder();
+      await render(withRichAnswer(earlierPage(), 'reply-9'), 'ready', rootId, '');
+      expect(calls).toHaveLength(1);
+      expect(entry()).toMatchObject({ index: 1 });
+      const timeline = byId('botGroup.timeline');
+      if (source === 'composer') {
+        await act(async () => h.row.onChangeText('My reply'));
+        await click('botGroup.composer.send');
+      } else await click('rich-group-send');
+      expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: source === 'composer' ? 'My reply' : 'Visible rich reply' }));
+      await act(async () => { expect(calls[0]!.apply()).toBe(false); });
+      h.scrollToEnd.mockClear();
+      const latest = withRichAnswer(data(), 'reply-9');
+      await render({ ...latest, messages: [...latest.messages,
+        message('own-reply', 14, { threadRootId: rootId, serverSequence: '14', authorKind: 'user', isSelf: true, content: 'My reply' })] }, 'ready', rootId, '');
+      await act(async () => h.scroll.onContentSizeChange(390, 2400));
+      expect(byId('botGroup.row.own-reply')).not.toBeNull();
+      expect(byId('botGroup.timeline')).toBe(timeline);
+      expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+      expect(calls).toHaveLength(1);
+    });
+
+    it('drops an entry backfill page that arrives after the reader starts dragging and keeps manual paging anchored', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '3' };
+      const calls = pendingOlder();
+      await render(earlierPage(), 'ready', rootId, '');
+      expect(calls).toHaveLength(1);
+      h.chat.loadingOlder = true;
+      await render(earlierPage(), 'ready', rootId, '');
+      const timeline = byId('botGroup.timeline');
+      const layout = (id: string, y: number) => (byId(`botGroup.row.${id}`) as any).nativeLayout({ nativeEvent: { layout: { y, height: 100 } } });
+      await act(async () => {
+        layout(rootId, 0); layout('reply-8', 200); layout('reply-9', 300);
+        h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } }); h.scroll.onContentSizeChange(390, 1600); h.scroll.onLoad();
+      });
+      const event = { nativeEvent: { contentOffset: { y: 120 }, contentSize: { height: 1600 }, layoutMeasurement: { height: 600 } } };
+      await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(event); });
+      expect(calls).toHaveLength(1);
+      h.chat.loadingOlder = false;
+      await act(async () => { expect(calls[0]!.apply()).toBe(false); });
+      await render(earlierPage(), 'ready', rootId, '');
+      await flush();
+      expect(calls).toHaveLength(1);
+      expect(byId('botGroup.timeline')).toBe(timeline);
+      await act(async () => h.scroll.onScroll(event));
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.options).toBeUndefined();
+      h.scrollTo.mockClear();
+      await render(data(), 'ready', rootId, '');
+      await act(async () => { layout('reply-8', 800); calls[1]!.apply(); });
+      expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 720, animated: false });
+      expect(byId('botGroup.timeline')).toBe(timeline);
+    });
+
+    it('reapplies the entry position when backfill prepends only read replies before the same first unread', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      h.chat.loadOlder = vi.fn(async () => {});
+      const readOnlyPage = threadGroup({ hasMoreBefore: true, pageOldestSequence: 4, messages: [rootMessage(), ...replies().slice(2, 5), ...replies().slice(6)] });
+      await render(earlierPage(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 1 });
+      expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+      const timeline = byId('botGroup.timeline');
+      await render(readOnlyPage, 'ready', rootId, '');
+      expect(byId('botGroup.timeline')).not.toBe(timeline);
+      expect(entry()).toMatchObject({ index: 4 });
+      expect(byId('botGroup.row.reply-8')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).not.toBeNull();
+      expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+      const settled = byId('botGroup.timeline');
+      await render(liveUpdate(readOnlyPage), 'ready', rootId, '');
+      expect(byId('botGroup.timeline')).toBe(settled);
+    });
+
+    it('does not remount the list for a prepend after the reader has interacted', async () => {
+      h.chat.server = true;
+      h.chat.verified = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      h.chat.loadOlder = vi.fn(async () => {});
+      await render(earlierPage(), 'ready', rootId, '');
+      const timeline = byId('botGroup.timeline');
+      await act(async () => { h.scroll.onScrollBeginDrag(); });
+      await render(threadGroup({ hasMoreBefore: true, pageOldestSequence: 4, messages: [rootMessage(), ...replies().slice(2, 5), ...replies().slice(6)] }), 'ready', rootId, '');
+      expect(byId('botGroup.timeline')).toBe(timeline);
+      expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the older-reply paging anchor and live updates after entering at the first unread reply', async () => {
+      h.chat.server = true;
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      let finish!: () => void;
+      h.chat.loadOlder = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+      const initial = threadGroup({ hasMoreBefore: true, messages: [{ ...rootMessage(), serverSequence: '1', replyCount: 12 }, ...replies().slice(3)] });
+      await render(initial, 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 3 });
+      const layout = (id: string, y: number) => (byId(`botGroup.row.${id}`) as any).nativeLayout({ nativeEvent: { layout: { y, height: 100 } } });
+      await act(async () => {
+        layout(rootId, 0); layout('reply-5', 200); layout('reply-6', 300); layout('reply-7', 400);
+        h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } }); h.scroll.onContentSizeChange(390, 1600); h.scroll.onLoad();
+      });
+      const event = { nativeEvent: { contentOffset: { y: 120 }, contentSize: { height: 1600 }, layoutMeasurement: { height: 600 } } };
+      await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(event); });
+      expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+      h.scrollTo.mockClear();
+      await render({ ...initial, messages: [initial.messages[0]!, ...replies()] }, 'ready', rootId, '');
+      await act(async () => { layout('reply-5', 500); finish(); });
+      expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 420, animated: false });
+      expect(entry()).toMatchObject({ index: 6 });
+      h.scrollToEnd.mockClear();
+      await render({ ...initial, messages: [initial.messages[0]!, ...replies(), message('reply-14', 14, { threadRootId: rootId, serverSequence: '14', isSelf: false, content: 'Live reply' })] }, 'ready', rootId, '');
+      await act(async () => h.scroll.onContentSizeChange(390, 1800));
+      expect(byId('botGroup.row.reply-14')).not.toBeNull();
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(entry()).toMatchObject({ index: 6 });
+    });
   });
 
   it('does not auto-page during a thread jump until the user drags again', async () => {
