@@ -136,6 +136,7 @@ import {
 } from '@/lib/fileDrop';
 import {
   draftHasContent,
+  flushDraft,
   hasDraftAfterPendingSaves,
   getDraft as getComposerDraft,
   hasPendingDraftAttachments,
@@ -5709,6 +5710,8 @@ export function ChatInput({
               : hasDraftAfterPendingSaves(sourceStorageKey)) ||
             hasPendingDraftAttachments(sourceStorageKey)
           )) return;
+          const restoreAfterCurrent = mayClearLocalHistory && localClearResolution === undefined;
+          if (restoreAfterCurrent && !isCurrentComposer) flushDraft(sourceStorageKey);
           const recoveryOptions = recoveryBatch ? { recoveryBatch } : undefined;
           const restored = restoreRemoteOptimisticDraft(
             sourceStorageKey,
@@ -5722,9 +5725,7 @@ export function ChatInput({
               browserComments: commentsBeforeOptimisticClear,
             },
             liveDraft,
-            mayClearLocalHistory && localClearResolution === undefined
-              ? { ...recoveryOptions, textAfterCurrent: true }
-              : recoveryOptions,
+            restoreAfterCurrent ? { ...recoveryOptions, textAfterCurrent: true } : recoveryOptions,
           );
           sourceComposerCleared = false;
           if (voiceDictation && restored.text && tiptapDocHasContent(restored.text)) {

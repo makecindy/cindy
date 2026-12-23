@@ -3135,15 +3135,15 @@ describe('a refused local /clear after its composer was rebuilt', () => {
   const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   const write = (editor: Editor, text: string) => act(async () => { editor.commands.setContent(text, { emitUpdate: true }); });
 
-  async function start(keepOriginalOn?: string) {
+  async function start(keepOriginalOn?: string, owner: 'desktop' | 'skill' | 'unresolved' = 'desktop') {
     const reply = Promise.withResolvers<boolean>();
     const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>(
       (_text, _model, _effort, _permission, _files, _mentions, options) => {
-        options?.onLocalClearResolved?.(true);
+        if (owner !== 'unresolved') options?.onLocalClearResolved?.(owner === 'desktop');
         return reply.promise;
       },
     );
-    const inputProps = { ...companionProps(), onSend };
+    const inputProps = { ...companionProps(), onSend, ...(owner === 'desktop' ? {} : { runtimeAgentKind: 'pi' as const }) };
     function Composer({ task }: { task: string }) {
       const attachmentState = useAttachments(task, task);
       return <ChatInput {...inputProps} sessionId={task} draftKey={task} attachmentState={attachmentState} />;
@@ -3171,7 +3171,10 @@ describe('a refused local /clear after its composer was rebuilt', () => {
       await wait(1);
       expect(original.editor.isDestroyed).toBe(true);
     }
-    const refuse = async () => { await act(async () => { reply.resolve(false); }); };
+    const refuse = () => act(async () => {
+      if (owner === 'unresolved') reply.reject(new Error('Skill preparation failed'));
+      else reply.resolve(false);
+    });
     return { onSend, open, original, refuse };
   }
 
@@ -3210,6 +3213,41 @@ describe('a refused local /clear after its composer was rebuilt', () => {
     expect(f.onSend).toHaveBeenCalledOnce();
     expect(f.onSend.mock.calls[0][0].trim()).toBe(text.join('\n'));
     expect((f.onSend.mock.calls[0][4] ?? []).map(({ id }) => id)).toEqual(files);
+  });
+
+  it.each([
+    { owner: 'unresolved', waited: 0, prior: '', expected: `First words\n\n${command}` },
+    { owner: 'unresolved', waited: 119, prior: '', expected: `First words\n\n${command}` },
+    { owner: 'unresolved', waited: 119, prior: 'Temporary', expected: `First words\n\n${command}` },
+    { owner: 'desktop', waited: 119, prior: '', expected: 'First words' },
+    { owner: 'skill', waited: 120, prior: '', expected: `${command}\n\nFirst words` },
+  ] as const)('keeps the rebuilt draft in the right order on refusal (owner=$owner waited=$waited prior=$prior)', async ({ owner, waited, prior, expected }) => {
+    const f = await start(undefined, owner);
+    const { editor } = await f.open();
+    expect(editor.isEditable).toBe(true);
+    if (prior) {
+      await write(editor, prior);
+      await wait(120);
+    }
+    await write(editor, 'First words');
+    await wait(waited);
+    expect(storedText()).toEqual(waited === 120 ? plainTextToTiptapDoc('First words') : prior ? plainTextToTiptapDoc(prior) : null);
+    await f.refuse();
+    const files = owner === 'desktop' ? [] : [sentImage.id];
+    const checkDraft = () => {
+      expect(editor.getText({ blockSeparator: '\n' })).toBe(expected);
+      expect(storedText()).toEqual(plainTextToTiptapDoc(expected));
+      expect(attachmentIds()).toEqual(files);
+    };
+    checkDraft();
+    await wait(240);
+    checkDraft();
+
+    f.onSend.mockResolvedValue(true);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    expect(f.onSend).toHaveBeenCalledTimes(2);
+    expect(f.onSend.mock.calls[1][0]).toBe(expected);
+    expect((f.onSend.mock.calls[1][4] ?? []).map(({ id }) => id)).toEqual(files);
   });
 
   it('keeps the first words typed into the rebuilt composer before they are saved', async () => {
