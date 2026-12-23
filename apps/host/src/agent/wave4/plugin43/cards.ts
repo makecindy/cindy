@@ -8,7 +8,7 @@ import { CardActionPendingTracker, type CardActionPendingTrackerDeps } from '../
 import type { GhostCardService } from '../../../../../desktop/src/main/cindy-brain/cardService.js';
 import { getGhostCard } from '../../../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { prepareMailAttachmentSelection, prepareMailAttachmentUpload, type MailAttachmentUpload } from '../../../../../desktop/src/main/cindy-brain/mailAttachmentUpload.js';
-import { currentPendingSnapshot } from '../../../../../desktop/src/main/cindy-brain/pluginInteractionCommandsCore.js';
+import { currentPendingSnapshot, localCardActionReply } from '../../../../../desktop/src/main/cindy-brain/pluginInteractionCommandsCore.js';
 import { getDeviceLinkInvokeContext } from '../../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
 import type { PluginInvocations } from '../../../../../desktop/src/main/plugin-usage/invocations.js';
@@ -18,11 +18,23 @@ import type { InstalledGhost, GhostPipeEventPush } from '../../../../../desktop/
 import { installedGhostMutationTargetToken, installedGhostStoragePart } from '../../../../../desktop/src/shared/pluginIdentity.js';
 import { getHostDocumentLifetime } from '../../../ipc/document-lifetime.js';
 import type { SessionRequestPorts, SessionRequestScope } from '../helpAskRuntime.js';
+import {
+  MailAttachmentConfirmations,
+  type MailAttachmentConfirmation,
+  type MailAttachmentConfirmationMeta,
+} from './mailAttachmentConfirmation.js';
 
 type Check = () => void;
 type Registration = SessionRequestScope['registration'];
 type Selection = { registration: Registration; check: Check } & ({ path: string } | { upload: MailAttachmentUpload });
 type Clock = Pick<CardActionPendingTrackerDeps, 'now' | 'setTimer' | 'clearTimer'>;
+export interface CardMailPickTarget {
+  readonly callId: string;
+  readonly actionId: string;
+  readonly ghostId: string;
+  readonly approvalToken: string;
+}
+
 export interface PluginCardPorts extends SessionRequestPorts {
   cards: GhostCardService;
   current(): boolean;
@@ -35,7 +47,13 @@ export interface PluginCardPorts extends SessionRequestPorts {
   usage: Pick<PluginInvocations, 'recordAccepted'>;
   publish: CardActionPendingTrackerDeps['onChange'];
   available: NonNullable<CardActionDispatchDeps['isModelRouteAvailable']>;
-  pick(registration: Registration, inline: boolean, session: string, signal: AbortSignal): Promise<Selection | null>;
+  pick(
+    registration: Registration,
+    inline: boolean,
+    session: string,
+    signal: AbortSignal,
+    target?: CardMailPickTarget,
+  ): Promise<Selection | null>;
   stage: NonNullable<Parameters<typeof prepareMailAttachmentSelection>[3]>;
   materialize: NonNullable<Parameters<typeof prepareMailAttachmentUpload>[2]>;
   clock?: Clock;
@@ -43,6 +61,7 @@ export interface PluginCardPorts extends SessionRequestPorts {
 type Flight = {
   id: string; generation: object; click: string; spawn: string; session: string | null;
   verify: Check; write: Check; resolve(value: boolean): void; accepted: boolean; stop?: Check;
+  attachment?: MailAttachmentConfirmation;
 };
 
 function requireCard(value: unknown): asserts value {
@@ -70,9 +89,11 @@ export function createPluginCards(ports: PluginCardPorts) {
   };
   current();
   const flights = new Map<string, Flight>();
+  const attachmentConfirmations = new WeakMap<object, MailAttachmentConfirmations>();
   const notices = new Map<string, Pick<Flight, 'id' | 'generation' | 'click' | 'spawn' | 'verify'>>();
   function finish(call: string, flight: Flight) {
     flights.delete(call);
+    if (!flight.accepted) flight.attachment?.unconfirmed();
     flight.resolve(false);
     if (flight.stop) valid(flight.stop);
   }
@@ -137,22 +158,92 @@ export function createPluginCards(ports: PluginCardPorts) {
       if (!f.accepted && status !== 'rejected') {
         if (!valid(f.write)) return false;
         f.accepted = true;
+        f.attachment?.discard();
         f.resolve(true);
         valid(() => usage.recordAccepted(id, 'card-action', { origin: 'user', id: f.click, sessionId: f.session ?? undefined }));
       }
+      if (status === 'rejected') {
+        f.attachment?.discard();
+        f.attachment = undefined;
+      }
       return tracker.acknowledge(id, payload);
+    }
+    if (status === 'rejected' && typeof clickId === 'string' && ports.generation(id) === generation && valid(current)) {
+      attachmentConfirmations.get(generation)?.rejectClick(
+        clickId,
+        typeof callId === 'string' ? callId : undefined,
+        meta => !meta || (meta.ghostId === id && meta.verify()),
+      );
     }
     return false;
   }
 
   function updated(id: string, generation: object, call: string, html: string) {
     const affected = [...flights, ...notices].filter(([key, f]) => key === call || f.spawn === call);
-    if (!affected.length || !affected.every(([, f]) => matches(f, id, generation))) return;
+    if (!affected.length || affected.some(([key]) => flights.get(key)?.attachment) || !affected.every(([, f]) => matches(f, id, generation))) return;
+    for (const [key] of affected) {
+      const flight = flights.get(key);
+      if (!flight || key === call || flight.spawn !== call) continue;
+      const pending = tracker.view(key);
+      if (pending?.clickId === flight.click && !pending.label && valid(flight.write)) flight.resolve(true);
+    }
     tracker.cardUpdated(call, html);
+  }
+
+  function captureMailUpdate(id: string, generation: object, call: string) {
+    const flight = flights.get(call);
+    const confirmations = attachmentConfirmations.get(generation);
+    const allowMeta = (sessionId: string | null) => (meta: MailAttachmentConfirmationMeta | undefined) =>
+      !meta || (meta.ghostId === id && meta.sessionId === sessionId && meta.verify());
+    const observeRow = (row: { ghostId: string; sessionId: string | null; html: string }, clearExcludedOnTerminal: boolean) => {
+      if (row.ghostId !== id || ports.generation(id) !== generation || !valid(current)) return;
+      const active = flights.get(call)?.attachment;
+      confirmations?.observeIdle(
+        call,
+        row.html,
+        allowMeta(row.sessionId),
+        active ? { key: active.key, group: active.group, clearExcludedOnTerminal } : undefined,
+      );
+    };
+    if (flight?.attachment) {
+      if (!matches(flight, id, generation)) return;
+      const { attachment } = flight;
+      return async () => {
+        if (flights.get(call) === flight) {
+          if (!matches(flight, id, generation)) return;
+          const row = await getGhostCard(call, client.drizzle);
+          if (!row || row.ghostId !== id || row.sessionId !== flight.session) return;
+          if (flights.get(call) === flight && matches(flight, id, generation)) {
+            const confirmed = attachment.observe(row.html);
+            confirmations?.observeIdle(call, row.html, allowMeta(row.sessionId), {
+              key: attachment.key,
+              group: attachment.group,
+              clearExcludedOnTerminal: false,
+            });
+            if (!confirmed) return;
+            flight.resolve(valid(flight.write));
+            tracker.cancel(call, flight.click);
+            return;
+          }
+          observeRow(row, true);
+          return;
+        }
+        if (ports.generation(id) !== generation || !valid(current) || !confirmations?.hasUnresolved(call, id)) return;
+        const row = await getGhostCard(call, client.drizzle);
+        if (row) observeRow(row, true);
+      };
+    }
+    if (!confirmations?.hasUnresolved(call, id) || ports.generation(id) !== generation || !valid(current)) return;
+    return async () => {
+      if (ports.generation(id) !== generation || !valid(current) || !confirmations.hasUnresolved(call, id)) return;
+      const row = await getGhostCard(call, client.drizzle);
+      if (row) observeRow(row, true);
+    };
   }
 
   function retire(id: string, generation: object) {
     for (const [key, f] of [...flights, ...notices]) if (f.id === id && f.generation === generation) tracker.cancel(key, f.click);
+    attachmentConfirmations.delete(generation);
   }
   function close() {
     closed = true;
@@ -164,7 +255,12 @@ export function createPluginCards(ports: PluginCardPorts) {
     return currentPendingSnapshot(true, tracker);
   }
 
-  async function action(ctx: HostIpcHandlerContext, document: SessionRequestScope, args: readonly unknown[]) {
+  async function action(
+    ctx: HostIpcHandlerContext,
+    document: SessionRequestScope,
+    args: readonly unknown[],
+    pickOverride?: PluginCardPorts['pick'],
+  ) {
     const request = capture(ctx, document);
     const { write, deliver, signal } = request;
     write();
@@ -173,10 +269,17 @@ export function createPluginCards(ports: PluginCardPorts) {
     const result = Promise.withResolvers<boolean>();
     let sent = false, click: string | undefined;
     let identity: Check | undefined, running: object | null = null;
+    let resolvedGhostId: string | undefined;
+    let resolvedApprovalToken: string | undefined;
+    let persistedHtml: string | undefined;
     const dispatcher = new GhostCardActionDispatcher({
       ownerScope: { capture: () => scope, isCurrent: key => key === scope, isStable: () => valid(write) },
       resolveLiveInfo: key => cards.callInfoOf(key),
-      resolvePersistedCard: key => getGhostCard(key, client.drizzle),
+      async resolvePersistedCard(key) {
+        const row = await getGhostCard(key, client.drizzle);
+        persistedHtml = row?.html;
+        return row;
+      },
       reopenForAction(key, info) {
         write();
         const live = cards.callInfoOf(key);
@@ -190,6 +293,8 @@ export function createPluginCards(ports: PluginCardPorts) {
         const stamp = installedGhostMutationTargetToken(ghost, scope);
         requireCard(stamp);
         running = ports.generation(id);
+        resolvedGhostId = id;
+        resolvedApprovalToken = stamp;
         identity = () => {
           current();
           const active = ports.getGhostReadOnly(id);
@@ -203,7 +308,14 @@ export function createPluginCards(ports: PluginCardPorts) {
       isModelRouteAvailable: route => { write(); return ports.available(route); },
       async pickMailAttachment(inline, session) {
         write();
-        const selected = await ports.pick(document.registration, inline, session, signal);
+        requireCard(resolvedGhostId && resolvedApprovalToken && typeof actionId === 'string');
+        const target: CardMailPickTarget = {
+          callId: call,
+          actionId,
+          ghostId: resolvedGhostId,
+          approvalToken: resolvedApprovalToken,
+        };
+        const selected = await (pickOverride ?? ports.pick)(document.registration, inline, session, signal, target);
         write();
         if (!selected) return null;
         requireCard(selected.registration === document.registration);
@@ -239,8 +351,20 @@ export function createPluginCards(ports: PluginCardPorts) {
         requireCard(typeof spawnCallId === 'string' && (!click || (view?.clickId === click && isGhostCardPendingLocking(view))));
         requireCard(ports.send(id, generation, event));
         sent = true;
+        let attachment: MailAttachmentConfirmation | undefined;
+        if (click && event.name === 'card-action' && event.mailAttachment && event.formValues && persistedHtml) {
+          const confirmations = attachmentConfirmations.get(generation) ?? new MailAttachmentConfirmations();
+          attachmentConfirmations.set(generation, confirmations);
+          const verifyIdentity = identity;
+          attachment = confirmations.begin(persistedHtml, call, event.formValues, event.mailAttachment, {
+            clickId: click,
+            ghostId: id,
+            sessionId: sessionId ?? null,
+            verify: () => valid(verifyIdentity),
+          });
+        }
         if (click) flights.set(call, { id, generation, click, spawn: spawnCallId, session: sessionId ?? null,
-          verify: identity, write, accepted: false, resolve: result.resolve });
+          verify: identity, write, accepted: false, resolve: result.resolve, attachment });
       },
       onActivityStart(key, session, id) {
         const f = flights.get(call);
@@ -260,8 +384,8 @@ export function createPluginCards(ports: PluginCardPorts) {
     }
     if (sent) deliver();
     else write();
-    return { ok: dispatched.ok && sent };
+    return dispatched.ok ? { ok: sent } : localCardActionReply(dispatched);
   }
 
-  return { action, snapshot, acknowledge, updated, retire, close };
+  return { action, snapshot, isPendingLocked: (callId: string) => tracker.isLocked(callId), acknowledge, updated, captureMailUpdate, retire, close };
 }

@@ -1,5 +1,5 @@
 import { isSyncErrorCode } from "./syncErrorCode";
-import { redactMobileDebugText } from "./mobileDebugRecord";
+import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeCrashThread, safeProcessEvidence } from "./androidCrashEvidence";
 
 export type DiagnosticEvent = {
   at: number;
@@ -81,9 +81,6 @@ const nativeMemoryBuckets = [
   "512m-1g",
   "1g+",
 ];
-const safeClassRe = /^[A-Za-z0-9_.$]{1,120}$/;
-const safeThreadRe = /^[A-Za-z0-9_.\-:#]{1,48}$/;
-const MAX_UPLOAD_CRASH_TRACE_CHARS = 2000;
 function boundedNumber(value: unknown): value is number {
   return (
     typeof value === "number" &&
@@ -160,19 +157,25 @@ export function projectDiagnostic(
         fields.foreground = record.foreground;
       else if (typeof record.foreground === "boolean")
         fields.foreground = record.foreground ? "true" : "false";
-      if (typeof record.errorName === "string" && safeClassRe.test(record.errorName))
-        fields.errorName = record.errorName;
+      const errorName = safeCrashClass(record.errorName);
+      if (errorName) fields.errorName = errorName;
       if (typeof record.sizeBucket === "string" && nativeMemoryBuckets.includes(record.sizeBucket))
         fields.sizeBucket = record.sizeBucket;
-      if (typeof record.thread === "string" && safeThreadRe.test(record.thread))
-        fields.thread = record.thread;
-      if (typeof record.trace === "string" && record.trace.trim()) {
-        fields.trace = record.trace
-          .trim()
-          .split("\n")
-          .map((line) => redactMobileDebugText(line))
-          .join("\n")
-          .slice(0, MAX_UPLOAD_CRASH_TRACE_CHARS);
+      const thread = safeCrashThread(record.thread);
+      if (thread) fields.thread = thread;
+      const process = safeProcessEvidence(record);
+      Object.assign(fields, process);
+      const exitId = safeCrashId(record.exitId);
+      if (exitId) fields.exitId = exitId;
+      const scene = safeCrashScene(record.scene);
+      if (scene) fields.scene = scene;
+      const evidence = crashEvidence(fields.reason, record.trace, process.anr, fields.status);
+      const trace = evidence.kind.startsWith("native_trace_")
+        ? ["native-trace: " + evidence.kind.slice("native_trace_".length), evidence.stack].filter(Boolean).join("\n")
+        : evidence.stack;
+      if (trace) {
+        const header = typeof record.trace === "string" && /^(?:Authorization:|\[redacted credential header\])/i.test(record.trace);
+        fields.trace = header ? "[redacted credential header]\n" + trace : trace;
       }
     }
   }

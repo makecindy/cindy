@@ -183,7 +183,7 @@ it('only requests usable same-account members of a remote computer group and rea
   expect(mockState.remotePoolReads).toHaveBeenLastCalledWith([computer('host-pc'), computer('other-pc')]);
 });
 
-it('keeps a remote group compact, deduplicates a sibling login and shows only readable scoped quota', () => {
+it('expands remote group accounts while preserving readable scoped quota and sibling deduplication', () => {
   const reset = nowSec() + HOUR;
   const reading = (id: string, accountKey: string, genericUsed: number, scopedUsed: number, plan: string): SubscriptionAccountView => ({
     ...account(id, 0, HOUR), accountKey, plan,
@@ -216,7 +216,7 @@ it('keeps a remote group compact, deduplicates a sibling login and shows only re
       usedPercent: 100, resetAtMs: reset * 1000, windowMs: 300 * 60_000,
     }]]), liveNames: new Map(), onOpenRoute: () => {}, providerOpener,
     namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: candidate.providerId,
-      sourceLabel: candidate.providerId, known: true, connected: true }), t, locale: 'en',
+      sourceLabel: candidate.providerId, location: candidate.agentDeviceId, known: true, connected: true }), t, locale: 'en',
   };
   const graph = buildRelationGraph(input);
   const grouped = graph.groups[0]?.sources.find(node => node.candidate?.providerId === remoteComputerGroup.providerId);
@@ -225,7 +225,13 @@ it('keeps a remote group compact, deduplicates a sibling login and shows only re
   expect(grouped?.poolSummary?.hasBackup).toBe(false);
   expect(grouped?.scopedResetSoon).toHaveLength(2);
   expect(grouped?.remoteCredits).toBeUndefined();
-  expect(graph.edges.some(edge => edge.from === grouped?.id)).toBe(false);
+  const groupEdges = graph.edges.filter(edge => edge.from === grouped?.id);
+  expect(groupEdges).toHaveLength(2);
+  expect(groupEdges.every(edge => edge.displayOnly && !edge.creditsManagedByPool)).toBe(true);
+  expect(graph.accounts.map(node => [node.name, node.detail, node.left]).sort()).toEqual([
+    ['host@example.com', 'host-pc', 80], ['other@example.com', 'other-pc', 20],
+  ]);
+  expect(grouped?.scopedLeft).toEqual(Object.fromEntries(graph.accounts.map(node => [node.id, node.name.startsWith('host') ? 80 : 40])));
   expect(graph.groups[0]?.routes[0]?.poolSummary?.members).toHaveLength(2);
   expect(graph.groups[0]?.routes[0]?.left).toBe(67);
   expect(providerOpener).toHaveBeenCalledWith({ providerId: remoteComputerGroup.providerId, agentDeviceId: 'host-pc' });
@@ -244,6 +250,56 @@ it('keeps a remote group compact, deduplicates a sibling login and shows only re
   expect(loadingNode?.left).toBeNull();
   expect(loadingNode?.usageCard?.windows).toEqual([]);
   expect(loadingNode?.remoteCredits).toBeUndefined();
+  expect(unloaded.edges.some(edge => edge.from === loadingNode?.id)).toBe(false);
+
+  const local = { ...remoteComputerGroup, providerId: 'openai', agentDeviceId: undefined, model: 'gpt-5.3-codex' };
+  const localOpen = vi.fn();
+  const remoteOpen = vi.fn();
+  const sharedInput: RelationGraphInput = {
+    ...input,
+    providerOpener: source => source.agentDeviceId ? remoteOpen : localOpen,
+    userRoutes: [groupRoute, { ...groupRoute, id: 'local-route', candidates: [local] }],
+    pools: new Map([['openai', pool(reading('local', 'host-login', 10, 30, 'Team'))]]),
+    remotePools: new Map([
+      [computerKey('host-pc'), pool(reading('host', 'host-login', 60, 20, 'Team'))],
+      [computerKey('other-pc'), pool(
+        { ...reading('other', 'other-login', 80, 100, 'Plus'), status: 'limited' },
+        { ...reading('unknown', 'unknown-login', 0, 0, 'Plus'), usage: undefined },
+      )],
+    ]),
+  };
+  const shared = buildRelationGraph(sharedInput);
+  const sharedNodes = new Map([
+    ...shared.groups.flatMap(group => [...group.routes, ...group.sources]), ...shared.accounts,
+  ].map(node => [node.id, node]));
+  const sharedAccount = shared.accounts.find(node => node.name === 'local@example.com')!;
+  const localSource = shared.groups[0]!.sources.find(node => !node.candidate?.agentDeviceId)!;
+  const remoteGroup = sharedNodes.get(grouped!.id)!;
+  expect(shared.accounts).toHaveLength(3);
+  expect(sharedAccount.detail).toBe('providerGroup.member.local · host-pc');
+  expect(shared.edges.filter(edge => edge.to === sharedAccount.id).map(edge => edge.from).sort())
+    .toEqual([localSource.id, remoteGroup.id].sort());
+  expect(shared.edges.find(edge => edge.from === remoteGroup.id && edge.to.includes('other-pc') && edge.to.endsWith('other'))?.unavailable).toBeTruthy();
+  expect(shared.accounts.find(node => node.name === 'unknown@example.com')?.left).toBeNull();
+  expect(remoteGroup.poolSummary?.members).toHaveLength(2);
+  expect(remoteGroup.poolSummary?.hasBackup).toBe(false);
+  expect(reachableCredits(shared.edges, sharedNodes)(remoteGroup.id)).toBeNull();
+  expect(sharedAccount.credits).toBeTruthy();
+  for (const node of shared.accounts.filter(node => node !== sharedAccount)) {
+    expect(node.credits).toBeUndefined();
+    expect(node.remoteCredits).toBeUndefined();
+    expect(node.subscriptionQuota?.credits).toBeUndefined();
+  }
+  const expanded = createRelationGraphTraversal(shared.edges, sharedNodes);
+  expect(expanded.accountLeft(remoteGroup.id).get(sharedAccount.id)).toBe(70);
+  expect(expanded.accountLeft(localSource.id).get(sharedAccount.id)).toBe(90);
+  const folded = createRelationGraphTraversal(shared.edges.filter(edge => edge.from !== remoteGroup.id), sharedNodes);
+  expect(folded.related(remoteGroup.id).nodes.has(sharedAccount.id)).toBe(false);
+  expect(folded.related(localSource.id).nodes.has(sharedAccount.id)).toBe(true);
+  sharedAccount.open?.();
+  expect(localOpen).toHaveBeenCalledTimes(1);
+  remoteGroup.open?.();
+  expect(remoteOpen).toHaveBeenCalledTimes(1);
 
   const totalRoute = { id: 'total', name: 'Total route', strategy: 'weighted', sources: [remoteComputerGroup] } satisfies ModelGroupSourceRoute;
   const total = { ...input, userRoutes: [], providerRoutes: [{ route: totalRoute, children: [route] }] };
@@ -261,6 +317,19 @@ it('keeps a remote group compact, deduplicates a sibling login and shows only re
   });
   expect(merged.groups[0]?.routes[0]?.poolSummary?.members).toHaveLength(2);
   expect(merged.groups[0]?.routes[0]?.left).toBe(67);
+
+  const mergedShared = buildRelationGraph({
+    ...sharedInput,
+    userRoutes: [{ ...route, candidates: [reference] }, { ...groupRoute, id: 'local-route', candidates: [local] }],
+    providerRoutes: [{ route: totalRoute, children: [scopedChild] }],
+  });
+  const mergedNodes = new Map([
+    ...mergedShared.groups.flatMap(group => [...group.routes, ...group.sources]), ...mergedShared.accounts,
+  ].map(node => [node.id, node]));
+  const referenceNode = mergedShared.groups[0]!.sources.find(node => node.merged?.id === totalRoute.id)!;
+  const mergedTraversal = createRelationGraphTraversal(mergedShared.edges, mergedNodes);
+  expect(mergedTraversal.accountLeft(referenceNode.id).get(sharedAccount.id)).toBe(70);
+  expect(reachableCredits(mergedShared.edges, mergedNodes)(referenceNode.id)).toBeNull();
 });
 
 it.each([
@@ -302,6 +371,219 @@ const account = (id: string, weekUsed: number, weekResetIn: number, extra: Parti
   } },
   ...extra,
 } as unknown as SubscriptionAccountView);
+
+describe('local single-account graph display', () => {
+  const local = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex' } as const;
+  const api = { ...local, providerId: 'api' };
+  const remote = { ...local, agentDeviceId: 'demo-mac' };
+  const off = { ...local, agentDeviceId: 'demo-pc', off: true };
+  const pool = (providerId: string, ...accounts: SubscriptionAccountView[]): SubscriptionPoolView => ({
+    providerId, configured: true, strategy: 'weighted', accounts,
+  });
+  const localReading = (extra?: Partial<SubscriptionAccountView>) => {
+    const reset = nowSec() + HOUR;
+    return account('local', 10, HOUR, {
+      usage: { codex: { credits: { hasCredits: true, unlimited: false, balance: '19000' }, buckets: {
+        codex: { limitId: 'codex', limitName: null, updatedAt: reset, primary: { usedPercent: 11, windowMinutes: 300, resetsAt: reset }, secondary: null },
+        spark: { limitId: 'spark', limitName: 'GPT-5.3-Codex-Spark', updatedAt: reset, primary: { usedPercent: 75, windowMinutes: 10_080, resetsAt: reset }, secondary: null },
+      } } },
+      ...extra,
+    });
+  };
+  const route = { id: 'single-account', name: 'Demo', strategy: 'weighted', candidates: [local, api, remote, off] } satisfies ModelGroupRoute;
+  const input = (only: SubscriptionAccountView): RelationGraphInput => ({
+    userRoutes: [route], providerRoutes: [], standalone: [],
+    pools: new Map([['openai', pool('openai', only)]]),
+    remotePools: new Map([
+      [computerKey('demo-mac'), pool('openai', account('mac-a', 10, HOUR), account('mac-b', 20, HOUR))],
+      [computerKey('demo-pc'), pool('openai', account('pc-a', 10, HOUR), account('pc-b', 20, HOUR))],
+    ]),
+    shareQuota: new Map(), providerGroups: {}, providerName: (id) => id, providerIcon: () => null,
+    payAsYouGo: (id) => id === api.providerId,
+    decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+    namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: candidate.providerId,
+      sourceLabel: candidate.providerId, location: candidate.agentDeviceId, known: true, connected: true }), t, locale: 'en',
+  });
+  const graphNodes = (graph: ReturnType<typeof buildRelationGraph>) =>
+    new Map([...graph.groups.flatMap(group => [...group.routes, ...group.sources]), ...graph.accounts].map(node => [node.id, node]));
+
+  it('places the independent local account first without disturbing other accounts or counting its credits twice', () => {
+    const openLocal = vi.fn();
+    const graph = buildRelationGraph({
+      ...input(localReading()), providerOpener: (source) => source.agentDeviceId ? null : openLocal,
+    });
+    const [source, apiSource, macSource, pcSource] = graph.groups[0]!.sources;
+    const [first] = graph.accounts;
+    expect(graph.accounts.map(node => node.name)).toEqual(
+      ['local', 'mac-a', 'mac-b', 'pc-a', 'pc-b'].map(name => `${name}@example.com`));
+    expect(first?.detail).toBe('providerGroup.member.local');
+    const edge = graph.edges.find(edge => edge.from === source!.id && edge.to === first!.id);
+    expect(edge?.displayOnly).toBe('localAccount');
+    expect(source?.scopedLeft).toEqual({ [first!.id]: 89 });
+    expect(graph.edges.some(edge => edge.from === apiSource!.id)).toBe(false);
+    expect(graph.edges.find(edge => edge.to === pcSource!.id)?.off).toBe(true);
+    expect(graph.edges.filter(edge => edge.from === macSource!.id)).toHaveLength(2);
+    const nodes = graphNodes(graph);
+    expect(reachableCredits(graph.edges, nodes)(source!.id)).toEqual({ unlimited: false, balance: 19000 });
+    const expanded = createRelationGraphTraversal(graph.edges, nodes);
+    expect(expanded.accountLeft(source!.id).get(first!.id)).toBe(89);
+    const collapsed = createRelationGraphTraversal(graph.edges.filter(item => item !== edge), nodes);
+    expect(collapsed.related(source!.id).nodes.has(first!.id)).toBe(false);
+    first?.open?.();
+    expect(openLocal).toHaveBeenCalledOnce();
+  });
+
+  it('keeps pure-local account cards free of device labels, including a group containing only its own account', () => {
+    const base = input(localReading());
+    const other = { ...local, providerId: 'second' };
+    const graph = buildRelationGraph({
+      ...base, userRoutes: [{ ...route, candidates: [local, other] }],
+      pools: new Map([...base.pools, ['second', pool('second', account('a', 10, HOUR), account('b', 20, HOUR))]]),
+      providerGroups: { openai: { strategy: 'weighted', autoSwitch: true, members: [{
+        key: 'local', kind: 'local', providerId: 'openai', agentDeviceId: null, paused: true, weight: 1, limit: 4,
+      }] } },
+    });
+    expect(graph.accounts.map(node => [node.name, node.detail])).toEqual([
+      ['local@example.com', undefined], ['a@example.com', undefined], ['b@example.com', undefined],
+    ]);
+    const [edge] = graph.edges.filter(edge => edge.displayOnly === 'localAccount');
+    expect(edge?.off).not.toBe(true);
+    expect(edge?.unavailable).toBeUndefined();
+  });
+
+  it.each([
+    { label: undefined, identity: 'local@example.com', providerLabel: 'OpenAI', detail: 'local@example.com' },
+    { label: undefined, identity: 'local@example.com', providerLabel: 'OpenAI · LOCAL@Example.COM', detail: undefined },
+    { label: '  Demo account  ', identity: 'local@example.com', providerLabel: 'OpenAI', detail: 'Demo account' },
+    { label: ' ', identity: '', providerLabel: 'OpenAI', detail: undefined },
+  ])('keeps a two-column map with identity $identity and source $providerLabel', ({ label, identity, providerLabel, detail }) => {
+    const base = input(localReading({ label, identity }));
+    const graph = buildRelationGraph({
+      ...base, userRoutes: [{ ...route, candidates: [local, api] }],
+      namesOf: candidate => ({ ...base.namesOf(candidate), sourceLabel: candidate.providerId === 'openai' ? providerLabel : 'API' }),
+    });
+    expect(graph.accounts).toEqual([]);
+    expect(graph.groups[0]!.sources[0]?.detail).toBe(detail);
+  });
+
+  it('shares the existing remote account card and keeps the local name, credits and opener', () => {
+    const base = input(localReading({ accountKey: 'shared' }));
+    const openLocal = vi.fn();
+    const graph = buildRelationGraph({
+      ...base, userRoutes: [{ ...route, candidates: [local, remote, off] }],
+      remotePools: new Map([
+        [computerKey('demo-mac'), pool('openai', account('remote-user', 10, HOUR, { accountKey: 'shared' }))],
+        [computerKey('demo-pc'), pool('openai', account('remote-other', 10, HOUR, { accountKey: 'shared' }))],
+      ]),
+      providerOpener: source => source.agentDeviceId ? vi.fn() : openLocal,
+    });
+    expect(graph.accounts).toHaveLength(1);
+    expect(graph.accounts[0]).toMatchObject({
+      name: 'local@example.com', detail: 'providerGroup.member.local · demo-mac · demo-pc',
+      credits: { unlimited: false, balance: 19000 },
+    });
+    expect(graph.edges.filter(edge => edge.to === graph.accounts[0]!.id)).toHaveLength(3);
+    graph.accounts[0]?.open?.();
+    expect(openLocal).toHaveBeenCalledOnce();
+  });
+
+  it('uses the active remote group card when its matching local account is paused', () => {
+    const base = input(localReading({ accountKey: 'shared', paused: true }));
+    const group = { ...remote, providerId: 'demo-group' };
+    const groupKey = remoteAccountPoolKey({ providerId: group.providerId, deviceId: group.agentDeviceId });
+    const graph = buildRelationGraph({
+      ...base, userRoutes: [{ ...route, candidates: [local, group] }],
+      remotePools: new Map([[computerKey('demo-mac'), pool('openai',
+        account('remote-user', 10, HOUR, { accountKey: 'shared' }))]]),
+      remoteGroupQuotaMembers: new Map([[groupKey, [computer('demo-mac')]]]),
+    });
+    expect(graph.accounts.map(node => [node.name, node.detail])).toEqual([['remote-user@example.com', 'demo-mac']]);
+    expect(graph.edges.find(edge => edge.displayOnly === 'remoteGroup')?.off).not.toBe(true);
+    expect(graph.edges.find(edge => edge.displayOnly === 'localAccount')).toMatchObject({
+      off: true, unavailable: 'settings.remoteControl.v2.providers.status.paused',
+    });
+  });
+
+  it.each([
+    { extra: { paused: true } satisfies Partial<SubscriptionAccountView>, shown: true, paused: true, unavailable: true },
+    { extra: { status: 'limited', usage: account('limited', 100, HOUR).usage } satisfies Partial<SubscriptionAccountView>, shown: true, paused: false, unavailable: true },
+    { extra: { apiKey: { connectionId: 'demo-api', checks: [] } } satisfies Partial<SubscriptionAccountView>, shown: false, paused: false, unavailable: false },
+    { extra: { status: 'signed-out' } satisfies Partial<SubscriptionAccountView>, shown: false, paused: false, unavailable: false },
+    { extra: { status: 'unavailable' } satisfies Partial<SubscriptionAccountView>, shown: false, paused: false, unavailable: false },
+  ])('preserves account availability for $extra', ({ extra, shown, paused, unavailable }) => {
+    const graph = buildRelationGraph(input(localReading(extra)));
+    const edge = graph.edges.find(edge => edge.displayOnly === 'localAccount');
+    expect(Boolean(edge)).toBe(shown);
+    expect(Boolean(edge?.off)).toBe(paused);
+    expect(Boolean(edge?.unavailable)).toBe(unavailable);
+  });
+
+  it('uses the shortest remaining window on account hover without changing route quota settlement', () => {
+    const reading = localReading();
+    const codex = reading.usage!.codex!;
+    const bucket = codex.buckets.codex!;
+    const reset = nowSec() + HOUR;
+    const base = input(localReading({ usage: { codex: { ...codex, buckets: { ...codex.buckets, codex: {
+      ...bucket, primary: { usedPercent: 90, windowMinutes: 300, resetsAt: reset },
+      secondary: { usedPercent: 20, windowMinutes: 10_080, resetsAt: reset },
+    } } } } }));
+    const owner = { id: 'local-owner', name: 'Local owner', strategy: 'weighted', sources: [local] } satisfies ModelGroupSourceRoute;
+    const child = { ...route, id: 'local-codex', candidates: [local], parent: { id: owner.id, name: owner.name, model: local.model } };
+    const graph = buildRelationGraph({
+      ...base, userRoutes: [route, { ...route, id: 'ref-route',
+        candidates: [{ ...local, merged: { id: owner.id, model: local.model } }] }],
+      providerRoutes: [{ route: owner, children: [child] }],
+    });
+    const ref = graph.groups[0]!.sources.find(node => node.merged?.id === owner.id)!;
+    const source = graph.groups[0]!.sources.find(node => node.candidate?.providerId === 'openai' && !node.candidate.agentDeviceId && !node.merged)!;
+    const leaf = graph.accounts.find(node => node.name === 'local@example.com')!;
+    const traversal = createRelationGraphTraversal(graph.edges, graphNodes(graph));
+    expect(source.left).toBe(80);
+    expect(ref.left).toBe(80);
+    expect(leaf.subscriptionQuota?.left).toBe(10);
+    for (const id of [source.id, routeBalanceKey(route.id), ref.id, routeBalanceKey('ref-route')]) {
+      expect(traversal.accountBalance(id).get(leaf.id)).toEqual({ left: 10, exhausted: false });
+    }
+  });
+
+  it('prefers enabled model paths on route hover and still shows a disabled source when hovered directly', () => {
+    const reading = localReading();
+    const codex = reading.usage!.codex!;
+    const primary = codex.buckets.codex!;
+    const spark = codex.buckets.spark!;
+    const base = input({ ...reading, usage: { codex: { ...codex, buckets: {
+      codex: { ...primary, primary: { ...primary.primary!, usedPercent: 60 } },
+      spark: { ...spark, primary: { ...spark.primary!, usedPercent: 100 } },
+    } } } });
+    const disabled = { ...local, model: 'gpt-5.3-codex-spark', off: true };
+    const graph = buildRelationGraph({
+      ...base, userRoutes: [{ ...route, candidates: [disabled, local, remote] }],
+    });
+    const routeId = routeBalanceKey(route.id);
+    const source = graph.groups[0]!.sources.find(node => node.candidate?.model === disabled.model)!;
+    const leaf = graph.accounts.find(node => node.name === 'local@example.com')!;
+    const traversal = createRelationGraphTraversal(graph.edges, graphNodes(graph));
+    expect(graph.edges.find(edge => edge.from === routeId && edge.to === source.id)?.off).toBe(true);
+    expect(traversal.accountBalance(routeId).get(leaf.id)).toEqual({ left: 40, exhausted: false });
+    expect(traversal.accountBalance(source.id).get(leaf.id)).toEqual({ left: 0, exhausted: true });
+    expect(traversal.related(routeId).nodes.has(source.id)).toBe(true);
+  });
+
+  it('passes model-scoped values through references whose subgraph has no accounts column', () => {
+    const base = input(localReading());
+    const owner = { id: 'local-owner', name: 'Local owner', strategy: 'weighted', sources: [local] } satisfies ModelGroupSourceRoute;
+    const spark = { ...local, model: 'gpt-5.3-codex-spark' };
+    const child = { ...route, id: 'local-spark', candidates: [spark], parent: { id: owner.id, name: owner.name, model: spark.model } };
+    const graph = buildRelationGraph({
+      ...base, userRoutes: [{ ...route, candidates: [{ ...spark, merged: { id: owner.id, model: spark.model } }, remote] }],
+      providerRoutes: [{ route: owner, children: [child] }],
+    });
+    const ref = graph.groups[0]!.sources.find(node => node.merged?.id === owner.id)!;
+    const leaf = graph.accounts.find(node => node.name === 'local@example.com')!;
+    const traversal = createRelationGraphTraversal(graph.edges, graphNodes(graph));
+    expect(traversal.accountLeft(ref.id).get(leaf.id)).toBe(25);
+  });
+});
 
 it.each(['Ultra', 'Max'])('weights the canonical Max 20x tier instead of the %s display name', (planDisplayName) => {
   const providerId = 'anthropic';

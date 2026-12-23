@@ -1541,7 +1541,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     expect(chatRes.status).toBe(200);
     await chatRes.text();
     expect(chatResolve({ threadId: 'bridge-chat-thread', inputTokens: 200, outputTokens: 45, cacheReadTokens: 60 }))
-      .toEqual({ model: 'deepseek-v4.1-flash' });
+      .toEqual({ model: 'deepseek-v4.1-flash', requestedAt: expect.any(Number) });
 
     setSessionProvider('bridge-anthropic-session', 'custom-anthropic-bridge');
     host.registerComposed('bridge-anthropic-session', 'bridge-anthropic-thread', 'prompt');
@@ -1553,7 +1553,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     expect(anthropicRes.status).toBe(200);
     await anthropicRes.text();
     expect(anthropicResolve({ threadId: 'bridge-anthropic-thread', inputTokens: 150, outputTokens: 25, cacheReadTokens: 80 }))
-      .toEqual({ model: 'claude-sonnet-5-5-20261101' });
+      .toEqual({ model: 'claude-sonnet-5-5-20261101', requestedAt: expect.any(Number) });
 
     const guestUsageSamples: GuestRequestUsage[] = [];
     const guest = registerGuestProviderRoute(

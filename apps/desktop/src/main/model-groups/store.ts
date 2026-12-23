@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import {
   MODEL_GROUP_SOURCE_PREFERENCE_LIMIT,
   DEFAULT_MODEL_GROUP_TIER,
@@ -53,10 +55,29 @@ const ownerScope = () => ownerScopedPath('model-groups.json');
 let catalog: { scope: string; value: SourceCatalog } | null = null;
 let effective: { stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
 let forSelected: { stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
+const remoteCatalogListeners = new Set<() => void>();
 
+export function onModelGroupRemoteCatalogChanged(listener: () => void): () => void {
+  remoteCatalogListeners.add(listener);
+  return () => remoteCatalogListeners.delete(listener);
+}
 
-export function setModelGroupSourceCatalog(value: SourceCatalog): void {
-  catalog = { scope: ownerScope(), value };
+function sameRemoteSources(a?: ReadonlyMap<string, unknown>, b?: ReadonlyMap<string, unknown>): boolean {
+  return a === b || (!a?.size && !b?.size) || isDeepStrictEqual(a, b);
+}
+
+export function setModelGroupSourceCatalog(value: SourceCatalog, retryOnDisplay = false): void {
+  const scope = ownerScope();
+  const previous = catalog?.scope === scope ? catalog.value : null;
+  catalog = { scope, value };
+  if (remoteCatalogListeners.size === 0) return;
+  if (!retryOnDisplay && sameRemoteSources(previous?.remote, value.remote)
+    && sameRemoteSources(previous?.remotePluginEngines, value.remotePluginEngines)) return;
+  for (const listener of remoteCatalogListeners) listener();
+}
+
+export function readModelGroupSourceCatalog(): SourceCatalog | null {
+  return catalog?.scope === ownerScope() ? catalog.value : null;
 }
 
 export function onModelGroupsStoredChanged(listener: () => void): () => void {

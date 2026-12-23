@@ -207,6 +207,7 @@ import {
   stopProviderShareRuntime,
   trimProviderUsageHistory,
 } from '../providerShareRuntime';
+import { providerShareReceivedNotes } from '../providerShareMemberNotes';
 import { markAppContentWindow } from '../../windowFocusClassifier';
 import { runDeviceLinkInvokeContext } from '../invoke-context';
 import { startProviderShareHost } from '../providerShareHost';
@@ -275,7 +276,11 @@ it('persists private received notes in the requesting account and rejects stale 
     const read = handler(PROVIDER_SHARE_IPC.READ_NOTES);
     const owner = { dataOwnerId: state.owner, ownerGeneration: 1 };
     const event = {} as Electron.IpcMainInvokeEvent;
+    const seen: Record<string, string>[] = [];
+    const unsubscribe = providerShareReceivedNotes.onChanged(() => seen.push(providerShareReceivedNotes.read()));
     await write(event, owner, 'share-2', 'Office');
+    unsubscribe();
+    expect(seen).toEqual([{ 'share-2': 'Office' }]);
     expect(JSON.parse(fs.readFileSync(path.join(state.noteRoot, state.owner, 'provider-share-received-notes.json'), 'utf8')))
       .toEqual({ notes: { 'share-2': 'Office' } });
     expect(localBroadcast).toHaveBeenCalledWith(PROVIDER_SHARE_IPC.NOTES_CHANGED, owner);
@@ -1133,6 +1138,88 @@ describe('provider share usage estimates', () => {
     }] }, relays: [] });
     const result = await executeProviderShareManagementCommand({ action: 'usage-history', providerId: 'openai' }) as ProviderUsageHistoryView;
     expect(result.self.days[0]?.amount).toEqual({ amount: 0.25, currency: 'USD' });
+  });
+
+  it('falls back to catalog base-model reference prices for native ACP plugin engines across history and effective dates', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    usageStores.referencePricing.mockReturnValue({});
+    const acpRow = (day: string, model: string, inputTokens: number, outputTokens: number, cacheReadTokens: number) => ({
+      day,
+      kind: 'acp',
+      providerId: agyProviderId,
+      memberKey: 'local',
+      model,
+      turns: 2,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheCreateTokens: 0,
+      sdkCostUsd: 0,
+    });
+    usageStores.ownHistory.mockReturnValue({
+      self: {
+        lastUsedAt: null,
+        days: [
+          acpRow('2026-12-19', 'gemini-4-neon', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-12-19', 'gemini-helium', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-11-25', 'gemini-4-carbon', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-12-03', 'gemini-4-carbon', 1_000_000, 100_000, 2_000_000),
+          acpRow('2026-12-19', 'gemini-pro-orchestrator-neon', 1_000_000, 100_000, 2_000_000),
+        ],
+      },
+      relays: [],
+    });
+    host.snapshot.mockReturnValue([{ providerId: agyProviderId, shareId: 'share-agy', members: [{ memberId: 'm1' }] }]);
+    usageStores.memberHistory.mockReturnValue([{
+      shareId: 'share-agy',
+      memberId: 'm1',
+      lastUsedAt: null,
+      days: [acpRow('2026-12-19', 'gemini-4-hydrogen', 1_000_000, 100_000, 2_000_000)],
+    }]);
+
+    const result = await executeProviderShareManagementCommand({
+      action: 'usage-history',
+      providerId: agyProviderId,
+    }) as ProviderUsageHistoryView;
+
+    const byModelAndDay = new Map(result.self.days.map((d) => [`${d.day}|${d.model}`, d.amount]));
+    expect(byModelAndDay.get('2026-12-19|gemini-4-neon')).toEqual({ amount: 4.8, currency: 'USD' });
+    expect(byModelAndDay.get('2026-12-19|gemini-helium')).toEqual({ amount: 2.4, currency: 'USD' });
+    expect(byModelAndDay.get('2026-11-25|gemini-4-carbon')).toEqual({ amount: 3.2, currency: 'USD' });
+    expect(byModelAndDay.get('2026-12-03|gemini-4-carbon')).toEqual({ amount: 6.4, currency: 'USD' });
+    expect(byModelAndDay.get('2026-12-19|gemini-pro-orchestrator-neon')).toBeNull();
+    expect(result.members[0]?.days[0]?.amount).toEqual({ amount: 2.4, currency: 'USD' });
+  });
+
+  it('does not apply catalog reference-price fallback to host-routed ACP rows', async () => {
+    const hostRoutedProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy@custom-magpie';
+    usageStores.referencePricing.mockReturnValue({});
+    usageStores.ownHistory.mockReturnValue({
+      self: {
+        lastUsedAt: null,
+        days: [{
+          day: '2026-12-19',
+          kind: 'acp',
+          providerId: hostRoutedProviderId,
+          memberKey: 'local',
+          model: 'gemini-4-neon',
+          turns: 1,
+          inputTokens: 1_000_000,
+          outputTokens: 100_000,
+          cacheReadTokens: 2_000_000,
+          cacheCreateTokens: 0,
+          sdkCostUsd: 0,
+        }],
+      },
+      relays: [],
+    });
+
+    const result = await executeProviderShareManagementCommand({
+      action: 'usage-history',
+      providerId: hostRoutedProviderId,
+    }) as ProviderUsageHistoryView;
+
+    expect(result.self.days[0]?.amount).toBeNull();
   });
 });
 

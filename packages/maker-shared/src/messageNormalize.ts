@@ -98,16 +98,30 @@ export interface MessageToolResultPairingOptions {
   keepRawResults?: boolean;
 }
 
+interface CreatedAtSortOrder {
+  keys: string[];
+  order: number[];
+}
+
+let lastCreatedAtSort: CreatedAtSortOrder | null = null;
+
 export function sortMessagesByCreatedAt<
   TMessage extends MessageNormalizeSourceMessageLike,
 >(messages: readonly TMessage[]): TMessage[] {
-  return messages
-    .map((message, index) => ({ message, index }))
+  if (messages.length < 2) return messages.slice();
+  const cached = lastCreatedAtSort;
+  if (cached !== null && cached.keys.length === messages.length && sameCreatedAtKeys(cached.keys, messages)) {
+    return cached.order.map((index) => messages[index]);
+  }
+  const keys = messages.map((message) => String(message.createdAt ?? ''));
+  const order = keys
+    .map((_, index) => index)
     .sort((a, b) => {
-      const byTime = String(a.message.createdAt ?? '').localeCompare(String(b.message.createdAt ?? ''));
-      return byTime === 0 ? a.index - b.index : byTime;
-    })
-    .map(({ message }) => message);
+      const byTime = keys[a].localeCompare(keys[b]);
+      return byTime === 0 ? a - b : byTime;
+    });
+  lastCreatedAtSort = { keys, order };
+  return order.map((index) => messages[index]);
 }
 
 export function messageNormalizeKey(message: MessageNormalizeSourceMessageLike): string {
@@ -263,6 +277,13 @@ export function isEmptyOrcaCommunicationResult(content: string): boolean {
 
 function readToolResultUseId(message: MessageNormalizeSourceMessageLike): string | null {
   return readNonEmptyString(message.toolUseId) ?? readNonEmptyString(readRecord(message.content)?.toolUseId);
+}
+
+function sameCreatedAtKeys(keys: readonly string[], messages: readonly MessageNormalizeSourceMessageLike[]): boolean {
+  for (let index = 0; index < keys.length; index += 1) {
+    if (keys[index] !== String(messages[index].createdAt ?? '')) return false;
+  }
+  return true;
 }
 
 function readRecord(value: unknown): Record<string, unknown> | null {

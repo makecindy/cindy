@@ -45,6 +45,103 @@ export interface GhostCardTaskShortcut {
   title?: string;
 }
 
+export const TASK_SHORTCUT_COOLDOWN_TTL_MS = 5 * 60_000;
+const TASK_SHORTCUT_COOLDOWN_MAX_ENTRIES = 128;
+
+export interface TaskShortcutCooldownScope {
+  ownerScope: string;
+  deviceId: string;
+  epoch: number;
+  peerEpoch?: number;
+}
+
+export function isTaskShortcutUnavailableError(error: unknown, getChannel: string): boolean {
+  if (!error || typeof error !== 'object' || !('message' in error) || typeof error.message !== 'string') return false;
+  const code = 'code' in error ? error.code : undefined;
+  if (code !== undefined && code !== 'IPC_ERROR' && code !== 'NOT_FOUND') return false;
+  const prefix = '[NOT_FOUND] ';
+  const message = error.message.startsWith(prefix) ? error.message.slice(prefix.length)
+    : code === 'NOT_FOUND' ? error.message : undefined;
+  return message === 'Card does not exist' ||
+    message === 'Task shortcuts unavailable' ||
+    message === "remote resource collection 'plugin-results' does not exist" ||
+    message === `no local IPC handler for channel '${getChannel}'`;
+}
+
+export function createTaskShortcutPeerCooldown(
+  getChannel: string,
+  options?: { ttlMs?: number; maxEntries?: number },
+) {
+  const ttlMs = options?.ttlMs ?? TASK_SHORTCUT_COOLDOWN_TTL_MS;
+  const maxEntries = Math.max(1, options?.maxEntries ?? TASK_SHORTCUT_COOLDOWN_MAX_ENTRIES);
+  const entries = new Map<string, { deviceId: string; epoch: number; peerEpoch: number; until: number }>();
+  const cleared = new Map<string, number>();
+  let clearSeq = 0;
+
+  const keyOf = (scope: Pick<TaskShortcutCooldownScope, 'ownerScope' | 'deviceId'>) =>
+    JSON.stringify([scope.ownerScope, scope.deviceId]);
+
+  const trim = () => {
+    while (entries.size > maxEntries) {
+      const oldest = entries.keys().next().value;
+      if (oldest === undefined) break;
+      entries.delete(oldest);
+    }
+  };
+
+  return {
+    active(scope: TaskShortcutCooldownScope, now = Date.now()): boolean {
+      const key = keyOf(scope);
+      const entry = entries.get(key);
+      if (!entry) return false;
+      if (entry.epoch !== scope.epoch || entry.peerEpoch !== (scope.peerEpoch ?? 0) || now >= entry.until) {
+        entries.delete(key);
+        return false;
+      }
+      entries.delete(key);
+      entries.set(key, entry);
+      return true;
+    },
+    begin(): number {
+      return clearSeq;
+    },
+    recordMiss(scope: TaskShortcutCooldownScope, error: unknown, now = Date.now(), since?: number): boolean {
+      if (!isTaskShortcutUnavailableError(error, getChannel)) return false;
+      const key = keyOf(scope);
+      if (since !== undefined && (cleared.get(key) ?? 0) > since) return false;
+      entries.delete(key);
+      entries.set(key, {
+        deviceId: scope.deviceId,
+        epoch: scope.epoch,
+        peerEpoch: scope.peerEpoch ?? 0,
+        until: now + ttlMs,
+      });
+      trim();
+      return true;
+    },
+    clearScope(scope: Pick<TaskShortcutCooldownScope, 'ownerScope' | 'deviceId'>): void {
+      const key = keyOf(scope);
+      entries.delete(key);
+      cleared.delete(key);
+      cleared.set(key, ++clearSeq);
+      while (cleared.size > maxEntries) {
+        const oldest = cleared.keys().next().value;
+        if (oldest === undefined) break;
+        cleared.delete(oldest);
+      }
+    },
+    clearDevice(deviceId: string): void {
+      for (const [key, entry] of entries) {
+        if (entry.deviceId === deviceId) entries.delete(key);
+      }
+    },
+    clear(): void {
+      entries.clear();
+      cleared.clear();
+    },
+  };
+}
+
 export function normalizeGhostCardTaskShortcut(icon: unknown, rawTitle?: unknown): GhostCardTaskShortcut | undefined {
   if (icon !== 'gamepad' && icon !== 'globe' && icon !== 'panel') return undefined;
   const title = plainText(rawTitle, 80);

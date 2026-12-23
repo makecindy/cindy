@@ -366,7 +366,8 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain("if (status === 'connecting') return t('devices.list.connection.connecting');");
     expect(source).toContain("if (status === 'stopped') return t('devices.list.connection.disconnected');");
     expect(source).toContain('styles.connectionIconButton');
-    expect(source).toContain('const [deviceMenuOpen, setDeviceMenuOpen]');
+    expect(source).toContain('const [deviceMenuOpen, setDeviceMenuOpen] = useHomePopupState(false);');
+    expect(source).toContain('const [chromeMenuOpen, setChromeMenuOpen] = useHomePopupState(false);');
     expect(source).toContain('const [groupByProject, setGroupByProject]');
     expect(source).toContain('testID="home.deviceMenu"');
     expect(source).toContain('testID="home.chromeMenu"');
@@ -472,7 +473,8 @@ describe('mobile home desktop-first surface', () => {
 
     expect(searchBar).toContain('<NativePullDownMenu');
     expect(source).toContain('<HomeSearchBar');
-    expect(source).toContain('onOpenFilter={() => setSearchFilterOpen(true)}');
+    expect(source).toContain('const openSearchFilter = useStableCallback(() => setSearchFilterOpen(true));');
+    expect(source).toContain('onOpenFilter={openSearchFilter}');
     expect(source).not.toContain('onOpenFilter={openDisplaySettings}');
     expect(source).toContain('<ConversationSearchFilterSheet');
     expect(searchBar).toMatch(/testID=\{testIDs\?\.filter \?\? ['"]home\.searchFilterButton['"]\}/);
@@ -793,10 +795,10 @@ describe('mobile home desktop-first surface', () => {
     const source = readSource('src/session/HomeSurface.tsx');
 
     expect(source).toContain('void loadHome({ visible: false });');
-    expect(source).toMatch(/startBoundedStartupRead\(\s*getCachedHomeListState\(homeCacheUserId\)/);
+    expect(source).toMatch(/startBoundedStartupRead\(\s*getCachedHomeListState\(homeCacheUserId,\s*homeDeviceDirectoryScopeKey\)/);
     expect(source).toContain('await syncInFlightRef.current;');
     expect(source).toMatch(/startBoundedStartupRead\(\s*loadDeviceIdentityCache\(\)/);
-    expect(source).toMatch(/startBoundedStartupRead<HomeViewPreferences \| null>\(\s*readHomeViewPreferences\(preferenceOwnerRef\.current\)/);
+    expect(source).toMatch(/startBoundedStartupRead<HomeViewPreferences \| null>\(\s*readHomeViewPreferences\(preferenceOwnerRef\.current, homeAuthOwner\.accountKey\)/);
     const preferenceHydrationStart = source.indexOf(
       'const expectedAccountGeneration = homeAccountGenerationRef.current;\n    let cancelled = false;\n    const read = startBoundedStartupRead<HomeViewPreferences | null>(',
     );
@@ -839,7 +841,9 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('mergeDeviceViewsWithFreshPresence(');
     expect(source).toContain('markPresenceFresh(presenceFreshnessRef.current, lastPresenceSnapshot.deviceId);');
     expect(source).toContain('collectFreshPresenceDeviceIds(presenceFreshnessRef.current, presenceEpochAtFetchStart)');
-    expect(source).toContain('progressViewOffset={residentList.enabled ? 0 : chromeHeight}');
+    expect(source).toContain('const listTopInset = residentList.enabled ? 0 : chromeHeight;');
+    expect(source).toContain('const scrollTopInset = searchVisible ? 0 : listTopInset;');
+    expect(source).toContain('progressViewOffset={scrollTopInset}');
     expect(source).toContain('onRefresh={refreshHome}');
     expect(source).toContain('onPress={refreshHome}');
     expect(source).toContain('patchDeviceViewsWithPresence(');
@@ -892,7 +896,7 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('devicesRef.current = [];');
     expect(source).toContain('setDevices([]);');
     expect(source).toContain('setDeviceConnectionStates({});');
-    expect(source).toContain('setScheduleIndex(new Map());');
+    expect(source).toContain('useRetainedHomeState<Map<string, RemoteSessionScheduleInfo>>(viewSession, HOME_SCHEDULE_INDEX_KEY, () => new Map());');
 
     expect(source).toContain('const accountGenerationAtStart = accountGeneration;');
     expect(source).toContain('hydrateDeviceSessions(item.device, accountGenerationAtStart)');
@@ -937,7 +941,8 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('onPress={() => openNewSession()} testID="home.headerNewSessionButton">');
     expect(source).toContain("const guardedPush = useTaskListNavigation({ sidebar: sidebarNavigation, runNavigation });");
     expect(source).toContain('onPress={openChromeMenu}\n          testID="home.chromeMenu"');
-    expect(source).not.toContain('onDismiss');
+    const guide = source.slice(source.indexOf('<RemoteAccessGuide')).split('/>')[0];
+    expect(guide).not.toContain('onDismiss');
 
     const guideSource = readSource('src/components/RemoteAccessGuide.tsx');
     const t = i18n.getFixedT('zh-CN');
@@ -993,7 +998,8 @@ describe('home menu presentation', () => {
 
   it('mounts the drawer search only after the Android dialog fully unmounts', () => {
     const home = readSource('src/session/HomeSurface.tsx');
-    expect(home).toContain('pendingMenuActionRef.current = () => setSearchOpen(true);');
+    expect(home).toContain('const openSearch = useCallback(() => setSearchOpen(true), [setSearchOpen]);');
+    expect(home).toContain('pendingMenuActionRef.current = openSearch;');
   });
 });
 
@@ -1160,6 +1166,7 @@ describe('Home list sync wiring', () => {
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
       applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries, reconcileMobileScheduleUnreadRuns,
       setScheduleIndex: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
+      homeCacheUserId: 'owner', homeDeviceDirectoryScopeKey: 'scope', collectHomeListSnapshot: () => ({ sessions: [] }), scheduleHomeListSnapshotPersist: vi.fn(),
     };
     const run = new Function(...Object.keys(bindings), code + '; return refreshDeviceScheduleIndex;')(...Object.values(bindings));
     run('dev', ['s1']);
@@ -1169,6 +1176,7 @@ describe('Home list sync wiring', () => {
     const history = requestedListFilter === 'archived';
     expect(bindings.loadDeviceSessionScheduleIndex).toHaveBeenCalledWith('dev', bindings.invoke, expect.any(Function), history);
     expect(bindings.isCurrentSessionScheduleIndex).toHaveBeenCalledWith('dev', stale, history);
+    expect(bindings.scheduleHomeListSnapshotPersist).toHaveBeenCalledExactlyOnceWith('owner', bindings.collectHomeListSnapshot, undefined, 'scope');
     expect(bindings.invoke).not.toHaveBeenCalled();
   });
 

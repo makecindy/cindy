@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
+  runWhenViewportHasHeight,
   shouldAutoLoadMoreHistory,
   shouldAutoExpandRenderWindow,
   decideAutoFillAction,
@@ -8,6 +9,47 @@ import {
   NO_SCROLL_TOLERANCE_PX,
   TOP_HISTORY_TRIGGER_PX,
 } from '../components/chat/viewportFillDetect';
+
+describe('runWhenViewportHasHeight', () => {
+  it('fills a measured viewport synchronously', () => {
+    const fill = vi.fn();
+    runWhenViewportHasHeight({ clientHeight: 480 } as HTMLElement, fill);
+    expect(fill).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [480, 'expand-window'],
+    [960, 'none'],
+  ] as const)('waits for layout and resumes once at scrollHeight %i', (scrollHeight, expected) => {
+    const viewport = { clientHeight: 0, scrollHeight: 0 };
+    const observers = new Set<() => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private notify: () => void) {}
+      observe() { observers.add(this.notify); }
+      disconnect() { observers.delete(this.notify); }
+    });
+    try {
+      const actions: string[] = [];
+      const fill = () => actions.push(decideAutoFillAction({
+        ...viewport, windowAtTop: false, hasMoreMessages: true, isLoadingMore: false, attemptCount: 0,
+      }));
+      const cancel = runWhenViewportHasHeight(viewport as HTMLElement, fill);
+      observers.forEach((notify) => notify());
+      expect(actions).toEqual([]);
+      cancel?.();
+      expect(observers.size).toBe(0);
+
+      runWhenViewportHasHeight(viewport as HTMLElement, fill);
+      viewport.clientHeight = 480;
+      viewport.scrollHeight = scrollHeight;
+      observers.forEach((notify) => notify());
+      expect(actions).toEqual([expected]);
+      expect(observers.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 describe('shouldAutoLoadMoreHistory', () => {
   it('returns true when viewport not scrollable AND has more AND not loading AND under attempt limit', () => {

@@ -1,7 +1,8 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
-import { cacheConfirmedHomeSessionStatus } from './mobileHomeListCache';
+import { cacheConfirmedHomeSessionStatus, getHomeDeviceDirectoryScopeKey } from './mobileHomeListCache';
 import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
@@ -63,7 +64,7 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { EMPTY_INPUT_PROJECTION, normalizeInputProjection } from '@/session/inputProjection';
 import { sortPendingInteractions } from '@/session/interactionModel';
 import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts, clearPluginPublishDraft, prunePluginPublishDrafts } from '@/session/interactionDraftStore';
-import { applySessionModelPrefPush } from '@/session/sessionModelMirror';
+import { applySessionModelPrefPush } from '@/session/sessionModelMemory';
 import { applyNewSessionHostModelGroupPush } from '@/session/newSessionHostDefaultsCache';
 import {
   createLatestWriteGuard,
@@ -91,7 +92,17 @@ import {
   type SessionMessageWorkLease,
 } from '@/session/sessionMessageLifecycle';
 import { classifySessionRetention, type SessionRetentionKind } from '@/session/sessionRetention';
+import {
+  createOfflineInboxSignalHold,
+  mergeOfflineInboxSignals,
+  projectUncachedOrcaWorkerInboxSignals,
+  readTaskInboxSignals,
+  readWorkerInboxSignals,
+  type OfflineInboxSignalIndex,
+  type OfflineInboxSignals,
+} from '@/session/offlineInboxSignals';
 import { clearRemoteHistoryViews, findRemoteHistoryView, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
+import { observeMessageDeletion, trackMessageDeletion, type MessageDeletionReceipt } from '@/session/messageDeletionReceipt';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { contentToPreview } from '@/utils/contentPreview';
@@ -200,6 +211,13 @@ export interface SessionMessageWriteOptions {
   hostTimeAuthoritative?: boolean;
 }
 
+const pendingMessageReplacements = new Set<{
+  deviceId: string;
+  sessionId: string;
+  deleted: Set<string>;
+  recreated: Map<string, string>;
+}>();
+
 interface LivePlanSnapshot {
   content: Record<string, unknown>;
   persistId?: string;
@@ -236,6 +254,7 @@ const SESSION_LIST_MEMBERSHIP_PATCH_KEYS: ReadonlySet<string> = new Set([
   'snoozedAt',
   'source',
   'orcaRole',
+  'orcaRemoteLead',
   'sideChatPromoted',
   'tags',
   'workingDir',
@@ -270,6 +289,7 @@ function readDeviceSessionListMembershipEpoch(deviceId: string): number {
 }
 const newMakerWorktreePreferences = new Map<string, RemoteNewMakerWorktreePreference>();
 const orcaWorkerActivityHosts = new Set<string>();
+const offlineInboxHold = createOfflineInboxSignalHold();
 const newMakerWorktreeBranchPreferences = new Map<
   string,
   Map<string, Exclude<RemoteNewMakerWorktreeBranchPreference, null>>
@@ -315,6 +335,7 @@ const pendingInteractionReads = new Map<string, PendingInteractionReads>();
 const protectedQuestions = new Map<string, PendingInteraction[]>();
 const visibleInteractionCache = new Map<string, { raw: PendingInteraction[]; protected?: PendingInteraction[]; result: PendingInteraction[] }>();
 const pendingInteractionsAuthoritative = new Set<string>();
+const knownEmptyPendingInteractions = new Set<string>();
 const inFlightInteractionResolves = new Set<string>();
 const confirmedInteractionDismissals = new Set<string>();
 
@@ -1052,6 +1073,13 @@ setRemoteSessionStoreSizeSource(() => {
     previewSubscriberCount: previewSubscribers,
   };
 });
+export function countRemoteSessionStoreSubscribers(): number {
+  let count = subs.size + homeStatusSubs.size + sessionCatalogSubs.size;
+  for (const perSession of [sessionMessageSubs, sessionRunningSubs, sessionUsageSubs, sessionMessagePreviewSubs]) {
+    for (const listeners of perSession.values()) count += listeners.size;
+  }
+  return count;
+}
 const pendingMessagePreviewSessionIds = new Set<string>();
 const pendingRunningSubSessionIds = new Set<string>();
 const pendingUsageSubSessionIds = new Set<string>();
@@ -1224,12 +1252,15 @@ function recordInteractionChange(sessionId: string, key: string): void {
 
 function setPendingInteractionState(sessionId: string, next: PendingInteraction[]): void {
   pendingInteractions.set(sessionId, next);
+  if (next.length === 0) knownEmptyPendingInteractions.add(sessionId);
+  else knownEmptyPendingInteractions.delete(sessionId);
   bumpHomeStatusVersion();
 }
 
 function deletePendingInteractionState(sessionId: string): boolean {
   pendingInteractionReads.delete(sessionId);
-  const changed = pendingInteractions.delete(sessionId);
+  const clearedKnownEmpty = knownEmptyPendingInteractions.delete(sessionId);
+  const changed = pendingInteractions.delete(sessionId) || clearedKnownEmpty;
   if (changed) bumpHomeStatusVersion();
   return changed;
 }
@@ -1292,6 +1323,37 @@ function deleteSessionLiveActivity(
 
 function sessionById(sessionId: string): RemoteSession | undefined {
   return mergedSessionById.get(sessionId);
+}
+
+function readLiveInboxSignals(sessionId: string, deviceId: string): OfflineInboxSignals | undefined {
+  const session = sessionById(sessionId);
+  if (session && !isTaskListSession(session)) {
+    const leadId = session.orcaRemoteLead?.leadSessionId ?? session.orcaLeadSessionId;
+    return readWorkerInboxSignals(session, leadId ? sessionById(leadId) : undefined, remoteSessionStore);
+  }
+  return readTaskInboxSignals({
+    activity: remoteSessionStore.getSessionLiveActivity(sessionId),
+    pendingInteractionCount: remoteSessionStore.getPendingInteractions(sessionId, deviceId).length,
+    running: remoteSessionStore.isSessionRunning(sessionId),
+  });
+}
+
+function holdInboxSignals(sessionId: string, deviceId: string, signals: OfflineInboxSignals | undefined): boolean {
+  const held = offlineInboxHold.hold(sessionId, deviceId, signals);
+  if (held) bumpHomeStatusVersion();
+  return held;
+}
+
+function releaseInboxSignals(sessionId: string): boolean {
+  const released = offlineInboxHold.release(sessionId);
+  if (released) bumpHomeStatusVersion();
+  return released;
+}
+
+function releaseInboxSignalsWhere(matches: (sessionId: string, deviceId: string) => boolean): boolean {
+  const released = offlineInboxHold.releaseWhere(matches);
+  if (released) bumpHomeStatusVersion();
+  return released;
 }
 
 function retentionForSession(sessionId: string): SessionRetentionKind {
@@ -2479,6 +2541,8 @@ function recomputeSessions(): void {
       }
     }
   }
+  releaseInboxSignalsWhere((sessionId, deviceId) =>
+    !sessionDeviceIndex.has(sessionId) || !sessionStateWriteAllowed(sessionId, deviceId));
   if (sessionsChanged) {
     reconcileHomeSessions();
     pruneOrphanSessionMetadata();
@@ -3988,6 +4052,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
   }
   for (const [sessionId, indexedDeviceId] of sessionDeviceIndex) {
     if (!idSet.has(indexedDeviceId)) continue;
+    changed = holdInboxSignals(sessionId, indexedDeviceId, readLiveInboxSignals(sessionId, indexedDeviceId)) || changed;
     if (sessionMessageSyncMarkers.delete(sessionId)) {
       bumpMessageVersion(sessionId);
       changed = true;
@@ -4423,7 +4488,12 @@ export const remoteSessionStore = {
     return true;
   },
 
-  hydrateDeviceSessionsIfEmpty(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): boolean {
+  hydrateDeviceSessionsIfEmpty(
+    deviceId: string,
+    deviceName: string,
+    rawSessions: readonly RemoteSession[],
+    inboxSignals?: OfflineInboxSignalIndex,
+  ): boolean {
     if (!deviceId || rawSessions.length === 0 || sessionListRefreshSeen.has(deviceId)
       || deviceSessionListMutationEpochs.has(deviceId)) return false;
     const existing = shards.get(deviceId);
@@ -4438,6 +4508,9 @@ export const remoteSessionStore = {
       sessions: [...(existing?.sessions ?? []), ...missing.map((s) =>
         stamp({ ...s, cacheSeeded: true }, deviceId, currentDeviceName))],
     });
+    for (const { id } of missing) {
+      if (!sessionMakerActivityEpochs.has(id)) holdInboxSignals(id, deviceId, inboxSignals?.get(id));
+    }
     recomputeSessions();
     return true;
   },
@@ -4896,6 +4969,9 @@ export const remoteSessionStore = {
         { ...shard.sessions[idx], ...patch } as RemoteSession,
         shard.sessions[idx],
       );
+      if (patched.orcaHasPendingQuestion === true && shard.sessions[idx].orcaHasPendingQuestion !== true
+        && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
+        && knownEmptyPendingInteractions.delete(sessionId)) bumpHomeStatusVersion();
       if (remoteSessionEqual(shard.sessions[idx], patched)) return;
       const nextShard = shard.sessions.slice();
       nextShard[idx] = patched;
@@ -5404,9 +5480,56 @@ export const remoteSessionStore = {
     noteLiveStreamInterrupted(sessionId);
   },
 
-  removeMessages(sessionId: string, clientIds: readonly string[], deviceId?: string): void {
+  trackMessageReplacement(deviceId: string, sessionId: string) {
+    const read = { deviceId, sessionId, deleted: new Set<string>(), recreated: new Map<string, string>() };
+    const matches = (row: RemoteMessage) => read.deleted.has(row.id) || read.deleted.has(row.clientId);
+    const release = () => {
+      pendingMessageReplacements.delete(read);
+      read.deleted.clear();
+      read.recreated.clear();
+    };
+    return {
+      begin() {
+        release();
+        pendingMessageReplacements.add(read);
+      },
+      reconcile(rows: RemoteMessage[]) {
+        if (!pendingMessageReplacements.has(read) || !read.deleted.size) return rows;
+        const next = rows.filter(row => !matches(row));
+        for (const row of messages.get(sessionId) ?? []) {
+          if (matches(row) && read.recreated.get(row.id) === row.clientId) next.push(row);
+        }
+        return next;
+      },
+      release,
+    };
+  },
+
+  trackMessageDeletion(deviceId: string, sessionId: string, clientId: string): MessageDeletionReceipt {
+    const authority = sessionMessageLifecycle.capture(sessionId);
+    return trackMessageDeletion({
+      deviceId, sessionId, clientId,
+      isPageCurrent: () => sessionMessageLifecycle.canCommit(authority),
+      getMessages: () => messages.get(sessionId) ?? emptyMessages,
+      subscribeMessages: listener => this.subscribeSessionMessages(sessionId, listener),
+    });
+  },
+
+  removeMessages(
+    sessionId: string,
+    clientIds: readonly string[],
+    deviceId?: string,
+    options?: { keepReadingPosition: boolean },
+  ): void {
     const deletedClientIds = new Set(clientIds.filter(Boolean));
     if (!sessionId || deletedClientIds.size === 0) return;
+    for (const read of pendingMessageReplacements) {
+      if (read.deviceId !== deviceId || read.sessionId !== sessionId) continue;
+      for (const key of deletedClientIds) read.deleted.add(key);
+      for (const [id, clientId] of read.recreated) {
+        if (deletedClientIds.has(id) || deletedClientIds.has(clientId)) read.recreated.delete(id);
+      }
+    }
     void clearHistoryDisk(deviceId, sessionId);
     const tracked = new Set(inputProjections.get(sessionId)?.pendingQueue.map((item) => item.clientId) ?? []);
     for (const [clientId, epoch] of inputProjectionRemoteQueuedEvidence.get(sessionId) ?? []) if (epoch > 0) tracked.add(clientId);
@@ -5470,7 +5593,7 @@ export const remoteSessionStore = {
     if (messagesChanged) {
       applyMessageWriteRetention(sessionId);
     }
-    resetRemoteHistoryViews(deviceId, sessionId);
+    resetRemoteHistoryViews(deviceId, sessionId, options);
     if (!messagesChanged && !tasksChanged && !projectionSettled && !syncMarkerChanged) return;
     bumpMessageVersion(sessionId);
     emit();
@@ -5596,7 +5719,10 @@ export const remoteSessionStore = {
     pendingInteractionsAuthoritative.add(sessionId);
     if (next.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
     if (deepValueEqual(pendingInteractions.get(sessionId) ?? emptyPendingInteractions, next)) {
-      if (streamingChanged || authorityChanged || homeStatusNotifyPending) emit();
+      const learnedEmpty = next.length === 0 && !knownEmptyPendingInteractions.has(sessionId);
+      if (learnedEmpty) knownEmptyPendingInteractions.add(sessionId);
+      if (authorityChanged || learnedEmpty) bumpHomeStatusVersion();
+      if (streamingChanged || homeStatusNotifyPending) emit();
       return;
     }
     setPendingInteractionState(sessionId, next);
@@ -5691,6 +5817,7 @@ export const remoteSessionStore = {
       ? false
       : flushAndFinalizeRemoteStreamingMessages(sessionId, boundaryAgentMeta);
     markSessionTurnBoundary(sessionId);
+    const inboxSignalsReleased = releaseInboxSignals(sessionId);
     const turnBoundaryChanged = writeMakerTurnRunning(sessionId, running);
     const current = readSessionRunStatus(sessionId);
     const next = clearLiveGenerationOnWideRunStart(current, {
@@ -5704,6 +5831,7 @@ export const remoteSessionStore = {
     if (writeSessionRunStatus(sessionId, next)
       || turnBoundaryChanged
       || streamingChanged
+      || inboxSignalsReleased
       || continuationOwnerCleared) emit();
   },
 
@@ -5859,6 +5987,10 @@ export const remoteSessionStore = {
         }) || changed;
       }
     }
+    if (completeResponse || Array.isArray(response)) {
+      changed = releaseInboxSignalsWhere((sessionId) => sessionStateWriteAllowed(sessionId, deviceId)
+        && (!scope || scope.sessionIds.has(sessionId))) || changed;
+    }
     if (changed) emit();
   },
 
@@ -6011,7 +6143,7 @@ export const remoteSessionStore = {
       return;
     }
     if (channel === 'maker:session-model-pref:changed') {
-      applySessionModelPrefPush(payload);
+      applySessionModelPrefPush(deviceId, payload);
       return;
     }
     if (channel === 'local-db:task-tags:changed' && isRecord(payload)) {
@@ -6050,8 +6182,9 @@ export const remoteSessionStore = {
           this.applySessionPatch(deviceId, sessionId, filtered as Partial<RemoteSession>);
           if (filtered.status === 'archived' || filtered.status === 'active') {
             const owner = getMobileAuthOwner();
+            const scopeKey = owner.accountKey ? getHomeDeviceDirectoryScopeKey(owner.accountKey) : owner.accountId;
             void cacheConfirmedHomeSessionStatus(owner.accountId, deviceId, sessionId, filtered,
-              () => isMobileAuthOwnerCurrent(owner));
+              () => isMobileAuthOwnerCurrent(owner), scopeKey);
           }
         }
       }
@@ -6068,6 +6201,12 @@ export const remoteSessionStore = {
           || message.role === 'plan_review'
           || (message.role === 'user' && isAnsweredAsyncQuestionClientId(message.clientId));
         const received = stampReceipt ? { ...message, cacheReceipt: nextHistoryCacheReceipt() } : message;
+        for (const read of pendingMessageReplacements) {
+          if (read.deviceId === deviceId && read.sessionId === sessionId
+            && (read.deleted.has(message.id) || read.deleted.has(message.clientId))) {
+            read.recreated.set(message.id, message.clientId);
+          }
+        }
         this.appendMessage(sessionId, received, { listMessage: fromList });
         if (fromList) void cacheSessionListMessage(deviceId, sessionId, received);
       }
@@ -6085,6 +6224,7 @@ export const remoteSessionStore = {
           : [];
       if (sessionId && clientIds.length > 0) {
         this.removeMessages(sessionId, clientIds, deviceId);
+        observeMessageDeletion(deviceId, sessionId, payload);
       }
       return;
     }
@@ -6315,7 +6455,14 @@ export const remoteSessionStore = {
     const compactDetail = typeof payload.compactDetail === 'string' ? payload.compactDetail : '';
     const rawCompletionToken = readString(payload, 'completionToken');
     const completionToken = rawCompletionToken && rawCompletionToken.length <= 128 ? rawCompletionToken : undefined;
-    let changed = false;
+    const interactionKind = readString(payload, 'interactionKind') ?? undefined;
+    const previous = sessionLiveActivity.get(sessionId);
+    let changed = (phase !== 'needs-interaction' || previous?.phase !== 'needs-interaction'
+      || previous.interactionKind !== interactionKind)
+      && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
+      && knownEmptyPendingInteractions.delete(sessionId);
+    if (changed) bumpHomeStatusVersion();
+    changed = releaseInboxSignals(sessionId) || changed;
     if (phase === 'running' || phase === 'needs-interaction') {
       suppressedSessionActivity.delete(sessionId);
       const next: RemoteSessionLiveActivity = {
@@ -6324,7 +6471,7 @@ export const remoteSessionStore = {
         phase,
         compactDetail,
         workingPhase: readString(payload, 'workingPhase') ?? undefined,
-        interactionKind: readString(payload, 'interactionKind') ?? undefined,
+        interactionKind,
         attention: payload.attention === true,
       };
       changed = writeSessionLiveActivity(sessionId, next) || changed;
@@ -6346,7 +6493,7 @@ export const remoteSessionStore = {
         sessionId,
         phase,
         compactDetail,
-        interactionKind: readString(payload, 'interactionKind') ?? undefined,
+        interactionKind,
         attention: payload.attention === true,
         turnInboxPolicy,
       };
@@ -6690,8 +6837,10 @@ export const remoteSessionStore = {
           isRecord(event.agentMeta) ? event.agentMeta : null,
         );
       }
+      let inboxSignalsReleased = false;
       if (typeof data?.isRunning === 'boolean') {
         markSessionTurnBoundary(sessionId);
+        inboxSignalsReleased = releaseInboxSignals(sessionId);
       }
       const next: RemoteSessionRunStatus = {
         isRunning,
@@ -6717,6 +6866,7 @@ export const remoteSessionStore = {
         || streamingChanged
         || reconnectCleared
         || hostTurnReset
+        || inboxSignalsReleased
       ) emit();
       return;
     }
@@ -6835,6 +6985,7 @@ export const remoteSessionStore = {
     }
     pendingInteractionReads.clear();
     pendingInteractionsAuthoritative.clear();
+    knownEmptyPendingInteractions.clear();
     inFlightInteractionResolves.clear();
     confirmedInteractionDismissals.clear();
     optimisticInteractionMessageRollbacks.clear();
@@ -6852,6 +7003,7 @@ export const remoteSessionStore = {
       bumpHomeStatusVersion();
       if (hadRunning) bumpSessionRunning();
     }
+    releaseInboxSignalsWhere(() => true);
     errorLiveActivityExpiresAt.clear();
     clearErrorLiveActivityExpiryTimer();
     suppressedSessionActivity.clear();
@@ -6882,6 +7034,7 @@ export const remoteSessionStore = {
     sessionMakerTurnRunning.clear();
     sessionHostTurns.clear();
     sessionParkedTaskUpdates.clear();
+    pendingMessageReplacements.clear();
     sessionMessageLifecycle.reset();
     sessionLastAccessOrder.clear();
     nextSessionAccessOrder = 0;
@@ -6952,6 +7105,20 @@ export const remoteSessionStore = {
 
   getPluginSessionOnDevice(deviceId: string, sessionId: string): RemoteSession | undefined {
     return shards.get(deviceId)?.sessions.find(session => session.id === sessionId && session.source === 'plugin-page');
+  },
+
+  getDeviceSessions(deviceId: string): readonly RemoteSession[] {
+    const direct = shards.get(deviceId);
+    const { identity } = sessionDeviceIdentity();
+    if (!identity) return direct?.sessions ?? [];
+    const sessions = new Map((direct?.sessions ?? []).map(row => [row.id, row]));
+    for (const shard of shards.values()) {
+      if (shard === direct || resolveCanonicalDeviceId(shard.deviceId, shard.deviceName, identity) !== deviceId) continue;
+      for (const row of shard.sessions) {
+        if (!sessions.has(row.id)) sessions.set(row.id, row);
+      }
+    }
+    return [...sessions.values()];
   },
 
   getVisibleSessions(): RemoteSession[] {
@@ -7131,6 +7298,11 @@ export const remoteSessionStore = {
     this.releaseProtectedQuestion(sessionId, requestId);
   },
 
+  hasKnownPendingInteractions(sessionId: string, deviceId?: string): boolean {
+    return sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
+      && ((pendingInteractions.get(sessionId)?.length ?? 0) > 0 || knownEmptyPendingInteractions.has(sessionId));
+  },
+
   getVisiblePendingInteractions(sessionId: string): PendingInteraction[] {
     const raw = this.getPendingInteractions(sessionId);
     const retained = protectedQuestions.get(sessionId);
@@ -7180,14 +7352,34 @@ export const remoteSessionStore = {
 
   setOrcaWorkerActivityHost(deviceId: string, supported: boolean): void {
     if (!deviceId || orcaWorkerActivityHosts.has(deviceId) === supported) return;
-    if (supported) orcaWorkerActivityHosts.add(deviceId);
-    else orcaWorkerActivityHosts.delete(deviceId);
+    if (supported) {
+      orcaWorkerActivityHosts.add(deviceId);
+    } else {
+      for (const session of mergedSessions) {
+        if (session.deviceLinkDeviceId !== deviceId || isTaskListSession(session)) continue;
+        holdInboxSignals(session.id, deviceId, readLiveInboxSignals(session.id, deviceId));
+      }
+      orcaWorkerActivityHosts.delete(deviceId);
+    }
     bumpHomeStatusVersion();
     emit();
   },
 
   hasOrcaWorkerActivity(deviceId: string | null | undefined): boolean {
     return !!deviceId && orcaWorkerActivityHosts.has(deviceId);
+  },
+
+  getOfflineInboxSignals(): OfflineInboxSignalIndex {
+    return offlineInboxHold.index();
+  },
+
+  captureInboxSignals(): OfflineInboxSignalIndex {
+    const signals = new Map(offlineInboxHold.index());
+    for (const [sessionId, deviceId] of sessionDeviceIndex) {
+      const seen = mergeOfflineInboxSignals(signals.get(sessionId), readLiveInboxSignals(sessionId, deviceId));
+      if (seen) signals.set(sessionId, seen);
+    }
+    return projectUncachedOrcaWorkerInboxSignals(visibleSessions, signals);
   },
 
   isCurrentReplyStreaming(sessionId: string, since?: number): boolean {
@@ -7850,6 +8042,7 @@ function workspaceSessionsEqual(a: readonly RemoteSession[], b: readonly RemoteS
       || left.status !== right.status
       || left.workspaceKind !== right.workspaceKind
       || left.orcaRole !== right.orcaRole
+      || left.orcaRemoteLead !== right.orcaRemoteLead
       || left.projectDir !== right.projectDir
       || left.workingDir !== right.workingDir
       || left.remoteHostId !== right.remoteHostId
@@ -7879,7 +8072,7 @@ export function useRemoteDeviceWorkspaceSessions(deviceId: string): readonly Rem
         && !session.cacheSeeded
         && session.status !== 'deleted'
         && session.workspaceKind === 'project'
-        && session.orcaRole !== 'worker'
+        && isTaskListSession(session)
       ) {
         filtered.push(session);
       }

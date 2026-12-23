@@ -457,6 +457,14 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     insertSession.run('user-other', 'User own task', 'active', 'desktop', 'project', '/repo/other', '/repo/other', null, H1, H1, H2, H1,
       JSON.stringify({ kind: 'session', sessionId: 'cindy-main' }));
     insertSession.run('collab-1', 'Collaboration', 'active', 'desktop', 'dialogue', null, null, null, H1, H1, H2, H1, null);
+    insertSession.run('remote-worker-active', 'Remote Worker entity', 'active', 'desktop', 'project', '/repo/app', '/repo/app', null, H1, H1, H2, H1, originLocal);
+    insertSession.run('remote-worker-archived', 'Archived remote Worker entity', 'archived', 'desktop', 'project', '/repo/app', '/repo/app', H1, H1, H1, H2, H1, originLocal);
+    raw.prepare('UPDATE sessions SET orca_remote_lead = ? WHERE id IN (?, ?)').run(
+      JSON.stringify({ leadDeviceId: 'exec-peer', leadSessionId: 'lead', workerLabel: 'developer' }),
+      'remote-worker-active',
+      'remote-worker-archived',
+    );
+
 
     raw
       .prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, archived_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
@@ -538,6 +546,7 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     expect(byId.get('dispatched-1')?.ownerBotId).toBe('bot-cindy');
     expect(byId.get('resp-1')?.ownerBotId).toBe('bot-cindy');
     expect(byId.get('delegated-1')?.ownerBotId).toBe('bot-cindy');
+    expect(byId.has('remote-worker-active')).toBe(false);
     expect(globalAll.counts.archived).toBe(1);
 
     const remoteView = (filters: { teammateId?: string; originSessionId?: string } = {}) =>

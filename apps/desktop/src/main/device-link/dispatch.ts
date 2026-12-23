@@ -1102,7 +1102,7 @@ function projectVisibleModelList(
   if (!Array.isArray(value)) return value;
   return value.flatMap((model) => {
     if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
-    const { availability, ...legacyModel } = model as Record<string, unknown>;
+    const { availability, upstreamGuide: _guide, ...legacyModel } = model as Record<string, unknown>;
     const visible = isModelVisible(
       visibility[`${agent}:${providerId}:${legacyModel.id}`],
       typeof legacyModel.defaultEnabled === 'boolean' ? legacyModel.defaultEnabled : undefined,
@@ -1251,6 +1251,14 @@ function projectInvokeResultForTunnel(
   if (channel === 'maker:schedule:list-sidebar-index-runs') {
     return projectScheduleSidebarIndexForTunnel(result, args);
   }
+  if (channel === 'maker:schedule:list-runs' && Array.isArray(result)) {
+    return result.map((run) => {
+      if (!messageRecord(run) || !messageRecord(run.preRunHookResult)
+        || run.preRunHookResult.checkSucceeded !== true) return run;
+      const { checkSucceeded: _checkSucceeded, ...preRunHookResult } = run.preRunHookResult;
+      return { ...run, preRunHookResult };
+    });
+  }
   const scheduleOptions = args[1];
   if (channel === 'maker:schedule:list'
     && scheduleOptions && typeof scheduleOptions === 'object'
@@ -1326,7 +1334,7 @@ function projectInvokeResultForTunnel(
       )
     : {};
   const providers = (r.providers as Record<string, unknown>[]).map((p) => {
-    const rest = { ...p };
+    const { upstreamGuide: _guide, ...rest } = p;
     const userThumbnail = supportsFullLogoKinds && p.source === 'user' && isProviderConnectionImage(p.customIcon);
     if (!sameAccountController || (p.source !== 'organization' && !userThumbnail)) delete rest.customIcon;
     if (!sameAccountController) {
@@ -1362,6 +1370,14 @@ function projectInvokeResultForTunnel(
     if (remoteModels != null) rest.remoteModelIds = remoteModels;
     const visibility = modelVisibilityOverrides ?? {};
     rest.models = projectModelsForController(p.models, providerId, visibility);
+    if (Array.isArray(p.byokPluginModels)) {
+      rest.byokPluginModels = p.byokPluginModels.flatMap(model => {
+        if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
+        if (model.availability === 'requires_payment' || model.upstreamAccess) return [];
+        const { upstreamGuide: _guide, byokPluginOnly: _pluginOnly, ...remoteModel } = model;
+        return [remoteModel];
+      });
+    }
     const mediaAgent = Array.isArray(p.agents) && typeof p.agents[0] === 'string'
       ? p.agents[0] : 'claude-code';
     for (const field of ['imageModels', 'videoModels', 'audioModels', 'embeddingModels'] as const) {
@@ -8004,6 +8020,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       {
         controllerDeviceId: src,
         channel: payload.channel,
+        ...(payload.channel === 'local-db:recent-workdirs:list' ? { workdirTiming: timing } : {}),
         ...(listingCapabilities.includes(CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1) && isSameAccountController(src)
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,

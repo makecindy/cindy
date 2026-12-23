@@ -17,7 +17,7 @@ import {
 } from './chatServerGroupCore.js';
 import { hostname } from 'node:os';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
-import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupExecutionThreadScope, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, normalizeBotGroupSlowmodeSeconds, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS, BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupExecutionThreadScope, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, normalizeBotGroupJoinNote, normalizeBotGroupSlowmodeSeconds, patchBotGroupMessageAttachments, resolveBotGroupMemberInvitePermission, type ChatJoinRequestPage } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
 import { isRelevantBotGroupInteraction, isUnreadGroupMentionForSelf, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
@@ -81,7 +81,7 @@ import {
   type BotGroupThreadSummary, type BotGroupThreadUnread,
   type BotGroupDetail, type BotGroupSpeaker, type BotGroupPlanView, type BotGroupFailure, type BotGroupMessageView, type BotGroupAttachment, type ChatServerApi,
   readBotGroupQuote,
-  botGroupMessageSummaryText, readBotGroupCapabilityNotice, readBotGroupAssistantNotice,
+  botGroupMessageSummaryText, botGroupOwnWords, readBotGroupCapabilityNotice, readBotGroupAssistantNotice,
   isBotGroupAssistantWaitPrivate, isBotGroupAssistantDeviceWait, type BotGroupAssistantDeviceWait,
 } from '../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupStepSettledEvent } from './botGroupChatService.js';
@@ -141,7 +141,7 @@ async function readDetailMetadata<T>(slot: MetadataRead<T> | undefined, key: str
   slot.result = pending;
   return pending;
 }
-const CHAT_ROUTE_WORDS = ['conversations','media','complete','messages','plans','members','snapshot','import','actors','me','executions','conversation-list-state','preferences','changes','mentions','read','dissolve','list-state','availability','claim'];
+const CHAT_ROUTE_WORDS = ['conversations','media','complete','messages','plans','members','snapshot','import','actors','me','executions','conversation-list-state','preferences','changes','mentions','read','dissolve','list-state','availability','claim','join-requests','decide','mine','invite-links','public-addresses','preview','accept','join','request','revoke'];
 const HISTORY_UPGRADE_RETRY_DELAYS_MS = [60_000, 120_000, 240_000, 300_000, 300_000];
 function historyUpgradeRetryAt(error: unknown, failures: number): number {
   const delay = HISTORY_UPGRADE_RETRY_DELAYS_MS[Math.min(failures, HISTORY_UPGRADE_RETRY_DELAYS_MS.length) - 1]!;
@@ -545,6 +545,7 @@ function createChatServer(
   let supportsMessageDelete = false;
   let supportsSlowmode = false;
   let supportsTopicLock = false;
+  let supportsJoinControl = false;
   let supportsPublicAddress = false;
   let supportsMessageSearch = false;
   const personalList = createConversationListState();
@@ -695,7 +696,7 @@ function createChatServer(
     supportsMemberAvatar, supportsGroupAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
     groupAssistant: assistantActorId !== null, supportsPublicAddress, supportsGroupThreadIndex,
-    supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete, supportsSlowmode, supportsTopicLock,
+    supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete, supportsSlowmode, supportsTopicLock, supportsJoinControl,
   });
   const projectFolders = createGroupProjectFolders({
     chosen: roomId => {
@@ -884,7 +885,7 @@ function createChatServer(
   const summaries = new Map<string, { key: string; value: BotGroupDetail; at: number }>();
   const pendingReactorMembers = createSingleFlightMap<string, Member[]>();
   const pendingSummaries = createSingleFlightMap<string, BotGroupDetail>();
-  const pendingListGroups = createSingleFlightMap<boolean, Awaited<ReturnType<BotGroupChatService['listGroups']>>>();
+  const pendingListGroups = createSingleFlightMap<string, Awaited<ReturnType<BotGroupChatService['listGroups']>>>();
   let assistantOwnershipRevision = 0;
   const invalidate = (roomId: string) => {
     assistantOwnershipRevision++;
@@ -937,7 +938,7 @@ function createChatServer(
       const preview = notificationPreview([botGroupMessageSummaryText(view), ...attachments].filter(Boolean).join(' '), 240, words('image')) || words('message');
       return { senderName, avatar: member?.avatar ?? localBot(message.authorId)?.avatar ?? '',
         conversationKind: snapshot.room.kind === 'direct' ? 'direct' as const : 'group' as const,
-        ...(message.threadRootId ? { threadName: root && !root.deleted ? notificationPreview(displayText(root), 48) || words('thread') : words('thread') } : {}),
+        ...(message.threadRootId ? { threadName: root && !root.deleted ? notificationPreview(botGroupOwnWords(displayText(root)), 48) || words('thread') : words('thread') } : {}),
         preview: [reason,preview].filter(Boolean).join(': ') };
     },
     notify: deps.onChatMessageNotification,
@@ -1036,6 +1037,7 @@ function createChatServer(
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
       'X-Chat-Desktop': '1',
+      'X-Chat-Join-Control': '1',
       ...(actorId ? { 'X-Chat-Actor': actorId } : {}),
     };
     const room = /^\/conversations\/([^/?]+)/.exec(route)?.[1];
@@ -1043,7 +1045,7 @@ function createChatServer(
     checkRoomAccess(write, room);
     const body = data === undefined ? undefined : JSON.stringify(data);
     return performChatHttpRequest({ url, method, headers, body }).then(async res => {
-      if (!current()) throw new Error('OWNER_CHANGED');
+      if (!current() && !guard?.acceptResponse?.()) throw new Error('OWNER_CHANGED');
       checkRoomAccess(false, room);
       const status = res.status;
       const deadline = (status === 429 || status === 503) ? retryAfterDeadline({ headers: res.headers }) : undefined;
@@ -1432,6 +1434,7 @@ function createChatServer(
       supportsMessageDelete = groupCaps.supportsMessageDelete === true;
       supportsSlowmode = groupCaps.supportsSlowmode === true;
       supportsTopicLock = groupCaps.supportsTopicLock === true;
+      supportsJoinControl = groupCaps.supportsJoinControl === true;
       supportsPublicAddress = groupCaps.supportsPublicAddress;
       supportsMessageSearch = (me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1;
       groupDiscussionParity = me.capabilities?.groupDiscussionParity === 1;
@@ -2063,14 +2066,26 @@ function createChatServer(
   function invitationActor(s: Snapshot) {
     checkRoomAccess(false, s.room.id);
     return chatGroupInvitationActor(s.members, selfId,
-      supportsMemberInvites && s.room.kind === 'group' && s.room.allow_member_invites === true);
+      supportsJoinControl && s.room.kind === 'group'
+        ? resolveBotGroupMemberInvitePermission({
+          memberInvitePermission: s.room.member_invite_permission,
+          allowMemberInvites: s.room.allow_member_invites,
+        })
+        : (supportsMemberInvites && s.room.kind === 'group' && s.room.allow_member_invites === true));
   }
   function localBot(actorId: string) {
     const actor = actors.find(a => a.id === actorId && a.kind === 'bot');
     return profiles.find(p => p.id === actor?.externalId);
   }
+  const requestGroupCreation = <T>(body: unknown): Promise<T> => {
+    const lifetime = deps.ownerLifetime?.();
+    return api<T>('/conversations', 'POST', body, undefined, false, undefined, undefined, {
+      acceptResponse: () => lifetime !== undefined && deps.ownerLifetime?.() === lifetime && config.isEndpointCurrent(),
+    });
+  };
   const groupManagement = createChatGroupManagement({
-    request: (...args) => api(...args), snapshot: groupSnapshot, recentSnapshot, cachedSnapshot: cachedRoomSnapshot, cachedMainMessageSeq, writeReadState,
+    request: (route, method, body, ...rest) => route === '/conversations' && method === 'POST'
+      ? requestGroupCreation(body) : api(route, method, body, ...rest), snapshot: groupSnapshot, recentSnapshot, cachedSnapshot: cachedRoomSnapshot, cachedMainMessageSeq, writeReadState,
     selfId: () => selfId, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistantActorId,
     actors: () => actors, localStatus: actor => localBot(actor.id)?.status, capabilities: groupCapabilities,
   });
@@ -3323,7 +3338,8 @@ function createChatServer(
     api: route => api(route), selfId: () => selfId, memberName: (member, members) => memberName(member, members), isGroupRoom: room => isGroupRoom(room as Room),
   });
   const cloudRooms = createCloudGroupRooms({
-    register, beginUpgrade, keptLocal, groupManagement, current, subscribe, changed, resolveGroup, groupSnapshot,
+    register, beginUpgrade, keptLocal, groupManagement, current, changed, resolveGroup, groupSnapshot,
+    subscribe: roomId => { if (current()) subscribe(roomId); },
     workspaces, managementActor, api, autoContinuePlans,
     supportsGroupProject: () => supportsGroupProject, supportsGroupProjectGit: () => supportsGroupProjectGit,
     get validateProjectDir() { return deps.validateProjectDir; },
@@ -3502,6 +3518,19 @@ function createChatServer(
       }
       const managed = await groupManagement.manage(target, action);
       if (action.type === 'read' || action.type === 'notifications') return {};
+      if (action.type === 'listJoinRequests') {
+        const listed = managed as { joinRequests?: ChatJoinRequestPage } | undefined;
+        return listed?.joinRequests ? { joinRequests: listed.joinRequests } : {};
+      }
+      if (action.type === 'withdrawJoinRequest') return {};
+      if (action.type === 'decideJoinRequest') {
+        const decided = managed as { decidedBy?: string | null; finalStatus?: string } | undefined;
+        changed(target);
+        return {
+          ...(decided?.decidedBy !== undefined ? { decidedBy: decided.decidedBy } : {}),
+          ...(decided?.finalStatus !== undefined ? { finalStatus: decided.finalStatus } : {}),
+        };
+      }
       if (action.type === 'dissolve') {
         let mergedHidden = false;
         if (managed && typeof managed === 'object' && 'listState' in managed && (managed as { listState?: unknown }).listState) {
@@ -3599,10 +3628,20 @@ function createChatServer(
     previewInvite: input => result(() => invites.previewLink(input.link, () => {})),
     acceptInvite: input => result(async () => {
       const address = parseGroupPublicAddress(input.link);
-      const room = address
-        ? await api<{ groupId: string }>('/public-addresses/join', 'POST', { address, operationId: operationId.parse(input.clientId) })
-        : await api<{ groupId: string }>('/invite-links/accept', 'POST', { token: await inviteToken(input.link), operationId: operationId.parse(input.clientId) });
-      rooms.delete(room.groupId); subscribe(room.groupId); changed(room.groupId); return room;
+      const opId = operationId.parse(input.clientId);
+      const mode = input.mode === 'request' ? 'request' : 'accept';
+      const note = normalizeBotGroupJoinNote(input.note, BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS);
+      const room = mode === 'request'
+        ? (address
+          ? await api<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/public-addresses/request', 'POST', { address, operationId: opId, ...(note ? { note } : {}) })
+          : await api<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/invite-links/request', 'POST', { token: await inviteToken(input.link), operationId: opId, ...(note ? { note } : {}) }))
+        : (address
+          ? await api<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/public-addresses/join', 'POST', { address, operationId: opId })
+          : await api<{ groupId: string; status?: 'joined' | 'pending'; requestId?: string; expiresAt?: string | null }>('/invite-links/accept', 'POST', { token: await inviteToken(input.link), operationId: opId }));
+      if (room.status !== 'pending') {
+        rooms.delete(room.groupId); subscribe(room.groupId); changed(room.groupId);
+      }
+      return room;
     }),
   };
   function inactiveRoomSummary(room: Room): BotGroupDetail {
@@ -3683,6 +3722,7 @@ function createChatServer(
         topicPostSlowmodeSeconds: normalizeBotGroupSlowmodeSeconds(room.topic_post_slowmode_seconds),
       } : {}),
       ...(supportsTopicLock ? { supportsTopicLock: true } : {}),
+      ...(supportsJoinControl ? { supportsJoinControl: true, canInviteBots: false } : {}),
       dissolvedAt: room.dissolved_at ?? null,
       archived: room.archived || Boolean(room.dissolved_at),
       selfActorId: selfId,
@@ -3790,7 +3830,7 @@ function createChatServer(
     chatServer,
     agentTools,
     refreshPendingInteraction: local.refreshPendingInteraction,
-    listGroups: () => pendingListGroups.run(canWriteRoom(), () => safe(async () => {
+    listGroups: () => pendingListGroups.run(`${canWriteRoom()}:${optimisticReads.getVersion()}`, () => safe(async () => {
       backgroundGate.check();
       if (!selfId) await register('foreground', backgroundApi);
       else await ensureRegistered();

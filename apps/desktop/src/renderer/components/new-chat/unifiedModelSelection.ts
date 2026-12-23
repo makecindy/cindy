@@ -10,6 +10,7 @@ import { modelConfigCopyIdentity, type ModelConfigCopy } from '@/state/modelConf
 import type { ModelFavoriteItem } from '@/state/modelFavorites';
 import type { RecentModelItem } from '@/state/recentModels';
 import type { ResolvedPluginEngineFavorite } from '@/lib/pluginEngineFavorites';
+import { sortModelsForManagement } from '@/components/settings/modelManagementPresentation';
 
 export { resolveStoredModelEntry };
 
@@ -332,7 +333,7 @@ export interface BuiltInUnifiedListRow {
 }
 
 export type ModelDisplayEntry = Pick<UnifiedModelEntry,
-  'providerId' | 'modelId' | 'displayName' | 'description' | 'group' | 'sortOrder' | 'icon' | 'availability' | 'upstreamAccess' | 'capabilities'>;
+  'providerId' | 'modelId' | 'displayName' | 'description' | 'group' | 'sortOrder' | 'icon' | 'availability' | 'upstreamAccess' | 'upstreamGuide' | 'capabilities'>;
 
 export type BoundPluginDisplayEntry = ModelDisplayEntry & { recommended?: never };
 
@@ -430,13 +431,28 @@ function clusterByProvider<T extends ModelDisplayEntry>(
   const byOrder =
     providerOrder === undefined ? clusterOrder : applyProviderOrderIds(clusterOrder, providerOrder);
   const ordered = [...byOrder.filter(isSourceRouteProviderId), ...byOrder.filter((id) => !isSourceRouteProviderId(id))];
-  return ordered.map((providerId) => ({
-    providerId,
-    items: [...clusters.get(providerId)!].sort(
-      (a, b) =>
-        (a.sortOrder ?? Number.POSITIVE_INFINITY) - (b.sortOrder ?? Number.POSITIVE_INFINITY),
-    ),
-  }));
+  return ordered.map((providerId) => {
+    const cluster = clusters.get(providerId)!;
+    if (isSourceRouteProviderId(providerId)) {
+      return {
+        providerId,
+        items: [...cluster].sort(
+          (a, b) =>
+            (a.sortOrder ?? Number.POSITIVE_INFINITY) - (b.sortOrder ?? Number.POSITIVE_INFINITY),
+        ),
+      };
+    }
+    const items = cluster.map((item) => ({
+      item,
+      id: item.modelId,
+      name: item.displayName,
+      sortOrder: item.sortOrder,
+    }));
+    return {
+      providerId,
+      items: sortModelsForManagement(items).map(({ item }) => item),
+    };
+  });
 }
 
 function arrangeEngineRailClusters(

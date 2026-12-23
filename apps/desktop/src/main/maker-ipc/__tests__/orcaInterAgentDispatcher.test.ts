@@ -2419,6 +2419,32 @@ describe('Orca reports in general next-turn batching', () => {
     expect(h.discarded).not.toHaveBeenCalled();
   });
 
+  it.each(['sleeping', 'asleep after preparation', 'awake', 'manual'] as const)(
+    'uses the existing queue for remote automatic reports only when held: %s', async mode => {
+      let held = mode === 'sleeping' || mode === 'manual';
+      const h = createHarness({
+        getSessionRowSnapshot: async () => ({ title: 'Remote', status: 'active', userSendAt: null, agentDeviceId: 'share:provider' }),
+        shouldDeferRemoteAutoBridge: route => held && route.agentDeviceId === 'share:provider',
+        prepareUnhealthySession: async () => {
+          if (mode === 'asleep after preparation') held = true;
+          return false;
+        },
+      });
+      const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+        targetSessionId: 'target-session', rawContent: 'done', source: 'worker', senderLabel: 'Worker', workerId: 'worker-1',
+        ...(mode === 'manual' ? {} : { autoBridge: true as const }),
+        meta: { source: 'orca', context: 'automatic-report' },
+      });
+      const queued = mode === 'sleeping' || mode === 'asleep after preparation';
+      expect(result).toMatchObject({ ok: true, mode: queued ? 'queued' : 'dispatched' });
+      expect(h.queuedItems).toHaveLength(queued ? 1 : 0);
+      expect(h.order.includes('send-called')).toBe(!queued);
+      if (queued) expect(h.queuedItems[0]).toMatchObject({
+        origin: { kind: 'orca', autoBridge: true }, createOpts: { agentDeviceId: 'share:provider' },
+      });
+    },
+  );
+
   it('stamps only host auto-bridge reports on queued and direct paths', async () => {
     const params = { targetSessionId: 'target-session', rawContent: 'done', source: 'worker' as const, senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'auto-bridge-mark' } };
     const queued = createHarness({ shouldQueueNewTurn: () => true });

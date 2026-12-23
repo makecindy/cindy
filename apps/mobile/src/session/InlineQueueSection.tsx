@@ -15,6 +15,7 @@ import {
   Pressable,
   StyleSheet,
   View,
+  type PressableProps,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -188,6 +189,10 @@ export function InlineQueueSection({
     : usageLimitResumeAt && !minuteLimit && onChangeModel
       ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
       : undefined;
+  const windowRefusalChangeModel = !autoContinue && !modelGroupSwitchOffer && !pluginLoginMessage && !localizedAgentError
+    && projectionErrorKey === 'message.queue.targetModelWindowUnverified' && onChangeModel
+    ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
+    : undefined;
   const suggestion = usageLimitResumeAt && onChangeModel && !modelGroupSwitchOffer && retryable
     && projection.errorRetryText && thirdPartyLimitKind(projection.error ?? '', projection.errorReason) === 'gemini-suggested'
     ? t('session.tail.geminiSwitchSuggestion') : undefined;
@@ -207,6 +212,15 @@ export function InlineQueueSection({
       onPress={modelGroupSwitchOffer.onPress}
       testID="queue.inline.modelGroupSwitchButton"
     /> : null}
+    {windowRefusalChangeModel ? <ErrorNoticeAction
+      primary
+      disabled={!!errorDisabledReason}
+      busy={busy}
+      hint={errorDisabledReason ?? undefined}
+      label={windowRefusalChangeModel.label}
+      onPress={windowRefusalChangeModel.onPress}
+      testID={windowRefusalChangeModel.testID}
+    /> : null}
     {showSwitchModelAndRetry && onSwitchModelAndRetry ? <ErrorNoticeAction
       primary={!modelGroupSwitchOffer}
       disabled={!!errorDisabledReason}
@@ -217,11 +231,12 @@ export function InlineQueueSection({
       testID="queue.inline.switchModelAndRetryButton"
     /> : null}
     {retryable ? <ErrorNoticeAction
-      primary={!autoContinue && !modelGroupSwitchOffer}
+      primary={!autoContinue && !modelGroupSwitchOffer && !windowRefusalChangeModel}
       disabled={!!retryDisabledReason}
       busy={busy}
       hint={retryDisabledReason ?? undefined}
-      label={t(projection.errorReason === 'codex_reconnect_stalled' ? 'session.tail.continueTask' : 'message.queue.retrySend')}
+      label={t(projection.errorReason === 'codex_reconnect_stalled' || (!projection.errorRetryText && !!onContinueAfterError)
+        ? 'session.tail.continueTask' : 'message.queue.retrySend')}
       onPress={projection.errorRetryText ? onRetryError : (onContinueAfterError ?? onRetryError)}
       testID="queue.inline.retryButton"
     /> : null}
@@ -237,6 +252,7 @@ export function InlineQueueSection({
         busy={busy}
         disabled={controlsDisabled || hasBlockingQueueLock}
         disabledReason={readOnlyReason ?? (hasBlockingQueueLock ? t('message.queuePresentation.row.interactionLocked') : null)}
+        hitSlop={autoContinue ? undefined : { top: 7, bottom: 7 }}
         onPress={onResume}
         style={autoContinue ? styles.queueAction : styles.resumePill}
         testID="queue.inline.resumeButton"
@@ -351,6 +367,7 @@ function QueueTouchButton({
   children,
   disabled = false,
   disabledReason,
+  hitSlop,
   onPress,
   style,
   testID,
@@ -360,6 +377,7 @@ function QueueTouchButton({
   children: ReactNode;
   disabled?: boolean;
   disabledReason?: string | null;
+  hitSlop?: PressableProps['hitSlop'];
   onPress?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -373,6 +391,7 @@ function QueueTouchButton({
       accessibilityRole="button"
       accessibilityState={{ busy: busy || undefined, disabled: interactionDisabled }}
       disabled={interactionDisabled}
+      hitSlop={hitSlop}
       onPress={interactionDisabled ? undefined : onPress}
       style={({ pressed }) => [
         style,

@@ -3,6 +3,7 @@ import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 const text = { type: 'string' } as const;
 const id = { ...text, nonBlank: true };
 const nullable = { ...text, nullable: true };
+const groupChatId = { ...text, nonBlank: true, maxLength: 491 };
 const num = { type: 'number' } as const;
 const nullableNumber = { ...num, nullable: true };
 const flag = { type: 'boolean' } as const;
@@ -30,6 +31,10 @@ const lane = object({
   companionBotId: optional(nullable), enabled: flag, url: text, status, lastError: nullable, available: flag,
   capabilityPending: flag, behaviorAvailable: optional(flag), binding: { ...binding, nullable: true },
   bindings: optional(array(binding)), multiBindAvailable: optional(flag), defaultWorkspace: nullable,
+  feishuGroupSettingsAvailable: optional(flag),
+  feishuGroupSettings: optional({ type: 'record', values: object({
+    requireMention: flag, alwaysUseThread: flag, overrides: { type: 'record', values: choice('origin', 'thread') },
+  }) }),
 });
 const result = object({ hook: object({
   enabled: flag, companionBotId: optional(nullable), lifecycleAnnouncement: flag, url: text,
@@ -179,6 +184,8 @@ export const WAVE4_IM_PAIRING_IPC = [
   { ...imMutation, channel: 'botImConnection:remove', params: [object({ id })], result: connectionRemoveResult },
   { ...imMutation, channel: 'botImConnection:set-discord-channel-access',
     params: [object({ id, access: discordAccess })], result: discordChannels },
+  { ...imMutation, channel: 'botImConnection:set-group-activation',
+    params: [object({ id, chatId: groupChatId, mode: choice('mention', 'always') })], result: connectionGroups },
   { ...imMutation, channel: 'botImConnection:update-imessage-config',
     params: [object({ id, config: object({ ...iMessageConfigProps, password: optional(text) }) })], result: connectionList },
   { ...native, channel: 'discordBot:check-session-auth', access: 'read', params: [], result: sessionAuthResult },

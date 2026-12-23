@@ -2,9 +2,9 @@ import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
 import { companionWallpaperKey, isWallpaperActive, useClearCompanionWallpaper, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import { Stack, useIsFocused, useNavigation } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { ActivityIndicator, Alert, BackHandler, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { Stack, useFocusEffect, useIsFocused, useNavigation } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -29,7 +29,7 @@ import { useRemoteDeviceDirectory, useRemoteDeviceIdentity } from './remoteSessi
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
-import { useTaskListBack } from '@/utils/useTaskListBack';
+import { useTaskListBack, useTaskListNativeBackMatchesHome } from '@/utils/useTaskListBack';
 import { BOT_GROUP_MESSAGE_AVATAR_SIZE } from './BotGroupAvatars';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { ChatMediaTintColor } from './ChatMediaTint';
@@ -52,6 +52,7 @@ import { staleCompanionChatCount } from './teammateNavigation';
 import { useTeammateNavigation } from './useTeammateNavigation';
 import { TEAMMATE_COLLECTION_ID, useTeammateRoster } from './useTeammateRoster';
 import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
+import { usePartnerConversationVisit } from './partnerConversationVisits';
 
 const PRESENCE_DOT = 6;
 const REPLY_AVATAR_GAP = 10;
@@ -63,6 +64,11 @@ const NO_MENTIONS: readonly string[] = [];
 const noRemoteMedia = async (): Promise<never> => { throw new Error('REMOTE_MEDIA_UNAVAILABLE'); };
 
 type PickerStatus = 'loading' | 'ready' | 'noTargets' | 'devicesFailed';
+
+function subscribeAppForegroundChanges(listener: () => void): () => void {
+  const subscription = subscribeAppForegroundState(listener);
+  return () => subscription.remove();
+}
 
 export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title }: {
   actorId: string; botId: string; deviceId: string; deviceName: string; title: string;
@@ -78,6 +84,12 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const styles = useThemedStyles(makeStyles);
   const focused = useIsFocused();
   const backToTaskList = useTaskListBack();
+  const nativeBackMatchesHome = useTaskListNativeBackMatchesHome();
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler?.addEventListener?.('hardwareBackPress', () => { backToTaskList(); return true; });
+    return () => sub?.remove?.();
+  }, [backToTaskList]));
   const { user, accountGeneration } = useAuth();
   const [openMedia, setOpenMedia] = useState<Extract<MessagePayload, { kind: 'media' }> | null>(null);
   const openPayload = useCallback((payload: MessagePayload) => {
@@ -261,6 +273,11 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   }, [tick, waiting]);
 
   const messages = useMemo(() => cloudCompanionMessages(room.messages, actorId), [actorId, room.messages]);
+  const appActive = useSyncExternalStore(subscribeAppForegroundChanges, getEffectiveAppState, getEffectiveAppState) === 'active';
+  usePartnerConversationVisit({
+    enabled: focused && appActive && room.status === 'ready' && messages.length > 0,
+    userId: user?.id ?? '', deviceId: currentHome, botId,
+  });
   const scrollRef = useRef<ScrollViewInstance>(null);
   const stickToBottom = useRef(true);
   const userScrolling = useRef(false);
@@ -385,7 +402,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   return <SafeAreaView style={[styles.screen, nativeHeader && { paddingTop: nativeHeaderHeight }]}
     edges={nativeHeader ? ['left', 'right', 'bottom'] : ['top', 'left', 'right', 'bottom']} testID="cloudCompanion.screen">
       <WallpaperBackdrop />
-    {nativeHeader ? null : <Stack.Screen options={{ headerShown: false }} />}
+    <Stack.Screen options={nativeHeader ? { gestureEnabled: nativeBackMatchesHome } : { headerShown: false, gestureEnabled: nativeBackMatchesHome }} />
     <ChatIdentityHeader testIDPrefix="cloudCompanion" nativeHeader={nativeHeader}
       mark={avatar(CHAT_HEADER_MARK_SIZE)}
       title={name}

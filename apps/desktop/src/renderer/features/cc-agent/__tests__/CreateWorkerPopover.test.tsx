@@ -1,5 +1,8 @@
+import { transferableAbortController } from 'node:util';
+import { createMemoryRouter, MemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 import { readLocalWorkerCreationSelection } from '../../../state/workerCreationPrefs';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
+import { admitDispatchedPluginEngineTarget } from '../../../../main/maker-ipc/pluginEngineSessionAdmission';
 // @vitest-environment jsdom
 import { reconcileTeamRoleSources, rememberTeamRoleEdit, teamRoleDraftDefaults } from '../workerTeamRoleSettings';
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
@@ -7,6 +10,8 @@ import { getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from '../
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
 import { resolveDefaultOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../../shared/orca-worker-permission-mode';
 
+import { sessionsStore } from '@/lib/sessionsStore';
+import type { Session } from '@/lib/ccAgent.types';
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { clearDraft, clearDraftAndNotify, discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -67,6 +72,7 @@ import {
   type CreateWorkerPopoverProps,
 } from '../CreateWorkerPopover';
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
+import { useOrcaTeamSettingsRestore } from '../orcaTeamSettingsReturn';
 import { useOrcaTeamCanvasProgress } from '../OrcaTeamEnableProgress';
 import { isTeamEnableRunForSession, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from '../orcaTeamEnableRun';
 import { createOrcaEnableRequest, type OrcaMemberCreationResult } from '../orcaMemberCreation';
@@ -175,6 +181,8 @@ const mocks = vi.hoisted(() => ({
     models: Array<{ id: string; displayName: string }>;
     permissionModes: Array<{ id: string }>;
     defaultPermissionMode: string;
+    defaultModelAllowed?: boolean;
+    hostModelRouting?: { protocols: string[] };
   }> | null,
   pluginEnginesSettled: true,
   modelGroupsConfig: {
@@ -3015,6 +3023,141 @@ describe('CreateWorkerPopover', () => {
     },
   );
 
+  it.each(['matching team', 'different team', 'archived lead', 'no permission', 'owner changed'] as const)(
+    'consumes the settings restore once and refreshes the matching append team (%s)', async scenario => {
+      vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', scenario === 'no permission' ? '0' : '1');
+      vi.stubGlobal('AbortController', transferableAbortController().constructor);
+      onTestFinished(() => { vi.unstubAllGlobals(); });
+      setDataOwnerGeneration('settings-append-owner');
+      onTestFinished(() => setDataOwnerGeneration(null));
+      const owner = getDataOwnerGeneration();
+      const leadSessionId = 'restore-lead';
+      const worker: WorkerInfo = {
+        workerId: 'worker', sessionId: 'worker-task', teamId: 'team', leadSessionId,
+        role: 'reviewer', label: 'reviewer', agent: 'codex', model: 'nova-pro', effort: 'low',
+        status: 'running', focused: false, idleSince: null,
+      };
+      const teamId = scenario === 'different team' ? 'previous-team' : 'team';
+      const path = '/cc-agent/restore-lead?tab=workers';
+      const refresh = vi.fn(async () => ({ status: 'applied' as const, workers: [worker], hardLimit: 12, softLimit: 9 }));
+      const scope = workerTeamAppendDraftScope(owner, 'team')!;
+      const draft: WorkerTeamDraft = {
+        members: [{ id: 'pending', values: { ...createWorkerDraft(false), initialTask: 'Keep this draft' } }],
+        pinnedDevices: [], customRoles: [],
+      };
+      function SeedDraft() {
+        const [, update] = useWorkerTeamDraftMemory(scope);
+        return <button onClick={() => update(() => ({ draft }))}>Seed draft</button>;
+      }
+      const seed = render(<SeedDraft />);
+      fireEvent.click(screen.getByText('Seed draft'));
+      seed.unmount();
+
+      let view: ReturnType<typeof useOrcaWorkerCreationDialog>;
+      function Harness() {
+        const location = useLocation();
+        const [open, setOpen] = useState(false);
+        view = useOrcaWorkerCreationDialog({
+          leadSessionId, leadTitle: 'Lead', deviceId: null, viewVisible: true, open, setOpen, refreshCreationState: refresh,
+        });
+        return <>
+          <output>{location.pathname + location.search}</output>
+          <output>{JSON.stringify(location.state)}</output>
+        </>;
+      }
+      if (scenario === 'owner changed') setDataOwnerGeneration('another-owner');
+      if (scenario === 'archived lead') {
+        const findLead = vi.spyOn(sessionsStore, 'findById').mockReturnValue({ id: leadSessionId, status: 'archived' } as Session);
+        onTestFinished(() => findLead.mockRestore());
+      }
+      const router = createMemoryRouter([{ path: '/cc-agent/*', element: <Harness /> }], {
+        initialEntries: ['/cc-agent', {
+          pathname: '/cc-agent/restore-lead', search: '?tab=workers',
+          state: { keep: true, restoreOrcaTeam: { kind: 'append-team', teamId, leadSessionId, owner } },
+        }],
+      });
+      render(<RouterProvider router={router} />);
+      await screen.findByText('{"keep":true}');
+      expect(screen.getByText(path)).toBeTruthy();
+      if (scenario === 'matching team') {
+        await waitFor(() => expect(view!.dialog.open).toBe(true));
+        expect(view!.dialog.forceInitialTeamMode).toBe(true);
+        expect(view!.dialog.appendTeamLimits).toEqual({ activeCount: 1, hardLimit: 12, softLimit: 9 });
+        expect(readWorkerTeamDraftMemory(scope).draft).toEqual(draft);
+      } else expect(view!.dialog.open).toBe(false);
+      act(() => view.dialog.onClose());
+      await act(async () => router.navigate(-1));
+      expect(screen.getByText('/cc-agent')).toBeTruthy();
+      await act(async () => router.navigate(1));
+      expect(screen.getByText(path)).toBeTruthy();
+      expect(view!.dialog.open).toBe(false);
+      expect(refresh).toHaveBeenCalledTimes(scenario === 'matching team' || scenario === 'different team' ? 1 : 0);
+    },
+  );
+
+  it.each(['new-task', 'enable-team'] as const)('restores the %s planner', async kind => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    setDataOwnerGeneration('settings-plan-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const leadSessionId = 'restore-enable-lead';
+    const target = kind === 'new-task' ? { kind, draftKey: NEW_MAKER_DRAFT_KEY } : { kind, leadSessionId };
+    function NewTaskPlanner() {
+      const [opened, setOpened] = useState(false);
+      useOrcaTeamSettingsRestore(
+        target => target.kind === 'new-task' && target.draftKey === NEW_MAKER_DRAFT_KEY,
+        () => setOpened(true),
+      );
+      return <CreateWorkerPopover open={opened} forceInitialTeamMode onClose={() => setOpened(false)}
+        onCreate={vi.fn()} teamEnable={{ leadName: 'Lead', newTask: { draftKey: NEW_MAKER_DRAFT_KEY }, onSubmit: vi.fn() }} />;
+    }
+    render(<MemoryRouter initialEntries={[{
+      pathname: kind === 'new-task' ? '/cc-agent/new' : '/cc-agent/restore-enable-lead',
+      state: { restoreOrcaTeam: { ...target, owner: getDataOwnerGeneration() } },
+    }]}>
+      {kind === 'new-task' ? <NewTaskPlanner /> : <OrcaTeamEnableDialog
+        viewId="restored-plan" eligible leadSessionId={leadSessionId} leadName="Lead"
+        open={false} onClose={vi.fn()} onCreate={vi.fn()} enableFirst={vi.fn()} onFirstCreated={vi.fn()}
+      />}
+    </MemoryRouter>);
+    const team = await screen.findByRole('radio', { name: 'orca.teamMode.team' });
+    await waitFor(() => expect(team.getAttribute('aria-checked')).toBe('true'));
+  });
+
+  it.each(['running', 'finished', 'stopped'] as const)('only restores the identified progress run while running (%s)', async scenario => {
+    const running = scenario === 'running';
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    setDataOwnerGeneration('settings-run-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const leadSessionId = 'restore-running-lead';
+    const response = Promise.withResolvers<OrcaMemberCreationResult>();
+    const member = { id: 'first', displayName: 'Reviewer', form: {
+      role: 'reviewer', agent: 'codex' as const, model: 'gpt-5.5', initialTask: '', providerId: null,
+    } };
+    const run = orcaTeamEnableRuns.start({
+      translate: key => key, leadSessionId, members: [member], enableFirst: () => response.promise,
+      readActiveTeamState: async () => ({ teamId: null, hardLimit: 8, workers: [] }), append: vi.fn(),
+    }, { members: [{ id: 'first', values: createWorkerDraft(false) }], pinnedDevices: [], customRoles: [] }, vi.fn(), {})!;
+    const finish = async () => {
+      response.resolve({ status: 'created', leadSessionId, workerId: 'worker', workerSessionId: 'worker-task', label: 'reviewer', dispatched: false });
+      await run.queue.start();
+    };
+    try {
+      if (scenario === 'finished') await finish();
+      if (scenario === 'stopped') run.queue.stop();
+      render(<MemoryRouter initialEntries={[{
+        pathname: '/cc-agent/restore-running-lead',
+        state: { restoreOrcaTeam: { kind: 'progress', leadSessionId, runId: run.id, owner: getDataOwnerGeneration() } },
+      }]}>
+        <OrcaTeamEnableDialog viewId="restored-progress" eligible leadSessionId={leadSessionId} leadName="Lead"
+          open={false} onClose={vi.fn()} onCreate={vi.fn()} enableFirst={vi.fn()} onFirstCreated={vi.fn()} />
+      </MemoryRouter>);
+      expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(running ? run : undefined);
+      expect(Boolean(screen.queryByText('orca.teamProgress.title'))).toBe(running);
+    } finally {
+      await act(finish);
+    }
+  });
+
   it.each(['saved', 'archived', 'closed', 'owner changed'] as const)('scopes append identity replies to the live roster (%s)', async (scenario) => {
     const leadSessionId = 'identity-lead';
     const member: WorkerInfo = {
@@ -3069,6 +3212,43 @@ describe('CreateWorkerPopover', () => {
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(view!.dialog.appendTeam).toBeUndefined();
     }
+  });
+
+  it('refreshes the visible roster after detecting a concurrent identity edit', async () => {
+    const leadSessionId = 'conflict-lead';
+    const member: WorkerInfo = {
+      workerId: 'conflict-member', sessionId: 'conflict-task', teamId: 'conflict-team', leadSessionId,
+      role: 'developer', label: 'developer-2', agent: 'codex', model: 'nova-pro', effort: 'low',
+      status: 'idle', focused: false, idleSince: null,
+    };
+    const remote: WorkerInfo = { ...member, role: 'reviewer', label: 'reviewer-2' };
+    const updateWorker = vi.fn();
+    (window as unknown as { electronAPI: unknown }).electronAPI = { localDb: { orcaWorkflows: { updateWorker } } };
+    const refresh = vi.fn(async () => ({ status: 'applied' as const, workers: [remote], hardLimit: 8 }))
+      .mockResolvedValueOnce({ status: 'applied', workers: [member], hardLimit: 8 });
+    let view!: ReturnType<typeof useOrcaWorkerCreationDialog>;
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      view = useOrcaWorkerCreationDialog({
+        leadSessionId, leadTitle: 'Lead', deviceId: null, viewVisible: true, open, setOpen, refreshCreationState: refresh,
+      });
+      return null;
+    }
+    render(<Harness />);
+    await act(async () => { await view.openCreate('team'); });
+    expect(view.dialog.appendTeam?.occupiedLabels).toEqual(['developer-2']);
+    const save = view.dialog.appendMemberRuntime!.beginSave!(member.workerId)!;
+    await act(async () => {
+      expect(await view.dialog.appendMemberEdit!(member.workerId, { label: 'next' }, {
+        baseline: { role: member.role, label: member.label },
+        save,
+      })).toBe('orca.teamView.existingEdit.identityConflict');
+    });
+    save.release();
+    expect(updateWorker).not.toHaveBeenCalled();
+    expect(view.dialog.appendTeam?.existingMembers[0]?.identity).toMatchObject({ role: remote.role, label: remote.label });
+    expect(view.dialog.appendTeam?.occupiedLabels).toEqual(['reviewer-2']);
+    expect(view.dialog.appendTeamLimits?.activeCount).toBe(1);
   });
 
   it('merges late worktree metadata into an open team without overwriting observed settings or replacing unchanged members', async () => {
@@ -3284,11 +3464,11 @@ describe('CreateWorkerPopover', () => {
         editor.changeRuntime({ ...editor.runtime!, model: 'other-model' });
         editor.changePermission('bypassPermissions');
       });
-      let save: Promise<void> | undefined;
+      let save: ReturnType<typeof editor.saveSections> | undefined;
       if (scenario !== 'archive teammate') {
         holdNextRead = true;
         await act(async () => {
-          save = editor.save('permission');
+          save = editor.saveSections({ runtime: false, permission: true });
           await readStarted.promise;
         });
       }
@@ -3297,7 +3477,7 @@ describe('CreateWorkerPopover', () => {
         await act(async () => { await revalidateWorkersProjection(leadSessionId); });
         await act(async () => { releaseRead.resolve(); await save; });
         expect(editor.permissionFeedback).toEqual({ error: expect.objectContaining({ reason: 'offline' }) });
-        await act(async () => { await editor.save('runtime'); });
+        await act(async () => { await editor.saveSections({ runtime: true, permission: false }); });
         expect(editor.runtimeFeedback).toEqual({ error: expect.objectContaining({ reason: 'offline' }) });
         rows = [member, teammate];
         await act(async () => { await revalidateWorkersProjection(leadSessionId); });
@@ -3800,7 +3980,10 @@ describe('CreateWorkerPopover', () => {
         <CreateWorkerPopover deviceId={deviceId} open={false} onClose={vi.fn()} onCreate={vi.fn()} leadSessionId={leadSessionId} executionDevicesEnabled teamProgress={progress} />
       </>;
     }
-    const { rerender } = render(<Harness />);
+    const tree = (deviceId?: string) => <MemoryRouter initialEntries={['/cc-agent/new-task-lead?team=1']}>
+      <Harness deviceId={deviceId} />
+    </MemoryRouter>;
+    const { rerender } = render(tree());
     expect(screen.getByTestId('worker-team-local-device').closest('.worker-team-members')?.getAttribute('data-local-columns')).toBe('1');
     const canvasStatus = (name: string, id: string, status: string) => {
       const canvas = within(screen.getByTestId('worker-team-canvas'));
@@ -3832,20 +4015,25 @@ describe('CreateWorkerPopover', () => {
     await act(async () => first.resolve({ ...created('first-worker'), softLimitExceeded: true }));
     await screen.findByText('orca.teamProgress.softLimitExceeded');
     const settings = () => screen.queryByRole<HTMLButtonElement>('button', { name: 'orca.rolePill.settingsCollaboration' });
-    rerender(<Harness deviceId="remote-lead" />);
+    rerender(tree('remote-lead'));
     expect(settings()).toBeNull();
     mocks.sidebarWindow = true;
-    rerender(<Harness />);
+    rerender(tree());
     expect(settings()).toBeNull();
     mocks.sidebarWindow = false;
-    rerender(<Harness />);
+    rerender(tree());
     act(() => orcaTeamEnableRuns.view(run, 'soft-limit-view'));
     await user.click(settings()!);
     expect(run.queue.getSnapshot().status).not.toBe('finished');
     expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(onDone).not.toHaveBeenCalled();
-    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration');
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration', {
+      state: {
+        returnTo: '/cc-agent/new-task-lead?team=1', returnOwner: getDataOwnerGeneration(),
+        returnState: { restoreOrcaTeam: { kind: 'progress', leadSessionId, runId: run.id, owner: getDataOwnerGeneration() } },
+      },
+    });
     await user.click(screen.getByRole('button', { name: 'Open progress' }));
     mocks.navigate.mockClear();
 
@@ -3895,7 +4083,9 @@ describe('CreateWorkerPopover', () => {
     expect(onDone).toHaveBeenCalledOnce();
     await act(async () => confirmation.resolve());
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration');
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration', {
+      state: { returnTo: '/cc-agent/new-task-lead?team=1', returnOwner: getDataOwnerGeneration(), returnState: undefined },
+    });
   });
 
   it.each([
@@ -10436,6 +10626,145 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     });
     expect(screen.getByTestId('model-selector').textContent).toBe('gpt-5.4');
     expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  describe('plugin engine with an empty model list', () => {
+    const engineWith = (models: Array<{ id: string; displayName: string }>, extra: object = {}) => ({
+      key: 'dsh-acp:dsh', providerId: 'acp-plugin:dsh-acp:dsh', ghostId: 'dsh-acp', harnessId: 'dsh', name: 'DSH',
+      availability: { state: 'available' as const }, models,
+      permissionModes: [{ id: 'ask' }, { id: 'default' }, { id: 'bypassPermissions' }], defaultPermissionMode: 'ask', ...extra,
+    });
+    const listed = [{ id: 'dsh-pro', displayName: 'DSH Pro' }];
+    const panel = (onCreate = vi.fn(), leadModel?: { agent: 'acp'; model: string; providerId: string }) => (
+      <CreateWorkerPopover open pluginEnginesEnabled onClose={vi.fn()} onCreate={onCreate} leadModel={leadModel} />
+    );
+    const selector = () => screen.getByTestId('model-selector').dataset;
+    const submit = () => screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
+
+    it('shows and submits the engine default that Main admits after a picked model loses its list', async () => {
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      const view = render(panel(onCreate));
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      expect(selector().pluginEngineModel).toBe('dsh-pro');
+      mocks.pluginEngines = [engineWith([])];
+      view.rerender(panel(onCreate));
+      expect(selector().pluginEngineModel).toBe('default');
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      const request = onCreate.mock.calls[0]![0] as { providerId: string; model: string };
+      expect(admitDispatchedPluginEngineTarget(request, mocks.pluginEngines as never)).toMatchObject({ model: 'default', effort: '' });
+    });
+
+    it('returns to the picked model when the list comes back before submitting', async () => {
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      const view = render(panel(onCreate));
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      mocks.pluginEngines = [engineWith([])];
+      view.rerender(panel(onCreate));
+      mocks.pluginEngines = [engineWith(listed)];
+      view.rerender(panel(onCreate));
+      expect(selector().pluginEngineModel).toBe('dsh-pro');
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      expect(onCreate.mock.calls[0]![0]).toMatchObject({ agent: 'acp', model: 'dsh-pro' });
+    });
+
+    it('does not offer a restricted engine default for a picked model', async () => {
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      const view = render(panel(onCreate));
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      mocks.pluginEngines = [engineWith([], { defaultModelAllowed: false })];
+      view.rerender(panel(onCreate));
+      expect(selector().pluginEngineActive).toBe('');
+      expect(submit().disabled).toBe(true);
+      expect(onCreate).not.toHaveBeenCalled();
+    });
+
+    it('keeps a remembered model unavailable instead of replacing it', async () => {
+      const user = userEvent.setup();
+      const onCreate = vi.fn();
+      const first = render(panel(onCreate));
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      first.unmount();
+      mocks.pluginEngines = [engineWith([])];
+      const view = render(panel(onCreate));
+      expect(screen.getByRole('status').textContent).toContain('orca.createWorker.savedModelUnavailable');
+      expect(submit().disabled).toBe(true);
+      mocks.pluginEngines = [engineWith(listed)];
+      view.rerender(panel(onCreate));
+      expect(selector().pluginEngineModel).toBe('dsh-pro');
+      expect(submit().disabled).toBe(false);
+    });
+
+    it('uses a built-in model when the Lead model cannot be followed', async () => {
+      mocks.pluginEngines = [engineWith([])];
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      render(panel(onCreate, { agent: 'acp', model: 'dsh-pro', providerId: 'acp-plugin:dsh-acp:dsh' }));
+      await waitFor(() => expect(selector().pluginEngineActive).toBe(''));
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      expect(onCreate.mock.calls[0]![0]).toMatchObject({ agent: 'codex', model: 'gpt-5.4' });
+    });
+
+    it.each([
+      { list: 'an empty list', models: [] },
+      { list: 'other models only', models: [{ id: 'dsh-basic', displayName: 'DSH Basic' }] },
+    ])('asks for a choice instead of switching provider when the Lead default is restricted with $list', async ({ models }) => {
+      mocks.pluginEngines = [engineWith(models, { defaultModelAllowed: false })];
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      render(panel(onCreate, { agent: 'acp', model: 'default', providerId: 'acp-plugin:dsh-acp:dsh' }));
+      await waitFor(() => expect(screen.getByRole('status').textContent).toContain('orca.createWorker.savedModelUnavailable'));
+      expect(submit().disabled).toBe(true);
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      expect(submit().disabled).toBe(true);
+      expect(onCreate).not.toHaveBeenCalled();
+    });
+
+    it('follows the Lead again when a restricted list arrives with its model', async () => {
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      const lead = (model: string) => ({ agent: 'acp' as const, model, providerId: 'acp-plugin:dsh-acp:dsh' });
+      mocks.pluginEngines = [engineWith([], { defaultModelAllowed: false })];
+      const view = render(panel(onCreate, lead('default')));
+      expect(submit().disabled).toBe(true);
+      mocks.pluginEngines = [engineWith(listed, { defaultModelAllowed: false })];
+      view.rerender(panel(onCreate, lead('dsh-pro')));
+      await waitFor(() => expect(selector().pluginEngineModel).toBe('dsh-pro'));
+      expect(screen.queryByRole('status')).toBeNull();
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      expect(onCreate.mock.calls[0]![0]).toMatchObject({ agent: 'acp', model: 'dsh-pro' });
+    });
+
+    it('stops following a Lead default that becomes restricted and accepts a manual choice', async () => {
+      const onCreate = vi.fn();
+      const user = userEvent.setup();
+      const lead = { agent: 'acp' as const, model: 'default', providerId: 'acp-plugin:dsh-acp:dsh' };
+      mocks.pluginEngines = [engineWith(listed)];
+      const view = render(panel(onCreate, lead));
+      await waitFor(() => expect(selector().pluginEngineModel).toBe('default'));
+      mocks.pluginEngines = [engineWith(listed, { defaultModelAllowed: false })];
+      view.rerender(panel(onCreate, lead));
+      expect(submit().disabled).toBe(true);
+      await user.click(screen.getByTestId('pick-plugin-engine'));
+      expect(submit().disabled).toBe(false);
+      await user.click(submit());
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      expect(onCreate.mock.calls[0]![0]).toMatchObject({ agent: 'acp', model: 'dsh-pro' });
+    });
+
+    it('keeps a host-routed model that never appears in the engine list', () => {
+      mocks.pluginEngines = [engineWith([], { hostModelRouting: { protocols: ['openai-responses'] } })];
+      render(panel(vi.fn(), { agent: 'acp', model: 'grok-4.7', providerId: 'acp-plugin:dsh-acp:dsh@xai' }));
+      expect(selector().pluginEngineModel).toBe('grok-4.7');
+    });
   });
 
   it('marks speed as inherited only when the role and computer remembered it explicitly', () => {

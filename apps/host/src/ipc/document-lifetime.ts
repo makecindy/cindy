@@ -1,3 +1,4 @@
+import { createMediaRoster } from '../agent/wave4/mediaRosterCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { onAppSessionCommitted } from '../../../desktop/src/main/appSessionState.js';
 import type { createAccountDeletionCommit } from '../agent/wave4/accountDeletionCommit.js';
@@ -35,6 +36,7 @@ type Stream = {
   signal: AbortSignal;
   current?(stamp: HostIpcOwnerStamp): boolean;
   readonly windowSignal?: AbortSignal;
+  readonly windowKey?: KeyObject;
   isTransportDisconnectOnly?(): boolean;
   takeWindowBinding?(stamp: HostIpcOwnerStamp): AnyWindowBinding | undefined;
   authorizeCaptureRetiring?(
@@ -48,9 +50,13 @@ type Scope = { stream?: Stream; document: string; instance: string; owner: HostI
 const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
 const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown, instance: string, stamp: HostIpcOwnerStamp) => string>();
 const contexts = new WeakMap<object, {
+  scope: Scope;
   binding?: AnyWindowBinding;
   isCaptureRetiring?: () => boolean;
+  documentId: string;
+  streamId?: string;
   signal: AbortSignal;
+  endedNormally(): boolean;
   check(): void;
   capture(sessionId: string, retained: readonly ProjectRootIdentity[]): {
     assertCurrent(): void;
@@ -77,10 +83,42 @@ export function getHostCaptureTrafficBinding(context: object): {
   return { binding: life.binding, isRetiring: () => life.isCaptureRetiring?.() === true };
 }
 
+export function hostDocumentEnding(context: object): () => boolean {
+  const life = contexts.get(context) ?? deny();
+  life.check();
+  return life.endedNormally;
+}
+
+export function requireHostWindowDocument(context: object) {
+  const life = contexts.get(context) ?? deny();
+  life.check();
+  const binding = life.binding;
+  if (!binding || isCaptureTrafficWindowBinding(binding)) return deny();
+  const streamId = life.streamId ?? deny();
+  return Object.freeze({ documentId: life.documentId, streamId, signal: life.signal, ...binding });
+}
+
+export function captureMediaWindow(context: object) {
+  const { scope, check } = contexts.get(context) ?? deny();
+  const { connectionGeneration } = requireHostWindowBinding(context);
+  const stream = scope.stream;
+  if (!stream?.windowKey || !stream.windowSignal || stream.windowSignal.aborted) return deny();
+  return { instanceId: scope.instance, documentId: scope.document, streamId: stream.id,
+    connectionGeneration, key: stream.windowKey, signal: stream.windowSignal, check };
+}
+
 export function getHostDocumentLifetime(context: object) {
   const life = contexts.get(context) ?? deny();
   life.check();
   return life.signal;
+}
+
+const nativeWindows = new WeakMap<object, { ticket: string; key: KeyObject }>();
+
+export function requireSignedNativeWindow(context: object) {
+  const signal = getHostDocumentLifetime(context);
+  const window = nativeWindows.get(context) ?? deny();
+  return { ...window, signal };
 }
 
 type Request = HostIpcHandlerContext;
@@ -251,8 +289,9 @@ export function createHostDocumentRegistry(now = Date.now) {
   type Document = {
     document: string; created: number; born: number; ticket: string; abort: AbortController; expires: number; timer?: NodeJS.Timeout;
     pending?: () => boolean; instance: string; windowBinding?: AnyWindowBinding; captureRetiring?: boolean;
-    closeReason?: 'explicit' | 'expired' | 'stream-closed'; stream?: Stream; used: Map<string, number>;
+    closeReason?: 'explicit' | 'expired' | 'stream-closed'; streamOutlived?: boolean; stream?: Stream; used: Map<string, number>;
   };
+  const trackDocument = createMediaRoster();
   const active = new Map<string, Document>();
   const retired = new Map<string, number>();
   const retiredCaptureTickets = new Map<string, { stream: Stream; instance: string; ticket: string }>();
@@ -272,6 +311,7 @@ export function createHostDocumentRegistry(now = Date.now) {
     retired.set(id, created);
     if (life) {
       life.closeReason = reason;
+      life.streamOutlived = !!life.stream && !life.stream.signal.aborted;
       if (life.stream && isCaptureTrafficWindowBinding(life.windowBinding)) {
         retiredCaptureTickets.set(id, { stream: life.stream, instance: life.instance, ticket: life.ticket });
       }
@@ -372,6 +412,7 @@ export function createHostDocumentRegistry(now = Date.now) {
       const next: Document = { instance: scope.instance, windowBinding, stream, document: scope.document, born, created,
         ticket: randomUUID(), abort: new AbortController(), expires: 0, used: new Map() };
       active.set(id, next);
+      if (stream) trackDocument({ signal: next.abort.signal, owner: scope.owner, document: scope.document });
       const lifetime = windowBinding ? stream?.windowSignal : stream?.signal;
       lifetime?.addEventListener('abort', () => {
         if (active.get(id) === next && (stream?.signal.aborted || !next.pending?.())) {
@@ -404,9 +445,13 @@ export function createHostDocumentRegistry(now = Date.now) {
       }
       let captured = false;
       contexts.set(context, {
+        scope,
         binding: life.windowBinding,
+        documentId: life.document,
+        streamId: life.stream?.id,
         isCaptureRetiring: isCaptureTrafficWindowBinding(life.windowBinding) ? () => life.captureRetiring === true : undefined,
         signal: life.abort.signal,
+        endedNormally: () => life.abort.signal.aborted && life.closeReason === 'explicit' && life.streamOutlived === true,
         check,
         capture(sessionId, retained) {
         check();
@@ -436,6 +481,9 @@ export function createHostDocumentRegistry(now = Date.now) {
           if (picks.some(pick => pick.expiresAt <= now())) deny();
         }, assertDirectories };
       } });
+      if (life.windowBinding && !isCaptureTrafficWindowBinding(life.windowBinding) && life.stream?.windowKey) {
+        nativeWindows.set(context, { ticket: life.ticket, key: life.stream.windowKey });
+      }
       if (reply) {
         const ctx = context as Request;
         const { stream, born, document, instance, windowBinding } = life;

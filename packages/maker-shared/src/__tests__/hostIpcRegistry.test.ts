@@ -72,6 +72,20 @@ describe('host IPC registry', () => {
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
+  it.each(['maker:provider:detect', 'maker:provider:models-fetch'])('validates optional catalog discovery fields for %s', channel => {
+    const validate = (catalog: unknown, name = channel + ':v2') => checkHostIpcValue(findHostIpcEntry(name)!.result, channel.endsWith(':detect')
+      ? { candidates: [], reason: 'matched', catalog } : catalog);
+    const model = { id: 'sample', name: 'Sample' };
+    expect(validate({ ok: true, models: [model] })).toBeNull();
+    expect(validate({ ok: true, complete: false, models: [{ ...model, openRouterTextOnly: true }] })).toBeNull();
+    expect(validate({ ok: true, models: [{ ...model, openRouterTextOnly: true }] }, channel)).toMatch(/openRouterTextOnly/);
+    const oldComplete = validate({ ok: true, complete: false }, channel);
+    if (channel.endsWith(':detect')) expect(oldComplete).toMatch(/complete/);
+    else expect(oldComplete).toBeNull();
+    expect(validate({ ok: true, complete: 'false' })).toMatch(/complete/);
+    expect(validate({ ok: true, models: [{ ...model, openRouterTextOnly: false }] })).toMatch(/openRouterTextOnly/);
+  });
+
   it('bounds the run-now wait below the transport limit and marks its answer as post-accept', () => {
     const runNow = findHostIpcEntry('maker:schedule:run-now')!;
     expect(runNow.timeoutMs).toBe(270_000);
@@ -115,6 +129,17 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1' }])).toBeNull();
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1', title: 'x' }])).toBe('value[0].title is not part of the contract');
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
+  });
+
+  it('carries cloud instance names up to the 512-character instance limit in the login window results', () => {
+    const open = findHostIpcEntry('cloud-login-window:open')!;
+    const ready = findHostIpcEntry('cloud-login-window:ready')!;
+    for (const length of [256, 257, 512, 513]) {
+      const target = { deviceId: 'cloud-a', name: 'n'.repeat(length), ordinal: 1 };
+      const expected = length <= 512 ? null : 'value.target.name is too long';
+      expect.soft(checkHostIpcValue(open.result, { generation: 1, target, reused: false }), `open ${length}`).toBe(expected);
+      expect.soft(checkHostIpcValue(ready.result, { generation: 1, target }), `ready ${length}`).toBe(expected);
+    }
   });
 
   it('names an unexpected result key but never an unexpected argument key, which is caller data', () => {

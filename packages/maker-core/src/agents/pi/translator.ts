@@ -147,6 +147,8 @@ export interface PiTranslateContext {
   turnUsageSegmentsComplete: boolean;
   turnUsageSegmentSeq: number;
   pendingPriceVariants: Array<'standard' | 'priority'>;
+  pendingRequestStartedAt?: number;
+  pendingMessageStartedAt: number[];
   turnSettled: boolean;
   usageSettlementId: string;
   usageReceipts: PiUsageReceipt[];
@@ -264,6 +266,8 @@ export function createPiTranslateContext(
     turnUsageSegmentsComplete: true,
     turnUsageSegmentSeq: 0,
     pendingPriceVariants: [],
+    pendingRequestStartedAt: undefined,
+    pendingMessageStartedAt: [],
     turnSettled: false,
     usageSettlementId: randomUUID(),
     usageReceipts: [],
@@ -399,6 +403,8 @@ function settlePiRun(ctx: PiTranslateContext): void {
   ctx.isStreaming = false;
   ctx.pendingModelRequest = undefined;
   ctx.pendingPriceVariants = [];
+  ctx.pendingRequestStartedAt = undefined;
+  ctx.pendingMessageStartedAt = [];
   ctx.tokenSpeed.stop(ctx.turnMainOutput + ctx.unreportedEstimatedOutput);
   stopPiGenerationHeartbeat(ctx);
   clearDeferredPhaseStatus(ctx);
@@ -581,6 +587,12 @@ function pushStatus(
   });
 }
 
+export function recordPiRequestStartedAt(ctx: PiTranslateContext, startedAt: number = Date.now()): void {
+  if (Number.isFinite(startedAt) && startedAt > 0) {
+    ctx.pendingRequestStartedAt = startedAt;
+  }
+}
+
 export function beginPiModelRequest(ctx: PiTranslateContext): ModelRequestIdentity {
   const identity = createModelRequestIdentity();
   ctx.pendingModelRequest = ctx.pendingModelRequest === undefined ? identity : 'ambiguous';
@@ -592,9 +604,18 @@ function applyUsage(
   usage: PiUsage | undefined,
   model?: string,
   priceVariant?: 'standard' | 'priority',
+  observedRequestedAt?: number,
 ): void {
   const identity = ctx.pendingModelRequest;
   if (identity !== 'ambiguous') ctx.pendingModelRequest = undefined;
+  const dispatchedAt = ctx.pendingRequestStartedAt;
+  ctx.pendingRequestStartedAt = undefined;
+  const messageStartedAt = ctx.pendingMessageStartedAt.shift();
+  const requestedAt =
+    dispatchedAt ??
+    observedRequestedAt ??
+    (identity && identity !== 'ambiguous' ? identity.requestStartedAt : undefined) ??
+    messageStartedAt;
   if (!usage) return;
   const input = usage.input ?? 0;
   const output = usage.output ?? 0;
@@ -625,6 +646,9 @@ function applyUsage(
     cacheCreateTokens: cacheWrite,
     ...(typeof cost === 'number' && Number.isFinite(cost) ? { costUsd: cost } : {}),
     ...(priceVariant ? { priceVariant } : {}),
+    ...(requestedAt !== undefined && Number.isFinite(requestedAt) && requestedAt > 0
+      ? { requestedAt }
+      : {}),
   });
   ctx.usageReceipts.push({ ...ctx.turnUsageSegments.at(-1)!, recordedAt: Date.now() });
   if (identity && identity !== 'ambiguous') ctx.turnUsageSegments.at(-1)![MODEL_REQUEST_USAGE] = identity;
@@ -722,6 +746,9 @@ function applyDelegatedUsage(
         cacheReadTokens: segment.cacheRead,
         cacheCreateTokens: segment.cacheWrite,
         ...(segment.cost > 0 ? { costUsd: segment.cost } : {}),
+        ...(segment.requestedAt !== undefined && Number.isFinite(segment.requestedAt) && segment.requestedAt > 0
+          ? { requestedAt: segment.requestedAt }
+          : {}),
       };
       ctx.usageReceipts.push({ ...childSegment, recordedAt: Date.now() });
       ctx.turnUsageSegments.push({ ...childSegment, ...piSubagentUsage(taskId, segment.id, true) });
@@ -952,6 +979,8 @@ function translatePiEventInternal(
         ctx.finalAssistantText = '';
         ctx.finalAssistantStopReason = null;
         ctx.pendingPriceVariants = [];
+        ctx.pendingRequestStartedAt = undefined;
+        ctx.pendingMessageStartedAt = [];
         return;
       }
       ctx.turnGeneration += 1;
@@ -979,6 +1008,8 @@ function translatePiEventInternal(
       ctx.turnUsageSegmentsComplete = true;
       ctx.turnUsageSegmentSeq = 0;
       ctx.pendingPriceVariants = [];
+      ctx.pendingRequestStartedAt = undefined;
+      ctx.pendingMessageStartedAt = [];
       ctx.turnSettled = false;
       ctx.usageSettlementId = randomUUID();
       ctx.usageReceipts = [];
@@ -1008,6 +1039,7 @@ function translatePiEventInternal(
 
     case 'turn_start':
       ctx.pendingModelRequest = undefined;
+      ctx.pendingRequestStartedAt = undefined;
       ctx.replyPhase = null;
       return;
 
@@ -1026,6 +1058,11 @@ function translatePiEventInternal(
       }
       const bridgedPriceVariant = priceVariantFromServiceTier(message?.usage?.service_tier);
       ctx.pendingPriceVariants.push(bridgedPriceVariant ?? ctx.getPriceVariant?.() ?? 'standard');
+      const messageStartedAt =
+        typeof message?.timestamp === 'number' && Number.isFinite(message.timestamp) && message.timestamp > 0
+          ? message.timestamp
+          : Date.now();
+      ctx.pendingMessageStartedAt.push(messageStartedAt);
       startPiGenerationHeartbeat(ctx);
       ctx.streamPhase = null;
       const requestStartStatus = ctx.deferredStatusText ?? ctx.lastRunningStatus;
@@ -1063,7 +1100,14 @@ function translatePiEventInternal(
       });
       const priceVariant =
         (typeof observed === 'object' ? observed.priceVariant : observed) ?? pendingPriceVariant ?? reportedPriceVariant ?? ctx.getPriceVariant?.() ?? 'standard';
-      applyUsage(ctx, message.usage, message.model || (typeof observed === 'object' ? observed.model : undefined), priceVariant);
+      const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
+      applyUsage(
+        ctx,
+        message.usage,
+        message.model || (typeof observed === 'object' ? observed.model : undefined),
+        priceVariant,
+        observedRequestedAt,
+      );
       publishUsageReceipts(queue, ctx);
       const hadGenerationHeartbeat = ctx.generationHeartbeatAt > 0;
       samplePiGenerationHeartbeat(ctx);
@@ -1437,6 +1481,8 @@ function translatePiEventInternal(
       ctx.replyPhase = null;
       ctx.tokenSpeed.pause();
       ctx.pendingPriceVariants = [];
+      ctx.pendingRequestStartedAt = undefined;
+      ctx.pendingMessageStartedAt = [];
       if (isCurrentTurnHostAbortRequested(ctx)) return;
       const progress = modelRetryCounts(event.attempt, event.maxAttempts);
       const sdkError = typeof event.errorMessage === 'string' ? redactSensitiveText(event.errorMessage) : undefined;

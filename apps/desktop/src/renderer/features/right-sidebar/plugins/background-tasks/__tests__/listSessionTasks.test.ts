@@ -496,6 +496,42 @@ describe('listSessionTasks 共用 subagent_runs 状态', () => {
 });
 
 describe('listSessionTasks 后台 Bash', () => {
+  it('does not list a rejected background launch as a completed command', () => {
+    const messages = [
+      toolUse('c1', 'toolu-1', 'Bash', { run_in_background: true, command: 'check' }),
+      toolResult('r1', 'toolu-1', '<tool_use_error>Permission denied</tool_use_error>'),
+    ];
+    expect(listSessionTasks({ messages, taskUpdates: undefined, isSessionStreaming: false }))
+      .toEqual({ running: [], completed: [] });
+  });
+
+  it('启动回执在任务更新缺少 taskType 时仍保持运行中', () => {
+    const update = makeUpdate({ taskId: 'job-1', parentToolUseId: 'toolu-bg' });
+    const { running, completed } = listSessionTasks({
+      messages: [
+        toolUse('call', 'toolu-bg', 'Bash', { command: 'sleep 300', run_in_background: true }),
+        toolResult('receipt', 'toolu-bg', 'Command running in background with ID: job-1.'),
+      ],
+      taskUpdates: aliasedMap(update),
+      isSessionStreaming: true,
+    });
+
+    expect(running).toMatchObject([{ taskId: 'job-1', kind: 'bash', status: 'running' }]);
+    expect(completed).toEqual([]);
+  });
+
+  it('历史 Bash 没有结果或任务更新时按停止收口', () => {
+    const { running, completed } = listSessionTasks({
+      messages: [
+        toolUse('call', 'toolu-history', 'Bash', { command: 'sleep 300', run_in_background: true }),
+      ],
+      taskUpdates: undefined,
+      isSessionStreaming: false,
+    });
+
+    expect(running).toEqual([]);
+    expect(completed).toMatchObject([{ kind: 'bash', status: 'stopped', toolUseId: 'toolu-history' }]);
+  });
 
   it.each([true, false])('groups a Bash launch by its command lifecycle (streaming=%s)', (isSessionStreaming) => {
     const messages = [
@@ -510,19 +546,23 @@ describe('listSessionTasks 后台 Bash', () => {
       expect(lists.completed).toMatchObject(status === 'running' ? [] : [row]);
     }
   });
-  it('run_in_background=true 的 Bash 进列表,kind=bash,标题 description ?? command', () => {
-    const { running } = listSessionTasks({
-      messages: [
-        toolUse('c1', 'toolu-1', 'Bash', { run_in_background: true, command: 'pnpm dev' }),
-        toolUse('c2', 'toolu-2', 'Bash', {
-          run_in_background: true,
-          command: 'pnpm test:unit',
-          description: 'Run unit tests',
-        }),
-      ],
-      taskUpdates: undefined,
-      isSessionStreaming: true,
-    });
+
+  it('lists only launched background Bash calls while permission is pending for another command', () => {
+    const messages = [
+      toolUse('c1', 'toolu-1', 'Bash', { run_in_background: true, command: 'pnpm dev' }),
+      toolUse('c2', 'toolu-2', 'Bash', {
+        run_in_background: true,
+        command: 'pnpm test:unit',
+        description: 'Run unit tests',
+      }),
+    ];
+    const taskUpdates = new Map<string, AgentTaskUpdate>();
+    const read = () => listSessionTasks({ messages, taskUpdates, isSessionStreaming: true });
+    expect(read()).toEqual({ running: [], completed: [] });
+    taskUpdates.set('toolu-1', makeUpdate({ taskId: 'first', parentToolUseId: 'toolu-1', taskType: 'local_bash' }));
+    expect(read()).toMatchObject({ running: [{ taskId: 'first' }], completed: [] });
+    taskUpdates.set('toolu-2', makeUpdate({ taskId: 'second', parentToolUseId: 'toolu-2', taskType: 'local_bash' }));
+    const { running } = read();
     expect(running).toHaveLength(2);
     expect(running[0]).toMatchObject({ kind: 'bash', title: 'pnpm dev', provider: 'claude-code' });
     expect(running[1]).toMatchObject({ kind: 'bash', title: 'Run unit tests' });
@@ -540,6 +580,95 @@ describe('listSessionTasks 后台 Bash', () => {
     });
     expect(running).toHaveLength(0);
     expect(completed).toHaveLength(0);
+  });
+});
+
+describe('listSessionTasks 本机执行器后台 Bash 回执归属', () => {
+  const FIRST = 'bash_aaaa1111';
+  const SECOND = 'bash_bbbb2222';
+  const launch = (toolUseId: string) =>
+    toolUse(`call-${toolUseId}`, toolUseId, 'Bash', { command: 'pnpm test', run_in_background: true });
+  const receiptText = (taskId: string) =>
+    `Command running in background with ID: ${taskId}. Output is being written to: /tmp/synthetic/${taskId}.output. Use BashOutput with this ID to read new output, and KillShell to stop it.`;
+  const receipt = (toolUseId: string, taskId: string) =>
+    toolResult(`receipt-${toolUseId}`, toolUseId, receiptText(taskId));
+  const taskOnly = (taskId: string, status: AgentTaskUpdate['status'], extra: Partial<AgentTaskUpdate> = {}) =>
+    makeUpdate({ taskId, status, taskType: 'local_bash', ...extra });
+  const updatesOf = (...updates: AgentTaskUpdate[]) =>
+    new Map(updates.map((update) => [update.taskId, update]));
+  const rows = (
+    messages: Message[],
+    taskUpdates: ReadonlyMap<string, AgentTaskUpdate> | undefined,
+    isSessionStreaming = false,
+  ) => {
+    const { running, completed } = listSessionTasks({ messages, taskUpdates, isSessionStreaming });
+    return [...running, ...completed]
+      .map((row) => [row.toolUseId ?? null, row.taskId ?? null, row.status])
+      .sort((a, b) => String(a).localeCompare(String(b)));
+  };
+
+  it.each(
+    (['running', 'failed', 'stopped', 'completed'] as const).flatMap((status) =>
+      [true, false].map((streaming) => [status, streaming] as const)),
+  )('taskId-only 更新按回执归到唯一一行 (%s, streaming=%s)', (status, streaming) => {
+    expect(rows([launch('t1'), receipt('t1', FIRST)], updatesOf(taskOnly(FIRST, status)), streaming))
+      .toEqual([['t1', FIRST, status]]);
+  });
+
+  it('同名命令交错启动且回执乱序时各归各的终态', () => {
+    const messages = [launch('t1'), launch('t2'), receipt('t2', SECOND), receipt('t1', FIRST)];
+    expect(rows(messages, updatesOf(taskOnly(SECOND, 'completed'), taskOnly(FIRST, 'stopped'))))
+      .toEqual([['t1', FIRST, 'stopped'], ['t2', SECOND, 'completed']]);
+  });
+
+  it('终态早于回执时先保留独立任务,回执到达后再归属', () => {
+    const updates = updatesOf(taskOnly(FIRST, 'failed'));
+    expect(rows([launch('t1')], updates, true)).toEqual([[null, FIRST, 'failed']]);
+    expect(rows([launch('t1'), receipt('t1', FIRST)], updates, true)).toEqual([['t1', FIRST, 'failed']]);
+  });
+
+  it('旧任务更新不会归给尚无回执或回执为其他 ID 的新启动', () => {
+    const updates = updatesOf(taskOnly(FIRST, 'failed'));
+    const old = [launch('t1'), receipt('t1', FIRST)];
+    expect(rows([...old, launch('t2')], updates, true)).toEqual([['t1', FIRST, 'failed']]);
+    expect(rows([...old, launch('t2'), receipt('t2', SECOND)], updates))
+      .toEqual([['t1', FIRST, 'failed'], ['t2', null, 'completed']]);
+  });
+
+  it('旧回执没有更新时保持原样,也不认领新任务', () => {
+    const messages = [launch('t1'), receipt('t1', FIRST)];
+    expect(rows(messages, undefined)).toEqual([['t1', null, 'completed']]);
+    expect(rows(messages, updatesOf(taskOnly(SECOND, 'failed')))).toEqual([['t1', null, 'completed']]);
+  });
+
+  it('同一任务 ID 出现在两次启动的回执里时不归属', () => {
+    const messages = [launch('t1'), receipt('t1', FIRST), launch('t2'), receipt('t2', FIRST)];
+    expect(rows(messages, updatesOf(taskOnly(FIRST, 'failed'))))
+      .toEqual([['t1', null, 'completed'], ['t2', null, 'completed']]);
+  });
+
+  it('同一 toolUseId 对应两次启动或两个回执 ID 时不归属', () => {
+    const updates = updatesOf(taskOnly(FIRST, 'failed'), taskOnly(SECOND, 'stopped'));
+    const reused = [launch('t1'), receipt('t1', FIRST), { ...launch('t1'), clientId: 'call-again' }];
+    expect(rows(reused, updates)).toEqual([['t1', null, 'completed']]);
+    const conflicting = [launch('t1'), receipt('t1', FIRST), { ...receipt('t1', SECOND), clientId: 'receipt-again' }];
+    expect(rows(conflicting, updates)).toEqual([['t1', null, 'completed']]);
+  });
+
+  it('toolUseId 直接对应的更新优先于回执', () => {
+    const direct = makeUpdate({ taskId: 'job-1', parentToolUseId: 't1', taskType: 'local_bash', status: 'stopped' });
+    const updates = new Map([...aliasedMap(direct), ...updatesOf(taskOnly(FIRST, 'failed'))]);
+    expect(rows([launch('t1'), receipt('t1', FIRST)], updates)).toEqual([['t1', 'job-1', 'stopped']]);
+  });
+
+  it.each([
+    ['引用的回执', `log: ${receiptText(FIRST)}`, taskOnly(FIRST, 'failed')],
+    ['其他 ID 格式', 'Command running in background with ID: job-1.', taskOnly('job-1', 'failed')],
+    ['其他任务类型', receiptText(FIRST), taskOnly(FIRST, 'failed', { taskType: 'local_agent' })],
+    ['已有其他归属', receiptText(FIRST), taskOnly(FIRST, 'failed', { parentToolUseId: 't9' })],
+  ])('%s 不作为归属依据', (_label, content, update) => {
+    expect(rows([launch('t1'), toolResult('r1', 't1', content)], updatesOf(update)))
+      .toEqual([['t1', null, 'completed']]);
   });
 });
 

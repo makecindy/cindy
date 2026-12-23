@@ -55,7 +55,7 @@ import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../execu
 import { GitCredentialHistory } from '../executor/gitCredentials';
 import { resolveExecutorShell, type LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
-import { ExecutorWorkspace, projectPathText } from '../executor/workspace';
+import { ExecutorWorkspace, projectPathText, type ExecutorPathAlias } from '../executor/workspace';
 import {
   createMcpHandshakeTracker,
   mcpHandshakeOutcome,
@@ -82,6 +82,7 @@ import type {
   RemoteAgentWirePersonal,
 } from '../wire';
 import { assertRemoteRuntimeSelectionReceipt, encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
+import { twinWorkspaceDir } from '../workspaceNames';
 import { isRemoteRunLimitError, type PooledRemoteConnection, type RemoteConnectionPool } from './connectionPool';
 import { RemoteExecBackgroundNotifier, type RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import {
@@ -187,6 +188,7 @@ export interface StartRemoteAgentDeps {
   reconnectAuthorization?(isCurrent: () => boolean, options?: { force?: boolean }): Promise<void>;
   canRecoverAuthorization?(): boolean;
   onTaskGrantRenewable?(renewable: boolean): void;
+  registerActiveTurnCheck?(check: () => boolean): void;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
   invoke: RemoteAgentInvoke;
   poller?: RemoteAgentPoller;
@@ -270,12 +272,15 @@ export function shadowAliases(
   workingDir: string,
   personalRoots: ReadonlyArray<{ relative: string; local: string; managed?: true }>,
   directories?: { extraDirs: readonly string[]; writableDirs: readonly string[] },
-): Array<{ from: string; to: string }> {
+): ExecutorPathAlias[] {
   if (!started.shadowDir) return [];
-  const aliases: Array<{ from: string; to: string }> = personalRoots.map((root) => ({
-    from: `${started.shadowDir.replace(/[\\/]+$/, '')}/${root.relative}`,
+  const twin = started.virtualWorkspace && started.mirrorRoot ? twinWorkspaceDir(started.shadowDir, started.mirrorRoot) : null;
+  const workspaces = [{ dir: started.shadowDir }, ...(twin ? [{ dir: twin, inbound: true as const }] : [])];
+  const aliases: ExecutorPathAlias[] = workspaces.flatMap(({ dir, ...direction }) => personalRoots.map((root) => ({
+    from: `${dir.replace(/[\\/]+$/, '')}/${root.relative}`,
     to: root.local,
-  }));
+    ...direction,
+  })));
   if (started.virtualWorkspace && directories) {
     for (const key of ['extraDirs', 'writableDirs'] as const) {
       for (const [index, from] of (started[key] ?? []).entries()) {
@@ -290,18 +295,20 @@ export function shadowAliases(
     aliases.push({ from: native.join(started.mirrorRoot, 'tmp'), to: os.tmpdir() });
   }
   const mirrorRoot = started.mirrorRoot?.replace(/\\/g, '/').replace(/\/+$/, '');
-  let shadow = started.shadowDir;
-  let real = workingDir;
   const realPath = /^[A-Za-z]:|^\\\\/.test(workingDir) ? path.win32 : path.posix;
-  aliases.push({ from: shadow, to: real });
-  if (!mirrorRoot) return aliases;
-  for (;;) {
-    const nextShadow = parentOf(shadow);
-    const nextReal = realPath.dirname(real);
-    if (!nextShadow || nextReal === real || realPath.dirname(nextReal) === nextReal || !nextShadow.startsWith(`${mirrorRoot}/`)) break;
-    shadow = nextShadow;
-    real = nextReal;
-    aliases.push({ from: shadow, to: real });
+  if (!mirrorRoot) return [...aliases, { from: started.shadowDir, to: workingDir }];
+  for (const { dir, ...direction } of workspaces) {
+    let shadow = dir;
+    let real = workingDir;
+    aliases.push({ from: shadow, to: real, ...direction });
+    for (;;) {
+      const nextShadow = parentOf(shadow);
+      const nextReal = realPath.dirname(real);
+      if (!nextShadow || nextReal === real || realPath.dirname(nextReal) === nextReal || !nextShadow.startsWith(`${mirrorRoot}/`)) break;
+      shadow = nextShadow;
+      real = nextReal;
+      aliases.push({ from: shadow, to: real, ...direction });
+    }
   }
   if (started.virtualWorkspace && Array.isArray(started.previousMirrorRoots)) {
     const current = [...aliases];
@@ -311,7 +318,7 @@ export function shadowAliases(
       if (!root || root === mirrorRoot) continue;
       for (const alias of current) {
         const from = alias.from.replace(/\\/g, '/');
-        if (from.startsWith(`${mirrorRoot}/`)) aliases.push({ from: root + from.slice(mirrorRoot.length), to: alias.to });
+        if (from.startsWith(`${mirrorRoot}/`)) aliases.push({ ...alias, from: root + from.slice(mirrorRoot.length) });
       }
     }
   }
@@ -865,7 +872,7 @@ async function prepareAndStartRemoteAgentSession(
   ): Promise<RemoteAgentRunClient> {
     let projectionReady = false;
     let opened = false;
-    const early: Array<{ type: 'event' | 'state'; value: unknown }> = [];
+    const early: Array<{ type: 'event'; value: unknown } | { type: 'state'; value: Record<string, unknown> }> = [];
     const startupHandshakes = createMcpHandshakeTracker();
     const prewarmForStartup = async (signal: AbortSignal): Promise<RemoteAgentReply> => {
       const antigravity = isAntigravityProviderId(providerId);
@@ -899,6 +906,8 @@ async function prepareAndStartRemoteAgentSession(
     };
     let closedEarly: { reason: string; message?: string } | null = null;
     const expectedResume = payload.options.resumeSessionId;
+    const requiredNativeSessionId = deps.requiredNativeSessionId
+      ?? (payload.options.requireNativeResume ? expectedResume : undefined);
     const capture = reconnectOfferCapture.getStore();
     const captureReconnectOffer = reconnect && deps.recoverSharedReconnect && !!expectedResume
       && capture && capture.sessionId === opts.sessionId && !capture.replacement
@@ -919,7 +928,9 @@ async function prepareAndStartRemoteAgentSession(
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
-      const managed = managedAliasSources(projection.shadowDir, personalRoots);
+      const twin = projection.mirrorRoot ? twinWorkspaceDir(projection.shadowDir, projection.mirrorRoot) : null;
+      const managed = new Set([projection.shadowDir, ...(twin ? [twin] : [])]
+        .flatMap((workspace) => [...managedAliasSources(workspace, personalRoots)]));
       if (reconnect) {
         workspace.addAliases(aliases, new Set([...managedAliasFroms, ...managed]));
       } else workspace.setAliases(aliases);
@@ -1026,7 +1037,7 @@ async function prepareAndStartRemoteAgentSession(
         }
         if (request.type === 'callback' && request.name === 'onInvalidResumeSession') {
           const expected = request.args[0];
-          if (deps.requiredNativeSessionId || (reconnect && restartResumeRequired && expected === expectedResume)) {
+          if (requiredNativeSessionId || (reconnect && restartResumeRequired && expected === expectedResume)) {
             return { type: 'callback', value: false };
           }
           const value = typeof expected === 'string' && opts.onInvalidResumeSession
@@ -1177,13 +1188,17 @@ async function prepareAndStartRemoteAgentSession(
         await closeStartedRun(client).catch(() => undefined);
         throw new Error(startupMcpErrorMessage(unreadyMcp, applicationMcp));
       }
-      if ((deps.requiredNativeSessionId && started.id !== deps.requiredNativeSessionId)
+      const wrongThread = (id: unknown) => typeof id === 'string' && id !== requiredNativeSessionId;
+      const unconfirmedClaudeResume = kind === 'claude-code' && payload.options.requireNativeResume && raw.nativeResumeConfirmed !== true;
+      const historyMismatch = requiredNativeSessionId && (unconfirmedClaudeResume || wrongThread(started.id) || wrongThread(started.state.id)
+        || early.some(item => item.type === 'state' && wrongThread(item.value.id)));
+      if (historyMismatch
           || (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume))) {
         if (active === client) active = null;
         await closeStartedRun(client).catch(() => undefined);
-        const code = deps.requiredNativeSessionId || endedNativeResumeRequired
+        const code = requiredNativeSessionId || endedNativeResumeRequired
           ? 'REMOTE_AGENT_HISTORY_UNAVAILABLE' : 'REMOTE_AGENT_UNAVAILABLE';
-        throw new Error(`[${code}] The original conversation could not be resumed after the supplier stopped.`);
+        throw new Error(`[${code}] The original conversation could not be resumed.`);
       }
       if (!projectionReady) applyProjection(started, started.virtualWorkspace ? started.mirrorRoot : undefined);
       opened = true;
@@ -1203,7 +1218,7 @@ async function prepareAndStartRemoteAgentSession(
       }
       for (const item of early.splice(0)) {
         if (item.type === 'event') controller?.onEvent(item.value, runId);
-        else controller?.onState(item.value as Record<string, unknown>);
+        else controller?.onState(item.value);
       }
       if (reconnect && expectedResume && isNativeSessionId(started.id) && started.id !== expectedResume && !resumeLost) {
         resumeLost = true;
@@ -1393,6 +1408,7 @@ async function prepareAndStartRemoteAgentSession(
       ...(attachments ? { acceptsAttachmentPreservation: true } : {}),
       ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
       virtualWorkspace: true,
+      acceptsWorkspaceNames: true,
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
       options: encodeStartOptions(startOptions, kind),
       workspace: {
@@ -1786,6 +1802,7 @@ async function prepareAndStartRemoteAgentSession(
         dispose: disposeLocal,
         log: deps.log,
       });
+      deps.registerActiveTurnCheck?.(controller.hasActiveTurn);
     });
   } catch (error) {
     await disposeLocal();

@@ -112,6 +112,7 @@ export interface RemoteAgentWireStartOptions {
   planMode?: boolean;
   displayReasoning?: string;
   resumeSessionId?: string;
+  requireNativeResume?: true;
   codexHistoryHasProductPrompt?: boolean;
   vendorOptions?: Record<string, unknown>;
   invalidResumeCallback?: boolean;
@@ -209,6 +210,7 @@ export interface RemoteAgentOpenPayload {
   imageDeliveryEpoch?: number;
   sessionId: string;
   virtualWorkspace?: boolean;
+  acceptsWorkspaceNames?: boolean;
   groupAssigned?: boolean;
   relay?: string;
   relayModelAccess?: boolean;
@@ -284,6 +286,9 @@ export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgent
     }
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
+  if (wire.resumeSessionId && kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND && opts.vendorOptions?._cindyRequireNativeResume === true) {
+    wire.requireNativeResume = true;
+  }
   if (opts.onInvalidResumeSession) wire.invalidResumeCallback = true;
   const reservePercent = sanitizeModelGroupReservePercent(opts.subscriptionReservePercent);
   if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
@@ -321,6 +326,7 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     }
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
+  if (wire.resumeSessionId && value.requireNativeResume === true) wire.requireNativeResume = true;
   if (value.invalidResumeCallback === true) wire.invalidResumeCallback = true;
   const reservePercent = sanitizeModelGroupReservePercent(value.subscriptionReservePercent);
   if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
@@ -383,6 +389,7 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
     ...(typeof value.imageDeliveryEpoch === 'number' && Number.isSafeInteger(value.imageDeliveryEpoch) && value.imageDeliveryEpoch >= 0
       ? { imageDeliveryEpoch: value.imageDeliveryEpoch } : {}),
     ...(value.virtualWorkspace === true ? { virtualWorkspace: true } : {}),
+    ...(value.acceptsWorkspaceNames === true ? { acceptsWorkspaceNames: true } : {}),
     ...(value.groupAssigned === true ? { groupAssigned: true } : {}),
     ...(typeof value.relay === 'string' && REMOTE_AGENT_RELAY_KEY_PATTERN.test(value.relay) ? { relay: value.relay } : {}),
     ...(value.relayModelAccess === true ? { relayModelAccess: true } : {}),

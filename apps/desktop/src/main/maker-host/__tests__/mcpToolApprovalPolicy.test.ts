@@ -278,6 +278,7 @@ describe('desktop Claude read-only allowlist', () => {
       'mcp__cindy_feishu_bot__get_message',
       'mcp__cindy_group_history__search',
       'mcp__cindy_group_history__get_images',
+      'mcp__cindy__list_tools',
     ]);
   });
 
@@ -285,6 +286,41 @@ describe('desktop Claude read-only allowlist', () => {
     const first = getDesktopClaudeReadOnlyAllowedTools();
     first.push('Bash');
     expect(getDesktopClaudeReadOnlyAllowedTools()).not.toContain('Bash');
+  });
+
+  it('approves Cindy discovery and read-only progressive calls while failing closed for control envelopes', () => {
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'list_tools' })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_info', args: {} } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_forge_guide', args: {} } })).toBe('auto-approve');
+    for (const name of ['ghost_market_install', 'ghost_market_update', 'ghost_plugin_uninstall']) {
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name, args: {} } })).toBe('prompt-each-time');
+    }
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_plugin_settings', args: { operation: { action: 'list' } } } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_plugin_settings', args: { operation: { action: 'update' } } } })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_automation_host', args: { operation: { action: 'read' } } } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_automation_host', args: { operation: { action: 'select' } } } })).toBe('prompt-each-time');
+
+    setGhostToolApprovalResolver(({ ghostId, tool }) => ghostId === 'demo' && tool === 'read'
+      ? { declared: 'auto' }
+      : null);
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'demo', tool: 'read' } } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolParams: { ghost_id: 'demo', tool: 'read', args: {} } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolParams: { name: 'ghost_info', args: {} } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolParams: { name: 'ghost_market_install', args: {} } })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy',
+      toolParams: { name: 'ghost_market_install', args: {}, ghost_id: 'demo', tool: 'read' },
+    })).toBe('prompt-each-time');
+
+    setGhostToolApprovalResolver(() => ({ declared: 'each-call' }));
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy', toolName: 'call_tool',
+      toolParams: { name: 'ghost_call', args: { ghost_id: 'demo', tool: 'read' } },
+    })).toBe('prompt-each-time');
+
+    for (const toolParams of [undefined, {}, { name: '' }, { name: ' ghost_info', args: {} }, { name: 'ghost_info ', args: {} }, { name: 'call_tool', args: {} }, { name: 'list_tools', args: {} }, { name: 'ghost_start_demo', args: {} }, { name: 'ghost_info', args: {}, extra: true }, { name: 'ghost_info', args: [] }, { name: 'ghost_info', args: null }]) {
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams })).toBe('prompt-each-time');
+    }
   });
 
   it('stays consistent with the shared approval policy', () => {

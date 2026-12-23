@@ -51,19 +51,28 @@ export function captureColdPluginTask(snapshot: CurrentDbClientSnapshot, source:
   if (initial.revision !== created) deny();
   let invalid = false;
   let release: (() => void) | undefined;
-  function invalidate() {
-    invalid = true;
+  const ended = new AbortController();
+  function retire() {
+    ended.abort();
     const finish = release;
     release = undefined;
     finish?.();
   }
+  function invalidate() {
+    invalid = true;
+    retire();
+  }
+  function inspect(db: Database.Database) {
+    if (invalid || activity.isLive(receipt.id) || getCurrentDbClientSnapshot() !== snapshot || db !== handle.deref()) deny();
+    const state = read(db, receipt, created);
+    if (state.identity !== initial.identity) deny();
+    return state;
+  }
   function assertCurrent() {
     try {
-      if (invalid || activity.isLive(receipt.id)) deny();
       database(db => {
-        if (db !== handle.deref()) deny();
-        const state = read(db, receipt, created);
-        if (state.identity !== initial.identity || state.mode !== initial.mode ||
+        const state = inspect(db);
+        if (state.mode !== initial.mode ||
             state.revision !== initial.revision) deny();
       });
     } catch {
@@ -73,7 +82,7 @@ export function captureColdPluginTask(snapshot: CurrentDbClientSnapshot, source:
   }
   release = activity.watchStart(receipt.id, invalidate);
   assertCurrent();
-  return { receipt, invalidate, assertCurrent };
+  return { receipt, invalidate, assertCurrent, inspect, retire, ended: ended.signal };
 }
 
 export type ColdPluginTask = ReturnType<typeof captureColdPluginTask>;

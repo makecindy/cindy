@@ -781,7 +781,9 @@
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
         "teammates": "伙伴的任务",
-        "im": "IM 任务"
+        "im": "IM 任务",
+        "taskSuggestions": "任务推荐",
+        "inboxClearedHint": "收件箱清空提示"
       },
       "taskInfoSection": {
         "identity": "任务标识",
@@ -854,6 +856,7 @@
     },
     "viewAllConversations": "查看全部 {{count}} 个任务",
     "viewAllRuns": "查看全部 {{count}} 次运行",
+    "viewAllRunsEntry": "查看全部运行",
     "preview": {
       "needAttention": "{{count}} 个需关注",
       "waiting": "等待处理 {{count}} 个",
@@ -1148,6 +1151,7 @@
     "artifacts": "成果",
     "direct": "伙伴往来",
     "settings": "模型与权限",
+    "confirmToggleOff": "关闭",
     "search": "搜索消息",
     "models": "模型候选链",
     "permissions": "操作权限",

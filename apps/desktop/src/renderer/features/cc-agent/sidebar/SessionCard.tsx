@@ -97,6 +97,7 @@ import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
 import { useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
 import {
   isSessionAutoContinueWaiting,
+  isSidebarRightStatusUnreadOrBusy,
   projectSidebarSessionActivity,
   resolveSessionRowRightStatus,
 } from './sidebarRightStatus';
@@ -285,6 +286,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     hasQueuedInput,
     isSessionAutoContinueWaiting(session),
   );
+  const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
   const isPinned = session.pinnedAt != null;
   const isEmpty = isEmptyDraftSession(session);
   const activityIso = inboxMode && session.status === 'archived'
@@ -992,6 +994,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                     title={displayTitle}
                     className={cn(
                       'text-sm font-medium leading-[1.3]',
+                      emphasizeTitle && 'font-semibold',
                       isActive ? 'text-sidebar-item-active-foreground' : 'text-foreground',
                     )}
                   >
@@ -1396,12 +1399,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             openInNewWindowShortcut={t(getSidebarNewWindowShortcutKey())}
             showActiveTaskShortcuts={isActive}
             archiveShortcutEnabled={!inboxMode}
-            hasUnreadOrBusyState={
-              rightStatusKind === 'done' ||
-              rightStatusKind === 'awaiting' ||
-              rightStatusKind === 'error' ||
-              rightStatusKind === 'running'
-            }
+            hasUnreadOrBusyState={emphasizeTitle}
             move={moveToProjectSubmenu} tags={renderTagMenu} copy={renderCopySessionIdSubmenu} exportShare={exportShareMenuItem}
           />
         </DropdownMenu>

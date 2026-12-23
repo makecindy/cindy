@@ -237,6 +237,8 @@
     "statusStopped": "Stopped",
     "toolUseCount": "{{n}} tool calls",
     "subagentTaskTitle": "Subagent task",
+    "subagentRequestedCount_one": "{{count}} item requested",
+    "subagentRequestedCount_other": "{{count}} items requested",
     "subagentStarted": "Subagent {{name}} started",
     "recentTool": "Latest tool: {{name}}",
     "outputFile": "Output: {{file}}",
@@ -417,6 +419,8 @@
     "piImageInputUnsupported": "Image input is not enabled for the current Pi model. Switch to a model that supports images. For a custom model, enable “Supports image input” in provider settings, then start a new Pi session.",
     "modelImageInputUnsupported": "Image input is not enabled for the current model. Switch to a model that supports images, or enable “Supports image input” in model settings and retry.",
     "codexResumeNotReady": "Codex can't resume this session right now. Try again in a little while.",
+    "targetModelWindowUnverified": "The target model’s context window can’t be verified right now, so the model wasn’t switched. Choose an available model from the model list, then resume sending the queue.",
+    "acpModelNotOffered": "The plugin engine didn’t offer the selected model. The session owner can try choosing another model next to the message box, then retry. If no models are available, check the engine’s connection.",
     "credentialSwitchWait": "Waiting for another Codex session to finish; it will send automatically once done",
     "aborting": "Stopping; queued messages will stay here",
     "paused": "Queue paused; queued messages won't send automatically",
@@ -466,11 +470,11 @@
   },
   "systemCard": {
     "pluginModelRoute": {
-      "routed": "{{plugin}} chose {{model}} for this session",
+      "routed": "{{plugin}} chose {{model}}",
       "kept": {
-        "no-opinion": "{{plugin}} kept your choice for this session: {{model}}",
-        "failed": "{{plugin}} didn’t answer in time, so this session uses {{model}}",
-        "unavailable-route": "{{plugin}} chose a model you can’t use, so this session uses {{model}}"
+        "no-opinion": "{{plugin}} kept {{model}}",
+        "failed": "{{plugin}} didn’t reply in time; using {{model}}",
+        "unavailable-route": "{{plugin}} chose an unavailable model; using {{model}}"
       }
     },
     "contextRebuild": {

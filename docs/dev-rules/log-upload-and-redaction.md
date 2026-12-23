@@ -25,15 +25,51 @@
 | --- | --- |
 | `JS_STALL_SEVERE` | 前台每秒检查一次，超期至少 5 秒，过滤疑似挂起和时钟偏差 |
 | `JS_STALL_BURST` | 同一段前台活动中，60 秒内 3 次超期至少 1 秒且低于严重阈值，间隔至少 2 分钟再报 |
-| `MOBILE_HEAP_HIGH` | 前台每 30 秒最多采一次，连续两次 JS 已分配量达到 1 GiB 或单次达到 1.5 GiB，间隔至少 5 分钟再报。消息缓存为估算量，不能据此断言泄漏 |
-| `MOBILE_RECOVERY_SLOW` | 页面获得焦点且在前台的累计同步等待达到 10 秒，仍在等待时也记录 |
+| `MOBILE_HEAP_HIGH` | 前台每 30 秒最多采一次，连续两次 JS 已分配量达到 1 GiB 或单次达到 1.5 GiB，间隔至少 5 分钟再报。消息缓存为估算量，不能据此断言泄漏。计数都在释放缓存前取 |
+| `MOBILE_HEAP_GROWTH` | 同一段前台活动中，每 5 分钟取一次 JS 已分配量的最低值，比此前的最低值高出至少 400 MiB 且自身达到 700 MiB 时记录，每次 App 运行最多一条。`heapMiBTotal` 是这个最低值，不是当时的读数。`openedTaskCount` 是本段前台新打开的不同任务数。两个阈值没有线上分布数据，先按保守值设定 |
+| `MOBILE_RECOVERY_SLOW` | 页面获得焦点且在前台的累计同步等待达到 10 秒，仍在等待时也记录。`action` 是达到 10 秒时所在的阶段：`connect` 等连接（含电脑离线）、`subscribe` 等订阅确认、`content` 等首屏内容、`settle` 内容已就绪但已读确认等收尾未完成。`connectMs`、`subscribeMs`、`contentMs` 是前三个阶段各自的用时 |
 | `MOBILE_LINK_TIMEOUT` | 请求超时且等待至少 10 秒或设备已被判定为无响应，剔除跨前后台、网络状态切换和已撤权请求 |
+| `MOBILE_HISTORY_FALLBACK` | 页面正在用的历史窗口已有内容，因电脑端拒绝历史接口而整窗丢弃。`action` 为 `unsupported_capability`、`channel_not_allowed` 或 `not_registered`，`previousItemCount` 是丢弃前的条数 |
+| `MOBILE_HISTORY_CLEARED` | 同一任务在前台可见时，消息列表由有内容变空并持续 3 秒。用户清空、回退、删除、归档，以及换任务、换账号、关闭页面和切后台都不记录。被设置等其他页面盖住期间变空的，回到任务页后仍空满 3 秒才记录。`action` 是 3 秒后的列表状态：`loading` 仍在读取、`failed` 读取出错、`unavailable` 电脑端没有历史接口、`stale` 只有过期快照、`empty` 最新结果为空 |
+| `MOBILE_VOICE_CALL_DROPPED` | 语音通话在接通前或通话中因错误结束。用户挂断、切后台、缺少麦克风权限和已暂停的通话不记录。`action` 是错误码，`phase` 是中断时的阶段，正在重连时为 `reconnecting`，`durationMs` 从发起通话算起 |
+| `MOBILE_VOICE_INPUT_FAILED` | 语音输入启动失败、采集中断或识别失败。缺少权限和取消不记录。`action` 是受控原因，`phase` 为 `microphone`、`asr` 或 `recognition` |
+| `MOBILE_VOICE_RESULT_LOST` | 已录到声音却没有文字写入，字段与上一条相同，`empty_transcript` 表示识别正常结束但没有文字。同一次语音输入失败只记这两条中的一条 |
 | `MOBILE_VIDEO_START_SLOW` | 前台可见的本地转发视频请求自动播放 10 秒后仍在起点加载，首帧和开始播放分开计量 |
 
+卡顿和内存事件附带记录当时的运行状态，用来区分是谁占着内存：
+
+- 卡顿和内存事件都带：`heapSizeMiBTotal` 是 JS 堆已向系统申请的容量，`externalMiBTotal` 是堆外由 JS 对象持有的内存，`historyConsumerCount` 是正在使用历史窗口的任务页数，`storeSubscriberCount` 是任务数据的订阅数。
+- 卡顿事件另带：`heapMiBTotal` 是 JS 已分配量，`gcCount` 是启动以来的回收次数，`mountedWebViewCount` 是消息里的网页视图数。
+- 内存事件另带：`historyMessageCount` 是所有历史窗口和展开详情里保留的消息条数，`detachedCount` 是没有页面在用的历史窗口数。
+
 新增事件沿用原有开关、同意状态、账号隔离、脱敏及重试机制。同一错误码每分钟最多记录一次。事件只带受控码、固定说明和数值或状态摘要，排查时不补传聊天正文、设备名、文件名和媒体地址。
+
+### 排查 Android 进程退出
+
+在 `cindy-diag-event` 查 `NATIVE_*`，解析 `msg`。同一退出用 `meta.code` 关联手动 `cindy-client-log` 里的 `exitId`。这是单次退出标识，不能据此识别反馈人。用事件 `ts` 判断退出时间，上传批次、客户端会话和版本可能来自后一次启动。
+
+- `meta.reason/status` 记录退出原因和系统状态，`signaled` 且状态为 9 表示 SIGKILL。单凭信号不能推断谁终止了进程。`foreground` 由系统进程重要性推断，`sizeBucket` 优先取 PSS，缺失时取 RSS。
+- `meta.kind` 区分 `java_frames`、`anr_frames`、`native_tokens` 和 `unavailable`。查看 `stack` 中的类、方法、行号或信号、库、符号。原生符号仅为线索，没有调用顺序保证。`_truncated` 表示上传投影已截断，最多 16 行、1200 字符。缺少栈不能排除崩溃。
+- `meta.action` 如 `active>background|home>session|heap=high|age=4s`，依次为最近三次应用状态、四个页面类别、Java 堆已用占上限比例和样本距退出秒数。内存分档 low、mid、high、critical 的下界分别为 0%、50%、75%、90%。状态和页面各自按时间排序，不能逐项配对。缺少字段表示无可用样本，不能用重启后的页面补齐。若墙钟回拨或时间无效，无法确定的年龄标为 age=u，无法确认的 start 或 sample 分别标 u；仍保留同一进程摘要中可验证的版本、OTA、现场和资源线索。
+- 自动诊断与隐私同意均开启后采样。前台每 30 秒刷新，页面变化合并到至少 5 秒一次，状态变化至少间隔 1 秒，后台停止周期采样，实际工作触发的刷新至少间隔 10 秒。Android 11 起通过系统进程摘要关联，Java 未捕获异常另随本进程待处理记录保存。系统查询与本地历史分别最多 24 条，本地保留 7 天，系统实际返回可能更少。
+
+- `meta.component` 是退出进程的版本、build、OTA UUID（去掉短横线）或 embedded，附带进程启动估算时间 start、现场采样时间 sample、首份摘要生成时间 summary。事件 ts 是退出时间，reportMs 是本轮编码尝试时间，均为 Unix 毫秒。unknown、u 或字段缺失表示不可用。批次版本是补报上下文，不能回填退出版本。自动结构化事件沿用入队 11 项、发送 12 项的元数据预算。优先保留退出标识、版本、异常类、原因、状态、现场及证据分类。发送时保留本次 reportMs 和已有 repeatCount，满额时先省略 source，再省略 sizeBucket，手动诊断日志仍可查看这两项。
+- `meta.phase` 为资源线索。cpu 的两项是同进程 CPU 时间增量和对应的单调观测时长，bg 是采样时已连续观察到的后台时长。svc 是本进程聊天、后台工作、上传服务的观察结果，link 是设备连接状态。win 是 JS 工作窗口时长。q 给出采样开启后观察到的 HistoryDiskStore 未完成写请求数和窗口峰值，rc 是中继重连成功数，retry 是连接失败并返回正重试间隔的次数。io 是已完成的缓存文件写入和替换的最大观测耗时，to 仅计明确的超时错误，没有完成写入时两者都未知。不能依据资源超限原因或 PSS 推算 CPU。
+- 上述资源数值取分桶下界。时长桶（毫秒）为 0、1、10、100、1000、5000、15000、60000、300000、1800000，计数桶为 0、1、2、4、8、16、32、64、128、256。窗口不等长，不用两个下界计算精确占用率。
+- `meta.stage` 只随系统 ANR 记录。trace 区分 available、missing、failed、truncated（原始读取上限 192 KiB）。timeout 来自系统描述前缀，wait 来自主线程明确等待线索。只有同一进程段明确指向的持锁线程才标 owner=matched，并以 `owner: at` 区分其栈帧。系统有 trace 也可能提取不到安全帧。旧记录缺少可信标志时不解析原文，JS 卡顿不作为 ANR。
+- 手动诊断日志对应字段为 origin、summaryMs、work、anr、scene 和 trace。原始系统描述和 trace 不上传。自动上传还会过滤线程名和源文件名，读取旧记录和跨账号切换时重新检查授权与记录归属。
 
 ## 手机诊断日志
 
 - 日志后台只接收白名单投影，上传不得读取详细 Debug 文件。发送给电脑任务属于用户主动导出，不是日志后台的另一条通道。
 - `request_phone_diagnostic_logs` 只在本机当前任务请求：目标限声明 `phone-diagnostics-v1`、发来当前消息且正在查看该任务的同账号手机；共享任务访客、受限控制端、远程任务与插件不支持。工具立即返回，不等待上传；只有用户每次在手机卡片上点「上传」才发送，拒绝、掉线或旧版本不发送。
 - 只打包用户所选时间段内 `cindy-debug/` 中已落盘且经 `mobileDebugRecord.ts` 脱敏的完整记录，不读其他文件。压缩包作为普通附件发回该任务，优先直连，否则用普通附件云中转，不进日志后台；到达后供该任务的 Agent 和模型读取。缓存压缩包发送结束即删，冷启动清理残留。改变触发条件、接收方、读取范围或传输路线须经维护者确认。
+
+### 排查 iOS 长按语音浮层提前消失
+
+在手机诊断附件的 `voice` 记录里，按 `holdId` 串起同一次长按。先看 `hold-to-talk started` 的 `nativeDiagnostics`。新原生包已接入监听时是 `active`，未监听是 `inactive`，旧包可能显示 `unsupported` 或缺少字段。没有这条开始记录时也可以单独查 `hold-to-talk native interruption`，它不依赖输入框的回调。
+
+- `source` 区分触摸被取消（`touchCancelled`）、手势取消或失败（`gestureCancelled`、`gestureFailed`）、视图离窗或换窗（`windowDetached`、`windowChanged`）、离窗时抬手（`releaseWhileDetached`）、应用进入后台（`appBackground`）和系统音频中断（`audioInterruption`，有时带 `audioReason`）。
+- `touchElapsedMs` 从触摸开始算，`nativeElapsedMs` 从原生浮层启动算。浮层动作的 `elapsedMs` 从 JS 处理开始事件算。原生中断时的 `targetInWindow` 与 JS 观察到的 `targetDetached` 可能不同。
+- `overlay action` 中的 `interrupted` 最后可能得到 `cancelled`，与主动选择 `cancel` 分开统计。只有旧记录时无法反推原生中断来源。
+- 长按控件被移除后，模块仍按完整会话编号传递收尾动作，日志只保留短编号。若看到 `windowDetached` 和 `targetDetached=true`，检查已启动的采集是否有 `stop requested` 和最终结果。若只有 `start failed` 且阶段为 `microphone`，另查前一次结束提示音和本次音频会话激活，避免混作手势中断。

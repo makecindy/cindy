@@ -26,9 +26,10 @@ export function StartupLogSupport() {
     localDbGateStatus !== 'ready' ||
     brandStageMounted;
   const awaitingUserLogin = startSignals.loginPanelMounted && panelRevealed;
+  const awaitingUserDecision = localDbGateStatus === 'decision';
   const showingFullscreenRouteError =
     startupTarget === 'route-error' && !coverHeld && !brandStageMounted;
-  useStartupGateStallReport(visible && !awaitingUserLogin && !showingFullscreenRouteError, {
+  useStartupGateStallReport(visible && !awaitingUserLogin && !awaitingUserDecision && !showingFullscreenRouteError, {
     authInitializing: isInitializing,
     authMode: mode,
     authenticated: isAuthenticated,

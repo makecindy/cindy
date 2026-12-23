@@ -57,6 +57,7 @@ interface Started {
 
 function fakeAgentHost(name: string, started: Started[], options: {
   trust: (controller: string) => 'guest' | 'owner';
+  settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
   guestRelayCapable?: boolean;
   purge?: (hostSessionIds: readonly string[], nativeIds: readonly string[]) => Promise<void>;
   groupRelay?: RemoteAgentGroupRelayDeps;
@@ -82,6 +83,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
 }) {
   return createRemoteAgentHost({
     relaySwitchLog: options.relaySwitchLog,
+    settleContextWindowBudget: options.settleContextWindowBudget,
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
     forkHosted: async (_kind, opts) => ({ newSdkSessionId: `${opts.sourceSdkSessionId}-fork`, uuidMap: new Map([['old', 'new']]) }),
     prepareImageEvent: options.prepareImageEvent,
@@ -263,12 +265,14 @@ function setup(options: {
   miniCapable?: boolean;
   isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
-  mini?: { beforeStart?: (input: HostedStartInput) => Promise<void>; failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
+  mini?: { settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
+    beforeStart?: (input: HostedStartInput) => Promise<void>; failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'] };
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
   memberBinder?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
-  owner?: { isOwnerCurrent?: (owner: unknown) => boolean; failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
+  owner?: { settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
+    isOwnerCurrent?: (owner: unknown) => boolean; failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
     beforeStart?: (input: HostedStartInput) => Promise<void>;
     canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
@@ -392,7 +396,53 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
   return undefined;
 }
 
+function guestStartDeps(env: ReturnType<typeof setup>): StartRemoteAgentDeps {
+  return {
+    invoke: async args => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))),
+    rgPath: path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg'),
+    prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+    collectProjectFiles: async () => [],
+    isGitRepo: async () => false,
+    newId: runId,
+  };
+}
+
 describe('provider group relay for shared users', () => {
+  it.each(['direct', 'member'] as const)('delivers the requested task budget to the %s executor before applying its limit', async placement => {
+    const direct = placement === 'direct';
+    const settleOwner = vi.fn((_kind: string, _provider: string | null, _model: string, budget: number) =>
+      Math.min(budget, direct ? 536_000 : 272_000));
+    const settleMember = vi.fn((_kind: string, _provider: string | null, _model: string, budget: number) =>
+      Math.min(budget, 536_000));
+    const env = setup({
+      plans: [direct ? null : { kind: 'member', ...MEMBER_MINI }],
+      owner: { settleContextWindowBudget: settleOwner },
+      mini: { settleContextWindowBudget: settleMember },
+    });
+    try {
+      const handle = await startRemoteAgentSession('claude-code', {
+        sessionId: SESSION, workingDir: root, model: 'claude-opus', providerId: 'shared-provider', contextWindowBudget: 536_000,
+      }, guestStartDeps(env));
+      try {
+        const executor = direct ? env.ownerStarted : env.memberStarted.mini;
+        const providerId = direct ? 'shared-provider' : MEMBER_MINI.providerId;
+        const settle = direct ? settleOwner : settleMember;
+        expect(settle).toHaveBeenCalledWith('claude-code', providerId, 'claude-opus', 536_000);
+        expect(direct ? settleMember : settleOwner).not.toHaveBeenCalled();
+        expect(executor[0].input.options.contextWindowBudget).toBe(536_000);
+        await expect(handle.requiresModelSwitchRebuild!('claude-opus', { contextWindowBudget: 268_000 })).resolves.toBe(true);
+        expect(settle).toHaveBeenLastCalledWith('claude-code', providerId, 'claude-opus', 268_000);
+        await handle.setModel!('claude-sonnet', { providerId: 'shared-provider' });
+        expect(executor[0].modelChanges.at(-1)).toEqual(['claude-sonnet', { providerId, contextWindowBudget: 536_000 }]);
+      } finally {
+        await handle.close({ reason: 'navigation' });
+      }
+    } finally {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   it.each([
     { label: 'issues a credential', hasReplacement: true },
     { label: 'declines a credential', hasReplacement: false },
@@ -409,12 +459,7 @@ describe('provider group relay for shared users', () => {
     const switches = createProviderGroupGuestSwitch();
     const opts = { sessionId: SESSION, workingDir: root, model: 'claude-opus', providerId: 'shared-provider' };
     const deps: StartRemoteAgentDeps = {
-      invoke: async args => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))),
-      rgPath: path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg'),
-      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
-      collectProjectFiles: async () => [],
-      isGitRepo: async () => false,
-      newId: runId,
+      ...guestStartDeps(env),
       relaySwitchLog: (_message, row) => rows.push(row),
     };
     try {
@@ -2407,6 +2452,47 @@ describe('provider group relay for shared users', () => {
 });
 
 describe('provider group relay: starting, load and cleanup', () => {
+  it.each(['caps', 'open'])('rechecks the reserved member after %s before sending any task', async phase => {
+    let allowed = true;
+    const load = { setRunning: vi.fn(), release: vi.fn(), assertOpen: vi.fn(() => {
+      if (!allowed) throw new Error('revoked');
+    }) };
+    const env = setup({
+      plans: [{ kind: 'member', ...MEMBER_MINI, load }],
+      intercept: async (_, request, forward) => {
+        if (request.op === phase) allowed = false;
+        return forward();
+      },
+    });
+    try {
+      env.relay.noteStartFailure.mockReturnValue(false);
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION))).rejects.toThrow();
+      expect(load.assertOpen).toHaveBeenCalled();
+      expect(env.memberStarted.mini).toHaveLength(0);
+      expect(load.release).toHaveBeenCalled();
+    } finally {
+      for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
+    }
+  });
+
+  it('releases a replacement reservation when the owner retires during connect', async () => {
+    const load = { setRunning: vi.fn(), release: vi.fn() };
+    const env = setup({ miniCapable: false, plans: [
+      { kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_STUDIO, load },
+    ] });
+    const connect = env.relay.connect.getMockImplementation()!;
+    env.relay.connect.mockImplementation(device => {
+      if (device === 'studio') throw new Error('retired');
+      return connect(device);
+    });
+    try {
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION))).rejects.toThrow();
+      expect(load.release).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
+    }
+  });
+
   it('tries every computer in the group before giving up, however many there are', async () => {
     const unreachable = Array.from({ length: 9 }, (_, i): GroupRelayPlan => ({
       kind: 'member',

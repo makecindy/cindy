@@ -22,7 +22,10 @@ vi.mock('../../model-groups/store.js', () => ({
   readModelGroupsConfig: () => host.modelGroups(),
   readModelGroupsConfigForSelected: () => host.modelGroups(),
 }));
-vi.mock('../pluginEnginesIpc.js', () => ({ listPluginEngineViews: host.pluginEngines }));
+vi.mock('../pluginEnginesIpc.js', () => ({
+  listPluginEngineViews: () => [],
+  listPluginEngineViewsForAdmission: async () => host.pluginEngines(),
+}));
 vi.mock('../../remote-agent/controller/deviceCatalog.desktop.js', () => ({
   readRemoteProviderRoute: host.remote,
   readRemoteVisibleProviders: host.remoteProviders,
@@ -143,7 +146,9 @@ it('validates remote and shared plugin engine routes against the target device c
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] unavailable');
   });
   expect(await resolveAvailableTaskModels([shared, badEffort, missing])).toEqual([shared, null, null]);
-  expect(host.remotePlugin.mock.calls).toEqual([['share:friend'], ['other-device']]);
+  expect(host.remotePlugin.mock.calls).toEqual([
+    ['share:friend', { forAdmission: true }], ['other-device', { forAdmission: true }],
+  ]);
   expect(host.pluginEngines).not.toHaveBeenCalled();
 });
 

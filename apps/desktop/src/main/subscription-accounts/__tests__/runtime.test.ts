@@ -395,6 +395,7 @@ import {
   resetRoutedTaskSubscriptionAccount,
   validateRoutedSubscriptionAccount,
   acquireSubscriptionAccount,
+  codexSubscriptionAccountForHistoryHome,
   codexPoolResetAccountGone,
   codexResetProviderIdForAccount,
   hasUnavailableSubscriptionPoolAccount,
@@ -405,6 +406,7 @@ import {
   readSubscriptionPool,
   readSubscriptionUsage,
   refreshSubscriptionPool,
+  refreshCodexSourceModels,
   refreshSubscriptionPoolCodexModels,
   refreshSubscriptionPoolClaudeModels,
   readSubscriptionPoolClaudeModels,
@@ -453,6 +455,7 @@ import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel.js';
 import { clearSessionProvider, getSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
 import { setCustomProviderKeyReader } from '../../maker-host/provider-route.js';
 import { prepareSubscriptionAccountForSend } from '../prepareSend.js';
+import { createSubscriptionModelRediscovery } from '../../maker-ipc/providerModelRefreshCore.js';
 import { captureCodexSourceReselection, recordCodexSourceReselection } from '../codexSourceReselection.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
@@ -526,6 +529,9 @@ import { codexCapacityAccountKey, getSubscriptionCapacityStore } from '../../usa
 import { setAnthropicModelProbe, refreshAnthropicModelsFromProbe, syncAnthropicModelsWithClaudeLogin } from '../../maker-host/model-discovery/anthropic.js';
 import { createClaudeNativeCli } from '../../maker-host/claude-native-cli.js';
 import { CLAUDE_SETUP_TOKEN_337_SCREEN, CLAUDE_SETUP_TOKEN_FIXTURE_VALUE } from '../../maker-host/__tests__/claudeSetupToken337.fixture.js';
+import { POOL_PARITY_MODELS, POOL_PARITY_SCENARIOS, normalizePoolParityScheduling, poolParityAccountId, poolParityCooling,
+  poolParityIdentity, poolParityUsage, type PoolParityOutcome, type PoolParityScenario } from './poolSchedulingParity.js';
+import { POOL_PARITY_GOLDEN } from './poolSchedulingParityGolden.js';
 const account = (id: string) => ({ id, paused: false, limit: 1, weight: 1 });
 let generation = 0;
 beforeEach(() => {
@@ -2133,6 +2139,22 @@ it('finishes account removal when clearing its custom name fails', async () => {
 });
 
 describe('read-only subscription usage', () => {
+  it('keeps catalog, cooling and usage reads available while provider writes are frozen', async () => {
+    h.pools.anthropic = { strategy: 'rotate', accounts: [account('default')] };
+    h.pools.openai = { strategy: 'rotate', accounts: [account('default')] };
+    const { freezeDesktopProviders, runDesktopProviderWork } = await import('../../provider-group/writeBarrierCore.js');
+    const freeze = freezeDesktopProviders();
+    try {
+      expect(() => isSubscriptionPoolAccountCooling('anthropic', 'default')).not.toThrow();
+      expect(() => readSubscriptionPoolCodexModels('openai')).not.toThrow();
+      expect(() => readSubscriptionPoolClaudeModels('anthropic')).not.toThrow();
+      await expect(readSubscriptionPoolResetAt('anthropic', { agentKind: 'claude-code' })).resolves.toSatisfy(value => value === null || typeof value === 'number');
+      await expect(runDesktopProviderWork(async () => 'write')).rejects.toThrow(/Provider writer not drained/);
+    } finally {
+      freeze.resume();
+    }
+  });
+
   it.each(['anthropic', 'openai'] as const)('projects each %s account without native identity or secret fields', async provider => {
     h.pools[provider] = { strategy: 'rotate', accounts: [account('default'), account('second')] };
     h.read.mockImplementation(async (_kind: string, directory: string) => ({ authenticated: true,
@@ -2303,6 +2325,59 @@ it.each(['anthropic', 'openai'] as const)('moves the CLI-origin %s account witho
   h.bound = true;
   await runSubscriptionAccountCommand({ action: 'place', providerId: destination, accountId: 'default', target: provider });
   expect((await readSubscriptionPool(provider)).accounts.map(a => a.id)).toEqual(['default', 'second']);
+});
+
+it.each([
+  { provider: 'anthropic', shared: true },
+  { provider: 'openai', shared: true },
+  { provider: 'openai', shared: false },
+] as const)('moves the implicit $provider default before an account pool exists (shared=$shared)', async ({ provider, shared }) => {
+  h.pools = {};
+  h.shared = shared;
+  h.legacyRead.mockResolvedValue({ authenticated: true, identity: 'account' });
+  const send = vi.fn(async () => {});
+  const agent = withSubscriptionAccounts({ kind: provider === 'anthropic' ? 'claude-code' : 'codex',
+    startSession: async () => ({ id: 'implicit', send, close: async () => {} }) } as unknown as BaseAgent);
+  const live = await agent.startSession({ providerId: provider, sessionId: 'implicit' } as StartSessionOptions);
+  const before = await readSubscriptionPool(provider);
+  expect(before).toMatchObject({ configured: false, accounts: [{ id: 'default', status: 'ready' }] });
+  expect(h.pools).toEqual({});
+  await runSubscriptionAccountCommand({ action: 'place', providerId: provider, accountId: 'default', target: null });
+  const destination = h.placement[`${provider}:default`];
+  expect(destination).toMatch(new RegExp(`^${provider}-sub-`));
+  expect(h.pools[provider]?.legacyCodexDefault).toBe(shared ? undefined : true);
+  expect((await readSubscriptionPool(provider)).accounts).toEqual([]);
+  expect((await readSubscriptionPool(destination)).accounts).toMatchObject([
+    { id: 'default', status: 'ready', directory: before.accounts[0].directory },
+  ]);
+  const lease = await acquireSubscriptionAccount(destination, undefined, []);
+  expect(lease?.accountId).toBe('default');
+  lease!.release();
+  await live.send({ type: 'user', content: 'continue' });
+  expect(send).toHaveBeenCalledOnce();
+  await live.close();
+});
+
+it.each(['anthropic', 'openai'] as const)('keeps the implicit %s default in place when separating it fails', async provider => {
+  h.pools = {};
+  h.copyOverrides.mockImplementationOnce(() => { throw new Error('settings unavailable'); });
+  await expect(runSubscriptionAccountCommand({ action: 'place', providerId: provider, accountId: 'default', target: null }))
+    .rejects.toThrow('settings unavailable');
+  expect(h.placement[`${provider}:default`]).toBeUndefined();
+  expect((await readSubscriptionPool(provider)).accounts).toMatchObject([{ id: 'default', status: 'ready' }]);
+});
+
+it.each(['unbound', 'unknown-target', 'owner-change'] as const)('does not save an implicit default for an invalid move (%s)', async reason => {
+  h.pools = {};
+  if (reason === 'unbound') h.bound = false;
+  if (reason === 'owner-change') h.read.mockImplementation(async () => {
+    h.owner += '-next';
+    return { authenticated: true, identity: 'account' };
+  });
+  await expect(runSubscriptionAccountCommand({ action: 'place', providerId: 'anthropic', accountId: 'default',
+    target: reason === 'unknown-target' ? 'anthropic-sub-00000000' : null })).rejects.toThrow();
+  expect(h.pools).toEqual({});
+  expect(h.placement['anthropic:default']).toBeUndefined();
 });
 
 it.each(['anthropic', 'openai'] as const)('does not authorize a moved unbound %s CLI placeholder', async provider => {
@@ -3177,6 +3252,168 @@ describe('pooled Claude model discovery', () => {
 });
 
 describe('pooled Codex model discovery', () => {
+  describe('manual refresh of a Codex source holding moved accounts', () => {
+    const sub = 'openai-sub-12345678';
+    const legacyAccounts = { 'openai-old': 'imported', 'openai-two': 'two' };
+    const nativeOnly = { id: 'gpt-native' };
+    function setup(target: string, ids: string[], paused: string[] = []) {
+      h.pools.openai = { strategy: 'order', legacyCodexAccounts: legacyAccounts,
+        accounts: ids.map(id => ({ ...account(id), paused: paused.includes(id) })) };
+      if (target === sub) h.created[sub] = { kind: 'openai', name: 'Separate', account: 'default' };
+      for (const id of ids) h.placement[`openai:${id}`] = target;
+      h.importedRead.mockImplementation(async (id: string) => ({ authenticated: true, identity: `${id}@example.test` }));
+      h.rpc.mockResolvedValue({ data: [nativeOnly], nextCursor: null });
+      const native = vi.fn<BaseAgent['refreshLocalModels']>(async options => { options?.assertCurrent?.(); return true; });
+      const agent = withSubscriptionAccounts({ kind: 'codex', refreshLocalModels: native } as unknown as BaseAgent);
+      const refresh = (assertCurrent?: () => void) => refreshCodexSourceModels(
+        { providerId: target, credentialMode: 'oauth-bearer', ...(assertCurrent && { assertCurrent }) },
+        options => agent.refreshLocalModels(options));
+      return { native, agent, refresh, queried: () => native.mock.calls.map(([options]) => options?.providerId).sort(),
+        directories: () => h.rpc.mock.calls.map(([directory]) => directory) };
+    }
+
+    it.each([
+      ['separate source with a native account', sub, ['default', 'imported', 'two'], ['openai-old', 'openai-two'], ['openai/default']],
+      ['separate source with only legacy accounts', sub, ['imported', 'two'], ['openai-old', 'openai-two'], []],
+      ['original connection with other accounts', 'openai-old', ['default', 'imported', 'two'], ['openai-old', 'openai-two'], ['openai/default']],
+      ['original connection with only a native account', 'openai-old', ['default'], [], ['openai/default']],
+    ] as const)('queries every current account of a %s once', async (_name, target, ids, legacy, native) => {
+      const source = setup(target, [...ids]);
+      expect(await source.refresh()).toBe(true);
+      expect(source.queried()).toEqual(legacy);
+      expect(source.directories()).toEqual(native);
+      expect(h.bindings.size).toBe(0);
+    });
+
+    it('leaves an original connection without moved accounts on its existing path', async () => {
+      const source = setup('openai-old', ['imported']);
+      expect(await source.refresh()).toBe(true);
+      expect(source.native).toHaveBeenCalledExactlyOnceWith({ providerId: 'openai-old', credentialMode: 'oauth-bearer' });
+      expect(h.rpc).not.toHaveBeenCalled();
+    });
+
+    it('does not query accounts placed in another source', async () => {
+      const source = setup(sub, ['default', 'imported', 'two']);
+      h.placement['openai:two'] = 'openai-two';
+      expect(await source.refresh()).toBe(true);
+      expect(source.queried()).toEqual(['openai-old']);
+    });
+
+    it('skips paused and signed-out accounts and fails when no account was queried', async () => {
+      const source = setup(sub, ['default', 'imported', 'two'], ['default', 'two']);
+      expect(await source.refresh()).toBe(true);
+      expect(source.queried()).toEqual(['openai-old']);
+      expect(h.rpc).not.toHaveBeenCalled();
+      h.pools.openai!.accounts = h.pools.openai!.accounts.map(entry => ({ ...entry, paused: true }));
+      expect(await source.refresh()).toBe(false);
+      expect(source.native).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ['with an active moved account', ['default'], ['openai-old']],
+      ['with every account paused', ['default', 'imported'], []],
+    ] as const)('keeps querying a paused native account bound to a task %s', async (_name, paused, legacy) => {
+      const source = setup(sub, ['default', 'imported'], [...paused]);
+      h.bindings.set('task:bound', { providerId: 'openai', accountId: 'default', via: sub });
+      expect(await source.refresh()).toBe(true);
+      expect(source.directories()).toEqual(['openai/default']);
+      expect(source.queried()).toEqual(legacy);
+      expect(readSubscriptionPoolCodexModels(sub, { includeBoundAccounts: true })?.map(model => model.id)).toEqual(['gpt-native']);
+      expect(readSubscriptionPoolCodexModels(sub)).toEqual([]);
+      expect(h.pools.openai!.accounts.filter(entry => entry.paused).map(entry => entry.id)).toEqual(paused);
+    });
+
+    it('does not query bound paused accounts that are legacy, signed out, or placed in another source', async () => {
+      const source = setup(sub, ['default', 'imported', 'second'], ['default', 'imported', 'second']);
+      h.placement['openai:second'] = 'openai';
+      for (const id of ['default', 'imported', 'second']) h.bindings.set(`task:${id}`, { providerId: 'openai', accountId: id });
+      h.read.mockResolvedValue({ authenticated: false });
+      expect(await source.refresh()).toBe(false);
+      expect(source.native).not.toHaveBeenCalled();
+      expect(h.rpc).not.toHaveBeenCalled();
+    });
+
+    it('keeps querying a paused original connection without querying other paused accounts', async () => {
+      const source = setup('openai-old', ['default', 'imported', 'two'], ['default', 'imported', 'two']);
+      h.bindings.set('task:bound', { providerId: 'openai', accountId: 'default' });
+      expect(await source.refresh()).toBe(true);
+      expect(source.queried()).toEqual(['openai-old']);
+      expect(h.rpc).not.toHaveBeenCalled();
+      source.native.mockResolvedValue(false);
+      expect(await source.refresh()).toBe(false);
+    });
+
+    it('fails without a query when the only moved account is signed out', async () => {
+      const source = setup(sub, ['imported']);
+      h.importedRead.mockResolvedValue({ authenticated: false });
+      expect(await source.refresh()).toBe(false);
+      expect(source.native).not.toHaveBeenCalled();
+    });
+
+    it('reports a failed account after the remaining accounts finish', async () => {
+      const source = setup(sub, ['default', 'imported', 'two']);
+      source.native.mockImplementation(async options => options?.providerId !== 'openai-old');
+      expect(await source.refresh()).toBe(false);
+      expect(source.queried()).toEqual(['openai-old', 'openai-two']);
+      let finished = false;
+      source.native.mockImplementation(async options => {
+        if (options?.providerId === 'openai-old') throw new Error('synthetic read failure');
+        await new Promise(resolve => setTimeout(resolve, 5));
+        return finished = true;
+      });
+      await expect(source.refresh()).rejects.toThrow('synthetic read failure');
+      expect(finished).toBe(true);
+      source.native.mockResolvedValue(true);
+      h.rpc.mockRejectedValueOnce(new Error('native read failure'));
+      expect(await source.refresh()).toBe(false);
+      expect(await source.refresh()).toBe(true);
+    });
+
+    it.each(['moved', 'paused', 'owner', 'login', 'caller'] as const)('rejects results after the account changes: %s', async reason => {
+      const source = setup(sub, ['default', 'imported']);
+      let callerCurrent = true;
+      const published = vi.fn();
+      source.native.mockImplementation(async options => {
+        if (reason === 'moved') h.placement['openai:imported'] = 'openai-old';
+        if (reason === 'paused') h.pools.openai!.accounts = h.pools.openai!.accounts.map(entry => ({ ...entry, paused: true }));
+        if (reason === 'owner') h.owner += '-switched';
+        if (reason === 'caller') callerCurrent = false;
+        if (reason === 'login') {
+          h.importedRead.mockResolvedValue({ authenticated: true, identity: 'replacement@example.test' });
+          await refreshSubscriptionPool(sub, true);
+        }
+        options?.assertCurrent?.();
+        published();
+        return true;
+      });
+      await expect(source.refresh(() => { if (!callerCurrent) throw new Error('caller changed'); })).rejects.toThrow(/changed/);
+      expect(published).not.toHaveBeenCalled();
+    });
+
+    it('keeps concurrent refreshes of different sources separate and joins native reads of one source', async () => {
+      const source = setup(sub, ['default', 'imported', 'two']);
+      h.placement['openai:two'] = 'openai-two';
+      const other = refreshCodexSourceModels({ providerId: 'openai-two', credentialMode: 'oauth-bearer' },
+        options => source.agent.refreshLocalModels(options));
+      expect(await Promise.all([source.refresh(), source.refresh(), other])).toEqual([true, true, true]);
+      expect(source.queried()).toEqual(['openai-old', 'openai-old', 'openai-two']);
+      expect(source.directories()).toEqual(['openai/default']);
+    });
+
+    it('reaches moved accounts through provider rediscovery', async () => {
+      const source = setup(sub, ['default', 'imported']);
+      const rediscover = createSubscriptionModelRediscovery({
+        resolvePoolProvider: resolveSubscriptionPoolProvider, isCodexAccountProvider: () => false,
+        codexAccountState: () => ({ authenticated: true }), getScopeKey: () => h.owner,
+        refreshAgentLocalModels: (_agent, options) => refreshCodexSourceModels(options, next => source.agent.refreshLocalModels(next)),
+      });
+      await expect(rediscover(sub)).resolves.toBeNull();
+      expect(source.queried()).toEqual(['openai-old']);
+      source.native.mockResolvedValue(false);
+      await expect(rediscover(sub)).rejects.toThrow(/current snapshot/);
+    });
+  });
+
   it('manually refreshes a renamed independent source without using the disconnected default', async () => {
     const providerId = 'openai-sub-12345678';
     h.pools.openai = { strategy: 'expiring', disconnected: true, accounts: [account('default'), account('second')] };
@@ -8452,6 +8689,10 @@ describe('native account assignment on the executing computer', () => {
       const profiles: Array<string | undefined> = [];
       for (const sessionId of ['implicit-a', 'implicit-b']) {
         const handle = await agent.startSession({ ...options, sessionId });
+        if (kind === 'claude-code') {
+          expect(start.mock.calls.at(-1)![0].providerId).toBeUndefined();
+          expect(getSessionSubscriptionAccount(sessionId)?.contextProviderId).toBe('anthropic');
+        }
         profiles.push(start.mock.calls.at(-1)![0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir);
         await handle.close();
       }
@@ -8848,6 +9089,36 @@ describe('unbound Codex history account recovery', () => {
     };
     return { row, deps };
   }
+  it.each(['multiple', 'private', 'disconnected', 'mixed', 'moved'] as const)(
+    'does not infer an active default from Cindy history for a %s pool', mode => {
+      h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+      if (mode === 'multiple') h.pools.openai.accounts.push(account('second'));
+      if (mode === 'private') h.shared = false;
+      if (mode === 'disconnected') h.pools.openai.disconnected = true;
+      if (mode === 'mixed') h.apiMembers = [{ ...account('key'), connectionId: 'api', providerId: 'openai' }];
+      if (mode === 'moved') h.placement = { 'openai:default': 'other' };
+      expect(codexSubscriptionAccountForHistoryHome(h.codexHome, 'old-task')).toBeUndefined();
+    });
+  it('resumes unbound Cindy home history through the sole shared OpenAI profile', async () => {
+    const { row, deps } = fixture();
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    deps.resolveCodexHistoryHome.mockResolvedValue(h.codexHome);
+    const start = vi.fn(async (_opts: StartSessionOptions) => ({ id: 'legacy', close: async () => {} }));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent,
+      { getState: h.legacyRead, resolveCodexHistoryHome: deps.resolveCodexHistoryHome });
+    const handle = await agent.startSession({
+      sessionId: 'old-task', providerId: 'openai', model: row.model, resumeSessionId: 'legacy',
+    } as StartSessionOptions);
+    try {
+      const [options] = start.mock.calls[0];
+      expect(options.resumeSessionId).toBe('legacy');
+      expect(options[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/default');
+      expect(h.bindings.get('task:old-task')?.accountId).toBe('default');
+      expect(h.bindings.get('native:legacy')?.accountId).toBe('default');
+    } finally {
+      await handle.close();
+    }
+  });
   it.each(['removed', 'paused'] as const)('rebuilds Cindy home history when the system account is %s', async state => {
     const { row, deps } = fixture();
     deps.resolveCodexHistoryHome.mockResolvedValue(h.codexHome);
@@ -13168,5 +13439,63 @@ describe('subscription bindings at smart route source changes', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('pool scheduling and model availability parity with the shared Host core', () => {
+  async function runPoolParity(scenario: PoolParityScenario): Promise<PoolParityOutcome> {
+    const now = Date.now();
+    const byId = new Map(scenario.accounts.map(entry => [entry.id, entry]));
+    const entryOf = (directory: string) => byId.get(poolParityAccountId(directory));
+    h.pools = { [scenario.provider]: {
+      strategy: scenario.strategy ?? 'expiring',
+      accounts: scenario.accounts.map(entry => ({ ...account(entry.id), paused: entry.paused === true, limit: entry.limit ?? 1 })),
+      ...(scenario.disconnected ? { disconnected: true } : {}),
+    } };
+    h.bound = scenario.defaultUnbound !== true;
+    h.cooling = { [scenario.provider]: Object.fromEntries(scenario.accounts.flatMap(entry => {
+      const cooling = poolParityCooling(entry, now);
+      return cooling ? [[entry.id, cooling]] : [];
+    })) };
+    let switchPending = false;
+    h.read.mockImplementation(async (_kind: string, directory: string) => {
+      if (switchPending) {
+        switchPending = false;
+        h.owner += ':switched';
+      }
+      const entry = entryOf(directory);
+      if (!entry || entry.auth === 'unreadable') throw new Error('unavailable');
+      return { authenticated: entry.auth !== 'signed-out', identity: poolParityIdentity(entry) };
+    });
+    h.tokens.mockImplementation(async (directory: string) => {
+      const entry = entryOf(directory);
+      return { chatgptAccountId: entry ? poolParityIdentity(entry) : directory, canDispatch: () => true };
+    });
+    h.usage.mockImplementation(async (_kind: string, directory: string) =>
+      poolParityUsage(scenario.provider, entryOf(directory), now));
+    h.rpc.mockImplementation(async (directory: string, method: string) => method === 'model/list'
+      ? { data: (entryOf(directory)?.models ?? POOL_PARITY_MODELS).map(id => ({ id })), nextCursor: null } : undefined);
+    const held: Array<Awaited<ReturnType<typeof acquireSubscriptionAccount>>> = [];
+    for (const entry of scenario.accounts) {
+      for (let index = 0; index < (entry.running ?? 0); index++) {
+        held.push(await acquireSubscriptionAccount(scenario.provider, scenario.model, [], false, { accountId: entry.id }));
+      }
+    }
+    try {
+      switchPending = scenario.switchOwnerDuringRead === true;
+      const availability = await readSubscriptionPoolModelAvailability(scenario.provider, scenario.model).catch(() => null);
+      switchPending = scenario.switchOwnerDuringRead === true;
+      const scheduling = await readSubscriptionPoolScheduling(scenario.provider, scenario.model,
+        scenario.reservePercent ? { reservePercent: scenario.reservePercent } : {}).catch(() => null);
+      return { availability, scheduling: normalizePoolParityScheduling(scheduling) };
+    } finally {
+      for (const lease of held) lease?.release();
+    }
+  }
+
+  it.each(POOL_PARITY_SCENARIOS.map(scenario => [scenario.name, scenario] as const))('%s', async (name, scenario) => {
+    const outcome = await runPoolParity(scenario);
+    if (process.env.CINDY_POOL_PARITY_DUMP) console.log(`POOL_PARITY ${JSON.stringify([name, outcome])}`);
+    else expect(outcome).toEqual(POOL_PARITY_GOLDEN[name]);
   });
 });

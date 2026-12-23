@@ -1,3 +1,5 @@
+import { normalizeOllamaPullName } from '../shared/localModelRuntime.js';
+import { createMediaWindows } from './device-link/mediaWindowDrainCore.js';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent, WebContents, WebFrameMain } from 'electron';
 import type { HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
@@ -11,6 +13,7 @@ import {
   type CaptureTrafficWindowRole,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL } from '../shared/appearanceSettings.js';
+import { MARKET_INSTALL_PROGRESS_PUSH_CHANNEL } from '../../../../packages/maker-shared/src/hostMarketInstallProtocol.js';
 import { createIpcError } from '../shared/ipc-errors.js';
 import type { ModelPageConnection } from '../shared/officialModelPaging.js';
 import type { HostIpcOwnerView } from './host-ipc-proxy.js';
@@ -20,6 +23,7 @@ import { captureConsent, type ConsentChannel } from './privacyConsentCore.js';
 import { contributionHandoffMessage, type ContributionHandoffReceipt } from './plugin-contributions/contributionHandoffProofCore.js';
 
 const identity = generateKeyPairSync('ed25519');
+export const mediaWindows = createMediaWindows(identity.privateKey);
 export const nativeWindowPublicKey = identity.publicKey;
 export const nativeWindowPublicKeySpki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
 const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -84,6 +88,13 @@ export function createHostWindowRoles(source: WindowSource) {
   };
   const targets = new WeakMap<AbortSignal, Target>();
   const captureTargets = new WeakMap<AbortSignal, CaptureTarget>();
+  const documentSignals = new Map<string, AbortSignal>();
+  const trackDocument = (id: string, signal: AbortSignal) => {
+    documentSignals.set(id, signal);
+    signal.addEventListener('abort', () => {
+      if (documentSignals.get(id) === signal) documentSignals.delete(id);
+    }, { once: true });
+  };
   let main: Target | undefined;
   let ready: HostWallpaperStream | undefined;
   let generation = 0;
@@ -116,6 +127,7 @@ export function createHostWindowRoles(source: WindowSource) {
       main = target;
     }
     targets.set(signal, target);
+    trackDocument(doc.id, signal);
     signal.addEventListener('abort', () => {
       targets.delete(signal);
       if (main === target) main = undefined;
@@ -166,6 +178,7 @@ export function createHostWindowRoles(source: WindowSource) {
       revoke,
     };
     captureTargets.set(signal, target);
+    trackDocument(doc.id, signal);
     signal.addEventListener('abort', () => {
       captureTargets.delete(signal);
     }, { once: true });
@@ -274,11 +287,26 @@ export function createHostWindowRoles(source: WindowSource) {
       if (active.aborted || ready !== progress || !current()) expired();
       target.check();
     };
+    progress.subscribeMarketInstallProgress?.(documentId, active, (event, stamp) => {
+      check();
+      if (matchesHostIpcOwnerStamp(stamp, ownerStamp)) {
+        target.frame.send(MARKET_INSTALL_PROGRESS_PUSH_CHANNEL, event, ownerStamp);
+      }
+    });
+    mediaWindows.enroll({ frame: target.frame, documentId, instanceId, streamId, connectionGeneration,
+      owner: ownerStamp, signal: active, check });
     return {
       signal: active, senderId: target.senderId,
       metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,
         documentId, ownerStamp, proof },
       check,
+      signNativeOAuth(ticket: string, channel: string, request: string, step: string) {
+        check();
+        if (!/^maker:(claude|xai)-oauth:(login|cancel|logout)$/.test(channel)) expired();
+        const expires = Date.now() + 30_000;
+        const payload = JSON.stringify(['cindy-native-oauth', 1, ticket, channel, request, step, expires]);
+        return { request, step, expires, proof: sign(null, Buffer.from(payload), identity.privateKey).toString('base64url') };
+      },
       signRegionalControl(documentTicket: string, command: RegionalCommand) {
         check();
         if (generation !== connectionGeneration || stream.instance !== instanceId || stream.id !== streamId
@@ -309,6 +337,18 @@ export function createHostWindowRoles(source: WindowSource) {
       stop: () => lifetime.abort(),
       subscribe(channel: string, args: readonly unknown[]) {
         check();
+        const model = channel === 'maker:local-model:pull' ? 'pull' : channel === 'maker:local-model:install' ? 'install' : null;
+        if (model) {
+          if (!progress.models) expired();
+          const name = typeof args[0] === 'string' && normalizeOllamaPullName(args[0]);
+          const downloadId = randomUUID();
+          const unsubscribe = progress.models(documentId, downloadId, model, active, value => {
+            check();
+            if (model === 'pull' && value.name !== name) return;
+            target.frame.send(model === 'pull' ? 'maker:local-model:pull-progress' : 'maker:local-model:install-progress', value);
+          });
+          return { downloadId, unsubscribe };
+        }
         const kind = channel === 'appearance-settings:ensure-wallpaper-image' ? 'image'
           : channel === 'appearance-settings:ensure-wallpaper-video' ? 'video' : undefined;
         if (!kind) return;
@@ -335,6 +375,7 @@ export function createHostWindowRoles(source: WindowSource) {
       }, doc, target.role, channel, identity.privateKey);
     },
     capture, captureTrafficWindow, open, replaceMain() { main?.revoke(); },
+    documentSignal: (id: string) => documentSignals.get(id),
     ready(stream: HostWallpaperStream) {
       if (stream.signal.aborted || ready === stream) return;
       const challenge = stream.windowChallenge;

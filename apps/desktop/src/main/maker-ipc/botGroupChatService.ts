@@ -96,6 +96,7 @@ export interface BotGroupLaneTerminal {
   failureCode?: BotGroupRuntimeFailureCode;
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
   undispatched?: boolean;
+  workdirUnavailable?: boolean;
   imageBudgetRejected?: boolean;
 }
 
@@ -136,6 +137,7 @@ export interface BotGroupChatServiceDeps {
     message: string;
     persistedContent: string;
     autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
+    channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
     origin?: AgentInputQueuedMessage['origin'];
     clientId: string;
     attachments?: BotGroupAttachment[];
@@ -175,6 +177,7 @@ export interface BotGroupChatServiceDeps {
   onStepSettled?: (event: BotGroupStepSettledEvent, ownerScope?: DataOwnerBroadcastScope) => void;
   captureOwnerScope?: () => DataOwnerBroadcastScope;
   isOwnerScopeCurrent?: (scope: DataOwnerBroadcastScope) => boolean;
+  ownerLifetime?: () => number;
   onChanged?: (payload: BotGroupChangedPayload, ownerScope?: DataOwnerBroadcastScope) => void;
   onChatMessageNotification?: (payload: import('./chatMessageNotifications.js').ChatMessageNotification, current: () => boolean) => void;
   onChatGroupAttention?: (groupId: string, input: import('../agent-island/groupChat.js').AgentIslandGroupChatInput | null, current: () => boolean) => void;
@@ -1149,7 +1152,8 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
         },
       });
     } catch (error) {
-      dispatched = { ok: false, errorCode: 'DISPATCH_FAILED', message: error instanceof Error ? error.message : String(error) };
+      dispatched = { ok: false, errorCode: 'DISPATCH_FAILED',
+        message: error instanceof Error ? error.message : String(error) };
     }
     readyToAbort.resolve(dispatched.ok);
     const hasTerminal = waiter.accepted && (waiter.state === 'settled' || waiter.state === 'settling');
@@ -1159,8 +1163,8 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       if (waiter.state === 'active' || waiter.state === 'settling') waiter.state = 'cancelled';
       if (turn.isCancelled()) return { kind: 'cancelled' };
       deps.log?.warn('Bot group turn was not accepted', { groupId: turn.groupId, errorCode: dispatched.errorCode });
-      return { kind: 'failed', notice: dispatched.errorCode === 'BOT_GROUP_WORKDIR_UNAVAILABLE' ? 'workdir-unavailable' : 'member-failed',
-        ...(dispatched.errorCode !== 'BOT_GROUP_WORKDIR_UNAVAILABLE' ? { failureCode: botGroupRuntimeFailureCode({ code: dispatched.errorCode, message: dispatched.message }) } : {}) };
+      return { kind: 'failed', notice: 'member-failed',
+        failureCode: botGroupRuntimeFailureCode({ code: dispatched.errorCode, message: dispatched.message }) };
     }
     if (turn.isCancelled()) {
       cancelWaiter(turn.sessionId, waiter, false);
@@ -1820,6 +1824,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     };
     if (terminal.outcome === 'error') {
       if (terminal.undispatched) await deps.abortLane(terminal.sessionId).catch(() => undefined);
+      if (terminal.workdirUnavailable) return deliver({ kind: 'failed', notice: 'workdir-unavailable' });
       return deliver({ kind: 'failed', notice: 'member-failed', failureCode: terminal.failureCode ?? 'RUNTIME_ERROR' });
     }
     let text = terminal.resultText;

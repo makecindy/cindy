@@ -1,10 +1,11 @@
 import { prNumberLabel } from '@cindy/maker-shared';
 import { prStatusQuery } from '@cindy/maker-shared';
 import { formatLocalizedSeconds } from './sessionDurationFormat';
+import { nextDurationTickDelayMs } from './companionTaskDuration';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
-import { Component, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, Component, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useGuardedPush } from '@/utils/useGuardedPush';
-import { Animated, Easing, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, AppState, Easing, Linking, Pressable, StyleSheet, View } from 'react-native';
 import {
   CircleAlert,
   CircleCheck,
@@ -23,6 +24,7 @@ import {
   type PrStatusResult,
 } from '@cindy/maker-shared';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import type { BotDelegationListResult, BotDelegationStatus } from '@cindy/maker-shared/botDelegation';
 import type { BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import type { BotDirectMessageMeta } from '@cindy/maker-shared/botDirectMessage';
@@ -202,34 +204,14 @@ export function CompanionTaskCard({
   const title = task.session?.title || row?.title || meta.objective.trim().split('\n')[0] || t('devices.companions.backgroundTask');
   const [actionFailed, setActionFailed] = useState(false);
   const [showPrs, setShowPrs] = useState(false);
-  const [now, setNow] = useState(Date.now);
   const ticking = Boolean(row) && !rowEnded && status === 'running';
-  useEffect(() => {
-    if (!ticking) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [ticking]);
-  const seconds = row && (ticking || rowEnded)
-    ? Math.max(
-        0,
-        Math.floor(((ticking ? now : (row.completedAt ?? row.updatedAt)) - row.createdAt) / 1000),
-      )
+  const seconds = row && rowEnded
+    ? Math.max(0, Math.floor(((row.completedAt ?? row.updatedAt) - row.createdAt) / 1000))
     : null;
-  const duration =
-    seconds === null || !Number.isFinite(seconds)
-      ? null
-      : seconds < 60
-        ? t('devices.companions.duration.seconds', { n: seconds })
-        : seconds < 3600
-          ? t('devices.companions.duration.minutes', {
-              n: Math.floor(seconds / 60),
-            })
-          : seconds >= 86_400
-            ? formatLocalizedSeconds(seconds)
-            : t('devices.companions.duration.hoursMinutes', {
-                h: Math.floor(seconds / 3600),
-                m: Math.floor(seconds / 60) % 60,
-              });
+  const duration = seconds === null || !Number.isFinite(seconds) ? null : taskDurationText(t, seconds);
+  const runningDuration = ticking && row
+    ? <RunningDuration key={row.createdAt} createdAt={row.createdAt} />
+    : null;
   const associated = useRemoteCompanionQuery<SessionPrRef[]>(
     deviceId,
     'git-context:pr-refs:list',
@@ -310,6 +292,7 @@ export function CompanionTaskCard({
         <View style={styles.metadata}>
           <TaskStatusMark status={status} />
           <Text style={styles.note}>{t(`devices.companions.status.${status}`)}</Text>
+          {runningDuration}
           {facts.map((part) => <Text key={part} numberOfLines={1} style={styles.note}>{`· ${part}`}</Text>)}
         </View>
       </Pressable>
@@ -394,6 +377,54 @@ export function CompanionTaskCard({
     </View>
   );
 }
+
+function taskDurationText(t: TFunction, seconds: number): string {
+  return seconds < 60
+    ? t('devices.companions.duration.seconds', { n: seconds })
+    : seconds < 3600
+      ? t('devices.companions.duration.minutes', { n: Math.floor(seconds / 60) })
+      : seconds >= 86_400
+        ? formatLocalizedSeconds(seconds)
+        : t('devices.companions.duration.hoursMinutes', {
+            h: Math.floor(seconds / 3600),
+            m: Math.floor(seconds / 60) % 60,
+          });
+}
+
+const RunningDuration = memo(function RunningDuration({ createdAt }: { createdAt: number }) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      const elapsedMs = Date.now() - createdAt;
+      if (!Number.isFinite(elapsedMs) || AppState.currentState !== 'active') return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        setNow(Date.now());
+        schedule();
+      }, nextDurationTickDelayMs(Math.max(0, elapsedMs)));
+    };
+    schedule();
+    const subscription = AppState.addEventListener('change', () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (AppState.currentState === 'active') setNow(Date.now());
+      schedule();
+    });
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      subscription.remove();
+    };
+  }, [createdAt]);
+  const seconds = Math.max(0, Math.floor((now - createdAt) / 1000));
+  return Number.isFinite(seconds)
+    ? <Text numberOfLines={1} style={styles.note}>{`· ${taskDurationText(t, seconds)}`}</Text>
+    : null;
+});
 
 function TaskStatusMark({ status }: { status: string }) {
   const { colors } = useTheme();

@@ -1,3 +1,4 @@
+import { observeHistoryPending } from '../debug/androidCrashWork';
 import { utf8ByteLength } from './utf8ByteLength';
 
 export const HISTORY_DISK_BUDGET_BYTES = Infinity;
@@ -256,6 +257,9 @@ export class HistoryDiskStore {
     }).catch(() => undefined).finally(guard.leave);
   }
   read(key: string, current: () => boolean): Promise<string | null> {
+    return this.readWithFile(key, current).then(result => result?.text ?? null);
+  }
+  readWithFile(key: string, current: () => boolean): Promise<{ text: string; file: string } | null> {
     const guard = this.enterKey(key);
     return this.runAfterPendingWrite(key, async () => {
       await this.init();
@@ -268,14 +272,14 @@ export class HistoryDiskStore {
         delete this.entries![key];
         this.writtenDigests.delete(key);
         await this.persist();
-      } else {
-        if (!this.writtenDigests.has(key)) this.writtenDigests.set(key, this.tryDigest(text));
-        const now = Date.now();
-        const staleAccess = now - entry.accessed >= INDEX_ACCESS_FLUSH_INTERVAL_MS;
-        entry.accessed = now;
-        this.scheduleReadMaintenance(key, entry.file, text, Number.isFinite(this.budget) && staleAccess);
+        return null;
       }
-      return text;
+      if (!this.writtenDigests.has(key)) this.writtenDigests.set(key, this.tryDigest(text));
+      const now = Date.now();
+      const staleAccess = now - entry.accessed >= INDEX_ACCESS_FLUSH_INTERVAL_MS;
+      entry.accessed = now;
+      this.scheduleReadMaintenance(key, entry.file, text, Number.isFinite(this.budget) && staleAccess);
+      return { text, file: entry.file };
     }).catch(() => null).finally(guard.leave);
   }
   write(key: string, text: string, current: () => boolean): Promise<boolean> {
@@ -288,6 +292,7 @@ export class HistoryDiskStore {
     const guard = this.enterKey(key);
     const authorized = () => guard.isCurrent() && current();
     const previousWrite = this.pendingWrites.get(key);
+    const observed = observeHistoryPending();
     const result = (async () => {
       await previousWrite;
       if (!authorized()) return null;
@@ -300,6 +305,7 @@ export class HistoryDiskStore {
     })().catch(() => null).finally(() => {
       guard.leave();
       if (this.pendingWrites.get(key) === result) this.pendingWrites.delete(key);
+      observed?.();
     });
     this.pendingWrites.set(key, result);
     return result;

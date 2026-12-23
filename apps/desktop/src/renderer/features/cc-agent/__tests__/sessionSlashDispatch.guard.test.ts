@@ -83,6 +83,175 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
   return { create, send, release, environment, handleSend, bind };
 }
 
+function clearHarness(remoteDeviceId?: string) {
+  const h = harness('codex', remoteDeviceId);
+  const clearSession = vi.fn(async (_id: string) => {});
+  const executeDesktopCommand = vi.fn();
+  const accepted = vi.fn();
+  const env = h.environment;
+  const catalog = [{ kind: 'desktop', name: 'clear' }];
+  Object.assign(env, {
+    allCommandsRef: { current: catalog }, makerChatStore: { clearSession },
+    dataOwnerId: 'sender', dataOwnerGeneration: 1,
+    isDataOwnerGenerationCurrent: (owner: { dataOwnerId: string; generation: number }) =>
+      owner.dataOwnerId === 'sender' && owner.generation === 1,
+    getStickySessionDeviceId: () => remoteDeviceId,
+    dispatchDeferredUiAssignment: async () => {},
+  });
+  env.window.electronAPI.maker.executeDesktopCommand = executeDesktopCommand;
+  vi.stubGlobal('window', env.window);
+  const submit = (message = '/clear') => h.handleSend(message, 'chosen-model', 'medium', 'ask', [], [], { onDeferredAccepted: accepted });
+  return { ...h, submit, clearSession, executeDesktopCommand, accepted, catalog };
+}
+
+it.each(['stay', 'discovery', 'accepted'])('starts one clear on the submitting task (switch=%s)', async switchAt => {
+  const h = clearHarness();
+  h.environment.allCommandsRef.current = [];
+  h.environment.getHelpCommandsSnapshot = async () => {
+    if (switchAt === 'discovery') h.environment.sessionRef.current = { id: 'other' };
+    return h.catalog;
+  };
+  h.accepted.mockImplementation(() => {
+    expect(h.clearSession).toHaveBeenCalledWith('cold');
+    if (switchAt === 'accepted') h.environment.sessionRef.current = { id: 'other' };
+  });
+  await expect(h.submit()).resolves.toBe(true);
+  expect(h.accepted).toHaveBeenCalledOnce();
+  expect(h.clearSession).toHaveBeenCalledOnce();
+  expect(h.executeDesktopCommand).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it('handles a multiline /clear argument as part of the desktop command', async () => {
+  const h = clearHarness();
+  await expect(h.submit('/CLEAR\n\nNext draft')).resolves.toBe(true);
+  expect(h.clearSession).toHaveBeenCalledExactlyOnceWith('cold');
+  expect(h.accepted).toHaveBeenCalledOnce();
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it.each(['skill', 'desktop', 'unavailable'])('reports the dispatched kind of a refused /clear placeholder (%s)', async kind => {
+  const h = harness('pi');
+  const env = h.environment;
+  const placeholder = { kind: 'desktop', name: 'clear' };
+  const skill = { kind: 'agent-skill', source: 'skill', name: 'clear', scope: 'repo', runtimeStatus: 'loaded', runtimeCommandName: 'skill:clear' };
+  const clearSession = vi.fn().mockRejectedValue(new Error('unavailable'));
+  Object.assign(env, {
+    allCommandsRef: { current: [placeholder] }, makerChatStore: { clearSession },
+    loadAllCommands: async (...args: any[]) => {
+      if (kind === 'unavailable') return [{ ...skill, runtimeStatus: 'discovered', runtimeCommandName: undefined }];
+      args[2].onPiRuntimeStatus('loaded');
+      return [kind === 'skill' ? skill : placeholder];
+    },
+    dataOwnerId: 'sender', dataOwnerGeneration: 1,
+    isDataOwnerGenerationCurrent: () => true, getStickySessionDeviceId: () => undefined,
+  });
+  h.create.mockRejectedValue(new Error('runtime unavailable'));
+  const resolved = vi.fn();
+  const sent = h.handleSend('/clear old prompt', 'chosen-model', 'medium', 'ask', [], [], { onLocalClearResolved: resolved });
+  if (kind === 'unavailable') await expect(sent).rejects.toThrow('runtime unavailable');
+  else await expect(sent).resolves.toBe(false);
+  if (kind === 'unavailable') expect(resolved).not.toHaveBeenCalled();
+  else expect(resolved).toHaveBeenCalledExactlyOnceWith(kind === 'desktop');
+  expect(clearSession).toHaveBeenCalledTimes(kind === 'desktop' ? 1 : 0);
+  if (kind === 'skill') expect(h.send.mock.calls[0][0]).toBe('/skill:clear old prompt');
+  else expect(h.send).not.toHaveBeenCalled();
+});
+
+it.each([
+  { kind: 'desktop', message: 'Newer draft\n\n/clear old prompt', cleared: false, sent: 'Newer draft\n\n/clear old prompt' },
+  { kind: 'skill', message: 'Newer draft\n\n/clear old prompt', cleared: false, sent: 'Newer draft\n\n/clear old prompt' },
+  { kind: 'desktop', message: '/clear old prompt\n\nNewer draft', cleared: true, sent: undefined },
+  { kind: 'skill', message: '/clear old prompt\n\nNewer draft', cleared: false, sent: '/skill:clear old prompt\n\nNewer draft' },
+])('routes combined text by its leading command only ($kind, $message)', async ({ kind, message, cleared, sent }) => {
+  const h = harness('pi');
+  const clearSession = vi.fn(async () => {});
+  const skill = { kind: 'agent-skill', source: 'skill', name: 'clear', scope: 'repo', runtimeStatus: 'loaded', runtimeCommandName: 'skill:clear' };
+  Object.assign(h.environment, {
+    allCommandsRef: { current: [{ kind: 'desktop', name: 'clear' }] }, makerChatStore: { clearSession },
+    loadAllCommands: async (...args: any[]) => {
+      args[2].onPiRuntimeStatus('loaded');
+      return [kind === 'skill' ? skill : { kind: 'desktop', name: 'clear' }];
+    },
+    dataOwnerId: 'sender', dataOwnerGeneration: 1, isDataOwnerGenerationCurrent: () => true,
+    getStickySessionDeviceId: () => undefined, dispatchDeferredUiAssignment: async () => {},
+  });
+  h.send.mockResolvedValue(true);
+  await expect(h.handleSend(message, 'chosen-model', 'medium', 'ask', [], [], {})).resolves.toBe(true);
+  expect(clearSession).toHaveBeenCalledTimes(cleared ? 1 : 0);
+  expect(h.send.mock.calls[0]?.[0]).toBe(sent);
+});
+
+it.each(['codex', 'pi'])('accepts a send deferred for a working directory exactly once (%s)', async agentKind => {
+  const h = harness(agentKind);
+  const env = h.environment;
+  const message = agentKind === 'pi' ? '/clear old prompt' : 'Plain message';
+  const skill = { kind: 'agent-skill', source: 'skill', name: 'clear', scope: 'repo', runtimeStatus: 'loaded', runtimeCommandName: 'skill:clear' };
+  env.session.workingDir = null;
+  Object.assign(env, {
+    allCommandsRef: { current: [{ kind: 'desktop', name: 'clear' }] },
+    loadAllCommands: async (...args: any[]) => {
+      args[2].onPiRuntimeStatus('loaded');
+      return [skill];
+    },
+    pendingSendRef: { current: null }, setFolderPickerOpen: vi.fn(), refreshServerSession: vi.fn(),
+    dispatchDeferredUiAssignment: async () => {}, log: { warn: vi.fn(), error: vi.fn() },
+  });
+  const accepted = vi.fn();
+  const resolved = vi.fn();
+  await expect(h.handleSend(message, 'chosen-model', 'medium', 'ask', [], [], { onDeferredAccepted: accepted, onLocalClearResolved: resolved })).resolves.toBe(false);
+  expect(resolved).toHaveBeenLastCalledWith(false);
+  expect(env.setFolderPickerOpen).toHaveBeenCalledWith(true);
+  expect(accepted).not.toHaveBeenCalled();
+  h.send.mockResolvedValue(true);
+  h.release();
+  const change = h.bind('handleWorkingDirChange');
+  change('/selected-project');
+  await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+  change('/selected-project');
+  await Promise.resolve();
+  expect(h.send).toHaveBeenCalledOnce();
+  expect(h.send.mock.calls[0][0]).toBe(agentKind === 'pi' ? '/skill:clear old prompt' : message);
+  expect(accepted).toHaveBeenCalledOnce();
+});
+
+it.each(['owner', 'origin'])('rejects a local clear if the %s changes during command discovery', async change => {
+  const h = clearHarness();
+  h.environment.allCommandsRef.current = [];
+  h.environment.getHelpCommandsSnapshot = async () => {
+    if (change === 'owner') h.environment.isDataOwnerGenerationCurrent = () => false;
+    else h.environment.getStickySessionDeviceId = () => 'peer';
+    return h.catalog;
+  };
+  await expect(h.submit()).resolves.toBe(false);
+  expect(h.clearSession).not.toHaveBeenCalled();
+  expect(h.executeDesktopCommand).not.toHaveBeenCalled();
+  expect(h.accepted).not.toHaveBeenCalled();
+});
+
+it('keeps a failed clear unaccepted and reports it without dispatching a second time', async () => {
+  const h = clearHarness();
+  h.clearSession.mockRejectedValueOnce(new Error('unavailable'));
+  await expect(h.submit()).resolves.toBe(false);
+  expect(h.environment.toast.error).toHaveBeenCalledOnce();
+  expect(h.accepted).not.toHaveBeenCalled();
+  expect(h.executeDesktopCommand).not.toHaveBeenCalled();
+});
+
+it.each(['readOnly', 'agent', 'device', 'ssh'])('preserves the %s boundary for /clear', async origin => {
+  const h = clearHarness(origin === 'device' ? 'peer' : undefined);
+  if (origin === 'readOnly') h.environment.readOnly = true;
+  if (origin === 'agent') h.environment.allCommandsRef.current = [{ kind: 'agent-skill', name: 'clear' }];
+  if (origin === 'ssh') {
+    h.environment.isRemoteSession = true;
+    h.environment.session.remoteHostId = 'ssh';
+  }
+  await h.submit();
+  expect(h.clearSession).not.toHaveBeenCalled();
+  expect(h.executeDesktopCommand).toHaveBeenCalledTimes(origin === 'device' || origin === 'ssh' ? 1 : 0);
+  expect(h.send).toHaveBeenCalledTimes(origin === 'agent' ? 1 : 0);
+});
+
 it.each(['queue', 'steer'])('waits beyond the retry budget before sending a cold skill (%s)', async deliveryMode => {
   vi.useFakeTimers();
   const h = harness();

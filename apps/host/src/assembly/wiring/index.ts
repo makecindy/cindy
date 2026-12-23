@@ -1,20 +1,28 @@
 import { wireAccountRestoredNotice, type AccountRestoredNoticeServices } from './account-restored-notice.js';
 import { wireAccountsCompanions, type AccountsCompanionsServices } from './accounts-companions.js';
+import { wireAnalytics, type AnalyticsServices } from './analytics.js';
 import { wireAutomation, type AutomationServices } from './automation.js';
 import { wireCatalogsCredentials, type CatalogsCredentialsServices } from './catalogs-credentials.js';
 import { wireCore, type CoreServices } from './core.js';
 import { wireDatabaseMaintenance, type DatabaseMaintenanceServices } from './database-maintenance.js';
+import { wireDeviceLinkSettingsObservation, type DeviceLinkSettingsObservationServices } from './device-link-settings-observation.js';
 import { wireDevicesOrca, type DevicesOrcaServices } from './devices-orca.js';
 import { wireGroupChat, type GroupChatServices } from './group-chat.js';
 import { wireImConnections, type ImConnectionsServices } from './im-connections.js';
+import { wireImHookReads, type ImHookReadsServices } from './im-hook-reads.js';
 import { wireIm, type ImServices } from './im.js';
+import { wireLocalAgent, type LocalAgentWiringServices } from './local-agent.js';
 import { wirePluginOperations, type PluginOperationsServices } from './plugin-operations.js';
+import { wirePluginTaskRecovery, type PluginTaskRecoveryServices } from './plugin-task-recovery.js';
 import { wirePlugins, type PluginsServices } from './plugins.js';
 import { wirePrivacyConsent, type PrivacyConsentServices } from './privacy-consent.js';
 import { wireProviderDirectory, type ProviderDirectoryServices } from './provider-directory.js';
 import { wireProfileModels, type ProfileModelsServices } from './profile-models.js';
 import { wireRemoteSsh, type RemoteSshServices } from './remote-ssh.js';
+import { wireSafeStorage, type SafeStorageServices } from './safe-storage.js';
+import { wireSelfHostedRelay } from './self-hosted-relay.js';
 import { wireSessionHistoryOps, type SessionHistoryOpsServices } from './session-history-ops.js';
+import { wireSessionMutations, type SessionMutationsServices } from './session-mutations.js';
 import { wireSessionRecords, type SessionRecordsServices } from './session-records.js';
 import { wireSessionShareImport, type SessionShareImportWiringServices } from './session-share-import.js';
 import { wireSessions, type SessionsServices } from './sessions.js';
@@ -38,6 +46,7 @@ import { wireWave4SessionRecords, type Wave4SessionRecordsServices } from './wav
 import { wireWave4SessionTools, type Wave4SessionToolsServices } from './wave4-session-tools.js';
 import { wireWave4Ssh, type Wave4SshServices } from './wave4-ssh.js';
 import { wireWave4WorkerLifecycle, type Wave4WorkerLifecycleServices } from './wave4-worker-lifecycle.js';
+import { wireWorkspaceMaintenance, type WorkspaceMaintenanceServices } from './workspace-maintenance.js';
 import { wireWorktrees, type WorktreesServices } from './worktrees.js';
 import type { HostAssemblySources } from '../context.js';
 
@@ -46,6 +55,7 @@ type HostWiringServices =
   & CoreServices
   & GroupChatServices
   & ImServices
+  & LocalAgentWiringServices
   & PluginsServices
   & PrivacyConsentServices
   & ProviderDirectoryServices
@@ -57,10 +67,15 @@ type HostWiringServices =
   & AccountsCompanionsServices
   & CatalogsCredentialsServices
   & DatabaseMaintenanceServices
+  & DeviceLinkSettingsObservationServices
   & DevicesOrcaServices
   & ImConnectionsServices
+  & ImHookReadsServices
   & PluginOperationsServices
+  & SafeStorageServices
   & SessionHistoryOpsServices
+  & SessionMutationsServices
+  & PluginTaskRecoveryServices
   & SessionRecordsServices
   & SessionShareImportWiringServices
   & Wave4AccountSafetyServices
@@ -72,6 +87,7 @@ type HostWiringServices =
   & Wave4GroupRoomsServices
   & Wave4ImPairingServices
   & Wave4ImRegionalServices
+  & AnalyticsServices
   & Wave4ImSettingsServices
   & Wave4MaintenanceServices
   & Wave4MarketServices
@@ -82,7 +98,8 @@ type HostWiringServices =
   & Wave4SessionRecordsServices
   & Wave4SessionToolsServices
   & Wave4SshServices
-  & Wave4WorkerLifecycleServices;
+  & Wave4WorkerLifecycleServices
+  & WorkspaceMaintenanceServices;
 
 export function hostAssemblySources(ports: HostWiringServices): HostAssemblySources {
   return {
@@ -97,14 +114,22 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireCore(ports),
     ...wireAccountRestoredNotice(ports),
     ...wireAccountsCompanions(ports),
+    ...wireAnalytics(ports),
     ...wireCatalogsCredentials(ports),
     ...wireDatabaseMaintenance(ports),
+    ...wireDeviceLinkSettingsObservation(ports),
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
+    ...wireImHookReads(ports),
+    ...wireLocalAgent(ports),
     ...wirePluginOperations(ports),
+    ...wirePluginTaskRecovery(ports),
     ...wirePrivacyConsent(ports),
     ...wireProviderDirectory(ports),
+    ...wireSafeStorage(ports),
+    ...wireSelfHostedRelay(ports),
     ...wireSessionHistoryOps(ports),
+    ...wireSessionMutations(ports),
     ...wireSessionRecords(ports),
     ...wireSessionShareImport(ports),
     ...wireWave4AccountSafety(ports),
@@ -127,5 +152,6 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireWave4SessionTools(ports),
     ...wireWave4Ssh(ports),
     ...wireWave4WorkerLifecycle(ports),
+    ...wireWorkspaceMaintenance(ports),
   };
 }

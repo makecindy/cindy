@@ -24,6 +24,8 @@ export const HOOK_CONTROL_INVOKE = {
   PROVIDER_BIND_REVOKE: 'maker:hook-control:provider-bind-revoke',
   PROVIDER_BIND_SELECT: 'maker:hook-control:provider-bind-select',
   PROVIDER_OPEN_ACTION: 'maker:hook-control:provider-open-action',
+  FEISHU_GROUPS_LIST: 'maker:hook-control:feishu-groups-list',
+  FEISHU_GROUP_SETTINGS_SET: 'maker:hook-control:feishu-group-settings-set',
   TELEGRAM_BEHAVIOR_GET: 'maker:hook-control:telegram-behavior-get',
   TELEGRAM_BEHAVIOR_SET: 'maker:hook-control:telegram-behavior-set',
   TELEGRAM_GROUPS_LIST: 'maker:hook-control:telegram-groups-list',
@@ -86,6 +88,8 @@ export interface FeishuAppView {
 }
 
 export interface ProviderHookView {
+  feishuGroupSettingsAvailable?: boolean;
+  feishuGroupSettings?: Record<string, import('./feishuGroupSettings').FeishuGroupSettings>;
   applications?: FeishuAppView[];
   companionBotId?: string | null;
   enabled: boolean;

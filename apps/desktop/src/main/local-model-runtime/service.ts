@@ -101,7 +101,7 @@ export interface LocalModelListResult {
 
 export interface LocalModelService {
   status(): Promise<LocalRuntimeStatus>;
-  start(): Promise<LocalRuntimeStatus>;
+  start(scope?: ModelWriteScope): Promise<LocalRuntimeStatus>;
   list(opts?: {
     owner?: LocalModelOwnerScope | null;
     ownerStillActive?: () => boolean;
@@ -138,7 +138,9 @@ export interface LocalModelServiceDeps {
   arch?: string;
   totalmem?: () => number;
   fetchImpl?: OllamaFetch;
-  installTransport?: Pick<NonNullable<Parameters<typeof installOfficialSidecar>[1]>, 'fetchImpl' | 'request'>;
+  installTransport?: (check: () => void) => Pick<NonNullable<Parameters<typeof installOfficialSidecar>[1]>, 'fetchImpl' | 'request' | 'extract'>;
+  runtime?: Pick<import('./ollamaRuntime.js').OllamaRuntimeDeps, 'openApp' | 'appExists' | 'spawnSidecar'>;
+  probePreset?: (url: string) => Promise<boolean>;
   streamPull?: typeof streamOllamaPull;
   deleteModel?: (name: string) => Promise<void>;
   purgeCancelledPull?: (opts: {
@@ -233,7 +235,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     return tags.some((tag) => ollamaModelRefsEqual(tag.name, name));
   }
 
-  let startInFlight: Promise<LocalRuntimeStatus> | null = null;
+  let startInFlight: { result: Promise<LocalRuntimeStatus>; scope?: ModelWriteScope } | null = null;
   let installInFlight: Promise<LocalRuntimeStatus> | null = null;
   let installer: ModelWriteScope | undefined;
   let installAbort: AbortController | null = null;
@@ -243,6 +245,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     arch,
     fetchImpl,
     userDataDir: deps.userDataDir,
+    ...deps.runtime,
   });
 
   async function installRuntime(scope?: ModelWriteScope): Promise<LocalRuntimeStatus> {
@@ -259,6 +262,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     }
     const userDataDir = deps.userDataDir;
     installer = scope;
+    const publish = scope?.installation ?? deps.onInstallProgress;
     installAbort = new AbortController();
     const signal = scope?.signal ? AbortSignal.any([installAbort.signal, scope.signal]) : installAbort.signal;
     const run = (async () => {
@@ -270,26 +274,26 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       });
       try {
         await installOfficialSidecar(userDataDir, {
-          ...deps.installTransport,
+          ...deps.installTransport?.(() => { signal.throwIfAborted(); assertModelWrite(scope); }),
           platform,
           arch,
           signal,
           check: scope?.beforeDispatch,
           onProgress: progress => {
-            if (scope?.ownerStillActive?.() !== false) deps.onInstallProgress?.(progress);
+            if (scope?.ownerStillActive?.() !== false) publish?.(progress);
           },
         });
         if (signal.aborted) throw new Error('aborted');
         assertModelWrite(scope);
-        deps.onInstallProgress?.({ phase: 'starting', done: false });
-        const next = await startOfficialOllamaApp({ ...runtimeDeps(), signal });
+        publish?.({ phase: 'starting', done: false });
+        const next = await startOfficialOllamaApp({ ...runtimeDeps(), signal, check: scope?.beforeDispatch });
         if (signal.aborted) throw new Error('aborted');
         assertModelWrite(scope);
         deps.onStatus?.(next);
         if (next.kind === 'ready') {
-          deps.onInstallProgress?.({ phase: 'success', version: next.version, done: true });
+          publish?.({ phase: 'success', version: next.version, done: true });
         } else if (!signal.aborted) {
-          deps.onInstallProgress?.({
+          publish?.({
             phase: 'error',
             done: true,
             error: next.message ?? next.kind,
@@ -300,7 +304,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         assertModelWrite(scope);
         const aborted = signal.aborted || (error instanceof Error && /abort/i.test(error.message));
         const message = error instanceof Error ? error.message : String(error);
-        deps.onInstallProgress?.({
+        publish?.({
           phase: aborted ? 'cancelled' : 'error',
           done: true,
           error: aborted ? undefined : message,
@@ -419,17 +423,30 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     return next;
   }
 
-  async function start(): Promise<LocalRuntimeStatus> {
-    if (startInFlight) return startInFlight;
+  async function start(scope?: ModelWriteScope): Promise<LocalRuntimeStatus> {
+    assertModelWrite(scope);
+    const pending = startInFlight;
+    if (pending) {
+      try {
+        const result = await pending.result;
+        assertModelWrite(scope);
+        return result;
+      } catch (error) {
+        if (pending.scope === scope || (!pending.scope?.signal?.aborted && pending.scope?.ownerStillActive?.() !== false)) throw error;
+        scope?.signal?.throwIfAborted();
+        return start(scope);
+      }
+    }
     const run = (async () => {
       deps.onStatus?.({ runtime: 'ollama', kind: 'starting', appInstalled: true });
-      const next = await startOfficialOllamaApp(runtimeDeps());
+      const next = await startOfficialOllamaApp({ ...runtimeDeps(), signal: scope?.signal, check: scope?.beforeDispatch });
+      assertModelWrite(scope);
       deps.onStatus?.(next);
       return next;
     })().finally(() => {
       startInFlight = null;
     });
-    startInFlight = run;
+    startInFlight = { result: run, scope };
     return run;
   }
 
@@ -465,7 +482,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     owner?: LocalModelOwnerScope | null;
     ownerStillActive?: () => boolean;
   }): Promise<LocalModelListResult> {
-    const detectedLocalPresetIdsPromise = detectLocalConnectPresets({ platform }).catch(() => []);
+    const detectedLocalPresetIdsPromise = detectLocalConnectPresets({ platform, probe: deps.probePreset, appExists: deps.runtime?.appExists }).catch(() => []);
     const current = await status();
     const { catalog, featured, memoryGb, recommendReason, appleSilicon } = listsForHost();
     const recommended = recommend() ?? featured[0] ?? null;
@@ -629,7 +646,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       const publish = (progress: LocalModelPullProgress) => {
         if (opts?.ownerStillActive?.() === false) return;
         op.lastProgress = withDownload(progress);
-        deps.onPullProgress?.(op.lastProgress);
+        (opts?.pulling ?? deps.onPullProgress)?.(op.lastProgress);
       };
       const emitter = createThrottledEmitter((progress) => {
         publish(progress);

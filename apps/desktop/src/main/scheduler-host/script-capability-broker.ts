@@ -25,6 +25,13 @@ import {
   type ScriptGhostIds, type ScriptGhostResolverRuntime,
 } from './script-capability-ghosts.js';
 
+export interface SchedulerScriptSubscriptionUsage {
+  captureScope(): () => void;
+  deviceId(): string;
+  usage: SubscriptionUsageRemotePorts['local'];
+  remoteUsage?: SubscriptionUsageRemotePorts['remote'];
+}
+
 export interface SchedulerScriptRuntime extends ScriptGhostResolverRuntime {
   findTrustedXdGhostForScript: typeof import('../cindy-brain/index.js').findTrustedXdGhostForScript;
   getGhostCardService: typeof import('../cindy-brain/index.js').getGhostCardService;
@@ -36,11 +43,9 @@ export interface SchedulerScriptRuntime extends ScriptGhostResolverRuntime {
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
   scriptStateStore?: ScriptStateStoreShape | (() => ScriptStateStoreShape | undefined);
   notifyUser?: (input: { schedule: Schedule; title: string; body: string }) => void | Promise<void>;
-  settings?: {
-    captureScope(): () => void;
-    deviceId(): string;
+  subscriptionUsage?: SchedulerScriptSubscriptionUsage;
+  settings?: SchedulerScriptSubscriptionUsage & {
     usage: typeof import('../subscription-accounts/runtime.js').readSubscriptionUsage;
-    remoteUsage?: SubscriptionUsageRemotePorts['remote'];
     shares: ProviderSharingPorts['command'];
     group(command: ProviderGroupLocalCommand): Promise<unknown>;
     remote: ProviderReadPorts['remote'];
@@ -235,6 +240,10 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
     ) => Promise<{ model: string; providerId: string | null; catalogKnown?: boolean } | null>;
   }, private readonly runtime: SchedulerScriptRuntime) {}
 
+  private hostReads(method: string): SchedulerScriptSubscriptionUsage | undefined {
+    return this.runtime.settings ?? (method === 'usage.get_subscription_usage' ? this.runtime.subscriptionUsage : undefined);
+  }
+
   private async createDefaultsFor(schedule: Schedule) {
     const modelGroup = schedule.modelGroup?.trim() || undefined;
     const hasRemoteFallback = Boolean(schedule.modelAgentDeviceId ?? schedule.agentDeviceId);
@@ -288,7 +297,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           methods: SCRIPT_METHOD_CATALOG.map((entry) => ({
             ...entry,
             available: entry.capability === null || (granted.has(entry.capability)
-              && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.runtime.settings)
+              && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.hostReads(entry.method))
               && (entry.method !== 'sessions.delivery_status' || !!this.runtime.readInputDeliveryReceipts)
               && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)
               && (!entry.capability.startsWith('state.') || !!resolveScriptStateStore(this.runtime))
@@ -301,9 +310,9 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
       case 'usage.get_provider_usage_history':
       case 'usage.get_provider_group': {
         requireCapability(granted, request.method.startsWith('usage.') ? 'usage.read' : 'settings.read');
-        const settings = this.runtime.settings;
-        if (!settings) fail('UNSUPPORTED_CAPABILITY', 'Host reads are unavailable on this host');
-        const assertCurrent = settings.captureScope();
+        const reads = this.hostReads(request.method);
+        if (!reads) fail('UNSUPPORTED_CAPABILITY', 'Host reads are unavailable on this host');
+        const assertCurrent = reads.captureScope();
         if (request.method === 'usage.get_subscription_usage') {
           const input = subscriptionUsageInputSchema.safeParse(params);
           if (!input.success) fail('INVALID_ARGS', input.error.message);
@@ -311,11 +320,11 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
             return await runSubscriptionUsageRequest(
               {
                 ...input.data,
-                device: input.data.device === settings.deviceId() ? 'local' : input.data.device,
+                device: input.data.device === reads.deviceId() ? 'local' : input.data.device,
               },
               {
-                local: settings.usage,
-                remote: settings.remoteUsage,
+                local: reads.usage,
+                remote: reads.remoteUsage,
               },
               assertCurrent,
               assertCurrent,
@@ -325,6 +334,8 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
             fail(failure.code, failure.message);
           }
         }
+        const settings = this.runtime.settings;
+        if (!settings) fail('UNSUPPORTED_CAPABILITY', 'Host reads are unavailable on this host');
         if (request.method === 'settings.list_provider_share_members' || request.method === 'settings.get_provider_share_model_access') {
           let input: ProviderSharingRequest;
           if (request.method === 'settings.list_provider_share_members') {

@@ -1,3 +1,4 @@
+import { CHAT_ATTACHMENT_IPC, IMAGE_CACHE_IPC } from './attachmentIngress.js';
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 export const WALLPAPER_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
@@ -12,6 +13,8 @@ const number = { type: 'number' } as const;
 const boolean = { type: 'boolean' } as const;
 const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties }) as const;
 const urls = { type: 'array', items: text, maxItems: 1000 } as const;
+const hashes = { type: 'array', items: { ...text, maxLength: 64 }, maxItems: 10_000 } as const;
+const removal = object({ deleted: number, freedBytes: number, skipped: number });
 const windowScope = {
   contractVersion: 1, audience: ['local'], nativeOnly: true, sender: 'trusted-app-renderer', documentScope: 'connection',
 } as const;
@@ -49,6 +52,7 @@ export const WAVE4_MEDIA_IPC = [
   { ...write, channel: 'appearance-settings:remove-wallpaper', params: [], result: appearance },
   { ...write, channel: 'appearance-settings:reset-fields', params: [resetFields], result: appearance },
   { ...write, timeoutMs: 120_000, channel: 'appearance-settings:select-theme', params: [themeSelection], result: appearance },
+  ...CHAT_ATTACHMENT_IPC,
   {
     ...write, channel: 'cindy-media:chat-attachments-clear', awaitsAcceptedWork: 'write',
     params: [], result: object({ cleared: boolean }),
@@ -56,6 +60,18 @@ export const WAVE4_MEDIA_IPC = [
   {
     ...windowScope, channel: 'cindy-media:report-draft-urls', access: 'write', ipcKind: 'event',
     params: [urls], result: { type: 'void' },
+  },
+  {
+    ...write, channel: 'cindy-media:storage-cleanup', awaitsAcceptedWork: 'write', timeoutMs: 120_000,
+    params: [object({
+      draftUrls: urls, scope: { ...text, enum: ['remote-media'], optional: true }, zeroRefHashes: hashes, evictCacheHashes: hashes,
+      deadDirNames: { type: 'array', items: { ...text, maxLength: 64 }, maxItems: 8 }, cleanTmpFiles: boolean,
+    })],
+    result: object({
+      protectionComplete: { ...boolean, optional: true }, zeroRef: removal, cacheEvicted: removal,
+      deadDirs: object({ removed: { type: 'array', items: text }, skipped: { type: 'array', items: text }, freedBytes: number }),
+      tmpFilesRemoved: number, tmpFilesSkipped: number, freedBytes: number,
+    }),
   },
   {
     ...windowScope, channel: 'cindy-media:storage-scan', access: 'read',
@@ -78,4 +94,5 @@ export const WAVE4_MEDIA_IPC = [
   { ...write, channel: 'companion-wallpapers:remove-wallpaper', params: [key], result: entries },
   { ...write, channel: 'companion-wallpapers:reset', params: [key], result: entries },
   { ...write, channel: 'companion-wallpapers:set-patch', params: [key, patch], result: entries },
+  ...IMAGE_CACHE_IPC,
 ] as const satisfies readonly HostIpcEntry[];

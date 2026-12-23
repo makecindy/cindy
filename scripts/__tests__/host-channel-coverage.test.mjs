@@ -221,9 +221,11 @@ test('local window and device settings keep their real owner', () => {
   }
   const resume = classify({ channel: 'setup-migration:reload-resume', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
   assert.deepEqual([resume.category, isWindowClass(resume), isHostWork(resume), isDebt(resume)], ['W', true, false, false]);
-  for (const neighbor of ['setup-migration:apply', 'setup-migration:preview', 'setup-migration:reload-resume-x']) {
+  for (const neighbor of ['setup-migration:preview', 'setup-migration:reload-resume-x']) {
     assert.equal(owner({ channel: neighbor, file: main('setup-migration/register.ts') }), 'A', neighbor);
   }
+  const apply = classify({ channel: 'setup-migration:apply', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
+  assert.deepEqual([apply.category, apply.sub, isWindowClass(apply), isHostWork(apply)], ['C', 'two-phase', true, false]);
   for (const channel of ['ghosts:take-pending-install', 'setup-migration:state']) {
     const row = classify({ channel, file: main('bootstrap-electron.ts') }, contract);
     assert.deepEqual([row.category, row.sub, isWindowClass(row), isHostWork(row)], ['C', 'two-phase', true, false], channel);
@@ -859,7 +861,7 @@ test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed
 
 test('device-link and retained Desktop entries keep their individual owners', () => {
   const expected = [
-    ...['maker:session:handoff', 'maker:session-in-turn', 'maker:machine:status', 'maker:model-catalog:read']
+    ...['desktop-cmd:run', 'maker:session:handoff', 'maker:session-in-turn', 'maker:machine:status', 'maker:model-catalog:read']
       .map(channel => [channel, 'C', 'device-link']),
     ...['maker:steer', 'maker:run', 'maker:list-customizations', 'maker:export-session-html',
       'workspace:scan-at-resources', 'workspace:scan-slash-commands'].map(channel => [channel, 'legacy']),
@@ -888,6 +890,7 @@ test('remote coverage requires the Host registry and both delegated registrars',
   const host = `
     function createHostDeviceLink() {
       const ipcRegistry = { handle: (channel, handler) => registry.register(channel, args => handler(undefined, ...args)) };
+      registry.register('desktop-cmd:run', handler);
       registry.register('maker:session-in-turn', handler);
       registry.register('maker:machine:status', handler);
       registerSessionHandoffHandlers(ipcRegistry, deps);
@@ -907,7 +910,7 @@ test('remote coverage requires the Host registry and both delegated registrars',
       expr => ts.isStringLiteral(expr) ? [expr.text] : null);
   }
   assert.deepEqual(issues(host), []);
-  for (const channel of ['maker:session-in-turn', 'maker:machine:status']) {
+  for (const channel of ['desktop-cmd:run', 'maker:session-in-turn', 'maker:machine:status']) {
     assert.deepEqual(issues(host.replace(channel, 'some:other-channel')), [channel + ': missing Host device-link registration']);
   }
   for (const [channel, result] of [
@@ -1423,7 +1426,7 @@ test('device ownership requires the production factory port, shared handler and 
     assert.ok(text.includes(edit[0]), edit[0]);
     return text.replace(edit[0], edit[1]);
   });
-  assert.deepEqual([...connected].sort(), ['local-db:history:messages', 'local-db:messages:view-intent',
+  assert.deepEqual([...connected].sort(), ['local-db:history:messages', 'local-db:history:query', 'local-db:messages:view-intent',
     'local-db:orca-workflows:get-by-lead', 'local-db:sessions:delete-status:v1',
     'maker:apply-new-maker-draft-pref', 'maker:apply-new-maker-worktree-pref', 'maker:get-new-maker-defaults',
     'maker:orca:remote-worker:worktree:v1',
@@ -1438,6 +1441,8 @@ test('each device-link route loses ownership when its own guard or implementatio
     ['maker:remote-resources:invoke', 'apps/host/src/device-link.ts', 'remoteResourceContext(REMOTE_RESOURCE_INVOKE_CHANNEL)', 'remoteResourceContext(REMOTE_RESOURCE_GET_CHANNEL)'],
     ['local-db:history:messages', 'apps/host/src/device-link.ts', 'assertSameAccountHistoryAccess();\n    return readRemoteHistory', 'return readRemoteHistory'],
     ['local-db:messages:view-intent', 'apps/host/src/device-link.ts', '?.historyView?.setExpanded(keys)', '?.historyView?.toString()'],
+    ['local-db:history:query', 'apps/host/src/device-link.ts', 'return historyQuery.query(request);', 'return historyQuery.transport;'],
+    ['local-db:history:query', 'apps/host/src/main.ts', 'dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,', 'dispatchHistoryQuery: undefined,'],
     ['maker:get-new-maker-defaults', 'apps/host/src/device-link.ts', 'await getHostNewMakerDefaults(kind)', 'await Promise.resolve(kind)'],
     ['maker:apply-new-maker-draft-pref', 'apps/host/src/device-link.ts', 'refuseWhileHeld();\n    const result = await applyHostNewMakerDraftPref', 'const result = await applyHostNewMakerDraftPref'],
     ['maker:orca:remote-worker:archive', 'apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts', '    archive: (raw', '    archived: (raw'],

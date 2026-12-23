@@ -20,6 +20,7 @@ import {
   createAutoReviewConfirmUndeliveredNotice,
   isAutoReviewConfirmUndeliveredNotice,
   isAutoReviewUnavailableNotice,
+  isPermissionConfirmationTimeoutReason,
   isSystemPermissionDenialReason,
   composeAutoReviewIntentWithApprovedPlan,
   composeAutoReviewIntentWithClarification,
@@ -499,6 +500,17 @@ describe('annotatePermissionRequestForUnavailableReview', () => {
 });
 
 describe('isSystemPermissionDenialReason', () => {
+  it.each(['owner_changed', 'session_replaced'])('treats the Host boundary code %s as a system denial', (reason) => {
+    expect(isSystemPermissionDenialReason(reason)).toBe(true);
+    expect(isPermissionConfirmationTimeoutReason(reason)).toBe(false);
+    expect(formatPermissionDenial('system', reason)).toBe(`Cindy could not approve this tool call: ${reason}`);
+  });
+
+  it.each(['unknown_code', 'owner_changed: wrong person', 'session_replaced_note', 'user_denied'])(
+    'keeps the unlisted reason %s attributed to the user',
+    (reason) => expect(isSystemPermissionDenialReason(reason)).toBe(false),
+  );
+
   it('treats router and timeout codes as system denials, not user clicks', () => {
     expect(isSystemPermissionDenialReason('timeout')).toBe(true);
     expect(isSystemPermissionDenialReason('no_interaction_resolver')).toBe(true);

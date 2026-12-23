@@ -2084,3 +2084,228 @@ it('ignores the refresh of a delete that finishes after switching plugins', asyn
   expect(screen.getByText('plugin-b.csv')).toBeTruthy();
   expect(handoffList.mock.calls.map(([id]) => id)).toEqual(['plugin-a', 'plugin-b']);
 });
+
+describe('undeclared handoff files after a failed refresh', () => {
+  const file = (name: string) => ({ ref: 'handoff:00000000-0000-4000-8000-000000000005', name, mimeType: 'text/csv', size: 1, sha256: 'a'.repeat(64), createdAt: 1, expiresAt: 2 });
+  const refresh = { name: 'settings.ghosts.handoff.refresh' };
+  const loadFailed = 'settings.ghosts.handoff.loadFailed';
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((onResolve, onReject) => { resolve = onResolve; reject = onReject; });
+    return { promise, resolve, reject };
+  }
+  async function setup(...replies: Array<() => Promise<unknown>>) {
+    const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
+    const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');
+    toastMocks.error.mockClear();
+    ownerGeneration.value = 1;
+    const reads: string[] = [];
+    const released: string[] = [];
+    const handoffList = vi.fn(async (id: string, source: true | string) => {
+      if (source !== true) { released.push(source); return []; }
+      reads.push(id);
+      const reply = replies.shift();
+      if (!reply) throw new Error('Unexpected list read');
+      return reply();
+    });
+    const handoffDelete = vi.fn(async (): Promise<{ existed: boolean }> => { throw new Error('Host unavailable'); });
+    const handoffFolder = vi.fn(async () => '/data/ghost-handoff/plugin-a');
+    Object.assign(window.electronAPI, { ghosts: { handoffList, handoffDelete, handoffFolder } });
+    const element = (id: string) => <ConfirmDialogProvider><GhostHandoffFilesSection ghostId={id} declared={false} /></ConfirmDialogProvider>;
+    const view = render(element('plugin-a'));
+    const switchTo = (kind: string) => {
+      if (kind === 'owner') ownerGeneration.value = 2;
+      view.rerender(element(kind === 'owner' ? 'plugin-a' : 'plugin-b'));
+      return kind === 'owner' ? 'plugin-a' : 'plugin-b';
+    };
+    return { reads, released, handoffDelete, handoffFolder, switchTo };
+  }
+  const listed = (name: string, source: string) => async () => ({ files: [file(name)], source });
+  const unavailable = async () => { throw new Error('Host unavailable'); };
+  async function confirmDelete() {
+    const row = (await screen.findByText('old.csv')).closest('li') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button'));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'settings.ghosts.handoff.delete' }));
+  }
+  function expectOnlyRetry() {
+    expect(screen.getByText(loadFailed)).toBeTruthy();
+    expect(screen.queryByText('old.csv')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.handoff.deleteNamed' })).toBeNull();
+    expect(screen.getByRole('button', { name: /settings\.ghosts\.handoff\.openIn/ })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', refresh)).toHaveProperty('disabled', false);
+  }
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  afterEach(() => { ownerGeneration.value = 1; });
+
+  it.each([{ names: ['new.csv'] }, { names: [] }])('offers only a retry until the list returns $names', async ({ names }) => {
+    const retry = deferred<unknown>();
+    const s = await setup(listed('old.csv', 'first'), unavailable, () => retry.promise);
+    await confirmDelete();
+    await screen.findByText(loadFailed);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await settle();
+    expectOnlyRetry();
+    expect(toastMocks.error).toHaveBeenCalledExactlyOnceWith('settings.ghosts.handoff.deleteFailed');
+    expect(s.handoffDelete).toHaveBeenCalledOnce();
+    expect(s.handoffFolder).toHaveBeenCalledOnce();
+    expect(s.reads).toEqual(['plugin-a', 'plugin-a']);
+    fireEvent.click(screen.getByRole('button', refresh));
+    expectOnlyRetry();
+    await act(async () => retry.resolve({ files: names.map(file), source: 'second' }));
+    await settle();
+    expect(screen.queryByText(loadFailed)).toBeNull();
+    if (names.length) expect(screen.getByText('new.csv')).toBeTruthy();
+    else expect(screen.queryByRole('button', refresh)).toBeNull();
+    expect(s.reads).toEqual(['plugin-a', 'plugin-a', 'plugin-a']);
+  });
+
+  it('stays hidden when the first read fails', async () => {
+    const s = await setup(unavailable);
+    await settle();
+    expect(screen.queryByText(loadFailed)).toBeNull();
+    expect(screen.queryByRole('button', refresh)).toBeNull();
+    expect(s.reads).toEqual(['plugin-a']);
+  });
+
+  it.each(['plugin', 'owner'])('drops the failure at once after a %s switch', async (kind) => {
+    const s = await setup(listed('old.csv', 'first'), unavailable, unavailable);
+    await screen.findByText('old.csv');
+    fireEvent.click(screen.getByRole('button', refresh));
+    await screen.findByText(loadFailed);
+    const id = s.switchTo(kind);
+    expect(screen.queryByText(loadFailed)).toBeNull();
+    expect(screen.queryByRole('button', refresh)).toBeNull();
+    await settle();
+    expect(screen.queryByText(loadFailed)).toBeNull();
+    expect(screen.queryByText('old.csv')).toBeNull();
+    expect(s.reads).toEqual(['plugin-a', 'plugin-a', id]);
+    expect(s.released).toEqual(['first']);
+  });
+
+  it.each([
+    { kind: 'plugin', outcome: 'success' }, { kind: 'plugin', outcome: 'failure' },
+    { kind: 'owner', outcome: 'success' }, { kind: 'owner', outcome: 'failure' },
+  ])('ignores a late refresh $outcome after a $kind switch', async ({ kind, outcome }) => {
+    const late = deferred<unknown>();
+    const s = await setup(listed('old.csv', 'first'), () => late.promise, listed('next.csv', 'next'));
+    await screen.findByText('old.csv');
+    fireEvent.click(screen.getByRole('button', refresh));
+    const id = s.switchTo(kind);
+    await screen.findByText('next.csv');
+    await act(async () => {
+      if (outcome === 'success') late.resolve({ files: [file('old.csv')], source: 'late' });
+      else late.reject(new Error('Host unavailable'));
+    });
+    await settle();
+    expect(screen.getByText('next.csv')).toBeTruthy();
+    expect(screen.queryByText('old.csv')).toBeNull();
+    expect(screen.queryByText(loadFailed)).toBeNull();
+    expect(s.reads).toEqual(['plugin-a', 'plugin-a', id]);
+    expect(s.released).toEqual(outcome === 'success' ? ['first', 'late'] : ['first']);
+  });
+
+  it.each(['plugin', 'owner'])('keeps old files out when a delete fails after a %s switch', async (kind) => {
+    const deletion = deferred<{ existed: boolean }>();
+    const s = await setup(listed('old.csv', 'first'), listed('next.csv', 'next'), listed('next.csv', 'again'));
+    s.handoffDelete.mockImplementationOnce(() => deletion.promise);
+    await confirmDelete();
+    await waitFor(() => expect(s.handoffDelete).toHaveBeenCalledOnce());
+    const id = s.switchTo(kind);
+    await screen.findByText('next.csv');
+    await act(async () => deletion.reject(new Error('Host unavailable')));
+    await settle();
+    expect(screen.getByText('next.csv')).toBeTruthy();
+    expect(screen.queryByText('old.csv')).toBeNull();
+    expect(screen.queryByText(loadFailed)).toBeNull();
+    expect(s.reads).toEqual(kind === 'owner' ? ['plugin-a', id, 'plugin-a'] : ['plugin-a', id]);
+  });
+});
+
+describe('handoff delete confirmation lifetime', () => {
+  const ref = 'handoff:00000000-0000-4000-8000-000000000006';
+  const deleteButton = { name: 'settings.ghosts.handoff.delete' };
+  async function setup() {
+    const { ConfirmDialogProvider, useConfirmDialog } = await import('@/components/ui/confirm-dialog-provider');
+    const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');
+    toastMocks.error.mockClear();
+    ownerGeneration.value = 1;
+    const reads: string[] = [];
+    const handoffList = vi.fn(async (id: string, source: true | string) => {
+      if (source !== true) return [];
+      reads.push(id);
+      const name = `${id}-${ownerGeneration.value}.csv`;
+      return { files: [{ ref, name, mimeType: 'text/csv', size: 1, sha256: 'a'.repeat(64), createdAt: 1, expiresAt: 2 }], source: name };
+    });
+    const handoffDelete = vi.fn(async (_id: string, _ref: string) => ({ existed: true }));
+    Object.assign(window.electronAPI, { ghosts: { handoffList, handoffDelete, handoffFolder: vi.fn(async () => null) } });
+    let ask!: ReturnType<typeof useConfirmDialog>['confirm'];
+    function Ask() { ask = useConfirmDialog().confirm; return null; }
+    const element = (id: string | null) => (
+      <ConfirmDialogProvider><Ask />{id ? <GhostHandoffFilesSection ghostId={id} declared /> : null}</ConfirmDialogProvider>
+    );
+    const view = render(element('plugin-a'));
+    const row = (await screen.findByText('plugin-a-1.csv')).closest('li') as HTMLElement;
+    const change = (kind: string) => {
+      if (kind === 'owner') ownerGeneration.value = 2;
+      view.rerender(element(kind === 'unmount' ? null : kind === 'owner' ? 'plugin-a' : 'plugin-b'));
+    };
+    const request = () => fireEvent.click(within(row).getByRole('button', { hidden: true }));
+    const accept = async () => within(await screen.findByRole('alertdialog')).getByRole('button', deleteButton);
+    const expectedReads = (kind: string) => kind === 'unmount' ? ['plugin-a'] : ['plugin-a', kind === 'owner' ? 'plugin-a' : 'plugin-b'];
+    return { reads, handoffDelete, ask: (title: string) => ask({ title, confirmText: 'accept-first' }), change, request, accept, expectedReads };
+  }
+  const settle = (ms = 0) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+  afterEach(() => { ownerGeneration.value = 1; });
+
+  it.each(['owner', 'plugin', 'unmount'])('closes the open confirmation on %s change', async (kind) => {
+    const s = await setup();
+    s.request();
+    await s.accept();
+    s.change(kind);
+    await settle();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByText('plugin-a-1.csv')).toBeNull();
+    expect(s.handoffDelete).not.toHaveBeenCalled();
+    expect(s.reads).toEqual(s.expectedReads(kind));
+    expect(toastMocks.error).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'plugin', 'unmount'])('drops a queued confirmation on %s change', async (kind) => {
+    const s = await setup();
+    let first!: Promise<boolean>;
+    act(() => { first = s.ask('first'); });
+    s.request();
+    s.change(kind);
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'accept-first' }));
+    await expect(first).resolves.toBe(true);
+    await settle(250);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(s.handoffDelete).not.toHaveBeenCalled();
+    expect(s.reads).toEqual(s.expectedReads(kind));
+  });
+
+  it.each(['owner', 'plugin', 'unmount'])('does not delete when a %s change commits right after acceptance', async (kind) => {
+    const s = await setup();
+    s.request();
+    const accept = await s.accept();
+    act(() => { accept.click(); s.change(kind); });
+    await settle();
+    expect(s.handoffDelete).not.toHaveBeenCalled();
+    expect(s.reads).toEqual(s.expectedReads(kind));
+  });
+
+  it('confirms a deletion again after the owner changes', async () => {
+    const s = await setup();
+    s.request();
+    await s.accept();
+    s.change('owner');
+    const row = (await screen.findByText('plugin-a-2.csv')).closest('li') as HTMLElement;
+    await settle(250);
+    fireEvent.click(within(row).getByRole('button', { hidden: true }));
+    fireEvent.click(await s.accept());
+    await settle();
+    expect(s.handoffDelete).toHaveBeenCalledExactlyOnceWith('plugin-a', ref);
+    expect(s.reads).toEqual(['plugin-a', 'plugin-a', 'plugin-a']);
+  });
+});

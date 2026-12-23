@@ -159,6 +159,7 @@ import {
 } from '@/components/new-chat/SessionSubscriptionAccount';
 import {
   bindModelGroupSession,
+  deviceLinkNameSources,
   stageSessionModelGroup,
   isModelGroupSwitchOfferCurrent,
   modelGroupLocationNameFrom,
@@ -433,6 +434,7 @@ import {
   getSessionRouteOwnerId,
   isOrcaLeadSession,
   isOrcaWorkerSession,
+  isOrcaWorkerHistory,
   isArchivedOrcaWorkerSession,
   orcaWorkerSessionRoute,
   resolveSessionRoute,
@@ -462,7 +464,7 @@ import { useSessionHardwareTaskActions } from './lib/sessionHardwareTaskActions'
 import { useGhostCardTaskArchive } from './hooks/useGhostCardTaskArchive';
 import { isRemoteSessionWriteBlocked } from './lib/remoteSessionWriteGuard';
 import { getModelById, getDefaultModelForVendor } from '@/lib/modelDefinitions';
-import { resolveDisplayContextWindow } from '@/lib/contextWindow';
+import { resolveContextWindowCatalogRoute, resolveDisplayContextWindow } from '@/lib/contextWindow';
 import { resolveSessionContextWindow } from '../../../shared/sessionContextWindow';
 import {
   formatRecentOutputTokenRate,
@@ -1273,7 +1275,7 @@ function CCAgentSessionContent({
     sessionId && sessionBase
       ? sessionSnapshotPatchBufferRef.current.merge(sessionId, sessionBase)
       : null;
-  const readOnly = readOnlyProp || !!session?.taskMove || session?.status === 'deleted' || !!session && isArchivedOrcaWorkerSession(session);
+  const readOnly = readOnlyProp || !!session?.taskMove || session?.status === 'deleted' || (!!session && isOrcaWorkerHistory(session));
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
   useEffect(() => {
     if (!sessionId || !session || !canNavigateSession || readOnly
@@ -1894,6 +1896,8 @@ function CCAgentSessionContent({
     taskUpdates,
     agentStatus,
     isStreaming,
+    isPlanTurnWorking,
+    showComposerPlan,
     isAgentBusy,
     sendMessage,
     compactSession,
@@ -2570,8 +2574,13 @@ function CCAgentSessionContent({
       : taskAccountDeviceId === pluginEngineDeviceId ? remotePluginCatalogue.engines : null)
     : hostedForDeviceId ? thisComputerPluginEngines : localPluginEngines;
   const usageEngine = pluginUsageKey ? usageCatalogue?.find(engine => engine.key === pluginUsageKey) : undefined;
+  const pluginEngineShareCatalogSkipped =
+    pluginEngineTask && !agentSwitchIntent && isProviderShareAgentDeviceId(controlledAgentDeviceId ?? agentDeviceId);
   const catalogDeviceId = modelCatalogKey(
-    controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId, controlledModelRoute.catalogHostDeviceId,
+    pluginEngineShareCatalogSkipped
+      ? remoteDeviceId
+      : (controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId),
+    controlledModelRoute.catalogHostDeviceId,
   );
   const { providers: deviceProviders } = useDeviceProviders(catalogDeviceId);
   const providers = catalogDeviceId ? deviceProviders : localProviders;
@@ -2732,7 +2741,7 @@ function CCAgentSessionContent({
             : 'chat.systemCard.autoResumePending.label',
         )
     : null;
-  const taskLocation = statusAgentLocation(session?.agentDeviceId, pendingAgentDeviceId, false);
+  const taskLocation = statusAgentLocation(session?.agentDeviceId, agentSwitchIntent?.agentDeviceId, false);
   const statusAgentDeviceId = statusAgentLocation(session?.agentDeviceId, pendingAgentDeviceId, agentStatus.isRunning);
   const startingInputClientId = sessionId ? getStartingInputClientId(sessionId) : undefined;
   const receivedRemoteResponse = useMemo(
@@ -2991,7 +3000,7 @@ function CCAgentSessionContent({
     sessionId,
     !hideRuntimeControls && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId)
       && (isTailSafetyRefusalActive
-        || (!!error && (
+        || (!!error && !errorIsRecoverable && (
           isLiveSafetyRefusalActive
           || !!usageLimitWait
           || usageLimitRecovery?.isAccountUsageLimit === true
@@ -3015,8 +3024,15 @@ function CCAgentSessionContent({
     return rawModelGroupSwitchOffer;
   }, [rawModelGroupSwitchOffer, isSafetyRefusalOffer, refusedCanonicalModel]);
   const modelGroupSwitchLocationName = useMemo(
-    () => modelGroupLocationNameFrom(selectableDevices, providerShareDeviceName),
-    [selectableDevices, providerShareDeviceName],
+    () => modelGroupLocationNameFrom(
+      deviceDirectory ? deviceLinkNameSources(deviceDirectory) : selectableDevices,
+      {
+        shareName: providerShareDeviceName,
+        isReceivedShare: isReceivedProviderShare,
+        remoteLocations: controlledModelRoute.devices,
+      },
+    ),
+    [deviceDirectory, selectableDevices, providerShareDeviceName, isReceivedProviderShare, controlledModelRoute.devices],
   );
   const modelGroupSwitch = useMemo(() => {
     if (!modelGroupSwitchOffer || !sessionId) return null;
@@ -3225,6 +3241,7 @@ function CCAgentSessionContent({
       }
       if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute({
         agentKind: session?.agentKind, providerId: session?.providerId, agentDeviceId: session?.agentDeviceId,
+        accountId: session?.modelGroupCurrentBinding?.currentAccountId ?? session?.modelGroupBinding?.currentAccountId,
       }, result.route)) {
         const stage = modelGroupsTaskDeviceId
           ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
@@ -3301,7 +3318,8 @@ function CCAgentSessionContent({
     } finally {
       finishSwitch();
     }
-  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, modelGroupsConfig, t, uiLocale,
+  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId,
+    session?.modelGroupBinding?.currentAccountId, session?.modelGroupCurrentBinding?.currentAccountId, modelGroupsConfig, t, uiLocale,
     modelGroupSwitchLocationName, modelGroupsTaskDeviceId, noteSafetyRefusalModelSwitched]);
   const resetDeferredModelGroupEffort = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !effectiveManagedBinding?.pendingSwitch || effectiveManagedBinding.isSourceRoute) return false;
@@ -4450,6 +4468,7 @@ function CCAgentSessionContent({
       files?: AttachedFile[],
       options?: {
         captureReviewAction?: (sourceSessionId: string) => string | null;
+        onLocalClearResolved?: (localClear: boolean) => void;
         allowDesktopDispatch?: boolean;
         builtInSkillIntent?: BuiltInSkillDraftIntent;
         selectedSlashCommand?: UnifiedCommand;
@@ -4558,6 +4577,7 @@ function CCAgentSessionContent({
       }
       const hit = reconciled.command;
       if (hit?.kind !== 'desktop') {
+        if (hit && cmdName === 'clear') options?.onLocalClearResolved?.(false);
         return {
           handled: false,
           accepted: false,
@@ -4566,6 +4586,21 @@ function CCAgentSessionContent({
       }
       if (!slashMatch) return { handled: false, accepted: false, message };
       if (!allowDesktopDispatch) return { handled: false, accepted: false, message };
+      if (hit.name === 'clear' && !remoteDeviceId && !isRemoteSession) {
+        options?.onLocalClearResolved?.(true);
+        const owner = { dataOwnerId, generation: dataOwnerGeneration };
+        if (!sessionId || session?.id !== sessionId || readOnly || window.electronAPI?.hostClientMode
+          || !isDataOwnerGenerationCurrent(owner) || getStickySessionDeviceId(sessionId)) {
+          return { handled: true, accepted: false, message };
+        }
+        try {
+          await makerChatStore.clearSession(sessionId);
+          return { handled: true, accepted: isDataOwnerGenerationCurrent(owner), message };
+        } catch {
+          if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ipcError.INTERNAL'));
+          return { handled: true, accepted: false, message };
+        }
+      }
       if (hit.name === 'side') {
         if (!sessionId || sideChatBlockedKey) {
           toast.info(t(sideChatBlockedKey ?? 'chat.sideChat.mainTaskOnly'));
@@ -4632,6 +4667,9 @@ function CCAgentSessionContent({
     [
       preparePiRuntimeForDispatch,
       getHelpCommandsSnapshot,
+      dataOwnerId,
+      dataOwnerGeneration,
+      readOnly,
       isRemoteSession,
       agentDeviceId,
       session?.agentKind,
@@ -5057,6 +5095,7 @@ function CCAgentSessionContent({
         slashCommandRanges?: SlashCommandRange[];
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         onDeferredAccepted?: () => void;
+        onLocalClearResolved?: (localClear: boolean) => void;
         annotationBurnFailure?: 'abort';
         selectedSlashCommand?: UnifiedCommand;
         captureReviewAction?: (sourceSessionId: string) => string | null;
@@ -5243,6 +5282,7 @@ function CCAgentSessionContent({
           ? { handled: false, accepted: false, message }
           : await maybeDispatchDesktopSlashCommand(message, files, {
               captureReviewAction: opts?.captureReviewAction,
+              onLocalClearResolved: opts?.onLocalClearResolved,
               piRuntimeRetryDelaysMs: PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
               pendingRoute,
               preparePiRuntime: () => {
@@ -5365,6 +5405,7 @@ function CCAgentSessionContent({
           : undefined;
 
       if (!session?.workingDir) {
+        opts?.onLocalClearResolved?.(false);
         let resolveSubmission: ((accepted: boolean) => void) | undefined;
         const submission = opts?.independent
           ? new Promise<boolean>((resolve) => { resolveSubmission = resolve; })
@@ -5756,7 +5797,7 @@ function CCAgentSessionContent({
         modelContextWindow: getModelContextWindow(
           sourceSession.model,
           sourceSession.agentKind ?? 'cc',
-          remoteDeviceId,
+          catalogDeviceId,
         ),
       });
       const used = Math.min(agentStatus.contextTokens, contextWindow || Infinity);
@@ -5816,7 +5857,7 @@ function CCAgentSessionContent({
     compactSession,
     confirmDialog,
     providers,
-    remoteDeviceId,
+    catalogDeviceId,
     session,
     t,
   ]);
@@ -5827,6 +5868,7 @@ function CCAgentSessionContent({
     return proceed;
   }, [vendorAuthGate, cindyMakeInputLocked]);
 
+  const failedModelPickerRecoveryClientIdRef = useRef<string | null>(null);
   const getCurrentRecoveryClientId = useCallback((): string | null => {
     const rec = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
     const raw = rec?.kind === 'active-turn'
@@ -5836,6 +5878,11 @@ function CCAgentSessionContent({
         : null;
     return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
   }, [sessionId]);
+
+  const handleOpenFailedModelPicker = useCallback(() => {
+    failedModelPickerRecoveryClientIdRef.current = getCurrentRecoveryClientId();
+    sharedTaskRecovery.openModelPicker();
+  }, [getCurrentRecoveryClientId, sharedTaskRecovery]);
 
   const handleRetry = useCallback((_retryText?: string, capturedRecoveryClientId?: string | null) => {
     if (isHistoryRecoveryPending()) return;
@@ -5849,6 +5896,23 @@ function CCAgentSessionContent({
         log.warn('retryLastError failed', error);
       });
   }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
+
+  const handleModelPickerSelectionApplied = useCallback(async (options?: { expectedSwitchRevision?: number }) => {
+    const capturedRecoveryClientId = failedModelPickerRecoveryClientIdRef.current;
+    failedModelPickerRecoveryClientIdRef.current = null;
+    if (isSafetyRefusalOffer || isHistoryRecoveryPending() || !capturedRecoveryClientId
+      || options?.expectedSwitchRevision === undefined) return;
+    if (getCurrentRecoveryClientId() !== capturedRecoveryClientId) return;
+    invalidateHistoryRecoveryNavigation();
+    await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
+    if (getCurrentRecoveryClientId() !== capturedRecoveryClientId) return;
+    const recovery = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
+    if (recovery?.kind !== 'queue-head') return;
+    await retryLastError(capturedRecoveryClientId, {
+      expectedQueueHeadClientId: capturedRecoveryClientId,
+      expectedSwitchRevision: options.expectedSwitchRevision,
+    });
+  }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, isSafetyRefusalOffer, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError, sessionId]);
 
   const handleSwitchToClaudeSubscription = useCallback(async (): Promise<void> => {
     if (!sessionId || !session || !canSwitchToClaudeSubscription) return;
@@ -6779,7 +6843,7 @@ function CCAgentSessionContent({
     && !sessionBinding.unavailable && !sessionHandoffPreparing && !awaitingSessionCreation && !creationFailed
     && !activeQueueComposerEdit && session?.source !== 'review'
     && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive
-    ? sharedTaskRecovery.openModelPicker : undefined;
+    ? handleOpenFailedModelPicker : undefined;
   const takeoverPicker = Boolean(takeoverMask && reselectFailedModel && sharedTaskRecovery.modelPickerRequest);
   const queueNotices = <>
             {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
@@ -6968,7 +7032,21 @@ function CCAgentSessionContent({
       sessionId ? openSideChatTab(sessionId, { quote }) : Promise.resolve(false),
     [openSideChatTab, sessionId],
   );
-  const providersContextValue = useMemo(() => ({ providers }), [providers]);
+  const { agentDeviceId: contextAgentDeviceId, catalogDeviceId: contextCatalogDeviceId } = resolveContextWindowCatalogRoute({
+    taskDeviceId: remoteDeviceId,
+    agentDeviceId: taskLocation,
+    remoteHostId: session?.remoteHostId,
+    controlledAgentLocation,
+    catalogHostDeviceId: controlledModelRoute.catalogHostDeviceId,
+  });
+  const pendingContextCatalog = useDeviceProviders(
+    contextCatalogDeviceId && contextCatalogDeviceId !== catalogDeviceId ? contextCatalogDeviceId : undefined,
+  );
+  const providersContextValue = useMemo(() => ({
+    providers: contextCatalogDeviceId === null ? []
+      : contextCatalogDeviceId === catalogDeviceId ? providers
+      : contextCatalogDeviceId ? pendingContextCatalog.providers : localProviders,
+  }), [contextCatalogDeviceId, catalogDeviceId, providers, pendingContextCatalog.providers, localProviders]);
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
   const teamCardActionsEnabled = viewVisible && !readOnly && !remoteWritesBlocked;
   const teamCardActions = useMemo(
@@ -7124,6 +7202,7 @@ function CCAgentSessionContent({
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
       isSessionStreaming={isStreaming || pluginEngineBackgroundWork}
+      isPlanTurnWorking={isPlanTurnWorking}
       continuationTurnClientId={continuationTurnClientId}
       continuationInFlightProjectionCapability={continuationInFlightProjectionCapability}
       onLoadMore={handleLoadMoreMessages}
@@ -7180,14 +7259,12 @@ function CCAgentSessionContent({
       <PinnedPlanPanel
         sessionId={sessionId ?? null}
         messages={sideChatMessages}
-        animated={isStreaming}
+        animated={isPlanTurnWorking}
         streaming={isStreaming}
         width={inputWidth}
         inlinePlanVisibility={inlinePlanVisibility}
         taskHistoryMayBeIncomplete={!historyLoaded || hasMoreMessages || historyWindowHasIsland}
-        visible={!(pendingPlanReview || pendingPermission || pendingAskUser || pendingPluginSetup ||
-          pendingIssueConfirm || pendingRenameSessionsConfirm || pendingGhostGrantConfirm ||
-          pendingRemoteDesktopConfirmation || pendingInputHandoff)}
+        visible={showComposerPlan}
         className="mb-0"
       />
     </>
@@ -7690,6 +7767,7 @@ function CCAgentSessionContent({
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
                   key={takeoverPicker ? 'takeover-picker' : 'composer'}
                   modelPickerOnly={takeoverPicker}
+                  onModelPickerSelectionApplied={takeoverPicker ? handleModelPickerSelectionApplied : undefined}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}
                   onModelPickerRequestConsumed={takeoverPicker ? undefined : sharedTaskRecovery.consumeModelPickerRequest}
                   onModelPickerIdleClose={takeoverPicker
@@ -7820,6 +7898,7 @@ function CCAgentSessionContent({
                   denseToolbar={isCompactRail || embeddedDetail}
                   disableAutofocus={(isCompactRail && !focusComposerOnOpen) || disableAutofocus || !paneFocused}
                   focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}
+                  focusOnOpen={focusComposerOnOpen && !disableAutofocus && paneFocused}
                   leadTeamEntry={showLeadTeamEntry && collabSessionId && rightSidebarDeviceLinkDeviceId !== undefined ? (
                     <OrcaLeadComposerTeam
                       key={JSON.stringify([collabSessionId, rightSidebarDeviceLinkDeviceId])}
@@ -8079,13 +8158,14 @@ function CCAgentSessionContent({
                       sessionId={confirmedSessionId}
                       providerId={agentSwitchIntent ? agentSwitchIntent.providerId : session?.providerId}
                       providers={providersContextValue}
+                      agentDeviceId={contextAgentDeviceId}
                       disabled={readOnly || !session}
                       contextTokens={agentStatus.contextTokens}
                       model={agentSwitchIntent?.model ?? session?.model ?? ''}
                       vendorKey={normalizeDbAgentKind(displayAgentKind)}
                       sdkContextWindow={agentStatus.contextWindow}
-                      verifiedContextWindow={pluginEngineTask ? undefined : resolveSessionContextWindow(
-                        { providers },
+                      verifiedContextWindow={pluginEngineTask || contextAgentDeviceId ? undefined : resolveSessionContextWindow(
+                        providersContextValue,
                         {
                           agentKind: normalizeDbAgentKind(displayAgentKind),
                           model: agentSwitchIntent?.model ?? session?.model,

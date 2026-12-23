@@ -648,6 +648,7 @@ describe("mobile maker transport", () => {
       "local-db:messages:view-intent",
       "local-db:messages:around",
       "local-db:messages:around-client-id",
+      "local-db:messages:nav-index",
       "maker:send",
       "maker:list-active",
       "maker:set-model",
@@ -1845,4 +1846,19 @@ describe('mobile same-account media transport', () => {
       expect(invoke.mock.calls[2][3].cancelWhileQueued.aborted).toBe(true);
     } finally { uninstall(); }
   });
+});
+
+it('sends only meaningful navigation index options and forwards queued cancellation', async () => {
+  const invoke = vi.fn(async () => ({}));
+  const maker = createMobileMakerTransport({ deviceId: 'nav-host', invoke: invoke as RemoteInvoke });
+  const controller = new AbortController();
+  const opts = { before: { createdAt: 25, rowid: 4 }, clearedAtMs: null };
+  await maker.readNavIndex('task');
+  await maker.readNavIndex('task', {});
+  await maker.readNavIndex('task', opts, controller.signal);
+  expect(invoke.mock.calls).toEqual([
+    ['nav-host', 'local-db:messages:nav-index', ['task']],
+    ['nav-host', 'local-db:messages:nav-index', ['task']],
+    ['nav-host', 'local-db:messages:nav-index', ['task', opts], { cancelWhileQueued: controller.signal }],
+  ]);
 });

@@ -9,6 +9,7 @@ import { resolveDefaultScheduleRouteFromProviders } from '../../../desktop/src/m
 import { SchedulerScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-capability-broker.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import type { createHostPluginRuntime } from '../plugins/runtime.js';
+import { createHostSchedulerScriptUsage, type HostSchedulerScriptUsageDeps } from '../assembly/scheduler-script-usage.js';
 
 type Plugins = Awaited<ReturnType<typeof createHostPluginRuntime>>;
 
@@ -17,6 +18,7 @@ export function createHostSchedulerScriptBroker(ports: {
   scriptStateDir: string;
   listProviders(): Promise<ProviderView[]>;
   restoreArchivedSessionForSend(sessionId: string): Promise<void>;
+  usage: HostSchedulerScriptUsageDeps;
 }) {
   const plugins = () => {
     const current = ports.plugins();
@@ -57,5 +59,6 @@ export function createHostSchedulerScriptBroker(ports: {
     sessionDispatchAvailable: () => false,
     getSessionRowSnapshotStrict,
     restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,
+    subscriptionUsage: createHostSchedulerScriptUsage(ports.usage),
   });
 }

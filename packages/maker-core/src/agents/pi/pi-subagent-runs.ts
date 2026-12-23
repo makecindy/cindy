@@ -139,6 +139,7 @@ export interface PiSubagentUsageSegmentStatus {
   cacheRead: number;
   cacheWrite: number;
   cost: number;
+  requestedAt?: number;
 }
 
 export interface PiSubagentTaskStatus {
@@ -521,6 +522,10 @@ function parseUsageSegments(raw: unknown): PiSubagentUsageSegmentStatus[] | unde
     const cacheWrite = finiteNonNegative(seg.cacheWrite) ? seg.cacheWrite : 0;
     const cost = finiteNonNegative(seg.cost) ? seg.cost : 0;
     const model = typeof seg.model === 'string' && seg.model.trim() ? seg.model.trim() : undefined;
+    const requestedAt =
+      typeof seg.requestedAt === 'number' && Number.isFinite(seg.requestedAt) && seg.requestedAt > 0
+        ? seg.requestedAt
+        : undefined;
     segments.push({
       id: seg.id.trim(),
       ...(model ? { model } : {}),
@@ -529,6 +534,7 @@ function parseUsageSegments(raw: unknown): PiSubagentUsageSegmentStatus[] | unde
       cacheRead,
       cacheWrite,
       cost,
+      ...(requestedAt !== undefined ? { requestedAt } : {}),
     });
   }
   return segments;

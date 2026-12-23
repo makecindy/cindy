@@ -136,18 +136,19 @@ const initial = {
   id: providerId, name: 'Enterprise fixture', connectionRevision: 1,
   models: [selectedModel],
 };
-type ProviderFixture = typeof initial & Pick<ByokProvider, 'imageBinding' | 'pluginEngine'>;
+type ProviderFixture = typeof initial & Pick<ByokProvider, 'imageBinding' | 'pluginEngine' | 'upstreamAccess'>;
 
 async function setupAuthority() {
   const runtime = createByokRuntime();
   const owner = { scope: 'fixture-owner', organizationId: 'org-fixture' };
   runtime.setOwner(owner);
   let revision = 0;
-  async function sync(provider: ProviderFixture | null = initial, apiKey = 'invalid-fixture-key') {
-    state.fetch.mockResolvedValueOnce({ schemaVersion: 3, capabilities: ['byok_plugin_engines'], organizationId: 'org-fixture', revision: String(++revision), providers: provider ? [provider] : [] });
-    if (provider) state.fetch.mockResolvedValueOnce({ schemaVersion: 1, organizationId: 'org-fixture', credentials: [{
-        providerId, connectionRevision: 1, status: 'ready', endpoint: 'https://gateway.fixture.example/v1', apiKey,
-      }] });
+  async function sync(provider: ProviderFixture | ProviderFixture[] | null = initial, apiKey = 'invalid-fixture-key') {
+    const providers = Array.isArray(provider) ? provider : provider ? [provider] : [];
+    state.fetch.mockResolvedValueOnce({ schemaVersion: 3, capabilities: ['byok_plugin_engines'], organizationId: 'org-fixture', revision: String(++revision), providers });
+    if (providers.length) state.fetch.mockResolvedValueOnce({ schemaVersion: 1, organizationId: 'org-fixture', credentials: providers.map(row => ({
+        providerId: row.id, connectionRevision: 1, status: 'ready', endpoint: 'https://gateway.fixture.example/v1', apiKey,
+      })) });
     await runtime.sync();
     expect(runtime.getStatus().state).toBe('ready');
   }
@@ -371,7 +372,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
     ['unbound', true], ['model deselected', true], ['model deselected with delivery alias', true],
     ['model no longer visible with another bound model', false],
     ['model no longer visible with only ordinary models', false],
-    ['supplier no longer visible', false], ['credentials rotated', false],
+    ['supplier no longer visible', false], ['credentials rotated', false], ['upstream access revoked', false], ['upstream revoked with sibling', false],
   ] as const)(
     'reports the reason for stopping a running Desktop ACP task when %s',
     async (scenario, bindingRemoved) => {
@@ -380,35 +381,43 @@ describe('Desktop BYOK relay authority and accounting', () => {
       const bound = { ...initial, pluginEngine, models: [{
         ...selectedModel, pluginEngine: { wireProtocol: 'anthropic-messages' as const },
       }] };
-      state.boundByokModels = { [providerId]: [modelId] };
+      const sibling = { ...bound, id: 'byok-sibling' };
+      const withSibling = scenario === 'upstream revoked with sibling';
+      const both = (target: ProviderFixture) => withSibling ? [target, sibling] : [target];
+      state.boundByokModels = { [providerId]: [modelId], ...(withSibling ? { [sibling.id]: [modelId] } : {}) };
       state.byokRelayApproval = false;
-      await sync(bound);
+      await sync(both(bound));
       const actual = await vi.importActual<typeof import('../byokModelRelay.js')>('../byokModelRelay.js');
       state.opened.mockImplementationOnce(actual.openByokModelRelay);
+      if (withSibling) state.opened.mockImplementationOnce(actual.openByokModelRelay);
 
-      const child = new EventEmitter();
-      const stdout = new PassThrough();
       const { promise: prompting, resolve: markPrompting } = Promise.withResolvers<void>();
-      const spawn = vi.fn(async () => Object.assign(child, {
-        stdout, stderr: new PassThrough(),
-        stdin: { write(encoded: string) {
-          const request = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
-          queueMicrotask(() => {
-            if (request.method === 'session/prompt') markPrompting();
-            else if (request.id != null) {
-              const result = request.method === 'initialize'
-                ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }
-                : { sessionId: 'fixture-native', configOptions: [{
-                    id: 'model', name: 'Model', category: 'model', type: 'select',
-                    currentValue: modelId, options: [{ value: modelId, name: 'Fixture model' }],
-                  }] };
-              stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
-            }
-          });
-          return true;
-        } },
-        sendControl() { child.emit('exit', 0, null); },
-      }) as unknown as NodeWorkerProcess);
+      const stopped = vi.fn();
+      const spawn = vi.fn(async () => {
+        const processIndex = spawn.mock.calls.length;
+        const child = new EventEmitter();
+        const stdout = new PassThrough();
+        return Object.assign(child, {
+          stdout, stderr: new PassThrough(),
+          stdin: { write(encoded: string) {
+            const request = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+            queueMicrotask(() => {
+              if (request.method === 'session/prompt') markPrompting();
+              else if (request.id != null) {
+                const result = request.method === 'initialize'
+                  ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }
+                  : { sessionId: 'fixture-native', configOptions: [{
+                      id: 'model', name: 'Model', category: 'model', type: 'select',
+                      currentValue: modelId, options: [{ value: modelId, name: 'Fixture model' }],
+                    }] };
+                stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+              }
+            });
+            return true;
+          } },
+          sendControl() { stopped(processIndex); child.emit('exit', 0, null); },
+        }) as unknown as NodeWorkerProcess;
+      });
       const logger: Logger = { child: () => logger, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} };
       const agent = buildAcpAgentCore({
         logger, appVersion: '0.0.0', preparePiExtraSpawnConfig: async () => ({}), supportsByokModelRelay: true,
@@ -418,6 +427,10 @@ describe('Desktop BYOK relay authority and accounting', () => {
         sessionId: 'fixture-task', workingDir: process.cwd(), model: modelId,
         providerId: pluginEngineHostRoutedProviderId(harnessKey, providerId),
       });
+      const siblingHandle = withSibling ? await agent.startSession({
+        sessionId: 'fixture-sibling-task', workingDir: process.cwd(), model: modelId,
+        providerId: pluginEngineHostRoutedProviderId(harnessKey, sibling.id),
+      }) : undefined;
       try {
         const received: AgentEvent[] = [];
         const ended = (async () => { for await (const event of handle.events()) received.push(event); })();
@@ -437,10 +450,25 @@ describe('Desktop BYOK relay authority and accounting', () => {
         else if (scenario === 'model no longer visible with only ordinary models') await sync({
           ...initial, models: [otherModel],
         });
+        else if (scenario === 'upstream access revoked' || withSibling) await sync(both({
+          ...bound, upstreamAccess: { state: 'requires_application', reason: 'revoked' },
+        }));
         else if (scenario === 'supplier no longer visible') await sync(null);
         else await sync(bound, 'invalid-rotated-fixture-key');
 
         await ended;
+        if (withSibling) {
+          expect(stopped).toHaveBeenCalledExactlyOnceWith(1);
+          expect(state.opened.mock.calls[1]?.[0].current()).toBe(true);
+          await siblingHandle?.send({ type: 'user', content: [{ type: 'text', text: 'still available' }] });
+          expect(stopped).toHaveBeenCalledTimes(1);
+        }
+        if (scenario === 'upstream access revoked') {
+          expect(state.pluginEnabled).toBe(true);
+          expect(state.boundByokModels).toEqual({ [providerId]: [modelId] });
+          await sync(bound);
+          expect(spawn).toHaveBeenCalledOnce();
+        }
         const failures = received.filter(event => event.type === 'error');
         expect(failures).toHaveLength(1);
         expect(failures[0]?.data).toMatchObject({
@@ -448,7 +476,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
             ? ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON : ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
           isTerminal: true,
         });
-      } finally { await handle.close(); }
+      } finally { await Promise.all([handle.close(), siblingHandle?.close()]); }
     },
   );
 

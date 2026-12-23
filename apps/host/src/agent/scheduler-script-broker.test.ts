@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import type { Schedule } from '@cindy/maker-scheduler';
@@ -16,6 +19,8 @@ import {
   type ScriptGhostInstallFixture,
 } from '../../../desktop/src/main/cindy-brain/__tests__/scriptGhostTrustFixture.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { configureHostOwner } from './claude-auth.mjs';
 import { createHostSchedulerScriptBroker } from './scheduler-script-broker.ts';
 
 const PUBLIC_KEY = '_root__' + PUBLIC_FEISHU_PLUGIN_ID;
@@ -65,6 +70,7 @@ async function readRecentChats(installs: readonly ScriptGhostInstallFixture[], a
     scriptStateDir: '',
     listProviders: async () => [],
     restoreArchivedSessionForSend: async () => {},
+    usage: { deviceLink: () => null, held: () => false, holdGeneration: () => 0, selfDeviceId: () => null },
   });
   const call = broker.call(
     { method: 'feishu.recent_chats', params: {} },
@@ -109,4 +115,41 @@ test('Host prefers the public install and uses xd-feishu only when it alone is c
   );
   await fallback.call;
   assert.deepEqual(fallback.dispatched, [LEGACY_FEISHU_PLUGIN_ID]);
+});
+
+test('the Host broker reads subscription usage from another computer through the wired usage ports', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-script-usage-'));
+  configureUserDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-a' });
+  t.after(() => {
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  const sent: unknown[][] = [];
+  const access = Object.assign(() => {}, { assertDeliveryCurrent() {} });
+  const deviceLink = {
+    captureRemoteAgentAccess: () => access,
+    async invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void }) {
+      options?.beforeDispatch?.();
+      sent.push([peer, channel, args]);
+      return { ok: true as const, result: { accounts: [] } };
+    },
+  };
+  const base = { plugins: () => null, scriptStateDir: '', listProviders: async () => [], restoreArchivedSessionForSend: async () => {} };
+  const wired = createHostSchedulerScriptBroker({ ...base, usage: {
+    deviceLink: () => deviceLink, held: () => false, holdGeneration: () => 0, selfDeviceId: () => 'host-self',
+  } });
+  const granted = new Set(['usage.read'] as const);
+  const context = { schedule: SCHEDULE, runId: 'run-1' };
+  assert.deepEqual(await wired.call({ method: 'usage.get_subscription_usage', params: { device: 'desk-2' } }, granted, context),
+    { scope: 'remote', device: 'desk-2', accounts: [] });
+  assert.equal(sent.length, 1);
+  await assert.rejects(wired.call({ method: 'usage.get_provider_group', params: { providerId: 'anthropic', device: 'desk-2' } },
+    granted, context), (error: { code?: string }) => error.code === 'UNSUPPORTED_CAPABILITY');
+  assert.equal(sent.length, 1);
+  const unlinked = createHostSchedulerScriptBroker({ ...base, usage: {
+    deviceLink: () => null, held: () => false, holdGeneration: () => 0, selfDeviceId: () => 'host-self',
+  } });
+  await assert.rejects(unlinked.call({ method: 'usage.get_subscription_usage', params: { device: 'desk-2' } }, granted, context),
+    (error: { code?: string }) => error.code === 'REMOTE_UNAVAILABLE');
 });

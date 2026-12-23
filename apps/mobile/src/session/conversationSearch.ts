@@ -1,8 +1,10 @@
+import { isSearchableSession, isTaskListSession } from '@cindy/maker-shared/session-identity';
 import {
   enforceExplicitConversationSearchResponse,
   matchExplicitConversationSearchText,
   parseConversationSearchQuery,
   conversationSearchResultKey,
+  conversationSearchStatusScope,
   emptyConversationSearchResponse,
   filterResultsByRequestFilters,
   mergeConversationSearchFanout,
@@ -82,6 +84,7 @@ export interface SearchConversationsAcrossDevicesDeps {
   projectAliases?: ProjectAliasDisplayIndex;
   invoke: ConversationSearchInvoke;
   getCachedSessions: () => readonly RemoteSession[];
+  listKnownSessions?: (deviceId: string) => readonly RemoteSession[];
   isDeviceUnresponsive?: (deviceId: string) => boolean;
   isCurrent?: () => boolean;
   onProgress?: (page: ConversationSearchResponse) => void;
@@ -153,8 +156,25 @@ function mergeDevicePages(
   }
   if (present.length === 0) return emptyConversationSearchResponse(query);
 
+  const known = new Map<string, RemoteSession>();
+  for (const { deviceId } of origins) {
+    for (const row of deps.listKnownSessions?.(deviceId) ?? []) {
+      known.set(`${deviceId}:${row.id}`, row);
+    }
+  }
+  const status = conversationSearchStatusScope(keywordRequest);
   return mergeConversationSearchFanout(
-    present.map(page => filterResultsByRequestFilters(page, keywordRequest)),
+    present.map(page => filterResultsByRequestFilters({
+      ...page,
+      results: page.results.filter(item => {
+        const cached = cachedSessionForSearchResult(item, known);
+        return isSearchableSession(cached ? {
+          status: item.session.status,
+          orcaRole: cached.orcaRole ?? item.session.orcaRole,
+          orcaRemoteLead: cached.orcaRemoteLead,
+        } : item.session, status);
+      }),
+    }, keywordRequest)),
     keywordRequest.limit ?? CONVERSATION_SEARCH_LIMIT,
     keywordRequest.sortBy ?? 'relevance',
   );
@@ -259,9 +279,10 @@ export function searchCachedDeviceSessions(
     ? (text: string) => !!matchExplicitConversationSearchText(text, parsed)
     : (text: string) => text.toLowerCase().includes(query);
   const hits: ConversationSearchResultItem[] = [];
+  const status = conversationSearchStatusScope(request);
   sessions.forEach((session, index) => {
     if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) return;
-    if (!sessionBelongsToDevice(session, origin.deviceId)) return;
+    if (!sessionBelongsToDevice(session, origin.deviceId) || !isSearchableSession(session, status)) return;
     if (!matchesPluginSessionSource(session, request.filters?.pluginSource)) return;
     const alias = !parsed.explicit && projectAliases && (session.companion?.taskProjectDir || session.workspaceKind === 'project')
       ? resolveProjectAliasForSessions([session], projectAliases, origin.deviceId) : undefined;
@@ -358,6 +379,7 @@ export function toSearchListItem(
   const stamped = cached
     ? {
         ...cached,
+        status: item.session.status,
         tags: item.session.tags ?? cached.tags,
         pluginSession: item.session.pluginSession ?? cached.pluginSession,
         canonicalDeviceId: deviceId ?? cached.canonicalDeviceId,
@@ -514,14 +536,14 @@ export function scopedConversationSearchOrigins(
 }
 
 export function listConversationSearchProjects(
-  sessions: readonly Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName' | 'orcaRole' | 'workingDir' | 'projectDir' | 'companion' | 'workspaceKind' | 'remoteHostId'>[],
+  sessions: readonly Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName' | 'orcaRole' | 'orcaRemoteLead' | 'workingDir' | 'projectDir' | 'companion' | 'workspaceKind' | 'remoteHostId'>[],
   deviceIds?: ReadonlySet<string>,
   projectAliases?: ProjectAliasDisplayIndex,
 ): ConversationSearchProjectOption[] {
   const byKey = new Map<string, ConversationSearchProjectOption>();
   const groupedSessions = new Map<string, typeof sessions[number][]>();
   for (const session of sessions) {
-    if (session.orcaRole === 'worker') continue;
+    if (!isTaskListSession(session)) continue;
     if (deviceIds && !sessionBelongsToSelectedDevice(session, deviceIds)) continue;
     if (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) continue;
     const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId;

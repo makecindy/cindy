@@ -264,6 +264,12 @@ it('keeps an unsent input and delete visible when only retry is blocked for this
   await act(async () => { view.rerender(createElement(PendingQueueBubble, props)); });
   fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
   expect(onRetryDelivery).toHaveBeenCalledWith('client-1');
+
+  const entry = queuedMessage({ isPendingEnqueue: true, remoteDelivery: { state: 'unconfirmed' } });
+  view.rerender(createElement(PendingQueueBubble, { ...props, entry, retainedUnsent: false }));
+  fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
+  expect(onRetryDelivery).toHaveBeenCalledTimes(2);
+  expect(onRetryDelivery).toHaveBeenLastCalledWith(entry.clientId);
 });
 
 describe('PendingQueueBubble merge actions', () => {
