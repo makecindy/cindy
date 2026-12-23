@@ -20216,6 +20216,7 @@
         "ghApiCall": "Llamar a la API de GitHub"
       },
       "status": {
+        "resultUnknown": "Resultado desconocido",
         "running": "En ejecución",
         "done": "Completado",
         "failed": "Fallido"
@@ -25224,6 +25225,7 @@
       "qrExpired": "El código QR venció, empieza de nuevo",
       "registrationFailed": "No se pudo crear, inténtalo de nuevo más tarde",
       "silentStopExhausted": "Se ha detectado una respuesta vacía. La continuación automática está en pausa.",
+      "piToolResultUnknown": "Pi se cerró antes de que la herramienta devolviera un resultado. Se desconoce el resultado.",
       "executionResultUnavailable": "No se puede recuperar el resultado de la ejecución. La continuación automática se ha detenido. Pídele al asistente que verifique el resultado de la ejecución existente.",
       "malformedToolMarkup": "El modelo devolvió una llamada a herramienta con formato incorrecto, así que en este turno no se ejecutó ninguna herramienta. Vuelve a enviar tu mensaje para reintentarlo.",
       "worktreeReservationConflict": "Otros archivos o carpetas impidieron el cambio de versión. Se conservó todo. Solo si este espacio de trabajo sigue pendiente de preparación, revisa también los elementos ocultos en el equipo que ejecuta la tarea. Deja .git en su sitio, mueve solo los elementos adicionales confirmados y reintenta.",

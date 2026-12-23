@@ -20014,6 +20014,7 @@
         "ghApiCall": "GitHub-API aufrufen"
       },
       "status": {
+        "resultUnknown": "Ergebnis unbekannt",
         "running": "Wird ausgeführt",
         "done": "Abgeschlossen",
         "failed": "Fehlgeschlagen"
@@ -24944,6 +24945,7 @@
       "qrExpired": "QR-Code abgelaufen, bitte starte erneut",
       "registrationFailed": "Erstellung fehlgeschlagen, bitte versuche es später erneut",
       "silentStopExhausted": "Eine leere Antwort wurde erkannt. Die automatische Fortsetzung ist pausiert.",
+      "piToolResultUnknown": "Pi wurde beendet, bevor das Werkzeug ein Ergebnis zurückgab. Der Ausgang ist unbekannt.",
       "executionResultUnavailable": "Das Ausführungsergebnis konnte nicht abgerufen werden. Die automatische Fortsetzung wurde gestoppt. Bitte den Assistenten, das vorhandene Ausführungsergebnis zu prüfen.",
       "malformedToolMarkup": "Das Modell hat einen fehlerhaften Werkzeugaufruf zurückgegeben, daher wurden in diesem Durchgang keine Werkzeuge ausgeführt. Sende deine Nachricht erneut, um es noch einmal zu versuchen.",
       "worktreeReservationConflict": "Zusätzliche Dateien oder Ordner haben den Checkout blockiert. Alles blieb erhalten. Nur wenn der Checkout für diesen Arbeitsbereich noch aussteht, prüfe auch versteckte Einträge auf dem ausführenden Computer. Lass .git an Ort und Stelle, verschiebe nur eindeutig zusätzliche Einträge und versuche es erneut.",

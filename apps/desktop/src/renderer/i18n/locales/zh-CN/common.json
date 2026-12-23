@@ -19944,6 +19944,7 @@
         "ghApiCall": "调用 GitHub API"
       },
       "status": {
+        "resultUnknown": "结果未知",
         "running": "运行中",
         "done": "已完成",
         "failed": "失败"
@@ -24802,6 +24803,7 @@
       "qrExpired": "二维码已过期，请重新开始",
       "registrationFailed": "创建失败，请稍后重试",
       "silentStopExhausted": "检测到空响应，自动续跑已暂停。",
+      "piToolResultUnknown": "Pi 在工具返回结果前退出，执行结果未知。",
       "executionResultUnavailable": "未能取回执行结果，已停止自动续接。可以让助手检查已有的执行结果。",
       "worktreeReservationConflict": "额外文件或文件夹阻止了检出，内容已全部保留。仅当本任务的预留工作区仍未检出时，请在执行电脑上检查隐藏项目，保留 .git，只移出确认多余的项目后重试。",
       "unexecutedToolMarkup": "模型把工具调用写成了文本，无法确认执行结果，本轮未完成。",

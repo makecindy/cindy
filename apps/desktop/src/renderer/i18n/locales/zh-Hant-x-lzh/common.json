@@ -19935,6 +19935,7 @@
         "ghApiCall": "呼 GitHub API"
       },
       "status": {
+        "resultUnknown": "結果未明",
         "running": "方行",
         "done": "已畢",
         "failed": "未成"
@@ -24801,6 +24802,7 @@
       "qrExpired": "二維碼已逾時，請重新起始",
       "registrationFailed": "立之未成，請稍後再試",
       "silentStopExhausted": "察得空答，自動續行已暫止。",
+      "piToolResultUnknown": "工具未報其果而 Pi 已退，成否未明。",
       "executionResultUnavailable": "未得行之結果，自動接續已止。可請助手察既有之結果。",
       "malformedToolMarkup": "模型所返工具之召，格式有誤，本輪諸器未行。請復發此訊以重試",
       "worktreeReservationConflict": "另有檔案或目錄，故未能檢出，內容皆已保全。惟此任務之預留工作區尚未檢出，方可於執行之電腦察看隱藏項，保留 .git，僅移出確屬多餘者，再試之。",
