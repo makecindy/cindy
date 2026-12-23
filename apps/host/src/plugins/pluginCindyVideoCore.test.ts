@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
+import { collectScheduleChanges, scheduleChangesSent } from '../test-support/schedule-changes.js';
 
 import { hostBlobStore } from '../media-store.js';
 import { gatewayVideo, gatewayVideoPro, imageFixture, plugin } from './pluginCindyImage.fixture.js';
@@ -290,6 +291,18 @@ test('a profile hold that starts right after the settlement is written keeps the
   await until(() => f.a.settlements()[0]!.state === 'complete', 'the settlement');
   await quiet();
   assert.equal(turnMeta(), registered);
+});
+
+test('a video paid for by an automation announces that automation when the charge settles', async t => {
+  const f = await videoFixture(t);
+  const changes = collectScheduleChanges(cleanup => t.after(cleanup));
+  f.a.db.prepare("UPDATE messages SET agent_meta = ? WHERE id = 'message-1'")
+    .run(JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'schedule-1', runId: 'run-1' } }));
+  f.inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
+  assert.equal((await f.send({ kind: 'gen_video', prompt: 'p', callId: 'call-1' })).ok, true);
+  await until(() => f.a.settlements()[0]?.state === 'complete', 'the settlement');
+  await scheduleChangesSent();
+  assert.deepEqual([...new Set(changes.map(change => change.scheduleId))], ['schedule-1']);
 });
 
 test('settlement recovery never writes into another account database', async t => {

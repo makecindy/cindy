@@ -7,6 +7,7 @@ import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../desktop
 import { broadcastSessionSpend } from '../../../desktop/src/main/sessionSpendBroadcasterCore.js';
 import { broadcastTurnCostPayload } from '../../../desktop/src/main/turnCostBroadcasterCore.js';
 import type { MoneyCurrency } from '../../../desktop/src/shared/regionalMoney.js';
+import { notifyHostScheduleChanged } from './schedule-changed.js';
 
 export interface HostGatewayMediaBillingPorts {
   billingCurrency(): Promise<MoneyCurrency | null>;
@@ -29,7 +30,7 @@ export function hostGatewayMediaBilling(
         captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
         refreshMediaUserTurnCost: (db, sessionId, clientId, guard) => refreshMediaUserTurnCost(db, sessionId, clientId, guard),
         broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
-        broadcastSchedulerChanged: () => {},
+        broadcastSchedulerChanged: scheduleId => notifyHostScheduleChanged(scheduleId),
         broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
       },
     }, {
