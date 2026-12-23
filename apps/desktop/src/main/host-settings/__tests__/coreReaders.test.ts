@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -124,7 +125,7 @@ const fixtures: Fixture[] = [
     expected: [{ harness: 'pi', model: 'retired-private-model', providerId: 'private-provider', effort: 'old-effort', fastMode: true }], bad: [{ model: false }] },
   { file: 'terminal-prefs.json', inspect: inspectTerminalPrefs, leaf: 'defaultShellPref', value: 'wsl', expected: 'wsl', bad: 'unknown-shell', source: 'unknown' },
   { file: 'window-behavior-settings.json', inspect: inspectWindowBehaviorSettings, leaf: 'windowsCloseBehavior', value: 'tray', expected: 'tray', bad: 'hide' },
-  { file: 'device-link-settings.json', inspect: inspectDeviceLinkSettings, leaf: 'keepAwake', value: true, expected: true, bad: 'true', source: 'unknown' },
+  { file: 'device-link-settings.json', inspect: () => inspectDeviceLinkSettings(null), leaf: 'keepAwake', value: true, expected: true, bad: 'true', source: 'unknown' },
   { file: 'update-channel-settings.json', inspect: inspectUpdateChannelSettings, leaf: 'enableBeta', value: false, expected: false, bad: 0 },
   { file: 'auto-update-settings.json', inspect: inspectAutoUpdateSettings, leaf: 'autoRelaunchOnIdle', value: true, expected: true, bad: 1 },
   { file: 'analytics-settings.json', inspect: inspectAnalyticsSettings, leaf: 'analyticsEnabled', value: true, expected: true, bad: 'true' },
@@ -237,7 +238,7 @@ it('distinguishes explicit default, clear, and legacy unknown evidence', () => {
   fs.unlinkSync(file);
   expect(unchanged(inspectUpdateChannelSettings)).toMatchObject({ status: 'ready', value: { enableBeta: false }, sources: { enableBeta: 'default' } });
   write(path.join(state.root, 'device-link-settings.json'), { remoteControlEnabled: false, keepAwake: false });
-  expect(unchanged(inspectDeviceLinkSettings)).toMatchObject({ sources: { remoteControlEnabled: 'unknown', keepAwake: 'unknown', remoteDesktopEnabled: 'default' } });
+  expect(unchanged(() => inspectDeviceLinkSettings(null))).toMatchObject({ sources: { remoteControlEnabled: 'unknown', keepAwake: 'unknown', remoteDesktopEnabled: 'default' } });
 });
 
 it('Pi observation does not migrate old customized Claude percentages or write its marker', () => {
@@ -326,9 +327,9 @@ it.each(['owner', 'generation', 'profile'] as const)('invalidates the complete a
 });
 
 it.each([
-  ['device-link-settings.json', { lastKnownDeviceNames: [] }, inspectDeviceLinkSettings],
-  ['device-link-settings.json', { revokedControllers: [false] }, inspectDeviceLinkSettings],
-  ['device-link-settings.json', { lastKnownDeviceNames: { device: 2 } }, inspectDeviceLinkSettings],
+  ['device-link-settings.json', { lastKnownDeviceNames: [] }, () => inspectDeviceLinkSettings(null)],
+  ['device-link-settings.json', { revokedControllers: [false] }, () => inspectDeviceLinkSettings(null)],
+  ['device-link-settings.json', { lastKnownDeviceNames: { device: 2 } }, () => inspectDeviceLinkSettings(null)],
 ] as const)('rejects malformed nested structures in %s without fallback', (file, raw, inspect) => {
   write(path.join(state.root, file), raw);
   expect(unchanged(() => inspect())).toEqual({ status: 'unreadable' });
@@ -351,6 +352,23 @@ it('reads different owners from captured roots without sharing cached values', (
   state.owner = 'owner-a'; state.generation++;
   expect(unchanged(() => readCoreSettings({ getContext: context, stores })).fields['memory.maker'])
     .toEqual({ status: 'value', value: false, source: 'override' });
+});
+
+it('projects deviceLink.remoteControlEnabled for the captured owner in core snapshots', () => {
+  const hash = (id: string) => createHash('sha256').update(id).digest('hex').slice(0, 24);
+  write(path.join(state.root, 'device-link-settings.json'), {
+    remoteControlEnabled: true,
+    remoteControlAccounts: {
+      legacyDefault: true,
+      active: hash('owner-b'),
+      choices: { [hash('owner-a')]: false },
+    },
+  });
+  expect(unchanged(() => readCoreSettings({ getContext: context, stores })).fields['deviceLink.remoteControlEnabled'])
+    .toEqual({ status: 'value', value: false, source: 'unknown' });
+  state.owner = 'owner-b'; state.generation++;
+  expect(unchanged(() => readCoreSettings({ getContext: context, stores })).fields['deviceLink.remoteControlEnabled'])
+    .toEqual({ status: 'value', value: true, source: 'unknown' });
 });
 
 it('aliases voice refinement to the same auxiliary inspection and schedules no deferred side effect', async () => {

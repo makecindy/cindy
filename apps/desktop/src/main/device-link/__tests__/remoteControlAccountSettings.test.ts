@@ -58,12 +58,53 @@ it('keeps a new account off when its settings cannot be published', async () => 
   switchTo('b');
   const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
     expect(other.readDeviceLinkSettings(true).remoteControlEnabled).toBe(false);
+    expect(other.inspectDeviceLinkSettings()).toMatchObject({ status: 'ready', value: { remoteControlEnabled: false } });
     throw new Error('write failed');
   });
   try {
     await expect(store.activateRemoteControlAccount()).rejects.toThrow('write failed');
     expect(other.readDeviceLinkSettings(true).remoteControlEnabled).toBe(false);
+    expect(other.inspectDeviceLinkSettings()).toMatchObject({ status: 'ready', value: { remoteControlEnabled: false } });
   } finally {
     rename.mockRestore();
   }
+});
+
+it('projects remoteControlEnabled in inspectDeviceLinkSettings when switching back fails to write', async () => {
+  const { store, other, switchTo } = setup(true);
+  await store.activateRemoteControlAccount();
+  await store.writeDeviceLinkSetting('remoteControlEnabled', false);
+  switchTo('b');
+  await store.activateRemoteControlAccount();
+  expect(store.readDeviceLinkSettings().remoteControlEnabled).toBe(true);
+  expect(store.inspectDeviceLinkSettings()).toMatchObject({ status: 'ready', value: { remoteControlEnabled: true } });
+
+  switchTo('a');
+  const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+    throw new Error('write failed');
+  });
+  try {
+    await expect(store.activateRemoteControlAccount()).rejects.toThrow('write failed');
+    expect(store.readDeviceLinkSettings().remoteControlEnabled).toBe(false);
+    expect(store.inspectDeviceLinkSettings()).toMatchObject({ status: 'ready', value: { remoteControlEnabled: false } });
+    expect(other.inspectDeviceLinkSettings()).toMatchObject({ status: 'ready', value: { remoteControlEnabled: false } });
+  } finally {
+    rename.mockRestore();
+  }
+});
+
+it('projects legacy and boundary-pending remoteControlEnabled as off in inspectDeviceLinkSettings', async () => {
+  const { file } = setup(true);
+  let account: string | null | false = 'a';
+  const store = createDeviceLinkSettingsStore({
+    getUserDataDir: () => path.dirname(file),
+    getRemoteControlAccount: () => account,
+    withAvailabilityPolicyMutation: async (_provider, work) => work(),
+    preserveUnreadable: true,
+  });
+  expect(store.inspectDeviceLinkSettings()).toMatchObject({ status: 'ready', value: { remoteControlEnabled: false } });
+  account = false;
+  expect(store.inspectDeviceLinkSettings()).toMatchObject({ status: 'ready', value: { remoteControlEnabled: false } });
+  account = null;
+  expect(store.inspectDeviceLinkSettings()).toMatchObject({ status: 'ready', value: { remoteControlEnabled: true } });
 });

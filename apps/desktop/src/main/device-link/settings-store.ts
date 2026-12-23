@@ -168,8 +168,9 @@ const maxControllerRevocationVersions =
 
 const log = createLogger('device-link-settings');
 
-function inspectDeviceLinkSettings() {
-  return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, savedSource: 'unknown',
+function inspectDeviceLinkSettings(accountScope?: string | null | false) {
+  const account = accountScope === undefined ? remoteControlAccount() : hashRemoteControlAccount(accountScope);
+  const inspected = inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, savedSource: 'unknown',
     validate: (raw) => validateOptionalSettingsFields(raw, {
       remoteDesktopEnabled: isSettingBoolean, remoteTerminalEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
       remotePowerControlEnabled: isSettingBoolean,
@@ -188,6 +189,9 @@ function inspectDeviceLinkSettings() {
         Object.values(value).every((v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0),
     }),
   });
+  if (inspected.status !== 'ready') return inspected;
+  if (accountScope === undefined && remoteControlAccount() !== account) return { status: 'unavailable' as const };
+  return { ...inspected, value: projectRemoteControlAccount(inspected.value, account) };
 }
 
 const DEFAULTS: DeviceLinkSettings = {
