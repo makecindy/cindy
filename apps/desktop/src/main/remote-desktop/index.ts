@@ -2109,6 +2109,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
           }),
         );
       })().catch(() => false));
+    const canControl =
+      process.platform === 'darwin' ||
+      process.platform === 'win32' ||
+      (enabled && (await linuxInputSupported()));
     const windowsModes =
       enabled &&
       process.platform === 'win32' &&
@@ -2164,10 +2168,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         x11Modes ||
         Boolean(gnomeDisplays?.length),
       enabled,
-      canControl:
-        process.platform === 'darwin' ||
-        process.platform === 'win32' ||
-        (enabled && (await linuxInputSupported())),
+      canControl,
+      ...(canControl ? { extendedKeys: true } : {}),
       platform: process.platform,
       ...(enabled ? { permissions: await permissions.read() } : {}),
       displays:
@@ -2466,6 +2468,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     if (!lease) liveSession?.release();
   },
   releaseInput: () => input.release(),
+  switchInputSource:
+    process.platform === 'darwin' || process.platform === 'win32'
+      ? () => input.switchInputSource()
+      : undefined,
   windowDisplay: process.platform === 'darwin' ? {
     switchInput: (id, lease) => input.switchInput(id, lease),
     moveHere: (id) => input.moveWindowHere(id),

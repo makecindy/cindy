@@ -1108,17 +1108,25 @@ export function ChatInput({
       }));
   const agentLocationAware = !deviceLinkDeviceId || deviceLinkAgentLocation;
   const agentDeviceId = agentLocationAware ? (_agentDeviceId ?? null) : null;
-  const intentAgentDeviceId =
+  const storedCatalogSwitchIntent =
     sessionId && agentLocationAware && !remoteHostId
-      ? makerChatStore.getAgentSwitchIntent(sessionId)?.agentDeviceId
+      ? makerChatStore.getAgentSwitchIntent(sessionId)
       : undefined;
+  const intentAgentDeviceId = storedCatalogSwitchIntent?.agentDeviceId;
   const effectiveAgentDeviceId =
     intentAgentDeviceId !== undefined ? intentAgentDeviceId : agentDeviceId;
   const taskStarted = useMemo(
     () => !!sessionId && (messages ?? []).some((message) => message.role === 'assistant'),
     [sessionId, messages],
   );
-  const catalogDeviceId = modelCatalogKey(effectiveAgentDeviceId ?? deviceLinkDeviceId ?? undefined, catalogHostDeviceId);
+  const pluginEngineShareCatalogSkipped =
+    isProviderShareAgentDeviceId(effectiveAgentDeviceId)
+    && (storedCatalogSwitchIntent?.target === 'acp'
+      || (pluginEngineActive && !builtinAgentSwitchIntent(storedCatalogSwitchIntent)));
+  const catalogDeviceId = modelCatalogKey(
+    (pluginEngineShareCatalogSkipped ? undefined : effectiveAgentDeviceId) ?? deviceLinkDeviceId ?? undefined,
+    catalogHostDeviceId,
+  );
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { preference: composerSendShortcutPreference } = useComposerSendShortcutPreference();

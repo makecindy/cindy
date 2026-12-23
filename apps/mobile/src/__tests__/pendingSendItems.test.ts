@@ -1345,3 +1345,65 @@ describe('lag-resilient ordering and creation failure deduplication', () => {
     expect(isPendingSendItemSelected(item, 'first')).toBe(false);
   });
 });
+
+describe('shared task author name on queued messages', () => {
+  const author = { sharedTaskId: 'task', sessionId: 's', memberId: 'synthetic-member', accountId: 'synthetic-account' };
+  const authored = (clientId: string, fields: Record<string, unknown>) =>
+    ({ ...queued(clientId), sharedTaskAuthor: { ...author, ...fields } }) as unknown as QueuedRemoteMessage;
+
+  it('carries only the visible name for queued and settling messages', () => {
+    const items = build({
+      queue: [authored('a', { displayName: ' Synthetic Member ' })],
+      settling: [authored('b', { displayName: 'Another Member' })],
+    });
+    expect(items.map((item) => item.sharedAuthorName).sort()).toEqual(['Another Member', 'Synthetic Member']);
+    expect(JSON.stringify(items)).not.toMatch(/synthetic-member|synthetic-account/);
+  });
+
+  it.each([{}, { displayName: '' }, { displayName: '   ' }, { displayName: 7 }])(
+    'omits the name when only identifiers are usable: %o', (fields) => {
+      const [item] = build({ queue: [authored('a', fields)] });
+      expect(item).toEqual(build({ queue: [queued('a')] })[0]);
+    },
+  );
+
+  it('changes nothing else compared with a message without an author', () => {
+    const [{ sharedAuthorName, ...rest }] = build({ queue: [authored('a', { displayName: 'Synthetic Member' })] });
+    expect(sharedAuthorName).toBe('Synthetic Member');
+    expect(rest).toEqual(build({ queue: [queued('a')] })[0]);
+  });
+});
+
+describe('shared task queued author name fallback', () => {
+  const accountId = 'synthetic-account';
+  const memberId = 'synthetic-member';
+  const longId = `synthetic-${'x'.repeat(100)}`;
+  const nameOf = (displayName: string, ids: Record<string, string> = {}) => build({
+    queue: [{ ...queued('a'), sharedTaskAuthor: { sharedTaskId: 'task', sessionId: 's', accountId, memberId,
+      displayName, ...ids } } as unknown as QueuedRemoteMessage],
+  })[0].sharedAuthorName;
+
+  it.each([
+    [accountId], [memberId], [`  ${accountId}\n`], [`\u200B${accountId}\u200D`], [`\u2066${memberId}\u2069`],
+  ])('omits a name that is the same author identifier: %j', (displayName) => {
+    expect(nameOf(displayName)).toBeUndefined();
+  });
+
+  it('omits an identifier longer than the visible name limit', () => {
+    expect(nameOf(longId, { accountId: longId })).toBeUndefined();
+    expect(nameOf(longId, { memberId: longId })).toBeUndefined();
+  });
+
+  it.each([
+    ['\u200B\u200C\u200D'], ['\u2060\uFEFF'], ['\u202A\u202E\u202C'], ['\u2066 \u2069'], ['\u061C\u200E\u200F'],
+  ])('omits a name without visible characters: %j', (displayName) => {
+    expect(nameOf(displayName)).toBeUndefined();
+  });
+
+  it.each([
+    ['Synthetic Member'], [`Member ${accountId}`], [`${memberId} (guest)`], ['合成成员'],
+    ['\u{1F469}\u200D\u{1F4BB}'], ['\u200Fعضو'], ['می\u200Cشود'],
+  ])('keeps a real name unchanged: %j', (displayName) => {
+    expect(nameOf(displayName)).toBe(displayName);
+  });
+});
