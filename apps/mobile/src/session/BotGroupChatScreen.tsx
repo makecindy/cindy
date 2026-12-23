@@ -98,6 +98,7 @@ import {
   BOT_MESSAGE_TIME_GROUP_MS,
   botTimelineDayStart,
   collectBotGroupTimelineMarks,
+  formatBotMessageGroupTime,
   formatBotTimelineClock,
   formatBotTimelineDate,
   formatBotTimelineInlineTime,
@@ -474,13 +475,18 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             ...(message.serverSequence && !replacement.serverSequence ? { serverSequence: message.serverSequence } : {}),
             ...(message.threadShare?.status === 'available' && replacement.threadShare?.status === 'loading'
               ? { threadShare: message.threadShare } : {}),
-            ...(message.threadPreview && !replacement.threadPreview && (replacement.replyCount ?? 0) > 0
+            ...((replacement.entryMode ?? latestGroup.chatMode) !== 'topic' && message.threadPreview && !replacement.threadPreview && (replacement.replyCount ?? 0) > 0
               ? { threadPreview: message.threadPreview } : {}),
           };
           if (JSON.stringify(candidate) !== JSON.stringify(current)) {
             current = candidate;
             changed = true;
           }
+        }
+        if (deletedIds.size && current.threadPreview?.replies.some(reply => deletedIds.has(reply.id))) {
+          const replies = current.threadPreview.replies.filter(reply => !deletedIds.has(reply.id));
+          current = { ...current, threadPreview: replies.length ? { ...current.threadPreview, replies } : undefined };
+          changed = true;
         }
         if (current.quote && deletedIds.has(current.quote.messageId) && !current.quote.originalDeleted) {
           current = { ...current, quote: { ...current.quote, originalDeleted: true } };
@@ -3266,6 +3272,15 @@ function BotGroupTimelineItem({
     const isSelfTopic = message.authorKind === 'user' && message.isSelf !== false;
     const topicUnreadCount = message.threadUnread?.count ?? 0;
     const topicUnreadMentioned = message.threadUnread?.mentioned === true;
+    const latestReplies = replyCount > 0 ? (message.threadPreview?.replies.slice(-Math.min(2, replyCount)) ?? []).flatMap(reply => {
+      const attachment = reply.attachments[0];
+      const summary = reply.text.replace(/\s+/g, ' ').trim()
+        || (attachment ? t(attachment.category === 'image' ? 'groupChat.thread.rootKind.image' : 'groupChat.thread.rootKind.file') : '');
+      const time = Number.isFinite(reply.createdAt) && reply.createdAt > 0
+        ? formatBotMessageGroupTime(reply.createdAt, i18n.language, timelineDay) : '';
+      return summary ? [{ id: reply.id, authorBotId: reply.authorBotId, author: reply.authorName.trim(), summary, time }] : [];
+    }) : [];
+    const replyCountLabel = t('groupChat.thread.replyCount', { count: replyCount });
     return <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} style={styles.topicCardRow} testID="botGroup.topicCard" messageId={message.id}>
       {authorAvatar}
       <View style={styles.topicCardColumn}>
@@ -3316,36 +3331,57 @@ function BotGroupTimelineItem({
             />
           </BotGroupPressableMessage>
           {footer ? <View style={styles.topicCardReactions}>{footer}</View> : null}
-          {onOpenTopicCard ? <Pressable
+          {onOpenTopicCard && replyCount > 0 ? <Pressable
             accessibilityRole="button"
-            accessibilityLabel={replyCount > 0 ? t('groupChat.thread.open', { count: replyCount }) : t(message.locked ? 'groupChat.topicCard.viewTopic' : 'groupChat.topicCard.replyTopic')}
+            accessibilityLabel={t('groupChat.thread.open', { count: replyCount })}
+            accessibilityHint={[replyCountLabel, ...latestReplies.map(reply => reply.author ? `${reply.author}: ${reply.summary}` : reply.summary)].join(' · ')}
             onPress={onOpenTopicCard}
-            style={({ pressed }) => [styles.topicCardFooter, pressed && styles.topicCardFooterPressed]}
+            style={({ pressed }) => [styles.topicCardReplyBlock, !footer && styles.topicCardReplyBlockAlone, pressed && styles.topicCardReplyBlockPressed]}
             testID="botGroup.topicCard.replyBar"
           >
-            <View style={styles.topicCardFooterLeft}>
-              {message.locked
-                ? <Lock size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
-                : <MessageSquare size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />}
-              <Text style={replyCount > 0 ? styles.topicCardFooterCount : styles.topicCardFooterLabel}>
-                {replyCount > 0 ? t('groupChat.thread.replies', { count: replyCount }) : t(message.locked ? 'groupChat.topicCard.viewTopic' : 'groupChat.topicCard.replyTopic')}
-              </Text>
-              {replyCount > 0 && topicUnreadMentioned ? (
-                <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadMention">
-                  <View style={styles.topicCardUnreadDot} />
-                  <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.mentioned')}</Text>
-                </View>
-              ) : null}
-              {replyCount > 0 && topicUnreadCount > 0 ? (
-                <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadCount">
-                  <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.newReplies', { count: topicUnreadCount })}</Text>
-                </View>
-              ) : null}
-            </View>
-            {replyCount > 0 ? <View style={styles.topicCardFooterRight}>
-              <Text style={styles.topicCardFooterAction}>{t(message.locked ? 'groupChat.topicCard.viewTopic' : 'groupChat.topicCard.replyTopic')}</Text>
+            <View style={styles.topicCardReplyHeader}>
+              <View style={styles.topicCardFooterLeft}>
+                {message.locked
+                  ? <Lock size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+                  : <MessageSquare size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />}
+                <Text style={styles.topicCardFooterCount} testID="botGroup.topicCard.replyCount">{replyCountLabel}</Text>
+                {topicUnreadMentioned ? (
+                  <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadMention">
+                    <View style={styles.topicCardUnreadDot} />
+                    <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.mentioned')}</Text>
+                  </View>
+                ) : null}
+                {topicUnreadCount > 0 ? (
+                  <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadCount">
+                    <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.newReplies', { count: topicUnreadCount })}</Text>
+                  </View>
+                ) : null}
+              </View>
               <ChevronRight size={iconSize.xs} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
-            </View> : null}
+            </View>
+            {latestReplies.map(reply => <View key={reply.id} style={styles.topicCardLatestReply} testID="botGroup.topicCard.latestReply">
+              <View style={styles.topicCardLatestReplyAvatar} testID="botGroup.topicCard.latestReply.avatar">
+                <BotGroupAvatar deviceId={deviceId} online={online} identity={identityFor(reply.authorBotId ?? '', reply.author)} size={iconSize.md} />
+              </View>
+              {reply.author ? <Text numberOfLines={1} style={styles.topicCardLatestReplyAuthor} testID="botGroup.topicCard.latestReply.author">{reply.author}</Text> : null}
+              <Text numberOfLines={1} style={styles.topicCardLatestReplyText} testID="botGroup.topicCard.latestReply.summary">{reply.summary}</Text>
+              {reply.time ? <Text numberOfLines={1} style={styles.topicCardLatestReplyTime} testID="botGroup.topicCard.latestReply.time">{reply.time}</Text> : null}
+            </View>)}
+          </Pressable> : onOpenTopicCard ? <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t(message.locked ? 'groupChat.topicCard.viewTopic' : 'groupChat.topicCard.replyTopic')}
+            onPress={onOpenTopicCard}
+            style={({ pressed }) => [styles.topicCardReplyBar, pressed && styles.topicCardFooterPressed]}
+            testID="botGroup.topicCard.replyBar"
+          >
+            <View style={styles.topicCardReplyRow}>
+              <View style={styles.topicCardFooterLeft}>
+                {message.locked
+                  ? <Lock size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+                  : <MessageSquare size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />}
+                <Text style={styles.topicCardFooterLabel}>{t(message.locked ? 'groupChat.topicCard.viewTopic' : 'groupChat.topicCard.replyTopic')}</Text>
+              </View>
+            </View>
           </Pressable> : null}
         </View>
       </View>
@@ -3551,17 +3587,26 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicCardReactions: { paddingHorizontal: spacing.md },
   topicCardFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44, paddingHorizontal: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   topicCardFooterPressed: { backgroundColor: colors.surfaceChip },
+  topicCardReplyBar: { paddingHorizontal: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  topicCardReplyRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
+  topicCardReplyBlock: { marginHorizontal: spacing.md, marginBottom: spacing.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, gap: spacing.xs + 2, borderRadius: radius.control, backgroundColor: colors.surfaceChip },
+  topicCardReplyBlockAlone: { marginTop: spacing.xs },
+  topicCardReplyBlockPressed: { opacity: 0.72 },
+  topicCardReplyHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, minHeight: lineHeight.bodySmall },
+  topicCardLatestReply: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2, minWidth: 0 },
+  topicCardLatestReplyAvatar: { flexShrink: 0 },
+  topicCardLatestReplyAuthor: { flexShrink: 1, maxWidth: '40%', fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: colors.textPrimary, fontWeight: fontWeight.semibold },
+  topicCardLatestReplyText: { flex: 1, minWidth: 0, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  topicCardLatestReplyTime: { flexShrink: 0, maxWidth: '30%', color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontVariant: ['tabular-nums'] },
   topicCardFooterLeft: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs, flexShrink: 1 },
-  topicCardFooterRight: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
   topicCardFooterCount: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, fontVariant: ['tabular-nums'] },
   topicCardFooterLabel: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-  topicCardFooterAction: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   lockedBadge: { flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: radius.pill, paddingHorizontal: spacing.xs + 2, paddingVertical: 1, backgroundColor: colors.surfaceChip },
   lockedBadgeText: { color: colors.textSecondary, fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium },
   lockedBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, backgroundColor: colors.surfaceElevated },
   lockedBarLead: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flex: 1, minWidth: 0 },
   lockedBarText: { flex: 1, minWidth: 0, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-  topicCardUnreadPill: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: radius.pill, paddingHorizontal: spacing.xs + 2, paddingVertical: 1, backgroundColor: colors.surfaceChip },
+  topicCardUnreadPill: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: radius.pill, paddingHorizontal: spacing.xs + 2, paddingVertical: 1, backgroundColor: colors.surfaceElevated },
   topicCardUnreadDot: { width: 6, height: 6, borderRadius: radius.pill, backgroundColor: colors.botUnread },
   topicCardUnreadText: { color: colors.textPrimary, fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
   userBubble: { ...messageBubbleBase, ...userMessageBubble(colors) },
