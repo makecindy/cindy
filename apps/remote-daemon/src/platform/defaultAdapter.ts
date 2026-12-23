@@ -13,7 +13,7 @@ import {
   waitForWindowsDisplayRect,
 } from '../../../desktop/src/main/remote-desktop/windowsDisplayModesCore.js';
 import { createWindowsClipboard } from './windowsClipboard.js';
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -237,6 +237,60 @@ async function readMacSnapshot(executable: string | null, displayId: string, sig
   }
 }
 
+function createMacDisplayAwakeGuard(resolveBinary: () => string | null) {
+  let child: ChildProcess | null = null;
+  return {
+    set(awake: boolean): void {
+      if (awake) {
+        if (child && child.exitCode === null && child.signalCode === null) return;
+        const binary = resolveBinary();
+        if (!binary) return;
+        let proc: ChildProcess;
+        try {
+          proc = spawn(binary, ['--keep-awake'], {
+            stdio: ['pipe', 'ignore', 'ignore'],
+          });
+        } catch {
+          return;
+        }
+        child = proc;
+        proc.stdin?.on('error', () => {});
+        const clear = () => {
+          if (child === proc) child = null;
+        };
+        proc.on('error', clear);
+        proc.on('exit', clear);
+        return;
+      }
+      const proc = child;
+      child = null;
+      if (!proc) return;
+      try {
+        proc.stdin?.end();
+      } catch {
+      }
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try {
+          proc.kill('SIGTERM');
+        } catch {
+        }
+        const killTimer = setTimeout(() => {
+          if (proc.exitCode === null && proc.signalCode === null) {
+            try {
+              proc.kill('SIGKILL');
+            } catch {
+            }
+          }
+        }, 2000);
+        killTimer.unref?.();
+        const clearKillTimer = () => clearTimeout(killTimer);
+        proc.once('exit', clearKillTimer);
+        proc.once('error', clearKillTimer);
+      }
+    },
+  };
+}
+
 export function buildMacOsH264CaptureArgs(
   displayId: string,
   settings?: RemoteDesktopVideoSettings,
@@ -314,6 +368,7 @@ export function createDefaultPlatformAdapter(
 
   const mediaBinaryPath = options.mediaBinaryPath ?? resolveDefaultNativeMediaBinary();
   const resolveMacCapture = () => options.macCaptureBinaryPath ?? resolveMacOsH264CaptureBinary();
+  const macDisplayAwake = platform === 'darwin' ? createMacDisplayAwakeGuard(resolveMacCapture) : null;
   let lastLinuxDisplays: LinuxNativeDisplay[] = [];
   let lastWindowsDisplays: WindowsNativeDisplay[] = [];
 
@@ -447,6 +502,11 @@ export function createDefaultPlatformAdapter(
   };
   return {
     platform,
+    ...(macDisplayAwake
+      ? {
+          setDisplayAwake: (awake: boolean) => macDisplayAwake.set(awake),
+        }
+      : {}),
     ...(platform === 'darwin' || platform === 'win32'
       ? {
           systemAudioAvailable: () => resolveSystemAudioAvailable(),

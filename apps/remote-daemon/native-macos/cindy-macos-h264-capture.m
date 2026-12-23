@@ -46,6 +46,7 @@
 #import <stdatomic.h>
 #import <stdint.h>
 #import <unistd.h>
+#import "H264DisplayPower.h"
 #import "H264StreamLifetime.h"
 
 static const uint8_t kAnnexBStartCode[4] = {0x00, 0x00, 0x00, 0x01};
@@ -1575,27 +1576,61 @@ static int runSelfTest(void) {
 }
 
 static int listDisplays(void) {
+  CGDirectDisplayID mainDisplay = CGMainDisplayID();
   uint32_t count = 0;
-  if (CGGetActiveDisplayList(0, NULL, &count) != kCGErrorSuccess) return 1;
+  if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess) return 1;
   NSMutableData *storage = [NSMutableData dataWithLength:count * sizeof(CGDirectDisplayID)];
   CGDirectDisplayID *displayIds = storage.mutableBytes;
-  if (count > 0 && CGGetActiveDisplayList(count, displayIds, &count) != kCGErrorSuccess) return 1;
-  NSMutableArray *displays = [NSMutableArray arrayWithCapacity:count];
+  if (count > 0 && CGGetOnlineDisplayList(count, displayIds, &count) != kCGErrorSuccess) return 1;
+  NSMutableData *candidateStorage = [NSMutableData dataWithLength:count * sizeof(H264DisplayCandidate)];
+  H264DisplayCandidate *candidates = candidateStorage.mutableBytes;
   for (uint32_t index = 0; index < count; index++) {
     CGDirectDisplayID display = displayIds[index];
-    CGRect bounds = CGDisplayBounds(display);
-    [displays addObject:@{
-      @"id": [NSString stringWithFormat:@"%u", display],
-      @"name": [NSString stringWithFormat:@"Display %u", index + 1],
-      @"width": @(bounds.size.width),
-      @"height": @(bounds.size.height),
-      @"x": @(bounds.origin.x),
-      @"y": @(bounds.origin.y),
-    }];
+    candidates[index].displayID = display;
+    candidates[index].bounds = CGDisplayBounds(display);
+    candidates[index].mirrorsDisplayID = CGDisplayMirrorsDisplay(display);
   }
+  NSArray<NSDictionary *> *displays = selectH264OnlineDisplays(candidates, count, mainDisplay);
   NSData *json = [NSJSONSerialization dataWithJSONObject:displays options:0 error:NULL];
   if (!json || fwrite(json.bytes, 1, json.length, stdout) != json.length) return 1;
   return 0;
+}
+
+static int runKeepAwake(void) {
+  signal(SIGPIPE, SIG_IGN);
+  signal(SIGTERM, SIG_IGN);
+  signal(SIGINT, SIG_IGN);
+  CGMainDisplayID();
+  H264DisplayPowerOps ops = defaultH264DisplayPowerOps(kCGNullDirectDisplay, CFSTR("Cindy remote desktop session"));
+  __block H264DisplayPowerSession powerSession;
+  beginH264DisplayPowerSession(&powerSession, YES, YES, 0, 50, ops);
+  static atomic_bool released;
+  atomic_init(&released, false);
+  dispatch_queue_t queue = dispatch_queue_create("cindy.h264.keepawake", DISPATCH_QUEUE_SERIAL);
+  void (^finish)(int) = ^(int code) {
+    if (atomic_exchange(&released, true)) return;
+    endH264DisplayPowerSession(&powerSession, ops);
+    _exit(code);
+  };
+  static dispatch_source_t sigterm;
+  sigterm = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, queue);
+  dispatch_source_set_event_handler(sigterm, ^{ finish(0); });
+  dispatch_resume(sigterm);
+  static dispatch_source_t sigint;
+  sigint = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, queue);
+  dispatch_source_set_event_handler(sigint, ^{ finish(0); });
+  dispatch_resume(sigint);
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    uint8_t buf[64];
+    for (;;) {
+      ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
+      if (n > 0) continue;
+      if (n < 0 && errno == EINTR) continue;
+      break;
+    }
+    dispatch_async(queue, ^{ finish(0); });
+  });
+  dispatch_main();
 }
 
 int main(int argc, const char *argv[]) {
@@ -1609,6 +1644,9 @@ int main(int argc, const char *argv[]) {
     }
     if (argc == 2 && strcmp(argv[1], "--list-displays") == 0) {
       return listDisplays();
+    }
+    if (argc == 2 && strcmp(argv[1], "--keep-awake") == 0) {
+      return runKeepAwake();
     }
     if (argc == 2 && strcmp(argv[1], "--self-test") == 0) {
       return runSelfTest();
@@ -1665,15 +1703,35 @@ int main(int argc, const char *argv[]) {
     }
     if (!CGPreflightScreenCaptureAccess()) return 3;
 
+    CFStringRef powerReason = snapshot
+        ? CFSTR("Cindy remote desktop snapshot")
+        : CFSTR("Cindy remote desktop H.264 stream");
+    H264DisplayPowerOps powerOps = defaultH264DisplayPowerOps(display, powerReason);
+    __block H264DisplayPowerSession powerSession;
+    beginH264DisplayPowerSession(&powerSession, !snapshot, !snapshot, 1500, 50, powerOps);
+    static atomic_bool powerReleased;
+    atomic_init(&powerReleased, false);
+    dispatch_block_t releasePowerAssertions = ^{
+      if (atomic_exchange(&powerReleased, true)) return;
+      endH264DisplayPowerSession(&powerSession, powerOps);
+    };
+
     size_t width = CGDisplayPixelsWide(display);
     size_t height = CGDisplayPixelsHigh(display);
+    if (!width || !height) {
+      CGRect bounds = CGDisplayBounds(display);
+      if (isValidH264DisplayBounds(bounds)) {
+        width = (size_t)bounds.size.width;
+        height = (size_t)bounds.size.height;
+      }
+    }
     CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
     if (mode) {
       size_t pw = CGDisplayModeGetPixelWidth(mode), ph = CGDisplayModeGetPixelHeight(mode);
       CGDisplayModeRelease(mode);
       if (pw > width && ph > height) { width = pw; height = ph; }
     }
-    if (maxEdge > 0) {
+    if (maxEdge > 0 && MAX(width, height) > 0) {
       double scale = MIN(1.0, (double)maxEdge / (double)MAX(width, height));
       width = (size_t)(width * scale);
       height = (size_t)(height * scale);
@@ -1681,10 +1739,9 @@ int main(int argc, const char *argv[]) {
     width = MAX((size_t)2, width & ~(size_t)1);
     height = MAX((size_t)2, height & ~(size_t)1);
 
-    IOPMAssertionID activity = kIOPMNullAssertionID;
-    if (!snapshot) IOPMAssertionDeclareUserActivity(CFSTR("Cindy remote desktop H.264 stream"), kIOPMUserActiveLocal, &activity);
-
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGTERM, SIG_IGN);
+    signal(SIGINT, SIG_IGN);
     dispatch_queue_attr_t serialAutoPool = dispatch_queue_attr_make_with_autorelease_frequency(
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0),
         DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
@@ -1731,14 +1788,27 @@ int main(int argc, const char *argv[]) {
         }
         [recovery invalidate];
         retireCapture();
+        releasePowerAssertions();
         dispatch_group_notify(draining, encodeQueue, ^{
           [encoder flushAndInvalidate];
           _exit(code);
         });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
-                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ _exit(code); });
+                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+          releasePowerAssertions();
+          _exit(code);
+        });
       });
     };
+
+    static dispatch_source_t sigtermSource;
+    sigtermSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, controlQueue);
+    dispatch_source_set_event_handler(sigtermSource, ^{ shutdown(0); });
+    dispatch_resume(sigtermSource);
+    static dispatch_source_t sigintSource;
+    sigintSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, controlQueue);
+    dispatch_source_set_event_handler(sigintSource, ^{ shutdown(0); });
+    dispatch_resume(sigintSource);
 
     void (^emitPacket)(NSData *, uint8_t, uint32_t) = ^(NSData *data, uint8_t flags, uint32_t durMs) {
       BOOL isCursor = (flags & kFlagCursorJson) != 0;
@@ -1787,7 +1857,10 @@ int main(int argc, const char *argv[]) {
         width = (size_t)(width * scale) & ~(size_t)1;
         height = (size_t)(height * scale) & ~(size_t)1;
       }
-      if (!encoder) return 4;
+      if (!encoder) {
+        releasePowerAssertions();
+        return 4;
+      }
       if (encoder.lowLatency) {
         int32_t initialFPS = effectiveLowLatencyFPS((int64_t)encoder.width * encoder.height, encoder.bitrateBps, targetFPS);
         if (initialFPS != targetFPS) {
