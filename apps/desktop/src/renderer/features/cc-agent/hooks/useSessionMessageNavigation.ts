@@ -6,6 +6,7 @@ import { createLogger } from '@/lib/logger';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { toast } from '@/lib/toast';
+import type { MessageFocusPlacement } from '@/components/chat/MessageStream';
 import {
   extendSessionHistoryLocation,
   locateSessionHistoryHit,
@@ -29,11 +30,13 @@ export function useSessionMessageNavigation(
   const [focusedMessageTarget, setFocusedMessageTarget] = useState<{
     clientId: string;
     requestId: number;
+    placement?: MessageFocusPlacement;
   } | null>(null);
-  const requestFocusMessage = useCallback((clientId: string) => {
+  const requestFocusMessage = useCallback((clientId: string, placement?: MessageFocusPlacement) => {
     setFocusedMessageTarget((current) => ({
       clientId,
       requestId: (current?.requestId ?? 0) + 1,
+      ...(placement ? { placement } : {}),
     }));
   }, []);
   useEffect(() => { setFocusedMessageTarget(null); }, [sessionId]);
@@ -107,36 +110,45 @@ export function useSessionMessageNavigation(
     }
     changeReadingLocation(null);
   }, [changeReadingLocation, requestFocusMessage]);
+  const navigateHistoryHit = useCallback(async (
+    clientId: string,
+    placement?: MessageFocusPlacement,
+  ): Promise<boolean> => {
+    if (!sessionId) return false;
+    const generation = ++searchGeneration.current;
+    const current = () => generation === searchGeneration.current && (placement?.isCurrent() ?? true);
+    try {
+      const result = await locateSessionHistoryHit(
+        sessionId, clientId, searchBoundary, isBotSearch, readingRef.current, current,
+      );
+      if (!current()) return false;
+      if (result) {
+        changeReadingLocation(result.location);
+      } else {
+        const found = clientId.startsWith('cloud-history:') && await locateCloudMessage?.(clientId);
+        if (!current()) return false;
+        if (!found) throw new Error('Search hit unavailable');
+        changeReadingLocation(null);
+      }
+      requestFocusMessage(clientId, placement && { ...placement, isCurrent: current });
+      return true;
+    } catch {
+      if (current()) toast.error(t('ccAgent.search.jumpFailed'));
+      return false;
+    }
+  }, [sessionId, searchBoundary, isBotSearch, locateCloudMessage, changeReadingLocation, requestFocusMessage, t]);
+
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
     const unsubscribe = subscribeChatTaskFocus((focusSessionId, clientId, source) => {
       if (cancelled || focusSessionId !== sessionId) return;
-      const generation = ++searchGeneration.current;
-      const current = () => !cancelled && generation === searchGeneration.current;
       if (source === 'history-search') {
-        void locateSessionHistoryHit(sessionId, clientId, searchBoundary, isBotSearch, readingRef.current, current)
-          .then(async (result) => {
-            if (!current()) return;
-            if (result) {
-              changeReadingLocation(result.location);
-              requestFocusMessage(clientId);
-              return;
-            }
-            if (clientId.startsWith('cloud-history:') && locateCloudMessage) {
-              const found = await locateCloudMessage(clientId);
-              if (!current()) return;
-              if (found) {
-                changeReadingLocation(null);
-                requestFocusMessage(clientId);
-                return;
-              }
-            }
-            throw new Error('Search hit unavailable');
-          })
-          .catch(() => { if (current()) toast.error(t('ccAgent.search.jumpFailed')); });
+        void navigateHistoryHit(clientId);
         return;
       }
+      const generation = ++searchGeneration.current;
+      const current = () => !cancelled && generation === searchGeneration.current;
       changeReadingLocation(null);
       if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
         requestFocusMessage(clientId);
@@ -166,7 +178,7 @@ export function useSessionMessageNavigation(
       cancelled = true;
       unsubscribe();
     };
-  }, [requestFocusMessage, sessionId, t, searchBoundary, isBotSearch, changeReadingLocation, locateCloudMessage]);
+  }, [requestFocusMessage, sessionId, t, changeReadingLocation, navigateHistoryHit]);
 
   const jumpToSearchHit = useCallback((jump: ConversationSearchJump, consume: () => void) => {
     if (!sessionId || jump.sessionId !== sessionId) return;
@@ -231,6 +243,7 @@ export function useSessionMessageNavigation(
     resumeTimeline,
     exitReadingLocation,
     locateNavRailTarget,
+    navigateHistoryHit,
     jumpToSearchHit,
   };
 }

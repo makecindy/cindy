@@ -502,6 +502,7 @@ type MessageStreamProps = {
   getContentWidth?: () => number;
   focusMessageClientId?: string | null;
   focusMessageRequestId?: number;
+  focusMessagePlacement?: MessageFocusPlacement;
   onJumpToMessage?: (clientId: string) => void;
   reopenAskClientId?: string | null;
   pendingQueueClientIds?: readonly string[];
@@ -1079,6 +1080,11 @@ function queryMessageElement(root: ParentNode, clientId: string): HTMLElement | 
   return root.querySelector(
     `[data-message-client-id="${CSS.escape(clientId)}"]`,
   ) as HTMLElement | null;
+}
+
+export interface MessageFocusPlacement {
+  isCurrent: () => boolean;
+  place: (message: HTMLElement, viewport: HTMLElement) => boolean;
 }
 
 function queryFocusElement(root: ParentNode, clientId: string): HTMLElement | null {
@@ -3128,6 +3134,7 @@ export function MessageStream({
   getContentWidth,
   focusMessageClientId,
   focusMessageRequestId,
+  focusMessagePlacement,
   onJumpToMessage,
   reopenAskClientId,
   pendingQueueClientIds,
@@ -3710,7 +3717,9 @@ export function MessageStream({
 
   const visibleRenderItemsRef = useRef(visibleRenderItems);
   visibleRenderItemsRef.current = visibleRenderItems;
-  const focusRequestKey = focusMessageClientId ? `${focusMessageRequestId ?? 0}:${focusMessageClientId}` : null;
+  const focusRequestKey = focusMessageClientId && focusMessagePlacement?.isCurrent() !== false
+    ? `${focusMessageRequestId ?? 0}:${focusMessageClientId}`
+    : null;
   const pendingFocusRequestKey = lastAppliedFocusRef.current !== focusRequestKey ? focusRequestKey : null;
   const focusAnchorClientId = pendingFocusRequestKey ? focusMessageClientId : highlightMessageClientId;
   const focusedRenderItemKey = useMemo(() => focusAnchorClientId
@@ -4200,7 +4209,7 @@ export function MessageStream({
     if (focusJumpRef.current && focusJumpRef.current.requestKey !== focusRequestKey) {
       cancelFocusJump({ refreshAnchor: true });
     }
-    if (lastAppliedFocusRef.current === focusRequestKey) return;
+    if (lastAppliedFocusRef.current === focusRequestKey || focusMessagePlacement?.isCurrent() === false) return;
     if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     setHighlightMessageClientId(null);
     const lastItemKey = allRenderItems.at(-1)?.key ?? null;
@@ -4244,6 +4253,52 @@ export function MessageStream({
     if (!root) return;
     const el = queryFocusElement(root, focusMessageClientId);
     if (!el) return;
+    if (focusMessagePlacement) {
+      const applyPlacement = (message: HTMLElement, exact: boolean) => {
+        if (!focusMessagePlacement.isCurrent() || !root.contains(message)) return;
+        const scrollGeneration = beginProgrammaticScroll();
+        lastAppliedFocusRef.current = focusRequestKey;
+        if (!exact || !focusMessagePlacement.place(message, root)) {
+          message.scrollIntoView({ block: 'center' });
+          setHighlightMessageClientId(focusMessageClientId);
+        }
+        syncMessageViewport();
+        if (finishProgrammaticScroll(scrollGeneration) === false) refreshViewportAnchor();
+      };
+      const exact = el.dataset.messageClientId === focusMessageClientId;
+      const hiddenAncestor = el.closest<HTMLElement>('[aria-hidden="true"]');
+      if (exact && !hiddenAncestor) {
+        applyPlacement(el, true);
+        return;
+      }
+      const group = hiddenAncestor && root.contains(hiddenAncestor) ? hiddenAncestor : el;
+      const findMountedMessage = () => {
+        const message = exact ? el : queryMessageElement(group, focusMessageClientId);
+        return message?.closest('[aria-hidden="true"]') ? null : message;
+      };
+      const observer = new MutationObserver(() => {
+        const message = findMountedMessage();
+        if (!message) return;
+        stopWaiting();
+        applyPlacement(message, true);
+      });
+      const timer = window.setTimeout(() => {
+        stopWaiting();
+        const message = findMountedMessage();
+        applyPlacement(message ?? group, message !== null);
+      }, 1000);
+      function stopWaiting() {
+        observer.disconnect();
+        window.clearTimeout(timer);
+      }
+      observer.observe(group, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['aria-hidden'],
+      });
+      return stopWaiting;
+    }
     const scrollGeneration = beginProgrammaticScroll();
     focusJumpRef.current = {
       requestKey: focusRequestKey,
@@ -4282,6 +4337,7 @@ export function MessageStream({
   }, [
     allRenderItems,
     focusMessageClientId,
+    focusMessagePlacement,
     focusRequestKey,
     focusedRenderItemKey,
     focusNeedsWindow,
@@ -4290,6 +4346,8 @@ export function MessageStream({
     cancelFocusJump,
     settleFocusJump,
     syncMessageViewport,
+    finishProgrammaticScroll,
+    refreshViewportAnchor,
   ]);
 
   const galleryMediaOrigin = useMemo(
