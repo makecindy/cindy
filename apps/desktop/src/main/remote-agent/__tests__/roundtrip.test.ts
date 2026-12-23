@@ -1,5 +1,5 @@
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
-import type { RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
+import type { RemoteRunEndedClaim, RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
 import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting } from '../../provider-group/pluginGroupSessionRouting.js';
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
 import { createProviderGroupRouter } from '../../provider-group/router.js';
@@ -5198,7 +5198,7 @@ describe('shared startup lease budget', () => {
     const promise = new Promise<void>(done => { resolve = done; });
     return { promise, resolve };
   };
-  function fixture(onRemoteRunEnded?: (sessionId: string, run: RemoteRunReadCheckpoint) => boolean) {
+  function fixture(onRemoteRunEnded?: (sessionId: string, run: RemoteRunReadCheckpoint) => RemoteRunEndedClaim) {
     const owner = 'share:startup-budget';
     const target = providerShareHostPeer('startup-budget', 'executor-m');
     const generation = '11111111-1111-4111-8111-111111111111';
@@ -5379,8 +5379,11 @@ describe('shared startup lease budget', () => {
     { afterWake: 'confirmed removal with the old entry still cached', eligible: false },
     { afterWake: 'changed member', eligible: false },
     { afterWake: 'changed host', eligible: false },
-  ])('classifies a shared Claude Code run missing after 14 minutes of sleep: $afterWake', async ({ afterWake, eligible }) => {
-    const onRemoteRunEnded = vi.fn(() => true);
+    { afterWake: 'same active share with no recovery owner', eligible: true, claim: 'unclaimed' as const },
+    { afterWake: 'paused', eligible: false, claim: 'unclaimed' as const },
+    { afterWake: 'left', eligible: false, claim: 'unclaimed' as const },
+  ])('classifies a shared Claude Code run missing after 14 minutes of sleep: $afterWake ($claim)', async ({ afterWake, eligible, claim }) => {
+    const onRemoteRunEnded = vi.fn((): RemoteRunEndedClaim => claim ?? true);
     const recoveryLog = vi.spyOn(historyLogger, 'info');
     const f = fixture(onRemoteRunEnded);
     f.state.ready = true;
@@ -5405,7 +5408,8 @@ describe('shared startup lease budget', () => {
       const events = handle.events()[Symbol.asyncIterator]();
       expect((await events.next()).value).toMatchObject({
         type: 'error',
-        data: { reason: eligible ? REMOTE_RUN_ENDED_REASON : REMOTE_RUN_MANUAL_RECOVERY_REASON },
+        data: { reason: !eligible ? REMOTE_RUN_MANUAL_RECOVERY_REASON
+          : claim === 'unclaimed' ? 'remote_agent_restarted' : REMOTE_RUN_ENDED_REASON },
       });
       if (afterWake === 'same active share and host after epoch changed') {
         expect(recoveryLog).toHaveBeenCalledWith('remote run recovery checking share after access epoch changed',
