@@ -1536,6 +1536,69 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
+  it.each(['same', 'write', 'facade', 'error'] as const)(
+    'shares only matching live sidebar statistics and releases them after settlement: %s',
+    async (change) => {
+      const harness = createStorageHarness();
+      const first = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      try {
+        await harness.storage.insert(baseSchedule({ id: 'sch-shared-stats' }));
+        await harness.storage.insertRun({ id: 'run-shared-stats', scheduleId: 'sch-shared-stats', status: 'success', firedAt: 1 });
+        let scans = 0;
+        const transport: DbTransport = {
+          async send<R>(op: string, args: unknown): Promise<R> {
+            const { sql: query, params } = args as { sql: string; params: unknown[] };
+            if (op === 'run' || op === 'rawRun') {
+              const info = harness.sqlite.prepare(query).run(...params);
+              return { changes: info.changes, lastInsertRowid: Number(info.lastInsertRowid) } as R;
+            }
+            if (op !== 'rawAll') throw new Error('unexpected operation: ' + op);
+            const rows = harness.sqlite.prepare(query).raw().all(...params);
+            if (query.includes('coalesce(max(') && query.includes('fired_at') && query.includes('read_at')) {
+              if (++scans === 1) {
+                first.resolve();
+                await release.promise;
+                if (change === 'error') throw new Error('temporary read failure');
+              }
+            }
+            return rows as R;
+          },
+          on() {},
+          onTerminated() {},
+          async close() {},
+        };
+        let db = createDrizzleProxy(transport) as SchedulerDrizzleDb;
+        const storage = new DrizzleScheduleStorage(() => db);
+        const full = storage.listSidebarIndexRuns();
+        await first.promise;
+        if (change === 'write') {
+          await storage.insertRun({ id: 'post-write', scheduleId: 'sch-shared-stats', status: 'success', firedAt: 2 });
+        } else if (change === 'facade') {
+          db = createDrizzleProxy(transport) as SchedulerDrizzleDb;
+        }
+        const compact = storage.listSidebarIndexRuns({ compact: true });
+        const results = Promise.allSettled([full, compact]);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        release.resolve();
+        if (change === 'error') {
+          expect((await results).map(r => r.status)).toEqual(['rejected', 'rejected']);
+        } else {
+          const [fullRows, compactRows] = await Promise.all([full, compact]);
+          expect(fullRows.some(r => r.runId === 'run-shared-stats')).toBe(true);
+          expect(compactRows).toEqual([]);
+        }
+        const beforeFresh = change === 'write' || change === 'facade' ? 2 : 1;
+        expect(scans).toBe(beforeFresh);
+        await storage.listSidebarIndexRuns({ compact: true });
+        expect(scans).toBe(beforeFresh + 1);
+      } finally {
+        release.resolve();
+        harness.close();
+      }
+    },
+  );
+
   it('coalesces concurrent listSidebarIndexRuns reads without parallel fan-out and isolates post-write reads', async () => {
     const harness = createStorageHarness();
     try {
