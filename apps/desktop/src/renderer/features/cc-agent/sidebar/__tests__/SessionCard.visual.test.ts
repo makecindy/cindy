@@ -2174,6 +2174,33 @@ describe('pinned card attention dot accessible name', () => {
     },
   );
 
+  it.each(kinds)('names the %s dot only in the pinned section for an unpinned child', (kind) => {
+    mocks.attentionKindBySession.set(base.id, kind);
+    const session = { ...base, pinnedAt: null };
+    for (const pinnedRow of [false, true]) {
+      const card = renderCase('attention-dot', { variant: 'card', session, pinnedRow });
+      expect(card.container.querySelector(`[class*="bg-[var(--card-status-${kind})]"]`)).not.toBeNull();
+      expect(exposedNames()).toEqual(pinnedRow ? [kind] : []);
+      expect(screen.queryAllByRole('button', { name: (name) => name.includes(names[kind]) })).toHaveLength(pinnedRow ? 1 : 0);
+      cleanup();
+    }
+  });
+
+  it('announces interruption over a stale completion only when the pinned project child has a dot', () => {
+    const session: Session = {
+      ...base, pinnedAt: null, status: 'active', activeTurnStartedAt: 1000, lastTurnEndedAt: 500, interruptedTurnStartedAt: 1000,
+    };
+    const props = { variant: 'card' as const, session, pinnedRow: true };
+    renderCase('attention-dot', { ...props, hasAttentionNotification: false });
+    expect(exposedNames()).toEqual([]);
+    cleanup();
+    mocks.attentionKindBySession.set(base.id, 'done');
+    const card = renderCase('attention-dot', props);
+    expect(card.container.querySelector('[class*="bg-[var(--card-status-error)]"]')).not.toBeNull();
+    expect(card.container.querySelector('[class*="bg-[var(--card-status-done)]"]')).toBeNull();
+    expect(exposedNames()).toEqual(['error']);
+  });
+
   it('leaves unpinned cards and the shared rail icon unchanged', () => {
     mocks.attentionKindBySession.set(base.id, 'error');
     draw('card', { ...base, pinnedAt: null }, true);
