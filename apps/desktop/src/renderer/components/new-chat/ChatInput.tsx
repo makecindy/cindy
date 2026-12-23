@@ -61,6 +61,7 @@ import { WindowsSelectionReplacement } from './WindowsSelectionReplacement';
 import { ComposerLineEdgeKeymap } from './ComposerLineEdgeKeymap';
 import {
   ComposerVimExtension,
+  getComposerVimVisualRange,
   handleComposerVimKeyDown,
   resetComposerVimToInsert,
   setComposerVimEnabled,
@@ -2069,8 +2070,14 @@ export function ChatInput({
       ComposerEscapePassthrough,
     ],
     editorProps: {
-      transformCopied: transformComposerCopiedSlice,
-      clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
+      transformCopied: (slice, view) =>
+        transformComposerCopiedSlice(slice, view, getComposerVimVisualRange(view.state)),
+      clipboardTextSerializer: (slice) =>
+        serializeEditorSlice(
+          editorRef.current,
+          slice,
+          editorRef.current ? getComposerVimVisualRange(editorRef.current.state) : null,
+        ),
       handleTextInput: (view, from, _to, text) => {
         markComposerTypingActivity();
         pulseComposerTypingActive(companionTypingSessionIdRef.current);

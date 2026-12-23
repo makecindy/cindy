@@ -1,5 +1,6 @@
 import type { Editor } from '@tiptap/core';
 import { Fragment, Slice, type Node as ProseMirrorNode, type ResolvedPos } from '@tiptap/pm/model';
+import { TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import {
   buildBotReferenceHref,
@@ -549,8 +550,14 @@ function restoreCopiedOrdinals(content: Fragment, $from: ResolvedPos, depth = 1)
   return content.replaceChild(0, node);
 }
 
-export function transformComposerCopiedSlice(slice: Slice, view: EditorView): Slice {
-  const { $from, $to, empty } = view.state.selection;
+export function transformComposerCopiedSlice(
+  slice: Slice,
+  view: EditorView,
+  range: { from: number; to: number } | null = null,
+): Slice {
+  const { $from, $to, empty } = range
+    ? TextSelection.create(view.state.doc, range.from, range.to)
+    : view.state.selection;
   const inListItem = $from.depth > 1 && $from.node(-1).type.name === 'listItem';
   if (
     !empty &&
@@ -578,14 +585,20 @@ export function transformComposerCopiedSlice(slice: Slice, view: EditorView): Sl
   return content === slice.content ? slice : new Slice(content, openStart, openEnd);
 }
 
-export function serializeEditorSlice(editor: Editor | null, slice: Slice): string {
+export function serializeEditorSlice(
+  editor: Editor | null,
+  slice: Slice,
+  range: { from: number; to: number } | null = null,
+): string {
   if (!editor) {
     return slice.content.textBetween(0, slice.content.size, '\n');
   }
 
   try {
     const { schema } = editor.state;
-    const content = topLevelClipboardContent(transformComposerCopiedSlice(slice, editor.view));
+    const content = topLevelClipboardContent(
+      transformComposerCopiedSlice(slice, editor.view, range),
+    );
     const first = content.firstChild;
     if (
       content.childCount === 1 &&

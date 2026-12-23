@@ -1620,24 +1620,27 @@ function buildNormalCursorDecorations(
     : DecorationSet.empty;
 }
 
+export function getComposerVimVisualRange(state: EditorState): { from: number; to: number } | null {
+  const pluginState = composerVimPluginKey.getState(state);
+  if (!pluginState?.enabled || pluginState.mode !== 'visual') return null;
+  const range = resolveVisualRange(state.doc, pluginState.visualAnchor, state.selection.head);
+  return range && range.to > range.from ? range : null;
+}
+
 function handleVisualClipboard(view: EditorView, event: ClipboardEvent, cut: boolean): boolean {
   const pluginState = composerVimPluginKey.getState(view.state);
   if (!pluginState?.enabled || pluginState.mode !== 'visual') return false;
   if (cut && !view.editable) return false;
   const clipboardData = event.clipboardData;
   if (!clipboardData) return false;
-  const range = resolveVisualRange(
-    view.state.doc,
-    pluginState.visualAnchor,
-    view.state.selection.head,
-  );
-  if (!range || range.to <= range.from) return false;
+  const range = getComposerVimVisualRange(view.state);
+  if (!range) return false;
 
   const { dom, text } = view.serializeForClipboard(view.state.doc.slice(range.from, range.to));
   event.preventDefault();
   clipboardData.clearData();
   clipboardData.setData('text/html', dom.innerHTML);
-  if (text !== dom.innerHTML) clipboardData.setData('text/plain', text);
+  clipboardData.setData('text/plain', text);
 
   if (cut) {
     const tr = closeHistory(view.state.tr).delete(range.from, range.to);

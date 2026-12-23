@@ -10,9 +10,14 @@ import { TextSelection } from '@tiptap/pm/state';
 
 import { ComposerBulletList, ComposerListItem, ComposerOrderedList } from '../ComposerListNodes';
 import {
+  serializeEditorSlice,
+  transformComposerCopiedSlice,
+} from '../composerContentSerialization';
+import {
   ComposerVimExtension,
   _resetComposerVimYankBufferForTests,
   getComposerVimSnapshot,
+  getComposerVimVisualRange,
   getComposerVimYankBuffer,
   handleComposerVimKeyDown,
   setComposerVimEnabled,
@@ -632,6 +637,7 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     const copied = dispatchClipboard('copy');
     expect(copied.event.defaultPrevented).toBe(true);
     expect(copied.data['text/html']).toBe('alpha');
+    expect(copied.data['text/plain']).toBe('alpha');
     expect(docPlainText(editor)).toBe('alpha beta');
     expect(getComposerVimYankBuffer().text).toBe('');
     expect(getComposerVimSnapshot(editor.state).mode).toBe('visual');
@@ -639,9 +645,70 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     const cut = dispatchClipboard('cut');
     expect(cut.event.defaultPrevented).toBe(true);
     expect(cut.data['text/html']).toBe('alpha');
+    expect(cut.data['text/plain']).toBe('alpha');
     expect(docPlainText(editor)).toBe(' beta');
     expect(getComposerVimYankBuffer().text).toBe('');
     expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+  });
+
+  it('serializes a Visual copy from a non-first ordered list item with its original ordinal', () => {
+    const editor = track(
+      new Editor({
+        extensions: [
+          Document,
+          Paragraph,
+          Text,
+          HardBreak,
+          History,
+          TestMentionAtom,
+          ...LIST_EXTENSIONS,
+          ComposerVimExtension.configure({ enabled: true }),
+        ],
+        content: {
+          type: 'doc',
+          content: [
+            {
+              type: 'orderedList',
+              attrs: { start: 3, marker: '.' },
+              content: [listItem('alpha'), listItem('beta')],
+            },
+            { type: 'paragraph', content: [{ type: 'text', text: 'tail' }] },
+          ],
+        },
+        editorProps: {
+          transformCopied: (slice, view) =>
+            transformComposerCopiedSlice(slice, view, getComposerVimVisualRange(view.state)),
+          clipboardTextSerializer: (slice) =>
+            serializeEditorSlice(editor, slice, getComposerVimVisualRange(editor.state)),
+        },
+      }),
+    );
+    let betaPos = 0;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isText && node.text === 'beta') betaPos = pos;
+    });
+    setCursor(editor, betaPos);
+    pressKey(editor, 'Escape');
+    pressKey(editor, 'v');
+    pressKey(editor, 'G');
+    pressKey(editor, '$');
+    expect(getComposerVimVisualRange(editor.state)).not.toBeNull();
+
+    const event = new Event('copy', { bubbles: true, cancelable: true });
+    const data: Record<string, string> = {};
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        clearData: () => {},
+        setData: (mime: string, value: string) => {
+          data[mime] = value;
+        },
+      },
+    });
+    editor.view.dom.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(data['text/plain']).toContain('4. beta');
+    expect(data['text/plain']).not.toContain('3. beta');
   });
 
   it('maps the Visual anchor through document-changing transactions', () => {
