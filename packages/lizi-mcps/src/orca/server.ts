@@ -50,6 +50,8 @@ import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
 export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
   authorizeCall?: ToolCallAuthorizer;
+  progressiveDisclosure?: boolean;
+  workerOnly?: boolean;
   savedTeams?: SavedTeamsToolPort;
   approveSavedTeamBatch?(params: SavedTeamBatchApproval): Promise<SavedTeamBatchApprovalResult>;
   isSavedTeamsSupported?(): boolean;
@@ -291,10 +293,65 @@ export interface OrcaMcpSessionCtx {
   vendorOptions?: Record<string, unknown>;
 }
 
+export interface OrcaMcpServerOptions {
+  progressiveDisclosure?: boolean;
+  workerOnly?: boolean;
+}
+
+type OrcaToolCategory = 'team' | 'workers' | 'messaging' | 'diagnostics';
+
+const ORCA_TOOL_CATEGORIES = ['team', 'workers', 'messaging', 'diagnostics'] as const;
+
+const ORCA_TOOL_CATEGORY_BY_NAME: Readonly<Record<string, OrcaToolCategory>> = {
+  start_team: 'team',
+  end_team: 'team',
+  list_saved_teams: 'team',
+  save_team: 'team',
+  delete_saved_team: 'team',
+  create_worker: 'workers',
+  create_workers: 'workers',
+  list_workers: 'workers',
+  switch_focus: 'workers',
+  idle_worker: 'workers',
+  archive_worker: 'workers',
+  update_worker: 'workers',
+  set_worker_runtime: 'workers',
+  list_available_models: 'workers',
+  send_to_worker: 'messaging',
+  interrupt_worker: 'messaging',
+  get_worker_queue_status: 'messaging',
+  update_queued_message: 'messaging',
+  cancel_queued_message: 'messaging',
+  merge_queued_messages: 'messaging',
+  steer_queued_message: 'messaging',
+  move_queued_message: 'messaging',
+  hold_queued_message: 'messaging',
+  release_queue_hold: 'messaging',
+  get_workspace_info: 'diagnostics',
+  worker_status: 'diagnostics',
+  read_worker: 'diagnostics',
+  read_report: 'diagnostics',
+};
+
+const WORKER_ONLY_TOOL_NAME = 'steer_queued_message';
+
+function resolveOrcaToolCategory(name: string): OrcaToolCategory {
+  const category = ORCA_TOOL_CATEGORY_BY_NAME[name];
+  if (!category) throw new Error(`Missing category for Orca tool: ${name}`);
+  return category;
+}
+
 interface CollectedOrcaTool {
   name: string;
+  category: OrcaToolCategory;
   description: string;
   schema: z.ZodObject<z.ZodRawShape>;
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+    openWorldHint?: boolean;
+  };
   handler: XdtHelperToolHandler;
 }
 
@@ -310,6 +367,7 @@ class SharedToolCollector extends XdtHelperToolRegistry {
   }): void {
     this.entries.push({
       name: def.name,
+      category: resolveOrcaToolCategory(def.name),
       description: def.description,
       schema: def.name === 'create_worker'
         ? z.strictObject(def.inputShape, {
@@ -601,9 +659,21 @@ function registerOrcaDiagnosticTools(
   }
 }
 
+function jsonTextResult(payload: Record<string, unknown>, isError = false) {
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+function schemaToJson(schema: z.ZodType) {
+  return z.toJSONSchema(schema, { target: 'draft-7', io: 'input' });
+}
+
 export function createOrcaMcpServer(
   deps: OrcaMcpDeps,
   ctx: OrcaMcpSessionCtx,
+  options?: OrcaMcpServerOptions,
 ): McpServer {
   const server = new McpServer({
     name: 'cindy_orca',
@@ -613,23 +683,172 @@ export function createOrcaMcpServer(
 
   const savedTeamsEnabled = Boolean(deps.savedTeams && deps.isSavedTeamsSupported?.() !== false);
   const shared = getSharedOrcaBundle(deps, savedTeamsEnabled);
+  const workerOnly = options?.workerOnly ?? deps.workerOnly ?? false;
+  const progressiveDisclosure = options?.progressiveDisclosure ?? deps.progressiveDisclosure ?? false;
+
+  const invokeEntry = (
+    entry: CollectedOrcaTool,
+    args: Record<string, unknown>,
+    extra?: SavedTeamRequestIdentity,
+  ) =>
+    runWithOrcaSessionContext(ctx, () => {
+      const invoke = () => shared.savedTeamCall && args.saved_team_id !== undefined &&
+        (entry.name === 'start_team' || entry.name === 'create_workers')
+        ? shared.savedTeamCall(entry.name, args, extra, serverInstance)
+        : withToolCallAuthority(deps.authorizeCall,
+          { sessionId: resolveLiziMcpSessionContext(ctx).sessionId, server: 'cindy_orca', tool: entry.name, args },
+          () => entry.handler(args, extra?.signal));
+      return deps.withInputAttempt ? deps.withInputAttempt(invoke) : invoke();
+    });
+
+  if (workerOnly) {
+    const steerEntry = shared.entries.find((entry) => entry.name === WORKER_ONLY_TOOL_NAME);
+    if (!steerEntry) throw new Error(`Missing Orca worker tool: ${WORKER_ONLY_TOOL_NAME}`);
+    server.registerTool(
+      steerEntry.name,
+      {
+        description: steerEntry.description,
+        inputSchema: steerEntry.schema,
+        ...(steerEntry.annotations ? { annotations: steerEntry.annotations } : {}),
+      },
+      (args: Record<string, unknown>, extra?: SavedTeamRequestIdentity) => invokeEntry(steerEntry, args, extra),
+    );
+    return server;
+  }
+
+  if (progressiveDisclosure) {
+    const listInput = z.strictObject({
+      category: z.enum(ORCA_TOOL_CATEGORIES).optional(),
+      query: z.string().optional(),
+      name: z.string().optional(),
+    });
+    const callInput = z.strictObject({
+      name: z.string().min(1),
+      args: z.record(z.string(), z.unknown()).optional(),
+    });
+    const findEntry = (name: string) => shared.entries.find((entry) => entry.name === name);
+
+    server.registerTool(
+      'list_tools',
+      {
+        description: 'List available Orca tools by category, query, or exact name.',
+        inputSchema: listInput,
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async ({ category, query, name }) => {
+        if (name !== undefined) {
+          const entry = findEntry(name);
+          if (!entry) {
+            return jsonTextResult(
+              {
+                ok: false,
+                errorCode: 'NOT_FOUND',
+                message: `Unknown Orca tool: ${name}`,
+                availableCategories: ORCA_TOOL_CATEGORIES,
+              },
+              true,
+            );
+          }
+          return jsonTextResult({
+            ok: true,
+            tool: {
+              name: entry.name,
+              category: entry.category,
+              description: entry.description,
+              inputSchema: schemaToJson(entry.schema),
+              ...(entry.annotations ? { annotations: entry.annotations } : {}),
+            },
+          });
+        }
+        if (query !== undefined) {
+          const needle = query.toLowerCase();
+          return jsonTextResult({
+            ok: true,
+            tools: shared.entries
+              .filter((entry) => (!category || entry.category === category)
+                && `${entry.name} ${entry.description}`.toLowerCase().includes(needle))
+              .map((entry) => ({
+                name: entry.name,
+                category: entry.category,
+                description: entry.description,
+              })),
+          });
+        }
+        if (category !== undefined) {
+          return jsonTextResult({
+            ok: true,
+            tools: shared.entries
+              .filter((entry) => entry.category === category)
+              .map((entry) => ({
+                name: entry.name,
+                description: entry.description,
+              })),
+          });
+        }
+        return jsonTextResult({
+          ok: true,
+          categories: ORCA_TOOL_CATEGORIES.map((item) => ({
+            name: item,
+            tool_count: shared.entries.filter((entry) => entry.category === item).length,
+          })),
+          next: 'Use category, query, or name to discover a tool, then call_tool with its name and args.',
+        });
+      },
+    );
+
+    server.registerTool(
+      'call_tool',
+      {
+        description: 'Call one discovered Orca tool with validated arguments.',
+        inputSchema: callInput,
+      },
+      async ({ name, args }, extra?: SavedTeamRequestIdentity) => {
+        if (name !== name.trim() || name === 'call_tool' || name === 'list_tools') {
+          return jsonTextResult(
+            { ok: false, errorCode: 'NOT_FOUND', message: `Unknown Orca tool: ${name}` },
+            true,
+          );
+        }
+        const entry = findEntry(name);
+        if (!entry) {
+          return jsonTextResult(
+            { ok: false, errorCode: 'NOT_FOUND', message: `Unknown Orca tool: ${name}` },
+            true,
+          );
+        }
+        const parsed = entry.schema.safeParse(args ?? {});
+        if (!parsed.success) {
+          return jsonTextResult(
+            {
+              ok: false,
+              errorCode: 'INVALID_ARGS',
+              message: parsed.error.message,
+              inputSchema: schemaToJson(entry.schema),
+            },
+            true,
+          );
+        }
+        return invokeEntry(entry, parsed.data as Record<string, unknown>, extra);
+      },
+    );
+
+    return server;
+  }
+
   for (const entry of shared.entries) {
     server.registerTool(
       entry.name,
       {
         description: entry.description,
         inputSchema: entry.schema,
+        ...(entry.annotations ? { annotations: entry.annotations } : {}),
       },
-      (args: Record<string, unknown>, extra?: SavedTeamRequestIdentity) =>
-        runWithOrcaSessionContext(ctx, () => {
-          const invoke = () => shared.savedTeamCall && args.saved_team_id !== undefined &&
-            (entry.name === 'start_team' || entry.name === 'create_workers')
-            ? shared.savedTeamCall(entry.name, args, extra, serverInstance)
-            : withToolCallAuthority(deps.authorizeCall,
-              { sessionId: resolveLiziMcpSessionContext(ctx).sessionId, server: 'cindy_orca', tool: entry.name, args },
-              () => entry.handler(args, extra?.signal));
-          return deps.withInputAttempt ? deps.withInputAttempt(invoke) : invoke();
-        }),
+      (args: Record<string, unknown>, extra?: SavedTeamRequestIdentity) => invokeEntry(entry, args, extra),
     );
   }
 

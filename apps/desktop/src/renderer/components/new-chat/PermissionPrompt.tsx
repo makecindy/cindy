@@ -35,10 +35,40 @@ interface PermissionPromptProps {
   onRespond: (result: CCAgentPermissionResult) => void;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function unwrapOrcaSavedTeamBatchInput(toolName: string, input: Record<string, unknown>): Record<string, unknown> | null {
+  if (toolName === 'mcp__cindy_orca__start_team' || toolName === 'mcp__cindy_orca__create_workers') {
+    return typeof input.saved_team_id === 'string' && Array.isArray(input.workers) ? input : null;
+  }
+  const unwrapEnvelope = (envelope: unknown): Record<string, unknown> | null => {
+    if (!isPlainObject(envelope)) return null;
+    if (!Object.keys(envelope).every((key) => key === 'name' || key === 'args')) return null;
+    if (envelope.name !== 'start_team' && envelope.name !== 'create_workers') return null;
+    if (!isPlainObject(envelope.args)) return null;
+    return typeof envelope.args.saved_team_id === 'string' && Array.isArray(envelope.args.workers)
+      ? envelope.args
+      : null;
+  };
+  if (toolName === 'mcp__cindy_orca__call_tool' || toolName === 'mcp:cindy_orca:call_tool') {
+    return unwrapEnvelope(input);
+  }
+  if (toolName === 'mcp:cindy_orca') {
+    if ('serverName' in input && input.serverName !== 'cindy_orca') return null;
+    if (input.toolName !== undefined && input.toolName !== 'call_tool') return null;
+    return unwrapEnvelope(input.toolParams);
+  }
+  return null;
+}
+
 export function formatToolInput(toolName: string, input: Record<string, unknown>): string {
   if (toolName.toLowerCase() === 'cindy.media.download' && typeof input.source === 'string') return input.source;
-  if ((toolName === 'mcp__cindy_orca__start_team' || toolName === 'mcp__cindy_orca__create_workers') &&
-      typeof input.saved_team_id === 'string' && Array.isArray(input.workers)) return JSON.stringify(input, null, 2);
+  const savedTeamBatch = unwrapOrcaSavedTeamBatchInput(toolName, input);
+  if (savedTeamBatch) return JSON.stringify(savedTeamBatch, null, 2);
   const action = describePermissionAction(toolName, input);
   if (action.kind !== 'tool') return action.preview;
   const text = JSON.stringify(input, null, 2);

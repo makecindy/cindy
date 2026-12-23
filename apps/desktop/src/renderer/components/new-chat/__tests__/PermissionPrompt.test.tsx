@@ -25,7 +25,7 @@ vi.mock('@/components/ui/tooltip', () => ({
   ),
 }));
 
-import { PermissionPrompt } from '../PermissionPrompt';
+import { formatToolInput, PermissionPrompt } from '../PermissionPrompt';
 
 afterEach(cleanup);
 
@@ -311,5 +311,54 @@ describe('PermissionPrompt 的插件安装确认', () => {
       />,
     );
     expect(screen.queryByRole('button', { name: /alwaysAllowForgePlugin/ })).toBeNull();
+  });
+});
+
+describe('formatToolInput cindy_orca saved team batch unwrapping', () => {
+  const longBatch = {
+    saved_team_id: 'team-favorite-1',
+    workers: Array.from({ length: 12 }, (_, idx) => ({
+      role: `reviewer-${idx}`,
+      label: `member-${idx}`,
+      agent: 'codex',
+      model: 'gpt-5-codex',
+    })),
+  };
+  const expectedJson = JSON.stringify(longBatch, null, 2);
+
+  it('keeps full JSON for flat and strict call_tool start_team and create_workers batches', () => {
+    expect(expectedJson.length).toBeGreaterThan(500);
+    expect(formatToolInput('mcp__cindy_orca__start_team', longBatch)).toBe(expectedJson);
+    expect(formatToolInput('mcp__cindy_orca__create_workers', longBatch)).toBe(expectedJson);
+    for (const toolName of ['mcp__cindy_orca__call_tool', 'mcp:cindy_orca:call_tool']) {
+      for (const inner of ['start_team', 'create_workers']) {
+        expect(formatToolInput(toolName, { name: inner, args: longBatch })).toBe(expectedJson);
+      }
+    }
+    expect(formatToolInput('mcp:cindy_orca', {
+      serverName: 'cindy_orca',
+      toolName: 'call_tool',
+      toolParams: { name: 'start_team', args: longBatch },
+    })).toBe(expectedJson);
+    expect(formatToolInput('mcp:cindy_orca', {
+      serverName: 'cindy_orca',
+      toolParams: { name: 'create_workers', args: longBatch },
+    })).toBe(expectedJson);
+  });
+
+  it('falls back to bounded preview for malformed or non-matching call_tool payloads', () => {
+    for (const [toolName, payload] of [
+      ['mcp__cindy_orca__call_tool', { name: ' start_team', args: longBatch }],
+      ['mcp__cindy_orca__call_tool', { name: 'start_team', args: longBatch, extra: true }],
+      ['mcp__cindy_orca__call_tool', { name: 'send_to_worker', args: longBatch }],
+      ['mcp__other__call_tool', { name: 'start_team', args: longBatch }],
+      ['mcp:cindy_orca', { serverName: 'other', toolName: 'call_tool', toolParams: { name: 'start_team', args: longBatch } }],
+      ['mcp:cindy_orca', { serverName: 'cindy_orca', toolName: 'list_workers', toolParams: { name: 'start_team', args: longBatch } }],
+    ] as const) {
+      const formatted = formatToolInput(toolName, payload as Record<string, unknown>);
+      expect(formatted.endsWith('...')).toBe(true);
+      expect(formatted).not.toBe(expectedJson);
+      expect(formatted.length).toBeLessThan(expectedJson.length);
+    }
   });
 });
