@@ -4380,6 +4380,7 @@ export function createTurnRunner(
           for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
             if (!await routeStillCurrent()) return;
             const sent = await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
+            if (!sent.ok && channel === 'imessage' && t.finalRouteCurrent) return;
             if (!sent.ok && sent.reason !== 'SEND_FAIL' && !unsentTextPaths.has(absPath)) unsentImages += 1;
           }
         } catch (error) {
