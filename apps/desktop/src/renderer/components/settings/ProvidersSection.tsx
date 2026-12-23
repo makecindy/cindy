@@ -26,7 +26,7 @@ import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
 import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
+import { isHostWeb, useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
 import {
   ArrowLeft,
   Copy,
@@ -1256,7 +1256,7 @@ function OpenAiHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
-  const { api: pageApi, hooks: pageHooks, can } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const {
@@ -1378,7 +1378,7 @@ function OpenAiHeader({
           : t('settings.providers.openai.subtitle')
       }
       status={status}
-      primaryAction={(connected ? can('disconnect') : can('setup')) ? primaryAction : undefined}
+      primaryAction={(connected ? can('disconnect') : can('setup') || (target.kind === 'local' && isHostWeb() && !(reconnectRequired && credentialScope === 'system-shared'))) ? primaryAction : undefined}
       provider={provider}
       detail={recoveryDetail}
     />
@@ -1871,7 +1871,7 @@ function XdGatewayHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
-  const { api: pageApi, hooks: pageHooks, can, DeviceCredit } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, target, DeviceCredit } = useProvidersPageSource();
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { confirm } = useConfirmDialog();
@@ -1995,7 +1995,7 @@ function XdGatewayHeader({
           {t('settings.providers.xd.sync.refresh')}
         </DropdownMenuItem>
       )}
-      {serverManaged && (
+      {serverManaged && !(target.kind === 'local' && isHostWeb()) && (
         <DropdownMenuItem disabled={rotating} onClick={() => void handleRotate()}>
           <KeyRound size={14} className="mr-2.5 text-[var(--text-tertiary)]" />
           {rotating
@@ -2413,7 +2413,7 @@ function ListRow({
   sortable: boolean;
   stateNote?: boolean;
 }) {
-  const { hooks: pageHooks } = useProvidersPageSource();
+  const { hooks: pageHooks, can } = useProvidersPageSource();
   const { t } = useTranslation();
   const management = useProviderManagement(provider);
   const { borrowed, borrowedCatalog } = pageHooks.useProviderBorrow(provider);
@@ -2460,7 +2460,7 @@ function ListRow({
       <Tip text={title} side="right" contentClassName="max-w-[360px] break-words">
         <ProviderListEntry data-settings-search-action="Select the provider whose details are displayed"
           title={title} icon={providerIcon(provider, 14)} selected={selected} onSelect={onSelect}
-          onDoubleClick={provider.id === 'xd' ? undefined : () => void management.rename()}
+          onDoubleClick={!can('rename') || provider.id === 'xd' ? undefined : () => void management.rename()}
           muted={provider.suspended}
           annotation={<>
           {reconnectRequired ? (
@@ -2872,6 +2872,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
 
   const persistVisibleProviderOrder = useCallback(
     (reorderedVisibleIds: string[]): void => {
+      if (!can('order')) return;
       const currentIds = listProviders.map((provider) => provider.id);
       if (reorderedVisibleIds.every((id, index) => id === currentIds[index])) return;
       if (ownerGeneration === null) return;
@@ -2904,7 +2905,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           toast.error(t('settings.providers.order.saveFailed'));
         });
     },
-    [dataOwnerId, listProviders, ownerGeneration, refetch, selectedId, t],
+    [can, dataOwnerId, listProviders, ownerGeneration, refetch, selectedId, t],
   );
 
   const moveProviderWithKeyboard = useCallback(
@@ -3976,6 +3977,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines, hiddenRemoteEngines)}
               {renderRailStateGroup('suspended', suspendedLocalProviders, suspendedRemoteProviders, suspendedEngines, suspendedRemoteEngines)}
             </div>
+            {(can('setup') || can('fileImport') || can('localAppImport')) && (
             <div id={providersSettings.addProvider.targetId}
               className="flex flex-col gap-2 border-t p-2"
               style={{ borderColor: 'var(--settings-theme-card-border)' }}
@@ -3998,7 +4000,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 onImported={setProviderImportId}
               />}
               {can('localAppImport') && <LocalProviderImportButton key={`local:${dataOwnerId}:${ownerGeneration}`} onImported={setProviderImportId} />}
-            </div>
+            </div>)}
           </div>
 
           </>}
