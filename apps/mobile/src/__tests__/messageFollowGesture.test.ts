@@ -92,7 +92,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     messageListVisibility: { viewportChanged() {} },
     shareSelectionActiveRef: ref(false),
     itemsForStructureRef: ref([]),
-    entryBookmarkRef: ref(null),
+    entryBookmarkRef: ref(null), companionEntryReleasedRef: ref(false),
     readingTailRef: ref<{ clientId: string } | undefined>(undefined),
     scrollMetricsRef: ref({ contentHeight: 2000, offsetY: 1200, viewportHeight: 800 }),
   };
