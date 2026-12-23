@@ -8,7 +8,11 @@ import { toast } from '@/lib/toast';
 import { useProviderShareFavoriteCleanupFailed } from '@/state/providerShareFavorites';
 
 import type { ProviderShareSettledEvent } from '../../../shared/providerShare';
-import { ProviderShareApplyDialog, isProviderShareRequestTrackedByDialog } from './ProviderShareApplyDialog';
+import {
+  ProviderShareApplyDialog,
+  isProviderShareRequestTrackedByDialog,
+  providerShareDialogSendsInFlight,
+} from './ProviderShareApplyDialog';
 import { ProviderShareApproveDialog } from './ProviderShareApproveDialog';
 import { pendingRequestsFromOwnerState } from './providerShareFormat';
 import { providerShareManagePath } from './providerShareNavigation';
@@ -92,8 +96,7 @@ export function ProviderShareGlobalHost({ manualOnly = false }: { manualOnly?: b
       navigateRef.current(providerShareManagePath(providerId));
     });
     const offOpenJoin = api.onOpenJoin(({ link }) => openJoin(link));
-    const offSettled = api.onSettled((event: ProviderShareSettledEvent) => {
-      if (isProviderShareRequestTrackedByDialog(event.state.requestId)) return;
+    const announceSettled = (event: ProviderShareSettledEvent) => {
       const translate = tRef.current;
       const name = event.preview?.owner.displayName;
       const provider = event.preview?.providerLabel;
@@ -120,6 +123,18 @@ export function ProviderShareGlobalHost({ manualOnly = false }: { manualOnly?: b
         default:
           break;
       }
+    };
+    const offSettled = api.onSettled((event: ProviderShareSettledEvent) => {
+      const { requestId } = event.state;
+      if (isProviderShareRequestTrackedByDialog(requestId)) return;
+      const sends = providerShareDialogSendsInFlight();
+      if (sends.length === 0) {
+        announceSettled(event);
+        return;
+      }
+      void Promise.all(sends).then((sent) => {
+        if (!disposed && !sent.includes(requestId)) announceSettled(event);
+      });
     });
     const offJoinIntent = subscribeProviderShareJoin(openJoin);
 
