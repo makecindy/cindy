@@ -3630,6 +3630,297 @@ test('scope slash, resource and plugin completion to the active task without per
   ws.version++;await assert.rejects(actions.palette('/'));
 });
 
+test('plugin engine tasks map acp away from built-in channels and keep engine-specific permissions and plan mode isolated', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#acp-palette-caps');
+  const ws = new Workspace(() => {});
+  ws.session = { id: 'user' };
+  ws.taskRow = { id: 't-acp', workingDir: '/project', workspaceKind: 'project', agentKind: 'acp', providerId: 'acp-plugin:demo:eng-a', permissionMode: 'ask' };
+  ws.show({ device: 'h', task: 't-acp', taskTools: true, linked: true, agent: 'acp', provider: 'acp-plugin:demo:eng-a', permission: 'ask', taskDirectory: '/project' });
+  const calls = [];
+  let agentsError = null;
+  let enginesError = null;
+  let pluginEngines = [
+    {
+      key: 'demo:eng-a',
+      providerId: 'acp-plugin:demo:eng-a',
+      name: 'Engine A',
+      models: [{ id: 'm1', displayName: 'M1' }],
+      permissionModes: [
+        { id: 'ask', displayName: 'Default permissions' },
+        { id: 'bypassPermissions', displayName: 'Full access' },
+      ],
+      defaultPermissionMode: 'ask',
+    },
+    {
+      key: 'demo:eng-plan',
+      providerId: 'acp-plugin:demo:eng-plan',
+      name: 'Engine Plan',
+      models: [{ id: 'm2', displayName: 'M2' }],
+      permissionModes: [
+        { id: 'ask', displayName: 'Default permissions' },
+        { id: 'plan', displayName: 'Plan' },
+      ],
+      defaultPermissionMode: 'ask',
+    },
+    {
+      key: 'demo:malformed-empty',
+      permissionModes: [{ id: 'plan', displayName: 'Plan' }],
+    },
+  ];
+  ws.invoke = async (ch, args = []) => {
+    calls.push([ch, args]);
+    if (ch === 'maker:scan-at-resources') {
+      if (!['claude-code', 'codex', 'pi'].includes(args[0])) {
+        return { success: false, error: 'agentKind required', items: [], truncated: false };
+      }
+      return { success: true, items: [{ type: 'file', relPath: 'src/app.ts', name: 'app.ts' }], truncated: false };
+    }
+    if (ch === 'maker:list-agent-commands') {
+      if (args[0] === 'acp') return { success: false, error: "Agent 'acp' is not registered", commands: [] };
+      return { success: true, commands: [{ name: 'compact', description: 'Compact' }] };
+    }
+    if (ch === 'maker:list-agent-skills') {
+      return { success: true, skills: [{ kind: 'agent-skill', name: 'review', description: 'Review' }] };
+    }
+    if (ch === 'maker:list-desktop-commands') return { success: true, commands: [{ kind: 'desktop', name: 'goal' }] };
+    if (ch === 'maker:list-available-agents') {
+      if (agentsError) throw agentsError;
+      return ['codex'];
+    }
+    if (ch === 'maker:get-capabilities') {
+      if (args[0] !== 'codex') throw Object.assign(new Error('agent_not_registered'), { code: 'INVALID_PARAMS' });
+      return {
+        supportsOrcaWorkerPermissionMode: true,
+        planMode: { supported: true },
+        permissionModes: [
+          { id: 'ask', label: 'Ask' },
+          { id: 'acceptEdits', label: 'Accept Edits' },
+          { id: 'plan', label: 'Plan' },
+        ],
+      };
+    }
+    if (ch === 'maker:list-plugin-engines') {
+      if (enginesError) throw enginesError;
+      return pluginEngines;
+    }
+    if (ch === 'maker:plugins:get-state') return { effectiveEnabled: true };
+    if (ch === 'maker:worker-roles:get') return { roles: [{ role: 'worker', task: '' }] };
+    if (ch === 'maker:orca:execution-devices') return { devices: [] };
+    if (ch === 'maker:set-permission-mode') return { ok: true };
+    if (ch === 'maker:set-plan-mode') assert.fail('acp task must not call maker:set-plan-mode');
+    assert.fail(`unexpected channel: ${ch}`);
+  };
+
+  const actions = ws.taskActions();
+  const atFiles = await actions.palette('Check @');
+  assert.equal(atFiles.length, 1);
+  assert.match(atFiles[0].id, /@src\/app\.ts/);
+  assert.equal(calls.find(([ch]) => ch === 'maker:scan-at-resources')[1][0], 'claude-code');
+
+  const slash = await actions.palette('/');
+  assert.ok(slash.some((c) => c.title === '/review'));
+  assert.equal(calls.some(([ch]) => ch === 'maker:list-agent-commands'), false);
+  assert.equal(calls.find(([ch]) => ch === 'maker:list-agent-skills')[1][0], 'acp');
+
+  const permOptions = await ws.preferences('permission');
+  assert.deepEqual(permOptions.map((o) => o.id), ['ask', 'bypassPermissions']);
+
+  const modes = await actions.modes();
+  assert.deepEqual(modes, { plan: false, collab: true });
+  await assert.rejects(actions.plan(true));
+
+  const collab = await actions.collaboration();
+  assert.equal(collab.canAdd, true);
+  assert.ok(calls.some(([ch, a]) => ch === 'maker:get-capabilities' && a[0] === 'codex'));
+  assert.equal(calls.some(([ch, a]) => ch === 'maker:get-capabilities' && (a[0] === 'acp' || a[0] === 'claude-code')), false);
+
+  ws.show({ provider: 'acp-plugin:demo:eng-plan@openai' });
+  const switchedActions = ws.taskActions();
+  assert.deepEqual(await switchedActions.modes(), { plan: true, collab: true });
+  await switchedActions.plan(true);
+  assert.ok(calls.some(([ch, a]) => ch === 'maker:set-permission-mode' && a[1] === 'plan'));
+
+  ws.taskRow = { ...ws.taskRow, providerId: '' };
+  ws.show({ provider: '' });
+  const emptyProviderPerms = await ws.preferences('permission');
+  assert.deepEqual(emptyProviderPerms.map((o) => o.id), ['ask', 'bypassPermissions']);
+  assert.equal((await ws.taskActions().modes()).plan, false);
+
+  ws.taskRow = { ...ws.taskRow, providerId: 'acp-plugin:demo:eng-a' };
+  ws.show({ provider: 'acp-plugin:demo:eng-a' });
+  const beforeOffline = calls.length;
+  agentsError = Object.assign(new Error('offline'), { code: 'OFFLINE' });
+  await assert.rejects(ws.taskActions().modes(), err => err?.code === 'OFFLINE');
+  assert.deepEqual(calls.slice(beforeOffline).map(([ch]) => ch), ['maker:list-available-agents']);
+  agentsError = null;
+
+  enginesError = Object.assign(new Error('timeout'), { code: 'TIMEOUT' });
+  await assert.rejects(ws.preferences('permission'), err => err?.code === 'TIMEOUT');
+  await assert.rejects(ws.taskActions().modes(), err => err?.code === 'TIMEOUT');
+
+  enginesError = Object.assign(new Error('not allowed'), { code: 'CHANNEL_NOT_ALLOWED' });
+  const unsupportedPerms = await ws.preferences('permission');
+  assert.deepEqual(unsupportedPerms.map((o) => o.id), ['ask', 'bypassPermissions']);
+  assert.equal((await ws.taskActions().modes()).plan, false);
+  enginesError = null;
+
+  pluginEngines = [];
+  ws.taskRow = { ...ws.taskRow, providerId: 'acp-plugin:demo:missing' };
+  ws.show({ provider: 'acp-plugin:demo:missing' });
+  const fallbackPerms = await ws.preferences('permission');
+  assert.deepEqual(fallbackPerms.map((o) => o.id), ['ask', 'bypassPermissions']);
+  assert.equal((await ws.taskActions().modes()).plan, false);
+});
+
+test('acp slash completion fails without caching when skill lookup fails and keeps built-in engines unchanged', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#acp-slash-error');
+  const ws = new Workspace(() => {});
+  ws.session = { id: 'user' };
+  ws.taskRow = { id: 't-acp', workingDir: '/project', workspaceKind: 'project', agentKind: 'acp', providerId: 'acp-plugin:demo:eng-a', permissionMode: 'ask' };
+  ws.show({ device: 'h', task: 't-acp', taskTools: true, linked: true, agent: 'acp', provider: 'acp-plugin:demo:eng-a', permission: 'ask', taskDirectory: '/project' });
+  let skillCalls = 0;
+  let builtinCalls = 0;
+  let skillOutcome = () => ({ success: false, skills: [], error: 'scan failed' });
+  let builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+  let desktopOutcome = () => ({ success: true, commands: [{ kind: 'desktop', name: 'goal' }] });
+  ws.invoke = async (ch) => {
+    if (ch === 'maker:list-agent-commands') {
+      builtinCalls++;
+      return builtinOutcome();
+    }
+    if (ch === 'maker:list-agent-skills') {
+      skillCalls++;
+      return skillOutcome();
+    }
+    if (ch === 'maker:list-desktop-commands') return desktopOutcome();
+    assert.fail(`unexpected channel: ${ch}`);
+  };
+
+  const actions = ws.taskActions();
+  await assert.rejects(actions.palette('/'));
+  assert.equal(builtinCalls, 0);
+  assert.equal(skillCalls, 1);
+
+  skillOutcome = () => ({ success: true, skills: [{ kind: 'agent-skill', name: 'review', description: 'Review' }] });
+  const recovered = await actions.palette('/');
+  assert.equal(skillCalls, 2);
+  assert.ok(recovered.some((c) => c.title === '/review'));
+
+  ws.paletteCache = undefined;
+  skillOutcome = () => Promise.reject(Object.assign(new Error('offline'), { code: 'OFFLINE' }));
+  await assert.rejects(actions.palette('/'), (err) => err?.code === 'OFFLINE');
+  assert.equal(skillCalls, 3);
+
+  desktopOutcome = () => ({ success: true, commands: [] });
+  skillOutcome = () => ({ success: true, skills: [] });
+  assert.deepEqual(await actions.palette('/'), []);
+  assert.equal(skillCalls, 4);
+  assert.deepEqual(await actions.palette('/'), []);
+  assert.equal(skillCalls, 4);
+
+  for (const engine of ['claude-code', 'codex', 'pi']) {
+    ws.taskRow = { ...ws.taskRow, agentKind: engine };
+    ws.show({ agent: engine });
+    ws.paletteCache = undefined;
+    const beforeBuiltin = builtinCalls;
+    const beforeSkill = skillCalls;
+    builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+    skillOutcome = () => ({ success: false, skills: [] });
+    const builtInOnly = await ws.taskActions().palette('/');
+    assert.equal(builtinCalls, beforeBuiltin + 1);
+    assert.equal(skillCalls, beforeSkill + 1);
+    assert.ok(builtInOnly.some((c) => c.title === '/compact'));
+
+    ws.paletteCache = undefined;
+    builtinOutcome = () => ({ success: false, commands: [] });
+    skillOutcome = () => ({ success: false, skills: [] });
+    await assert.rejects(ws.taskActions().palette('/'));
+    assert.equal(builtinCalls, beforeBuiltin + 2);
+    assert.equal(skillCalls, beforeSkill + 2);
+    builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+    const retried = await ws.taskActions().palette('/');
+    assert.equal(builtinCalls, beforeBuiltin + 3);
+    assert.equal(skillCalls, beforeSkill + 3);
+    assert.ok(retried.some((c) => c.title === '/compact'));
+  }
+});
+
+test('shared task owner sending in an acp task succeeds while guest path and real permission denial stay intact', async t => {
+  globalThis.harmonyPorts = {
+    request: async (url) => {
+      if (url.endsWith('/api/device-link/shared-tasks')) {
+        return {
+          sharedTasks: [
+            { sharedTaskId: 'st-owner', sessionId: 'sess-owner', hostDeviceId: 'host-1', ownerAccountId: 'acct-owner', title: 'Owner ACP', revision: 1 },
+            { sharedTaskId: 'st-guest', sessionId: 'sess-guest', hostDeviceId: 'host-2', ownerAccountId: 'acct-other', title: 'Guest ACP', revision: 1 },
+          ],
+        };
+      }
+      return {};
+    },
+  };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#acp-shared-owner');
+  const app = new Workspace(() => {});
+  t.after(() => { app.guestTasks.close(); });
+  app.session = { id: 'acct-owner' };
+  app.token = async () => 'tok-owner';
+  app.available = (id) => id === 'host-1';
+  const calls = [];
+  let denyNextSend = false;
+  app.client = {
+    isLinkReady: () => true,
+    hasServerCapability: () => true,
+    closeLink: () => {},
+    async invoke(peer, { channel, args }) {
+      calls.push([peer, channel, args]);
+      if (channel === 'local-db:sessions:get') {
+        return { ok: true, result: { id: args[0], agentKind: 'acp', source: 'desktop', workingDir: '/repo' } };
+      }
+      if (channel === 'device-link:subscribe' || channel === 'device-link:unsubscribe') return { ok: true, result: {} };
+      if (channel === 'local-db:messages:list') return { ok: true, result: [] };
+      if (channel === 'maker:input:enqueue') {
+        if (denyNextSend) {
+          return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'Access revoked' } };
+        }
+        const isSharedPeer = peer !== 'host-1' && peer !== 'host-2';
+        if (!isSharedPeer && args[1]?.createOpts?.agentKind === 'acp') {
+          return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'Plugin engine input requires the Worker Lead computer' } };
+        }
+        return { ok: true, result: { accepted: true } };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  await app.guestTasks.open('st-owner');
+  assert.equal(app.guestTasks.active?.guest, false);
+  assert.equal(app.guestTasks.active?.peer, 'host-1');
+  await app.guestTasks.send('Owner message');
+  assert.equal(app.guestTasks.active?.id, 'st-owner');
+  const ownerSend = calls.find(([p, ch]) => p === 'host-1' && ch === 'maker:input:enqueue');
+  assert.equal(ownerSend[2][1].createOpts.agentKind, 'claude-code');
+
+  denyNextSend = true;
+  await assert.rejects(app.guestTasks.send('Revoked message'), (err) => err?.code === 'PERMISSION_DENIED');
+  assert.equal(app.guestTasks.active, undefined);
+
+  denyNextSend = false;
+  await app.guestTasks.open('st-guest');
+  assert.equal(app.guestTasks.active?.guest, true);
+  const guestPeer = app.guestTasks.active?.peer;
+  assert.ok(guestPeer && guestPeer !== 'host-2' && guestPeer.includes('"st-guest"'));
+  await app.guestTasks.send('Guest message');
+  assert.equal(app.guestTasks.active?.id, 'st-guest');
+  const guestSend = calls.find(([p, ch]) => p === guestPeer && ch === 'maker:input:enqueue');
+  assert.equal(guestSend[2][1].createOpts.agentKind, 'claude-code');
+  app.guestTasks.close();
+});
+
 test('home actions use the advertised owner and acknowledge only visible group messages', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -7450,4 +7741,81 @@ test('Harmony direct cloud companion room respects companion.session-clear.v1 an
   assert.equal(room.messages.has(roomUuid(99)), false);
   assert.equal(room.messages.has(roomUuid(98)), false);
   assert.equal(room.before, null);
+});
+
+test('Harmony schedule create sets notify.desktop from supportsScheduleDesktopNotification capability', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#schedule-notify-cap');
+
+  const runCreate = async (capabilitiesHandler) => {
+    const peerCalls = [];
+    const app = new Workspace(() => {});
+    app.session = { id: 'acct-sched-cap' };
+    app.directoryReady = true;
+    app.show({
+      account: 'acct-sched-cap', relay: 'online', linked: true,
+      devices: [{ id: 'host-1', title: 'Standalone Host', offline: false }],
+    });
+    app.client = {
+      isLinkReady: () => true,
+      invoke: async (host, { channel, args }, timeout) => {
+        peerCalls.push([host, channel, args, timeout]);
+        if (channel === 'maker:schedule:list') return { ok: true, result: [] };
+        if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
+        if (channel === 'maker:get-capabilities') return capabilitiesHandler(args, timeout);
+        if (channel === 'maker:schedule:create') return { ok: true, result: { id: 'sch-new' } };
+        return { ok: true, result: {} };
+      },
+    };
+    const schView = app.management.open('schedules', 'host-1');
+    await schView.list();
+    let caught = null;
+    try {
+      await schView.writeSchedule('', {
+        name: 'Digest',
+        prompt: 'Check PRs',
+        cron: '0 9 * * 1-5',
+        zone: 'Asia/Shanghai',
+        workingDir: '',
+        model: '',
+      });
+    } catch (error) {
+      caught = error;
+    } finally {
+      schView.close();
+    }
+    const createCall = peerCalls.find(([, ch]) => ch === 'maker:schedule:create');
+    const capCall = peerCalls.find(([, ch]) => ch === 'maker:get-capabilities');
+    const capCallIndex = peerCalls.findIndex(([, ch]) => ch === 'maker:get-capabilities');
+    const createCallIndex = peerCalls.findIndex(([, ch]) => ch === 'maker:schedule:create');
+    return {
+      notify: createCall?.[2]?.[0]?.notify,
+      capTimeout: capCall?.[3],
+      sawCapBeforeCreate: capCallIndex !== -1 && capCallIndex < createCallIndex,
+      createCalled: Boolean(createCall),
+      errorCode: caught?.code ?? null,
+    };
+  };
+
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: true, result: { supportsScheduleDesktopNotification: false } })),
+    { notify: { desktop: false }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: true, result: { supportsScheduleDesktopNotification: true } })),
+    { notify: { desktop: true }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => { throw Object.assign(new Error('timeout'), { code: 'INVOKE_TIMEOUT' }); }),
+    { notify: { desktop: true }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } })),
+    { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'DEVICE_OFFLINE' },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } })),
+    { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'ACCESS_REVOKED' },
+  );
 });

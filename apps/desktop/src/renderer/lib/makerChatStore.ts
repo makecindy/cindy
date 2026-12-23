@@ -1,4 +1,5 @@
 import { omittedImageName } from './omittedImageName';
+import { readSucceededBackgroundCommandIds } from './backgroundCommandWakeup';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
@@ -130,7 +131,13 @@ import type {
   AgentInputReference,
 } from '../../shared/agentInputQueue';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit } from '../../shared/manualQueueEdit';
-import { normalizeAgentInputClearBoundaryMs, queueDispatchRow, queueRowAtFront } from '../../shared/agentInputQueue';
+import {
+  getAgentInputAttachmentBlockType,
+  normalizeAgentInputClearBoundaryMs,
+  queueDispatchRow,
+  queueRowAtFront,
+} from '../../shared/agentInputQueue';
+import { isModelImageInputUnsupportedError } from '../../shared/inputError';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
 import { sharedProviderCredentialTrustInfo, type SharedProviderCredentialTrustInfo } from '../../shared/providerShareCredentialConsent';
@@ -198,7 +205,7 @@ import { setMirrorEffort, setMirrorFast } from '@/state/deviceLinkModelMirror';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort } from '@/lib/userPreferences.types';
 import { emitAutoTitlePreview, emitAutoTitlePreviewCleared, emitPatch } from '@/lib/sessionsBus';
-import { clearSessionStarting, markSessionStarting, noteStartingTerminal } from '@/lib/sessionStartingStore';
+import { clearSessionStarting, getStartingInputClientId, markSessionStarting, noteStartingTerminal } from '@/lib/sessionStartingStore';
 import { createLogger } from '@/lib/logger';
 import {
   traceRemoteSendAccepted,
@@ -258,6 +265,7 @@ import {
 import type { IssueHarness } from '../../shared/issueRuntimeMetadata';
 import { resolveStaleCodexSubscriptionValueEstimate } from '../../shared/codexSubscriptionValue';
 import { normalizeTurnUsageDetails, type TurnUsageDetails } from '../../shared/turnUsageDetails';
+import { mediaValueEstimates } from '../../shared/mediaValueEstimates';
 import {
   legacyUsdMoney,
   normalizeRegionalMoney,
@@ -294,6 +302,10 @@ import {
   materializeAnnotatedAttachmentsForSend,
   needsAnnotationMaterialize,
 } from '@/lib/annotationBurnIn';
+import {
+  persistAnnotationMarks,
+  readPersistedAnnotationMarks,
+} from '@cindy/maker-shared/image-annotation-marks';
 import {
   annotationStrokesEqual,
   queuedAnnotationEditMeta,
@@ -617,6 +629,7 @@ export interface ChatMessage {
   diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
   isContinuationTrigger?: boolean;
+  succeededBackgroundCommandIds?: string;
   images?: Array<ImageRef | { base64: string; mimeType: string; originalName?: string }>;
   files?: Array<{ name: string; path: string }>;
   retryFiles?: AttachedFile[];
@@ -633,6 +646,7 @@ export interface ChatMessage {
   userTurnMoney?: RegionalMoney;
   userTurnCostIsEstimate?: boolean;
   turnUsageDetails?: TurnUsageDetails;
+  mediaValueEstimates?: RegionalMoney[];
   modelMismatch?: { selected: string; actual: string; providerName?: string };
   remoteContentTruncated?: boolean;
   remoteRowsTrimmed?: boolean;
@@ -5656,6 +5670,7 @@ function hydratePersistedMessage(
   for (const field of [
     'automationOrigin', 'sourceDevice', 'sourcePlugin', 'sourceGroup', 'dispatchRoute',
     'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId', 'sharedAuthorAccountId',
+    'succeededBackgroundCommandIds',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
   }
@@ -9512,11 +9527,25 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       userTurnCostUsd?: number;
       userTurnCostIsEstimate?: boolean;
       turnUsageDetails?: unknown;
+      mediaValueEstimates?: unknown;
     } | null;
     if (!p?.sessionId || !p.clientId) return;
     getRemoteHistoryView(p.sessionId)?.invalidate();
+    if (p.mediaValueEstimates !== undefined) {
+      const estimates = mediaValueEstimates(p.mediaValueEstimates);
+      const { sessionId, clientId } = p;
+      setState(sessionId, (s) => {
+        const idx = s.messages.findIndex((m) => m.clientId === clientId && m.role === 'user');
+        if (idx < 0) return s;
+        const msgs = s.messages.slice();
+        const { mediaValueEstimates: _previous, ...rest } = msgs[idx];
+        msgs[idx] = estimates.length ? { ...rest, mediaValueEstimates: estimates } : rest;
+        return { ...s, messages: msgs };
+      });
+      return;
+    }
     const turnCostIsEstimate = p.turnCostIsEstimate === true;
-    const turnUsageDetails = normalizeTurnUsageDetails(p.turnUsageDetails);
+    const turnUsageDetails = normalizeTurnUsageDetails(p.turnUsageDetails, turnCostIsEstimate);
     const normalizedTurnMoney = normalizeRegionalMoney(p.turnMoney);
     const legacyTurnCostUsd =
       typeof p.turnCostUsd === 'number' && p.turnCostUsd > 0
@@ -9524,7 +9553,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         : undefined;
     const turnMoney =
       normalizedTurnMoney ??
-      (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd) : undefined);
+      (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd, turnCostIsEstimate) : undefined);
     const { sessionId, clientId } = p;
     const userTurnMoney =
       normalizeRegionalMoney(p.userTurnMoney) ??
@@ -15830,9 +15859,11 @@ async function sendMessageCore(
     }
     maybeAutoNameUnnamedSession(sessionId, autoTitleSeed, current.agentKind);
   };
+  const deferImageAutoTitle = !deviceLinkRemote && queued.createOpts.agentKind === 'codex' &&
+    queued.files?.some((file) => getAgentInputAttachmentBlockType(file.category, file.ext) === 'image');
   if (materializationPending && remoteRecord) {
     remoteRecord.onMaterializationReady = commitAutoTitle;
-  } else {
+  } else if (!deferImageAutoTitle) {
     commitAutoTitle();
   }
 
@@ -15857,7 +15888,10 @@ async function sendMessageCore(
         }));
       }
       const applied = applyInputProjectionOperationResponse(sessionId, operation, projection);
-      if (applied) markSessionHasUserMessage(sessionId);
+      if (applied) {
+        markSessionHasUserMessage(sessionId);
+      }
+      if (deferImageAutoTitle && isDataOwnerGenerationCurrent(operation.dataOwner)) commitAutoTitle();
       if (
         projection.pendingQueue.some((item) => item.clientId === queued.clientId)
         && (projection.queuePaused
@@ -15870,9 +15904,14 @@ async function sendMessageCore(
       return true;
     })
     .catch((err) => {
+      const imageUnsupported = isModelImageInputUnsupportedError(err);
+      if (imageUnsupported) {
+        if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
+        toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+      }
       setState(sessionId, (s) => ({
         ...s,
-        ...inputFailureState(err),
+        ...(!imageUnsupported && inputFailureState(err)),
         pendingQueue: s.pendingQueue.filter(
           (item) => !(item.clientId === queued.clientId && item.isPendingEnqueue === true),
         ),
@@ -15882,7 +15921,7 @@ async function sendMessageCore(
       }));
       if (opts?.onLocalInputRejected && !operation.origin) {
         const code = extractIpcError(err)?.code;
-        if (code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
+        if (imageUnsupported || code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
           opts.onLocalInputRejected();
         }
       }
@@ -17348,8 +17387,8 @@ function parseAskUserImages(raw: unknown): RenderImageAttachment[] | undefined {
       const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
         ? item.annotationSourceUrl
         : undefined;
-      const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
-        ? (item.annotationStrokes as ImageRef['annotationStrokes'])
+      const annotationStrokes = annotationSourceUrl
+        ? (readPersistedAnnotationMarks(item) ?? undefined)
         : undefined;
       images.push({
         url: item.url,
@@ -17386,7 +17425,7 @@ function serializeAskUserImageAttachments(files: readonly AttachedFile[]): Array
       ...(source?.annotated && source.annotationSourceUrl && source.annotationStrokes?.length
         ? {
             annotationSourceUrl: source.annotationSourceUrl,
-            annotationStrokes: source.annotationStrokes,
+            ...persistAnnotationMarks(source.annotationStrokes),
           }
         : {}),
     }];
@@ -19941,6 +19980,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             systemCardData: { ...handoffRecord },
           };
         }
+        const succeededBackgroundCommandIds = readSucceededBackgroundCommandIds(m.clientId, m.content);
         return {
           clientId: m.clientId,
           role: m.role,
@@ -19948,6 +19988,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           isStreaming: false,
           isSyntheticTrigger: true,
           isContinuationTrigger: isContinuationMessage(m),
+          ...(succeededBackgroundCommandIds ? { succeededBackgroundCommandIds } : {}),
           ...(m.agentMeta?.autoResume === true
             ? {
                 systemCardType: 'auto-resume' as const,
@@ -20022,6 +20063,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           ? { sessionReferences: parsed.sessionReferences }
           : {}),
         ...(automationOrigin && { automationOrigin }),
+        ...(mediaValueEstimates(m.agentMeta).length ? { mediaValueEstimates: mediaValueEstimates(m.agentMeta) } : {}),
         ...(sourceDevice && { sourceDevice }),
         ...(sourcePlugin && { sourcePlugin }),
         ...(delivery === 'turn' || delivery === 'steer' ? { delivery } : {}),
@@ -20090,7 +20132,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     }
     const agentMeta = m.agentMeta;
     const turnUsageDetails =
-      m.role === 'assistant' ? normalizeTurnUsageDetails(agentMeta?.turnUsageDetails) : undefined;
+      m.role === 'assistant' ? normalizeTurnUsageDetails(agentMeta?.turnUsageDetails, agentMeta?.turnCostIsEstimate === true) : undefined;
     const normalizedTurnMoney =
       m.role === 'assistant' ? normalizeRegionalMoney(agentMeta?.turnCost) : undefined;
     const legacyTurnCostUsd =
@@ -20107,7 +20149,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     const persistedTurnMoney =
       m.role === 'assistant'
         ? (normalizedTurnMoney ??
-          (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd) : undefined))
+          (legacyTurnCostUsd !== undefined ? legacyUsdMoney(legacyTurnCostUsd, agentMeta?.turnCostIsEstimate === true) : undefined))
         : undefined;
     const persistedUserTurnMoney =
       m.role === 'assistant' && agentMeta
@@ -20245,15 +20287,18 @@ function projectLegacyUserTurnCosts(
   let hasRealUserBoundary = false;
   let costUsd = 0;
   let hasEstimatedValue = false;
+  let hasActualCost = false;
   for (const message of serverMsgs) {
     if (message.role === 'user' && message.agentMeta?.autoResume !== true) {
       hasRealUserBoundary = true;
       costUsd = 0;
       hasEstimatedValue = false;
+      hasActualCost = Array.isArray(message.agentMeta?.mediaCosts) && message.agentMeta.mediaCosts.length > 0;
       continue;
     }
     if (message.role !== 'assistant' || !hasRealUserBoundary) continue;
     const meta = message.agentMeta;
+    hasActualCost ||= Boolean(meta?.turnCost ?? meta?.turnCostUsd) && meta?.turnCostIsEstimate !== true;
     if (
       typeof meta?.turnCostUsd !== 'number' ||
       !Number.isFinite(meta.turnCostUsd) ||
@@ -20263,14 +20308,14 @@ function projectLegacyUserTurnCosts(
     }
     costUsd += meta.turnCostUsd;
     hasEstimatedValue ||= meta.turnCostIsEstimate === true;
-    if (
-      !normalizeRegionalMoney(meta.userTurnCost) &&
-      (typeof meta.userTurnCostUsd !== 'number' || !(meta.userTurnCostUsd > 0))
-    ) {
+    if (!normalizeRegionalMoney(meta.userTurnCost)) {
+      const recorded = typeof meta.userTurnCostUsd === 'number' && meta.userTurnCostUsd > 0;
+      const userTurnCostUsd = recorded ? meta.userTurnCostUsd! : costUsd;
+      const userTurnCostIsEstimate = recorded ? meta.userTurnCostIsEstimate === true : hasEstimatedValue;
       projected.set(message.clientId, {
-        userTurnMoney: legacyUsdMoney(costUsd),
-        userTurnCostUsd: costUsd,
-        userTurnCostIsEstimate: hasEstimatedValue,
+        userTurnMoney: legacyUsdMoney(userTurnCostUsd, userTurnCostIsEstimate && !hasActualCost && userTurnCostUsd - costUsd < 1e-9),
+        userTurnCostUsd,
+        userTurnCostIsEstimate,
       });
     }
   }

@@ -4477,6 +4477,7 @@ function CCAgentSessionContent({
       files?: AttachedFile[],
       options?: {
         captureReviewAction?: (sourceSessionId: string) => string | null;
+        onLocalClearResolved?: (localClear: boolean) => void;
         allowDesktopDispatch?: boolean;
         builtInSkillIntent?: BuiltInSkillDraftIntent;
         selectedSlashCommand?: UnifiedCommand;
@@ -4585,6 +4586,7 @@ function CCAgentSessionContent({
       }
       const hit = reconciled.command;
       if (hit?.kind !== 'desktop') {
+        if (hit && cmdName === 'clear') options?.onLocalClearResolved?.(false);
         return {
           handled: false,
           accepted: false,
@@ -4594,6 +4596,7 @@ function CCAgentSessionContent({
       if (!slashMatch) return { handled: false, accepted: false, message };
       if (!allowDesktopDispatch) return { handled: false, accepted: false, message };
       if (hit.name === 'clear' && !remoteDeviceId && !isRemoteSession) {
+        options?.onLocalClearResolved?.(true);
         const owner = { dataOwnerId, generation: dataOwnerGeneration };
         if (!sessionId || session?.id !== sessionId || readOnly || window.electronAPI?.hostClientMode
           || !isDataOwnerGenerationCurrent(owner) || getStickySessionDeviceId(sessionId)) {
@@ -5101,6 +5104,7 @@ function CCAgentSessionContent({
         slashCommandRanges?: SlashCommandRange[];
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         onDeferredAccepted?: () => void;
+        onLocalClearResolved?: (localClear: boolean) => void;
         annotationBurnFailure?: 'abort';
         selectedSlashCommand?: UnifiedCommand;
         captureReviewAction?: (sourceSessionId: string) => string | null;
@@ -5287,6 +5291,7 @@ function CCAgentSessionContent({
           ? { handled: false, accepted: false, message }
           : await maybeDispatchDesktopSlashCommand(message, files, {
               captureReviewAction: opts?.captureReviewAction,
+              onLocalClearResolved: opts?.onLocalClearResolved,
               piRuntimeRetryDelaysMs: PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
               pendingRoute,
               preparePiRuntime: () => {
@@ -5409,6 +5414,7 @@ function CCAgentSessionContent({
           : undefined;
 
       if (!session?.workingDir) {
+        opts?.onLocalClearResolved?.(false);
         let resolveSubmission: ((accepted: boolean) => void) | undefined;
         const submission = opts?.independent
           ? new Promise<boolean>((resolve) => { resolveSubmission = resolve; })

@@ -36,7 +36,7 @@ import {
   sortSessionsForMainList,
   type MainListPriorityContext,
 } from '../lib/mainListModel';
-import { remoteInboxPhase, sidebarPriorityContext } from '../lib/sidebarPriorityContext';
+import { remoteInboxPhase, sidebarPriorityContext, useRemoteActiveWorkerLinks } from '../lib/sidebarPriorityContext';
 import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 
 export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
@@ -132,6 +132,7 @@ export function TaskInbox({
     getInflightSilencedSessionIdsSnapshot,
   );
   const runningScheduleRows = useRemoteRunningScheduleRows();
+  const remoteWorkerLinks = useRemoteActiveWorkerLinks();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const pendingInteractions = useSyncExternalStore(makerChatStore.subscribeAll, pendingInteractionKey);
   const inboxContext = useMemo(() => {
@@ -142,7 +143,7 @@ export function TaskInbox({
       (session) => remoteInboxPhase(session, runningScheduleRows, pending.has(session.id)),
       { projectRemotePhasesById: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表整表远程活动
-  }, [priorityContext, sessions, pendingInteractions, remoteActivityRevision, runningScheduleRows]);
+  }, [priorityContext, sessions, pendingInteractions, remoteActivityRevision, runningScheduleRows, remoteWorkerLinks]);
   const localSettlement = useTaskInboxSettlement(rows.activeSessionId);
   const { settledWhileOpen, explicitMoves, setExplicitMoves, settleMarkedRead } = completionSettlement ?? localSettlement;
   const [completing, setCompleting] = useState<ReadonlySet<string>>(EMPTY_KEYS);

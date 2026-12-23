@@ -139,6 +139,7 @@ import {
 import { editableTargetConsumesKey } from '@/lib/editableKeyboardTarget';
 import { createLogger } from '@/lib/logger';
 import { subscribeWorkLouderCodexAction } from '@/lib/workLouderCodexActions';
+import { cancelPendingHistorySearch } from '@/features/cc-agent/hooks/useSessionMessageNavigation';
 import { joystickScrollDelta } from '../../../shared/workLouderCodexScroll';
 import { stopAllMedia } from '@/lib/mediaPlaybackBus';
 import { basename, cn } from '@/lib/utils';
@@ -5706,6 +5707,11 @@ export function MessageStream({
 
   useEffect(() => {
     if (!ownsHardwareScrollActions) stopJoystickScroll();
+    const canScrollInDirection = (el: HTMLElement, direction: 'up' | 'down'): boolean => (
+      direction === 'up'
+        ? el.scrollTop > 0
+        : el.scrollHeight - el.clientHeight - el.scrollTop > 0
+    );
     return subscribeWorkLouderCodexAction((action) => {
       if (action.type === 'scroll-stop') {
         stopJoystickScroll();
@@ -5713,7 +5719,7 @@ export function MessageStream({
       }
       if (!ownsHardwareScrollActions) return false;
       if (action.type === 'scroll') {
-        if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+        clearChipJumpSuppression();
         joystickScrollRef.current = { direction: action.direction, intensity: action.intensity };
         if (joystickScrollFrameRef.current !== null) return true;
         let lastAt = performance.now();
@@ -5724,11 +5730,16 @@ export function MessageStream({
           if (!active || !el) return;
           const delta = joystickScrollDelta(active.intensity, now - lastAt);
           lastAt = now;
+          const prevTop = el.scrollTop;
+          const canMove = delta > 0 && canScrollInDirection(el, active.direction);
           if (active.direction === 'up') {
             unpinAutoFollowForUserUpIntent();
             el.scrollTop -= delta;
           } else {
             el.scrollTop += delta;
+          }
+          if (canMove && el.scrollTop !== prevTop && sessionId) {
+            cancelPendingHistorySearch(sessionId);
           }
           syncMessageViewport();
           joystickScrollFrameRef.current = requestAnimationFrame(step);
@@ -5738,6 +5749,10 @@ export function MessageStream({
       }
       if (action.type !== 'command') return false;
       if (action.commandId === 'conversation.scrollBottom') {
+        const el = scrollRef.current;
+        if (el && canScrollInDirection(el, 'down') && sessionId) {
+          cancelPendingHistorySearch(sessionId);
+        }
         scrollToBottomSmooth();
         return true;
       }
@@ -5750,8 +5765,11 @@ export function MessageStream({
       const el = scrollRef.current;
       if (!el) return false;
       const direction = action.commandId === 'conversation.scrollUp' ? -1 : 1;
-      if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
+      clearChipJumpSuppression();
       if (direction < 0) unpinAutoFollowForUserUpIntent();
+      if (canScrollInDirection(el, direction < 0 ? 'up' : 'down') && sessionId) {
+        cancelPendingHistorySearch(sessionId);
+      }
       el.scrollBy({
         top: direction * Math.max(160, el.clientHeight * 0.7),
         behavior: 'smooth',
@@ -5759,8 +5777,10 @@ export function MessageStream({
       return true;
     });
   }, [
+    clearChipJumpSuppression,
     ownsHardwareScrollActions,
     scrollToBottomSmooth,
+    sessionId,
     stopJoystickScroll,
     unpinAutoFollowForUserUpIntent,
     syncMessageViewport,

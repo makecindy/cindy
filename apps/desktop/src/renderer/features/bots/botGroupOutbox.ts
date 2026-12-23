@@ -14,6 +14,7 @@ import type {
   BotGroupErrorCode,
   BotGroupMessageView,
   BotGroupQuoteView,
+  BotGroupSelectionQuote,
   BotGroupSendInput,
   BotGroupSendResult,
   BotGroupSlowmodeScope,
@@ -45,6 +46,7 @@ export interface BotGroupOutboxDraft {
   draft: string;
   tracked: readonly BotGroupTrackedMention[];
   quote?: BotGroupQuoteView | null;
+  selectionQuotes?: readonly BotGroupSelectionQuote[];
   files: readonly AttachedFile[];
   attachmentScope: string;
   slowmodeScope?: BotGroupSlowmodeScope;
@@ -541,7 +543,7 @@ export function retryBotGroupSend(groupId: string, clientId: string): void {
   if (entry.legacyNeedsExplicitSubmit) {
     void enqueueBotGroupSend({
       input: { ...entry.input }, signature: entry.signature, draft: entry.draft, tracked: [...entry.tracked],
-      quote: entry.quote, files: [...entry.files], attachmentScope: entry.attachmentScope,
+      quote: entry.quote, selectionQuotes: entry.selectionQuotes, files: [...entry.files], attachmentScope: entry.attachmentScope,
       enqueueOperationId: entry.enqueueOperationId ?? entry.input.clientId,
     }).catch(() => undefined);
     return;

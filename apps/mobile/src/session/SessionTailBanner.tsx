@@ -127,11 +127,7 @@ export function SessionTailBanner({
           primary={!switchOffer}
           disabled={busy}
           busy={busy}
-          label={
-            isInterrupted || (state.kind === 'error-tail' && state.reason === 'codex_reconnect_stalled')
-              ? t('session.tail.continueTask')
-              : t('session.tail.retry')
-          }
+          label={t('session.tail.continueTask')}
           onPress={onContinue}
           testID="session.tailBanner.continue"
         />
