@@ -298,6 +298,7 @@ async function readHomeListStateForLookup(
   const key = JSON.stringify([trimmed, scopeKey]);
   const epoch = writeEpoch;
   const read = { key, restoringHome: consumePrefetch, stale: false };
+  const prefetchAtReadStart = trimmed && prefetchedHomeList?.key === key ? prefetchedHomeList : null;
   activeHomeReads.add(read);
   try {
     await pendingWrite;
@@ -305,10 +306,9 @@ async function readHomeListStateForLookup(
     if (epoch !== writeEpoch) return empty;
     let state = empty;
     if (!read.stale) {
-      if (trimmed && prefetchedHomeList?.key === key) {
-        const { promise } = prefetchedHomeList;
-        if (consumePrefetch) prefetchedHomeList = null;
-        state = await promise;
+      if (prefetchAtReadStart) {
+        if (consumePrefetch && prefetchedHomeList === prefetchAtReadStart) prefetchedHomeList = null;
+        state = await prefetchAtReadStart.promise;
       } else {
         state = await readCachedHomeListStateSafely(userId, scopeKey);
       }

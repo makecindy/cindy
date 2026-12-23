@@ -1117,6 +1117,37 @@ describe('cached Home display order', () => {
     }
   });
 
+  it('keeps the offline computer in a Home restore already waiting on the prefetch when a snapshot is queued', async () => {
+    const {
+      cacheHomeListSnapshot,
+      clearCachedHomeListSnapshot,
+      getCachedHomeListState,
+      prefetchCachedHomeListState,
+    } = await import('@/session/mobileHomeListCache');
+    await clearCachedHomeListSnapshot();
+    await cacheHomeListSnapshot(USER_ID, [makeSession('online-task', 'online-dev'), makeSession('offline-task', 'offline-dev')]);
+    prefetchCachedHomeListState(USER_ID);
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    let releaseSlowRead = () => {};
+    const slowRead = new Promise<void>(resolve => { releaseSlowRead = resolve; });
+    const getItemSpy = vi.spyOn(AsyncStorage, 'getItem').mockImplementationOnce(async (key: string) => {
+      await slowRead;
+      return store.get(key) ?? null;
+    });
+    let restored;
+    try {
+      const restore = getCachedHomeListState(USER_ID);
+      const snapshot = cacheHomeListSnapshot(USER_ID, [makeSession('online-task', 'online-dev', { title: 'Fresh' })]);
+      await snapshot;
+      releaseSlowRead();
+      restored = await restore;
+    } finally {
+      getItemSpy.mockRestore();
+    }
+    expect(restored.devices.map(({ deviceId }) => deviceId).sort()).toEqual(['offline-dev', 'online-dev']);
+    expect((await getCachedHomeListState(USER_ID)).devices.map(({ deviceId }) => deviceId)).toEqual(['online-dev']);
+  });
+
   it('preserves confirmed ordinary source: null while keeping unknown source undefined', async () => {
     await cacheHomeListSnapshot(USER_ID, [
       makeSession('confirmed-null', 'mac', { source: null }),
