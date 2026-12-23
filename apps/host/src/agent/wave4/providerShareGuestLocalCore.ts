@@ -56,6 +56,7 @@ export interface ProviderShareGuestLocalAgentNet {
 }
 
 export interface ProviderShareGuestLocalPrefs {
+  withLeave?(shareId: string, leave: () => Promise<void>): Promise<void>;
   forget(shareId: string, guard: () => void): Promise<void>;
   setCredentialConsent(shareId: string, region: Region, skip: boolean, guard: () => void): Promise<void>;
   credentialConsentSkipped(shareId: string): boolean;
@@ -254,6 +255,7 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
       refreshReceived: reason => requests.refresh(reason),
       refreshReceivedAfterCurrent: reason => requests.refreshAfterCurrent(reason),
       prefs: {
+        ...(prefs?.withLeave ? { withLeave: prefs.withLeave } : {}),
         forget: (shareId, write) => requirePrefs().forget(shareId, () => { runtime(); write(); }),
         setCredentialConsent: (shareId, region, skip, write) =>
           requirePrefs().setCredentialConsent(shareId, region, skip, () => { runtime(); write(); }),
