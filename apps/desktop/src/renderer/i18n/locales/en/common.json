@@ -13803,6 +13803,7 @@
     "backgroundTasks": {
       "running": "Running",
       "completed": "Completed",
+      "unconfirmed": "Status unconfirmed",
       "empty": "No background tasks in this session yet",
       "stop": "Stop",
       "stopping": "Stopping…",

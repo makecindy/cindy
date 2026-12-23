@@ -13920,6 +13920,7 @@
     "backgroundTasks": {
       "running": "En cours",
       "completed": "Terminées",
+      "unconfirmed": "Statut non confirmé",
       "empty": "Aucune tâche en arrière-plan dans cette tâche pour l'instant",
       "stop": "Arrêter",
       "stopping": "Arrêt en cours…",

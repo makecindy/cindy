@@ -13736,6 +13736,7 @@
     "backgroundTasks": {
       "running": "运行中",
       "completed": "已完成",
+      "unconfirmed": "状态未确认",
       "empty": "本任务暂无后台作业",
       "stop": "停止",
       "stopping": "正在停止…",

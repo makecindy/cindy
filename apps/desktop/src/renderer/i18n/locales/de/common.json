@@ -13804,6 +13804,7 @@
     "backgroundTasks": {
       "running": "Wird ausgeführt",
       "completed": "Abgeschlossen",
+      "unconfirmed": "Status unbestätigt",
       "empty": "Noch keine Hintergrundaufgaben in dieser Aufgabe",
       "stop": "Stoppen",
       "stopping": "Wird gestoppt…",
