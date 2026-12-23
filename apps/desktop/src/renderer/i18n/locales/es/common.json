@@ -18265,6 +18265,7 @@
       "viewAvailableEngines": "Ver motores disponibles para este modelo…",
       "effortStatus": {
         "unknown": "Esta conexión no proporcionó niveles de intensidad.",
+        "unknownManual": "Puedes elegir el nivel de intensidad manualmente en los ajustes avanzados de este modelo.",
         "fixed": "Fijo",
         "none": "Sin niveles ajustables"
       },

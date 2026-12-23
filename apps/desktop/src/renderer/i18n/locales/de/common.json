@@ -18097,6 +18097,7 @@
       "viewAvailableEngines": "Verfügbare Engines für dieses Modell anzeigen…",
       "effortStatus": {
         "unknown": "Diese Verbindung stellt keine Stufeninformationen bereit.",
+        "unknownManual": "Sie können die Stufe manuell in den erweiterten Einstellungen dieses Modells auswählen.",
         "fixed": "Fest",
         "none": "Keine wählbaren Stufen"
       },

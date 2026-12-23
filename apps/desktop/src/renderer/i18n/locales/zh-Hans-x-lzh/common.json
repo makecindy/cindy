@@ -18005,6 +18005,7 @@
       "viewAvailableEngines": "观此模可用引擎…",
       "effortStatus": {
         "unknown": "此连未载档位之讯",
+        "unknownManual": "可於此模型之「高级之设」中手动择推理强度。",
         "fixed": "定",
         "none": "无档可易"
       },

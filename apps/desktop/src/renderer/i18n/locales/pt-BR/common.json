@@ -18265,6 +18265,7 @@
       "viewAvailableEngines": "Ver mecanismos disponíveis para este modelo…",
       "effortStatus": {
         "unknown": "Esta conexão não informou os níveis de esforço.",
+        "unknownManual": "Você pode escolher manualmente o nível de esforço nas configurações avançadas deste modelo.",
         "fixed": "Fixo",
         "none": "Sem níveis ajustáveis"
       },

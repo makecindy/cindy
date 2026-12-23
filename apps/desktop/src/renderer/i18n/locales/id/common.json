@@ -18074,6 +18074,7 @@
       "viewAvailableEngines": "Lihat engine yang tersedia untuk model ini…",
       "effortStatus": {
         "unknown": "Koneksi ini tidak menyediakan informasi tingkat penalaran.",
+        "unknownManual": "Anda dapat memilih tingkat penalaran secara manual di pengaturan lanjutan model ini.",
         "fixed": "Tetap",
         "none": "Tidak ada tingkat yang dapat diubah"
       },

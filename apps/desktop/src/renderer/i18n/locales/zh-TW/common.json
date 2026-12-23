@@ -18005,6 +18005,7 @@
       "viewAvailableEngines": "檢視此模型可用的執行引擎…",
       "effortStatus": {
         "unknown": "此連線未提供檔位資訊",
+        "unknownManual": "可在該模型的「進階設定」中手動選擇推理強度。",
         "fixed": "固定",
         "none": "沒有可切換的檔位"
       },
