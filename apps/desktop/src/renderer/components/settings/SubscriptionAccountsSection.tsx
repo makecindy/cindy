@@ -222,6 +222,7 @@ export function SubscriptionAccountsSection({
   dashboard,
   expectAccounts = true,
   openAiAccounts,
+  localHost = false,
 }: {
   providerId: string;
   kind?: SubscriptionProvider;
@@ -231,6 +232,7 @@ export function SubscriptionAccountsSection({
   dashboard?: { label: string; onOpen: () => void };
   expectAccounts?: boolean;
   openAiAccounts?: readonly OpenAiGroupAccount[];
+  localHost?: boolean;
 }) {
   const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
@@ -818,6 +820,11 @@ export function SubscriptionAccountsSection({
                               </Button>
                             )}
                           </div>
+                          {localHost && account.status === 'signed-out' && account.authIssue === 'codex-provider-managed-auth' && (
+                            <p className="mt-0.5 text-12 text-[var(--text-secondary)]">
+                              {t('subscriptionAccounts.providerManagedAuthRow')}
+                            </p>
+                          )}
                         </div>
                       </div>
                       {!identityOnly && <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
