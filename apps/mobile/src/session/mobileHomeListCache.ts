@@ -258,14 +258,15 @@ export interface CachedHomeSessionMatch {
 export async function findCachedHomeSession(
   userId: string,
   sessionId: string,
+  scopeKey = userId,
 ): Promise<CachedHomeSessionMatch | null> {
   const trimmedUserId = userId.trim();
   const trimmedSessionId = sessionId.trim();
   if (!trimmedUserId || !trimmedSessionId) return null;
-  const key = JSON.stringify([trimmedUserId, trimmedUserId]);
+  const key = JSON.stringify([trimmedUserId, scopeKey]);
   const state = prefetchedHomeList?.key === key
     ? await prefetchedHomeList.promise
-    : await readCachedHomeListStateSafely(trimmedUserId, trimmedUserId);
+    : await readCachedHomeListStateSafely(trimmedUserId, scopeKey);
   for (const device of state.devices) {
     const session = device.sessions.find((row) => row.id === trimmedSessionId);
     if (session) return { deviceId: device.deviceId, deviceName: device.deviceName, session };

@@ -11,7 +11,7 @@ import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProject
 import { resolveProjectAliasForSessions } from '@cindy/maker-shared/project-alias-sync';
 import type { RemoteSession } from '@/session/types';
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
 
@@ -580,8 +580,9 @@ describe('mobileHomeListCache', () => {
     const task = makeSession('archived-on-host', 'mac', { snoozedUntil: isoAt(8), snoozedAt: isoAt(2) });
     setMobileAuthOwner(USER_ID);
     try {
-      await cacheHomeListSnapshot(USER_ID, [task, makeSession('other-task', 'mac')]);
-      prefetchCachedHomeListState(USER_ID);
+      const scopeKey = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+      await cacheHomeListSnapshot(USER_ID, [task, makeSession('other-task', 'mac')], scopeKey);
+      prefetchCachedHomeListState(USER_ID, scopeKey);
       await Promise.resolve();
 
       remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
@@ -589,7 +590,7 @@ describe('mobileHomeListCache', () => {
         patch: { status: 'archived', archivedAt: isoAt(4), updatedAt: isoAt(4) },
       });
 
-      const [device] = await getCachedHomeListSnapshot(USER_ID);
+      const [device] = await getCachedHomeListSnapshot(USER_ID, scopeKey);
       expect(device.sessions).toHaveLength(2);
       expect(device.sessions.find(row => row.id === task.id)).toMatchObject({
         status: 'archived', archivedAt: isoAt(4), snoozedUntil: null, snoozedAt: null,
@@ -600,7 +601,7 @@ describe('mobileHomeListCache', () => {
         sessionId: task.id,
         patch: { status: 'active', updatedAt: isoAt(5) },
       });
-      const [restored] = await getCachedHomeListSnapshot(USER_ID);
+      const [restored] = await getCachedHomeListSnapshot(USER_ID, scopeKey);
       expect(restored.sessions.find(row => row.id === task.id)).toMatchObject({
         status: 'active', archivedAt: null,
       });
@@ -641,7 +642,8 @@ describe('mobileHomeListCache', () => {
     const task = makeSession('restored-and-snoozed', 'mac', { status: 'archived', archivedAt: isoAt(4) });
     setMobileAuthOwner(USER_ID);
     try {
-      await cacheHomeListSnapshot(USER_ID, [task]);
+      const scopeKey = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+      await cacheHomeListSnapshot(USER_ID, [task], scopeKey);
       remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
         sessionId: task.id,
         patch: { status: 'active', archivedAt: null, snoozedAt: isoAt(6), snoozedUntil: isoAt(12) },
@@ -649,14 +651,14 @@ describe('mobileHomeListCache', () => {
       remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
         sessionId: task.id, patch: { status: 'active' },
       });
-      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject({
+      expect((await getCachedHomeListSnapshot(USER_ID, scopeKey))[0].sessions[0]).toMatchObject({
         status: 'active', archivedAt: null, snoozedAt: isoAt(6), snoozedUntil: isoAt(12),
       });
 
       remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
         sessionId: task.id, patch: { status: 'active', snoozedAt: null, snoozedUntil: null },
       });
-      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject({
+      expect((await getCachedHomeListSnapshot(USER_ID, scopeKey))[0].sessions[0]).toMatchObject({
         status: 'active', snoozedAt: null, snoozedUntil: null,
       });
     } finally {
@@ -672,25 +674,96 @@ describe('mobileHomeListCache', () => {
     );
     setMobileAuthOwner(USER_ID);
     try {
+      const scopeKey = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
       remoteSessionStore.setDeviceSessions('mac', 'Mac', [task]);
-      await cacheHomeListSnapshot(USER_ID, [task]);
+      await cacheHomeListSnapshot(USER_ID, [task], scopeKey);
 
       let statusBeforeReceipt: RemoteSession['status'] | undefined;
       let requestedChannel: string | undefined;
       await unarchiveSessionAfterSend(task.id, 'mac', async <T,>(_deviceId: string, channel: string) => {
         requestedChannel = channel;
-        statusBeforeReceipt = (await getCachedHomeListSnapshot(USER_ID))[0]?.sessions[0]?.status;
+        statusBeforeReceipt = (await getCachedHomeListSnapshot(USER_ID, scopeKey))[0]?.sessions[0]?.status;
         if (!confirmed) throw new Error('HOST_REJECTED');
         return { ...task, status: 'active', archivedAt: null, updatedAt: isoAt(5) } as T;
       });
 
       expect(requestedChannel).toBe('local-db:sessions:get');
       expect(statusBeforeReceipt).toBe('archived');
-      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject(confirmed
+      expect((await getCachedHomeListSnapshot(USER_ID, scopeKey))[0].sessions[0]).toMatchObject(confirmed
         ? { status: 'active', archivedAt: null, updatedAt: isoAt(5) }
         : { status: 'archived', archivedAt: isoAt(4) });
     } finally {
       remoteSessionStore.clear();
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it('keeps an async unarchive receipt in the scope captured before a relay switch', async () => {
+    const relay = {
+      relayId: 'unarchive-scope-relay',
+      name: 'Unarchive scope relay',
+      baseUrl: 'https://unarchive-scope-relay.example.invalid',
+      credential: null,
+      signing: null,
+    };
+    const task = makeSession('unarchive-scope-task', 'mac', { status: 'archived', archivedAt: isoAt(4) });
+    setMobileAuthOwner(USER_ID);
+    try {
+      setActiveSelfHostedRelay(null);
+      const officialScope = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+      await cacheHomeListSnapshot(USER_ID, [task], officialScope);
+      remoteSessionStore.setDeviceSessions('mac', 'Mac', [task]);
+
+      await unarchiveSessionAfterSend(task.id, 'mac', async <T,>() => {
+        setActiveSelfHostedRelay(relay);
+        return { ...task, status: 'active', archivedAt: null, updatedAt: isoAt(5) } as T;
+      });
+
+      const relayScope = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+      await expect(getCachedHomeListSnapshot(USER_ID, officialScope)).resolves.toMatchObject([
+        { sessions: [expect.objectContaining({ id: task.id, status: 'active' })] },
+      ]);
+      await expect(getCachedHomeListSnapshot(USER_ID, relayScope)).resolves.toEqual([]);
+    } finally {
+      remoteSessionStore.clear();
+      setActiveSelfHostedRelay(null);
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it('writes a remote status receipt into the active scoped Home cache', async () => {
+    const relay = {
+      relayId: 'push-scope-relay',
+      name: 'Push scope relay',
+      baseUrl: 'https://push-scope-relay.example.invalid',
+      credential: null,
+      signing: null,
+    };
+    const task = makeSession('push-scope-task', 'mac', { status: 'archived', archivedAt: isoAt(4) });
+    setMobileAuthOwner(USER_ID);
+    try {
+      setActiveSelfHostedRelay(null);
+      const officialScope = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+      await cacheHomeListSnapshot(USER_ID, [task], officialScope);
+      setActiveSelfHostedRelay(relay);
+      const relayScope = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+      await cacheHomeListSnapshot(USER_ID, [task], relayScope);
+      remoteSessionStore.setDeviceSessions('mac', 'Mac', [task]);
+
+      remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+        sessionId: task.id,
+        patch: { status: 'active', archivedAt: null, updatedAt: isoAt(5) },
+      });
+
+      await expect(getCachedHomeListSnapshot(USER_ID, relayScope)).resolves.toMatchObject([
+        { sessions: [expect.objectContaining({ id: task.id, status: 'active' })] },
+      ]);
+      await expect(getCachedHomeListSnapshot(USER_ID, officialScope)).resolves.toMatchObject([
+        { sessions: [expect.objectContaining({ id: task.id, status: 'archived' })] },
+      ]);
+    } finally {
+      remoteSessionStore.clear();
+      setActiveSelfHostedRelay(null);
       setMobileAuthOwner(null);
     }
   });
@@ -700,7 +773,8 @@ describe('mobileHomeListCache', () => {
     setMobileAuthOwner(USER_ID);
     remoteSessionStore.clear();
     try {
-      await cacheHomeListSnapshot(USER_ID, [task]);
+      const scopeKey = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+      await cacheHomeListSnapshot(USER_ID, [task], scopeKey);
       const invoke = vi.fn();
       await unarchiveSessionAfterSend(task.id, 'mac', invoke, async () => {
         if (newerArchive) {
@@ -712,7 +786,7 @@ describe('mobileHomeListCache', () => {
       });
 
       expect(invoke).not.toHaveBeenCalled();
-      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject(newerArchive
+      expect((await getCachedHomeListSnapshot(USER_ID, scopeKey))[0].sessions[0]).toMatchObject(newerArchive
         ? { status: 'archived', archivedAt: isoAt(6), updatedAt: isoAt(6) }
         : { status: 'active', archivedAt: null, updatedAt: isoAt(5) });
     } finally {
@@ -988,6 +1062,40 @@ describe('cached Home display order', () => {
       expect(getItemSpy).toHaveBeenCalledTimes(1);
     } finally {
       getItemSpy.mockRestore();
+    }
+  });
+
+  it('finds a deep-linked session only in the requested account and relay scope', async () => {
+    const { cacheHomeListSnapshot, clearCachedHomeListSnapshot, findCachedHomeSession } =
+      await import('@/session/mobileHomeListCache');
+    const accountKey = 'global:deep-link-scope';
+    const accountId = 'deep-link-scope';
+    const relay = {
+      relayId: 'deep-link-relay',
+      name: 'Deep link relay',
+      baseUrl: 'https://deep-link-relay.example.invalid',
+      credential: null,
+      signing: null,
+    };
+    try {
+      await clearCachedHomeListSnapshot();
+      setActiveSelfHostedRelay(null);
+      const officialScope = getHomeDeviceDirectoryScopeKey(accountKey);
+      await cacheHomeListSnapshot(accountId, [makeSession('same-session', 'official-device')], officialScope);
+
+      setActiveSelfHostedRelay(relay);
+      const relayScope = getHomeDeviceDirectoryScopeKey(accountKey);
+      await cacheHomeListSnapshot(accountId, [makeSession('same-session', 'relay-device')], relayScope);
+
+      await expect(findCachedHomeSession(accountId, 'same-session', relayScope)).resolves.toMatchObject({
+        deviceId: 'relay-device',
+      });
+      await expect(findCachedHomeSession(accountId, 'same-session', officialScope)).resolves.toMatchObject({
+        deviceId: 'official-device',
+      });
+    } finally {
+      setActiveSelfHostedRelay(null);
+      await clearCachedHomeListSnapshot();
     }
   });
 });

@@ -22,6 +22,7 @@ type Resolution = Match | { status: 'missing' | 'waiting' | 'failed' };
 type Discovery = Pick<DeviceLinkContextValue, 'readDeviceList' | 'getPresenceAvailability' | 'openLink' | 'invoke'> & {
   sessionId: string;
   userId: string;
+  scopeKey: string;
   signal: AbortSignal;
   isStale(): boolean;
 };
@@ -91,12 +92,12 @@ async function probeDevice(
 }
 
 export async function resolveColdStartSessionDevice(request: Discovery): Promise<Resolution> {
-  const { sessionId, userId, signal, isStale, getPresenceAvailability } = request;
+  const { sessionId, userId, scopeKey, signal, isStale, getPresenceAvailability } = request;
   const cancelled = () => signal.aborted || isStale();
   const unavailable = (id: string) => getPresenceAvailability(id) === false || unresponsiveDevicesStore.has(id);
   const tried = new Set<string>();
   let failed = false;
-  const cached = await waitForRemoteSync(signal, () => findCachedHomeSession(userId, sessionId)).catch(() => null);
+  const cached = await waitForRemoteSync(signal, () => findCachedHomeSession(userId, sessionId, scopeKey)).catch(() => null);
   if (cancelled()) return { status: 'waiting' };
   const cachedUnavailable = !!cached?.deviceId && !revokedDevicesStore.has(cached.deviceId) && unavailable(cached.deviceId);
   if (cached?.deviceId && !revokedDevicesStore.has(cached.deviceId) && !cachedUnavailable) {

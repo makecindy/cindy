@@ -23,6 +23,7 @@ import type { NewSessionCreationTask } from '@/session/newSessionCreation';
 import type { MainWindowAction } from '@/components/MobilePrimitives';
 import { createDurableOutbox, isPendingHostDialogueCreation, type DurableOutboxRecord, type DurableOutboxStore } from '@/session/durableOutbox';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getHomeDeviceDirectoryScopeKey } from '@/session/mobileHomeListCache';
 import { useConfirmedCreationCancellation } from '@/session/useConfirmedCreationCancellation';
 import { usePendingOutboxActions } from '@/session/usePendingSendActions';
 import { buildOutboxItem } from '@/session/sessionOutbox';
@@ -136,6 +137,7 @@ vi.mock('@/components/MobilePrimitives', () => ({
 }));
 vi.mock('@/session/mobileHomeListCache', () => ({
   findCachedHomeSession: (...args: unknown[]) => state.findCachedHomeSession(...args),
+  getHomeDeviceDirectoryScopeKey: (accountKey: string) => JSON.stringify([accountKey, 'official']),
 }));
 vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: {
@@ -876,7 +878,9 @@ describe('mobile Cindy Make links', () => {
     state.invoke.mockResolvedValueOnce({ id: 'cold-task', source: 'desktop' });
     const Content = vi.fn(() => createElement('span', {}, 'Composer'));
     await act(async () => root.render(<CindyMakeSessionGate sessionId="cold-task"><Content /></CindyMakeSessionGate>));
-    expect(state.findCachedHomeSession).toHaveBeenCalledWith('alice', 'cold-task');
+    expect(state.findCachedHomeSession).toHaveBeenCalledWith(
+      'alice', 'cold-task', getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey),
+    );
     expect(state.readDeviceList).not.toHaveBeenCalled();
     expect(state.openLink).toHaveBeenCalledExactlyOnceWith('mac-home');
     expect(state.invoke).toHaveBeenCalledExactlyOnceWith(

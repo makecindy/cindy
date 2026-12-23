@@ -30,6 +30,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
 
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync('src/session/HomeSurface.tsx', 'utf8'),
   ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const layoutSource = readFileSync('app/_layout.tsx', 'utf8');
 const callbacks = new Map<string, string>();
 function collect(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)
@@ -48,6 +49,11 @@ function collect(node: ts.Node) {
 collect(source);
 const code = ts.transpileModule([...callbacks].map(([name, value]) => `const ${name} = ${value};`).join('\n') +
   '\nreturn { startup, loadHome, startSilentHomeSync, commitDisplayOrder };', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+it('prefetches Home with the active account and relay directory scope', () => {
+  expect(layoutSource).toMatch(/prefetchCachedHomeListState\(auth\.user\.id,\s*scopeKey\)/);
+  expect(layoutSource).toContain('getHomeDeviceDirectoryScopeKey(owner.accountKey)');
+});
 
 const user = 'test-owner';
 let key = '';
