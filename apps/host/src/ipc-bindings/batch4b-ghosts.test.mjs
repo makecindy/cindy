@@ -868,6 +868,39 @@ test('ghosts:session-focused dispatches did-session-switched for same-account re
           ],
         },
         {
+          deviceId: 'peer-exec',
+          deviceName: 'Peer Exec',
+          sessions: [
+            {
+              id: 'exec-worker-active',
+              status: 'active',
+              source: 'desktop',
+              orcaRole: null,
+              orcaRemoteLead: {
+                leadDeviceId: 'peer-mac',
+                leadDeviceName: 'Peer Mac',
+                leadSessionId: 'remote-lead',
+                leadTitle: 'Remote Lead',
+                workerLabel: 'w1',
+              },
+            },
+            {
+              id: 'exec-worker-released',
+              status: 'active',
+              source: 'desktop',
+              orcaRole: null,
+              orcaRemoteLead: {
+                leadDeviceId: 'peer-mac',
+                leadDeviceName: 'Peer Mac',
+                leadSessionId: 'remote-lead',
+                leadTitle: 'Remote Lead',
+                workerLabel: 'w2',
+                releasedAt: 1_700_000_000_000,
+              },
+            },
+          ],
+        },
+        {
           deviceId: sharedTaskHostPeer('task-9', 'peer-host-9'),
           deviceName: 'Shared Peer',
           sessions: [{ id: 'shared-remote', status: 'active', source: 'desktop', orcaRole: null }],
@@ -878,6 +911,12 @@ test('ghosts:session-focused dispatches did-session-switched for same-account re
 
   assert.equal((await fx.invoke('ghosts:session-focused', ['remote-ordinary'])).status, 200);
   await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['exec-worker-active'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['exec-worker-released'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['remote-ordinary'])).status, 200);
+  await flushFocus();
   assert.equal((await fx.invoke('ghosts:session-focused', ['remote-worker'])).status, 200);
   await flushFocus();
   assert.equal((await fx.invoke('ghosts:session-focused', ['remote-bot'])).status, 200);
@@ -886,6 +925,8 @@ test('ghosts:session-focused dispatches did-session-switched for same-account re
   await flushFocus();
 
   assert.deepEqual(fx.publishedEvents, [
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'remote-ordinary', deviceId: 'peer-mac' } },
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'remote-lead', deviceId: 'peer-mac' } },
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'remote-ordinary', deviceId: 'peer-mac' } },
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'remote-lead', deviceId: 'peer-mac' } },
   ]);

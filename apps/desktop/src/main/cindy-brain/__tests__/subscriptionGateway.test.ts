@@ -368,6 +368,165 @@ describe('did-session-switched primary session resolution', () => {
     await expect(resolveGhostFocusPrimaryTarget('cross', deps)).resolves.toBeNull();
   });
 
+  it('normalizes execution-side cross-device Workers whose orcaRole is null and fails closed when released', async () => {
+    const activeLead = {
+      leadDeviceId: 'dev-lead',
+      leadDeviceName: 'Lead Mac',
+      leadSessionId: 'lead-1',
+      leadTitle: 'Lead Task',
+      workerLabel: 'worker-1',
+    };
+    const sameIdLead = {
+      leadDeviceId: 'dev-lead',
+      leadDeviceName: 'Lead Mac',
+      leadSessionId: 'shared-id',
+      leadTitle: 'Same Id Lead',
+      workerLabel: 'worker-same',
+    };
+    const localTargetLead = {
+      leadDeviceId: 'dev-local',
+      leadDeviceName: 'Local Mac',
+      leadSessionId: 'local-lead',
+      leadTitle: 'Local Lead',
+      workerLabel: 'worker-local',
+    };
+    const releasedLead = { ...activeLead, releasedAt: 1_700_000_000_000 };
+
+    expect(isGhostSessionSwitchEligibleRow({ source: 'desktop', orcaRole: null, orcaRemoteLead: activeLead })).toBe(false);
+    expect(isGhostSessionSwitchEligibleRow({ source: 'desktop', orcaRole: null, orcaRemoteLead: releasedLead })).toBe(false);
+    expect(
+      isGhostSessionSwitchEligibleRow({
+        source: 'desktop',
+        orcaRole: null,
+        orcaLeadSessionId: 'lead-1',
+        orcaLeadDeviceId: 'dev-lead',
+      }),
+    ).toBe(false);
+
+    const switchIndex = [
+      {
+        deviceId: 'dev-lead',
+        entries: [
+          { id: 'lead-1', source: 'desktop', orcaRole: 'lead', orcaLeadSessionId: null, activityAt: 10 },
+          { id: 'shared-id', source: 'desktop', orcaRole: 'lead', orcaLeadSessionId: null, activityAt: 10 },
+        ],
+      },
+      {
+        deviceId: 'dev-exec-index',
+        entries: [
+          {
+            id: 'exec-worker-legacy-index',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: 'lead-1',
+            orcaLeadDeviceId: 'dev-lead',
+            activityAt: 20,
+          },
+        ],
+      },
+    ];
+    const devices = [
+      {
+        deviceId: 'dev-exec',
+        deviceName: 'Exec Mac',
+        sessions: [
+          {
+            id: 'exec-worker-active',
+            source: 'desktop',
+            orcaRole: null,
+            orcaRemoteLead: activeLead,
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+          {
+            id: 'shared-id',
+            source: 'desktop',
+            orcaRole: null,
+            orcaRemoteLead: sameIdLead,
+            updatedAt: '2026-06-01T00:01:00.000Z',
+          },
+          {
+            id: 'exec-worker-to-local',
+            source: 'desktop',
+            orcaRole: null,
+            orcaRemoteLead: localTargetLead,
+            updatedAt: '2026-06-01T00:02:00.000Z',
+          },
+          {
+            id: 'exec-worker-released',
+            source: 'desktop',
+            orcaRole: null,
+            orcaRemoteLead: releasedLead,
+            updatedAt: '2026-06-01T00:03:00.000Z',
+          },
+        ],
+      },
+    ];
+
+    const activeRow = findBestRemoteSessionSwitchRow(switchIndex, devices, 'exec-worker-active');
+    expect(activeRow).toMatchObject({
+      deviceId: 'dev-exec',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-1',
+      orcaLeadDeviceId: 'dev-lead',
+    });
+    expect(isGhostSessionSwitchEligibleRow(activeRow!)).toBe(false);
+
+    const releasedRow = findBestRemoteSessionSwitchRow(switchIndex, devices, 'exec-worker-released');
+    expect(releasedRow).toMatchObject({
+      deviceId: 'dev-exec',
+      orcaRole: 'worker',
+      orcaLeadSessionId: null,
+    });
+    expect(releasedRow?.orcaLeadDeviceId).toBeUndefined();
+    expect(isGhostSessionSwitchEligibleRow(releasedRow!)).toBe(false);
+
+    const localSessions = new Map<string, { orcaRole: string | null; orcaRemoteLead?: unknown }>([
+      ['local-lead', { orcaRole: 'lead' }],
+      ['local-exec-active', { orcaRole: null, orcaRemoteLead: JSON.stringify(activeLead) }],
+      ['local-exec-released', { orcaRole: null, orcaRemoteLead: JSON.stringify(releasedLead) }],
+    ]);
+    const deps = {
+      localDeviceId: () => 'dev-local',
+      readLocalSession: async (id: string) => localSessions.get(id) ?? null,
+      resolveLocalWorkerLead: async () => null,
+      readRemoteSession: async (id: string, deviceId?: string) =>
+        findBestRemoteSessionSwitchRow(switchIndex, devices, id, deviceId),
+    };
+
+    await expect(resolveGhostFocusPrimaryTarget('exec-worker-active', deps)).resolves.toEqual({
+      sessionId: 'lead-1',
+      deviceId: 'dev-lead',
+    });
+    await expect(resolveGhostFocusPrimaryTarget('exec-worker-legacy-index', deps)).resolves.toEqual({
+      sessionId: 'lead-1',
+      deviceId: 'dev-lead',
+    });
+    await expect(resolveGhostFocusPrimaryTarget('exec-worker-to-local', deps)).resolves.toEqual({
+      sessionId: 'local-lead',
+    });
+    await expect(resolveGhostFocusPrimaryTarget('exec-worker-released', deps)).resolves.toBeNull();
+    await expect(resolveGhostFocusPrimaryTarget('local-exec-active', deps)).resolves.toEqual({
+      sessionId: 'lead-1',
+      deviceId: 'dev-lead',
+    });
+    await expect(resolveGhostFocusPrimaryTarget('local-exec-released', deps)).resolves.toBeNull();
+
+    const sameIdDeps = {
+      ...deps,
+      readRemoteSession: async (id: string, deviceId?: string) =>
+        findBestRemoteSessionSwitchRow(
+          switchIndex,
+          devices,
+          id,
+          deviceId ?? (id === 'shared-id' ? 'dev-exec' : undefined),
+        ),
+    };
+    await expect(resolveGhostFocusPrimaryTarget('shared-id', sameIdDeps)).resolves.toEqual({
+      sessionId: 'shared-id',
+      deviceId: 'dev-lead',
+    });
+  });
+
   it('resolves older remote sessions and workers from peer-verified switch-index outside truncated session-list', async () => {
     const switchIndex = [
       {
@@ -614,10 +773,32 @@ describe('did-session-switched primary session resolution', () => {
   it('evaluates remote session-switch eligibility with deviceId and no local workdir while keeping default scope local-only', async () => {
     const localRows = new Map<
       string,
-      { source: string; orcaRole: string | null; agentKind: string | null; workingDir: string | null }
+      {
+        source: string;
+        orcaRole: string | null;
+        orcaRemoteLead?: string | null;
+        agentKind: string | null;
+        workingDir: string | null;
+      }
     >([
-      ['local-ordinary', { source: 'desktop', orcaRole: null, agentKind: 'cc', workingDir: '/local/repo' }],
-      ['local-bot', { source: 'bot', orcaRole: null, agentKind: 'cc', workingDir: '/local/bot' }],
+      ['local-ordinary', { source: 'desktop', orcaRole: null, orcaRemoteLead: null, agentKind: 'cc', workingDir: '/local/repo' }],
+      ['local-bot', { source: 'bot', orcaRole: null, orcaRemoteLead: null, agentKind: 'cc', workingDir: '/local/bot' }],
+      [
+        'local-exec-worker',
+        {
+          source: 'desktop',
+          orcaRole: null,
+          orcaRemoteLead: JSON.stringify({
+            leadDeviceId: 'dev-b',
+            leadDeviceName: 'Dev B',
+            leadSessionId: 'remote-lead',
+            leadTitle: 'Lead',
+            workerLabel: 'w1',
+          }),
+          agentKind: 'cc',
+          workingDir: '/local/exec',
+        },
+      ],
     ]);
     let requestedSessionId = '';
     const dbClient = {
@@ -671,6 +852,9 @@ describe('did-session-switched primary session resolution', () => {
         workdir: '/local/repo',
       });
       await expect(host.isGhostEligibleSession('local-bot', 'session-switch')).resolves.toEqual({
+        outcome: 'ineligible',
+      });
+      await expect(host.isGhostEligibleSession('local-exec-worker', 'session-switch')).resolves.toEqual({
         outcome: 'ineligible',
       });
       expect(readRemoteSessionForSwitch).not.toHaveBeenCalled();

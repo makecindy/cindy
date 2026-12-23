@@ -36,17 +36,23 @@ function collectSessionListMatchesByDevice(
       const prev = byDevice.get(device.deviceId);
       if (prev && activity <= prev.activity) continue;
       const remoteLead = parseOrcaRemoteLead(session.orcaRemoteLead);
+      const activeRemoteLead =
+        remoteLead && remoteLead.releasedAt === undefined ? remoteLead : null;
+      const rawOrcaRole = typeof session.orcaRole === 'string' ? session.orcaRole : null;
+      const orcaRole = rawOrcaRole ?? (remoteLead ? 'worker' : null);
       const orcaLeadSessionId =
         typeof session.orcaLeadSessionId === 'string' && session.orcaLeadSessionId.length > 0
           ? session.orcaLeadSessionId
-          : (remoteLead?.leadSessionId ?? null);
+          : (activeRemoteLead?.leadSessionId ?? null);
       byDevice.set(device.deviceId, {
         row: {
           deviceId: device.deviceId,
           source: typeof session.source === 'string' ? session.source : null,
-          orcaRole: typeof session.orcaRole === 'string' ? session.orcaRole : null,
+          orcaRole,
           orcaLeadSessionId,
-          ...(remoteLead && remoteLead.leadSessionId === orcaLeadSessionId ? { orcaLeadDeviceId: remoteLead.leadDeviceId } : {}),
+          ...(activeRemoteLead && activeRemoteLead.leadSessionId === orcaLeadSessionId
+            ? { orcaLeadDeviceId: activeRemoteLead.leadDeviceId }
+            : {}),
           ...(typeof session.agentKind === 'string' && session.agentKind.length > 0
             ? { agentKind: session.agentKind }
             : {}),
@@ -56,6 +62,13 @@ function collectSessionListMatchesByDevice(
     }
   }
   return byDevice;
+}
+
+function normalizeRemoteSessionSwitchRow(row: RemoteSessionSwitchRow): RemoteSessionSwitchRow {
+  if (row.orcaRole !== null || row.orcaLeadSessionId === null || !row.orcaLeadDeviceId) {
+    return row;
+  }
+  return { ...row, orcaRole: 'worker' };
 }
 
 function collectSwitchIndexMatchesByDevice(
@@ -77,7 +90,7 @@ function collectSwitchIndexMatchesByDevice(
         continue;
       }
       byDevice.set(device.deviceId, {
-        row: {
+        row: normalizeRemoteSessionSwitchRow({
           deviceId: device.deviceId,
           source: entry.source,
           orcaRole: entry.orcaRole,
@@ -86,7 +99,7 @@ function collectSwitchIndexMatchesByDevice(
           ...(typeof entry.agentKind === 'string' && entry.agentKind.length > 0
             ? { agentKind: entry.agentKind }
             : {}),
-        },
+        }),
         activity,
         focusedAt,
       });
@@ -115,7 +128,8 @@ function mergeDeviceCandidate(
     primary.orcaRole === 'worker' &&
     primary.orcaLeadSessionId === null &&
     secondary.orcaRole === 'worker' &&
-    secondary.orcaLeadSessionId !== null
+    secondary.orcaLeadSessionId !== null &&
+    secondary.orcaLeadDeviceId === undefined
       ? secondary.orcaLeadSessionId
       : primary.orcaLeadSessionId;
   const orcaLeadDeviceId = primary.orcaLeadDeviceId ??
@@ -191,15 +205,22 @@ export async function readRemoteSessionSwitchSnapshot(
 export async function resolveGhostFocusPrimaryTarget(
   sessionId: string,
   deps: {
-    readLocalSession: (sessionId: string) => Promise<{ orcaRole?: string | null } | null>;
+    readLocalSession: (sessionId: string) => Promise<{ orcaRole?: string | null; orcaRemoteLead?: unknown } | null>;
     resolveLocalWorkerLead: (workerSessionId: string) => Promise<string | null>;
     localDeviceId?: () => string | null;
     readRemoteSession: (sessionId: string, targetDeviceId?: string) => Promise<RemoteSessionSwitchRow | null>;
   },
 ): Promise<{ sessionId: string; deviceId?: string } | null> {
-  const state: { remoteRow: RemoteSessionSwitchRow | null; resolvedLocally: boolean } = {
+  const state: {
+    remoteRow: RemoteSessionSwitchRow | null;
+    localRemoteLead: ReturnType<typeof parseOrcaRemoteLead>;
+    resolvedLocally: boolean;
+    normalizedWorker: boolean;
+  } = {
     remoteRow: null,
+    localRemoteLead: null,
     resolvedLocally: false,
+    normalizedWorker: false,
   };
   const primarySessionId = await resolveGhostPrimarySessionId(
     sessionId,
@@ -207,18 +228,30 @@ export async function resolveGhostFocusPrimaryTarget(
       const local = await deps.readLocalSession(id);
       if (local) {
         state.resolvedLocally = true;
-        return local;
+        state.localRemoteLead = parseOrcaRemoteLead(local.orcaRemoteLead);
+        const orcaRole = local.orcaRole ?? (state.localRemoteLead ? 'worker' : null);
+        state.normalizedWorker = orcaRole === 'worker';
+        return { orcaRole };
       }
-      state.remoteRow = await deps.readRemoteSession(id);
+      const remote = await deps.readRemoteSession(id);
+      state.remoteRow = remote ? normalizeRemoteSessionSwitchRow(remote) : null;
+      state.normalizedWorker = state.remoteRow?.orcaRole === 'worker';
       return state.remoteRow;
     },
     async (workerSessionId) => {
-      if (state.resolvedLocally) return deps.resolveLocalWorkerLead(workerSessionId);
+      if (state.resolvedLocally) {
+        if (state.localRemoteLead) {
+          return state.localRemoteLead.releasedAt === undefined
+            ? state.localRemoteLead.leadSessionId
+            : null;
+        }
+        return deps.resolveLocalWorkerLead(workerSessionId);
+      }
       return state.remoteRow?.orcaLeadSessionId ?? null;
     },
   );
   if (primarySessionId === null) return null;
-  if (primarySessionId === sessionId) {
+  if (!state.normalizedWorker) {
     return state.resolvedLocally
       ? { sessionId: primarySessionId }
       : {
@@ -226,8 +259,18 @@ export async function resolveGhostFocusPrimaryTarget(
           ...(state.remoteRow?.deviceId ? { deviceId: state.remoteRow.deviceId } : {}),
         };
   }
+  if (state.localRemoteLead) {
+    const deviceId = state.localRemoteLead.leadDeviceId;
+    if (isScopedPeer(deviceId)) return null;
+    if (deviceId === deps.localDeviceId?.()) {
+      return await deps.readLocalSession(primarySessionId) ? { sessionId: primarySessionId } : null;
+    }
+    const lead = await deps.readRemoteSession(primarySessionId, deviceId);
+    return lead?.deviceId === deviceId ? { sessionId: primarySessionId, deviceId } : null;
+  }
   if (state.remoteRow) {
     const deviceId = state.remoteRow.orcaLeadDeviceId ?? state.remoteRow.deviceId;
+    if (!state.remoteRow.orcaLeadDeviceId && primarySessionId === sessionId) return null;
     if (isScopedPeer(deviceId)) return null;
     if (state.remoteRow.orcaLeadDeviceId && deviceId === deps.localDeviceId?.()) {
       return await deps.readLocalSession(primarySessionId) ? { sessionId: primarySessionId } : null;
@@ -235,6 +278,7 @@ export async function resolveGhostFocusPrimaryTarget(
     const lead = await deps.readRemoteSession(primarySessionId, deviceId);
     return lead?.deviceId === deviceId ? { sessionId: primarySessionId, deviceId } : null;
   }
+  if (primarySessionId === sessionId) return null;
   const localLead = await deps.readLocalSession(primarySessionId);
   if (localLead) return { sessionId: primarySessionId };
   const remoteLead = await deps.readRemoteSession(primarySessionId);
@@ -245,12 +289,13 @@ export async function resolveGhostFocusPrimaryTarget(
 export async function resolveGhostFocusPrimarySessionId(
   sessionId: string,
   deps: {
-    readLocalSession: (sessionId: string) => Promise<{ orcaRole?: string | null } | null>;
+    readLocalSession: (sessionId: string) => Promise<{ orcaRole?: string | null; orcaRemoteLead?: unknown } | null>;
     resolveLocalWorkerLead: (workerSessionId: string) => Promise<string | null>;
     readRemoteSession: (sessionId: string) => Promise<RemoteSessionSwitchRow | null>;
   },
 ): Promise<string | null> {
   let remoteRow: RemoteSessionSwitchRow | null = null;
+  let localRemoteLead: ReturnType<typeof parseOrcaRemoteLead> = null;
   let resolvedLocally = false;
   return resolveGhostPrimarySessionId(
     sessionId,
@@ -258,13 +303,20 @@ export async function resolveGhostFocusPrimarySessionId(
       const local = await deps.readLocalSession(id);
       if (local) {
         resolvedLocally = true;
-        return local;
+        localRemoteLead = parseOrcaRemoteLead(local.orcaRemoteLead);
+        return { orcaRole: local.orcaRole ?? (localRemoteLead ? 'worker' : null) };
       }
-      remoteRow = await deps.readRemoteSession(id);
+      const remote = await deps.readRemoteSession(id);
+      remoteRow = remote ? normalizeRemoteSessionSwitchRow(remote) : null;
       return remoteRow;
     },
     async (workerSessionId) => {
-      if (resolvedLocally) return deps.resolveLocalWorkerLead(workerSessionId);
+      if (resolvedLocally) {
+        if (localRemoteLead) {
+          return localRemoteLead.releasedAt === undefined ? localRemoteLead.leadSessionId : null;
+        }
+        return deps.resolveLocalWorkerLead(workerSessionId);
+      }
       return remoteRow?.orcaLeadSessionId ?? null;
     },
   );

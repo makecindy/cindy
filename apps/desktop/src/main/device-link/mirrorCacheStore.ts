@@ -147,7 +147,7 @@ export function coerceSwitchIndexEntry(input: unknown): CachedRemoteSessionSwitc
     typeof input.source === 'string' && input.source.length <= MAX_SWITCH_INDEX_FIELD_CHARS
       ? input.source
       : null;
-  const orcaRole =
+  const rawOrcaRole =
     typeof input.orcaRole === 'string' && input.orcaRole.length <= MAX_SWITCH_INDEX_FIELD_CHARS
       ? input.orcaRole
       : null;
@@ -159,21 +159,34 @@ export function coerceSwitchIndexEntry(input: unknown): CachedRemoteSessionSwitc
   ) {
     orcaLeadSessionId = input.orcaLeadSessionId;
   }
-  let orcaLeadDeviceId: string | undefined;
-  if (
+  const parsedRemoteLead =
     (typeof input.orcaRemoteLead === 'string' &&
       input.orcaRemoteLead.length <= MAX_SWITCH_INDEX_REMOTE_LEAD_CHARS) ||
     isRecord(input.orcaRemoteLead)
-  ) {
-    const lead = parseOrcaRemoteLead(input.orcaRemoteLead);
-    if (lead && (!orcaLeadSessionId || lead.leadSessionId === orcaLeadSessionId)) {
-      orcaLeadSessionId = lead.leadSessionId;
-      orcaLeadDeviceId = lead.leadDeviceId;
+      ? parseOrcaRemoteLead(input.orcaRemoteLead)
+      : null;
+  const activeRemoteLead =
+    parsedRemoteLead && parsedRemoteLead.releasedAt === undefined ? parsedRemoteLead : null;
+  let orcaLeadDeviceId: string | undefined;
+  if (activeRemoteLead) {
+    if (!orcaLeadSessionId || activeRemoteLead.leadSessionId === orcaLeadSessionId) {
+      orcaLeadSessionId = activeRemoteLead.leadSessionId;
+      orcaLeadDeviceId = activeRemoteLead.leadDeviceId;
     }
-  } else if (orcaLeadSessionId && typeof input.orcaLeadDeviceId === 'string' &&
-    input.orcaLeadDeviceId.length <= MAX_SWITCH_INDEX_ID_CHARS) {
+  } else if (
+    !parsedRemoteLead &&
+    orcaLeadSessionId &&
+    typeof input.orcaLeadDeviceId === 'string' &&
+    input.orcaLeadDeviceId.length > 0 &&
+    input.orcaLeadDeviceId.length <= MAX_SWITCH_INDEX_ID_CHARS
+  ) {
     orcaLeadDeviceId = input.orcaLeadDeviceId;
   }
+  const orcaRole =
+    rawOrcaRole ??
+    (parsedRemoteLead !== null || (orcaLeadSessionId !== null && orcaLeadDeviceId !== undefined)
+      ? 'worker'
+      : null);
   const agentKind =
     typeof input.agentKind === 'string' &&
     input.agentKind.length > 0 &&
@@ -243,6 +256,7 @@ function mergeSwitchIndexEntries(
   requestSeq?: number,
   recordedSeqById?: ReadonlyMap<string, number>,
   removedSeqById?: ReadonlyMap<string, number>,
+  explicitlyReleasedIds?: ReadonlySet<string>,
 ): {
   entries: CachedRemoteSessionSwitchEntry[];
   changed: boolean;
@@ -296,7 +310,8 @@ function mergeSwitchIndexEntries(
         prevStored.orcaRole === 'worker' &&
         prevStored.orcaLeadSessionId === null &&
         entry.orcaRole === 'worker' &&
-        entry.orcaLeadSessionId !== null
+        entry.orcaLeadSessionId !== null &&
+        entry.orcaLeadDeviceId === undefined
           ? entry.orcaLeadSessionId
           : prevStored.orcaLeadSessionId;
       const nextFocusedAt =
@@ -306,12 +321,12 @@ function mergeSwitchIndexEntries(
       nextEntry = {
         ...prevStored,
         orcaLeadSessionId: hydratedLead,
-        ...(hydratedLead !== prevStored.orcaLeadSessionId && entry.orcaLeadDeviceId ? { orcaLeadDeviceId: entry.orcaLeadDeviceId } : {}),
         ...(nextFocusedAt !== undefined ? { focusedAt: nextFocusedAt } : {}),
       };
     } else {
       const preservedLead =
         priority !== 'list' &&
+        !explicitlyReleasedIds?.has(entry.id) &&
         entry.orcaRole === 'worker' &&
         entry.orcaLeadSessionId === null &&
         prevStored?.orcaRole === 'worker' &&
@@ -327,7 +342,9 @@ function mergeSwitchIndexEntries(
       nextEntry = {
         ...entry,
         orcaLeadSessionId: preservedLead,
-        ...(preservedLead !== entry.orcaLeadSessionId && prevStored?.orcaLeadDeviceId ? { orcaLeadDeviceId: prevStored.orcaLeadDeviceId } : {}),
+        ...(preservedLead !== entry.orcaLeadSessionId && prevStored?.orcaLeadDeviceId
+          ? { orcaLeadDeviceId: prevStored.orcaLeadDeviceId }
+          : {}),
         ...(resolvedFocusedAt !== undefined ? { focusedAt: resolvedFocusedAt } : {}),
       };
       updatedSeqIds.add(entry.id);
@@ -1432,12 +1449,29 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       const id = deviceId.trim();
       if (!id || isScopedPeer(id)) return skipped;
       const incoming: CachedRemoteSessionSwitchEntry[] = [];
+      const releaseStateById = new Map<string, { activityAt: number; released: boolean }>();
       for (const raw of sessions) {
         if (!isRecord(raw) || (raw.status !== 'active' && raw.status !== 'archived')) continue;
         const entry = coerceSwitchIndexEntry(raw);
-        if (entry) incoming.push(entry);
+        if (!entry) continue;
+        incoming.push(entry);
+        const parsedLead =
+          (typeof raw.orcaRemoteLead === 'string' &&
+            raw.orcaRemoteLead.length <= MAX_SWITCH_INDEX_REMOTE_LEAD_CHARS) ||
+          isRecord(raw.orcaRemoteLead)
+            ? parseOrcaRemoteLead(raw.orcaRemoteLead)
+            : null;
+        const released = parsedLead?.releasedAt !== undefined;
+        const prev = releaseStateById.get(entry.id);
+        if (!prev || entry.activityAt >= prev.activityAt) {
+          releaseStateById.set(entry.id, { activityAt: entry.activityAt, released });
+        }
       }
       if (incoming.length === 0) return skipped;
+      const explicitlyReleasedIds = new Set<string>();
+      for (const [entryId, state] of releaseStateById) {
+        if (state.released) explicitlyReleasedIds.add(entryId);
+      }
       return withSwitchIndexFileLock(id, context, skipped, async ({ dir, fileName, file, writeGuard, canCommit }) => {
         const parsed = await readJson(file);
         const existing =
@@ -1467,6 +1501,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
           context.requestSeq,
           recordedSeqById,
           removedSeqById,
+          explicitlyReleasedIds,
         );
         if (persistedIds.length === 0) return skipped;
         const fitted = fitSwitchIndexPayload(id, merged);

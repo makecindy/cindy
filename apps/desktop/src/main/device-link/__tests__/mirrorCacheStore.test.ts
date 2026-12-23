@@ -2515,4 +2515,81 @@ describe('writeSessionList 返回实际落盘结果与 switch-index 核验索引
       workerLeads: { 'worker-w1': null },
     });
   });
+
+  it('normalizes null-role orcaRemoteLead execution Workers and clears their lead on release without reviving stale links', async () => {
+    const c = rawCache(() => root);
+    const activeLead = {
+      leadDeviceId: 'dev-lead',
+      leadDeviceName: 'Lead Mac',
+      leadSessionId: 'lead-1',
+      leadTitle: 'Lead Task',
+      workerLabel: 'w1',
+    };
+
+    const ctx1 = await c.captureRemoteSessionSwitchWriteContext('dev-exec');
+    expect(ctx1).not.toBeNull();
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-exec',
+        [
+          {
+            id: 'exec-worker-1',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            orcaRemoteLead: activeLead,
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+        ],
+        ctx1!,
+        'list',
+      ),
+    ).toEqual({
+      written: true,
+      persistedIds: ['exec-worker-1'],
+      changedIds: ['exec-worker-1'],
+      workerLeads: { 'exec-worker-1': 'lead-1' },
+    });
+
+    const afterActive = (await c.readRemoteSessionSwitchIndex()).find((d) => d.deviceId === 'dev-exec');
+    expect(afterActive?.entries[0]).toMatchObject({
+      id: 'exec-worker-1',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-1',
+      orcaLeadDeviceId: 'dev-lead',
+    });
+
+    const ctx2 = await c.captureRemoteSessionSwitchWriteContext('dev-exec');
+    expect(ctx2).not.toBeNull();
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-exec',
+        [
+          {
+            id: 'exec-worker-1',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            orcaRemoteLead: { ...activeLead, releasedAt: 1_700_000_000_000 },
+            updatedAt: '2026-06-02T00:00:00.000Z',
+          },
+        ],
+        ctx2!,
+        'focus',
+      ),
+    ).toEqual({
+      written: true,
+      persistedIds: ['exec-worker-1'],
+      changedIds: ['exec-worker-1'],
+      workerLeads: { 'exec-worker-1': null },
+    });
+
+    const afterRelease = (await c.readRemoteSessionSwitchIndex()).find((d) => d.deviceId === 'dev-exec');
+    expect(afterRelease?.entries[0]).toMatchObject({
+      id: 'exec-worker-1',
+      orcaRole: 'worker',
+      orcaLeadSessionId: null,
+    });
+    expect(afterRelease?.entries[0]?.orcaLeadDeviceId).toBeUndefined();
+  });
 });

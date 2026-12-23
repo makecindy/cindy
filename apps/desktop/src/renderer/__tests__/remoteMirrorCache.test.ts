@@ -2217,4 +2217,59 @@ describe('列表快照的采集口径', () => {
       unsubscribe();
     }
   });
+
+  it('tracks active null-role orcaRemoteLead execution Workers from persisted session lists and ignores released ones', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    clearMirrorCacheAccountState();
+    const unsubscribe = subscribeVerifiedRemoteSessions(() => {});
+    try {
+      const activeLead = {
+        leadDeviceId: 'dev-lead',
+        leadDeviceName: 'Lead Mac',
+        leadSessionId: 'lead-exec-target',
+        leadTitle: 'Lead Task',
+        workerLabel: 'w1',
+      };
+      getSessionList.mockResolvedValueOnce({
+        devices: [
+          {
+            deviceId: 'dev-exec',
+            deviceName: 'Exec Mac',
+            sessions: [
+              {
+                id: 'exec-worker-active',
+                status: 'active',
+                source: 'desktop',
+                orcaRole: null,
+                orcaRemoteLead: activeLead,
+              },
+              {
+                id: 'exec-worker-released',
+                status: 'active',
+                source: 'desktop',
+                orcaRole: null,
+                orcaRemoteLead: { ...activeLead, releasedAt: 1_700_000_000_000 },
+              },
+            ],
+          },
+        ] as never[],
+        ownerToken: cachedOwnerToken,
+        accountCounter: cachedAccountCounter,
+      });
+      await readCachedSessionList();
+      expect(remoteSessionVerifiedVersion('exec-worker-active')).toBe(0);
+      expect(remoteSessionVerifiedVersion('exec-worker-released')).toBe(0);
+
+      emitSwitchIndexChanged({
+        deviceId: 'dev-lead',
+        upsertedIds: ['lead-exec-target'],
+        changedIds: ['lead-exec-target'],
+      });
+      expect(remoteSessionVerifiedVersion('exec-worker-active')).toBeGreaterThan(0);
+      expect(remoteSessionVerifiedVersion('exec-worker-released')).toBe(0);
+    } finally {
+      unsubscribe();
+      clearMirrorCacheAccountState();
+    }
+  });
 });

@@ -328,11 +328,14 @@ function seedWorkerLeadsFromDevices(
         orcaLeadSessionId?: unknown;
         orcaRemoteLead?: unknown;
       };
-      if (raw.orcaRole !== 'worker') continue;
+      const remoteLead = parseOrcaRemoteLead(raw.orcaRemoteLead);
+      const activeRemoteLead =
+        remoteLead && remoteLead.releasedAt === undefined ? remoteLead : null;
+      if (raw.orcaRole !== 'worker' && !activeRemoteLead) continue;
       const leadId =
         typeof raw.orcaLeadSessionId === 'string' && raw.orcaLeadSessionId.length > 0
           ? raw.orcaLeadSessionId
-          : (parseOrcaRemoteLead(raw.orcaRemoteLead)?.leadSessionId ?? null);
+          : (activeRemoteLead?.leadSessionId ?? null);
       if (leadId && setWorkerLead(trimmedDeviceId, session.id, leadId)) {
         added.push([session.id, leadId]);
       }

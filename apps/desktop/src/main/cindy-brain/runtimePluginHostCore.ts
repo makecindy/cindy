@@ -126,6 +126,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
         .drizzle.select({
           source: localDbSchema.sessions.source,
           orcaRole: localDbSchema.sessions.orcaRole,
+          orcaRemoteLead: localDbSchema.sessions.orcaRemoteLead,
           agentKind: localDbSchema.sessions.agentKind,
           workingDir: localDbSchema.sessions.workingDir,
         })

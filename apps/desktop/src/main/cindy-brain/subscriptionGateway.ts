@@ -47,6 +47,7 @@ import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope
 import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope, type NewTaskPluginScope } from './runtimeControl.js';
 
 const BLOCK_REASON_MAX_CHARS = 200;
@@ -953,10 +954,20 @@ export function isGhostEligibleSessionRow(row: {
 export function isGhostSessionSwitchEligibleRow(row: {
   source: string | null | undefined;
   orcaRole: string | null | undefined;
+  orcaRemoteLead?: unknown;
+  orcaLeadSessionId?: string | null;
+  orcaLeadDeviceId?: string;
 }): boolean {
+  const hasRemoteWorkerLead =
+    parseOrcaRemoteLead(row.orcaRemoteLead) !== null ||
+    (typeof row.orcaLeadSessionId === 'string' &&
+      row.orcaLeadSessionId.length > 0 &&
+      typeof row.orcaLeadDeviceId === 'string' &&
+      row.orcaLeadDeviceId.length > 0);
   return (
     (row.source === 'desktop' || row.source === 'shared' || row.source === 'plugin') &&
-    (row.orcaRole == null || row.orcaRole === 'lead')
+    (row.orcaRole == null || row.orcaRole === 'lead') &&
+    !hasRemoteWorkerLead
   );
 }
 
