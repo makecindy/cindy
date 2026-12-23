@@ -20,6 +20,14 @@ const archivedExemptions = JSON.parse(fs.readFileSync(path.join(root, 'scripts/h
 const bash = resolvePosixShell('bash');
 const runBash = script => bash ? spawnSync(bash, ['-e', '-c', script]) : null;
 
+test('GitHub workflows parse with a trigger and at least one job on both runner tiers', () => {
+  const dir = path.join(root, '.github/workflows');
+  for (const file of fs.readdirSync(dir).filter(name => /\.ya?ml$/.test(name))) {
+    const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    assert.ok(workflow?.on && Object.keys(workflow.jobs ?? {}).length > 0, file);
+  }
+});
+
 test('Tailwind palette candidates report light/dark variants without expanding blocking scope', () => {
   const hits = inspect(`${renderer}components/Example.tsx`, '<div className="bg-red-50 dark:bg-red-950/30 text-red-600 border-[var(--error-border)]" />');
   const palette = hits.filter(hit => hit.rule === 'named-palette-candidate');

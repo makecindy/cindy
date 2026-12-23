@@ -218,6 +218,15 @@ export const HOST_MACOS_PATTERNS = Object.freeze([
 
 const HOST_MACOS_NAME_RE = /(?:darwin|macos|launchd|launchagent|launch-agent|keychain)|\.(?:swift|mm?|plist)$/i;
 
+const CI_SELECTION_FILES = new Set([
+	"scripts/ci-changes.mjs",
+	"scripts/__tests__/test-workspaces.test.mjs",
+	"scripts/__tests__/dev-docs-contract.test.mjs",
+	"scripts/__tests__/hardcoded-color-audit.test.mjs",
+	"scripts/__tests__/host-regressions.test.mjs",
+	"scripts/__tests__/test-file-content-guards.test.mjs",
+]);
+
 const FULL_CI_PREFIXES = [
 	"scripts/",
 	"patches/",
@@ -470,6 +479,12 @@ export function classifyCiChanges(files, options = {}) {
 	const affectedHostMatrix = hostMatrix({ macos: runtimeFiles.some(needsMacosHost) });
 
 	for (const file of runtimeFiles) {
+		if (CI_SELECTION_FILES.has(file)) {
+			if (deletedOrRenamedSet.has(file)) return fullCiChanges();
+			runnerFull = true;
+			for (const cwd of allGuardCwds) guardWorkspacesNeeded.add(cwd);
+			continue;
+		}
 		if (isChannelInventory(file)) { host = true; continue; }
 		if (isFullCiTriggerPath(file)) {
 			return { ...fullCiChanges(), host_matrix: affectedHostMatrix };
