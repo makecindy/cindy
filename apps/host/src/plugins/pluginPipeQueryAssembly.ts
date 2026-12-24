@@ -986,8 +986,11 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     },
     pause() {
       dispatch.reset();
-      targetDelivery.reset();
+      targetDelivery.hold();
       queries.pause();
+    },
+    resume() {
+      targetDelivery.resume();
     },
     close() {
       unbind?.();
@@ -998,5 +1001,5 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       queries.close();
     },
   } satisfies HostPluginPipeQueries & { bindTaskQueue(ports: HostPluginTaskExecutionPorts): void; recoverTaskWriteAccess: typeof permissions.recover;
-    targetReview: HostPluginTargetReview };
+    targetReview: HostPluginTargetReview; resume(): void };
 }

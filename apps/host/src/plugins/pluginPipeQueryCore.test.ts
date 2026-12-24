@@ -1492,7 +1492,79 @@ test('targets-request keeps an accepted queued note behind a real profile hold o
     const allowed = mode === 'hold' ? (at === 'dispatching' ? 'held' : 'released') : mode === 'stop' && at !== 'queued' ? 'stopping' : 'never';
     assert.ok(olds().length <= 1 && olds().every(seen => seen === allowed), `${cut}: ${olds()}`);
     if (mode === 'hold' && at !== 'accepting') assert.deepEqual(olds(), [allowed], cut);
+    if (mode === 'hold' && at === 'accepting') assert.deepEqual([olds(), outcome('old')], [[], 'failed'], cut);
     assert.deepEqual([fired, delivered[0], f.receipts()], [1, { phase: 'before', text: 'First note' }, { n: 2 }], cut);
+  }
+  assertSlowFsObserved(t);
+});
+
+test('targets-request settles a note cut by a same-owner hold at acceptance as failed after resume and never redelivers it', async t => {
+  t.after(() => commitVolatileAppSession('local', null, true));
+  for (const owner of ['same', 'next', 'revoked'] as const) {
+    const f = await boundTargetQueue(t);
+    let page = f.pages.get('query-full')!;
+    const target = { kind: 'task', id: f.taskId };
+    const call = (body: object) => page.send('send', { type: 'targets-request', ...body }) as Promise<{ ok: boolean; data: any }>;
+    const delivered: string[] = [];
+    f.maker.onSent((id: string) => { delivered.push(String(f.maker.getSession(id)?.sent.at(-1)).split('\n\n').at(-1)); });
+    const terminal = () => (JSON.parse((f.db.prepare(`SELECT payload FROM plugin_task_requests
+      WHERE operation = 'target' AND request_key = 'old'`).get() as { payload: string }).payload) as { terminal?: object }).terminal;
+    assert.equal((await call({ kind: 'send', requestKey: 'first', target, text: 'First note' })).ok, true, owner);
+    await waitUntil(() => delivered.length === 1, `${owner}: the first note must start a turn`);
+    const live = f.maker.getSession(f.taskId)!;
+    assert.equal((await call({ kind: 'send', requestKey: 'old', target, text: 'Old note' })).data.delivery, 'queue', owner);
+    const hold = () => {
+      f.queue.holdForDesktop(HOLD_MESSAGE);
+      f.runtime.pauseForDesktop(HOLD_MESSAGE);
+    };
+    f.state.onReceiptRead = owner === 'revoked' ? () => {
+      f.db.prepare(`UPDATE plugin_task_requests SET payload = json_set(payload, '$.approvalRevision', 'retired')
+        WHERE operation = 'target' AND request_key = 'old'`).run();
+    } : hold;
+    live.emit({ type: 'done', data: { status: 'completed' } });
+    await waitUntil(async () => (await f.queue.getProjection(f.taskId)).error === 'Plugin target delivery is no longer authorized',
+      `${owner}: the cut must stop the acceptance`);
+    const cut = { instanceId: live.instanceId, generation: live.generation, outcome: 'failed' };
+    await waitUntil(() => !f.queue.isTurnRunning(f.taskId), `${owner}: the held task must go idle`);
+    assert.equal(terminal(), undefined, owner);
+    if (owner === 'revoked') {
+      hold();
+      assert.equal(await f.queue.releaseDesktopHold(), true, owner);
+      assert.equal(await f.runtime.resumeAfterDesktop(), true, owner);
+      for (let i = 0; i < 200; i++) await new Promise(resolve => setImmediate(resolve));
+      await f.queue.dispose();
+      assert.deepEqual([terminal(), delivered], [undefined, ['First note']], owner);
+      continue;
+    }
+    if (owner === 'next') {
+      commitVolatileAppSession('cloud', 'next-owner');
+      f.state.generation++;
+      await f.queue.releaseDesktopHold().catch(() => false);
+      await f.runtime.resumeAfterDesktop().catch(() => false);
+      for (let i = 0; i < 200; i++) await new Promise(resolve => setImmediate(resolve));
+      await f.runtime.close();
+      await f.queue.dispose();
+      assert.deepEqual([terminal(), delivered], [undefined, ['First note']], owner);
+      commitVolatileAppSession('local', null, true);
+      continue;
+    }
+    assert.equal(await f.queue.releaseDesktopHold(), true);
+    const restarted = f.sandbox.waitForPage(f.sandbox.pages.length + 1);
+    assert.equal(await f.runtime.resumeAfterDesktop(), true);
+    page = await restarted;
+    await waitUntil(() => terminal() !== undefined, 'the resumed owner must settle the cut note');
+    assert.deepEqual(terminal(), cut);
+    const read = (await call({ kind: 'get', requestKey: 'old' })).data;
+    assert.deepEqual([read.status, read.settled, read.result], ['accepted', true, cut]);
+    assert.equal((await call({ kind: 'send', requestKey: 'old', target, text: 'Old note' })).data.accepted, true);
+    await f.queue.resume(f.taskId);
+    assert.deepEqual(delivered, ['First note']);
+    assert.equal((await call({ kind: 'send', requestKey: 'old-again', target, text: 'Old note' })).data.delivery, 'queue');
+    await waitUntil(() => delivered.length === 2, 'a new request key must deliver the note');
+    f.maker.getSession(f.taskId)!.emit({ type: 'done', data: { status: 'completed' } });
+    await waitUntil(() => !f.queue.isTurnRunning(f.taskId), 'the new note must finish');
+    await f.queue.dispose();
+    assert.deepEqual([delivered, terminal()], [['First note', 'Old note'], cut]);
   }
   assertSlowFsObserved(t);
 });

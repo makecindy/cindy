@@ -1522,6 +1522,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         }
         restoring = null;
         taskOrigins.reset(true);
+        pipeQueries.resume();
         options.cindyVideos?.settlement.start();
         deviceSync.refresh();
         for (const push of recoveryCleanupPushes.splice(0)) {
