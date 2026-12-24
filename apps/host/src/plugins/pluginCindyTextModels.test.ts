@@ -220,6 +220,67 @@ const own = (id: string, executionMode: 'native' | 'llm_simulated'): OwnDecision
   execution_mode: executionMode, capabilities: { images: executionMode === 'native', box: false, max_questions: 8 },
 });
 
+test('an approved plugin lists and selects a configured System One model through the local /v1/systemone route without gateway billing', async t => {
+  const f = await textModelFixture(t, { systemOne: {} });
+  const listed = await f.send({ kind: 'list_models', api: 'decisions' });
+  assert.equal(listed.ok, true, JSON.stringify(listed));
+  assert.deepEqual((listed.models as Array<Record<string, unknown>>).find(model => model.model === 'system-one-local'), {
+    model: 'system-one-local', providerId: 'local-system-one', name: 'System One · Local System One',
+    source: 'own', subscription: false, execution_mode: 'native',
+    capabilities: { images: true, box: false, max_questions: 400 },
+  });
+  const result = await f.send({
+    kind: 'decisions', model: 'system-one-local', providerId: 'local-system-one', callId: 'call-1',
+    questions: {
+      ask: { type: 'noul', instructions: 'Request?', criteria: { true: 'asks for action', false: 'just chat' } },
+      kind: { type: 'choice', instructions: 'Kind', criteria: { refund: 'Refund', other: 'Other' } },
+      urgency: { type: 'score', instructions: 'Urgency', criteria: ['low', 'normal', 'high'] },
+    },
+    state: 'Please refund order 42',
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.model, 'system-one-local');
+  assert.equal(result.source, 'own');
+  assert.equal(result.estimatedCost, null);
+  assert.deepEqual(result.answers, {
+    ask: { type: 'noul', noul: 0.86 },
+    kind: { type: 'choice', choice: 'refund', confidence: 0.9, probabilities: { refund: 0.9, other: 0.1 } },
+    urgency: { type: 'score', score: 1.75, confidence: 0.8, probabilities: { 0: 0, 1: 0.25, 2: 0.75 },
+      legend: { 0: 'low', 1: 'normal', 2: 'high' } },
+  });
+  assert.deepEqual(f.gw.posts, ['/v1/systemone']);
+  assert.deepEqual(f.gw.auths, ['Bearer fixture-system-one-key']);
+  assert.equal(f.gw.bodies[0]?.model, 'system-one-local');
+  assert.equal(f.gw.bodies[0]?.input, 'Please refund order 42');
+  assert.equal(f.a.charged(), 0);
+});
+
+test('a plugin without decisions approval cannot list or call a System One model', async t => {
+  const f = await textModelFixture(t, { approved: [], systemOne: {} });
+  for (const payload of [
+    { kind: 'list_models', api: 'decisions' },
+    { kind: 'decisions', model: 'system-one-local', providerId: 'local-system-one',
+      questions: question, state: 'Please refund order 42' },
+  ]) {
+    const result = await f.send(payload);
+    assert.equal(result.errorCode, 'PERMISSION_DENIED', JSON.stringify(payload));
+  }
+  assert.deepEqual(f.gw.posts, []);
+});
+
+test('a System One error response is reported without replaying or charging the gateway', async t => {
+  const f = await textModelFixture(t, { systemOne: {} });
+  f.gw.status = 403;
+  const result = await f.send({ kind: 'decisions', model: 'system-one-local', providerId: 'local-system-one',
+    questions: question, state: 'Please refund order 42' });
+  assert.equal(result.ok, false);
+  assert.equal(result.errorCode, 'MODEL_NOT_AUTHORIZED');
+  assert.equal(result.outcomeKnown, true);
+  assert.doesNotMatch(String(result.message), /fixture-gateway-key/);
+  assert.deepEqual(f.gw.posts, ['/v1/systemone']);
+  assert.equal(f.a.charged(), 0);
+});
+
 function ownModelService() {
   const models = [own('gpt-6-luna', 'native'), own('gpt-own-text', 'llm_simulated')];
   const asked: Array<{ prompt: string; options: Record<string, unknown> }> = [];

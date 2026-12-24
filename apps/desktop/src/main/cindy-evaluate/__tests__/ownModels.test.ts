@@ -1,15 +1,21 @@
-import type { CatalogModel, Provider } from '@cindy/model-providers';
+import type { CatalogModel, ModelDisableOverrides, Provider } from '@cindy/model-providers';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { listOwnDecisionModels, resolveOwnDecisionModel } from '../ownModels.js';
 
-const mocks = vi.hoisted(() => ({ providers: [] as Provider[] }));
+const mocks = vi.hoisted(() => ({
+  providers: [] as Provider[],
+  overrides: undefined as ModelDisableOverrides | undefined,
+  credential: true,
+}));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopSelectableCatalog: () => ({ providers: mocks.providers }),
 }));
-vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => undefined }));
+vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => mocks.overrides }));
 vi.mock('../../maker-host/model-visibility-mirror.js', () => ({ getModelVisibilityOverride: () => undefined }));
 vi.mock('../../maker-host/provider-order-store.js', () => ({ readProviderOrder: () => [] }));
-vi.mock('../../utility-model/oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
+vi.mock('../../utility-model/oneshotProviderUsability.js', () => ({
+  hasOneshotProviderCredential: () => mocks.credential,
+}));
 
 const chat = (id: string): CatalogModel => ({ id, name: id, contextWindow: 200_000, efforts: [], defaultEffort: null });
 const gpt = 'gpt-6-luna';
@@ -17,6 +23,8 @@ const legacy = 'chatgpt/gpt-6-luna';
 
 beforeEach(() => {
   mocks.providers = [];
+  mocks.overrides = undefined;
+  mocks.credential = true;
 });
 
 it('deduplicates the route alias per provider and resolves older selections', () => {
@@ -49,4 +57,64 @@ it.each([
     models: { codex: [chat(gpt)] },
   }];
   expect(listOwnDecisionModels()).toMatchObject([{ id: gpt, execution_mode: mode }]);
+});
+
+const systemOneModel = (id: string, mode = 'evaluation'): CatalogModel => ({
+  ...chat(id),
+  mode,
+  nativeApi: 'typesafe-system-one' as unknown as CatalogModel['nativeApi'],
+  userModelConfig: {
+    id, name: id, mode,
+    nativeApi: 'typesafe-system-one' as unknown as NonNullable<CatalogModel['userModelConfig']>['nativeApi'],
+  },
+});
+const systemOneProvider = (): Provider => ({
+  id: 'local-system-one', name: 'Local System One', source: 'user', agents: ['codex'],
+  auth: { method: 'apiKey' }, access: { kind: 'api' },
+  routing: { codex: { upstream: 'http://127.0.0.1:18743/v1', authStrategy: 'api-key-header' } },
+  models: { codex: [systemOneModel('system-one-local')] },
+});
+
+it('lists an explicitly configured System One decision model as native and resolves its endpoint', () => {
+  mocks.providers = [systemOneProvider()];
+  expect(listOwnDecisionModels()).toMatchObject([{
+    id: 'system-one-local', provider_id: 'local-system-one', name: 'system-one-local · Local System One',
+    modelName: 'system-one-local', group: 'Local System One', source: 'own', subscription: false, agentKind: 'codex',
+    execution_mode: 'native', nativeAuth: 'systemone', nativeEndpoint: 'http://127.0.0.1:18743/v1/systemone',
+    capabilities: { images: true, box: false, max_questions: 400 },
+  }]);
+  expect(resolveOwnDecisionModel('system-one-local', 'local-system-one')).toMatchObject({
+    id: 'system-one-local', nativeAuth: 'systemone', nativeEndpoint: 'http://127.0.0.1:18743/v1/systemone',
+  });
+});
+
+it('does not treat unconfigured or non-decision models as System One native models', () => {
+  const provider = systemOneProvider();
+  provider.models.codex = [chat('plain-chat'), systemOneModel('wrong-type', 'chat')];
+  mocks.providers = [provider];
+  expect(listOwnDecisionModels()).toMatchObject([
+    { id: 'plain-chat', execution_mode: 'llm_simulated' },
+    { id: 'wrong-type', execution_mode: 'llm_simulated' },
+  ]);
+});
+
+it('hides disabled, credential-less and unauthorized System One models', () => {
+  mocks.providers = [systemOneProvider()];
+  expect(listOwnDecisionModels({ isAllowed: () => false })).toEqual([]);
+  mocks.overrides = { disabledModels: { 'local-system-one:system-one-local': true } };
+  expect(listOwnDecisionModels()).toEqual([]);
+  mocks.overrides = { disabledProviders: { 'local-system-one': true } };
+  expect(listOwnDecisionModels()).toEqual([]);
+  mocks.overrides = undefined;
+  mocks.credential = false;
+  expect(listOwnDecisionModels()).toEqual([]);
+});
+
+it('keeps the official OpenAI endpoint rule for providers without an explicit System One protocol', () => {
+  mocks.providers = [{
+    id: 'local-openai', name: 'Local OpenAI', source: 'user', agents: ['codex'],
+    auth: { method: 'apiKey' }, routing: { codex: { upstream: 'http://127.0.0.1:18743/v1', authStrategy: 'api-key-header' } },
+    models: { codex: [chat(gpt)] },
+  }];
+  expect(listOwnDecisionModels()).toMatchObject([{ id: gpt, execution_mode: 'llm_simulated' }]);
 });

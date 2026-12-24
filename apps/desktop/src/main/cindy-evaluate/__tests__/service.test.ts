@@ -348,6 +348,147 @@ it.each(['revoked credential', 'provider changed', 'failure before send', 'failu
     expect(mocks.fetch).toHaveBeenCalledOnce();
   },
 );
+describe('decisions with a configured System One model', () => {
+  const systemOne: OwnDecisionModel = {
+    ...subscription, id: 'system-one-local', provider_id: 'local-system-one', name: 'System One · Local System One',
+    modelName: 'System One', group: 'Local System One', nativeAuth: 'systemone', nativeAuthMode: 'api_key',
+    nativeEndpoint: 'http://127.0.0.1/v1/systemone',
+    execution_mode: 'native', capabilities: { images: true, box: false, max_questions: 400 },
+  };
+  const questions = {
+    ask: { type: 'noul', instructions: 'Request?', criteria: { true: 'asks for action', false: 'just chat' } },
+    kind: { type: 'choice', instructions: 'Choose', criteria: { refund: 'Refund', other: 'Other' } },
+    severity: { type: 'score', instructions: 'Severity?', criteria: ['low', 'normal', 'high'] },
+  };
+  const request = {
+    action: 'decisions' as const, model_id: systemOne.id, provider_id: systemOne.provider_id,
+    questions, state: 'Please refund order 42',
+  };
+  const reply = () => Response.json({
+    answers: [
+      { name: 'q0', type: 'predicate', probability: 0.86 },
+      { name: 'q1', type: 'choice', choice: 'refund', confidence: 0.9, probabilities: [
+        { value: 'refund', probability: 0.9 }, { value: 'other', probability: 0.1 },
+      ] },
+      { name: 'q2', type: 'score', score: 1.75, confidence: 0.8, probabilities: [
+        { value: 0, probability: 0 }, { value: 1, probability: 0.25 }, { value: 2, probability: 0.75 },
+      ] },
+    ],
+  });
+
+  it('lists the model with own source and native capabilities without leaking routing details', async () => {
+    mocks.own = [systemOne];
+    const listed = await callEvaluate({ action: 'list_models', api: 'decisions' }, context);
+    expect(listed).toMatchObject({ ok: true, models: [
+      { id: 'example-decision', provider_id: 'xd', source: 'cindy' },
+      { id: systemOne.id, provider_id: systemOne.provider_id, name: systemOne.name, source: 'own', subscription: true,
+        execution_mode: 'native', capabilities: { images: true, box: false, max_questions: 400 } },
+    ] });
+    expect((listed.models as object[])[1]).not.toHaveProperty('nativeAuth');
+    expect((listed.models as object[])[1]).not.toHaveProperty('nativeEndpoint');
+    expect((listed.models as object[])[1]).not.toHaveProperty('nativeAuthMode');
+  });
+
+  it('dispatches to the configured /v1/systemone endpoint with only that provider key and maps every answer type', async () => {
+    mocks.own = [systemOne];
+    mocks.useKey.mockReturnValue('fixture-system-one-key');
+    mocks.fetch.mockImplementation(async (url, init, beforeDispatch) => {
+      expect(url).toBe('http://127.0.0.1/v1/systemone');
+      expect(init).toMatchObject({ method: 'POST', redirect: 'error', headers: {
+        Authorization: 'Bearer fixture-system-one-key', 'Content-Type': 'application/json',
+      } });
+      beforeDispatch();
+      return reply();
+    });
+    const result = await callEvaluate(request, context);
+    expect(result).toEqual({
+      ok: true, model: systemOne.id, provider_id: systemOne.provider_id, source: 'own', usage: null, estimated_cost: null,
+      answers: {
+        ask: { type: 'noul', noul: 0.86 },
+        kind: { type: 'choice', choice: 'refund', confidence: 0.9, probabilities: { refund: 0.9, other: 0.1 } },
+        severity: { type: 'score', score: 1.75, confidence: 0.8, probabilities: { 0: 0, 1: 0.25, 2: 0.75 }, legend: { 0: 'low', 1: 'normal', 2: 'high' } },
+      },
+    });
+    expect(mocks.useKey).toHaveBeenNthCalledWith(1, systemOne.provider_id, systemOne.agentKind);
+    expect(mocks.useKey).toHaveBeenNthCalledWith(2, systemOne.provider_id, systemOne.agentKind);
+    expect(mocks.routeHeaders).toHaveBeenCalledWith(systemOne);
+    const sent = JSON.parse(mocks.fetch.mock.calls[0][1].body);
+    expect(sent).toEqual({
+      model: systemOne.id, input: 'Please refund order 42',
+      questions: [
+        { type: 'predicate', name: 'q0', instructions: 'Request?\nThe condition is true when: asks for action\nThe condition is false when: just chat' },
+        { type: 'choice', name: 'q1', instructions: 'Choose', choices: [{ value: 'refund', description: 'Refund' }, { value: 'other', description: 'Other' }] },
+        { type: 'score', name: 'q2', instructions: 'Severity?', levels: [{ label: '0', description: 'low' }, { label: '1', description: 'normal' }, { label: '2', description: 'high' }] },
+      ],
+    });
+    expect(mocks.utility).not.toHaveBeenCalled();
+    expect(mocks.pricing).not.toHaveBeenCalled();
+    expect(mocks.billing).not.toHaveBeenCalled();
+    expect(mocks.acquire).not.toHaveBeenCalled();
+    expect(mocks.oauth).not.toHaveBeenCalled();
+    expect(mocks.recordUsage).not.toHaveBeenCalled();
+  });
+
+  it('requires a credential for an api-key System One provider before sending', async () => {
+    mocks.own = [systemOne];
+    mocks.useKey.mockReturnValue(undefined);
+    mocks.routeHeaders.mockReturnValue(undefined);
+    expect(await callEvaluate(request, context))
+      .toMatchObject({ ok: false, errorCode: 'CONNECTION_UNAVAILABLE', outcomeKnown: true });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [400, 'INVALID_INPUT', false, true],
+    [401, 'CONNECTION_UNAVAILABLE', false, true],
+    [403, 'MODEL_NOT_AUTHORIZED', false, true],
+    [404, 'MODEL_NOT_FOUND', false, true],
+    [429, 'UPSTREAM_UNAVAILABLE', true, true],
+    [503, 'SUBMISSION_OUTCOME_UNKNOWN', false, false],
+  ])('maps System One HTTP %s to %s without replaying', async (status, errorCode, retryable, outcomeKnown) => {
+    mocks.own = [systemOne];
+    mocks.useKey.mockReturnValue('fixture-system-one-key');
+    mocks.fetch.mockResolvedValue(Response.json({ error: { message: 'fixture-system-one-key rejected' } }, { status: Number(status) }));
+    const result = await callEvaluate(request, context);
+    expect(result).toMatchObject({ ok: false, errorCode, retryable, outcomeKnown });
+    expect(JSON.stringify(result)).not.toContain('fixture-system-one-key');
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  });
+
+  it('rechecks the configured provider, endpoint and credential right before dispatch', async () => {
+    mocks.own = [systemOne];
+    mocks.useKey.mockReturnValue('fixture-system-one-key');
+    mocks.fetch.mockImplementation(async (_url, _init, beforeDispatch) => {
+      mocks.own = [{ ...systemOne, nativeEndpoint: 'http://127.0.0.1/other/systemone' }];
+      beforeDispatch();
+      return reply();
+    });
+    expect(await callEvaluate(request, context))
+      .toMatchObject({ ok: false, errorCode: 'MODEL_NOT_AUTHORIZED', outcomeKnown: true });
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+
+    mocks.own = [systemOne];
+    mocks.useKey.mockReturnValue('fixture-system-one-key');
+    mocks.fetch.mockReset();
+    mocks.fetch.mockImplementation(async (_url, _init, beforeDispatch) => {
+      mocks.useKey.mockReturnValue('fixture-other-key');
+      beforeDispatch();
+      return reply();
+    });
+    expect(await callEvaluate(request, context))
+      .toMatchObject({ ok: false, errorCode: 'CONNECTION_UNAVAILABLE', outcomeKnown: true });
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps auto-selecting the gateway model when the model is omitted even with a System One model configured', async () => {
+    mocks.own = [systemOne];
+    mocks.fetch.mockResolvedValue(Response.json({ answers: { ask: { type: 'noul', noul: 1 } }, usage: { input_tokens: 1, output_tokens: 0 } }));
+    expect(await callEvaluate({ action: 'decisions', questions: { ask: questions.ask }, state: 's' }, context)).toMatchObject({ ok: true });
+    expect(mocks.fetch.mock.calls[0][0]).toBe('https://gateway.invalid/api/alpha/decisions');
+    expect(mocks.useKey).not.toHaveBeenCalled();
+  });
+});
+
 describe('evaluate', () => {
   it('lists local enabled models without any network call', async () => {
     expect(await callEvaluate({ action: 'list_models', api: 'rerank' }, context)).toEqual({ ok: true, models: [{ id: 'example-rerank', provider_id: 'xd', name: 'example-rerank' }], guide: expect.any(Array) });

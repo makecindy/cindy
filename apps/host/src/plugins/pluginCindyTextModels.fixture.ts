@@ -12,7 +12,8 @@ import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
-import { setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import { setCustomProviderConfigs, setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import type { CustomProviderConfig } from '@cindy/model-providers';
 import { clearModelVisibilityMirror, syncModelVisibilityMirrorForOwner } from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -56,6 +57,8 @@ async function openOwner(root: string, ownerId: string) {
 export interface TextModelFixtureOptions {
   approved?: readonly string[];
   embedDeclared?: boolean;
+  ownProviders?: readonly string[];
+  systemOne?: { providerId?: string; modelId?: string; key?: string };
 }
 
 export async function textModelFixture(context: TestContext, options: TextModelFixtureOptions = {}) {
@@ -119,6 +122,16 @@ export async function textModelFixture(context: TestContext, options: TextModelF
         return send({ model: body.model, results: [{ index: 1, relevance_score: 0.9 }, { index: 0, relevance_score: 0.1 }],
           usage: { total_tokens: 5 } }, 0.02);
       }
+      if (url.pathname === '/v1/systemone') {
+        const questions = Array.isArray(body.questions) ? body.questions as Array<{ name: string; type: string }> : [];
+        return send({ answers: questions.map(question => question.type === 'predicate'
+          ? { name: question.name, type: 'predicate', probability: 0.86 }
+          : question.type === 'choice'
+            ? { name: question.name, type: 'choice', choice: 'refund', confidence: 0.9,
+                probabilities: [{ value: 'refund', probability: 0.9 }, { value: 'other', probability: 0.1 }] }
+            : { name: question.name, type: 'score', score: 1.75, confidence: 0.8,
+                probabilities: [{ value: 0, probability: 0 }, { value: 1, probability: 0.25 }, { value: 2, probability: 0.75 }] }) });
+      }
       res.writeHead(404).end();
     });
   });
@@ -126,6 +139,21 @@ export async function textModelFixture(context: TestContext, options: TextModelF
   await once(server, 'listening');
   t.after(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
   const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const systemOneProviderId = options.systemOne?.providerId ?? 'local-system-one';
+  const systemOneModelId = options.systemOne?.modelId ?? 'system-one-local';
+  const systemOneKey = options.systemOne?.key ?? 'fixture-system-one-key';
+  if (options.systemOne) {
+    const config: CustomProviderConfig = {
+      id: systemOneProviderId, name: 'Local System One', auth: { method: 'apiKey' },
+      runtimes: { codex: {
+        baseUrl: `${endpoint}/v1`, wireProtocol: 'openai-responses',
+        headers: { Authorization: `Bearer ${systemOneKey}` },
+        models: [{ id: systemOneModelId, name: 'System One', mode: 'evaluation', nativeApi: 'typesafe-system-one' }],
+      } },
+    };
+    setCustomProviderConfigs([config]);
+    t.after(() => setCustomProviderConfigs([]));
+  }
 
   const hold = { held: false, generation: 1 };
   const state = { signedIn: true, live: true, switched: false, rejected: [] as string[] };
@@ -138,7 +166,8 @@ export async function textModelFixture(context: TestContext, options: TextModelF
       billingCurrency: async () => 'CNY',
     }),
     modelAccess: access,
-    auxiliaryModels: () => ({ hasOneshotProviderCredential: () => false }),
+    auxiliaryModels: () => ({ hasOneshotProviderCredential: provider =>
+      options.ownProviders?.includes(provider.id) ?? (options.systemOne !== undefined && provider.id === systemOneProviderId) }),
     pricing: async () => null,
     holdGeneration: () => hold.generation,
     assertWritable() { if (hold.held) throw Object.assign(new Error('本机资料已交给桌面端处理'), { code: 'PROFILE_HELD' }); },

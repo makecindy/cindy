@@ -278,6 +278,26 @@ describe('BYOK speech catalog settings', () => {
     expect(model.mode).toBeUndefined();
     expect(model).toMatchObject({ name: 'My model', defaultEnabled: false, discoveredMetadata: { mode: 'chat' } });
   });
+
+  it('explicitly marks a manually added model as a System One decision model', async () => {
+    customProviderMocks.readCustomProviderKey.mockResolvedValue(null);
+    const user = userEvent.setup();
+    const initial: CustomProviderConfig = { id: 'decision-connection', name: 'Decision connection', auth: { method: 'none' },
+      runtimes: { codex: { baseUrl: 'http://127.0.0.1:18743/v1', wireProtocol: 'openai-responses', models: [] } } };
+    renderExpandedConnection(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    await user.type(screen.getByLabelText('settings.providers.connection.manualModel'), 'system-one-local');
+    screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelType' }).focus();
+    await user.keyboard('{ArrowDown}');
+    await user.click(screen.getByRole('option', { name: 'newChat.modelSelector.category.decision' }));
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+    const saved = customProviderMocks.updateCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.codex!.models).toEqual([
+      expect.objectContaining({ id: 'system-one-local', mode: 'evaluation', nativeApi: 'typesafe-system-one' }),
+    ]);
+  });
 });
 
 it('retains standalone Images on edit and saves only the selected runtime when toggled off', async () => {
