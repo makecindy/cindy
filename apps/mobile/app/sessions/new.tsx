@@ -1,3 +1,4 @@
+import { useComposerKeyboardVoice } from '@/session/useComposerKeyboardVoice';
 import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
 import { startSlashPaletteLoad } from '@/session/loadSlashPalette';
 import { getColdStartRevision, getColdStartValue, subscribeColdStart } from '@/session/mobileColdStartCache';
@@ -138,7 +139,8 @@ import {
   releaseCreatedSessionEditorState,
   replaceCreatedSessionRoute,
 } from '@/session/sessionDrawerNavigation';
-import { useSessionPaneLayout } from '@/session/ResidentHomeList';
+import { useSessionPaneLayout, useSessionSidebarToggleControl } from '@/session/ResidentHomeList';
+import { SessionSidebarToggleButton } from '@/session/SessionSidebarToggleButton';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { getLocales } from 'expo-localization';
@@ -674,6 +676,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const paneLayout = useSessionPaneLayout();
+  const sidebarToggle = useSessionSidebarToggleControl();
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
   const headerHeight = useOptionalHeaderHeight();
@@ -4545,6 +4548,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
   }, []);
 
+  const onKeyboardVoice = useComposerKeyboardVoice({
+    active: () => voiceRecordingActiveRef.current,
+    start: startVoiceRecording,
+    stop: () => { void finishVoiceRecording(); },
+    cancel: cancelVoiceForDeviceSwitch,
+  });
+
   const toggleVoiceRecording = useCallback(() => {
     if (voiceRecordingActiveRef.current || voiceState === 'listening') {
       void finishVoiceRecording();
@@ -7041,7 +7051,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ? composerDock.enabled ? ['top'] : ['top', 'bottom']
           : composerDock.enabled ? ['left', 'right'] : simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="newSession.screen">
       {Platform.OS === 'ios' && paneLayout.persistent ? (
-        <SystemNavigationBack label={t('shared.back')} onPress={handleBack} />
+        <SystemNavigationBack label={t('shared.back')} onPress={handleBack} sidebarToggle={sidebarToggle} />
       ) : Platform.OS === 'ios' ? (
         <>
           <Stack.Screen options={{ headerShown: true, headerBackVisible: false, headerShadowVisible: false, title: '',
@@ -7064,6 +7074,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         <View style={[styles.screen, paneHeader && styles.paneScreen, composerDock.enabled && { paddingHorizontal: composerGeometry.horizontalInset }]}>
           {Platform.OS !== 'ios' || paneHeader || buildLabel ? (
             <View style={[styles.topBar, paneHeader && styles.paneTopBar]}>
+            <View style={styles.topBarLeading}>
             {paneHeader ? (
                 <NativeChromeBackButton
               label={t('shared.back')} onPress={handleBack} testID="newSession.backButton"
@@ -7076,6 +7087,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               testID="newSession.backButton"
             />
               ) : null}
+            {sidebarToggle && !systemBack ? (
+              <SessionSidebarToggleButton
+                collapsed={sidebarToggle.collapsed}
+                onPress={sidebarToggle.onToggle}
+                testID="newSession.sidebarToggle"
+              />
+            ) : null}
+            </View>
             {buildLabel ? (
               <Text numberOfLines={1} style={styles.buildLabel}><Text style={readingSurface}>{buildLabel}</Text></Text>
             ) : null}
@@ -7562,6 +7581,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 voiceState={voiceState}
                 voiceError={voiceError}
                 voiceSpeakerFiltered={voiceSpeakerFiltered}
+                onKeyboardVoice={onKeyboardVoice}
+                keyboardVoiceEnabled={pluginScreenFocused && !!selectedDeviceId && !creating && voiceUiAvailable}
                 voiceUiAvailable={voiceUiAvailable}
                 voiceIsListening={voiceIsListening}
                 voiceIsProcessing={voiceIsProcessing}
@@ -8488,6 +8509,8 @@ interface NewSessionComposerInputProps {
   voiceState: MobileVoiceState;
   voiceError: string | null;
   voiceSpeakerFiltered: boolean;
+  onKeyboardVoice: ReturnType<typeof useComposerKeyboardVoice>;
+  keyboardVoiceEnabled: boolean;
   voiceUiAvailable: boolean;
   voiceIsListening: boolean;
   voiceIsProcessing: boolean;
@@ -8554,6 +8577,8 @@ function NewSessionComposerInput({
   voiceState,
   voiceError,
   voiceSpeakerFiltered,
+  onKeyboardVoice,
+  keyboardVoiceEnabled,
   voiceUiAvailable,
   voiceIsListening,
   voiceIsProcessing,
@@ -8973,6 +8998,8 @@ function NewSessionComposerInput({
         minHeight: COMPOSER_CARD_CHROME_HEIGHT + MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT,
       }]}>
         <ResizableComposerInputRow resize={composerResize}
+          onKeyboardVoice={onKeyboardVoice}
+          keyboardVoiceEnabled={keyboardVoiceEnabled}
           accessibilityLabel={t('session.new.firstMessagePlaceholder')}
           bodyScrollGesture={composerResize.scrollGesture}
           bodyScrollEnabled={!composerResize.dragging}
@@ -9111,6 +9138,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     minHeight: 62,
+  },
+  topBarLeading: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.xs,
   },
   paneScreen: {
     paddingTop: spacing.lg,

@@ -106,12 +106,12 @@ vi.mock('react-i18next', async (importOriginal) => ({
 
 import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
 import { reportPeerPlaybackRange } from '@/device-link/peerPlaybackStart';
-import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
+import { NativeVideoPlayer, type SlowVideoStart } from '@/session/NativeVideoPlayer';
 
 let container: HTMLDivElement;
 let root: Root;
 
-function render(props: { visible: boolean; preview?: { onControlsVisible(value: boolean): void }; url?: string; timing?: MessageImageOpen; autoPlay?: boolean; onError?: (detail: string) => void }) {
+function render(props: { onSlowStart?: (start: SlowVideoStart) => void; visible: boolean; preview?: { onControlsVisible(value: boolean): void }; url?: string; timing?: MessageImageOpen; autoPlay?: boolean; onError?: (detail: string) => void }) {
   act(() => {
     root.render(el(NativeVideoPlayer, {
       timing: props.timing,
@@ -121,6 +121,7 @@ function render(props: { visible: boolean; preview?: { onControlsVisible(value: 
       visible: props.visible,
       autoPlay: props.autoPlay,
       preview: props.preview,
+      onSlowStart: props.onSlowStart,
     }));
   });
   return h.players[h.players.length - 1];
@@ -208,7 +209,7 @@ describe('NativeVideoPlayer', () => {
       if (mode === 'paused') act(() => player.emit('statusChange', { status: 'readyToPlay' }));
       if (mode === 'playing') act(() => player.emit('playingChange', { isPlaying: true }));
       if (mode === 'seek') reportPeerPlaybackRange(url, 600, 699, 1000, 100);
-      act(() => vi.advanceTimersByTime(mode === 'slow' ? 2400 : 500));
+      act(() => vi.advanceTimersByTime(mode === 'slow' ? 4000 : 500));
       reportPeerPlaybackRange(url, 100, 299, 1000, 100);
       reportPeerPlaybackRange(url, 100, 299, 1000, 100);
       expect(player.play).toHaveBeenCalledOnce();
@@ -228,11 +229,107 @@ describe('NativeVideoPlayer', () => {
       reportPeerPlaybackRange(url, 0, 99, 1000, 100);
       if (mode === 'hidden') render({ ...props, visible: false });
       if (mode === 'seek') reportPeerPlaybackRange(url, 600, 699, 1000, 100);
-      act(() => vi.advanceTimersByTime(mode === 'slow' ? 2400 : 500));
+      act(() => vi.advanceTimersByTime(mode === 'slow' ? 4000 : 500));
       reportPeerPlaybackRange(url, 100, 299, 1000, 100);
       expect(player.play).toHaveBeenCalledTimes(mode === 'waiting' ? 1 : 0);
       act(() => player.emit('statusChange', { status: 'readyToPlay' }));
       expect(player.play).toHaveBeenCalledTimes(mode === 'hidden' ? 0 : 1);
+    },
+  );
+
+  const MB = 1024 * 1024;
+  const PREFIX = 128 * 1024;
+  function openStream(size: number, seconds: number, props: Partial<Parameters<typeof render>[0]>) {
+    const url = 'http://127.0.0.1:5678/' + 'q'.repeat(43);
+    const player = render({ url, visible: true, ...props });
+    player.duration = seconds;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    h.frame();
+    reportPeerPlaybackRange(url, 0, PREFIX - 1, size, PREFIX);
+    let at = 0, received = PREFIX;
+    return { player, deliver(seconds: number, megabytes: number) {
+      act(() => vi.advanceTimersByTime(seconds * 1000 - at));
+      at = seconds * 1000;
+      const end = Math.min(size, megabytes * MB);
+      if (end > received) reportPeerPlaybackRange(url, received, end - 1, size, PREFIX);
+      received = Math.max(received, end);
+    } };
+  }
+  const risingLine = [[3.6, 1.1], [6.5, 2.1], [8.6, 3.1], [10.2, 4.1], [11.5, 5.1], [12.6, 6.1]] as const;
+
+  it.each(['message', 'fullscreen'])('starts as soon as the rising speed can finish the rest in time (%s)', mode => {
+    const { player, deliver } = openStream(23.6 * MB, 26, mode === 'message' ? { autoPlay: true } : { preview: { onControlsVisible: vi.fn() } });
+    const options = vi.fn();
+    Object.defineProperty(player, 'bufferOptions', { set: options });
+    if (mode === 'fullscreen') act(() => container.querySelector<HTMLElement>('[aria-label="message.richAnswer.playVideo"]')!.click());
+    for (const [seconds, megabytes] of risingLine.slice(0, 3)) deliver(seconds, megabytes);
+    expect(options).not.toHaveBeenCalled();
+    for (const [seconds, megabytes] of risingLine.slice(3)) deliver(seconds, megabytes);
+    expect(options.mock.calls.map(([value]) => value.waitsToMinimizeStalling)).toEqual([false, true]);
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
+  it('never starts the full-screen video before the person presses play', () => {
+    const { player, deliver } = openStream(23.6 * MB, 26, { preview: { onControlsVisible: vi.fn() } });
+    const options = vi.fn();
+    Object.defineProperty(player, 'bufferOptions', { set: options });
+    for (const [seconds, megabytes] of risingLine) deliver(seconds, megabytes);
+    expect(options).not.toHaveBeenCalled();
+    act(() => container.querySelector<HTMLElement>('[aria-label="message.richAnswer.playVideo"]')!.click());
+    expect(player.play).toHaveBeenCalledOnce();
+    expect(options).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks once for a smaller video when the original would keep the person waiting, until playback begins', () => {
+    const slow = vi.fn();
+    const { player, deliver } = openStream(23.6 * MB, 26, { autoPlay: true, onSlowStart: slow });
+    deliver(2, 0.4);
+    expect(slow).not.toHaveBeenCalled();
+    for (const second of [4, 6, 8]) deliver(second, second / 5);
+    expect(slow).toHaveBeenCalledOnce();
+    const start: SlowVideoStart = slow.mock.calls[0][0];
+    expect(start.playRequested()).toBe(true);
+    expect(start.needed()).toBe(true);
+    player.playing = true;
+    expect(start.needed()).toBe(false);
+  });
+
+  it('recognizes a line that needs far longer than converting would even when blocks arrive four at a time', () => {
+    const slow = vi.fn();
+    const { deliver } = openStream(23.6 * MB, 26, { autoPlay: true, onSlowStart: slow });
+    for (const [seconds, megabytes] of [[2.1, 1.125], [4.2, 2.125], [6.3, 3.125], [8.4, 4.125], [10.5, 5.125]]) deliver(seconds, megabytes);
+    expect(slow).toHaveBeenCalledOnce();
+    expect(slow.mock.calls[0][0].needed()).toBe(true);
+  });
+
+  it('keeps the original when the line has caught up by the time a smaller video is ready', () => {
+    const slow = vi.fn();
+    const { deliver } = openStream(23.6 * MB, 26, { preview: { onControlsVisible: vi.fn() }, onSlowStart: slow });
+    for (const [seconds, megabytes] of risingLine.slice(0, 4)) deliver(seconds, megabytes);
+    expect(slow).toHaveBeenCalledOnce();
+    expect(slow.mock.calls[0][0].needed()).toBe(false);
+    expect(slow.mock.calls[0][0].playRequested()).toBe(false);
+  });
+
+  it('does not count background time toward the slow-line check while previewing in full screen', () => {
+    const slow = vi.fn();
+    openStream(23.6 * MB, 26, { preview: { onControlsVisible: vi.fn() }, onSlowStart: slow });
+    h.appState = 'inactive';
+    h.lifecycle.forEach(listener => listener('inactive'));
+    act(() => vi.advanceTimersByTime(60000));
+    h.appState = 'active';
+    h.lifecycle.forEach(listener => listener('active'));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(slow).not.toHaveBeenCalled();
+  });
+
+  it.each([['steady line', 23.6, 26, 1.1], ['small file', 3, 26, 0.02], ['long film', 100, 600, 0.05], ['light video', 5, 60, 0.2]] as const)(
+    'does not ask the computer for a smaller video needlessly (%s)', (_name, size, seconds, speed) => {
+      const slow = vi.fn();
+      const { deliver } = openStream(size * MB, seconds, { autoPlay: true, onSlowStart: slow });
+      for (let second = 1; second <= 10; second++) deliver(second, second * speed);
+      expect(slow).not.toHaveBeenCalled();
     },
   );
 

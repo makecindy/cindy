@@ -26,6 +26,7 @@ interface MarkdownMermaidBlockProps {
   streaming?: boolean;
   fullscreen?: boolean;
   fullscreenFallback?: ReactNode;
+  fullscreenMenu?: ReactNode;
   onClose?: () => void;
 }
 
@@ -94,6 +95,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
   streaming = false,
   fullscreen = false,
   fullscreenFallback,
+  fullscreenMenu,
   onClose,
 }: MarkdownMermaidBlockProps) {
   const { t } = useTranslation();
@@ -219,6 +221,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
         <MermaidLightbox
           svg={svg}
           source={raw}
+          menu={fullscreenMenu}
           onClose={onClose ?? (() => {})}
           onAnnotate={canAnnotate ? openAnnotate : undefined}
         />

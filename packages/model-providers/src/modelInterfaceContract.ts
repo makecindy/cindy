@@ -91,7 +91,7 @@ export function withoutRecommendedAgents(registry: ModelRegistry): ModelRegistry
 
 export function projectRegistryV5(registry: ModelRegistry): ModelRegistry {
   if (registry.schemaVersion < 6) return registry;
-  const { interfaceProfiles: _profiles, recommendedAgents: _recommended, ...legacy } = registry;
+  const { interfaceProfiles: _profiles, recommendedAgents: _recommended, modelIdentity: _identity, ...legacy } = registry;
   return { ...legacy, schemaVersion: 5, models: registry.models.map(({ nativeApis: _apis, ...entry }) => ({
     ...entry, routes: entry.routes.map(({ interfaces: _interfaces, preferredInterfaces: _preferred, ...route }) => route),
   })) };

@@ -1,4 +1,7 @@
-import { parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
+import {
+  foldConversationSearchCase,
+  parseConversationSearchQuery,
+} from '@cindy/maker-shared/conversation-search';
 
 import { extractCompoundSearchTokens } from '../../../../shared/conversationSearch';
 
@@ -16,13 +19,13 @@ function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16:
   const foldOffsetToOrig16: number[] = [];
   let orig16 = 0;
   for (const ch of text) {
-    const foldedLen = ch.toLowerCase().length;
+    const foldedLen = foldConversationSearchCase(ch).length;
     for (let k = 0; k < foldedLen; k += 1) {
       foldOffsetToOrig16.push(orig16);
     }
     orig16 += ch.length;
   }
-  return { lowerText: text.toLowerCase(), foldOffsetToOrig16 };
+  return { lowerText: foldConversationSearchCase(text), foldOffsetToOrig16 };
 }
 
 function rangesOverlap(a: KeywordRange, b: KeywordRange): boolean {
@@ -51,7 +54,7 @@ export function keywordRanges(text: string, query: string, maxMergedRanges?: num
   const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
   const ranges: KeywordRange[] = [];
   for (const token of tokens) {
-    const lowerToken = token.toLowerCase();
+    const lowerToken = foldConversationSearchCase(token);
     if (!lowerToken) continue;
     let index = lowerText.indexOf(lowerToken);
     while (index >= 0) {
