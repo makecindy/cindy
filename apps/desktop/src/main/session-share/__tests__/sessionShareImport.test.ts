@@ -1512,7 +1512,9 @@ describe('sessionShareImport', () => {
 
     const expectedSessionFile = path.join(piSessionsRoot, `${sharedId(PI_SID)}.jsonl`);
     expect(result.fidelity).toBe('full');
-    expect(await fsp.readFile(expectedSessionFile, 'utf8')).toBe(`${JSON.stringify(PI_HEADER)}\n`);
+    expect(await fsp.readFile(expectedSessionFile, 'utf8')).toBe(
+      `${JSON.stringify({ ...PI_HEADER, id: sharedId(PI_SID), cwd: newWorkdir })}\n`,
+    );
     const txArgs = dbMock.txCalls[0].args as {
       session: Record<string, unknown>;
       messages: Array<{ agentMeta: string | null }>;
