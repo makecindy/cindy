@@ -169,6 +169,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     });
     const log = { info: vi.fn(), warn: vi.fn() };
     const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
+      readPendingSelection: () => undefined,
       maker: maker as never,
       runtimePluginControl,
       readSessionRuntimeProfiles,
@@ -261,6 +262,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
       });
       const log = { info: vi.fn(), warn: vi.fn() };
       const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
+        readPendingSelection: () => undefined,
         maker: { getSession: vi.fn(() => undefined) } as never,
         runtimePluginControl,
         readSessionRuntimeProfiles: vi.fn(async () => null),
@@ -422,6 +424,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     });
     const log = { info: vi.fn(), warn: vi.fn() };
     const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
+      readPendingSelection: () => undefined,
       maker: { getSession: vi.fn(() => undefined) } as never,
       runtimePluginControl,
       readSessionRuntimeProfiles: vi.fn(async () => ({
@@ -607,6 +610,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     };
     const log = { info: vi.fn(), warn: vi.fn() };
     const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
+      readPendingSelection: () => undefined,
       maker: { getSession: vi.fn(() => undefined) } as never,
       runtimePluginControl,
       readSessionRuntimeProfiles: vi.fn(async () => ({
@@ -642,6 +646,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     });
     const log = { info: vi.fn(), warn: vi.fn() };
     const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
+      readPendingSelection: () => undefined,
       maker: { getSession: vi.fn(() => undefined) } as never,
       runtimePluginControl,
       readSessionRuntimeProfiles: vi.fn(async () => {
@@ -726,6 +731,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     });
     const log = { info: vi.fn(), warn: vi.fn() };
     const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
+      readPendingSelection: () => undefined,
       maker: maker as never,
       runtimePluginControl,
       readSessionRuntimeProfiles,
@@ -854,6 +860,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     });
     const log = { info: vi.fn(), warn: vi.fn() };
     const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
+      readPendingSelection: () => undefined,
       maker: { getSession: vi.fn(() => undefined) } as never,
       runtimePluginControl: baseControl,
       readSessionRuntimeProfiles: vi.fn(ccProfiles),
@@ -903,6 +910,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     });
 
     const failingTurn = createPrepareTaskRuntimePluginTurn({
+      readPendingSelection: () => undefined,
       maker: { getSession: vi.fn(() => undefined) } as never,
       runtimePluginControl: {
         ...baseControl,
@@ -1152,6 +1160,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     let markE2eStarted!: () => void;
     const e2eStarted = new Promise<void>(resolve => { markE2eStarted = resolve; });
     const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
+      readPendingSelection: () => undefined,
       maker: { getSession: vi.fn(() => liveSession) } as never,
       runtimePluginControl,
       readSessionRuntimeProfiles: vi.fn(async () => null),
