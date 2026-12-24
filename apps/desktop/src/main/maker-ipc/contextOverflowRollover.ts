@@ -46,7 +46,7 @@ import {
 import { buildVoiceDictationInputNote, readMessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
-import { isClaudeInvalidImageError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
+import { isAcpInlineMediaLimit, isClaudeInvalidImageError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import { isInputItemLimitRejection, isRequestBodyTooLargeErrorMessage, isRequestBodyTooLargeRejection } from '@cindy/maker-shared/context-overflow-error';
 import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
@@ -190,6 +190,14 @@ export function readPiRequestBodyRejectionError(
     createdAt: latest.createdAt,
     ...(latest.rowid !== undefined ? { rowid: latest.rowid } : {}),
   };
+}
+
+function acpMediaFailureId(messages: OverflowSourceMessage[]): string | undefined {
+  const last = messages.at(-1);
+  if (last?.role !== 'error') return;
+  const data = errorContentToData(last.content) as { message?: unknown; reason?: unknown; diagnosticOnly?: unknown } | null;
+  if (!data?.diagnosticOnly && isAcpInlineMediaLimit(data?.message, data?.reason)) return last.clientId;
+}
 }
 
 export function shouldRebuildPiNativeSession(data: unknown): boolean {
@@ -669,6 +677,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     freshInputClientId?: string,
     userInitiatedRecovery?: boolean,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
+    continueAfterError?: boolean,
   ): Promise<boolean>;
   prepareNativeSessionRecovery(
     sessionId: string,
@@ -1201,6 +1210,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     freshInputClientId?: string,
     userInitiatedRecovery = false,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
+    continueAfterError = false,
   ): Promise<boolean> => {
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
@@ -1261,6 +1271,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const window = effectiveContextWindow(sessionRow.model, reportedWindow, verified);
     const pressure = sessionRow.agentKind !== 'codex' && shouldRebuildForContextPressure(usedTokens, window);
     const compactFailed = liveUsage?.needsRollover === true;
+    const mediaFailureId = continueAfterError && pluginEngine && sessionRow.source === 'desktop' &&
+      !sessionRow.agentDeviceId && sessionRow.sdkSessionId && !deps.hasExternalRecoveryOwner?.(sessionId)
+      ? acpMediaFailureId(source) : undefined;
     const piBodySourceAllowed =
       (sessionRow.source === 'desktop' && !!freshInputClientId) ||
       (botChat && (userInitiatedRecovery || !!freshInputClientId));
@@ -1281,7 +1294,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       : undefined;
     const action = decideCindyCompression({
       local: true,
-      bytes: claudeInvalidImage || piByteRecoveryFailed || historyHealth === 'oversized' || (oversized && historyHealth !== 'healthy') ? 'violated' : 'unknown',
+      bytes: mediaFailureId || claudeInvalidImage || piByteRecoveryFailed || historyHealth === 'oversized' || (oversized && historyHealth !== 'healthy') ? 'violated' : 'unknown',
       tokens: tokenViolated ? 'violated' : 'unknown',
     });
     if (action !== 'rebuild' && !forcedHandoff) return false;
@@ -1312,17 +1325,20 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       });
       return true;
     }
-    const rebuildReason: ContextRebuildReason = forcedHandoff || claudeInvalidImage ? 'native-session-recovery' : isPiPromptRpcTimeoutError(lastError)
+    const rebuildReason: ContextRebuildReason = forcedHandoff || claudeInvalidImage || mediaFailureId ? 'native-session-recovery' : isPiPromptRpcTimeoutError(lastError)
       ? 'pi-prompt-timeout'
       : 'context-overflow';
     const pendingOutbound =
-      lastUserIndex >= 0 &&
+      !mediaFailureId && lastUserIndex >= 0 &&
       (!(piBodyRejected || claudeInvalidImage) || lastUser?.clientId === freshInputClientId) &&
       source.slice(lastUserIndex + 1).every((message) => message.role === 'error');
     const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
     const page = await readReplay(sessionId, source);
     const replaySource = page.messages;
     if (lastUser && replaySource.some(message => message.historyOnly && message.clientId === lastUser?.clientId)) return false;
+    if (mediaFailureId && (acpMediaFailureId(replaySource) !== mediaFailureId || deps.hasExternalRecoveryOwner?.(sessionId))) {
+      return false;
+    }
     const pendingIndex = pendingOutbound
       ? replaySource.findIndex((message) => message.clientId === lastUser?.clientId)
       : -1;
@@ -1357,6 +1373,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     signal.throwIfAborted();
     await deps.commitRebuild(sessionId, handoff, {
       reason: rebuildReason,
+      ...(mediaFailureId ? { expectedSdkSessionId: sessionRow.sdkSessionId! } : {}),
       handoffCoverage,
       sourceUserClientId: lastUser?.clientId ?? null,
       sourceAgentKind: normalizeOverflowDbAgentKind(sessionRow.agentKind),
@@ -1555,6 +1572,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       freshInputClientId?: string,
       userInitiatedRecovery = false,
       afterCommitBeforeOnRebuilt?: () => Promise<void>,
+      continueAfterError = false,
     ): Promise<boolean> {
       if (inFlight.has(sessionId)) {
         if (deps.needsSharedAccountIndexRebuild) {
@@ -1570,7 +1588,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       try {
         return await deps.withCloseSuppressed(
           sessionId,
-          () => runPrepare(sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt),
+          () => runPrepare(sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, continueAfterError),
         );
       } catch (error) {
         deps.log.warn('unhealthy native session prepare failed', {

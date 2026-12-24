@@ -393,8 +393,12 @@ export function ErrorBanner({
     !isProviderSafetyRefusal && isStreamInterruptedErrorMessage(error, errorReason);
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(error) : null;
   const errorReasonI18nKey = resolveErrorReasonI18nKey(errorReason, error);
-  const piRetryHistoryKey =
-    errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
+  const mediaLimit = errorReasonI18nKey === 'chat.errorBanner.acpInlineMediaLimit';
+  const continueWithText = mediaLimit && agentKind === 'acp' && isLocalAuthSession && sessionSource === 'desktop'
+    && !window.electronAPI?.hostClientMode && !isRecoverable && !inputNotDispatched && !queuedSendRecovery && !!onContinueAfterError;
+  const historyErrorKey =
+    mediaLimit
+    || errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
     || errorReasonI18nKey === 'chat.errorBanner.piRetryContextUnavailable'
     || errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || errorReasonI18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
@@ -489,7 +493,8 @@ export function ErrorBanner({
     providerId: errorSourceProviderId?.trim() || providerId?.trim() || null,
   });
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
-  const hideRetryBase = isAttachmentSourceUnavailable || turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
+  const blockMediaRetry = mediaLimit && (!agentKind || agentKind === 'acp') && !continueWithText;
+  const hideRetryBase = blockMediaRetry || isAttachmentSourceUnavailable || turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
     remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
     isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
     isRemoteResumeRejected ||
@@ -506,8 +511,8 @@ export function ErrorBanner({
   const isSessionOwnerRefused = isClaudeSessionOwnerRefusedError(error, errorReason);
   const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch || errorReason === REQUEST_BUDGET_EXCEEDED_REASON
     || (isSessionOwnerRefused && Boolean(providerGroupSwitch ?? modelGroupSwitch));
-  const safeRetryText = !hideRetry && retryText ? retryText : null;
-  const switchRetryText = !hideRetryBase && retryText ? retryText : null;
+  const safeRetryText = !continueWithText && !hideRetry && retryText ? retryText : null;
+  const switchRetryText = !continueWithText && !hideRetryBase && retryText ? retryText : null;
   const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;
   let showQueuedSendRecovery = canRetryQueueHead && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE'
     && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
@@ -550,6 +555,8 @@ export function ErrorBanner({
       setRetrying(false);
     }
   };
+  const continueLabel = continueWithText ? t('chat.errorBanner.continueWithText')
+    : isReconnectStalled ? t('chat.errorBanner.silentStopContinueTitle') : undefined;
   const handleRetry = (capturedRecoveryClientId?: string | null) =>
     executeRetry(safeRetryText, retryAction, capturedRecoveryClientId);
   const recoverySwitch = providerGroupSwitch ?? modelGroupSwitch;
@@ -664,8 +671,8 @@ export function ErrorBanner({
     displayError = localizeSafetyRefusal(t, error, externalProviderName);
     explain = buildChatErrorExplain('providerSafetyRefusal', t, { providerName: externalProviderName });
     hasSpecialGuidance = false;
-  } else if (piRetryHistoryKey) {
-    displayError = t(piRetryHistoryKey);
+  } else if (historyErrorKey) {
+    displayError = t(historyErrorKey);
     hasSpecialGuidance = false;
   } else if (geminiLimit !== null) {
     displayError = t(errorReason === 'gemini-input-retry-exhausted' ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
@@ -1319,10 +1326,10 @@ export function ErrorBanner({
               disabled={forkStripEncryptedRunning || switchingRecoverySource}
               loading={retrying}
               onClick={() => void handleRetry()}
-              title={t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}
+              title={continueLabel ?? t('chat.errorBanner.retryTitle')}
             >
-              {isReconnectStalled ? <Play size={12} /> : <RotateCcw size={12} />}
-              {t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retry')}
+              {continueLabel ? <Play size={12} /> : <RotateCcw size={12} />}
+              {continueLabel ?? t('chat.errorBanner.retry')}
             </Button>
           )}
           {isSessionOwnerRefused && onContinueInCopy && (
