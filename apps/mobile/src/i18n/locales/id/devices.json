@@ -1045,6 +1045,13 @@
     "child": {
       "openA11y": "Buka tugas otomasi {{title}}"
     },
+    "earlierTasks": {
+      "load": "Muat tugas sebelumnya",
+      "loading": "Memuat tugas sebelumnya…",
+      "retry": "Gagal memuat tugas. Ketuk untuk mencoba lagi",
+      "update": "Jika perlu memuat tugas sebelumnya, perbarui Cindy di komputer.",
+      "moreOnDevice": "Masih ada tugas yang lebih lama di komputer ini"
+    },
     "viewAllRuns": "Lihat semua {{count}} operasi"
   },
   "companions": {
