@@ -20,6 +20,15 @@
     "unavailable": "Impossible d’ouvrir l’assistant",
     "manual": "Vérifiez qu’un terminal est disponible et qu’un administrateur a installé la même version du service en arrière-plan de Cindy dans /opt/cindy-host. Vous pouvez aussi exécuter {{command}} dans le dossier d’installation vérifié."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Pas encore disponible en mode service d’arrière-plan : exécution sur un autre ordinateur",
+      "share": "Pas encore disponible en mode service d’arrière-plan : modèles partagés",
+      "shareCrossRegion": "Pas encore disponible en mode service d’arrière-plan : modèles partagés d’une autre région",
+      "ssh": "Pas encore disponible en mode service d’arrière-plan : projets distants SSH"
+    },
+    "providerGroup": "Pas encore disponible en mode service d’arrière-plan : groupes d’ordinateurs"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Connexion au service Cindy de cet ordinateur établie",
     "SERVICE_HISTORY": "Le bureau et les appareils distants partagent les mêmes tâches. Les tâches de fond continuent après la fermeture de l’application. Votre ancien historique reste à part. Pour le consulter, désactivez le service au démarrage et rouvrez Cindy.",

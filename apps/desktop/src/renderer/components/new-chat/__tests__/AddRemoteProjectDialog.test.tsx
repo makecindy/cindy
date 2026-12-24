@@ -543,3 +543,25 @@ describe('attached SSH links listed above the current directory', () => {
       expect(props.onProjectAdded).not.toHaveBeenCalled();
     });
 });
+
+describe('SSH hosts in background service mode', () => {
+  it('keeps the SSH host listed but greyed out with the reason, and still offers other computers', async () => {
+    stubReadySshHost();
+    mocks.devices = [{ deviceId: 'desk-2', name: 'Studio Mac' }];
+    const onProjectAdded = vi.fn();
+    render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} sshUnavailableReason="hostClient.remoteTarget.ssh" onProjectAdded={onProjectAdded} />);
+    const ssh = await screen.findByRole('option', { name: /audit/ }) as HTMLOptionElement;
+    expect(ssh.disabled).toBe(true);
+    expect(ssh.textContent).toContain('hostClient.remoteTarget.ssh');
+    expect(screen.getAllByText('hostClient.remoteTarget.ssh').length).toBeGreaterThan(0);
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('device:desk-2'));
+  });
+
+  it('leaves SSH selectable when no reason is given', async () => {
+    stubReadySshHost();
+    render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={vi.fn()} />);
+    const ssh = await screen.findByRole('option', { name: /audit/ }) as HTMLOptionElement;
+    expect(ssh.disabled).toBe(false);
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('ssh:audit'));
+  });
+});

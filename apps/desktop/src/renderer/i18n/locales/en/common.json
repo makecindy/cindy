@@ -20,6 +20,15 @@
     "unavailable": "Couldn’t open the setup assistant",
     "manual": "Check that an administrator installed the same version of the Cindy background service in /opt/cindy-host and a terminal is available. You can also run {{command}} from the verified installation folder."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Not available yet in background service mode: running on another computer",
+      "share": "Not available yet in background service mode: shared models",
+      "shareCrossRegion": "Not available yet in background service mode: shared models from another region",
+      "ssh": "Not available yet in background service mode: SSH remote projects"
+    },
+    "providerGroup": "Not available yet in background service mode: computer groups"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Connected to the Cindy service on this computer",
     "SERVICE_HISTORY": "Desktop and remote devices now share the same sessions. Work continues in the background when you quit Desktop. Your previous desktop history is stored separately. To see it, disable the boot service and reopen Cindy.",

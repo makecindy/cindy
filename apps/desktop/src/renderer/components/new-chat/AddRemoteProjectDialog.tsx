@@ -68,6 +68,7 @@ interface Props {
   confirmText?: string;
   errorText?: string;
   agentVendor?: MakerVendor;
+  sshUnavailableReason?: string | null;
   onProjectAdded: (target: RemoteProjectTarget) => void | Promise<void>;
 }
 
@@ -83,6 +84,7 @@ export function AddRemoteProjectDialog({
   confirmText,
   errorText,
   agentVendor,
+  sshUnavailableReason,
   onProjectAdded,
 }: Props) {
   const { t } = useTranslation();
@@ -94,7 +96,7 @@ export function AddRemoteProjectDialog({
   const { sessions } = useCCSessions();
 
   const excludeSsh = false;
-  const targets = useMemo<RemoteTarget[]>(() => {
+  const listedTargets = useMemo<RemoteTarget[]>(() => {
     const ssh: RemoteTarget[] = excludeSsh
       ? []
       : sshHosts.map((h) => {
@@ -121,10 +123,14 @@ export function AddRemoteProjectDialog({
       : [...ssh, ...dev];
   }, [excludeSsh, sshHosts, devices, fixedDeviceId]);
 
-  const sshTargets = useMemo(() => targets.filter((tg) => tg.kind === 'ssh'), [targets]);
-  const deviceTargets = useMemo(() => targets.filter((tg) => tg.kind === 'device'), [targets]);
+  const sshTargets = useMemo(() => listedTargets.filter((tg) => tg.kind === 'ssh'), [listedTargets]);
+  const deviceTargets = useMemo(() => listedTargets.filter((tg) => tg.kind === 'device'), [listedTargets]);
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const targets = useMemo(
+    () => sshUnavailableReason ? listedTargets.filter((tg) => tg.kind !== 'ssh') : listedTargets,
+    [listedTargets, sshUnavailableReason],
+  );
   const selectedTarget = useMemo(
     () => targets.find((tg) => tg.key === selectedKey) ?? null,
     [targets, selectedKey],
@@ -437,7 +443,7 @@ export function AddRemoteProjectDialog({
   }, [selectedTarget, adapter, path, pathWasTyped, selectPath, confirm, onProjectAdded, onOpenChange, t, errorText, existingOnly,
     choosingRoot, existingProjects, authorizedRoot, listedSymlinks, mode, refreshList, resetRoot]);
 
-  const noTargets = targets.length === 0;
+  const noTargets = listedTargets.length === 0;
   const emptyIsPiSshFiltered = false;
 
   return (
@@ -525,8 +531,8 @@ export function AddRemoteProjectDialog({
                     {sshTargets.length > 0 && (
                       <optgroup label={t('newChat.addRemoteProject.sourceGroupSsh')}>
                         {sshTargets.map((tg) => (
-                          <option key={tg.key} value={tg.key}>
-                            {tg.label}
+                          <option key={tg.key} value={tg.key} disabled={!!sshUnavailableReason}>
+                            {sshUnavailableReason ? `${tg.label} · ${sshUnavailableReason}` : tg.label}
                           </option>
                         ))}
                       </optgroup>
@@ -541,6 +547,11 @@ export function AddRemoteProjectDialog({
                       </optgroup>
                     )}
                   </select>
+                  {sshUnavailableReason && sshTargets.length > 0 && (
+                    <span className="text-12" style={{ color: 'var(--text-secondary)' }}>
+                      {sshUnavailableReason}
+                    </span>
+                  )}
                   {selectedKey === null && requestedDeviceUnavailable && (
                     <span className="text-12" style={{ color: 'var(--text-secondary)' }}>
                       {t('newChat.addRemoteProject.requestedDeviceUnavailable')}

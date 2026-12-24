@@ -43,6 +43,7 @@ import {
 import { createAgentDeviceRuntimeSelection } from '../../../desktop/src/main/maker-ipc/agentDeviceRuntimeSelection.js';
 import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { isScheduledDeviceAgentTask } from './send-preflight.js';
+import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
 import { storedSessionOptions } from './input-queue.mjs';
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
 import {
@@ -637,7 +638,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
   }), sessionId, patch, options);
   function readUsableAgentDeviceCatalog(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
-    if (!deps.agentLocation) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
+    if (!deps.agentLocation) throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId: deviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
     return deps.agentLocation.readRuntimeCatalog(deviceId, agent, model, providerId, true);
   }
   async function assertAgentDeviceRouteUsable(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
@@ -697,7 +698,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     applyAgentDeviceRuntimeSelection: (input) => {
       const { agentDeviceId } = input.runtimeStatus;
       if (!agentDeviceId || !isScheduledDeviceAgentTask(input.runtimeStatus) || !deps.agentLocation)
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
+        throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
       const assertAccess = deps.agentLocation.captureAccess(agentDeviceId);
       return applyAgentDeviceRuntimeSelection({
         ...input,
@@ -730,7 +731,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getDesktopProviderService: providerService,
     resolveConfiguredContextWindow: deps.resolveConfiguredContextWindow,
     readStoredSessionContextWindowBudget: deps.readStoredSessionContextWindowBudget,
-    listSshCodexProviders: async () => throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution'),
+    listSshCodexProviders: async () => throwRemoteTargetUnavailable('ssh', REMOTE_EXECUTION_UNSUPPORTED),
     getCodexProxyAuthInjectionState: () => deps.codexProxyAuthInjectionState(),
     recordSessionContextSnapshot: recordHostContextSnapshot,
   });

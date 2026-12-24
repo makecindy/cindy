@@ -20,6 +20,15 @@
     "unavailable": "无法打开设置助手",
     "manual": "请确认本机有可用终端，且管理员已将同版本的 Cindy 后台服务安装在 /opt/cindy-host。也可以在已核验的安装目录中运行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "后台服务模式下暂不支持在其他电脑上运行",
+      "share": "后台服务模式下暂不支持使用共享模型",
+      "shareCrossRegion": "后台服务模式下暂不支持使用跨区共享模型",
+      "ssh": "后台服务模式下暂不支持 SSH 远程项目"
+    },
+    "providerGroup": "后台服务模式下暂不支持使用电脑组"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已连接本机的 Cindy 后台服务",
     "SERVICE_HISTORY": "桌面和远程设备现在使用同一批任务。退出桌面后，后台任务会继续运行。原桌面历史已单独保留，停用开机服务并重新打开 Cindy 即可查看。",
