@@ -1,3 +1,4 @@
+import { engineRoot } from './managed-root.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -13,7 +14,7 @@ export { codexPackagePathPrepends } from './codexPackagePathPrepends.js';
 
 export function ensureCodexCliLauncher(
   binaryPath: string,
-  { isPackaged = app.isPackaged, platform = process.platform, userDataPath = app.getPath('userData') } = {},
+  { isPackaged = app.isPackaged, platform = process.platform, userDataPath = engineRoot() } = {},
 ): void {
   if (!isPackaged || platform === 'win32') return;
   let tempPath: string | undefined;

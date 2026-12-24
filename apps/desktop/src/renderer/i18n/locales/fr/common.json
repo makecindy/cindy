@@ -3592,6 +3592,9 @@
       "storage": {
         "dialogueDirectoryTitle": "Espace de travail des conversations",
         "dialogueDirectoryDescription": "Pour les nouvelles tâches uniquement. Les fichiers existants restent à leur emplacement.",
+        "engineRoot": "Dossier de téléchargement de Claude Code et Codex",
+        "engineRootHint": "Les modifications prennent effet au redémarrage. Les fichiers existants restent en place.",
+        "engineRootError": "Dossier indisponible. Choisissez un dossier vide accessible en écriture.",
         "projectsRootTitle": "Emplacement des nouveaux projets",
         "projectsRootInferred": "Suggéré",
         "projectsRootDefault": "Par défaut",

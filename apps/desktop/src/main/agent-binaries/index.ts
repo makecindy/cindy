@@ -1,3 +1,4 @@
+import { engineRoot } from './managed-root.js';
 import { createPiKernelManager, type PiKernelManager } from './pi-kernel-manager.js';
 
 import path from 'node:path';
@@ -335,7 +336,7 @@ function resolveManagedVersionDir(
   binaryPath: string,
 ): { installRoot: string; versionDir: string } | null {
   const cfg = CONFIG[kind];
-  const installRoot = path.resolve(app.getPath('userData'), cfg.installSubdir);
+  const installRoot = path.resolve(engineRoot(kind), cfg.installSubdir);
   const resolvedBinary = path.resolve(binaryPath);
   const relative = path.relative(installRoot, resolvedBinary);
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
@@ -386,7 +387,7 @@ export function getCachedBinaryStatus(kind: AgentBinaryKind): CachedBinaryStatus
   const status = readCachedBinaryStatus({
     kind,
     isPackaged: app.isPackaged,
-    userDataDir: app.getPath('userData'),
+    userDataDir: engineRoot(kind),
     devCandidates: devPath ? [devPath] : [],
     cachedPath: cachedReadyPath,
     extraCandidate: kind === 'pi'

@@ -1,8 +1,8 @@
+import { engineRoot } from './managed-root.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createGunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
-import { app } from 'electron';
 import { extract as extractTar } from 'tar';
 
 import {
@@ -29,7 +29,7 @@ import {
 } from '../manifestService.js';
 
 function getInstallRoot(installSubdir: string): string {
-  const dir = path.join(app.getPath('userData'), installSubdir);
+  const dir = path.join(engineRoot(installSubdir), installSubdir);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }

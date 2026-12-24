@@ -374,6 +374,50 @@ function AgentVersionRow({
   );
 }
 
+function EngineRootRow() {
+  const { t } = useTranslation();
+  const [root, setRoot] = useState('');
+  const [busy, setBusy] = useState(true);
+  const api = window.electronAPI.engineRoot;
+  useEffect(() => {
+    let disposed = false;
+    void api.get().then(value => {
+      if (!disposed) setRoot(value);
+    }).catch(() => {
+      if (!disposed) toast.error(t('settings.about.storage.engineRootError'));
+    }).finally(() => { if (!disposed) setBusy(false); });
+    return () => { disposed = true; };
+  }, [api, t]);
+
+  async function change(action: 'choose' | 'reset') {
+    setBusy(true);
+    try {
+      setRoot(await api[action]());
+    } catch {
+      toast.error(t('settings.about.storage.engineRootError'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsBlock className="p-0">
+      <SettingsRow wrap title={t('settings.about.storage.engineRoot')}
+        hint={<><span className="[overflow-wrap:anywhere]">{root || t('settings.about.storage.projectsRootDefault')}</span>
+          <br />{t('settings.about.storage.engineRootHint')}</>}
+        trailing={<div className="flex flex-wrap gap-2">
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void change('choose')}>
+            {t('settings.about.storage.projectsRootChoose')}
+          </Button>
+          {root && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void change('reset')}>
+            {t('settings.about.storage.projectsRootDefault')}
+          </Button>}
+        </div>}
+      />
+    </SettingsBlock>
+  );
+}
+
 export function AboutSection() {
   const { t } = useTranslation();
 
@@ -386,6 +430,7 @@ export function AboutSection() {
         )}
         <AutoUpdateToggleRow showScheduledRelaunch />
         <AnalyticsToggleRow />
+        {!window.electronAPI.hostClientMode && window.electronAPI.engineRoot && <EngineRootRow />}
         <AgentVersionsRows />
         <DebugLogToggleRow />
         <SettingsBlock id={aboutSettings.logsDirLabel.targetId} className="p-0">

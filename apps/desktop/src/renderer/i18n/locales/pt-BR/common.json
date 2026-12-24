@@ -3592,6 +3592,9 @@
       "storage": {
         "dialogueDirectoryTitle": "Espaço de trabalho da conversa",
         "dialogueDirectoryDescription": "Apenas para novas tarefas. Os arquivos existentes permanecem onde estão.",
+        "engineRoot": "Pasta de download do Claude Code e do Codex",
+        "engineRootHint": "As alterações entram em vigor após reiniciar. Os arquivos existentes não são movidos.",
+        "engineRootError": "Não é possível usar esta pasta. Escolha uma pasta vazia com permissão de gravação.",
         "projectsRootTitle": "Local de novos projetos",
         "projectsRootInferred": "Sugerido",
         "projectsRootDefault": "Padrão",

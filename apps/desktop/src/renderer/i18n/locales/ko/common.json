@@ -3506,6 +3506,9 @@
       "storage": {
         "dialogueDirectoryTitle": "대화 작업 공간",
         "dialogueDirectoryDescription": "새 작업에만 적용됩니다. 기존 파일은 원래 위치에 유지됩니다.",
+        "engineRoot": "Claude Code 및 Codex 다운로드 폴더",
+        "engineRootHint": "다시 시작하면 적용됩니다. 기존 파일은 이동하지 않습니다.",
+        "engineRootError": "이 폴더를 사용할 수 없습니다. 쓰기 가능한 빈 폴더를 선택하세요.",
         "projectsRootTitle": "새 프로젝트 저장 위치",
         "projectsRootInferred": "추천",
         "projectsRootDefault": "기본",
