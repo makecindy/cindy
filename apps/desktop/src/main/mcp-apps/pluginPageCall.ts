@@ -25,6 +25,7 @@ export async function restorePluginPageSession<Session extends { id: string }, M
     getSession(id: string): Session | undefined;
     getMeta(id: string): Promise<Meta | null | undefined>;
     buildCreateOpts(id: string, meta: NonNullable<Meta>): Promise<Options>;
+    reconcile?(id: string, opts: Options): Promise<void>;
     bootstrap(opts: Options & { id: string }): Promise<Session>;
     assertCurrent(): Promise<void>;
   },
@@ -35,6 +36,7 @@ export async function restorePluginPageSession<Session extends { id: string }, M
   const meta = await deps.getMeta(sessionId);
   if (!meta) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
   const opts = await deps.buildCreateOpts(sessionId, meta);
+  await deps.reconcile?.(sessionId, opts);
   await deps.assertCurrent();
   const session = await deps.bootstrap({ ...opts, id: sessionId });
   await deps.assertCurrent();

@@ -17,7 +17,9 @@ type Choice = Pick<Route, 'executorDeviceId' | 'executorProviderId' | 'memberKey
 type Guard = ReturnType<DirectJournal['operations']['capture']>;
 type Caps = { directGuestExecution?: boolean; guestRelay?: boolean; directGuestStandby?: boolean;
   linkedShareExecutor?: boolean; subscriptionFastPolicyCache?: boolean };
-type Lease = Pick<Route, 'generation' | 'expiresAt' | 'linkedShareAgentNet'>;
+type Lease = Pick<Route, 'generation' | 'expiresAt' | 'linkedShareAgentNet' | 'delegationSource'> & {
+  settleRegistration?(saved: boolean): void;
+};
 type Live = { route: Route; load: Load; at: number };
 
 export type DirectGuest = NonNullable<RemoteAgentHostDeps['directGuestExecution']>;
@@ -364,15 +366,18 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
               check();
               const linked = !!request.linkedShareExecutor && !!caps.linkedShareExecutor;
               let route: Route | undefined;
+              let registration: Lease['settleRegistration'];
               let registered = false;
               let committing = false;
               let network = true;
               try {
                 const lease = await ports.authorize(target, linked, bound);
+                registration = lease.settleRegistration;
                 requireAccess(lease.generation && lease.generation !== location?.generation &&
                   lease.expiresAt > Date.now() && (!lease.linkedShareAgentNet || linked), 'authorization');
                 route = { ...target, model: request.model, providerId, agentKind: request.agentKind,
                   memberJoinedAt: joinedAt, generation: lease.generation, expiresAt: lease.expiresAt,
+                  delegationSource: lease.delegationSource,
                   linkedShareAgentNet: lease.linkedShareAgentNet, standbyOnly: preparing ? true : undefined };
                 const next = route;
                 check();
@@ -388,9 +393,11 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
                 const permission = { ...bound, current: permitted, check: () => { auth.check(); permitted(); } };
                 const epoch = await transaction(permission, async store => {
                   valid(store, last?.generation);
-                  return store.registerDirectReceiptRoute(next);
+                  const cleanupEpoch = await store.registerDirectReceiptRoute(next);
+                  registered = true;
+                  registration?.(true);
+                  return cleanupEpoch;
                 });
-                registered = true;
                 permission.check();
                 network = true;
                 await ports.verify(next, permission);
@@ -419,6 +426,7 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
                   ...(canPrepare(executorDeviceId) ? { canPrepareStandby: true as const } : {}),
                   leaseDurationMs: Math.min(1_800_000, Math.floor(next.expiresAt - Date.now())) };
               } catch (error) {
+                if (!registered) registration?.(false);
                 const failed = route;
                 if (failed) {
                   guard.check();

@@ -370,7 +370,15 @@ const displayMediaSessions = new WeakSet<Electron.Session>();
 function createVideoSlot(isPrimary = false): VideoSlot {
   const slot: VideoSlot = {
     captureWindow: null as unknown as DesktopCaptureWindow,
-    nativeCapture: new NativeDesktopCapture({ encodeOnRequest: true }),
+    nativeCapture: new NativeDesktopCapture({
+      encodeOnRequest: true,
+      onUserStopped: () => {
+        const activeLease = slot.videoLease ?? slot.reservedLease;
+        if (activeLease ? remoteDesktop.hasLease(activeLease) : Boolean(remoteDesktop.state)) {
+          remoteDesktop.stopByUser();
+        }
+      },
+    }),
     hyprlandCapture: new HyprlandCapture(),
     gpuCapture: new WindowsGpuCapture(),
     host: null,
@@ -2109,6 +2117,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
           }),
         );
       })().catch(() => false));
+    const canControl =
+      process.platform === 'darwin' ||
+      process.platform === 'win32' ||
+      (enabled && (await linuxInputSupported()));
     const windowsModes =
       enabled &&
       process.platform === 'win32' &&
@@ -2164,10 +2176,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         x11Modes ||
         Boolean(gnomeDisplays?.length),
       enabled,
-      canControl:
-        process.platform === 'darwin' ||
-        process.platform === 'win32' ||
-        (enabled && (await linuxInputSupported())),
+      canControl,
+      ...(canControl ? { extendedKeys: true } : {}),
       platform: process.platform,
       ...(enabled ? { permissions: await permissions.read() } : {}),
       displays:
@@ -2435,9 +2445,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     await setDesktopDisplayMode(displayId, modeId, beforeChange, true);
     if (nativeWayland()) await waitForLinuxDisplay(displayId, expected, beforeChange);
     else if (gnomeWayland()) await waitForGnomeDisplay(displayId, expected, beforeChange);
-    else if (process.platform === 'win32')
+    else if (process.platform === 'win32') {
       await waitForWindowsDisplay(displayId, expected, beforeChange);
-    else await waitForDisplayRestore(displayId, expected, beforeChange);
+      clearSavedWindowsDisplayMode(displayId);
+    } else await waitForDisplayRestore(displayId, expected, beforeChange);
   },
   ...viewerDisplayDeps,
   ...(process.platform === 'darwin' ? handoffWindowDeps() : {}),
@@ -2466,6 +2477,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     if (!lease) liveSession?.release();
   },
   releaseInput: () => input.release(),
+  switchInputSource:
+    process.platform === 'darwin' || process.platform === 'win32'
+      ? () => input.switchInputSource()
+      : undefined,
   windowDisplay: process.platform === 'darwin' ? {
     switchInput: (id, lease) => input.switchInput(id, lease),
     moveHere: (id) => input.moveWindowHere(id),

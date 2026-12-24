@@ -39,9 +39,10 @@ import {
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
 import { canWriteReasoningOverride, isReasoningOverride, type ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import type { LocalCliDetection } from '../../shared/localCliDetect.js';
-import type {
-  CustomProviderUpdateOptions,
-  CustomProviderUpdateResult,
+import {
+  MODEL_DISCOVERY_CONTEXT_CHANGED,
+  type CustomProviderUpdateOptions,
+  type CustomProviderUpdateResult,
 } from '../../shared/customProviderUpdate.js';
 import { notifyManagedOllamaRemoved } from '../local-model-runtime/ipc.js';
 import { stopManagedLlamaCppService } from '../local-model-runtime/llamaCppService.js';
@@ -254,14 +255,14 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   clearModelPriceOverride(target: ModelPriceOverrideTarget): void;
   readCodexContextWindowInfo?(target: ModelPriceOverrideTarget, sessionId?: string): Promise<CodexContextWindowInfo | null>;
   readModelContextLimits?(): Record<string, number>;
-  readModelContextLimit?(target: ModelPriceOverrideTarget): ModelContextLimitView;
+  readModelContextLimit?(target: ModelPriceOverrideTarget & { agentDeviceId?: string }): ModelContextLimitView;
   readModelImageInputOverride?(target: ModelPriceOverrideTarget): boolean | null;
   writeModelReasoningOverride?(targets: readonly ModelPriceOverrideTarget[], value: ReasoningOverride | null, assertWritable: () => void): Promise<void>;
   writeModelImageInputOverride?(targets: readonly ModelPriceOverrideTarget[], value: boolean | null): Promise<void>;
-  validateModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number): Promise<void>;
-  writeModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number | null): void | Promise<void>;
-  readModelCompaction?(target: ModelPriceOverrideTarget): { pct: number; isCustomized: boolean };
-  writeModelCompaction?(targets: readonly ModelPriceOverrideTarget[], pct: number | null): Promise<void>;
+  validateModelContextLimit?(targets: readonly (ModelPriceOverrideTarget & { agentDeviceId?: string })[], limit: number): Promise<void>;
+  writeModelContextLimit?(targets: readonly (ModelPriceOverrideTarget & { agentDeviceId?: string })[], limit: number | null): void | Promise<void>;
+  readModelCompaction?(target: ModelPriceOverrideTarget & { agentDeviceId?: string }): { pct: number; isCustomized: boolean };
+  writeModelCompaction?(targets: readonly (ModelPriceOverrideTarget & { agentDeviceId?: string })[], pct: number | null): Promise<void>;
 }
 
 export interface ModelContextLimitView {
@@ -1230,6 +1231,46 @@ export function registerProviderHandlers(
     ) {
       throwIpcError('INVALID_PARAMS', 'invalid price override quote');
     }
+    let timeOfUse: ModelPriceOverrideDesiredQuote['timeOfUse'];
+    if (quote.timeOfUse === null) {
+      timeOfUse = null;
+    } else if (quote.timeOfUse !== undefined) {
+      if (!quote.timeOfUse || typeof quote.timeOfUse !== 'object' || Array.isArray(quote.timeOfUse)) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      const rawTimeOfUse = quote.timeOfUse as Record<string, unknown>;
+      const rawOffPeak = rawTimeOfUse.offPeak;
+      if (
+        rawTimeOfUse.schedule !== 'deepseek-official' ||
+        !rawOffPeak ||
+        typeof rawOffPeak !== 'object' ||
+        Array.isArray(rawOffPeak)
+      ) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      const offPeak = rawOffPeak as Record<string, unknown>;
+      if (
+        !validNumber(offPeak.inputPerMtok) ||
+        !validNumber(offPeak.outputPerMtok) ||
+        !validNullableNumber(offPeak.cacheReadPerMtok) ||
+        !validNullableNumber(offPeak.cacheCreatePerMtok)
+      ) {
+        throwIpcError('INVALID_PARAMS', 'invalid time-of-use price override');
+      }
+      timeOfUse = {
+        schedule: 'deepseek-official',
+        offPeak: {
+          inputPerMtok: offPeak.inputPerMtok,
+          outputPerMtok: offPeak.outputPerMtok,
+          ...(offPeak.cacheReadPerMtok === null || validNumber(offPeak.cacheReadPerMtok)
+            ? { cacheReadPerMtok: offPeak.cacheReadPerMtok }
+            : {}),
+          ...(offPeak.cacheCreatePerMtok === null || validNumber(offPeak.cacheCreatePerMtok)
+            ? { cacheCreatePerMtok: offPeak.cacheCreatePerMtok }
+            : {}),
+        },
+      };
+    }
     return {
       currency: quote.currency,
       inputPerMtok: quote.inputPerMtok,
@@ -1240,6 +1281,7 @@ export function registerProviderHandlers(
       ...(quote.cacheCreatePerMtok === null || validNumber(quote.cacheCreatePerMtok)
         ? { cacheCreatePerMtok: quote.cacheCreatePerMtok }
         : {}),
+      ...(timeOfUse !== undefined ? { timeOfUse } : {}),
     };
   };
   const requirePriceTargetModel = async (
@@ -1297,6 +1339,9 @@ export function registerProviderHandlers(
           try {
             deps.writeModelPriceOverride(target, desired);
           } catch (err) {
+            if (err instanceof Error && err.name === 'ModelPriceTimeOfUseUnsupportedError') {
+              throwIpcError('INVALID_PARAMS', err.message);
+            }
             log.warn('model price override persist failed', {
               providerId: target.providerId,
               agent: target.agent,
@@ -1348,14 +1393,24 @@ export function registerProviderHandlers(
     return modelSettingsResetPrice(input);
   });
 
-  const parseContextTargets = (input: unknown): ModelPriceOverrideTarget[] => {
+  const parseOptionalAgentDeviceId = (value: unknown): string | undefined => {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', 'invalid context agentDeviceId');
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.length > 256) throwIpcError('INVALID_PARAMS', 'invalid context agentDeviceId');
+    return trimmed;
+  };
+  const parseContextTargets = (input: unknown): Array<ModelPriceOverrideTarget & { agentDeviceId?: string }> => {
     const target = parsePriceTarget(input);
+    const agentDeviceId = parseOptionalAgentDeviceId((input as { agentDeviceId?: unknown }).agentDeviceId);
+    const scope = agentDeviceId ? { agentDeviceId } : {};
     const related = (input as { relatedTargets?: unknown }).relatedTargets;
-    if (related === undefined) return [target];
+    if (related === undefined) return [{ ...target, ...scope }];
     if (!Array.isArray(related) || related.length > 2) {
       throwIpcError('INVALID_PARAMS', 'invalid related context targets');
     }
-    const targets = [target, ...related.map(parsePriceTarget)];
+    const targets = [target, ...related.map(parsePriceTarget)].map((entry) => ({ ...entry, ...scope }));
     if (targets.some((t) => t.providerId !== target.providerId) ||
         new Set(targets.map((t) => t.agent)).size !== targets.length) {
       throwIpcError('INVALID_PARAMS', 'context targets must name distinct harnesses of one provider');
@@ -1370,7 +1425,7 @@ export function registerProviderHandlers(
     }
     assertRequestedProviderOwner(owner.dataOwnerId as string | null, owner.ownerGeneration as number);
   };
-  const readContextTargets = (targets: ModelPriceOverrideTarget[]): ModelContextLimitView => {
+  const readContextTargets = (targets: Array<ModelPriceOverrideTarget & { agentDeviceId?: string }>): ModelContextLimitView => {
     const { read } = requireContextLimitDeps();
     const views = targets.map(read);
     const policy = deps.readModelCompaction?.(targets[0]!);
@@ -1461,7 +1516,7 @@ export function registerProviderHandlers(
     const owner = captureProviderOwnerSession();
     const targets = parseContextTargets(input);
     const view = readContextTargets(targets);
-    if (targets.length === 1 && targets[0]!.agent === 'codex') {
+    if (!targets[0]?.agentDeviceId && targets.length === 1 && targets[0]!.agent === 'codex') {
       const sessionId = (input as { sessionId?: unknown }).sessionId;
       if (sessionId !== undefined && (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 200)) {
         throwIpcError('INVALID_PARAMS', 'invalid context session id');
@@ -1480,6 +1535,7 @@ export function registerProviderHandlers(
   const modelSettingsSetCompaction = async (input: unknown, pctInput: unknown, ownerInput: unknown) => {
       assertContextOwner(ownerInput);
       const targets = parseContextTargets(input);
+      const isRemoteScope = Boolean(targets[0]?.agentDeviceId);
       if (
         pctInput !== null &&
         (typeof pctInput !== 'number' ||
@@ -1495,7 +1551,7 @@ export function registerProviderHandlers(
       if (!deps.writeModelCompaction) throwIpcError('INTERNAL', 'model compaction settings unavailable');
       const ownerAtIngress = captureProviderOwnerSession();
       return withProviderConfigMutation(targets[0]!.providerId, () => enqueuePriceMutation(async () => {
-        if (pctInput !== null) for (const target of targets) await requirePriceTargetModel(target);
+        if (pctInput !== null && !isRemoteScope) for (const target of targets) await requirePriceTargetModel(target);
         assertProviderMutationOwner(ownerAtIngress, 'active account changed before setting compaction');
         await deps.writeModelCompaction!(targets, pctInput as number | null);
         assertProviderMutationOwner(ownerAtIngress, 'active account changed after setting compaction');
@@ -1512,6 +1568,7 @@ export function registerProviderHandlers(
       assertContextOwner(ownerInput);
       const targets = parseContextTargets(targetInput);
       const target = targets[0]!;
+      const isRemoteScope = Boolean(target.agentDeviceId);
       const { write } = requireContextLimitDeps();
       if (
         limitInput !== null &&
@@ -1523,8 +1580,8 @@ export function registerProviderHandlers(
       const ownerAtIngress = captureProviderOwnerSession();
       return withProviderConfigMutation(target.providerId, () =>
         enqueuePriceMutation(async () => {
-          if (limit !== null) for (const t of targets) await requirePriceTargetModel(t);
-          if (limit !== null) await deps.validateModelContextLimit?.(targets, limit);
+          if (limit !== null && !isRemoteScope) for (const t of targets) await requirePriceTargetModel(t);
+          if (limit !== null && !isRemoteScope) await deps.validateModelContextLimit?.(targets, limit);
           assertProviderMutationOwner(
             ownerAtIngress,
             'active account changed before persisting context limit override',
@@ -1813,7 +1870,7 @@ export function registerProviderHandlers(
       parsed.probeGlmFlash = () => current() ? probeGlmFlash(headers, current, batch) : Promise.resolve('unknown');
     }
     let result = await deps.fetchModels(parsed);
-    if (!current()) return { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
+    if (!current()) return { ok: false, code: 'UNKNOWN', detail: MODEL_DISCOVERY_CONTEXT_CHANGED };
     const knownGateway = id && (deps.getModelCatalog().providers ?? []).some(provider =>
       provider.id === runtimeCustomProviderId(id) && Object.values(provider.models).some(models =>
         models?.some(model => model.opaqueModelId || model.discoveredSource)));
@@ -1823,7 +1880,7 @@ export function registerProviderHandlers(
         result.models.map(model => ({ ...model, opaqueModelId: true as const })), parsed.agent,
         modelSourceRequestSignature(request.url, request.init), true) };
     }
-    if (!current() || (id && providerConfigMutationCounts.has(id))) return { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
+    if (!current() || (id && providerConfigMutationCounts.has(id))) return { ok: false, code: 'UNKNOWN', detail: MODEL_DISCOVERY_CONTEXT_CHANGED };
     if (id && !result.ok) {
       log.warn('saved provider model refresh failed', {
         agent: parsed.agent,

@@ -18,7 +18,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -1170,6 +1170,97 @@ test('a task desktop drops queued input after release and retires its original l
     await assert.rejects(pending,/VIDEO_STOPPED/);
     assert.equal(ops.length,requestsBeforeSwitch);
   } finally { delete globalThis.harmonyPorts; }
+});
+
+test('a task desktop switches remote input source via capability op or platform shortcut fallback', async () => {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#desktop-ime');
+  const app = new Workspace(() => {});
+  app.session = { id: 'owner' };
+  app.show({ device: 'host', task: 'task', linked: true, taskTools: true });
+  const delivered = [];
+  let switchCalls = 0;
+  let caps = {
+    version: 1,
+    enabled: true,
+    canControl: true,
+    autoControl: false,
+    platform: 'darwin',
+    switchInputSource: true,
+    extendedKeys: true,
+    displays: [{ id: 'display', name: 'Main' }],
+  };
+  let switchResult = { switched: true };
+  app.client = {
+    async invoke(_host, { args: [op] }, _timeout, { beforeDispatch }) {
+      beforeDispatch();
+      switch (op.op) {
+        case 'capabilities':
+          return { ok: true, result: caps };
+        case 'start':
+          return { ok: true, result: { lease: 'lease-ime', display: { id: 'display', width: 800, height: 600 }, controlling: false } };
+        case 'control':
+          return { ok: true, result: { controlling: op.enabled } };
+        case 'switchInputSource':
+          switchCalls++;
+          return { ok: true, result: switchResult };
+        case 'input':
+          delivered.push(op.events);
+          return { ok: true, result: {} };
+        case 'stop':
+          return { ok: true, result: {} };
+        default:
+          assert.fail('Unexpected viewer op ' + op.op);
+      }
+    },
+  };
+  try {
+    const viewer = app.taskDesktop();
+    const connection = await viewer.connect();
+    assert.equal(connection.platform, 'darwin');
+    assert.equal(connection.switchInputSourceSupported, true);
+    assert.equal(connection.extendedKeys, true);
+    await assert.rejects(viewer.switchInputSource(), /VIEW_ONLY/);
+    await viewer.control(true);
+    assert.equal(await viewer.switchInputSource(), true);
+    assert.equal(switchCalls, 1);
+    assert.equal(delivered.length, 0);
+
+    switchResult = { switched: false };
+    assert.equal(await viewer.switchInputSource(), true);
+    assert.deepEqual(delivered.at(-1), [
+      { kind: 'key', code: 'ControlLeft', down: true },
+      { kind: 'key', code: 'Space', down: true },
+      { kind: 'key', code: 'Space', down: false },
+      { kind: 'key', code: 'ControlLeft', down: false },
+    ]);
+    await viewer.stop();
+
+    caps = {
+      version: 1,
+      enabled: true,
+      canControl: true,
+      autoControl: false,
+      platform: 'win32',
+      displays: [{ id: 'display', name: 'Main' }],
+    };
+    const legacy = app.taskDesktop();
+    const legacyConn = await legacy.connect();
+    assert.equal(legacyConn.platform, 'win32');
+    assert.equal(legacyConn.switchInputSourceSupported, false);
+    assert.equal(legacyConn.extendedKeys, false);
+    await legacy.control(true);
+    assert.equal(await legacy.switchInputSource(), true);
+    assert.deepEqual(delivered.at(-1), [
+      { kind: 'key', code: 'MetaLeft', down: true },
+      { kind: 'key', code: 'Space', down: true },
+      { kind: 'key', code: 'Space', down: false },
+      { kind: 'key', code: 'MetaLeft', down: false },
+    ]);
+    await legacy.stop();
+  } finally {
+    delete globalThis.harmonyPorts;
+  }
 });
 
 test('the task file browser reuses its name index, supersedes queued scans and disposes a retired preview', async () => {
@@ -2565,8 +2656,8 @@ test('route a notification, accept a share and recover one attachment-only messa
   app.startVoice();await app.back();complete('迟到的语音','');assert.equal(app.state.draft,'');
 });
 
-async function roomFixture(tag, request) {
-  globalThis.harmonyPorts = { request };
+async function roomFixture(tag, request, ports) {
+  globalThis.harmonyPorts = { request, ...ports };
   const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + tag);
   const app = new Workspace(() => {}, true);
   const values = new Map();
@@ -2747,6 +2838,172 @@ test('cold group appears while actors and local order are pending, and late resu
   await refresh;
   assert.deepEqual(app.state.companions, []);
   assert.deepEqual(writes, []);
+});
+
+test('topic group main list shows the latest two snapshot replies per topic without extra reads or deleted text', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(30), bot = roomUuid(31);
+  const topic = { id: roomUuid(32), kind: 'group', state: 'joined', name: 'Topics', head: '7', revision: 1, created_at: '2026-01-01' };
+  const plain = { ...topic, id: roomUuid(33), name: 'Plain', head: '3' };
+  const members = [{ id: bot, kind: 'bot', state: 'joined', name: 'Editor' }, { id: self, kind: 'human', state: 'joined', name: 'Me', role: 'owner' }];
+  const rootA = { ...roomMessage(1, bot, 0), replyCount: 4 }, rootC = { ...roomMessage(5, bot, 5), replyCount: 2 }, rootD = roomMessage(9, bot, 9);
+  const reply = (n, author, text, extra) => ({ ...roomMessage(n, author, n, [{ type: 'text', text }]), threadRootId: rootA.id, ...extra });
+  let topicMessages = [rootA, reply(4, self, 'r4\nnext line'), reply(2, bot, 'r2'), reply(3, bot, 'r3'), reply(6, bot, 'secret', { deleted: true }), reply(7, bot, 'joined', { origin: 'system' }), rootC];
+  let mode = 'topic';
+  const reads = new Map();
+  let threadPage = [reply(8, bot, 'r8', { deleted: true }), reply(4, self, 'edited'), reply(3, bot, 'r3')];
+  const app = await roomFixture('topic-replies', async url => {
+    const path = url.split('/v1')[1];
+    reads.set(path, (reads.get(path) || 0) + 1);
+    if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true } };
+    if (path === '/actors') return [];
+    if (path === '/conversations?limit=100') return [topic, plain];
+    if (path === '/conversations/' + topic.id + '/snapshot') return { room: { ...topic, chat_mode: mode }, members, messages: topicMessages };
+    if (path === '/conversations/' + plain.id + '/snapshot') return { room: plain, members, messages: [{ ...roomMessage(2, bot, 1), replyCount: 1 }, reply(3, bot, 'plain reply')] };
+    if (path === '/conversations/' + topic.id + '/messages?limit=100') return [rootD, rootC, rootA];
+    if (path === '/conversations/' + topic.id + '/messages?limit=100&threadRootId=' + rootA.id) return threadPage;
+    if (path === '/conversations/' + plain.id + '/messages?limit=100') return [{ ...roomMessage(2, bot, 1), replyCount: 1 }];
+    if (path.endsWith('/executions')) return [];
+    assert.fail('Unexpected path ' + path);
+  });
+  await app.refreshCompanions();
+  const c = app.companions, key = id => JSON.stringify(['group', '', id]);
+  const me = c.groups.rows.get(topic.id).memberNames.get(self);
+  assert.ok(app.state.companions.every(row => !('topicReplies' in row)));
+  await app.openCompanion(key(plain.id));
+  assert.ok(app.state.cloudMessages.every(row => !row.topicReplies));
+  await app.openCompanion(key(topic.id));
+  const shown = () => app.state.cloudMessages.map(row => [row.id, row.replyCount, row.topicReplies?.map(r => r.author + ':' + r.text)]);
+  assert.deepEqual(shown(), [[rootA.id, 4, ['Editor:r3', me + ':r4 next line']], [rootC.id, 2, []], [rootD.id, 0, undefined]]);
+  assert.deepEqual(app.state.cloudMessages[0].topicReplies.map(r => r.authorId), [bot, self]);
+  assert.ok(app.state.cloudMessages[0].topicReplies.every(r => /\d{2}:\d{2}/.test(r.time)));
+  assert.ok(!JSON.stringify(app.state).includes('secret'));
+  const messageReads = reads.get('/conversations/' + topic.id + '/messages?limit=100');
+  topic.head = '8';
+  topicMessages = [...topicMessages, reply(8, bot, 'r8', { createdAt: undefined })];
+  await app.refreshCompanions();
+  assert.deepEqual(shown()[0][2], [me + ':r4 next line', 'Editor:r8']);
+  assert.deepEqual(app.state.cloudMessages[0].topicReplies.map(r => 'time' in r), [true, false]);
+  assert.equal(reads.get('/conversations/' + topic.id + '/messages?limit=100'), messageReads);
+  const snapshots = reads.get('/conversations/' + topic.id + '/snapshot'), before = app.state.cloudMessages;
+  await app.refreshCompanions();
+  assert.equal(reads.get('/conversations/' + topic.id + '/snapshot'), snapshots);
+  assert.equal(app.state.cloudMessages, before);
+  await app.openRoomThread(rootA.id);
+  assert.ok(app.closeRoomThread());
+  await until(() => !app.state.cloudLoading);
+  assert.deepEqual(shown()[0][2], ['Editor:r3', me + ':edited']);
+  threadPage = [];
+  await app.openRoomThread(rootA.id);
+  assert.ok(app.closeRoomThread());
+  await until(() => !app.state.cloudLoading);
+  assert.deepEqual(shown()[0][2], []);
+  assert.equal(reads.get('/conversations/' + topic.id + '/snapshot'), snapshots);
+  topic.head = '9'; mode = 'standard';
+  await app.refreshCompanions();
+  assert.deepEqual(shown(), [[rootA.id, 4, undefined], [rootC.id, 2, undefined], [rootD.id, 0, undefined]]);
+});
+
+test('topic reply previews drop only the topics changed elsewhere and recover from existing reads', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(60), bot = roomUuid(61);
+  const members = [{ id: bot, kind: 'bot', state: 'joined', name: 'Editor' }, { id: self, kind: 'human', state: 'joined', name: 'Me', role: 'owner' }];
+  const reply = (n, root) => ({ ...roomMessage(n, bot, n, [{ type: 'text', text: 'r' + n }]), threadRootId: roomUuid(root) });
+  const neighbor = [2, ['r6', 'r7']];
+  for (const [tag, dropped, added, revision, expected] of [
+    ['deleted', 5, 0, 1, [2, ['r3', 'r4']]],
+    ['added', 0, 8, 1, [4, ['r5', 'r8']]],
+    ['swapped', 5, 8, 2, [3, ['r4', 'r8']]],
+    ['unchanged', 0, 0, 1, [3, ['r4', 'r5']]],
+    ['unversioned', 0, 0, undefined, [3, ['r4', 'r5']]],
+  ]) for (const recovery of ['snapshot', 'thread']) {
+    const room = { id: roomUuid(62), kind: 'group', state: 'joined', name: 'Topics', head: '7', revision: 1, created_at: '2026-01-01' };
+    const base = '/conversations/' + room.id, reads = [];
+    let replies = [reply(3, 1), reply(4, 1), reply(5, 1), reply(6, 2), reply(7, 2)], rootRevision = 1;
+    const roots = () => [2, 1].map(n => ({ ...roomMessage(n, bot, n), revision: n === 1 ? rootRevision : 1,
+      replyCount: replies.filter(r => r.threadRootId === roomUuid(n)).length }));
+    const app = await roomFixture('topic-resume-' + tag + '-' + recovery, async url => {
+      const path = url.split('/v1')[1];
+      reads.push(path);
+      if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true } };
+      if (path === '/actors') return [];
+      if (path === '/conversations?limit=100') return [room];
+      if (path === base + '/snapshot') return { room: { ...room, chat_mode: 'topic' }, members, messages: [...roots(), ...replies] };
+      if (path === base + '/messages?limit=100') return roots();
+      if (path === base + '/messages?limit=100&threadRootId=' + roomUuid(1)) return replies.filter(r => r.threadRootId === roomUuid(1)).reverse();
+      if (path.endsWith('/executions')) return [];
+      assert.fail('Unexpected path ' + path);
+    });
+    const settled = async () => { await new Promise(setImmediate); await until(() => !app.state.cloudLoading); };
+    const shown = () => app.state.cloudMessages.map(row => [row.replyCount, row.topicReplies.map(r => r.text)]);
+    await app.refreshCompanions();
+    await app.openCompanion(JSON.stringify(['group', '', room.id]));
+    assert.deepEqual(shown(), [[3, ['r4', 'r5']], neighbor], tag);
+    replies = replies.filter(r => r.id !== roomUuid(dropped));
+    if (added) replies.push(reply(added, 1));
+    rootRevision = revision;
+    reads.length = 0;
+    app.background();
+    app.foreground();
+    await settled();
+    const changed = dropped || added;
+    assert.deepEqual(shown(), [changed ? [expected[0], []] : expected, neighbor], tag);
+    assert.deepEqual(reads.toSorted(), [base + '/executions', base + '/messages?limit=100'], tag);
+    if (recovery === 'snapshot') {
+      if (changed) room.head = '8';
+      await app.refreshCompanions();
+    } else {
+      await app.openRoomThread(roomUuid(1));
+      assert.ok(app.closeRoomThread());
+      await settled();
+    }
+    assert.deepEqual(shown(), [expected, neighbor], tag + ' ' + recovery);
+    await app.cloudHistory(false);
+    assert.deepEqual(shown(), [expected, neighbor], tag + ' ' + recovery);
+  }
+});
+
+test('topic reply previews skip quote cards and keep the new reply body', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { topicReplies } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#topic-quote');
+  const root = roomUuid(40), author = roomUuid(42), old = 'old words '.repeat(25);
+  const quote = { type: 'card', namespace: 'cindy.quote', schemaRevision: 1, fallback: '> Editor: ' + old,
+    data: { messageId: roomUuid(41), authorName: 'Editor', authorKind: 'bot', excerpt: old, attachmentCount: 0, attachmentName: null } };
+  const replies = [
+    { ...roomMessage(2, author, 1, [quote, { type: 'text', text: 'new reply\nsecond line' }]), threadRootId: root },
+    { ...roomMessage(3, author, 2, [quote]), threadRootId: root },
+  ];
+  assert.ok(quote.fallback.length > 160);
+  assert.deepEqual(topicReplies(replies, new Map([[author, 'Me']])).get(root).map(r => r.author + ':' + r.text), ['Me:new reply second line']);
+});
+
+test('topic reply avatars read only the cached portrait and leave other avatar loads untouched', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=', 'base64');
+  const image = 'data:image/png;base64,' + png.toString('base64');
+  const gate = Promise.withResolvers(), started = Promise.withResolvers();
+  let requests = 0, downloads = 0;
+  const app = await roomFixture('topic-avatar-cache', async () => { requests++; throw new Error('No network expected'); },
+    { downloadAvatarBytes: async () => { downloads++; started.resolve(); await gate.promise; return png; } });
+  const cached = { key: 'cached', host: '', id: roomUuid(50), title: 'Cached', avatar: 'C', cloudImage: 'https://unit.invalid/cached.png' };
+  const missing = { ...cached, key: 'missing', id: roomUuid(51), cloudImage: 'https://unit.invalid/missing.png' };
+  app.show({ cloudProfile: { title: 'Topics', members: [cached, missing] } });
+  await app.cache.write([app.session.id, '', cached.cloudImage, 'companion-avatar'], image);
+  assert.equal(await app.companionAvatar(cached, () => true, true), image);
+  assert.equal(await app.companionAvatar(missing, () => true, true), '');
+  assert.equal(await app.companionAvatar({ ...cached, key: 'unlisted' }, () => true, true), '');
+  assert.equal(await app.companionAvatar(cached, () => false, true), '');
+  assert.deepEqual([requests, downloads], [0, 0]);
+  const normal = app.companionAvatar(missing, () => true);
+  await started.promise;
+  assert.equal(await app.companionAvatar(missing, () => true, true), '');
+  gate.resolve();
+  assert.equal(await normal, image);
+  assert.equal(await app.companionAvatar(missing, () => true, true), image);
+  app.session = { id: 'other-user' };
+  assert.equal(await app.companionAvatar(cached, () => true, true), '');
+  assert.deepEqual([requests, downloads], [0, 1]);
 });
 
 test('direct preview paging yields between home refreshes and restarts when the head changes', async t => {
@@ -3537,6 +3794,847 @@ test('scope slash, resource and plugin completion to the active task without per
   assert.equal(actions.pluginTrigger('try'),'try $');
   assert.match((await actions.palette('try $ar'))[0].id,/^\$art try\s*$/);
   ws.version++;await assert.rejects(actions.palette('/'));
+});
+
+async function chatNotificationFixture(t, openDirect = false) {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#push-route');
+  const app = new Workspace(() => {}, true);
+  const [self, bot, group, thread, message, other] = [1,2,3,4,5,6].map(i => '00000000-0000-4000-a000-00000000000' + i);
+  const hash = createHash('sha256').update('companion-direct:' + self + ':' + bot).digest('hex');
+  const direct = [hash.slice(0,8), hash.slice(8,12), '4'+hash.slice(13,16), 'a'+hash.slice(17,20), hash.slice(20,32)].join('-');
+  const target = { chatActorId: self, conversation: openDirect ? direct : group, message, thread: '' };
+  app.external({ target });
+  assert.equal(app.notification, target);
+  app.session = { id: 'membership' };
+  app.cache = { read: async () => undefined, write: async () => {} };
+  const hub = app.companions = new Companions(app);
+  const receipts = [], writes = [];
+  const row = { id: message, seq: '15', authorId: bot, author: { kind: 'bot', name: 'Cindy' }, content: [{ type: 'text', text: 'test' }] };
+  const room = { kind: 'group', id: group, state: 'joined', name: 'Group', head: '15' };
+  hub.api = async (path, body) => {
+    if (body) writes.push(path);
+    if (path === '/me') return { actor:{id:self, kind:'human'}, capabilities:{companionHome:true} };
+    if (path === '/actors') return [{ id:bot, kind:'bot', name:'Cindy', externalId:'buddy', homeDeviceId:'host' }];
+    if (path === '/conversations?limit=100') return [room, {id:direct, kind:'direct', state:'joined', head:'15'}];
+    if (path.endsWith('/snapshot')) return { room, members:[], messages:[row] };
+    if (path.endsWith('/read')) { receipts.push([path, body.readSeq]); return { readSeq:body.readSeq }; }
+    if (path.endsWith('/messages/' + thread)) return { ...row, id:thread, conversationId:group };
+    if (path.endsWith('&threadRootId=' + thread)) return [{ ...row, threadRootId:thread }];
+    if (path.includes('/messages?')) return [row];
+    return [];
+  };
+  t.after(() => hub.close());
+  return { app, hub, self, bot, group, thread, message, other, direct, target, room, receipts, writes };
+}
+
+test('Harmony chat clicks wait for the signed-in actor, select joined rooms and acknowledge only visible messages', async t => {
+  const { app, hub, self, bot, group, thread, message, other, direct, target, room, receipts, writes } = await chatNotificationFixture(t);
+  await app.openNotification();
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.notificationRevision, 1);
+  assert.equal(app.takeRoomFocus('stale', ''), '');
+  assert.equal(app.takeRoomFocus(hub.open.key, ''), message);
+  assert.equal(app.takeRoomFocus(hub.open.key, ''), '');
+  app.external({ target:{ ...target, thread } });
+  await app.openNotification();
+  assert.equal(app.state.cloudThread, thread);
+  assert.equal(app.takeRoomFocus(hub.open.key, thread), message);
+  app.external({ target:{ ...target, conversation:direct } });
+  await app.openNotification();
+  assert.equal(hub.open.id, direct);
+  assert.equal(app.state.cloudCompanion.actor, bot);
+  assert.deepEqual(writes, []);
+  app.seenCompanionMessage(message, 'wrong', '');
+  assert.equal(hub.open.readTimer, undefined);
+  app.seenCompanionMessage(message, hub.open.key, '');
+  await until(() => hub.open.acknowledged === '15');
+  app.seenCompanionMessage(message, hub.open.key, '');
+  assert.equal(hub.open.readTimer, undefined);
+  assert.deepEqual(receipts, [['/conversations/' + direct + '/read','15']]);
+  await app.routeChatNotification({ ...target, chatActorId:other });
+  assert.match(app.state.error, /账号/);
+  assert.equal(hub.open.id, direct);
+  await assert.rejects(app.routeChatNotification({ ...target, conversation:other }), { feedbackKey:'room_unavailable' });
+  room.state = 'left';
+  await assert.rejects(app.routeChatNotification(target), { feedbackKey:'room_unavailable' });
+  assert.equal(app.state.notificationRevision, 3);
+  app.closeCloudCompanion();
+  hub.refresh = async () => { app.companions = null; return self; };
+  await app.routeChatNotification({ ...target, conversation:direct });
+  assert.equal(app.state.cloudCompanion, undefined);
+});
+
+async function linkedNotificationFixture(t) {
+  const fixture = await chatNotificationFixture(t);
+  const { app } = fixture;
+  app.notification = null;
+  app.directoryReady = true;
+  app.devices = async () => true;
+  const host = 'host', id = 'bot/1', sessionId = 'buddy-session';
+  const manual = { id: 'manual', source: 'local', status: 'active', title: 'Manual', agentKind: 'codex' };
+  const session = { ...manual, id: sessionId, source: 'bot', title: 'Buddy' };
+  const buddy = { id, key: JSON.stringify([host, id]), host, title: 'Cindy', sessionId };
+  const bots = { rows: [buddy], refresh: async () => {} };
+  const binding = { kind: 'session', sessionId };
+  const calls = [];
+  Object.assign(app.state, { relay: 'online', devices: [{ id: host }], device: host, linked: true, tasks: [manual] });
+  app.home.peers.set(host, { id: host, opened: true, rows: new Map(), signals: new Map(), schedules: new Map(), truncated: new Set(), bots });
+  app.client = { invoke: async (device, { channel, args }) => {
+    calls.push({ device, channel, args });
+    if (channel === 'local-db:sessions:get') return { ok: true, result: [manual, session].find(row => row.id === args[0]) };
+    if (channel === 'maker:remote-resources:get') return { ok: true, result: { ref: args[0].ref, links: [{ rel: 'conversation', target: binding }] } };
+    return { ok: true, result: channel === 'maker:input:list-queue' ? { items: [] } : [] };
+  } };
+  t.after(() => app.cancelDraftTimer());
+  return { ...fixture, buddy, bots, session, binding, calls, buddyTarget: { owner: app.session.id, task: sessionId, host, botId: id } };
+}
+
+test('Harmony buddy notifications restore host identity on cold entry and in an already open session', async t => {
+  const { app, buddy, bots, calls, buddyTarget } = await linkedNotificationFixture(t);
+  bots.rows = [];
+  bots.refresh = async () => { bots.rows = [buddy]; };
+  app.external({ target: buddyTarget });
+  await app.openNotification();
+  assert.equal(app.state.task, buddy.sessionId);
+  assert.equal(app.state.taskCompanion?.key, buddy.key);
+  assert.equal(app.companion.title, buddy.title);
+  const lookup = calls.find(call => call.channel === 'maker:remote-resources:get');
+  assert.equal(lookup.device, buddy.host);
+  assert.deepEqual(lookup.args[0].ref, { collectionId: 'teammates', kind: 'bot', id: buddy.id });
+  await app.back();
+  await app.routeNotification({ owner: buddyTarget.owner, host: buddy.host, task: buddy.sessionId });
+  assert.equal(app.state.taskCompanion, undefined);
+  await app.routeNotification(buddyTarget);
+  assert.equal(app.state.taskCompanion?.key, buddy.key);
+  assert.equal(app.companion.id, buddy.id);
+});
+
+test('Harmony buddy notifications reject rebound, unavailable or non-bot sessions before leaving the current task', async t => {
+  const { app, buddy, binding, session, buddyTarget, calls } = await linkedNotificationFixture(t);
+  await app.openTask('manual');
+  binding.sessionId = 'different';
+  await assert.rejects(app.routeNotification(buddyTarget), { feedbackKey: 'room_unavailable' });
+  binding.sessionId = buddy.sessionId;
+  await assert.rejects(app.routeNotification({ ...buddyTarget, botId: 'unknown' }), { feedbackKey: 'room_unavailable' });
+  session.source = 'local';
+  await assert.rejects(app.routeNotification(buddyTarget), { feedbackKey: 'room_unavailable' });
+  assert.equal(app.state.task, 'manual');
+  assert.ok(!app.state.notificationRevision);
+  assert.ok(!calls.some(call => call.channel === 'device-link:unsubscribe'));
+});
+
+for (const stage of ['roster', 'thread', 'failed thread', 'draft']) {
+  test('Harmony delayed chat notification keeps a later task and draft during ' + stage + ' loading', async t => {
+    const { app, hub, target, thread, calls, buddyTarget } = await linkedNotificationFixture(t);
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const wait = () => { started.resolve(); return resume.promise; };
+    if (stage === 'draft') {
+      await app.routeNotification(buddyTarget);
+      app.editDraft('previous');
+      app.cache.write = async key => { if (key.includes('draft')) await wait(); };
+    } else {
+      const api = hub.api;
+      hub.api = async (path, body) => {
+        if (stage === 'roster' ? path === '/me' : path.endsWith('/messages/' + thread)) await wait();
+        if (stage === 'failed thread' && path.endsWith('/messages/' + thread)) throw new Error('stale thread');
+        return api(path, body);
+      };
+    }
+    const revision = app.state.notificationRevision;
+    app.external({ target: { ...target, thread } });
+    const flight = app.openNotification();
+    await started.promise;
+    await app.openTask('manual');
+    app.editDraft('keep me');
+    resume.resolve();
+    await flight;
+    assert.equal(app.state.task, 'manual');
+    assert.equal(app.state.draft, 'keep me');
+    assert.equal(app.state.error, '');
+    assert.equal(app.state.cloudCompanion, undefined);
+    assert.equal(app.state.notificationRevision, revision);
+    assert.ok(!calls.some(call => call.channel === 'device-link:unsubscribe'));
+  });
+}
+
+async function observeSharePicker(app) {
+  const source = new URL('../entry/src/main/ets/pages/navigationPanels.ts', import.meta.url);
+  const bundle = await build({ entryPoints: [fileURLToPath(source)], write: false, format: 'esm' });
+  const { sharePickerAfterUpdate } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  let previous = { ...app.state }, picking = false;
+  app.changed = next => {
+    picking = sharePickerAfterUpdate(previous, next, picking);
+    previous = next;
+  };
+  return () => picking;
+}
+
+for (const destination of ['group', 'thread', 'task']) {
+  test('Harmony suspends the share picker without consuming the share for a ' + destination + ' notification', async t => {
+    const { app, group, thread, target, buddyTarget, writes } = await linkedNotificationFixture(t);
+    const picking = await observeSharePicker(app);
+    const share = { text: 'Keep this', uris: ['file://org.test.sender/share/sample.pdf'] };
+    app.external({ share });
+    assert.equal(picking(), true);
+    app.external({ target: destination === 'task' ? buddyTarget : { ...target, thread: destination === 'thread' ? thread : '' } });
+    await app.openNotification();
+    if (destination === 'task') assert.equal(app.state.task, buddyTarget.task);
+    else {
+      assert.equal(app.state.cloudCompanion.id, group);
+      assert.equal(app.state.cloudThread, destination === 'thread' ? thread : '');
+    }
+    assert.equal(picking(), false);
+    assert.equal(app.share, share);
+    assert.equal(app.state.shareLabel, share.text);
+    assert.equal(app.state.shareText, share.text);
+    assert.deepEqual(app.state.shareFiles, ['sample.pdf']);
+    assert.equal(app.state.draft, '');
+    assert.deepEqual(writes, []);
+    app.external({ share: { text: share.text, uris: [] } });
+    assert.equal(picking(), true);
+    app.dismissShare();
+    assert.equal(picking(), false);
+  });
+}
+
+test('Harmony keeps the share picker ahead of a notification queued before sign-in', async t => {
+  const { app } = await chatNotificationFixture(t);
+  const picking = await observeSharePicker(app);
+  app.external({ share: { text: '', uris: ['file://org.test.sender/share/sample.pdf'] } });
+  await app.openNotification();
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareLabel, 'sample.pdf');
+  assert.equal(app.state.cloudCompanion, undefined);
+  assert.ok(!app.state.notificationRevision);
+});
+
+test('Harmony keeps the share picker open for rejected or superseded chat notifications', async t => {
+  const { app, target, other, hub } = await linkedNotificationFixture(t);
+  const picking = await observeSharePicker(app);
+  app.external({ share: { text: 'First', uris: [] } });
+  app.external({ target: { ...target, chatActorId: other } });
+  await app.openNotification();
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareText, 'First');
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { started.resolve(); await resume.promise; return refresh(); };
+  app.external({ target });
+  const flight = app.openNotification();
+  await started.promise;
+  app.external({ share: { text: 'Later', uris: [] } });
+  resume.resolve();
+  await flight;
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareText, 'Later');
+  assert.equal(app.state.cloudCompanion, undefined);
+  assert.ok(!app.state.notificationRevision);
+});
+
+for (const stage of ['roster', 'thread', 'group already open', 'connecting', 'lookup failure']) {
+  test('Harmony newer chat notification supersedes a pending home companion selection (' + stage + ')', async t => {
+    const { app, hub, buddy, group, target, thread, calls } = await linkedNotificationFixture(t);
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    const wait = () => { started.resolve(); return release.promise; };
+    if (stage === 'connecting') {
+      app.state.linked = false;
+      app.home.sync = async () => {};
+      app.home.load = wait;
+    } else {
+      const invoke = app.client.invoke;
+      app.client.invoke = async (device, request) => {
+        if (request.channel === 'maker:remote-resources:get') {
+          await wait();
+          if (stage === 'lookup failure') throw new Error('stale companion lookup');
+        }
+        return invoke(device, request);
+      };
+    }
+    const opening = app.openCompanion(buddy.key);
+    await started.promise;
+    const loading = Promise.withResolvers(), resume = Promise.withResolvers();
+    const api = hub.api;
+    hub.api = async (path, body) => {
+      if (stage === 'thread' ? path.endsWith('/messages/' + thread) : path === '/me') {
+        loading.resolve();
+        await resume.promise;
+      }
+      return api(path, body);
+    };
+    app.external({ target: { ...target, thread: stage === 'thread' ? thread : '' } });
+    const flight = app.openNotification();
+    await loading.promise;
+    if (stage === 'group already open') {
+      resume.resolve();
+      await flight;
+    }
+    release.resolve();
+    await opening;
+    if (stage !== 'group already open') {
+      resume.resolve();
+      await flight;
+    }
+    assert.ok(!calls.some(call => call.channel === 'device-link:subscribe'));
+    if (stage === 'connecting') assert.ok(!calls.some(call => call.channel === 'maker:remote-resources:get'));
+    assert.equal(app.state.cloudCompanion.id, group);
+    assert.equal(app.state.cloudThread, stage === 'thread' ? thread : '');
+    assert.equal(app.state.notificationRevision, 1);
+    assert.equal(app.state.error, '');
+  });
+}
+
+test('Harmony keeps a later home companion selection and reports its own lookup errors', async t => {
+  const { app, hub, buddy, target } = await linkedNotificationFixture(t);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { started.resolve(); await resume.promise; return refresh(); };
+  app.external({ target });
+  const flight = app.openNotification();
+  await started.promise;
+  await app.openCompanion(buddy.key);
+  resume.resolve();
+  await flight;
+  assert.equal(app.state.taskCompanion.key, buddy.key);
+  assert.ok(!app.state.notificationRevision);
+  await app.back();
+  app.client.invoke = async () => { throw new Error('companion unavailable'); };
+  await assert.rejects(app.openCompanion(buddy.key), /companion unavailable/);
+});
+
+test('Harmony chat notification can leave an existing task but cannot replace a later manual room selection', async t => {
+  const { app, hub, target, thread, group, calls } = await linkedNotificationFixture(t);
+  await app.openTask('manual');
+  await app.routeChatNotification(target);
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.ok(calls.some(call => call.channel === 'device-link:unsubscribe'));
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const root = hub.notificationRoot.bind(hub);
+  hub.notificationRoot = async value => { started.resolve(); await resume.promise; return root(value); };
+  const flight = app.routeChatNotification({ ...target, thread });
+  await started.promise;
+  await app.openCompanion(hub.open.key);
+  resume.resolve();
+  await flight;
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.cloudThread, '');
+  assert.equal(app.state.notificationRevision, 1);
+});
+
+test('Harmony pending chat notification survives automatic device recovery at launch', async t => {
+  const { app, hub, target, group } = await linkedNotificationFixture(t);
+  Object.assign(app.state, { device: '', linked: false });
+  app.home.sync = async () => {};
+  app.home.load = async () => {};
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { await app.recover(); return refresh(); };
+  await app.routeChatNotification(target);
+  assert.equal(app.state.device, 'host');
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.notificationRevision, 1);
+});
+
+async function directNotificationFixture(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fixture = await chatNotificationFixture(t, true);
+  const { app, hub } = fixture;
+  const key = JSON.stringify(['host', 'buddy']);
+  const calls = [], attached = [];
+  const connect = () => {
+    app.directoryReady = true;
+    Object.assign(app.state, { relay: 'online', devices: [{ id: 'host' }], device: 'host', linked: true });
+    app.home.peers.set('host', { id: 'host', opened: true, bots: { rows: [{ id: 'buddy', key, host: 'host', title: 'Cindy' }] } });
+    hub.publish();
+  };
+  app.invoke = async (channel, [arg]) => {
+    calls.push([channel, arg.ref.id]);
+    return { ref: arg.ref, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'host-session' } }] };
+  };
+  app.attachTask = async () => attached.push(app.state.task);
+  return { ...fixture, key, calls, attached, connect };
+}
+
+for (const online of [true, false]) {
+  test('Harmony direct notification focuses the message before replying on a host ' + (online ? 'already online' : 'connecting after launch'), async t => {
+    const { app, hub, message, key, direct, writes, calls, receipts, attached, connect } = await directNotificationFixture(t);
+    if (online) connect();
+    await app.openNotification();
+    hub.publish();
+    assert.deepEqual(calls, []);
+    assert.equal(app.takeRoomFocus(key, ''), message);
+    assert.equal(app.takeRoomFocus(key, ''), '');
+    assert.deepEqual(writes, []);
+    app.seenCompanionMessage(message, key, '');
+    t.mock.timers.tick(250);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(receipts, [['/conversations/' + direct + '/read', '15']]);
+    if (!online) {
+      assert.deepEqual(calls, []);
+      assert.equal(app.state.cloudCompanion.key, key);
+      connect();
+    }
+    assert.deepEqual(calls, [['maker:remote-resources:get', 'buddy']]);
+    hub.publish();
+    t.mock.timers.tick(5000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [['maker:remote-resources:get', 'buddy']]);
+    assert.deepEqual(attached, ['host-session']);
+    assert.equal(app.state.taskCompanion.key, key);
+    assert.equal(app.state.cloudCompanion, undefined);
+  });
+}
+
+test('Harmony direct notification preserves a visible read queued just before the focus timeout', async t => {
+  const { app, key, message, direct, receipts, attached, connect } = await directNotificationFixture(t);
+  connect();
+  await app.openNotification();
+  assert.equal(app.takeRoomFocus(key, ''), message);
+  t.mock.timers.tick(900);
+  app.seenCompanionMessage(message, key, '');
+  t.mock.timers.tick(100);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(150);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(receipts, [['/conversations/' + direct + '/read', '15']]);
+  assert.deepEqual(attached, ['host-session']);
+});
+
+test('Harmony direct notification hands off without marking a missing message read', async t => {
+  const { app, target, other, writes, attached, connect } = await directNotificationFixture(t);
+  connect();
+  app.external({ target: { ...target, message: other } });
+  await app.openNotification();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(attached, ['host-session']);
+  assert.deepEqual(writes, []);
+});
+
+test('Harmony direct notification cannot reopen a closed room or displace a newer group notification', async t => {
+  const { app, hub, target, group, writes, calls, attached, connect } = await directNotificationFixture(t);
+  await app.openNotification();
+  app.closeCloudCompanion();
+  connect();
+  t.mock.timers.tick(5000);
+  assert.deepEqual(calls, []);
+  let resolveHost;
+  app.invoke = (channel, [arg]) => new Promise(resolve => {
+    resolveHost = () => resolve({ ref: arg.ref, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'old' } }] });
+  });
+  app.external({ target });
+  await app.openNotification();
+  t.mock.timers.tick(5000);
+  assert.equal(typeof resolveHost, 'function');
+  app.external({ target: { ...target, conversation: group } });
+  await app.openNotification();
+  resolveHost();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(hub.open.id, group);
+  assert.deepEqual(attached, []);
+  assert.deepEqual(writes, []);
+});
+
+for (const stage of ['roster', 'thread', 'focus timeout', 'host reconnect']) {
+  test('Harmony newer notification wins over a pending direct handoff during ' + stage, async t => {
+    const { app, hub, target, group, thread, message, key, receipts, calls, attached, connect } = await directNotificationFixture(t);
+    const host = Promise.withResolvers(), started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const invoke = app.invoke;
+    app.invoke = async (...args) => {
+      const result = await invoke(...args);
+      await host.promise;
+      return result;
+    };
+    if (stage !== 'host reconnect') connect();
+    await app.openNotification();
+    if (stage !== 'focus timeout') {
+      assert.equal(app.takeRoomFocus(key, ''), message);
+      app.seenCompanionMessage(message, key, '');
+      t.mock.timers.tick(250);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const expectedCalls = stage === 'roster' || stage === 'thread' ? [['maker:remote-resources:get', 'buddy']] : [];
+    assert.deepEqual(calls, expectedCalls);
+    const api = hub.api;
+    hub.api = async (path, body) => {
+      if (stage === 'thread' ? path.endsWith('/messages/' + thread) : path === '/me') {
+        started.resolve();
+        await resume.promise;
+      }
+      return api(path, body);
+    };
+    app.external({ target: { ...target, conversation: group, thread: stage === 'thread' ? thread : '' } });
+    const flight = app.openNotification();
+    await started.promise;
+    if (stage === 'focus timeout') t.mock.timers.tick(1000);
+    if (stage === 'host reconnect') connect();
+    host.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    resume.resolve();
+    await flight;
+    assert.deepEqual(calls, expectedCalls);
+    assert.deepEqual(attached, []);
+    assert.equal(app.state.cloudCompanion.id, group);
+    assert.equal(app.state.cloudThread, stage === 'thread' ? thread : '');
+    assert.equal(app.state.notificationRevision, 2);
+    assert.equal(receipts.length, stage === 'focus timeout' ? 0 : 1);
+  });
+}
+
+test('Harmony reconciles interrupted registration before rotating a token and never enables another account', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#pending-push');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner' };
+  app.token = async () => 'fresh';
+  const calls = [];
+  let pending = true, offline = true;
+  app.native = {
+    restorePush: async owner => owner === 'owner' && pending ? 'pending' : 'disabled',
+    enablePush: async () => calls.push('unexpected registration'),
+    disablePush: async (owner, access) => {
+      calls.push([owner, access]);
+      if (offline) throw Object.assign(new Error(), { feedbackKey: 'push_retry' });
+      pending = false;
+    },
+  };
+  await app.refreshPush();
+  assert.deepEqual(calls, [['owner', 'fresh']]);
+  assert.equal(app.state.pushStatus, 'push_retry');
+  assert.equal(app.state.pushEnabled, false);
+  offline = false;
+  await Promise.all([app.refreshPush(), app.refreshPush('rotated')]);
+  assert.deepEqual(calls, [['owner', 'fresh'], ['owner', 'fresh']]);
+  assert.equal(app.state.pushEnabled, false);
+  assert.equal(app.state.pushStatus, '');
+  pending = true;
+  app.token = async () => { app.session = { id: 'other' }; return 'other-access'; };
+  await app.refreshPush();
+  await app.refreshPush('other-token');
+  assert.equal(calls.length, 2);
+});
+
+test('Harmony push serializes token updates and ignores a late result from an old account', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#push-state');
+  const app = new Workspace(() => {}, true);
+  app.session = { id:'owner' };
+  const calls = [];
+  let bound = false, release;
+  app.native = {
+    restorePush:async () => bound ? 'enabled' : 'disabled',
+    enablePush:async (ws, owner, prompt, value) => {
+      calls.push(value || 'start');
+      bound = true;
+      if (value === 'late') await new Promise(resolve => { release = resolve; });
+      return 'push_chat_only';
+    },
+    disablePush:async () => { bound = false; calls.push('stop'); }
+  };
+  await app.refreshPush('before');
+  await app.changePush(true);
+  assert.equal(app.state.pushEnabled,true);
+  assert.equal(app.state.pushStatus,'push_chat_only');
+  await Promise.all([app.refreshPush('next'),app.changePush(false),app.refreshPush('after')]);
+  assert.deepEqual(calls,['start','next','stop']);
+  const late = app.changePush(true,true,'late');
+  await until(() => !!release);
+  app.session = {id:'another'};
+  release();
+  await late;
+  assert.equal(app.state.pushEnabled,false);
+});
+
+test('plugin engine tasks map acp away from built-in channels and keep engine-specific permissions and plan mode isolated', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#acp-palette-caps');
+  const ws = new Workspace(() => {});
+  ws.session = { id: 'user' };
+  ws.taskRow = { id: 't-acp', workingDir: '/project', workspaceKind: 'project', agentKind: 'acp', providerId: 'acp-plugin:demo:eng-a', permissionMode: 'ask' };
+  ws.show({ device: 'h', task: 't-acp', taskTools: true, linked: true, agent: 'acp', provider: 'acp-plugin:demo:eng-a', permission: 'ask', taskDirectory: '/project' });
+  const calls = [];
+  let agentsError = null;
+  let enginesError = null;
+  let pluginEngines = [
+    {
+      key: 'demo:eng-a',
+      providerId: 'acp-plugin:demo:eng-a',
+      name: 'Engine A',
+      models: [{ id: 'm1', displayName: 'M1' }],
+      permissionModes: [
+        { id: 'ask', displayName: 'Default permissions' },
+        { id: 'bypassPermissions', displayName: 'Full access' },
+      ],
+      defaultPermissionMode: 'ask',
+    },
+    {
+      key: 'demo:eng-plan',
+      providerId: 'acp-plugin:demo:eng-plan',
+      name: 'Engine Plan',
+      models: [{ id: 'm2', displayName: 'M2' }],
+      permissionModes: [
+        { id: 'ask', displayName: 'Default permissions' },
+        { id: 'plan', displayName: 'Plan' },
+      ],
+      defaultPermissionMode: 'ask',
+    },
+    {
+      key: 'demo:malformed-empty',
+      permissionModes: [{ id: 'plan', displayName: 'Plan' }],
+    },
+  ];
+  ws.invoke = async (ch, args = []) => {
+    calls.push([ch, args]);
+    if (ch === 'maker:scan-at-resources') {
+      if (!['claude-code', 'codex', 'pi'].includes(args[0])) {
+        return { success: false, error: 'agentKind required', items: [], truncated: false };
+      }
+      return { success: true, items: [{ type: 'file', relPath: 'src/app.ts', name: 'app.ts' }], truncated: false };
+    }
+    if (ch === 'maker:list-agent-commands') {
+      if (args[0] === 'acp') return { success: false, error: "Agent 'acp' is not registered", commands: [] };
+      return { success: true, commands: [{ name: 'compact', description: 'Compact' }] };
+    }
+    if (ch === 'maker:list-agent-skills') {
+      return { success: true, skills: [{ kind: 'agent-skill', name: 'review', description: 'Review' }] };
+    }
+    if (ch === 'maker:list-desktop-commands') return { success: true, commands: [{ kind: 'desktop', name: 'goal' }] };
+    if (ch === 'maker:list-available-agents') {
+      if (agentsError) throw agentsError;
+      return ['codex'];
+    }
+    if (ch === 'maker:get-capabilities') {
+      if (args[0] !== 'codex') throw Object.assign(new Error('agent_not_registered'), { code: 'INVALID_PARAMS' });
+      return {
+        supportsOrcaWorkerPermissionMode: true,
+        planMode: { supported: true },
+        permissionModes: [
+          { id: 'ask', label: 'Ask' },
+          { id: 'acceptEdits', label: 'Accept Edits' },
+          { id: 'plan', label: 'Plan' },
+        ],
+      };
+    }
+    if (ch === 'maker:list-plugin-engines') {
+      if (enginesError) throw enginesError;
+      return pluginEngines;
+    }
+    if (ch === 'maker:plugins:get-state') return { effectiveEnabled: true };
+    if (ch === 'maker:worker-roles:get') return { roles: [{ role: 'worker', task: '' }] };
+    if (ch === 'maker:orca:execution-devices') return { devices: [] };
+    if (ch === 'maker:set-permission-mode') return { ok: true };
+    if (ch === 'maker:set-plan-mode') assert.fail('acp task must not call maker:set-plan-mode');
+    assert.fail(`unexpected channel: ${ch}`);
+  };
+
+  const actions = ws.taskActions();
+  const atFiles = await actions.palette('Check @');
+  assert.equal(atFiles.length, 1);
+  assert.match(atFiles[0].id, /@src\/app\.ts/);
+  assert.equal(calls.find(([ch]) => ch === 'maker:scan-at-resources')[1][0], 'claude-code');
+
+  const slash = await actions.palette('/');
+  assert.ok(slash.some((c) => c.title === '/review'));
+  assert.equal(calls.some(([ch]) => ch === 'maker:list-agent-commands'), false);
+  assert.equal(calls.find(([ch]) => ch === 'maker:list-agent-skills')[1][0], 'acp');
+
+  const permOptions = await ws.preferences('permission');
+  assert.deepEqual(permOptions.map((o) => o.id), ['ask', 'bypassPermissions']);
+
+  const modes = await actions.modes();
+  assert.deepEqual(modes, { plan: false, collab: true });
+  await assert.rejects(actions.plan(true));
+
+  const collab = await actions.collaboration();
+  assert.equal(collab.canAdd, true);
+  assert.ok(calls.some(([ch, a]) => ch === 'maker:get-capabilities' && a[0] === 'codex'));
+  assert.equal(calls.some(([ch, a]) => ch === 'maker:get-capabilities' && (a[0] === 'acp' || a[0] === 'claude-code')), false);
+
+  ws.show({ provider: 'acp-plugin:demo:eng-plan@openai' });
+  const switchedActions = ws.taskActions();
+  assert.deepEqual(await switchedActions.modes(), { plan: true, collab: true });
+  await switchedActions.plan(true);
+  assert.ok(calls.some(([ch, a]) => ch === 'maker:set-permission-mode' && a[1] === 'plan'));
+
+  ws.taskRow = { ...ws.taskRow, providerId: '' };
+  ws.show({ provider: '' });
+  const emptyProviderPerms = await ws.preferences('permission');
+  assert.deepEqual(emptyProviderPerms.map((o) => o.id), ['ask', 'bypassPermissions']);
+  assert.equal((await ws.taskActions().modes()).plan, false);
+
+  ws.taskRow = { ...ws.taskRow, providerId: 'acp-plugin:demo:eng-a' };
+  ws.show({ provider: 'acp-plugin:demo:eng-a' });
+  const beforeOffline = calls.length;
+  agentsError = Object.assign(new Error('offline'), { code: 'OFFLINE' });
+  await assert.rejects(ws.taskActions().modes(), err => err?.code === 'OFFLINE');
+  assert.deepEqual(calls.slice(beforeOffline).map(([ch]) => ch), ['maker:list-available-agents']);
+  agentsError = null;
+
+  enginesError = Object.assign(new Error('timeout'), { code: 'TIMEOUT' });
+  await assert.rejects(ws.preferences('permission'), err => err?.code === 'TIMEOUT');
+  await assert.rejects(ws.taskActions().modes(), err => err?.code === 'TIMEOUT');
+
+  enginesError = Object.assign(new Error('not allowed'), { code: 'CHANNEL_NOT_ALLOWED' });
+  const unsupportedPerms = await ws.preferences('permission');
+  assert.deepEqual(unsupportedPerms.map((o) => o.id), ['ask', 'bypassPermissions']);
+  assert.equal((await ws.taskActions().modes()).plan, false);
+  enginesError = null;
+
+  pluginEngines = [];
+  ws.taskRow = { ...ws.taskRow, providerId: 'acp-plugin:demo:missing' };
+  ws.show({ provider: 'acp-plugin:demo:missing' });
+  const fallbackPerms = await ws.preferences('permission');
+  assert.deepEqual(fallbackPerms.map((o) => o.id), ['ask', 'bypassPermissions']);
+  assert.equal((await ws.taskActions().modes()).plan, false);
+});
+
+test('acp slash completion fails without caching when skill lookup fails and keeps built-in engines unchanged', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#acp-slash-error');
+  const ws = new Workspace(() => {});
+  ws.session = { id: 'user' };
+  ws.taskRow = { id: 't-acp', workingDir: '/project', workspaceKind: 'project', agentKind: 'acp', providerId: 'acp-plugin:demo:eng-a', permissionMode: 'ask' };
+  ws.show({ device: 'h', task: 't-acp', taskTools: true, linked: true, agent: 'acp', provider: 'acp-plugin:demo:eng-a', permission: 'ask', taskDirectory: '/project' });
+  let skillCalls = 0;
+  let builtinCalls = 0;
+  let skillOutcome = () => ({ success: false, skills: [], error: 'scan failed' });
+  let builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+  let desktopOutcome = () => ({ success: true, commands: [{ kind: 'desktop', name: 'goal' }] });
+  ws.invoke = async (ch) => {
+    if (ch === 'maker:list-agent-commands') {
+      builtinCalls++;
+      return builtinOutcome();
+    }
+    if (ch === 'maker:list-agent-skills') {
+      skillCalls++;
+      return skillOutcome();
+    }
+    if (ch === 'maker:list-desktop-commands') return desktopOutcome();
+    assert.fail(`unexpected channel: ${ch}`);
+  };
+
+  const actions = ws.taskActions();
+  await assert.rejects(actions.palette('/'));
+  assert.equal(builtinCalls, 0);
+  assert.equal(skillCalls, 1);
+
+  skillOutcome = () => ({ success: true, skills: [{ kind: 'agent-skill', name: 'review', description: 'Review' }] });
+  const recovered = await actions.palette('/');
+  assert.equal(skillCalls, 2);
+  assert.ok(recovered.some((c) => c.title === '/review'));
+
+  ws.paletteCache = undefined;
+  skillOutcome = () => Promise.reject(Object.assign(new Error('offline'), { code: 'OFFLINE' }));
+  await assert.rejects(actions.palette('/'), (err) => err?.code === 'OFFLINE');
+  assert.equal(skillCalls, 3);
+
+  desktopOutcome = () => ({ success: true, commands: [] });
+  skillOutcome = () => ({ success: true, skills: [] });
+  assert.deepEqual(await actions.palette('/'), []);
+  assert.equal(skillCalls, 4);
+  assert.deepEqual(await actions.palette('/'), []);
+  assert.equal(skillCalls, 4);
+
+  for (const engine of ['claude-code', 'codex', 'pi']) {
+    ws.taskRow = { ...ws.taskRow, agentKind: engine };
+    ws.show({ agent: engine });
+    ws.paletteCache = undefined;
+    const beforeBuiltin = builtinCalls;
+    const beforeSkill = skillCalls;
+    builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+    skillOutcome = () => ({ success: false, skills: [] });
+    const builtInOnly = await ws.taskActions().palette('/');
+    assert.equal(builtinCalls, beforeBuiltin + 1);
+    assert.equal(skillCalls, beforeSkill + 1);
+    assert.ok(builtInOnly.some((c) => c.title === '/compact'));
+
+    ws.paletteCache = undefined;
+    builtinOutcome = () => ({ success: false, commands: [] });
+    skillOutcome = () => ({ success: false, skills: [] });
+    await assert.rejects(ws.taskActions().palette('/'));
+    assert.equal(builtinCalls, beforeBuiltin + 2);
+    assert.equal(skillCalls, beforeSkill + 2);
+    builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+    const retried = await ws.taskActions().palette('/');
+    assert.equal(builtinCalls, beforeBuiltin + 3);
+    assert.equal(skillCalls, beforeSkill + 3);
+    assert.ok(retried.some((c) => c.title === '/compact'));
+  }
+});
+
+test('shared task owner sending in an acp task succeeds while guest path and real permission denial stay intact', async t => {
+  globalThis.harmonyPorts = {
+    request: async (url) => {
+      if (url.endsWith('/api/device-link/shared-tasks')) {
+        return {
+          sharedTasks: [
+            { sharedTaskId: 'st-owner', sessionId: 'sess-owner', hostDeviceId: 'host-1', ownerAccountId: 'acct-owner', title: 'Owner ACP', revision: 1 },
+            { sharedTaskId: 'st-guest', sessionId: 'sess-guest', hostDeviceId: 'host-2', ownerAccountId: 'acct-other', title: 'Guest ACP', revision: 1 },
+          ],
+        };
+      }
+      return {};
+    },
+  };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#acp-shared-owner');
+  const app = new Workspace(() => {});
+  t.after(() => { app.guestTasks.close(); });
+  app.session = { id: 'acct-owner' };
+  app.token = async () => 'tok-owner';
+  app.available = (id) => id === 'host-1';
+  const calls = [];
+  let denyNextSend = false;
+  app.client = {
+    isLinkReady: () => true,
+    hasServerCapability: () => true,
+    closeLink: () => {},
+    async invoke(peer, { channel, args }) {
+      calls.push([peer, channel, args]);
+      if (channel === 'local-db:sessions:get') {
+        return { ok: true, result: { id: args[0], agentKind: 'acp', source: 'desktop', workingDir: '/repo' } };
+      }
+      if (channel === 'device-link:subscribe' || channel === 'device-link:unsubscribe') return { ok: true, result: {} };
+      if (channel === 'local-db:messages:list') return { ok: true, result: [] };
+      if (channel === 'maker:input:enqueue') {
+        if (denyNextSend) {
+          return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'Access revoked' } };
+        }
+        const isSharedPeer = peer !== 'host-1' && peer !== 'host-2';
+        if (!isSharedPeer && args[1]?.createOpts?.agentKind === 'acp') {
+          return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'Plugin engine input requires the Worker Lead computer' } };
+        }
+        return { ok: true, result: { accepted: true } };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  await app.guestTasks.open('st-owner');
+  assert.equal(app.guestTasks.active?.guest, false);
+  assert.equal(app.guestTasks.active?.peer, 'host-1');
+  await app.guestTasks.send('Owner message');
+  assert.equal(app.guestTasks.active?.id, 'st-owner');
+  const ownerSend = calls.find(([p, ch]) => p === 'host-1' && ch === 'maker:input:enqueue');
+  assert.equal(ownerSend[2][1].createOpts.agentKind, 'claude-code');
+
+  denyNextSend = true;
+  await assert.rejects(app.guestTasks.send('Revoked message'), (err) => err?.code === 'PERMISSION_DENIED');
+  assert.equal(app.guestTasks.active, undefined);
+
+  denyNextSend = false;
+  await app.guestTasks.open('st-guest');
+  assert.equal(app.guestTasks.active?.guest, true);
+  const guestPeer = app.guestTasks.active?.peer;
+  assert.ok(guestPeer && guestPeer !== 'host-2' && guestPeer.includes('"st-guest"'));
+  await app.guestTasks.send('Guest message');
+  assert.equal(app.guestTasks.active?.id, 'st-guest');
+  const guestSend = calls.find(([p, ch]) => p === guestPeer && ch === 'maker:input:enqueue');
+  assert.equal(guestSend[2][1].createOpts.agentKind, 'claude-code');
+  app.guestTasks.close();
 });
 
 test('home actions use the advertised owner and acknowledge only visible group messages', async t => {
@@ -4625,7 +5723,27 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
     invoke: async (host, { channel, args }) => {
       peerCalls.push([host, channel, args]);
       if (channel === 'device-link:voice:dictionary:mutate') return { ok: true, result: { ok: true } };
-      if (channel === 'maker:provider:list') return { ok: true, result: [{ id: 'prov-1', name: 'OpenAI', kind: 'openai' }] };
+      if (channel === 'maker:provider:list') {
+        return {
+          ok: true,
+          result: {
+            providers: host === 'mac-empty'
+              ? [
+                  { id: 'prov-disconnected', name: 'Anthropic', source: 'builtin', connected: false, remoteInvocationEnabled: true },
+                  { id: 'prov-no-remote', name: 'Local Only', source: 'builtin', connected: true, remoteInvocationEnabled: false },
+                ]
+              : [
+                  { id: 'prov-1', name: 'OpenAI', source: 'builtin', connected: true, remoteInvocationEnabled: true },
+                  { id: 'prov-disconnected', name: 'Anthropic', source: 'builtin', connected: false, remoteInvocationEnabled: true },
+                  { id: 'prov-suspended', name: 'Suspended', source: 'custom', connected: true, suspended: true, remoteInvocationEnabled: true },
+                  { id: 'prov-removed', name: 'Removed', source: 'custom', connected: true, removed: true, remoteInvocationEnabled: true },
+                  { id: 'prov-no-remote', name: 'Local Only', source: 'builtin', connected: true, remoteInvocationEnabled: false },
+                  { id: 'acp-plugin:gh:claude', name: 'Plugin Engine', source: 'custom', connected: true, remoteInvocationEnabled: true },
+                  { id: 'openai-pool', name: 'Pool Alias', source: 'builtin', connected: true, subscriptionPoolAlias: true, remoteInvocationEnabled: true },
+                ],
+          },
+        };
+      }
       if (channel === 'provider-group:remote') {
         const cmd = args[0]?.command?.action;
         if (cmd === 'owned') {
@@ -4658,7 +5776,14 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   assert.equal(shareGroups.length, 1);
   assert.equal(shareGroups[0].shares[0].shareId, 'sh-1');
   const providers = await app.settings.listShareableProviders('mac-1');
-  assert.equal(providers[0].id, 'prov-1');
+  assert.deepEqual(providers, [{ id: 'prov-1', name: 'OpenAI' }]);
+  app.show({
+    devices: [
+      { id: 'mac-1', title: 'Mac Studio', appVersion: '1.2.3', platform: 'darwin', offline: false },
+      { id: 'mac-empty', title: 'Mac Empty', appVersion: '1.2.3', platform: 'darwin', offline: false },
+    ],
+  });
+  assert.deepEqual(await app.settings.listShareableProviders('mac-empty'), []);
   const link = await app.settings.createProviderShareLink('mac-1', 'prov-1');
   assert.equal(link.link, 'https://cindy.cn/s/abc');
   await app.settings.decideProviderShareRequest('mac-1', 'req-1', 'approve');
@@ -4699,6 +5824,93 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   await app.settings.confirmAccountDeletion(chal.challengeId, chal.receiptToken, '123456');
   assert.equal(loggedOut, true);
   assert.ok(httpCalls.some(([m, u]) => m === 'POST' && u.endsWith('/api/auth/account/deletion/confirm')));
+});
+
+test('schedule writes send project or dialogue workspaceKind and omit it when workingDir is unchanged', async t => {
+  const peerCalls = [];
+  const stored = new Map([
+    ['sch-script', {
+      id: 'sch-script', name: 'Script Check', prompt: 'Run check', cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai', workingDir: '/repo', workspaceKind: 'project',
+      executionMode: 'script', model: '', status: 'active',
+    }],
+    ['sch-agent', {
+      id: 'sch-agent', name: 'Daily Digest', prompt: 'Summarize', cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai', workingDir: '/repo', workspaceKind: 'project',
+      executionMode: 'agent', model: '', status: 'active',
+    }],
+  ]);
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#schedule-workspace-kind');
+  const app = new Workspace(() => {});
+  app.session = { id: 'acct-1' };
+  app.state.devices = [{ id: 'mac-sch', title: 'Mac Studio', offline: false }];
+  app.available = (id) => id === 'mac-sch';
+  app.client = {
+    isLinkReady: () => true,
+    async invoke(peer, { channel, args }) {
+      peerCalls.push([peer, channel, args]);
+      if (channel === 'maker:schedule:list') return { ok: true, result: [...stored.values()] };
+      if (channel === 'maker:schedule:get') return { ok: true, result: stored.get(args[0]) };
+      if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
+      if (channel === 'maker:schedule:create') {
+        const input = args[0];
+        if (input.workspaceKind !== undefined && input.workspaceKind !== 'project' && input.workspaceKind !== 'dialogue') {
+          return { ok: false, error: { code: 'INVALID_PARAMS', message: 'invalid workspaceKind' } };
+        }
+        return { ok: true, result: { id: 'sch-created-' + peerCalls.length } };
+      }
+      if (channel === 'maker:schedule:update') {
+        const [id, patch] = args;
+        const existing = stored.get(id);
+        if (!existing) return { ok: false, error: { code: 'NOT_FOUND', message: 'Schedule not found' } };
+        if (patch.workspaceKind !== undefined && patch.workspaceKind !== 'project' && patch.workspaceKind !== 'dialogue') {
+          return { ok: false, error: { code: 'INVALID_PARAMS', message: 'invalid workspaceKind' } };
+        }
+        const candidate = { ...existing, ...patch };
+        if (candidate.executionMode === 'script' && (candidate.workspaceKind !== 'project' || !String(candidate.workingDir || '').trim())) {
+          return { ok: false, error: { code: 'INVALID_PARAMS', message: 'script execution requires a local project workspace' } };
+        }
+        stored.set(id, candidate);
+        return { ok: true, result: candidate };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const view = app.management.open('schedules', 'mac-sch');
+  await view.list();
+
+  await view.writeSchedule('', { name: 'Repo Job', prompt: 'Check repo', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '/repo', model: '' });
+  await view.writeSchedule('', { name: 'Chat Job', prompt: 'Check chat', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '', model: '' });
+
+  const creates = peerCalls.filter(([, ch]) => ch === 'maker:schedule:create').map(([, , a]) => a[0]);
+  assert.equal(creates.length, 2);
+  assert.equal(creates[0].workingDir, '/repo');
+  assert.equal(creates[0].workspaceKind, 'project');
+  assert.equal(creates[1].workingDir, undefined);
+  assert.equal(creates[1].workspaceKind, 'dialogue');
+
+  await view.writeSchedule('sch-script', { name: 'Script Check', prompt: 'Run check', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '/repo-next', model: '' });
+  await view.writeSchedule('sch-agent', { name: 'Daily Digest Renamed', prompt: 'Summarize', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '/repo', model: '' });
+  await view.writeSchedule('sch-agent', { name: 'Daily Digest Renamed', prompt: 'Summarize', cron: '0 9 * * *', zone: 'Asia/Shanghai', workingDir: '', model: '' });
+
+  const updates = peerCalls.filter(([, ch]) => ch === 'maker:schedule:update').map(([, , a]) => a);
+  assert.equal(updates.length, 3);
+  assert.equal(updates[0][0], 'sch-script');
+  assert.equal(updates[0][1].workingDir, '/repo-next');
+  assert.equal(updates[0][1].workspaceKind, 'project');
+
+  assert.equal(updates[1][0], 'sch-agent');
+  assert.equal(updates[1][1].name, 'Daily Digest Renamed');
+  assert.equal('workingDir' in updates[1][1], false);
+  assert.equal('workspaceKind' in updates[1][1], false);
+
+  assert.equal(updates[2][0], 'sch-agent');
+  assert.equal(updates[2][1].workingDir, null);
+  assert.equal(updates[2][1].workspaceKind, 'dialogue');
+  view.close();
 });
 
 test('management view supports peer update, machine status, session import and schedule run details', async t => {
@@ -4820,7 +6032,13 @@ test('management view supports peer update, machine status, session import and s
       if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
       if (channel === 'maker:schedule:create') return { ok: true, result: { id: 'sch-2' } };
       if (channel === 'maker:schedule:list-runs') {
-        return { ok: true, result: [{ id: 'run-1', scheduleId: 'sch-1', status: 'succeeded', startedAt: '2026-12-04T09:00:00Z', finishedAt: '2026-12-04T09:02:00Z', sessionId: 'sess-run-1', summary: 'All green' }] };
+        return {
+          ok: true,
+          result: [
+            { id: 'run-1', scheduleId: 'sch-1', status: 'success', firedAt: 1764838800000, finishedAt: 1764838920000, sessionId: 'sess-run-1', resultText: 'All green' },
+            { id: 'run-2', scheduleId: 'sch-1', status: 'failed', firedAt: 1764842400000, errorMsg: 'Timed out' },
+          ],
+        };
       }
       return { ok: true, result: {} };
     },
@@ -4853,12 +6071,23 @@ test('management view supports peer update, machine status, session import and s
   await schView.writeSchedule('', { name: 'Digest', prompt: 'Summarize PRs', cron: '0 9 * * 1-5', zone: 'Asia/Shanghai', workingDir: '/repo', model: 'gpt-5' });
   const createCall = peerCalls.find(([, ch]) => ch === 'maker:schedule:create');
   assert.equal(createCall[2][0].workingDir, '/repo');
-  assert.equal(createCall[2][0].workspaceKind, 'directory');
+  assert.equal(createCall[2][0].workspaceKind, 'project');
   assert.equal(createCall[2][0].model, 'gpt-5');
 
   const runs = await schView.scheduleAction('history', 'sch-1');
+  assert.equal(runs.length, 2);
+  assert.equal(runs[0].detail, new Date(1764838800000).toLocaleString(app.locale));
+  assert.equal(runs[0].run.status, 'success');
+  assert.equal(runs[0].run.startedAt, new Date(1764838800000).toLocaleString(app.locale));
+  assert.equal(runs[0].run.finishedAt, new Date(1764838920000).toLocaleString(app.locale));
   assert.equal(runs[0].run.sessionId, 'sess-run-1');
   assert.equal(runs[0].run.summary, 'All green');
+  assert.equal(runs[0].run.error, '');
+  assert.equal(runs[1].run.status, 'failed');
+  assert.equal(runs[1].run.startedAt, new Date(1764842400000).toLocaleString(app.locale));
+  assert.equal(runs[1].run.finishedAt, '');
+  assert.equal(runs[1].run.summary, '');
+  assert.equal(runs[1].run.error, 'Timed out');
   schView.close();
 });
 
@@ -4942,7 +6171,18 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
             ref: { collectionId: 'plugins', kind: 'plugin', id: args[0]?.ref?.id },
             blocks: [
               { id: 'about', primitive: 'markdown', fallbackMarkdown: 'GitHub integration' },
-              { id: 'capabilities', primitive: 'plugin-capabilities', data: { readme: true } },
+              {
+                id: 'capabilities',
+                primitive: 'plugin-capabilities',
+                data: {
+                  readme: true,
+                  permissions: [
+                    { kind: 'network', labelKey: 'network', title: 'Access network', description: 'api.github.com' },
+                    { kind: 'ui', labelKey: 'panel', title: '   ', description: '' },
+                    { kind: 'storage', labelKey: 'workspace', title: 'Read workspace files', description: '' },
+                  ],
+                },
+              },
             ],
             actions: [{ id: 'configure', label: { fallback: 'Configure' }, fields: [{ id: 'org', kind: 'text', label: { fallback: 'Org' } }] }],
           },
@@ -4957,7 +6197,13 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
         return { ok: true, result: { effects: [{ kind: 'toast', message: 'Saved' }] } };
       }
       if (channel === 'maker:plugins:list') {
-        return { ok: true, result: [{ id: 'gh-plugin', name: 'GitHub', version: '2.0.0', enabled: true, tools: ['pr_list'] }] };
+        return {
+          ok: true,
+          result: [
+            { id: 'gh-plugin', name: 'GitHub', description: 'PR tools', source: 'hub', essential: false, effectiveEnabled: true, productDefaultEnabled: true },
+            { id: 'cindy-browser', name: 'Browser', description: 'Built-in browser', source: 'builtin', essential: false, effectiveEnabled: false, productDefaultEnabled: true },
+          ],
+        };
       }
       return { ok: true, result: {} };
     },
@@ -4968,7 +6214,7 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   view.snapshot = {
     ghosts: [{
       instanceKey: '_ns__org__gh-plugin', enabled: true, builtin: false,
-      manifest: { id: 'gh-plugin', name: 'GitHub', version: '2.0.0', author: 'Cindy', description: 'PR tools', permissions: ['network'], tools: [{ name: 'pr_list' }] },
+      manifest: { id: 'gh-plugin', name: 'GitHub', version: '2.0.0', author: 'Cindy', description: 'PR tools', tools: [{ name: 'pr_list' }] },
     }],
     market: { items: [] },
   };
@@ -4977,7 +6223,7 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   assert.equal(detail.name, 'GitHub');
   assert.equal(detail.pluginId, '_ns__org__gh-plugin');
   assert.equal(detail.hasReadme, true);
-  assert.deepEqual(detail.permissions, ['network']);
+  assert.deepEqual(detail.permissions, ['Access network', 'Read workspace files']);
   assert.deepEqual(detail.tools, ['pr_list']);
   assert.equal(detail.actions[0].id, 'configure');
 
@@ -4995,9 +6241,72 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   view.close();
 
   const taskPlugins = await app.taskActions().taskPlugins();
-  assert.equal(taskPlugins.length, 1);
+  assert.equal(taskPlugins.length, 2);
   assert.equal(taskPlugins[0].name, 'GitHub');
-  assert.equal(taskPlugins[0].toolCount, 1);
+  assert.equal(taskPlugins[0].enabled, true);
+  assert.equal(taskPlugins[0].toolCount, 0);
+  assert.equal(taskPlugins[1].id, 'cindy-browser');
+  assert.equal(taskPlugins[1].enabled, false);
+});
+
+test('taskPlugins reads effectiveEnabled with enabled fallback and pluginDetail falls back to manifest permissions', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#plugin-fields');
+  const app = new Workspace(() => {});
+  const host = 'mac-plugins-2';
+  app.session = { id: 'u1', token: 'tok' };
+  app.directoryReady = true;
+  app.taskRow = { id: 'task-1', host, workingDir: '/repo' };
+  app.show({
+    account: 'u1', relay: 'online', linked: true, device: host, task: 'task-1', taskTools: true, taskDirectory: '/repo',
+    devices: [{ id: host, title: 'Mac Plugins 2', offline: false }],
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (_host, { channel }) => {
+      if (channel === 'maker:plugins:list') {
+        return {
+          ok: true,
+          result: [
+            { id: 'cindy-browser', name: 'Browser', source: 'builtin', essential: false, effectiveEnabled: false, productDefaultEnabled: true },
+            { id: 'legacy-off', name: 'Legacy Off', enabled: false },
+            { id: 'legacy-on', name: 'Legacy On', enabled: true, tools: ['pr_list'] },
+          ],
+        };
+      }
+      if (channel === 'maker:remote-resources:get') {
+        return {
+          ok: true,
+          result: {
+            ref: { collectionId: 'plugins', kind: 'plugin', id: 'legacy-plugin' },
+            blocks: [{ id: 'capabilities', primitive: 'plugin-capabilities', data: { readme: false } }],
+            actions: [],
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const taskPlugins = await app.taskActions().taskPlugins();
+  assert.deepEqual(
+    taskPlugins.map((p) => [p.id, p.enabled, p.toolCount]),
+    [['cindy-browser', false, 0], ['legacy-off', false, 0], ['legacy-on', true, 1]],
+  );
+
+  const view = app.management.open('plugins', host);
+  view.plugins = { detail: async () => ({}) };
+  view.snapshot = {
+    ghosts: [{
+      instanceKey: 'legacy-plugin', enabled: true, builtin: false,
+      manifest: { id: 'legacy-plugin', name: 'Legacy', version: '1.0.0', permissions: ['network'], tools: [] },
+    }],
+    market: { items: [] },
+  };
+  const detail = await view.pluginDetail('installed:legacy-plugin');
+  assert.deepEqual(detail.permissions, ['network']);
+  view.close();
 });
 
 test('companion details handles profile, memories, import flow and voice call settings', async () => {
@@ -5236,6 +6545,78 @@ test('companion details handles profile, memories, import flow and voice call se
     selection: { mode: 'realtime', providerId: 'xd', modelId: 'cindy/realtime', voice: 'alloy', protocol: 'openai-realtime' },
   });
   assert.equal(vc2.selectedModelId, 'cindy/realtime');
+});
+
+test('runProfileAction determines companion deletion by panel id instead of raw.deleted', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#companion-delete');
+  const app = new Workspace(() => {});
+  const host = 'mac-companion-del';
+  app.session = { id: 'owner' };
+  app.locale = 'zh-CN';
+  app.state.devices = [{ id: host, title: 'Mac Studio', offline: false }];
+  app.available = (id) => id === host;
+  let deleteMode = 'ok';
+  app.client = {
+    isLinkReady: () => true,
+    openLink: async () => {},
+    async invoke(peer, { channel, args }) {
+      assert.equal(peer, host);
+      assert.equal(channel, 'maker:remote-resources:invoke');
+      const actionId = args[0]?.actionId;
+      if (actionId === 'grant-delete') {
+        if (deleteMode === 'rpc-error') {
+          return { ok: false, error: { code: 'PRECONDITION_FAILED', message: 'Buddy settings changed' } };
+        }
+        if (deleteMode === 'soft-error') {
+          return { ok: true, result: { ok: false, message: 'Delete rejected' } };
+        }
+        return {
+          ok: true,
+          result: {
+            effects: [
+              { kind: 'refresh-collection', collectionId: 'teammates' },
+              { kind: 'toast', message: { fallback: 'Buddy deleted', translations: { 'zh-CN': '伙伴已删除' } } },
+            ],
+          },
+        };
+      }
+      if (actionId === 'grant-profile') {
+        return {
+          ok: true,
+          result: {
+            deleted: true,
+            effects: [
+              { kind: 'refresh-collection', collectionId: 'teammates' },
+              { kind: 'refresh-resource', ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' } },
+              { kind: 'toast', message: { fallback: 'Buddy settings saved', translations: { 'zh-CN': '伙伴设置已保存' } } },
+            ],
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const deleted = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete');
+  assert.deepEqual(deleted, { ok: true, message: '伙伴已删除', deleted: true });
+
+  deleteMode = 'rpc-error';
+  await assert.rejects(
+    app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete'),
+    /Buddy settings changed/,
+  );
+
+  deleteMode = 'soft-error';
+  const softFail = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-delete', { confirmName: 'Ada' }, 'rev-1', 'delete');
+  assert.deepEqual(softFail, { ok: false, message: 'Delete rejected', deleted: false });
+
+  const renamed = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-profile', { name: 'Ada v2' }, 'rev-1', 'profile');
+  assert.deepEqual(renamed, { ok: true, message: '伙伴设置已保存', deleted: false });
+
+  const untagged = await app.companionDetails.runProfileAction(host, 'bot-1', 'grant-profile', { name: 'Ada v3' }, 'rev-1');
+  assert.deepEqual(untagged, { ok: true, message: '伙伴设置已保存', deleted: false });
 });
 
 test('home inbox parity: schedule follow-up, failed run status, worker filtering, muted/silent turns and archivedAt sort', async t => {
@@ -6968,4 +8349,81 @@ test('Harmony direct cloud companion room respects companion.session-clear.v1 an
   assert.equal(room.messages.has(roomUuid(99)), false);
   assert.equal(room.messages.has(roomUuid(98)), false);
   assert.equal(room.before, null);
+});
+
+test('Harmony schedule create sets notify.desktop from supportsScheduleDesktopNotification capability', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#schedule-notify-cap');
+
+  const runCreate = async (capabilitiesHandler) => {
+    const peerCalls = [];
+    const app = new Workspace(() => {});
+    app.session = { id: 'acct-sched-cap' };
+    app.directoryReady = true;
+    app.show({
+      account: 'acct-sched-cap', relay: 'online', linked: true,
+      devices: [{ id: 'host-1', title: 'Standalone Host', offline: false }],
+    });
+    app.client = {
+      isLinkReady: () => true,
+      invoke: async (host, { channel, args }, timeout) => {
+        peerCalls.push([host, channel, args, timeout]);
+        if (channel === 'maker:schedule:list') return { ok: true, result: [] };
+        if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
+        if (channel === 'maker:get-capabilities') return capabilitiesHandler(args, timeout);
+        if (channel === 'maker:schedule:create') return { ok: true, result: { id: 'sch-new' } };
+        return { ok: true, result: {} };
+      },
+    };
+    const schView = app.management.open('schedules', 'host-1');
+    await schView.list();
+    let caught = null;
+    try {
+      await schView.writeSchedule('', {
+        name: 'Digest',
+        prompt: 'Check PRs',
+        cron: '0 9 * * 1-5',
+        zone: 'Asia/Shanghai',
+        workingDir: '',
+        model: '',
+      });
+    } catch (error) {
+      caught = error;
+    } finally {
+      schView.close();
+    }
+    const createCall = peerCalls.find(([, ch]) => ch === 'maker:schedule:create');
+    const capCall = peerCalls.find(([, ch]) => ch === 'maker:get-capabilities');
+    const capCallIndex = peerCalls.findIndex(([, ch]) => ch === 'maker:get-capabilities');
+    const createCallIndex = peerCalls.findIndex(([, ch]) => ch === 'maker:schedule:create');
+    return {
+      notify: createCall?.[2]?.[0]?.notify,
+      capTimeout: capCall?.[3],
+      sawCapBeforeCreate: capCallIndex !== -1 && capCallIndex < createCallIndex,
+      createCalled: Boolean(createCall),
+      errorCode: caught?.code ?? null,
+    };
+  };
+
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: true, result: { supportsScheduleDesktopNotification: false } })),
+    { notify: { desktop: false }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: true, result: { supportsScheduleDesktopNotification: true } })),
+    { notify: { desktop: true }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => { throw Object.assign(new Error('timeout'), { code: 'INVOKE_TIMEOUT' }); }),
+    { notify: { desktop: true }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } })),
+    { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'DEVICE_OFFLINE' },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } })),
+    { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'ACCESS_REVOKED' },
+  );
 });

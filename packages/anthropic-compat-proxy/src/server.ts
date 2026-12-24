@@ -1,6 +1,6 @@
 import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk } from './oversized-attachments.js';
-import { countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, withParsedBodyHint, type ImageRouteInfo, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
+import { countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, summarizeInlineRequestImages, withParsedBodyHint, type ImageRouteInfo, type InlineImageSourceStats, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
 import { classifyRequestSizeError, type RequestSizeError } from './request-size-errors.js';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -26,6 +26,9 @@ import {
   type OutboundProxyAgent,
   type OutboundProxyTarget,
 } from './outbound-proxy.js';
+import {
+  decodeZstdJsonRequest, encodedRequestLimit, isZstdEncoded, REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES, tryAcquireDecodingSlot,
+} from './request-body-decoding.js';
 import { Socks5HttpAgent, Socks5HttpsAgent } from './socks5.js';
 import { describeUpstreamRequestFailure } from './upstream-failure.js';
 import { stripNonAnthropicFields, stripToolUseProviderSpecificFields } from './transform.js';
@@ -913,7 +916,7 @@ function forward(
     path: upstreamPath,
     headers: {
       ...actualHeaders,
-      host: actualTarget.hostname,
+      host: formatHostHeader(actualTarget.hostname, actualTarget.port, actualTarget.protocol),
       'content-length': String(bodyBytes),
     },
     timeout: UPSTREAM_SOCKET_TIMEOUT_MS,
@@ -928,8 +931,6 @@ function forward(
       upstreamOptions.hostname = outboundProxy.target.hostname;
       upstreamOptions.port = outboundProxy.target.port;
       upstreamOptions.path = `http://${formatAuthority(actualTarget.hostname, actualTarget.port)}${upstreamPath}`;
-      (upstreamOptions.headers as Record<string, string>).host =
-        formatHostHeader(actualTarget.hostname, actualTarget.port, actualTarget.protocol);
       if (outboundProxy.target.authHeader) {
         (upstreamOptions.headers as Record<string, string>)['proxy-authorization'] = outboundProxy.target.authHeader;
       }
@@ -1886,8 +1887,6 @@ function requestModelHint(body: Buffer): { model?: string } {
   return model === undefined ? {} : { model };
 }
 
-const REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES = 8 * 1024 * 1024;
-
 export interface ReplaySourceStoreOptions {
   readSpoolFile?: (filePath: string, options?: { signal?: AbortSignal }) => Promise<Buffer>;
   removeSpoolDir?: (dir: string) => Promise<void>;
@@ -1991,6 +1990,11 @@ export class ReplaySourceStore {
       if (!this.spool) this.registry.delete(this);
       this.finishOp();
     }
+  }
+
+  async spillOrDiscard(outBody: Buffer): Promise<void> {
+    await this.spillIfLarge(outBody);
+    if (this.memoryBuf && this.memoryBuf.length > REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES) this.memoryBuf = undefined;
   }
 
   async read(signal?: AbortSignal): Promise<Buffer | undefined> {
@@ -2354,6 +2358,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     sizeIdentity: { key: string; route: ImageRouteInfo; format: WireFormat } | undefined;
     sizeControlEnabled: boolean;
     recoverOversized: OversizedRecoveryFn;
+    decodedAtIngress?: boolean;
   }
 
   const prepareInboundRequest = async (
@@ -2382,9 +2387,9 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       return null;
     }
     const requestCtx: RequestTransformCtx = { reqId, method, url, headers };
-    const logRequestSizeSkip = (reason: string, body: Buffer, error?: unknown) => {
+    const logRequestSizeSkip = (reason: string, body: Buffer, error?: unknown, imageStats?: InlineImageSourceStats) => {
       logger.info?.('request size control skipped', {
-        reqId, reason, originalBytes: body.length, imageCount: countInlineRequestImages(body),
+        reqId, reason, originalBytes: body.length, ...(imageStats ?? summarizeInlineRequestImages(body)),
         ...(error === undefined ? {} : { errorType: error instanceof TypeError ? 'TypeError'
           : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
           : error instanceof Error ? 'Error' : typeof error }),
@@ -2422,11 +2427,52 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       }));
     };
     let sizeControlledAtIngress = false;
+    let decodedAtIngress = false;
     let ingressParsedBody: unknown;
+    const recoverZstdRequest = async (body: import('./oversized-attachments.js').OversizedBody): Promise<Buffer | null> => {
+      const skip = (reason: string, errorType?: string) => {
+        logger.info?.('request size control skipped', {
+          reqId, reason, originalBytes: body.bytes, imageCount: 0, ...(errorType ? { errorType } : {}),
+        });
+        return null;
+      };
+      const releaseSlot = tryAcquireDecodingSlot();
+      if (!releaseSlot) return skip('encoded-busy');
+      let retained = false;
+      try {
+        const decoded = await decodeZstdJsonRequest({
+          headers, filePath: body.filePath, bytes: body.bytes, maxBodyBytes, signal: body.signal,
+        });
+        if (typeof decoded === 'string') return skip(decoded);
+        const format = requestSizeController!.format?.(requestCtx, decoded.parsed);
+        if (!format) return skip('format-unknown');
+        const controlled = await controlRequestBody(decoded.body, decoded.parsed, format, body.signal, {
+          parsedBody: decoded.parsed,
+        });
+        if (!controlled || controlled.body.length > maxBodyBytes) return controlled?.body ?? null;
+        await replayStore.spillOrDiscard(controlled.body);
+        retained = true;
+        delete headers['content-encoding'];
+        decodedAtIngress = true;
+        sizeControlledAtIngress = true;
+        ingressParsedBody = controlled.parsedBody;
+        logger.info?.('request size control applied to decoded body', {
+          reqId, encodedBytes: body.bytes, originalBytes: controlled.originalBytes, bytes: controlled.bytes,
+          removedImages: controlled.removedImages, reason: controlled.reason,
+        });
+        return controlled.body;
+      } catch (error) {
+        return skip('error', error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError' : 'Error');
+      } finally {
+        if (!retained) void replayStore.release();
+        releaseSlot();
+      }
+    };
     const ingressRecovery = sizeControlEnabled && requestSizeController
       ? async (body: import('./oversized-attachments.js').OversizedBody): Promise<Buffer | null> => {
         let raw: Buffer | undefined;
         try {
+          if (isZstdEncoded(headers)) return await recoverZstdRequest(body);
           raw = await readFile(body.filePath);
           const parsedHint = requestModelHint(raw);
           const format = requestSizeController.format?.(requestCtx, parsedHint);
@@ -2554,7 +2600,9 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     }
 
     const declaredBytes = Number(req.headers['content-length'] ?? '');
-    if (!ingressRecovery && Number.isFinite(declaredBytes) && declaredBytes > requestIngressBytes) {
+    const encodedInputLimit = ingressRecovery && isZstdEncoded(headers) ? encodedRequestLimit(maxBodyBytes) : undefined;
+    const declaredLimit = ingressRecovery ? encodedInputLimit : requestIngressBytes;
+    if (declaredLimit !== undefined && Number.isFinite(declaredBytes) && declaredBytes > declaredLimit) {
       respondRequestTooLarge({
         req, res, logger, reqId, method, url, headers,
         limitBytes: maxBodyBytes,
@@ -2583,7 +2631,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
               logger.warn?.('oversized attachment recovery failed', { reqId });
               return null;
             }
-          }, recoveryAbort.signal)
+          }, recoveryAbort.signal, encodedInputLimit)
         : await collectRequestBody(req, requestIngressBytes);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -2660,6 +2708,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       const format = sizeParsed === undefined ? null : requestSizeController.format?.(requestCtx, sizeParsed);
       if (format) {
         const sizeStartedAt = Date.now();
+        const preControlImageStats = summarizeInlineRequestImages(rawBody, format);
         try {
           const controlled = await controlRequestBody(rawBody, sizeParsed, format, recoveryAbort.signal, {
             parsedBody: sizeParsed,
@@ -2676,6 +2725,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
               removedImages: controlled.removedImages,
               reason: controlled.reason,
               elapsedMs: Date.now() - sizeStartedAt,
+              ...preControlImageStats,
+            });
+          } else if (preControlImageStats.imageCount > 0) {
+            logger.info?.('request size control skipped', {
+              reqId, reason: 'unchanged', originalBytes: rawBody.length, ...preControlImageStats,
             });
           }
         } catch (error) {
@@ -2686,7 +2740,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
             res.end(JSON.stringify({ error: { type: 'request_too_large', message: 'Request text exceeds the local 32 MiB request budget after image recovery.' } }));
             return null;
           }
-          logRequestSizeSkip('error', rawBody, error);
+          logRequestSizeSkip('error', rawBody, error, preControlImageStats);
         }
       } else logRequestSizeSkip('format-unknown', rawBody);
     }
@@ -2889,13 +2943,13 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     }
     const requestDeclaredStream =
       isRecord(parsedForRewrite) && parsedForRewrite.stream === true;
-    const requestedIds = collectToolUseIdsForResponseRewrite(parsedForRewrite);
     const isKimiRequest =
       decision?.compatibilityProfiles !== undefined
         ? decision.compatibilityProfiles.includes('kimi-tool-ids-v1')
         : isRecord(parsedForRewrite) && typeof parsedForRewrite.model === 'string'
         ? /(^|[/_-])(kimi|k3(?:\.\d+)?)([/_-]|$)/i.test(parsedForRewrite.model)
         : false;
+    const requestedIds = collectToolUseIdsForResponseRewrite(parsedForRewrite, { isKimiRequest });
 
     let responseToolUseIds: Set<string> | null = null;
     if (threadId) {
@@ -2963,6 +3017,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       sizeIdentity,
       sizeControlEnabled,
       recoverOversized,
+      decodedAtIngress,
     };
   };
 
@@ -2991,6 +3046,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       sizeIdentity,
       sizeControlEnabled,
       recoverOversized,
+      decodedAtIngress,
     } = prepared;
     const { reqId } = requestCtx;
 
@@ -3060,7 +3116,18 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         const restored = await requestSizeController.retry?.(body, error, requestCtx, signal);
         return restored && restored.length <= maxBodyBytes ? restored : null;
       }
-      const source = (await replayStore.read(signal)) ?? body;
+      const releaseSlot = decodedAtIngress ? tryAcquireDecodingSlot() : undefined;
+      if (releaseSlot === null) return null;
+      try {
+        return await recoverSizeFromSource(body, error, signal);
+      } finally {
+        releaseSlot?.();
+      }
+    };
+    const recoverSizeFromSource = async (body: Buffer, error: RequestSizeError, signal: AbortSignal): Promise<Buffer | null> => {
+      if (!requestSizeController) return null;
+      const replaySource = await replayStore.read(signal);
+      const source = replaySource ?? body;
       const parsed = requestModelHint(source);
       const format = sizeIdentity?.format ?? requestSizeController.format?.(requestCtx, parsed);
       if (!format) return null;
@@ -3074,6 +3141,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       try {
         if (opts.requestSizeRetry) recovered = await opts.requestSizeRetry(body, error, signal);
         else {
+          if (!replaySource && decodedAtIngress) return null;
           const controlled = await requestSizeController.control(source, format, {
             route: imageRoute, signal, context: requestCtx, ...proposed, reason: `retry:${error.kind}`, allowRemoval: true,
           });

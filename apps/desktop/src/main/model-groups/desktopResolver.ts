@@ -1,10 +1,16 @@
+import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
 import { isRoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { providerGroupBindingMatchesLocation, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
-import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
+import {
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+  type PluginEngineView,
+} from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -117,7 +123,7 @@ function filterPoolWindowsForModel(
   source: { providerId: string; sourceName?: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
   now: number,
 ): ModelGroupTraceQuota[] {
-  if (source.agentKind === 'acp') {
+  if (source.agentKind === 'acp' && !pluginEngineHostProviderIdFromProviderId(source.providerId)) {
     return filterAcpQuotaWindowsForModel(windows, source, now);
   }
   return windows
@@ -137,14 +143,15 @@ function evaluatePoolQuota(
 ): ModelGroupPoolQuotaFact {
   const usable = accounts.filter((account) => !account.paused && (account.status === 'ready' || account.status === 'limited'));
   if (usable.length === 0) return { available: false, windows: null };
-  const normalizedModel = source.agentKind === 'acp' ? source.model : source.model.replace(/^chatgpt\//, '');
+  const isStandaloneAcp = source.agentKind === 'acp' && !pluginEngineHostProviderIdFromProviderId(source.providerId);
+  const normalizedModel = isStandaloneAcp ? source.model : source.model.replace(/^chatgpt\//, '');
   const evaluated = usable.map((account) => {
     const applicable = filterPoolWindowsForModel(toModelGroupWindows(account.windows), source, now);
     const state = applicable.length > 0 ? quotaWindowsScheduleState(applicable, now) : null;
     const coolingUntil = Math.max(0, ...activePoolCooldowns(account.coolingScopes, normalizedModel, now).map(item => item.retryAt));
-    const hasAccountLimitDetails = (source.agentKind === 'acp' && account.coolingScopes?.[''] !== undefined)
+    const hasAccountLimitDetails = (isStandaloneAcp && account.coolingScopes?.[''] !== undefined)
       || account.windows.some(window => window.models === undefined && window.usedPercent >= 100
-        && (source.agentKind === 'acp' || window.kind !== 'scoped'));
+        && (isStandaloneAcp || window.kind !== 'scoped'));
     const statusLimited = account.status === 'limited' && !(statusFromSnapshot && hasAccountLimitDetails);
     const limited = statusLimited || coolingUntil > now || state?.limited === true;
     const resets = [
@@ -155,7 +162,7 @@ function evaluatePoolQuota(
     const limitedUntilMs = limited && !unknownReset && resets.length > 0 ? Math.max(...resets) : null;
     return { account, applicable, state, limited, limitedUntilMs };
   });
-  const accountsWithModelQuota = source.agentKind === 'acp' && source.model !== PLUGIN_ENGINE_DEFAULT_MODEL
+  const accountsWithModelQuota = isStandaloneAcp && source.model !== PLUGIN_ENGINE_DEFAULT_MODEL
     && isProviderShareAgentDeviceId(source.agentDeviceId)
     ? evaluated.filter((item) => item.applicable.length > 0) : [];
   const routingAccounts = accountsWithModelQuota.length > 0 ? accountsWithModelQuota : evaluated;
@@ -191,6 +198,7 @@ function evaluatePoolQuota(
       available: true,
       windows: null,
       inner: { limited: false, urgency: null, fiveHourTight: false, headroom: null },
+      readyAccounts: band.length,
     };
   }
   const best = withWindows.reduce((top, item) => {
@@ -206,7 +214,7 @@ function evaluatePoolQuota(
     }
     return top;
   });
-  return { available: true, windows: best.applicable };
+  return { available: true, windows: best.applicable, readyAccounts: band.length };
 }
 
 function readPoolQuota(
@@ -222,9 +230,11 @@ function readPoolQuota(
   now: number,
   quota?: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
 ): ModelGroupPoolQuotaFact | null {
+  const hostProviderId = !source.agentDeviceId ? pluginEngineHostProviderIdFromProviderId(source.providerId) : null;
+  const effectiveProviderId = hostProviderId ?? source.providerId;
   const build = (quota ? buildByQuotaMap.get(quota) : undefined) ?? getQuotaOverviewService().latest();
   const matchedPool = build?.routing?.pools.find(
-    (pool) => (pool.deviceId ?? undefined) === source.agentDeviceId && pool.providerId === source.providerId,
+    (pool) => (pool.deviceId ?? undefined) === source.agentDeviceId && pool.providerId === effectiveProviderId,
   );
 
   if (source.agentDeviceId) {
@@ -247,7 +257,7 @@ function readPoolQuota(
           && item.pooled === true
           && item.device?.id === source.agentDeviceId
           && item.lastSeenAtMs == null
-          && item.providerId === source.providerId,
+          && item.providerId === effectiveProviderId,
       );
       if (pooledInputs.length >= 2) {
         const accounts: QuotaRoutingPoolAccount[] = pooledInputs.map((item) => ({
@@ -262,7 +272,7 @@ function readPoolQuota(
     return null;
   }
 
-  if (source.agentKind === 'acp') {
+  if (source.agentKind === 'acp' && !hostProviderId) {
     const live = listPluginEnginePoolSources?.(source.providerId, source.model) ?? null;
     if (live !== null) {
       if (live.length === 0) return { available: false, windows: null };
@@ -292,12 +302,12 @@ function readPoolQuota(
     return matchedPool ? evaluatePoolQuota(matchedPool.accounts, source, now, true) : null;
   }
 
-  const view = desktopModelGroupRuntime.localProviderView(source.providerId);
-  const isLocalSubPool = isSubscriptionProvider(source.providerId) || !!view?.subscriptionPool || !!view?.subscriptionAccountPool;
+  const view = desktopModelGroupRuntime.localProviderView(effectiveProviderId);
+  const isLocalSubPool = isSubscriptionProvider(effectiveProviderId) || !!view?.subscriptionPool || !!view?.subscriptionAccountPool;
   if (!isLocalSubPool) return null;
-  const kind = subscriptionKindOf(view, source.providerId);
-  const agent = source.agentKind === 'cc' ? 'claude-code' as const : source.agentKind;
-  const live = listSubscriptionPoolSources(source.providerId);
+  const kind = subscriptionKindOf(view, effectiveProviderId);
+  const agent = source.agentKind === 'cc' ? 'claude-code' as const : source.agentKind === 'acp' ? 'codex' as const : source.agentKind;
+  const live = listSubscriptionPoolSources(effectiveProviderId);
   const apiBlocked = (apiConnectionId?: string) =>
     Boolean(apiConnectionId && isOpenAiGroupAccountUnavailable(apiConnectionId, agent));
   if (live !== null) {
@@ -308,12 +318,12 @@ function readPoolQuota(
       const prev = prevById.get(item.id);
       const modelOk = !item.supportedModelIds || item.supportedModelIds.has(normalized);
       const structurallyUsable = item.usable && modelOk && !apiBlocked(item.apiConnectionId);
-      const cooling = structurallyUsable && isSubscriptionPoolAccountCooling(source.providerId, item.id, source.model);
+      const cooling = structurallyUsable && isSubscriptionPoolAccountCooling(effectiveProviderId, item.id, source.model);
       const liveCoolingScopes = cooling
-        ? (readSubscriptionPoolAccountCoolingScopes?.(source.providerId, item.id, now) ?? prev?.coolingScopes)
+        ? (readSubscriptionPoolAccountCoolingScopes?.(effectiveProviderId, item.id, now) ?? prev?.coolingScopes)
         : undefined;
       const liveWindows = structurallyUsable && !item.apiConnectionId
-        ? subscriptionAccountUsageWindows(kind, readCachedSubscriptionPoolUsage?.(source.providerId, item.id), now)
+        ? subscriptionAccountUsageWindows(kind, readCachedSubscriptionPoolUsage?.(effectiveProviderId, item.id), now)
         : [];
       const windows = liveWindows.length > 0
         ? liveWindows
@@ -508,7 +518,8 @@ async function warmLocalAccounts(
 }
 
 function readLocalAccountFact(providerId: string, accountId: string, model: string, agent: AgentKind | 'acp'): ModelGroupLocalAccountFact | null {
-  if (pluginEngineKeyFromProviderId(providerId)) {
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
+  if (!hostProviderId && pluginEngineKeyFromProviderId(providerId)) {
     const list = listPluginEnginePoolSources(providerId, model);
     if (!list) return null;
     const index = list.findIndex((item) => item.id === accountId);
@@ -520,7 +531,8 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
       running: item.running,
     };
   }
-  const list = listSubscriptionPoolSources(providerId);
+  const effectiveProviderId = hostProviderId ?? providerId;
+  const list = listSubscriptionPoolSources(effectiveProviderId);
   if (!list) return null;
   const index = list.findIndex((item) => item.id === accountId);
   if (index < 0) return null;
@@ -528,12 +540,12 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
   const modelOk = !item.supportedModelIds || item.supportedModelIds.has(model.replace(/^chatgpt\//, ''));
   return {
     available: item.usable && modelOk
-      && !isSubscriptionPoolAccountCooling(providerId, accountId, model)
+      && !isSubscriptionPoolAccountCooling(effectiveProviderId, accountId, model)
       && (!item.apiConnectionId || agent === 'acp' || !isOpenAiGroupAccountUnavailable(item.apiConnectionId, agent)),
     label: accountDisplayLabel(item.label, index),
     running: item.running,
     payAsYouGo: Boolean(item.apiConnectionId),
-    credits: !item.apiConnectionId && readSubscriptionAccountCreditsAvailable(providerId, accountId),
+    credits: !item.apiConnectionId && readSubscriptionAccountCreditsAvailable(effectiveProviderId, accountId),
     ...(list.length === 1 ? { soleAccount: true } : {}),
   };
 }
@@ -561,18 +573,20 @@ function readLocalSubscriptionQuota(
 }
 
 function innerQuota(source: { providerId: string; model: string; agentKind: ModelGroupAgentKind; reservePercent?: number }): Promise<ModelGroupInnerQuota | null> {
-  if (source.agentKind === 'acp') return Promise.resolve(null);
-  const agent = source.agentKind === 'cc' ? 'claude-code' as const : source.agentKind;
-  const config = readProviderGroup(source.providerId);
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(source.providerId);
+  if (source.agentKind === 'acp' && !hostProviderId) return Promise.resolve(null);
+  const effectiveProviderId = hostProviderId ?? source.providerId;
+  const agent = source.agentKind === 'cc' ? 'claude-code' as const : source.agentKind === 'acp' ? 'codex' as const : source.agentKind;
+  const config = readProviderGroup(effectiveProviderId);
   if (config) {
     return (async (): Promise<ModelGroupInnerQuota | null> => {
       const router = getProviderGroupRouter();
-      const progress = router.pickProgress?.(source.providerId);
-      const prefix = [activeOwnerScopeKey(), source.providerId, source.model, agent, source.reservePercent ?? 0].join('\u0000');
+      const progress = router.pickProgress?.(effectiveProviderId);
+      const prefix = [activeOwnerScopeKey(), effectiveProviderId, source.model, agent, source.reservePercent ?? 0].join('\u0000');
       const key = `${prefix}\u0000${progress?.lastPicked ?? ''}\u0000${progress?.roundPicks ?? 0}\u0000${JSON.stringify([...(progress?.weightCounters ?? [])])}`;
       const cached = innerGroups.get(key);
       if (cached && Date.now() - cached.at < INNER_GROUP_TTL_MS) return cached.value;
-      const value = router.pick({ providerId: source.providerId, agentKind: agent, model: source.model, localTask: true, preview: true, reservePercent: source.reservePercent })
+      const value = router.pick({ providerId: effectiveProviderId, agentKind: agent, model: source.model, localTask: true, preview: true, reservePercent: source.reservePercent })
         .then((picked): ModelGroupInnerQuota | null => {
           if (picked.kind === 'none') return null;
           if (picked.kind === 'unavailable') return { limited: !picked.full, urgency: null, fiveHourTight: false, headroom: null };
@@ -600,11 +614,11 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
       return value;
     })();
   }
-  const view = desktopModelGroupRuntime.localProviderView(source.providerId);
-  if ((view?.subscriptionAccountKeys?.length ?? 0) < 2 && (listSubscriptionPoolSources(source.providerId)?.length ?? 0) < 2) {
+  const view = desktopModelGroupRuntime.localProviderView(effectiveProviderId);
+  if ((view?.subscriptionAccountKeys?.length ?? 0) < 2 && (listSubscriptionPoolSources(effectiveProviderId)?.length ?? 0) < 2) {
     return Promise.resolve(null);
   }
-  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent, excludeCreditsFallback: true, reservePercent: source.reservePercent }).then((summary) => summary && {
+  return readSubscriptionPoolScheduling(effectiveProviderId, source.model, { agent, excludeCreditsFallback: true, reservePercent: source.reservePercent }).then((summary) => summary && {
     limited: summary.accounts === 0 && !summary.full,
     urgency: summary.urgency,
     fiveHourTight: summary.fiveHourTight,
@@ -675,16 +689,20 @@ export function readDesktopModelGroupTaskAccount(
   providerId: string,
   nativeSessionId?: string | null,
 ): string | undefined {
-  return pluginEngineKeyFromProviderId(providerId)
-    ? (nativeSessionId
-        ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
-        : readSessionBoundPluginEngineAccount(sessionId, providerId))
-    : (nativeSessionId
-        ? readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId)
-        : readSessionBoundSubscriptionAccount(sessionId, providerId));
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
+  if (!hostProviderId && pluginEngineKeyFromProviderId(providerId)) {
+    return nativeSessionId
+      ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
+      : readSessionBoundPluginEngineAccount(sessionId, providerId);
+  }
+  const effectiveProviderId = hostProviderId ?? providerId;
+  return nativeSessionId
+    ? readSessionBoundSubscriptionAccount(sessionId, effectiveProviderId, nativeSessionId)
+    : readSessionBoundSubscriptionAccount(sessionId, effectiveProviderId);
 }
 
 export const desktopModelGroupRuntime = createModelGroupRuntime({
+  readSourceDisableOverrides: () => readModelDisableOverrides(),
   scope: () => activeOwnerScopeKey(),
   localViews: () => {
     ensurePluginEnginesSubscription();
@@ -712,6 +730,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
   taskAccount: readDesktopModelGroupTaskAccount,
   pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
+  refreshPluginEngineModels: (providerId) => pluginEnginesIpc.refreshPluginEngineModelsForAdmission(providerId),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
     const result = await remoteBackgroundInvoke(deviceId, 'maker:agent:status', [name]);
@@ -731,8 +750,10 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   },
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
-  remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId),
-  remotePluginEngines: (agentDeviceId) => readRemotePluginEngines(agentDeviceId, { catalog: true }),
+  remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId, { sourceStatus: true }),
+  remotePluginEngines: (agentDeviceId, captureSourceStatus) => readRemotePluginEngines(agentDeviceId, {
+    catalog: true, forAdmission: true, ...(captureSourceStatus ? { live: true, captureSourceStatus } : {}),
+  }),
   pricing: async () => ({ gateway: await getGatewayModelPricing(), reference: getReferenceModelPricing() }),
   listSshCodexProviders: (hostId) => sshCodexProvidersReader ? sshCodexProvidersReader(hostId) : Promise.resolve([]),
   readSession: (sessionId) => getSessionRowSnapshot(sessionId),

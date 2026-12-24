@@ -17,10 +17,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Info,
+  Keyboard,
   Scaling,
   Maximize2,
   Clipboard,
   Shield,
+  Languages,
   ZoomIn,
   ZoomOut,
   X,
@@ -62,6 +64,8 @@ import { Tip } from '@/components/ui/tooltip';
 import { toast, ToastContainer } from '@/components/ui/toast';
 import { CustomResolution } from './CustomResolution';
 import { formatRemoteDisplayLabel, supportsWindowDisplay } from './displayChoices';
+import { remoteSystemShortcuts } from './keyboardShortcuts';
+import { isCrossPlatformKeyMapping } from '../../../shared/remoteDesktopViewer';
 
 const TOOLBAR_REVEAL_EDGE = 8;
 const TOOLBAR_HIDE_MARGIN = 16;
@@ -108,7 +112,7 @@ export function RemoteDesktopViewerWindow() {
   const [state, setState] = useState<ViewerSnapshot | null>(null);
   const [showConnectionInfo, setShowConnectionInfo] = useState(readShowConnectionInfo);
   const [settings, setSettings] = useState<
-    'display' | 'resolution' | 'clipboard' | 'security' | null
+    'display' | 'resolution' | 'clipboard' | 'keyboard' | 'security' | null
   >(null),
     [openSelects, setOpenSelects] = useState<Partial<Record<ViewerSelectSlot, true>>>({}),
     [notice, setNotice] = useState<string | null>(null),
@@ -159,6 +163,10 @@ export function RemoteDesktopViewerWindow() {
   }, [fileNotice, t]);
   const clipboardAttempt = useRef(0);
   const handoffView = !!state?.target?.handoff;
+  const showKeyboardPanel = !state?.target?.screen;
+  useEffect(() => {
+    if (!showKeyboardPanel && settings === 'keyboard') setSettings(null);
+  }, [showKeyboardPanel, settings]);
   const showClipboardPanel =
     handoffView ||
     Boolean(
@@ -259,13 +267,15 @@ export function RemoteDesktopViewerWindow() {
       controller.current?.releaseInput();
       void api.inputFocus(generation.current, false).catch(() => {});
     };
+    const isRemoteInput = (target: EventTarget | null) => {
+      const id = (target as HTMLElement | null)?.id;
+      return id === 'stage' || id === 'keyboard-input';
+    };
     const focus = (event: FocusEvent) => {
-      void api
-        .inputFocus(generation.current, (event.target as HTMLElement)?.id === 'keyboard-input')
-        .catch(() => {});
+      void api.inputFocus(generation.current, isRemoteInput(event.target)).catch(() => {});
     };
     const focusOut = (event: FocusEvent) => {
-      if ((event.target as HTMLElement)?.id !== 'keyboard-input') return;
+      if (!isRemoteInput(event.target) || isRemoteInput(event.relatedTarget)) return;
       void api.inputFocus(generation.current, false).catch(() => {});
     };
     document.addEventListener('focusin', focus);
@@ -523,7 +533,8 @@ export function RemoteDesktopViewerWindow() {
       const activeEl = document.activeElement as HTMLElement | null;
       if (
         activeEl &&
-        (activeEl.id === 'keyboard-input' ||
+        (activeEl.id === 'stage' ||
+          activeEl.id === 'keyboard-input' ||
           activeEl.tagName === 'INPUT' ||
           activeEl.tagName === 'TEXTAREA' ||
           activeEl.isContentEditable)
@@ -609,7 +620,7 @@ export function RemoteDesktopViewerWindow() {
       modeRequest.current++;
     };
   }, [loadModes, settings, systemModes, state?.displayId, state?.ready]);
-  const openPanel = (panel: 'display' | 'clipboard' | 'security', open: boolean) => {
+  const openPanel = (panel: 'display' | 'keyboard' | 'clipboard' | 'security', open: boolean) => {
     controller.current?.releaseInput();
     setSettings((current) => {
       if (open) return panel;
@@ -667,6 +678,12 @@ export function RemoteDesktopViewerWindow() {
       {quality && <span className="remote-viewer-quality"> · {quality}</span>}
     </span>
   );
+  const viewerPlatform = window.electronAPI?.platform ?? (isMac ? 'darwin' : 'win32');
+  const crossPlatformKeys =
+    showKeyboardPanel && isCrossPlatformKeyMapping(viewerPlatform, state?.caps?.platform);
+  const systemShortcuts = desktop ? remoteSystemShortcuts(state?.caps?.platform) : [];
+  const smartKeyMappingEnabled = state?.preferences.smartKeyMapping !== false;
+  const captureSystemShortcutsEnabled = state?.preferences.captureSystemShortcuts !== false;
   const coversOnExit = state?.caps?.exitProtection === 'privacy-screen';
   const exitHintKey = coversOnExit
     ? 'remoteDesktop.lockOnExitHintPrivacy'
@@ -879,58 +896,59 @@ export function RemoteDesktopViewerWindow() {
             <div className="remote-viewer-toolbar-spacer" aria-hidden="true" />
           </>
         )}
-        {!stopped && !state?.target?.handoff && (
+        {!stopped && !state?.target?.screen && (
           <div
             className="remote-viewer-toolgroup"
             role="group"
             aria-label={t('remoteDesktop.viewer.controlGroup')}
           >
-            {state?.caps?.workspaceNavigation ? (
-              <>
-                <ViewerTool
-                  label={t('remoteDesktop.workspaceLeft')}
-                  disabled={!state.controlling || state.controlPending}
-                  onClick={() => workspaceAction('workspaceLeft')}
-                >
-                  <WorkspaceLeftIcon size={16} />
-                </ViewerTool>
-                <ViewerTool
-                  label={t('remoteDesktop.workspaceRight')}
-                  disabled={!state.controlling || state.controlPending}
-                  onClick={() => workspaceAction('workspaceRight')}
-                >
-                  <WorkspaceRightIcon size={16} />
-                </ViewerTool>
-              </>
-            ) : (
-              <>
-                <ViewerTool
-                  label={t('remoteDesktop.allWindows')}
-                  disabled={!state?.controlling || state.controlPending}
-                  onClick={() =>
-                    controller.current?.keys(
-                      state?.caps?.platform === 'darwin'
-                        ? ['ControlLeft', 'ArrowUp']
-                        : ['MetaLeft', 'Tab'],
-                    )
-                  }
-                >
-                  <AllWindowsIcon size={16} />
-                </ViewerTool>
-                <ViewerTool
-                  label={t('remoteDesktop.showDesktop')}
-                  disabled={!state?.controlling || state.controlPending}
-                  onClick={() =>
-                    controller.current?.keys(
-                      state?.caps?.platform === 'darwin' ? ['F11'] : ['MetaLeft', 'KeyD'],
-                    )
-                  }
-                >
-                  <ShowDesktopIcon size={16} />
-                </ViewerTool>
-              </>
-            )}
-            {state?.caps?.omarchyMenu && (
+            {!state?.target?.handoff &&
+              (state?.caps?.workspaceNavigation ? (
+                <>
+                  <ViewerTool
+                    label={t('remoteDesktop.workspaceLeft')}
+                    disabled={!state.controlling || state.controlPending}
+                    onClick={() => workspaceAction('workspaceLeft')}
+                  >
+                    <WorkspaceLeftIcon size={16} />
+                  </ViewerTool>
+                  <ViewerTool
+                    label={t('remoteDesktop.workspaceRight')}
+                    disabled={!state.controlling || state.controlPending}
+                    onClick={() => workspaceAction('workspaceRight')}
+                  >
+                    <WorkspaceRightIcon size={16} />
+                  </ViewerTool>
+                </>
+              ) : (
+                <>
+                  <ViewerTool
+                    label={t('remoteDesktop.allWindows')}
+                    disabled={!state?.controlling || state.controlPending}
+                    onClick={() =>
+                      controller.current?.keys(
+                        state?.caps?.platform === 'darwin'
+                          ? ['ControlLeft', 'ArrowUp']
+                          : ['MetaLeft', 'Tab'],
+                      )
+                    }
+                  >
+                    <AllWindowsIcon size={16} />
+                  </ViewerTool>
+                  <ViewerTool
+                    label={t('remoteDesktop.showDesktop')}
+                    disabled={!state?.controlling || state.controlPending}
+                    onClick={() =>
+                      controller.current?.keys(
+                        state?.caps?.platform === 'darwin' ? ['F11'] : ['MetaLeft', 'KeyD'],
+                      )
+                    }
+                  >
+                    <ShowDesktopIcon size={16} />
+                  </ViewerTool>
+                </>
+              ))}
+            {!state?.target?.handoff && state?.caps?.omarchyMenu && (
               <ViewerTool
                 label={t('remoteDesktop.omarchyMenu')}
                 disabled={!state.controlling || state.controlPending}
@@ -939,6 +957,15 @@ export function RemoteDesktopViewerWindow() {
                 <OmarchyMenuIcon size={16} />
               </ViewerTool>
             )}
+            <ViewerTool
+              label={t('remoteDesktop.viewer.switchInputSource')}
+              disabled={
+                !state?.controlling || state.controlPending || Boolean(state.preferences.localIme)
+              }
+              onClick={() => void controller.current?.switchInputSource()}
+            >
+              <Languages size={16} />
+            </ViewerTool>
           </div>
         )}
         {!stopped && <div className="remote-viewer-zoom-group" role="group" aria-label={t('remoteDesktop.fit')}>
@@ -1336,6 +1363,22 @@ export function RemoteDesktopViewerWindow() {
               )}
               {(state?.caps?.hostMute || state?.preferences.hostMute) && preference('hostMute')}
             </div>
+            {!state?.target?.screen && (
+              <div className="remote-viewer-panel-section">
+                <label className="remote-viewer-toggle-row" htmlFor="viewer-local-ime">
+                  <span>{t('remoteDesktop.viewer.localIme')}</span>
+                  <Switch
+                    id="viewer-local-ime"
+                    checked={Boolean(state?.preferences.localIme)}
+                    disabled={!state?.ready || state.closing}
+                    onCheckedChange={(localIme) =>
+                      void controller.current?.preference({ localIme })
+                    }
+                  />
+                </label>
+                <p>{t('remoteDesktop.viewer.localImeHint')}</p>
+              </div>
+            )}
             <div className="remote-viewer-panel-section">
               <FormField
                 label={t('remoteDesktop.viewer.connectionRoute')}
@@ -1372,6 +1415,95 @@ export function RemoteDesktopViewerWindow() {
               {network}
             </div>
           </ViewerPanel>
+          {showKeyboardPanel && (
+            <ViewerPanel
+              label={t('remoteDesktop.viewer.keyboardPanel')}
+              icon={<Keyboard size={16} />}
+              open={settings === 'keyboard'}
+              restoreFocus={() => activePanel.current === null}
+              onOpenChange={(open) => openPanel('keyboard', open)}
+            >
+              {state && (
+                <>
+                  {crossPlatformKeys && (
+                    <div className="remote-viewer-preference">
+                      <label htmlFor="viewer-smart-key-mapping">
+                        <span>{t('remoteDesktop.viewer.smartKeyMapping')}</span>
+                        <Switch
+                          id="viewer-smart-key-mapping"
+                          checked={smartKeyMappingEnabled}
+                          disabled={!state.ready || state.closing}
+                          onCheckedChange={(enabled) =>
+                            void controller.current?.preference({ smartKeyMapping: enabled })
+                          }
+                        />
+                      </label>
+                      <p>
+                        {t(
+                          isMac
+                            ? 'remoteDesktop.viewer.smartKeyMappingMacHint'
+                            : 'remoteDesktop.viewer.smartKeyMappingWinHint',
+                        )}
+                      </p>
+                    </div>
+                  )}
+                  <div className="remote-viewer-preference">
+                    <label htmlFor="viewer-capture-system-shortcuts">
+                      <span>{t('remoteDesktop.viewer.captureSystemShortcuts')}</span>
+                      <Switch
+                        id="viewer-capture-system-shortcuts"
+                        checked={captureSystemShortcutsEnabled}
+                        disabled={!state.ready || state.closing}
+                        onCheckedChange={(enabled) =>
+                          void controller.current?.preference({ captureSystemShortcuts: enabled })
+                        }
+                      />
+                    </label>
+                    <p>{t('remoteDesktop.viewer.captureSystemShortcutsHint')}</p>
+                    {isMac &&
+                      captureSystemShortcutsEnabled &&
+                      state.shortcutCaptureStatus === 'permission' && (
+                        <div className="remote-viewer-shortcut-permission" role="status">
+                          <p>{t('remoteDesktop.viewer.shortcutPermissionHint')}</p>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => void controller.current?.openShortcutPermission()}
+                          >
+                            {t('remoteDesktop.viewer.openAccessibilitySettings')}
+                          </Button>
+                        </div>
+                      )}
+                  </div>
+                  {systemShortcuts.length > 0 && (
+                    <div className="remote-viewer-panel-section">
+                      <span className="text-12 font-medium text-[var(--text-secondary)]">
+                        {t('remoteDesktop.viewer.systemShortcuts')}
+                      </span>
+                      <div className="remote-viewer-shortcut-list">
+                        {systemShortcuts.map((item) => (
+                          <Button
+                            key={item.id}
+                            variant="secondary"
+                            tone="quiet"
+                            className="remote-viewer-shortcut-button"
+                            disabled={!state.controlling || state.controlPending || state.closing}
+                            onClick={() => {
+                              controller.current?.keys(item.codes);
+                              setSettings(null);
+                            }}
+                          >
+                            <span>{t(item.labelKey)}</span>
+                            <kbd className="remote-viewer-kbd font-mono">{item.keysLabel}</kbd>
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </ViewerPanel>
+          )}
           {showClipboardPanel && (
             <ViewerPanel
               label={t('remoteDesktop.viewer.clipboardPanel')}
@@ -1551,14 +1683,23 @@ export function RemoteDesktopViewerWindow() {
             <img id="cursor-image" alt="" />
           </div>
         </div>
-        <textarea
-          id="keyboard-input"
-          autoCapitalize="off"
-          autoComplete="off"
-          autoCorrect="off"
-          spellCheck={false}
-          aria-label={t('remoteDesktop.viewer.inputHint')}
-        />
+        <div
+          className="remote-viewer-ime-bar"
+          data-composing={state?.composition?.active && state.composition.text ? 'true' : undefined}
+          aria-live="polite"
+        >
+          {state?.composition?.active && state.composition.text && (
+            <span className="remote-viewer-ime-text">{state.composition.text}</span>
+          )}
+          <textarea
+            id="keyboard-input"
+            autoCapitalize="off"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            aria-label={t('remoteDesktop.viewer.inputHint')}
+          />
+        </div>
         <div id="file-target" className="remote-file-target" hidden>
           {t('remoteDesktop.viewer.fileDropHere')}
         </div>

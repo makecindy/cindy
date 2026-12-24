@@ -61,6 +61,27 @@ describe('messageSearch', () => {
     ]);
   });
 
+  it('matches visible attachment metadata without searching inline image bytes', () => {
+    const items = buildMobileMessageRenderItems([
+      message({
+        id: 'photo', role: 'user', createdAt: at(1),
+        content: { text: '请核对结果', images: [{ name: '会议截图.png', mimeType: 'image/png', base64: 'QUJDREVGR0g=' }] },
+      }),
+      message({
+        id: 'reference', role: 'user', createdAt: at(2),
+        content: { text: 'literal data: in the message', images: [{ name: 'reference.png', url: 'https://example.test/sample-name.png' }] },
+      }),
+    ]);
+
+    expect(findMobileMessageSearchHits(items, 'revgr0g')).toEqual([]);
+    expect(findMobileMessageSearchHits(items, 'data:').map(hit => hit.sourceKey)).toEqual(['reference']);
+    expect(findMobileMessageSearchHits(items, 'sample-name.png').map(hit => hit.sourceKey)).toEqual(['reference']);
+    expect(findMobileMessageSearchHits(items, 'image/png').map(hit => hit.sourceKey)).toEqual(['photo', 'reference']);
+    const hit = findMobileMessageSearchHits(items, '会议截图')[0];
+    expect(hit?.sourceKey).toBe('photo');
+    expect(hit?.preview).not.toContain('QUJDREVGR0g');
+  });
+
   it('returns the parent work group key when a folded child matches', () => {
     const items = buildMobileMessageRenderItems([
       message({ id: 'user', role: 'user', content: 'run tests', createdAt: at(1) }),

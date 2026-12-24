@@ -7,7 +7,7 @@ type Unsubscribe = () => void;
 
 export interface ScopedShareRuntime {
   current(): boolean;
-  receivedShares: Pick<HostProviderShareGuest, 'list' | 'accessEpoch' | 'onChanged' | 'requests' | 'snapshot' | 'reads'> & { state(): HostReceivedShareState };
+  receivedShares: Pick<HostProviderShareGuest, 'list' | 'accessEpoch' | 'onChanged' | 'requests' | 'snapshot' | 'reads' | 'removed'> & { state(): HostReceivedShareState };
   shareDirectory: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
   owned: { loaded(): readonly ProviderShareOwned[] | null; onChanged(listener: () => void): Unsubscribe };
 }
@@ -21,6 +21,7 @@ export interface HostReceivedShareAccess {
   list: ScopedShareRuntime['receivedShares']['list'];
   accessEpoch(shareId: string): number;
   state(): HostReceivedShareState;
+  removed(shareId: string): boolean;
   requests(): HostProviderShareGuest['requests'];
   snapshot: HostProviderShareGuest['snapshot'];
   reads(): HostProviderShareGuest['reads'];
@@ -52,6 +53,7 @@ export function createHostShareAccess(sources: HostShareAccessSources) {
       list: ((options?: { retainUnavailable: true }) => { check(); return shares.list(options); }) as HostReceivedShareAccess['list'],
       accessEpoch(shareId) { check(); return shares.accessEpoch(shareId); },
       state() { return sources.live() === runtime && runtime.current() ? shares.state() : 'unavailable'; },
+      removed(shareId) { return sources.live() === runtime && runtime.current() && shares.removed(shareId); },
       requests() { check(); return shares.requests; },
       snapshot(recovery) { check(); return shares.snapshot(recovery); },
       reads() {

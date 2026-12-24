@@ -32,7 +32,8 @@ describe('buildWireMessageSourceNote', () => {
       .toContain('用户对本任务的请求');
     expect(verified).not.toContain('不是用户本人输入');
     const unverified = buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request } });
-    expect(unverified).toContain('未核实为用户本人');
+    expect(unverified).toContain('由发送方宿主原样保留');
+    expect(unverified).not.toContain('未核实为用户本人');
     expect(unverified).not.toContain('用户对本任务的请求');
     expect(buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request: { userText: null } } }))
       .toBe(buildWireMessageSourceNote({ origin }));
@@ -156,6 +157,19 @@ describe('buildWireMessageSourceNote', () => {
     expect(oneWay).toContain('回复发不过去');
     expect(oneWay).toContain('把结果留在当前任务里');
     expect(oneWay).not.toContain('send_to_session');
+  });
+
+  it('keeps a cross-device group source in this task without blaming device control', () => {
+    const group = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'studio::group-1', senderSessionTitle: 'Group', groupReplyUnavailable: true,
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(group).toContain('把结果留在当前任务里');
+    expect(group).not.toContain('send_to_session');
+    expect(group).not.toContain('没有允许其他电脑控制它');
+    const ordinary = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'studio::s-1', senderSessionTitle: 'Remote',
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(ordinary).toContain('target_session_id="studio::s-1"');
   });
 
   it('adds nothing for local input or sources that already carry their own notes', () => {

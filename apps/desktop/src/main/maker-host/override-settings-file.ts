@@ -59,6 +59,7 @@ export interface OverrideSettingsFile<T> {
   read(): T;
   readStrict(): T;
   readState(): OverrideSettingsState<T>;
+  readCachedOverrides(): Readonly<Record<string, unknown>> | null;
   inspect(): OverrideSettingsSnapshot<T>;
   commitAtomic(
     mutation: OverrideSettingsMutation<T> | OverrideSettingsMutationFactory<T>,
@@ -642,6 +643,11 @@ export function createOverrideSettingsFile<T>(options: {
     read: () => readState().value,
     readStrict: () => readState(true).value,
     readState,
+    readCachedOverrides: () => {
+      if (cached?.readStatus !== 'readable' || cachedResolvedPath !== options.filePath() ||
+          cachedScopeKey !== options.scopeKey?.()) return null;
+      return clone(cached.overrides);
+    },
     inspect,
     commitAtomic,
     onChanged: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },

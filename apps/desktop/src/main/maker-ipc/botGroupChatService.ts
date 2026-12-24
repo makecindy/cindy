@@ -137,6 +137,7 @@ export interface BotGroupChatServiceDeps {
     message: string;
     persistedContent: string;
     autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
+    channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
     origin?: AgentInputQueuedMessage['origin'];
     clientId: string;
     attachments?: BotGroupAttachment[];
@@ -176,12 +177,19 @@ export interface BotGroupChatServiceDeps {
   onStepSettled?: (event: BotGroupStepSettledEvent, ownerScope?: DataOwnerBroadcastScope) => void;
   captureOwnerScope?: () => DataOwnerBroadcastScope;
   isOwnerScopeCurrent?: (scope: DataOwnerBroadcastScope) => boolean;
+  ownerLifetime?: () => number;
   onChanged?: (payload: BotGroupChangedPayload, ownerScope?: DataOwnerBroadcastScope) => void;
   onChatMessageNotification?: (payload: import('./chatMessageNotifications.js').ChatMessageNotification, current: () => boolean) => void;
   onChatGroupAttention?: (groupId: string, input: import('../agent-island/groupChat.js').AgentIslandGroupChatInput | null, current: () => boolean) => void;
   onAccountPreferenceChanged?: (key: string) => void;
   onPeerInboxChanged?: () => void;
   onAccountChangesResumed?: (missed: boolean) => void;
+  onGroupMessagesCreated?: (
+    groupId: string,
+    messages: ReadonlyArray<import('./groupReplyFollows.js').GroupMessageHint>,
+    current: () => boolean,
+  ) => void;
+  onGroupConnectionReady?: (current: () => boolean) => void;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
   deviceName?: () => string;
   now?: () => number;
@@ -1199,7 +1207,13 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       const member = members.find((row) => row.botId === botId);
       if (!member || member.status !== 'active') return false;
       const mentioned = input.mentions.all ? 'everyone' : input.mentions.botIds.includes(botId) ? 'you' : null;
-      const outcome = await runMemberTurn(group, member, members, round, mentioned, input.scope, input.subject);
+      let outcome: TurnOutcome;
+      try {
+        outcome = await runMemberTurn(group, member, members, round, mentioned, input.scope, input.subject);
+      } catch (error) {
+        if (round.speakers.delete(botId) && live()) emit(input.groupId, 'round', input.scope);
+        throw error;
+      }
       round.speakers.delete(botId);
       if (!live()) return false;
       let spoke = false;
@@ -1229,7 +1243,13 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
         const order = rotateResponders(input.responders, circle);
         let spokeThisCircle = false;
         if (circle === 0 && input.parallelFirstCircle) {
-          spokeThisCircle = (await Promise.all(order.map(takeTurn))).some(Boolean);
+          let failure: { error: unknown } | undefined;
+          const spoke = await Promise.all(order.map((botId) => takeTurn(botId).catch((error: unknown) => {
+            failure ??= { error };
+            return false;
+          })));
+          if (failure) throw failure.error;
+          spokeThisCircle = spoke.some(Boolean);
         } else {
           for (const botId of order) {
             if (!live() || posted >= MAX_BOT_MESSAGES_PER_ROUND) break;

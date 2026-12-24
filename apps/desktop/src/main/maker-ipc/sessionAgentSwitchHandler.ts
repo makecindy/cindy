@@ -16,6 +16,7 @@ import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { createSharedTaskPendingSelectionGuard, createSharedTaskSettingGuard } from './sharedTaskSetting.js';
@@ -37,7 +38,7 @@ import {
   type HandoffSourceMessage,
 } from './agentHandoff.js';
 import {
-  cancelPendingModelGroupAlignment, matchingModelGroupBinding, readModelGroupSessionBinding,
+  cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
   targetMatchesPickedKey, unbindModelGroupSession, type PendingModelGroupTarget,
 } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -244,6 +245,13 @@ export interface AgentSwitchSessionRow {
 
 const AGENT_DEVICE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 
+interface AdmittedPluginEngineTarget {
+  model: string;
+  effort: string;
+  permissionMode: string;
+  engineName: string;
+}
+
 export interface MakerSessionAgentSwitchHandlerDeps {
   resolveBuiltinPermissionMode?(agent: AgentKind, mode: ScheduledBaselinePermissionMode): ScheduledBaselinePermissionMode;
   resolveProviderGroupTarget?(
@@ -298,12 +306,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     model: string;
     effort?: unknown;
     permissionMode?: string | null;
-  }): {
-    model: string;
-    effort: string;
-    permissionMode: string;
-    engineName: string;
-  };
+  }): AdmittedPluginEngineTarget | Promise<AdmittedPluginEngineTarget>;
   admitRemotePluginEngineTarget?(
     deviceId: string,
     target: {
@@ -312,12 +315,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
       effort?: unknown;
       permissionMode?: string | null;
     },
-  ): Promise<{
-    model: string;
-    effort: string;
-    permissionMode: string;
-    engineName: string;
-  }>;
+  ): Promise<AdmittedPluginEngineTarget>;
   describePluginEngine?(providerId: string | null): string | null;
   getSessionRow(sessionId: string): Promise<AgentSwitchSessionRow | null>;
   getLiveSession(sessionId: string): {
@@ -434,6 +432,7 @@ export interface PendingAgentSwitchIntent {
   modelChoiceCommit?: SessionModelChoiceCommit;
   rememberRemoteSelection?: true;
   rememberLocalSelection?: true;
+  rememberAgentSelection?: { targetAgentDeviceId: string | null };
   blockedLocalInputClientId?: string;
   sameAgentSelection?: boolean;
   reselectBuiltinCodexSource?: true;
@@ -465,6 +464,25 @@ export function isUserPendingAgentSwitchIntent(
   intent: PendingAgentSwitchIntent | undefined,
 ): intent is PendingAgentSwitchIntent {
   return !!intent && intent.configStaged !== true && intent.runtimeSource !== 'agent';
+}
+
+export function isExplicitAgentSwitchIntent(
+  intent: Pick<PendingAgentSwitchIntent, 'configStaged' | 'runtimeSource' | 'routeChangeAttribution'> | undefined,
+): boolean {
+  return !!intent && intent.configStaged !== true && intent.runtimeSource === 'agent'
+    && intent.routeChangeAttribution?.by === 'agent' && intent.routeChangeAttribution.reason === 'explicit';
+}
+
+export function rememberExplicitAgentSelection(
+  pending: Pick<PendingAgentSwitchRegistry, 'canRememberRemoteSelection'>,
+  intent: PendingAgentSwitchIntent,
+  targetAgentDeviceId: string | null,
+): void {
+  if (!pending.canRememberRemoteSelection?.() || !isExplicitAgentSwitchIntent(intent)
+    || (intent.preserveModelGroupBinding && !intent.modelGroupPickedKey)
+    || (targetAgentDeviceId === null && !intent.providerId)
+    || (isDeviceLinkInvoke() && readDeviceLinkModelSelectionOrigin() !== 'owner')) return;
+  intent.rememberAgentSelection = { targetAgentDeviceId };
 }
 
 export interface PublicAgentSwitchIntent {
@@ -519,6 +537,26 @@ export function prepareFailedLocalModelChoiceWithdrawal(
   };
 }
 
+export async function capturePendingAgentSwitchForClear(
+  pending: Pick<PendingAgentSwitchRegistry, 'restore' | 'get' | 'revision'>,
+  sessionId: string,
+): Promise<{ intent: PendingAgentSwitchIntent; revision: number } | undefined> {
+  await pending.restore?.(sessionId);
+  const intent = pending.get(sessionId);
+  const revision = pending.revision?.(sessionId);
+  return intent && revision !== undefined ? { intent, revision } : undefined;
+}
+
+export async function clearPendingAgentSwitchIfUnchanged(
+  pending: Pick<PendingAgentSwitchRegistry, 'get' | 'clearIfRevision'>,
+  sessionId: string,
+  captured: { intent: PendingAgentSwitchIntent; revision: number } | undefined,
+): Promise<boolean> {
+  if (!captured || pending.get(sessionId) !== captured.intent || !pending.clearIfRevision) return false;
+  const cleared = await pending.clearIfRevision(sessionId, captured.revision);
+  return typeof cleared === 'number' && !pending.get(sessionId);
+}
+
 export function projectPendingAgentSwitchIntent(
   intent: PendingAgentSwitchIntent | undefined,
 ): PublicAgentSwitchIntent | null {
@@ -545,6 +583,20 @@ export function projectPendingModelGroupTarget(intent?: PendingAgentSwitchIntent
     pickedKey: intent.modelGroupPickedKey ?? (intent.configStaged ? undefined : null),
     ...(intent.persistedModelChoice ? { manualChoiceRevision: parseSessionModelChoice(intent.persistedModelChoice)?.revision } : {}),
   };
+}
+
+export function pendingModelGroupChoiceRevision(
+  intent: PendingAgentSwitchIntent | undefined,
+  pickedKey: string,
+): string | undefined {
+  return intent?.modelGroupPickedKey === pickedKey
+    ? projectPendingModelGroupTarget(intent)?.manualChoiceRevision : undefined;
+}
+
+function linkPendingModelGroupPick(sessionId: string, intent: PendingAgentSwitchIntent): void {
+  if (!intent.modelGroupPickedKey) return;
+  const revision = pendingModelGroupChoiceRevision(intent, intent.modelGroupPickedKey);
+  if (revision) linkModelGroupManualChoice(sessionId, intent.modelGroupPickedKey, revision);
 }
 
 export function createPendingAgentSwitchRegistry(
@@ -588,7 +640,9 @@ export function createPendingAgentSwitchRegistry(
         snapshot.pending.set(sessionId, { ...intent, persistedModelChoice: stored.raw,
           ...(binding?.manualChoiceRevision === stored.revision && targetMatchesPickedKey(binding.pickedKey, projectPendingModelGroupTarget(intent))
             ? { modelGroupPickedKey: binding.pickedKey } : {}),
-          ...(intent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) });
+          ...(isExplicitAgentSwitchIntent(intent)
+            ? { rememberAgentSelection: { targetAgentDeviceId: intent.targetAgentDeviceId ?? null } }
+            : intent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) });
         snapshot.revisions.set(sessionId, (revision ?? 0) + 1);
       }
     } else if (current?.persistedModelChoice) {
@@ -624,13 +678,21 @@ export function createPendingAgentSwitchRegistry(
       if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
       const current = snapshot.pending.get(sessionId);
       let clearedDeferredRoute = false;
-      if (intent?.rememberRemoteSelection || intent?.rememberLocalSelection) {
+      if (intent?.rememberRemoteSelection || intent?.rememberLocalSelection || intent?.rememberAgentSelection) {
         const previous = !intent.persistedModelChoice ? await persistence.read(sessionId) : null;
+        if (intent.rememberAgentSelection) {
+          if (guard?.beforeMutation) await guard.beforeMutation();
+          guard?.assertSelectionCurrent?.();
+        }
         assertCurrent();
         clearedDeferredRoute = previous?.choice.kind === 'route';
         intent.persistedModelChoice = await persistence.write(
-          sessionId, { kind: 'manual', intent }, intent.persistedModelChoice ?? previous?.raw ?? null,
+          sessionId,
+          { kind: 'manual', intent: intent.rememberAgentSelection ? { ...intent, ...intent.rememberAgentSelection } : intent },
+          intent.persistedModelChoice ?? previous?.raw ?? null,
         );
+        assertCurrent();
+        linkPendingModelGroupPick(sessionId, intent);
       } else if (current?.persistedModelChoice) {
         let cleared = await persistence.clear(sessionId, current.persistedModelChoice);
         if (!cleared && !intent) {
@@ -650,7 +712,7 @@ export function createPendingAgentSwitchRegistry(
           throwIpcError('PRECONDITION_FAILED', 'Model selection changed while canceling');
         }
       } else if (intent && !intent.preserveModelGroupBinding && !intent.configStaged &&
-          (intent.runtimeSource !== 'agent' || (intent.routeChangeAttribution?.by === 'agent' && intent.routeChangeAttribution.reason === 'explicit'))) {
+          (intent.runtimeSource !== 'agent' || isExplicitAgentSwitchIntent(intent))) {
         const saved = await persistence.read(sessionId);
         if (intent.runtimeSource === 'agent') {
           if (guard?.beforeMutation) await guard.beforeMutation();
@@ -701,7 +763,9 @@ export function createPendingAgentSwitchRegistry(
     forget,
     markModelGroupPick: (sessionId, pickedKey) => {
       const intent = state().pending.get(sessionId);
-      if (intent) intent.modelGroupPickedKey = pickedKey;
+      if (!intent) return;
+      intent.modelGroupPickedKey = pickedKey;
+      linkPendingModelGroupPick(sessionId, intent);
     },
     clear: (sessionId) => { const result = change(sessionId); if (result instanceof Promise) return result.then(() => undefined); },
     clearDeferredRoute: persistence ? clearDeferredRoute : undefined,
@@ -1158,7 +1222,7 @@ export async function performSessionAgentSwitch(
   const baselineMode = parseScheduledModelBaseline(modelChoiceCommit?.scheduledBaseline)?.permissionMode;
   const permissionMode = params.permissionMode || (builtinTarget && baselineMode
     ? deps.resolveBuiltinPermissionMode?.(builtinTarget, baselineMode) ?? baselineMode : baselineMode);
-  let pluginTarget: ReturnType<NonNullable<MakerSessionAgentSwitchHandlerDeps['admitPluginEngineTarget']>> | null = null;
+  let pluginTarget: AdmittedPluginEngineTarget | null = null;
   const stayingOnRemotePluginEngine = (!builtinTarget && sourceIsPluginEngine && !!row.agentDeviceId
     && (requestedAgentDeviceId === undefined || requestedAgentDeviceId === row.agentDeviceId)
     && (row.providerId ?? null) === (normalizedProviderId ?? null)
@@ -1199,16 +1263,14 @@ export async function performSessionAgentSwitch(
       effort: admitBoundByok() ?? params.effort,
       permissionMode: permissionMode ?? row.permissionMode ?? null,
     };
-    if (!pluginTargetDeviceId) {
-      if (!deps.admitPluginEngineTarget) {
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
-      }
-      return deps.admitPluginEngineTarget(target);
-    }
-    if (!deps.admitRemotePluginEngineTarget) {
-      throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here');
-    }
-    const admitted = await readBeforeAgentSwitch(deps.admitRemotePluginEngineTarget(pluginTargetDeviceId, target), signal);
+    const admission = pluginTargetDeviceId
+      ? deps.admitRemotePluginEngineTarget
+        ? deps.admitRemotePluginEngineTarget(pluginTargetDeviceId, target)
+        : throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here')
+      : deps.admitPluginEngineTarget
+        ? deps.admitPluginEngineTarget(target)
+        : throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
+    const admitted = await readBeforeAgentSwitch(admission, signal);
     throwIfAgentSwitchAborted(signal);
     if (deps.readOwnerGeneration?.() !== ownerGeneration) {
       throwIpcError('PRECONDITION_FAILED', 'the signed-in account changed while choosing a plugin engine');
@@ -1428,6 +1490,7 @@ export async function performSessionAgentSwitch(
         fastMode: false,
         ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
       };
+      rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
       await deps.pendingSwitches.set(sessionId, intent, params);
       if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
         unbindModelGroupSession(sessionId);
@@ -1518,6 +1581,7 @@ export async function performSessionAgentSwitch(
       intent.targetAgentDeviceId = null;
       intent.rememberLocalSelection = true;
     }
+    rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
     await deps.pendingSwitches.set(sessionId, intent, params);
     if (!intent.rememberRemoteSelection && !intent.rememberLocalSelection && !params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
@@ -2492,11 +2556,11 @@ export function applyPendingAgentSwitchIfIdle(
     } catch (err) {
       publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const applyFailureCode = isIpcError(err) ? err.code : undefined;
-      const isConfigStagedIntent = intent.configStaged === true;
+      const automaticContextUsageUnknown = intent.configStaged === true
+        && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err));
       const requiresReselection = applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
         || applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE'
-        || (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN'
-          && (isUserPendingAgentSwitchIntent(intent) || isConfigStagedIntent));
+        || (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent));
       if (intent.sameAgentSelection && isUserPendingAgentSwitchIntent(intent) && requiresReselection) {
         intent.requiresModelReselection = true;
         intent.reselectionFailureCode = applyFailureCode;
@@ -2509,10 +2573,24 @@ export function applyPendingAgentSwitchIfIdle(
           deps.log.warn('agent-switch: could not save the blocked queued input', { sessionId });
         }
       }
-      if (intent.sameAgentSelection && requiresReselection) {
+      if (intent.sameAgentSelection && (requiresReselection || automaticContextUsageUnknown)) {
         if (!isUserPendingAgentSwitchIntent(intent) && deps.pendingSwitches?.get(sessionId) === intent) {
-          deps.pendingSwitches.clear(sessionId);
-          deps.onPendingSwitchChanged?.(sessionId, null);
+          const revision = deps.pendingSwitches.revision?.(sessionId);
+          if (automaticContextUsageUnknown && deps.pendingSwitches.clearIfRevision && revision !== undefined) {
+            try {
+              const cleared = await deps.pendingSwitches.clearIfRevision(sessionId, revision);
+              if (cleared !== null && !deps.pendingSwitches.get(sessionId)) deps.onPendingSwitchChanged?.(sessionId, null);
+            } catch {
+              deps.log.warn('agent-switch: could not clear the rejected automatic selection', { sessionId });
+            }
+          } else {
+            try {
+              await deps.pendingSwitches.clear(sessionId);
+              deps.onPendingSwitchChanged?.(sessionId, null);
+            } catch {
+              deps.log.warn('agent-switch: could not clear the unavailable selection', { sessionId });
+            }
+          }
         }
         deps.log.warn('agent-switch: deterministic apply failure; intent not retried', {
           sessionId,

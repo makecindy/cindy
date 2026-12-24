@@ -130,6 +130,7 @@ export interface PlatformDesktopAdapter {
   stopVideoPump?(lease?: string): void;
   loadIceServers?(): Promise<DesktopIceServer[]>;
   requestKeyframe?(lease: string): void;
+  setDisplayAwake?(awake: boolean): void;
   isAwayPrivacyCoverActive?(): boolean;
 }
 
@@ -174,6 +175,7 @@ export class RemoteDesktopService {
   private readonly stoppedOffers = new Map<string, MediaOffer>();
   private readonly macSnapshots = new Map<string, AbortController>();
   private activeConnectedAt = 0;
+  private displayAwake = false;
   private pendingPermissions?: Promise<{ capture: boolean; control: boolean }>;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
@@ -208,11 +210,14 @@ export class RemoteDesktopService {
           onKeyframeNeeded: (lease) => {
             if (this.controller.hasLease(lease)) this.adapter.requestKeyframe?.(lease);
           },
-          onStopped: (lease) => {
+          onStopped: (lease, reason) => {
             const offer = this.mediaOffers.get(lease);
             if (offer) {
               this.stoppedOffers.set(lease, offer);
               this.retireMedia(offer, false);
+            }
+            if (reason === 'capture-user-stopped') {
+              this.stopLeaseByUser(lease);
             }
           },
           onExit: () => {
@@ -289,6 +294,7 @@ export class RemoteDesktopService {
           version: 1,
           enabled,
           canControl,
+          ...(canControl ? { extendedKeys: true } : {}),
           ...(displayModes ? { displayModes: true } : {}),
           ...(viewerDisplay ? { viewerDisplay: true, viewerDisplayRestore: true } : {}),
           ...(systemAudio ? { systemAudio: true } : {}),
@@ -518,10 +524,20 @@ export class RemoteDesktopService {
         } else if (!summary) {
           this.activeConnectedAt = 0;
         }
+        this.syncDisplayAwake(summary !== null);
         this.syncTickTimer();
         this.onActivityChanged?.(summary);
       },
     });
+  }
+
+  private syncDisplayAwake(active: boolean): void {
+    if (this.displayAwake === active) return;
+    this.displayAwake = active;
+    try {
+      this.adapter.setDisplayAwake?.(active);
+    } catch {
+    }
   }
 
   start(): void {
@@ -781,6 +797,7 @@ export class RemoteDesktopService {
       this.tickTimer = null;
     }
     this.controller.stop(undefined, undefined, 'shutdown');
+    this.syncDisplayAwake(false);
     this.cancelVideo();
     this.credentialProvider?.dispose();
     this.media.dispose();

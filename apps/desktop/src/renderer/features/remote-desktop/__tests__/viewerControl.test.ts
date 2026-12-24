@@ -62,6 +62,7 @@ async function fixture(
     }),
   );
   const moveWindowHere = vi.fn(async () => ({ moved: true }));
+  const switchInputSource = vi.fn(async () => ({ switched: true }));
   const clipboard = vi.fn(async () => {});
   const resolution = vi.fn(async (modeId: string) => ({
     lease: 'lease',
@@ -125,6 +126,8 @@ async function fixture(
           return switchDisplay(request.displayId, request.serial);
         case 'moveWindowHere':
           return moveWindowHere();
+        case 'switchInputSource':
+          return switchInputSource();
         case 'displayModes':
           return [
             { id: '640', width: 640, height: 1242, current: false },
@@ -160,7 +163,7 @@ async function fixture(
     snapshot = state;
   });
   await vi.advanceTimersByTimeAsync(0);
-  return { control, heartbeat, clipboard, resolution, memory, api, root, switchDisplay, moveWindowHere };
+  return { control, heartbeat, clipboard, resolution, memory, api, root, switchDisplay, moveWindowHere, switchInputSource };
 }
 const present = () => runtime.post?.({ type: 'streaming', epoch: 'lease' });
 const mode4k = { id: '4k', width: 3840, height: 2160, current: false };
@@ -877,6 +880,9 @@ const syncOn = async (clipboardSync: RemoteDesktopViewerApi['clipboardSync']) =>
         clipboardSync: true,
         lockOnExit: false,
         connectionRoute: 'auto',
+        localIme: false,
+        smartKeyMapping: true,
+        captureSystemShortcuts: true,
       }),
     },
   });
@@ -976,6 +982,9 @@ it('a display switch that drops and regains control without a reconnect drops th
         clipboardSync: true,
         lockOnExit: false,
         connectionRoute: 'auto',
+        localIme: false,
+        smartKeyMapping: true,
+        captureSystemShortcuts: true,
       }),
     },
   });
@@ -1128,6 +1137,77 @@ it.each([
   expect(clipboardFailureKey(new Error(code), action)).toBe(key);
 });
 
+it('enables swapCmdCtrl across darwin/non-darwin peers, updates on preference change, and forwards systemKey events', async () => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'darwin' } });
+  const systemKey = {
+    emit: null as
+      | ((event: import('../../../../shared/remoteDesktopViewer').RemoteViewerSystemKeyEvent) => void)
+      | null,
+  };
+  const openShortcutPermission = vi.fn(async () => true);
+  let savedPrefs = { ...DEFAULT_VIEWER_PREFERENCES, privacyScreen: false };
+  try {
+    await fixture(undefined, false, {
+      caps: { platform: 'win32' },
+      api: {
+        onSystemKey: (listener) => {
+          systemKey.emit = listener;
+          return () => {
+            systemKey.emit = null;
+          };
+        },
+        openShortcutPermission,
+        preferences: async (_generation, patch) => {
+          if (patch) savedPrefs = { ...savedPrefs, ...patch };
+          return savedPrefs;
+        },
+      },
+    });
+    present();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+      swapCmdCtrl: true,
+    });
+
+    await controller.preference({ smartKeyMapping: false });
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'keyMapping', swapCmdCtrl: false });
+
+    await controller.preference({ smartKeyMapping: true });
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'keyMapping', swapCmdCtrl: true });
+
+    systemKey.emit?.({ kind: 'status', status: 'permission' });
+    expect(snapshot.shortcutCaptureStatus).toBe('permission');
+
+    const keyEvent = {
+      kind: 'key' as const,
+      code: 'Tab',
+      down: true,
+      ctrl: false,
+      alt: false,
+      shift: false,
+      meta: true,
+    };
+    systemKey.emit?.(keyEvent);
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'systemKey', ...keyEvent });
+
+    systemKey.emit?.({ kind: 'escape' });
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'systemKey', kind: 'escape' });
+
+    await controller.openShortcutPermission();
+    expect(openShortcutPermission).toHaveBeenCalledExactlyOnceWith();
+    expect(snapshot.shortcutCaptureStatus).toBe('idle');
+
+    controller.dispose();
+    runtime.receive.mockClear();
+    await fixture(undefined, false, { caps: { platform: 'darwin' } });
+    expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+      swapCmdCtrl: false,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each([true, false])(
   'keeps actions and real input aligned when control finishes before video: %s',
   async (controlFirst) => {
@@ -1197,13 +1277,48 @@ it('sends workspace actions on the current lease only while controlling', async 
   expect(pendingRequest.mock.calls.some(([, value]) => value.op === 'windowAction')).toBe(false);
 });
 
-it('stops input and viewing after input queue overflow', async () => {
-  await fixture();
+it('reconnects after a local input queue overflow and resumes control on the rebuilt connection', async () => {
+  const f = await fixture();
   present();
+  expect(snapshot).toMatchObject({ status: 'live', ready: true, controlling: true });
+  const request = vi.spyOn(f.api, 'request');
+  runtime.receive.mockClear();
   runtime.post?.({ type: 'inputOverflow', epoch: 'lease' });
-  expect(snapshot).toMatchObject({ controlling: false, ready: false, error: 'controlUnavailable' });
+  expect(snapshot).toMatchObject({ status: 'reconnecting', ready: false, controlling: false, error: null });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: true });
+  expect(runtime.receive).not.toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(request.mock.calls.filter(([, operation]) => operation.op === 'start')).toHaveLength(1);
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ status: 'live', ready: true, controlling: true, error: null });
+  expect(inputEnabled()).toBe(true);
+  runtime.post?.({
+    type: 'input', epoch: 'lease', sequence: 1, events: [{ kind: 'move', x: 0.4, y: 0.6 }],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    request.mock.calls.flatMap(([, operation]) =>
+      operation.op === 'input' ? [operation.sequence] : [],
+    ),
+  ).toEqual([1]);
+});
+
+it('still stops control when the host reports input unavailable', async () => {
+  const f = await fixture();
+  present();
+  const original = f.api.request;
+  vi.spyOn(f.api, 'request').mockImplementation(async (generation, request) => {
+    if (request.op === 'input') throw new Error('[PRECONDITION_FAILED] DESKTOP_INPUT_UNAVAILABLE');
+    return original(generation, request);
+  });
+  runtime.receive.mockClear();
+  runtime.post?.({
+    type: 'input', epoch: 'lease', sequence: 1, events: [{ kind: 'release' }],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ status: 'stopped', ready: false, controlling: false, error: 'controlUnavailable' });
   expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
-  await expect(controller.clipboard('paste')).rejects.toThrow('DESKTOP_VIEW_ONLY');
 });
 
 it('ignores a pre-transition heartbeat without briefly disabling newly granted control', async () => {
@@ -2182,6 +2297,95 @@ it('waits for the newest paste gate before starting copy sync when another paste
   expect(clipboardSync).toHaveBeenLastCalledWith(1, 'copy');
 });
 
+it('uses native switchInputSource when supported, falls back by host platform otherwise, and restores focus', async () => {
+  const { switchInputSource } = await fixture(undefined, false, {
+    caps: { switchInputSource: true, extendedKeys: true },
+  });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(runtime.receive).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'init', extendedKeys: true, localIme: false }),
+  );
+  runtime.receive.mockClear();
+  await expect(controller.switchInputSource()).resolves.toBe(true);
+  expect(switchInputSource).toHaveBeenCalledOnce();
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'focusInput' });
+  expect(runtime.receive).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'events' }));
+
+  controller.dispose();
+  const fallback = await fixture(undefined, false, {
+    caps: { switchInputSource: false, platform: 'darwin' },
+  });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.receive.mockClear();
+  await expect(controller.switchInputSource()).resolves.toBe(true);
+  expect(fallback.switchInputSource).not.toHaveBeenCalled();
+  expect(runtime.receive).toHaveBeenCalledWith({
+    type: 'events',
+    events: [
+      { kind: 'key', code: 'ControlLeft', down: true },
+      { kind: 'key', code: 'Space', down: true },
+      { kind: 'key', code: 'Space', down: false },
+      { kind: 'key', code: 'ControlLeft', down: false },
+    ],
+  });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'focusInput' });
+
+  controller.dispose();
+  const winFallback = await fixture(undefined, false, {
+    caps: { switchInputSource: false, platform: 'win32' },
+  });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.receive.mockClear();
+  await expect(controller.switchInputSource()).resolves.toBe(true);
+  expect(winFallback.switchInputSource).not.toHaveBeenCalled();
+  expect(runtime.receive).toHaveBeenCalledWith({
+    type: 'events',
+    events: [
+      { kind: 'key', code: 'MetaLeft', down: true },
+      { kind: 'key', code: 'Space', down: true },
+      { kind: 'key', code: 'Space', down: false },
+      { kind: 'key', code: 'MetaLeft', down: false },
+    ],
+  });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'focusInput' });
+});
+
+it('syncs localIme preference to runtime, publishes composition updates, and clears composition when returning to remote IME', async () => {
+  let savedLocalIme = false;
+  await fixture(undefined, false, {
+    api: {
+      preferences: async (_generation, patch) => {
+        if (typeof patch?.localIme === 'boolean') savedLocalIme = patch.localIme;
+        return {
+          audio: true,
+          idleTimeoutMinutes: 5,
+          privacyScreen: false,
+          hostMute: false,
+          clipboardSync: false,
+          lockOnExit: false,
+          connectionRoute: 'auto',
+          localIme: savedLocalIme,
+          smartKeyMapping: true,
+          captureSystemShortcuts: true,
+        };
+      },
+    },
+  });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  await controller.preference({ localIme: true });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'inputMode', localIme: true });
+  await expect(controller.switchInputSource()).resolves.toBe(false);
+  runtime.post?.({ type: 'composition', active: true, text: 'ni hao', epoch: 'lease' });
+  expect(snapshot.composition).toEqual({ active: true, text: 'ni hao' });
+  await controller.preference({ localIme: false });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'inputMode', localIme: false });
+  expect(snapshot.composition).toBeNull();
+});
+
 it('applies synchronized preferences pushed via active scope updates without re-saving', async () => {
   let emitActive!: Parameters<RemoteDesktopViewerApi['onActive']>[0];
   const safety = vi.fn(async () => idle);
@@ -2225,4 +2429,102 @@ it('applies synchronized preferences pushed via active scope updates without re-
   expect(safety).toHaveBeenCalledTimes(1);
   expect(runtime.receive).toHaveBeenCalledWith({ type: 'fileClipboard', enabled: false });
   expect(runtime.receive).toHaveBeenCalledWith({ type: 'videoSettings', audio: false });
+});
+
+it('reconnects instead of sending switchDisplay when switching or detaching displays on a Windows protected multiDisplay session', async () => {
+  const winMultiCaps = {
+    version: 1 as const,
+    enabled: true,
+    platform: 'win32' as const,
+    canControl: true,
+    autoControl: true,
+    automaticReconnect: true,
+    privacyScreen: true,
+    privacyScreenOnStart: true,
+    multiDisplay: true as const,
+    displays: multiDisplayCaps.displays,
+  };
+  const requests: RemoteDesktopRequest[] = [];
+  const openDisplay = vi.fn(async () => {});
+  let leaseSeq = 0;
+  let holdStop: ReturnType<typeof deferred<{ ok: true }>> | null = null;
+  await fixture(undefined, false, {
+    caps: winMultiCaps,
+    api: {
+      openDisplay,
+      preferences: async () => ({ ...DEFAULT_VIEWER_PREFERENCES, privacyScreen: true }),
+      request: async (_generation, req) => {
+        requests.push(req);
+        if (req.op === 'capabilities') return winMultiCaps;
+        if (req.op === 'start') {
+          const display =
+            winMultiCaps.displays.find((item) => item.id === req.displayId) ??
+            winMultiCaps.displays[0];
+          return {
+            lease: `lease-${++leaseSeq}`,
+            display,
+            controlling: req.control === true,
+            privacyActive: req.privacyScreenOnStart === true ? true : undefined,
+          };
+        }
+        if (req.op === 'switchDisplay') {
+          throw new Error('[PRECONDITION_FAILED] DESKTOP_PRIVACY_UNAVAILABLE');
+        }
+        if (req.op === 'stop') {
+          if (holdStop) return holdStop.promise;
+          return { ok: true };
+        }
+        if (req.op === 'heartbeat') return { controlling: true };
+        return {};
+      },
+    },
+  });
+  runtime.post?.({ type: 'streaming', epoch: 'lease-1' });
+  expect(snapshot).toMatchObject({
+    displayId: 'one',
+    controlling: true,
+    status: 'live',
+    error: null,
+  });
+
+  controller.selectDisplay('two');
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'streaming', epoch: 'lease-2' });
+  expect(requests.some((req) => req.op === 'switchDisplay')).toBe(false);
+  expect(snapshot).toMatchObject({
+    displayId: 'two',
+    controlling: true,
+    status: 'live',
+    error: null,
+  });
+  expect(
+    requests.filter((req) => req.op === 'start').map((req) => ({
+      displayId: req.displayId,
+      privacyScreenOnStart: req.privacyScreenOnStart,
+    })),
+  ).toEqual([
+    { displayId: 'one', privacyScreenOnStart: true },
+    { displayId: 'two', privacyScreenOnStart: true },
+  ]);
+
+  holdStop = deferred<{ ok: true }>();
+  const detaching = controller.detachDisplay('two', 'one', { screenX: 400, screenY: 180 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(requests.some((req) => req.op === 'switchDisplay')).toBe(false);
+  expect(openDisplay).not.toHaveBeenCalled();
+
+  holdStop.resolve({ ok: true });
+  holdStop = null;
+  await detaching;
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'streaming', epoch: 'lease-3' });
+
+  expect(requests.some((req) => req.op === 'switchDisplay')).toBe(false);
+  expect(openDisplay).toHaveBeenCalledExactlyOnceWith(1, 'two', { screenX: 400, screenY: 180 });
+  expect(snapshot).toMatchObject({
+    displayId: 'one',
+    controlling: true,
+    status: 'live',
+    error: null,
+  });
 });
