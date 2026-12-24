@@ -505,7 +505,14 @@ import { botProfiles, botProfileVersions, messages as messageTable, sessions as 
 import { isBotVisibleRemotely } from '../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { createGroupBotSettingsService } from '../../desktop/src/main/maker-ipc/groupBotSettingsStore.js';
 import { listVisibleRegisteredProjectPaths, validateGroupProjectDir } from '../../desktop/src/main/mcp-integrations/projectManagementCore.js';
-import { extractGroupBotProfileFallback, type GroupBotSettingsEntry } from '../../desktop/src/shared/groupBotSettings.js';
+import {
+  extractGroupBotProfileFallback,
+  groupBotModelRoute,
+  groupBotModelRouteOverrideOf,
+  type GroupBotSettingsEntry,
+} from '../../desktop/src/shared/groupBotSettings.js';
+import { readModelGroupsConfig } from '../../desktop/src/main/model-groups/store.js';
+import { modelGroupsConfigForRemote } from '../../desktop/src/shared/modelGroups.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
@@ -6542,6 +6549,13 @@ function startDeviceLink(): void {
       const primary = await botModelChainStore.readEffectiveBotPrimaryRoute(parsed).catch(() => null);
       return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
     },
+    readModelGroups: () => modelGroupsConfigForRemote(readModelGroupsConfig()),
+    fillModelGroupRoute: async (route) => {
+      const filled = await botModelChainStore
+        .readEffectiveBotPrimaryRoute({ modelChainOverride: [groupBotModelRoute(route)] })
+        .catch(() => null);
+      return filled ? groupBotModelRouteOverrideOf(filled) : route;
+    },
   });
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
@@ -6781,8 +6795,11 @@ function startDeviceLink(): void {
       isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
       modelAccess: () => pluginEngines?.remoteModelAccess ?? null,
       piAgentHome: () => path.join(resolveHostDataDir(), 'pi-agent-home'),
-      settleContextWindowBudget: (kind, providerId, model, budget) =>
-        agentGraph?.modelWindow.resolveConfiguredContextWindow(getActiveCatalog(), kind, providerId, model, budget) ?? null,
+      settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>
+        agentGraph?.modelWindow.resolveConfiguredContextWindow(
+          getActiveCatalog(), kind, providerId, model, budget, undefined,
+          settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
+        ) ?? null,
       createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
         codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
     }),

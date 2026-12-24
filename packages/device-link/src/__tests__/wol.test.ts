@@ -5,12 +5,14 @@ import {
   extractWolErrorCode,
   INVOKE_TIMEOUT_OVERRIDES_MS,
   createWolPeerVerdict,
+  isBackgroundInvoke,
   isWolPeerVerdictCurrent,
   matchWolInterfacesBySubnet,
   normalizeWolMac,
   parseWolRequest,
   readWolPeerLinkIdentity,
   WOL_PEER_VERDICT_TTL_MS,
+  WOL_PROBE_TIMEOUT_MS,
   REMOTE_INVOKE_ALLOWLIST,
   resolveRemoteInvokeTimeoutMs,
   WOL_MAGIC_PACKET_BYTES,
@@ -143,6 +145,18 @@ describe('LAN proxy WOL protocol helpers', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has(WOL_WAKE_CHANNEL)).toBe(true);
     expect(INVOKE_TIMEOUT_OVERRIDES_MS[WOL_WAKE_CHANNEL]).toBe(WOL_WAKE_TIMEOUT_MS);
     expect(resolveRemoteInvokeTimeoutMs(WOL_WAKE_CHANNEL, [], 'desktop')).toBe(WOL_WAKE_TIMEOUT_MS);
+    for (const platform of ['desktop', 'mobile'] as const) {
+      expect(resolveRemoteInvokeTimeoutMs(WOL_WAKE_CHANNEL, [{ op: 'profile' }], platform)).toBe(WOL_PROBE_TIMEOUT_MS);
+      expect(resolveRemoteInvokeTimeoutMs(WOL_WAKE_CHANNEL, [{ op: 'probe' }], platform)).toBe(WOL_PROBE_TIMEOUT_MS);
+      expect(resolveRemoteInvokeTimeoutMs(WOL_WAKE_CHANNEL, [{ op: 'wake', targetDeviceId: 'pc-1' }], platform)).toBe(WOL_WAKE_TIMEOUT_MS);
+      expect(resolveRemoteInvokeTimeoutMs(WOL_WAKE_CHANNEL, [{ op: 'power', action: 'sleep' }], platform)).toBe(WOL_WAKE_TIMEOUT_MS);
+    }
+    expect(WOL_PROBE_TIMEOUT_MS).toBeLessThan(INVOKE_TIMEOUT_OVERRIDES_MS['local-db:sessions:list']!);
+    expect(isBackgroundInvoke(WOL_WAKE_CHANNEL, [{ op: 'profile' }])).toBe(true);
+    expect(isBackgroundInvoke(WOL_WAKE_CHANNEL, [{ op: 'probe' }])).toBe(true);
+    expect(isBackgroundInvoke(WOL_WAKE_CHANNEL, [{ op: 'wake', targetDeviceId: 'pc-1' }])).toBe(false);
+    expect(isBackgroundInvoke(WOL_WAKE_CHANNEL, [{ op: 'power', action: 'sleep' }])).toBe(false);
+    expect(isBackgroundInvoke(WOL_WAKE_CHANNEL, [])).toBe(false);
     expect(
       extractWolErrorCode({
         code: 'CHANNEL_NOT_ALLOWED',

@@ -43,6 +43,7 @@ import { remoteProjectsStore, useRemoteRunningScheduleRows } from '@/features/de
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
+import { MODEL_CATALOG_TARGET_ACCESS_REVOKED } from '@/lib/invokeModelCatalog';
 import { prefetchDeviceGitSafetySettings } from '@/hooks/useGitSafetySettings';
 import { clearCachedDevice, readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -141,6 +142,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   remoteProjectsStore.clear();
+  revokedDevicesStore.clearAll();
   vi.useRealTimers();
 });
 
@@ -1846,5 +1848,291 @@ describe('late cold-start cache hydrate', () => {
     expect(remoteProjectsStore.getAllDeviceIds()).toEqual([]);
   });
 
-});
+  it('settles revoked catalog targets with access-revoked error and clears revokedDevicesStore before catalog prefetches on recovery', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
 
+    vi.mocked(evictDeviceProviders).mockClear();
+    vi.mocked(evictDeviceCapabilities).mockClear();
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    expect(evictDeviceProviders).toHaveBeenCalledWith('slow', {
+      keepIdle: true,
+      error: MODEL_CATALOG_TARGET_ACCESS_REVOKED,
+      routedScope: 'task',
+    });
+    expect(evictDeviceCapabilities).toHaveBeenCalledWith('slow', {
+      keepIdle: true,
+      error: MODEL_CATALOG_TARGET_ACCESS_REVOKED,
+      routedScope: 'task',
+    });
+
+    const revokedAtPrefetch: Array<{ kind: string; revoked: boolean }> = [];
+    vi.mocked(prefetchDeviceCapabilities).mockImplementation((peer) => {
+      if (peer === 'slow') revokedAtPrefetch.push({ kind: 'capabilities', revoked: revokedDevicesStore.has(peer) });
+      return Promise.resolve();
+    });
+    vi.mocked(prefetchDeviceProviders).mockImplementation((peer) => {
+      if (peer === 'slow') revokedAtPrefetch.push({ kind: 'providers', revoked: revokedDevicesStore.has(peer) });
+      return Promise.resolve(null);
+    });
+    onTestFinished(() => {
+      vi.mocked(prefetchDeviceCapabilities).mockReset();
+      vi.mocked(prefetchDeviceProviders).mockReset();
+    });
+
+    getState.mockResolvedValue({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: [],
+    });
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+    expect(revokedAtPrefetch).toEqual([
+      { kind: 'capabilities', revoked: false },
+      { kind: 'providers', revoked: false },
+    ]);
+  });
+
+  it('hydrates initial getState revokedByRemoteDeviceIds without re-revoking a peer reopened before the snapshot resolves', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+
+    const initialState = deferred<{
+      linkStatus: 'online';
+      disabledControlDeviceIds: string[];
+      revokedByRemoteDeviceIds: string[];
+    }>();
+    const pendingList = deferred<{ devices: DeviceLinkDeviceView[] }>();
+    getState.mockReturnValueOnce(initialState.promise);
+    vi.mocked(window.electronAPI.deviceLink.listDevices).mockReturnValueOnce(pendingList.promise);
+    subscribe.mockImplementation(async (peer: string) => {
+      if (peer === 'slow') throw new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked');
+      return {};
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'healthy' }));
+    initialState.resolve({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: ['slow', 'healthy'],
+    });
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    expect(revokedDevicesStore.has('healthy')).toBe(false);
+
+    pendingList.resolve({ devices: peers });
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    expect(revokedDevicesStore.has('healthy')).toBe(false);
+    expect(invoke.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(0);
+    expect(remoteProjectsStore.hasDevice('healthy')).toBe(true);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+  });
+
+  it('reconciles an explicitly reopened revoked peer via getState with per-peer dirty re-probe', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    subscribe.mockClear();
+
+    const firstProbe = deferred<{ linkStatus: 'online'; disabledControlDeviceIds: string[]; revokedByRemoteDeviceIds: string[] }>();
+    const secondProbe = deferred<{ linkStatus: 'online'; disabledControlDeviceIds: string[]; revokedByRemoteDeviceIds: string[] }>();
+    getState
+      .mockReturnValueOnce(firstProbe.promise)
+      .mockReturnValueOnce(secondProbe.promise);
+
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    firstProbe.resolve({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: ['slow'],
+    });
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(0);
+
+    secondProbe.resolve({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: [],
+    });
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+  });
+
+  it('ignores pre-stop initial getState revocations after stopped to online restart', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+
+    const preStopState = deferred<{
+      linkStatus: 'online';
+      disabledControlDeviceIds: string[];
+      revokedByRemoteDeviceIds: string[];
+    }>();
+    getState.mockReturnValueOnce(preStopState.promise);
+    renderHook(() => useDeviceLinkRemoteProjects());
+
+    act(() => {
+      listeners.onStatusChanged({ status: 'stopped', directDataDeviceIds: [] });
+      listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] });
+    });
+    preStopState.resolve({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: ['slow'],
+    });
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    act(() => listeners.onPresenceChanged({ ...peers[0], deviceName: 'slow' }));
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+  it('retires a hanging pre-stop revocation recovery probe on stopped so post-restart reopen recovers immediately', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+
+    const hangingPreStopProbe = deferred<{
+      linkStatus: 'online';
+      disabledControlDeviceIds: string[];
+      revokedByRemoteDeviceIds: string[];
+    }>();
+    const freshPostRestartProbe = deferred<{
+      linkStatus: 'online';
+      disabledControlDeviceIds: string[];
+      revokedByRemoteDeviceIds: string[];
+    }>();
+    getState
+      .mockReturnValueOnce(hangingPreStopProbe.promise)
+      .mockReturnValueOnce(freshPostRestartProbe.promise);
+
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    await settle();
+
+    act(() => {
+      listeners.onStatusChanged({ status: 'stopped', directDataDeviceIds: [] });
+      listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] });
+    });
+    await settle();
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    freshPostRestartProbe.resolve({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: [],
+    });
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+
+    hangingPreStopProbe.resolve({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: ['slow'],
+    });
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+  it('reseeds a revoked peer when another consumer clears revokedDevicesStore and recovers on reopen even if the first reseed fails', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+
+    const hangingProbe = deferred<{
+      linkStatus: 'online';
+      disabledControlDeviceIds: string[];
+      revokedByRemoteDeviceIds: string[];
+    }>();
+    getState.mockReturnValueOnce(hangingProbe.promise);
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+
+    const listDevices = vi.mocked(window.electronAPI.deviceLink.listDevices);
+    listDevices.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] transient directory error'));
+
+    act(() => revokedDevicesStore.clearRevoked('slow'));
+    await settle();
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+
+    hangingProbe.reject(new Error('[DEVICE_LINK_TIMEOUT] probe failed'));
+    await settle();
+
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+  it('keeps the pending reseed marker when a presence update arrives while the peer is still revoked', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+
+    subscribe.mockClear();
+    const pendingSubscribe = deferred<object>();
+    subscribe.mockImplementation((peer: string) =>
+      peer === 'slow' ? pendingSubscribe.promise : Promise.resolve({}));
+    act(() => listeners.onPresenceChanged({ ...peers.find((p) => p.deviceId === 'slow')! }));
+    await settle();
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+
+    act(() => revokedDevicesStore.clearRevoked('slow'));
+    await settle();
+    subscribe.mockImplementation(async () => ({}));
+    pendingSubscribe.resolve({});
+    await settle();
+
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+});

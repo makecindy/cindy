@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   evaluateAgainstBaseline,
   scanFileSource,
+  scanModelVocabulary,
   scanRepository,
 } from '../check-engineering-guards.mjs';
 
@@ -350,6 +351,39 @@ test('noUnapprovedNativeMessageBox blocks dialog.showMessageBox outside allowlis
     export function fatal() { return dialog.showMessageBoxSync({ message: 'fatal' }); }`,
   );
   assert.equal(syncCall.filter((h) => h.rule === 'noUnapprovedNativeMessageBox').length, 0);
+});
+
+test('noLocalModelVocabulary blocks hand-written vendor lists and family maps outside the model identity rules', () => {
+  const vendorList = scanModelVocabulary(
+    'apps/desktop/src/main/someFeature.ts',
+    `export const isOpenAi = (id: string) => /^(?:chatgpt|codex|openai|openai-codex)\\//.test(id);`,
+  );
+  assert.equal(vendorList.length, 1);
+  assert.equal(vendorList[0].line, 1);
+
+  const familyMap = scanModelVocabulary(
+    'apps/mobile/src/someFeature.ts',
+    `const families = {
+      moonshotai: 'kimi',
+      'z-ai': 'glm',
+      alibaba: 'qwen',
+      tencent: 'hunyuan',
+    };`,
+  );
+  assert.equal(familyMap.length, 1);
+  assert.equal(familyMap[0].line, 2);
+
+  const ordinaryAlternation = scanModelVocabulary(
+    'apps/desktop/src/renderer/someFeature.ts',
+    `const tiers = /^(?:low|medium|high|xhigh)$/; const isClaude = /^(?:anthropic\\/)?claude-/;`,
+  );
+  assert.equal(ordinaryAlternation.length, 0);
+
+  const allowlisted = scanModelVocabulary(
+    'packages/model-providers/src/providerBranding.ts',
+    `const logos = /^(?:chatgpt|codex|openai|openai-codex)$/;`,
+  );
+  assert.equal(allowlisted.length, 0);
 });
 
 test('noSignedBigintInodeComparison blocks relational comparisons of bigint inodes against 0n', () => {

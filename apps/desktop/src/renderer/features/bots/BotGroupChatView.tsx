@@ -1130,12 +1130,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const retired = new Set(pendingShares.filter(item => !active.has(item)));
     if (retired.size) setPendingShares(previous => previous.filter(item => !retired.has(item)));
   }, [pendingShareEntries, pendingShares]);
-  const activePendingShares = useMemo(
-    () => accessRefused ? [] : pendingShareEntries,
-    [accessRefused, pendingShareEntries],
-  );
+  const showLocalRows = !separate && !accessRefused;
   const rows = useStableRows(useMemo<BotGroupTimelineMessage[]>(
-    () => [...interleaveBotGroupOutbox(realMessages, separate ? [] : pending).map((row) => {
+    () => [...interleaveBotGroupOutbox(realMessages, showLocalRows ? pending : []).map((row) => {
       if (row.entry) {
         const entry = row.entry;
         return { ...pendingBotGroupMessage({
@@ -1148,8 +1145,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       return local && row.message.isSelf !== false && !row.message.deleted
         ? { ...row.message, attachments: mergeBotGroupLocalAttachments(row.message.attachments, local) }
         : row.message;
-    }), ...(separate ? [] : activePendingShares.map(item => item.row))],
-    [realMessages, pending, blockedIds, localAttachments, activePendingShares, separate],
+    }), ...(showLocalRows ? pendingShareEntries.map(item => item.row) : [])],
+    [realMessages, pending, blockedIds, localAttachments, pendingShareEntries, showLocalRows],
   ));
   const unreadReceipts = pending.flatMap((entry) => entry.status === 'sent' && entry.messageId ? [entry.messageId] : []).join(',');
   useEffect(() => { if (unreadReceipts) loadRef.current(); }, [unreadReceipts]);
@@ -2473,6 +2470,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   selfActorId={group.selfActorId}
                   locale={locale}
                   shareScope={shareScope}
+                  sidebarSessionId={rightSidebarHost && !direct && group.serverBacked ? botGroupSidebarSessionId(group.id) : undefined}
                   sharing={sharing}
                   reactionGroupId={group.serverBacked && !direct ? group.id : undefined}
                   attachmentGroupId={group.serverBacked ? group.id : undefined}

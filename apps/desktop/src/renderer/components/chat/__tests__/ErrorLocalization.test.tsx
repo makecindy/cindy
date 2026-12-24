@@ -475,6 +475,37 @@ it.each([
   expect(retry).toHaveBeenCalledExactlyOnceWith('原消息', 'original-client');
 });
 
+it.each([
+  ['codex', undefined, true],
+  ['cc', undefined, true],
+  ['pi', undefined, true],
+  ['acp', undefined, true],
+  ['codex', 'other-computer', true],
+  ['codex', undefined, false],
+] as const)('reports missing working directory instead of Queued (%s, %s, %s)', async (agentKind, agentDeviceId, queuedSendRecovery) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const retry = vi.fn();
+  const error = 'WORKDIR_MISSING: working directory is missing for session s1';
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind={agentKind} agentDeviceId={agentDeviceId}
+      queuedSendRecovery={queuedSendRecovery} inputNotDispatched={queuedSendRecovery}
+      retryText="原消息" getRecoveryClientId={() => 'original-client'} onRetry={retry} />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.workdirMissing)).toBeTruthy();
+  expect(screen.queryByText(zhCN.newChat.pendingQueue.queued)).toBeNull();
+  expect(screen.queryByText(zhCN.chat.errorBanner.messageNotSent)).toBeNull();
+  expect(screen.getByText(
+    queuedSendRecovery
+      ? zhCN.chat.errorBanner.workdirMissingQueuedRecovery
+      : zhCN.chat.errorBanner.workdirMissingRecovery,
+  )).toBeTruthy();
+  fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+  expect(screen.getByText(text => text.includes('WORKDIR_MISSING'))).toBeTruthy();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledExactlyOnceWith('原消息', 'original-client');
+});
+
 it('shows the context-full notice on a skipped short input', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });

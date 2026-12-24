@@ -917,7 +917,12 @@
       "modelsEmpty": "They haven’t made any models available yet.",
       "pausedNote": "They’ve paused this share. You can use it again once they resume it.",
       "offlineNote": "Their computer is offline. You can use it again once it is back online.",
-      "needsUpdateNote": "They need to update Cindy before you can use this share."
+      "needsUpdateNote": "They need to update Cindy before you can use this share.",
+      "modelSettings": {
+        "configureAction": "Model settings",
+        "contextLimitHint": "Set your preferred default context window and auto-compaction threshold for this shared model on this computer.",
+        "localOnlyNote": "Applies only to sessions started from this computer using this shared provider; does not change the sharer’s settings."
+      }
     },
     "picker": {
       "unavailable": "Unavailable share",
@@ -937,7 +942,8 @@
     },
     "runLimits": {
       "title": "Remote session limits",
-      "description": "Applies to all providers on this computer, including your other computers and devices using shared providers. Idle sessions count until they are reclaimed. Sessions run directly on this computer do not count.",
+      "description": "Applies to all providers on this computer. Your other computers, invited devices, and group relays all share this limit until separate limits are set for your own devices. Idle sessions count until they are reclaimed. Sessions run locally on this computer do not count.",
+      "descriptionOwner": "Separate limits are set for your own devices. The default limits now apply only to invited devices and group relays; sessions run directly from your own account on other computers count against your separate own-device limits instead. Idle sessions count until they are reclaimed. Sessions run locally on this computer do not count.",
       "perDevice": "Maximum sessions per connected device",
       "total": "Maximum sessions across all connected devices",
       "invalid": "Enter whole numbers from 1 to {{max}}. The per-device limit cannot exceed the total limit.",
@@ -3895,7 +3901,7 @@
       "shortcut": {
         "label": "Shortcut",
         "hint": "Use a key combo, a standalone F1-F24 key, or hold Left/Right Command, Option, Control, or Fn.",
-        "linuxUnsupported": "Global voice input shortcuts aren’t supported in Wayland sessions yet. Choose an X11 (Xorg) session at login, or use the in-app voice input button instead.",
+        "linuxUnsupported": "On Wayland, use this shortcut in a Cindy input field. Using it across apps requires an X11 (Xorg) session.",
         "ariaLabel": "Set shortcut",
         "recording": "Press a new shortcut",
         "none": "Not set",
@@ -5107,6 +5113,8 @@
           "close": "Close",
           "saved": "API price estimate saved",
           "invalid": "Enter valid non-negative input and output prices",
+          "invalidFields": "{{fields}}: enter a valid non-negative price",
+          "invalidSeparator": "{{fields}}: use a decimal point for the price, for example 0.8",
           "loadFailed": "Couldn’t load the price estimate. Try again.",
           "saveFailed": "Couldn’t save the price estimate. Try again.",
           "timeOfUse": "Time-of-use pricing",
@@ -5172,11 +5180,12 @@
           "contextLimitAria": "Context limit (tokens, K or M)",
           "compaction": {
             "title": "Automatic Compaction",
-            "hint": "Compact context at the selected usage percentage. Lower values compact earlier; engine limits still apply.",
+            "hint": "Defaults to the engine’s native compaction threshold without extra throttling. Drag to set a custom percentage.",
             "defaultBadge": "Default",
             "sliderAria": "Adjust the automatic compaction threshold",
             "restoreAria": "Restore the default automatic compaction ratio",
-            "timing": "Applies to all available engines for this model and source on subsequent runs, without interrupting a response."
+            "timing": "Applies to all available engines for this model and source on subsequent runs, without interrupting a response.",
+            "nativeValue": "Engine native"
           },
           "antigravityHydrogenDescription": "Designed for everyday coding and fast execution.",
           "contextLimitRoute": "Current {{tokens}} tokens",
@@ -11015,6 +11024,7 @@
       "errors": {
         "fileInvalid": "Not a valid .cindy plugin file",
         "hostUnsupported": "This Cindy version cannot read this plugin's manifest format.",
+        "restartRequired": "Enabled but currently unavailable. Restart Cindy to use this plugin again.",
         "reinstallCleanupPending": "The previous uninstall didn’t finish. Try installing the plugin again later.",
         "reinstallStartupCleanupPending": "The previous uninstall didn’t finish. Cindy will resume cleanup the next time it starts. You can reinstall the plugin after cleanup is complete.",
         "alreadyInstalled": "This plugin is already installed",
@@ -11597,6 +11607,27 @@
         "versionUnknown": "Version Unknown",
         "noPendingVersion": "No Pending Review",
         "versionFacts": "Version Status",
+        "viewPlugin": "View plugin",
+        "previewMarket": "Market preview",
+        "updatedOn": "Updated {{date}}",
+        "viewSubmission": "View submission",
+        "trend": "Overview",
+        "trendHelp": "Reported successful actions by UTC day. New installs are identified on the installing device and exclude updates, reinstalls, restores and source changes.",
+        "weekChange": "{{metric}} over the last 7 days vs. the previous 7",
+        "statsUnavailable": "Data is temporarily unavailable.",
+        "noOperations": "No records for “{{metric}}” in the last 7 days.",
+        "allRatings": "All",
+        "currentRatings": "Current v{{release}}",
+        "lowRatings": "1–2 stars",
+        "noMatchingReviews": "No matching reviews yet",
+        "trendPeriod": "Last {{days}} days",
+        "installs": "New installs",
+        "updates": "Updates",
+        "uninstalls": "Uninstalls",
+        "missingDays": "A dash (—) means the figure is unavailable.",
+        "feedback": "User reviews",
+        "invite": "Invite to try",
+        "viewChanges": "View changes",
         "publishing": "Publishing",
         "latestSubmission": "Latest Submission",
         "noSubmission": "No submissions yet",
@@ -11750,8 +11781,8 @@
         "keepReview": "Keep review",
         "cancelledAt": "Cancelled at",
         "cancelled": "Cancelled",
-        "cancelReviewCompleted": "Review cancelled. The currently listed version is unchanged.",
-        "cancelReviewAlreadyFinal": "Review already finished, so it was not cancelled. The actual result is shown below.",
+        "cancelReviewCompleted": "Review cancelled for v{{version}}.",
+        "cancelReviewAlreadyFinal": "The review for v{{version}} was already complete and couldn’t be cancelled.",
         "submitFailed": "Submission failed",
         "viewDetails": "View details",
         "publishTo": "Publish to",
@@ -12114,6 +12145,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (plugged in)",
+      "keepAwakeOnBattery": "Keep awake on battery power",
+      "batteryHint": "Turn this off to follow the system sleep settings on battery power.",
+      "batteryPrivacyHint": "The privacy screen keeps this computer awake on battery power.",
       "title": "When You're Away",
       "mode": {
         "system": {
@@ -12767,6 +12802,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Session {{cost}}",
     "sessionEstimateLabel": "Estimated session cost {{cost}}",
+    "sessionValueEstimateLabel": "Est. value {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19679,6 +19715,9 @@
       "attachmentSourceUnavailableNamed": "“{{name}}” is no longer available",
       "attachmentSourceUnavailable": "An attachment is no longer available",
       "attachmentSourceUnavailableRecovery": "Remove or re-add the attachment, then send the message.",
+      "workdirMissing": "This session’s working directory no longer exists, so your message was not sent.",
+      "workdirMissingQueuedRecovery": "Your message is still saved. Restore the directory, then select Retry to send it as is, or start a new session to continue.",
+      "workdirMissingRecovery": "Restore the directory before retrying, or start a new session to continue.",
       "attachmentAccessDeniedRecovery": "Save a copy to Downloads or another accessible folder, remove the original attachment, and add the copy using the attachment button before sending again.",
       "providerSafetyRefusalWithProvider": "{{provider}}'s safety policy blocked this reply. Adjust your request, or switch to another model and retry.",
       "overloadRetryingWithProvider": "{{provider}} is temporarily busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
@@ -21770,6 +21809,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Add folder as project",
         "menu": "Project menu for {{name}}",
         "previewFailed": "Could not load this project’s sessions. Try again.",
         "remotePreviewFailed": "Could not read the remote project’s sessions. Check the connection and make sure Cindy is up to date on the remote computer.",
@@ -23083,7 +23123,8 @@
         "finishSendToGroup": "Post to Cindy group",
         "groupPickerPlaceholder": "Select group",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computer"
+        "device": "Computer",
+        "timezone": "Time zone"
       },
       "runSession": {
         "label": "Run session",
@@ -23402,7 +23443,13 @@
       },
       "runSettings": "Run settings",
       "deviceOfflineWarning": "{{device}} is offline. Your draft is kept and can be saved once it reconnects.",
-      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)"
+      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)",
+      "timezone": {
+        "common": "Common time zones",
+        "all": "All time zones",
+        "searchPlaceholder": "Search time zones…",
+        "noResults": "No matching time zones"
+      }
     },
     "chips": {
       "selectProject": "Select project",
@@ -28769,6 +28816,7 @@
       "retiredStrategies": "No longer offered",
       "effort": "Reasoning effort",
       "effortHint": "Default for sources set to follow the route; if a model does not support a level, it uses the closest supported level.",
+      "autoEffortFollow": "Follow model",
       "weight": "Weight",
       "weightAria": "Weight for “{{name}}”",
       "invalidKey": "Invalid API key",

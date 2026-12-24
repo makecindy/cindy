@@ -472,7 +472,7 @@ export interface NonSecretErrorSignals {
 }
 
 export function matchesProviderAuthenticationText(text: string): boolean {
-  return /\b(?:authentication[_ ](?:failed|error)|invalid[_ -]?(?:x-)?api[_ -]?key|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token (?:has )?expired|token (?:has been )?revoked)\b/i.test(text);
+  return /\b(?:invalid[_ -]?authentication[_ ]?(?:failed|error)|authentication[_ ](?:failed|error)|invalid[_ -]?(?:x-)?api[_ -]?key|api[_ -]?key\s+(?:appears?\s+to\s+be|is|was)\s+invalid|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token (?:has )?expired|token (?:has been )?revoked)\b/i.test(text);
 }
 
 export function matchesProviderOverloadText(text: string): boolean {

@@ -577,3 +577,66 @@ it('cancels a waiting detail without opening the spare slot or leaving its timer
   await Promise.all(busy);
   expect(start).not.toHaveBeenCalled();
 });
+
+it('promotes one waiting session list ahead of queued background refreshes under transport pressure without starving refreshes', async () => {
+  vi.useFakeTimers();
+  const scheduler = new InvokeScheduler(() => true);
+  const first = deferred();
+  const listGate = deferred();
+  const started: string[] = [];
+  const run = (label: string, channel: string, waitMs: number, gate?: ReturnType<typeof deferred>) =>
+    scheduler.run('host', 'background', waitMs, async () => {
+      started.push(label);
+      if (gate) await gate.promise;
+      return label;
+    }, { channel, request: label });
+
+  const initial = run('wol-probe', 'device-link:wol:wake:v1', 6_000, first);
+  const queuedRefresh1 = run('resources-1', 'maker:remote-resources:list', 30_000);
+  const queuedRefresh2 = run('providers', 'maker:provider:list', 30_000);
+  const queuedSessions = run('sessions-1', 'local-db:sessions:list', 12_000, listGate);
+  const queuedSessions2 = run('sessions-2', 'local-db:sessions:list', 12_000);
+  try {
+    expect(started).toEqual(['wol-probe']);
+    await vi.advanceTimersByTimeAsync(6_000);
+    first.resolve();
+    await flush();
+    expect(started).toEqual(['wol-probe', 'sessions-1']);
+    listGate.resolve();
+    await Promise.all([initial, queuedRefresh1, queuedRefresh2, queuedSessions, queuedSessions2]);
+    expect(started).toEqual(['wol-probe', 'sessions-1', 'resources-1', 'sessions-2', 'providers']);
+  } finally {
+    first.resolve();
+    listGate.resolve();
+    await Promise.allSettled([initial, queuedRefresh1, queuedRefresh2, queuedSessions, queuedSessions2]);
+  }
+});
+
+it('never promotes a pressured session list into an unpressured shared-host queue slot', async () => {
+  const pressuredPeer = sharedTaskHostPeer('task-a', 'host');
+  let pressured = true;
+  const scheduler = new InvokeScheduler((peer) => peer === pressuredPeer && pressured);
+  const gate = deferred();
+  const started: string[] = [];
+  const active = Array.from({ length: 4 }, (_, i) => scheduler.run('host', 'background', 30_000, () => {
+    started.push(`unpressured-active-${i}`);
+    return gate.promise;
+  }, { channel: 'maker:provider:list', request: `a-${i}` }));
+  const unpressuredRefresh = scheduler.run('host', 'background', 30_000, async () => {
+    started.push('unpressured-refresh');
+  }, { channel: 'maker:remote-resources:list', request: 'c' });
+  const pressuredList = scheduler.run(pressuredPeer, 'background', 12_000, async () => {
+    started.push('pressured-sessions');
+  }, { channel: 'local-db:sessions:list', request: 'b' });
+  try {
+    expect(started).toEqual(['unpressured-active-0', 'unpressured-active-1', 'unpressured-active-2', 'unpressured-active-3']);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 4, backgroundActive: 4, queued: 2 });
+    pressured = false;
+    gate.resolve();
+    await Promise.all([...active, unpressuredRefresh, pressuredList]);
+  } finally {
+    gate.resolve();
+    await Promise.allSettled([...active, unpressuredRefresh, pressuredList]);
+  }
+  expect(started.slice(4)).toEqual(['unpressured-refresh', 'pressured-sessions']);
+});

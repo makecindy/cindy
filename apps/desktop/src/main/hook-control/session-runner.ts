@@ -1256,7 +1256,7 @@ export function createMakerHookSessionRunner(
 
       const providerId = req.isNew ? (resolved?.providerId ?? null) : rowProviderId;
       const access = req.projectAccess;
-      const projectQuery = access && !req.worktreeContinuation && !agentDeviceId &&
+      const projectQuery = access && !req.worktreeContinuation &&
         effectiveAgentKind !== 'acp'
         ? queryTurn(access.root, {
             allowGroupHistory: Boolean(req.groupHistoryAccess),

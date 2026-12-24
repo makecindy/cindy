@@ -231,8 +231,16 @@ describe('runtime writes', () => {
     expect(pendingWorkerRoute(read, { routes: [mixed] })).toEqual({ binding, model: undefined });
     const disabled = { ...route, candidates: [{ ...candidate, off: true }] };
     expect(pendingWorkerRoute(read, { routes: [disabled] })).toEqual({ binding, model: undefined });
-    const acpOnly = { ...route, candidates: [{ ...candidate, agentKind: 'acp' as const }] };
+    const plugin = { agentKind: 'acp' as const, providerId: 'acp-plugin:demo:acp', model: 'plugin-model' };
+    const acpOnly = { ...route, candidates: [plugin] };
     expect(pendingWorkerRoute(read, { routes: [acpOnly] })).toEqual({ binding, model: undefined });
+    for (const candidates of [[plugin, candidate], [candidate, plugin]]) {
+      expect(pendingWorkerRoute(read, { routes: [{ ...route, candidates }] })).toEqual({ binding, model: undefined });
+    }
+    const same = { ...route, candidates: [{ ...plugin, model: candidate.model }, candidate] };
+    expect(pendingWorkerRoute(read, { routes: [same] })?.model).toBe(candidate.model);
+    const pluginOff = { ...route, candidates: [{ ...plugin, off: true }, candidate] };
+    expect(pendingWorkerRoute(read, { routes: [pluginOff] })?.model).toBe(candidate.model);
   });
 
   it('follows the route effort instead of the previous model effort when no route task effort is chosen', async () => {

@@ -801,6 +801,8 @@ describe('pi translator', () => {
   it.each([
     ...['insufficient_quota', 'billing_error', 'rate_limit_error', 'unknown_provider_error'].map(type =>
       ({ type, code: type, message: 'Account unavailable' })),
+    { type: 'invalid_request_error', code: 'invalid_authentication_error', message: 'Account unavailable' },
+    { type: 'invalid_request_error', message: 'The API Key appears to be invalid or may have expired.' },
     ...['insufficient_quota', 'rate_limit_exceeded', 'billing_error', 'credit_balance_exhausted'].map(code => ({
       type: 'invalid_request_error', message: JSON.stringify({ error: { code, message: 'Account unavailable' } }),
     })),
@@ -2836,6 +2838,57 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result }), next.queue, ctx);
     translatePiEvent(ev({ type: 'agent_settled' }), next.queue, ctx);
     expect(next.events.find((event) => event.type === 'done')?.data).toMatchObject({ silentStop: true });
+  });
+
+  it.each([
+    ['with plain args', { name: 'send_to_worker', args: { target_session_id: 'worker', message: 'work' } }, 'resumed', true, undefined],
+    ['with omitted args', { name: 'send_to_worker' }, 'already-active', true, undefined],
+    ['with null-proto envelope and args', Object.assign(Object.create(null), { name: 'send_to_worker', args: Object.assign(Object.create(null), { target_session_id: 'worker' }) }), 'queued', true, undefined],
+    ['when receipt is not ok', { name: 'send_to_worker', args: { target_session_id: 'worker' } }, 'queued', false, true],
+    ['when wake kind is unknown', { name: 'send_to_worker', args: { target_session_id: 'worker' } }, 'unknown', true, true],
+  ])('tracks progressive cindy_orca call_tool send_to_worker dispatches (%s)', (_label, envelope, wakeKind, ok, expectedSilentStop) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const tool = { toolCallId: 'dispatch-call-tool', toolName: 'cindy_mcp_call_tool' };
+    const args = { server: 'cindy_orca', tool: 'call_tool', args: envelope };
+    const result = { content: [{ type: 'text', text: JSON.stringify({ ok, wake_kind: wakeKind }) }] };
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', ...tool, args }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result, isError: false }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const done = events.find((event) => event.type === 'done');
+    expect(done?.data).toMatchObject({ status: 'completed', result: '' });
+    expect((done?.data as { silentStop?: boolean }).silentStop).toBe(expectedSilentStop);
+  });
+
+  it.each([
+    ['missing envelope', { server: 'cindy_orca', tool: 'call_tool' }],
+    ['null envelope', { server: 'cindy_orca', tool: 'call_tool', args: null }],
+    ['array envelope', { server: 'cindy_orca', tool: 'call_tool', args: [] }],
+    ['non-plain envelope instance', { server: 'cindy_orca', tool: 'call_tool', args: Object.assign(new (class Envelope {})(), { name: 'send_to_worker', args: {} }) }],
+    ['extra envelope key', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: {}, extra: 1 } }],
+    ['null inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: null } }],
+    ['array inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: [] } }],
+    ['non-plain inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: new Date() } }],
+    ['padded inner tool name', { server: 'cindy_orca', tool: 'call_tool', args: { name: ' send_to_worker', args: {} } }],
+    ['other orca inner tool', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'create_worker', args: {} } }],
+    ['other MCP server', { server: 'other_server', tool: 'call_tool', args: { name: 'send_to_worker', args: {} } }],
+  ])('ignores malformed or non-matching cindy_orca call_tool envelopes (%s)', (_label, args) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const tool = { toolCallId: 'dispatch-bad', toolName: 'cindy_mcp_call_tool' };
+    const result = { content: [{ type: 'text', text: JSON.stringify({ ok: true, wake_kind: 'resumed' }) }] };
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', ...tool, args }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result, isError: false }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.find((event) => event.type === 'done')?.data).toMatchObject({
+      status: 'completed',
+      result: '',
+      silentStop: true,
+    });
   });
 
   it.each([

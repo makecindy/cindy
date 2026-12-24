@@ -31,6 +31,7 @@ vi.mock('react-native', async () => {
   return {
     View, Text: View,
     ScrollView: View, Pressable, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'android' },
+    AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
     FlatList: (props: { data: unknown[]; renderItem: (row: { item: unknown; index: number }) => ReactNode;
