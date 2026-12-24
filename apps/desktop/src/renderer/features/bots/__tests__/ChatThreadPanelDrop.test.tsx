@@ -187,6 +187,7 @@ function installElectronApi() {
     },
   );
   vi.stubGlobal('electronAPI', {
+    onSelectionContextMenuAddToChat: () => () => {},
     platform: 'darwin',
     getFilePath: (file: File) => mocks.filePaths.get(file) ?? '',
     getFileThumbnail: vi.fn(async () => null),

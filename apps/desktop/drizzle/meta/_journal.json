@@ -1282,6 +1282,13 @@
       "when": 1797585415330,
       "tag": "0182_partial_messages_boundary_visible_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 183,
+      "version": "6",
+      "when": 1797971921134,
+      "tag": "0183_partial_messages_authority_index",
+      "breakpoints": true
     }
   ]
 }

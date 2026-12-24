@@ -5,7 +5,7 @@ import { isPluginTaskPermissionAllowed } from '../maker-ipc/pluginTaskService.js
 import type { GhostErrandPermissionMode } from '../../shared/ghost.js';
 import type { PluginTargetReceipt } from './pluginTargetSlot.js';
 
-export const SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION = 5;
+export const SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION = 6;
 
 export interface TargetReviewInput {
   clientId: string;

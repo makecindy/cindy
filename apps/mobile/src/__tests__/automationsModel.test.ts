@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { RemoteSchedule } from '@cindy/maker-shared/schedule-types';
 import {
   applyCadenceToScheduleDraft,
+  applyScheduleDesktopNotificationCapability,
   applyTimingPatchToSchedule,
   automationItemKey,
   buildValidatedAutomationWriteInput,
@@ -342,5 +343,41 @@ describe('automationsModel', () => {
     const mergedFresh = mergeHydratedSchedule(newerSummary, freshDetail);
     expect(mergedFresh.schedule.summaryOnly).toBeUndefined();
     expect(mergedFresh.schedule.prompt).toBe('Fresh desktop prompt');
+  });
+
+  it('sets notify.desktop to false only when supportsScheduleDesktopNotification is explicitly false', () => {
+    const initial = createInitialAutomationFormState(null);
+    const baseDraft = { ...initial.draft, name: 'Standalone Job', prompt: 'Run check' };
+    const validated = buildValidatedAutomationWriteInput({
+      draft: baseDraft,
+      cadence: initial.cadence,
+      cadenceTouched: false,
+      invalidClockMessage: 'Bad HH:MM',
+    });
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    const standalone = applyScheduleDesktopNotificationCapability(validated.payload, false);
+    expect(standalone.notify?.desktop).toBe(false);
+
+    const desktop = applyScheduleDesktopNotificationCapability(validated.payload, true);
+    expect(desktop.notify?.desktop).toBe(true);
+
+    const unknown = applyScheduleDesktopNotificationCapability(validated.payload, undefined);
+    expect(unknown.notify?.desktop).toBe(true);
+
+    const editMissingNotify = createInitialAutomationFormState(
+      makeSchedule({ id: 'legacy-host', notify: undefined }),
+    );
+    const edited = buildValidatedAutomationWriteInput({
+      draft: { ...editMissingNotify.draft, prompt: 'Updated on host' },
+      cadence: editMissingNotify.cadence,
+      cadenceTouched: false,
+      invalidClockMessage: 'Bad HH:MM',
+    });
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    expect(applyScheduleDesktopNotificationCapability(edited.payload, false).notify?.desktop).toBe(false);
+    expect(applyScheduleDesktopNotificationCapability(edited.payload, true).notify?.desktop).toBe(true);
   });
 });
