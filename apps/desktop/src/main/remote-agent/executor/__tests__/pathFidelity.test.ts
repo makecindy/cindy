@@ -670,6 +670,43 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it.skipIf(resolveExecutorShell().dialect !== 'bash').each([
+    ['short-circuited AND', 'suffix=-backup; false && suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['short-circuited OR', 'suffix=-backup; true || suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['executed AND', 'suffix=-backup; true && suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['executed OR', 'suffix=-backup; false || suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['empty expansion with a name suffix', 'suffix=; cat "@"${suffix}-backup/file', 'p-backup'],
+    ['subshell assignment', 'suffix=-backup; (suffix=/sub; :); cat "@"$suffix/file', 'p-backup'],
+    ['quoted parentheses', 'suffix=-backup; echo "(" >/dev/null; suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['command substitution', 'suffix=-backup; ignored=$(suffix=/sub; :); cat "@"$suffix/file', 'p-backup'],
+    ['nested shell short-circuit', `bash -c 'suffix=-backup; false && suffix=/sub; cat "@"$suffix/file'`, 'p-backup'],
+    ['nested shell subshell', `bash -c 'suffix=-backup; (suffix=/sub; :); cat "@"$suffix/file'`, 'p-backup'],
+    ['assignment in the active subshell', 'suffix=-backup; (suffix=/sub; cat "@"$suffix/file)', 'project/sub'],
+    ['conditional command with unknown status', 'suffix=-backup; test -n "" && suffix=/sub; cat "@"$suffix/file', 'p-backup'],
+    ['export', 'suffix=/sub; export suffix=-backup; cat "@"$suffix/file', 'p-backup'],
+    ['nested command environment', `bash -c 'suffix=-backup; echo "suffix=/sub" >/dev/null; env suffix=/sub cat "@"$suffix/file'`, 'p-backup'],
+    ['nested empty expansion', `bash -c 'suffix=; cat "@"\${suffix}-backup/file'`, 'p-backup'],
+    ['path suffix', 'suffix=/sub; cat "@"$suffix/file', 'project/sub'],
+    ['empty expansion with a separator', 'suffix=; cat "@"${suffix}/file', 'project'],
+    ['consecutive expansions', 'suffix=; tail=-backup; cat "@"${suffix}${tail}/file', 'p-backup'],
+  ])('maps and reads the Bash path after %s', async (_case, script, destination) => {
+    const { parent, workingDir, workspace, executor } = setup(path.join(root, 'project'));
+    try {
+      for (const dir of ['project', 'project/sub', 'project-backup', 'p', 'p/sub', 'p-backup']) {
+        fs.mkdirSync(path.join(parent, dir), { recursive: true });
+        fs.writeFileSync(path.join(parent, dir, 'file'), dir);
+      }
+      const localRoot = destination === 'p-backup' ? path.join(parent, 'p') : workingDir;
+      const command = script.replace('@', SHADOW);
+      const mapped = workspace.mapCommand(command);
+      const result = await executor.handle('exec.run', { command }) as { output: string };
+      expect.soft(mapped).toBe(script.replace('@', agentStyle(localRoot)));
+      expect(Buffer.from(result.output, 'base64').toString('utf8')).toBe(destination);
+    } finally {
+      await executor.close();
+    }
+  });
+
   it('reads the last standalone assignment before a variable suffix', async () => {
     const { parent, workingDir, workspace, executor } = setup();
     const localWorkspace = agentStyle(workingDir);
