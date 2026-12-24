@@ -1073,6 +1073,35 @@ describe('host-routed plugin engine trigger', () => {
     expect(listModelFavorites()).toEqual([]);
   });
 
+  it('does not show or dispatch a host-routed favorite after its host provider is removed', async () => {
+    const view = { ...grok, iconDataUrl: DSH_ICON };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    function Picker({ providers, active }: { providers: ProviderView[]; active: boolean }) {
+      return <ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+        providersOverride={providers}
+        pluginEngines={{ engines: [view], active: active ? { providerId: routedProviderId, modelId: grokId, effort: 'low' } : null, onSelect }}
+      />;
+    }
+    render(<Picker providers={[provider]} active />);
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    fireEvent.click(within(option).getByRole('button', { name: 'Customize' }));
+    const flyout = within(await screen.findByRole('group', { name: 'Grok 4.7 Options' }));
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Add favorite' })); });
+    const [saved] = listModelFavorites();
+    expect(saved?.providerId).toBe(routedProviderId);
+    expect(resolvePluginEngineFavorite(saved!, [view], { providers: [] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved!, [view])).toBeNull();
+    cleanup();
+    render(<Picker providers={[]} active={false} />);
+    showFavorites();
+    expect(screen.queryByRole('option', { name: /grok-4\.7/ })).toBeNull();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('keeps the ordinary flyout on the built-in favorite without an active plugin for that model', async () => {
     const view = { ...grok, iconDataUrl: DSH_ICON };
     const provider = hostRoutedFlyoutProvider();

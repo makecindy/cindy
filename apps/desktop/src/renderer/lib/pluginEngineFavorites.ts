@@ -172,7 +172,7 @@ export function resolvePluginEngineFavorite(
         candidate.modelId,
         (id) => isHostModelXaiSubscription(id, provider?.id === id ? provider : undefined),
       )) continue;
-      if (provider && !hostProviderModelIds(provider).has(candidate.modelId)) continue;
+      if (!provider || !hostProviderModelIds(provider).has(candidate.modelId)) continue;
       const byokEffort = engine.boundByokModels !== undefined
         ? boundByokPluginEffort(engine, provider, candidate.modelId, item.effort)
         : null;
