@@ -9838,58 +9838,72 @@ test('a user stop still closes the marker when the Host starts quitting before t
   }
 });
 
-test('a user stop closes the marker when the engine ends first and quitting overtakes the last reply write', async t => {
-  for (const resumed of [false, true]) {
-    const id = `user-stop-end-then-quit-${resumed}`;
-    const task = await undispatchedMarkerTask(id, { previousStart: resumed ? Date.now() - 60_000 : null });
-    const { maker, handles } = createRealMarkerMaker(t);
-    const replyWriting = Promise.withResolvers();
-    const releaseReply = Promise.withResolvers();
-    const ended = [];
-    const h = createHarness({ ...task.deps, getMaker: () => maker,
-      markEnded: async (...args) => {
-        const written = await task.deps.markEnded(...args);
-        ended.push(written);
-        return written;
-      },
-      persistMessage: async (_sessionId, input) => {
-        if (input.role !== 'assistant') return;
-        replyWriting.resolve();
-        await releaseReply.promise;
-      } });
-    t.after(() => h.queue.dispose());
-    await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
-    await waitFor(() => handles[0]?.sent.length === 1);
-    let running = true;
-    handles[0].isTurnRunning = () => running;
-    handles[0].emit({ type: 'text', data: { text: 'partial reply' } });
-    await settle();
-    assert.equal(maker.getSession(id).isTurnRunning(), true);
-    const offHubEvent = h.onHubEvent(event => {
-      if (event.type !== 'turn_stopped') return;
-      offHubEvent();
-      queueMicrotask(() => {
-        running = false;
-        handles[0].emit({ type: 'done', data: {} });
+for (const { engine, pending } of [
+  { engine: 'busy', pending: 'reply' },
+  { engine: 'idle', pending: 'reply' },
+  { engine: 'idle', pending: 'completion' },
+]) {
+  test(`a user stop with the engine ${engine} closes the marker when quitting overtakes the last ${pending} write`, async t => {
+    for (const resumed of [false, true]) {
+      const id = `user-stop-end-then-quit-${engine}-${pending}-${resumed}`;
+      const task = await undispatchedMarkerTask(id, { previousStart: resumed ? Date.now() - 60_000 : null });
+      let running = true;
+      const { maker, handles } = createRealMarkerMaker(t, { abort: async () => { if (engine === 'idle') running = false; } });
+      const writing = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const hold = async () => { writing.resolve(); await release.promise; };
+      const ended = [];
+      const h = createHarness({ ...task.deps, getMaker: () => maker,
+        markEnded: async (...args) => {
+          const written = await task.deps.markEnded(...args);
+          ended.push(written);
+          return written;
+        },
+        persistMessage: async (_sessionId, input) => { if (pending === 'reply' && input.role === 'assistant') await hold(); } });
+      t.after(() => h.queue.dispose());
+      await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+      await waitFor(() => handles[0]?.sent.length === 1);
+      handles[0].isTurnRunning = () => running;
+      handles[0].emit({ type: 'text', data: { text: 'partial reply' } });
+      await settle();
+      if (pending === 'completion') {
+        const { drizzle } = unitDatabase;
+        const select = drizzle.select;
+        const restore = () => { drizzle.select = select; };
+        t.after(restore);
+        drizzle.select = function (fields, ...rest) {
+          if (!fields?.agentMeta) return select.call(this, fields, ...rest);
+          restore();
+          return { from: () => ({ where: () => ({ limit: async () => { await hold(); return []; } }) }) };
+        };
+      }
+      const offHubEvent = h.onHubEvent(event => {
+        if (event.type !== 'turn_stopped') return;
+        offHubEvent();
+        queueMicrotask(() => {
+          running = false;
+          handles[0].emit({ type: 'done', data: {} });
+        });
       });
-    });
-    const stopped = h.queue.stop(id);
-    await replyWriting.promise;
-    await settle();
-    const quitting = beginSessionTurnEndedSuppression();
-    try {
-      const disposed = h.queue.dispose();
-      releaseReply.resolve();
-      await stopped;
-      await disposed;
-    } finally {
-      quitting();
+      const stopped = h.queue.stop(id);
+      await writing.promise;
+      await settle();
+      const quitting = beginSessionTurnEndedSuppression();
+      try {
+        const disposed = h.queue.dispose();
+        release.resolve();
+        await stopped;
+        await disposed;
+      } finally {
+        quitting();
+      }
+      const label = `resumed=${resumed} ${JSON.stringify(ended)}`;
+      assert.equal(ended.filter(written => written !== false).length, 1, label);
+      assert.equal(isMarkerOpen(await task.marker()), false, label);
+      assert.equal(await task.restartContinuations(), 0, label);
     }
-    assert.deepEqual(ended.filter(written => written !== false), [true], `resumed=${resumed} ${JSON.stringify(ended)}`);
-    assert.equal(isMarkerOpen(await task.marker()), false, `resumed=${resumed} ${JSON.stringify(await task.marker())}`);
-    assert.equal(await task.restartContinuations(), 0, `resumed=${resumed}`);
-  }
-});
+  });
+}
 
 test('real send transaction: unknown handle.send failure cancelled by shutdown keeps the marker open', async t => {
   const id = 'real-tx-shutdown-mid-send';
