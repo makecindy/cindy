@@ -2724,6 +2724,11 @@
         "width": "Lebar konten",
         "hint": "Bagian dari ruang di antara margin obrolan. Panel sempit menyesuaikan otomatis."
       },
+      "selectionMenuPlacement": {
+        "label": "Posisi menu pemilihan teks",
+        "auto": "Otomatis",
+        "below": "Utamakan di bawah"
+      },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
       "appIcon": {
@@ -5167,7 +5172,6 @@
           "pricing": "Harga",
           "pricingLabel": "Harga",
           "noPricing": "Tidak ada data harga untuk rute ini",
-          "mediaPrice": "{{price}} per juta token, ditagih sesuai penggunaan",
           "perMtok": "/ juta token",
           "discount": "Diskon",
           "reasoningToggle": "Otomatis · Berpikir aktif/nonaktif",
@@ -6578,6 +6582,8 @@
       },
       "emptySlot": "Belum dipilih",
       "customHint": "Model dicoba sesuai urutan pilihanmu dan juga dipakai sebagai cadangan tinjauan otomatis ketika model tinjauan bawaannya tidak tersedia. Penyedia yang dipilih akan menerima konteks tinjauan, termasuk pesan dan kutipan, teks publik Agent (hanya sebagai rujukan), detail tugas dan tindakan beserta catatan pemblokiran, identitas dan izin, path berkas, serta sistem operasi.",
+      "autoReviewBillingHint": "Tinjauan otomatis aplikasi menggunakan model tinjauannya terlebih dahulu sebelum model bantu: pertama model tinjauan berbayar Cindy AI, lalu model tinjauan langganan OpenAI bawaan yang tersedia. Karena itu, mengganti hanya model bantu tidak mencegah tinjauan menggunakan saldo Cindy AI kamu. Rantai model bantu khusus hanya dicoba setelah kandidat bawaan tersebut tidak tersedia. Tinjauan native engine sendiri terpisah dari tinjauan otomatis aplikasi ini.",
+      "autoReviewDisableCindyHint": "Untuk tidak menggunakan Cindy AI sama sekali, nonaktifkan penyedia Cindy AI di Penyedia model dan, di Kustom, pilih model dari penyedia lain. Menonaktifkan penyedia bersifat global: model penyedia tersebut tidak tersedia di mana pun, bukan hanya untuk tinjauan atau fitur bantu, dan rekomendasi otomatis tidak akan tersedia. Meski begitu, model tinjauan langganan OpenAI yang tersedia tetap dicoba sebelum cadangan khususmu.",
       "compatibilityHint": "Hanya model teks yang kompatibel ditampilkan. Sumber khusus gambar dan protokol yang belum didukung, termasuk Google native, tidak ditampilkan. Untuk teks Gemini, tambahkan koneksi Google Gemini API dengan OpenAI Chat.",
       "claudeSubscriptionHint": "Langganan Claude dapat digunakan di engine bawaan Claude Code. Untuk memakai model Claude di sini, pilih penyedia yang kompatibel dengan kunci API yang sudah dikonfigurasi. Penggunaan API ditagih terpisah dari langganan.",
       "signInHint": "Masuk ke Cindy untuk memakai rekomendasi otomatis; jika belum masuk, pilih model penyedia lain yang sudah dikonfigurasi di Kustom.",
@@ -6790,6 +6796,15 @@
       "choose": "Pilih direktori",
       "clear": "Hapus direktori bawaan",
       "failed": "Gagal menyimpan direktori kerja bawaan. Coba lagi."
+    },
+    "taskEditor": {
+      "title": "Editor eksternal",
+      "label": "Editor pilihan",
+      "hint": "Tampilkan tombol di samping nama folder tugas lokal untuk membuka direktori saat ini atau worktree di editor ini.",
+      "off": "Sembunyikan tombol",
+      "saveFailed": "Preferensi editor tidak dapat disimpan",
+      "open": "Buka direktori kerja saat ini dengan {{editor}}",
+      "openFailed": "Direktori ini tidak dapat dibuka dengan {{editor}}. Pastikan aplikasinya terpasang dan direktorinya masih ada."
     },
     "linkOpen": {
       "title": "Buka tautan",
@@ -13478,7 +13493,7 @@
       "filterRgUnavailable": "ripgrep tidak terpasang di komputer remote, filter nama berkas tidak tersedia",
       "filterIndexFailed": "Gagal mengindeks berkas",
       "filterTruncated": "Hasil terlalu banyak. Hanya {{limit}} hasil pertama ditampilkan; pakai kata kunci yang lebih spesifik",
-      "deviceTooOld": "Versi {{appName}} di perangkat lain terlalu lama dan tidak mendukung penjelajahan berkas jarak jauh. Perbarui lalu coba lagi.",
+      "channelNotAllowed": "Perangkat lain tidak menyediakan atau tidak mengizinkan penjelajahan berkas jarak jauh",
       "loadFailed": "Gagal memuat pohon berkas",
       "unsupportedDropFile": "Format berkas ini belum bisa ditampilkan",
       "multipleDropFilesUnsupported": "Seret satu berkas setiap kali"
@@ -15556,6 +15571,11 @@
           "accessChatHint": "Menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadimu, dan tidak memanggil alat.",
           "accessToolsTitle": "Bisa memakai alat dan info",
           "accessToolsHint": "Bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan.",
+          "ownedMemberAccessChatHint": "Saat anggota lain bertanya, menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadimu, dan tidak memanggil alat.",
+          "ownedMemberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan.",
+          "memberAccessNoneHint": "Hanya pemiliknya yang bisa memintanya membalas di sini.",
+          "memberAccessChatHint": "Saat anggota lain bertanya, menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadi pemiliknya, dan tidak memanggil alat.",
+          "memberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimilikinya dan info pribadi pemiliknya; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku.",
           "capabilitiesRow": "Alat dan izin {{name}}",
           "accessMenu": "Izin di grup ini",
           "botControls": {
@@ -16720,6 +16740,9 @@
       "viewAllTasks_one": "Lihat semua ({{count}})",
       "viewAllTasks_other": "Lihat semua ({{count}})",
       "collapseNested": "Ciutkan tugas",
+      "needsResponse_one": "{{count}} tugas menunggu tanggapan Anda",
+      "needsResponse_other": "{{count}} tugas menunggu tanggapan Anda",
+      "expandNested": "Tampilkan tugas",
       "separateWindowNotice": "Buka tugas ini di jendela utama untuk melihat progres langsung.",
       "addAutomation": "Baru",
       "noAutomations": "Belum ada otomatisasi",
@@ -20559,6 +20582,7 @@
       "addPrToHeader": "Tambahkan ke header",
       "prAlreadyInHeader": "Sudah ada di header",
       "prAddedToHeader": "Ditambahkan ke header — status mengikuti tugas ini.",
+      "prAssociated": "Tertaut ke tugas ini",
       "prAssociatedNotInHeader": "Tertaut, tidak ada di header",
       "prSaved": "Tautan disimpan.",
       "prSavedNotInHeader": "Tautan disimpan. Header sudah penuh; sematkan PR ini di pengelola PR pada header tugas.",
