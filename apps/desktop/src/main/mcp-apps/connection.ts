@@ -206,16 +206,15 @@ export class AppConnection {
   async authorize(): Promise<void> {
     const { oauth, url, plugin, headers } = this.config;
     if (!oauth || plugin || Object.keys(headers ?? {}).length) throw new Error('MCP_OAUTH_UNAVAILABLE');
-    // A failed refresh can clear the grant before initialization reaches the server.
-    let canRetry = !this.challenge && Boolean(oauth.read());
+    let canRetryAfterGrantCleared = !this.challenge && Boolean(oauth.read());
     while (!this.challenge) {
       try {
         await this.getClient();
         return;
       } catch {
         if (this.challenge) break;
-        if (!canRetry || oauth.read()) throw new Error('MCP_OAUTH_UNAVAILABLE');
-        canRetry = false;
+        if (!canRetryAfterGrantCleared || oauth.read()) throw new Error('MCP_OAUTH_UNAVAILABLE');
+        canRetryAfterGrantCleared = false;
       }
     }
     const challenge = this.challenge;
