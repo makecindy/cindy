@@ -198,7 +198,6 @@ function acpMediaFailureId(messages: OverflowSourceMessage[]): string | undefine
   const data = errorContentToData(last.content) as { message?: unknown; reason?: unknown; diagnosticOnly?: unknown } | null;
   if (!data?.diagnosticOnly && isAcpInlineMediaLimit(data?.message, data?.reason)) return last.clientId;
 }
-}
 
 export function shouldRebuildPiNativeSession(data: unknown): boolean {
   return isContextOverflowErrorData(data, 'pi') || isPiPromptRpcTimeoutError(data) || isPiRequestBodyRecoveryExhausted(data);
