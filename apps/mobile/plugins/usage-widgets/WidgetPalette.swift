@@ -40,12 +40,7 @@ enum WidgetPalette {
   static let wellTop = dynamic(PlatformColor(white: 1, alpha: 0.75), rgb(warmWhite, 0.07))
   static let wellBottom = dynamic(PlatformColor(white: 1, alpha: 0.5), rgb(warmWhite, 0.025))
   static let wellShade = dynamic(PlatformColor(white: 0, alpha: 0.08), PlatformColor(white: 0, alpha: 0.5))
-  private static let lightBackground = rgb(0xF7F5F0)
-  private static let darkBackground = rgb(0x1C1A18)
-  static let background = dynamic(lightBackground, darkBackground)
-  static func background(in colorScheme: ColorScheme) -> Color {
-    Color(colorScheme == .dark ? darkBackground : lightBackground)
-  }
+  static let background = dynamic(rgb(0xF7F5F0), rgb(0x1C1A18))
   static let glow = dynamic(rgb(0xEA6B17, 0.09), rgb(0xEA6B17, 0.12))
   static let glow2 = dynamic(PlatformColor(white: 1, alpha: 0.55), rgb(0xFFF4E4, 0.04))
 

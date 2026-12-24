@@ -7,6 +7,7 @@ private enum AgentActivityPalette {
   static let attention = Color("agent-island-pending-count")
   static let completed = Color("agent-island-completed")
   static let islandText = Color.white
+  static let islandSecondary = Color.white.opacity(0.62)
 }
 
 private struct AgentActivityTints {
@@ -15,15 +16,16 @@ private struct AgentActivityTints {
   let completed: Color
 
   static let standard = Self(running: AgentActivityPalette.running, attention: AgentActivityPalette.attention, completed: AgentActivityPalette.completed)
-  static let lightBanner = Self(
-    running: bannerInk(0x92400E),
-    attention: bannerInk(0x1D4ED8),
-    completed: bannerInk(0x177C3C)
+  static let banner = Self(
+    running: bannerInk(0x92400E, dark: standard.running),
+    attention: bannerInk(0x1D4ED8, dark: standard.attention),
+    completed: bannerInk(0x177C3C, dark: standard.completed)
   )
 
-  private static func bannerInk(_ value: UInt32) -> Color {
-    Color(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255,
-          blue: Double(value & 0xFF) / 255)
+  private static func bannerInk(_ value: UInt32, dark: Color) -> Color {
+    let light = UIColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
+                        blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+    return Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : light })
   }
 }
 
@@ -163,20 +165,29 @@ private struct AgentActivityCountSummary {
 private struct AgentActivityCounts: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
+  var showLabels = false
   var tints = AgentActivityTints.standard
   var abbreviates = false
 
   var body: some View {
     let summary = AgentActivityCountSummary(state)
-    let entries = [(summary.pending, tints.attention), (summary.unread, tints.completed), (summary.running, tints.running)]
-      .filter { $0.0 > 0 }
-    HStack(spacing: size == 13 ? 0.5 : size * 0.25) {
-      ForEach(entries.indices, id: \.self) { index in
-        if index > 0 { Text(verbatim: "·").foregroundStyle(.secondary) }
-        let count = entries[index].0
-        let number = Text(abbreviates ? min(count, 99) : count, format: .number)
-        (abbreviates && count > 99 ? number + Text(verbatim: "+") : number)
-          .foregroundStyle(entries[index].1)
+    let notices = [(summary.pending, tints.attention), (summary.unread, tints.completed)].filter { $0.0 > 0 }
+    let running = summary.running > 0 ? [(summary.running, tints.running)] : []
+    Group {
+      if showLabels {
+        HStack(alignment: .top, spacing: size * 0.25) {
+          if !notices.isEmpty {
+            labeledCounts(notices, label: "activity.toReview")
+          }
+          if !notices.isEmpty && !running.isEmpty {
+            separator
+          }
+          if !running.isEmpty {
+            labeledCounts(running, label: "activity.inProgress")
+          }
+        }
+      } else {
+        countRow(notices + running)
       }
     }
     .font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit()
@@ -186,29 +197,66 @@ private struct AgentActivityCounts: View {
     .accessibilityLabel(summary.accessibilityLabel)
     .accessibilityHidden(summary.isEmpty)
   }
+
+  private var separator: some View {
+    Text(verbatim: "·").foregroundStyle(.secondary)
+  }
+
+  private func labeledCounts(_ entries: [(Int, Color)], label: LocalizedStringKey) -> some View {
+    VStack(spacing: 2) {
+      countRow(entries)
+      Text(label).font(.caption2).foregroundStyle(AgentActivityPalette.islandSecondary)
+    }
+  }
+
+  private func countRow(_ entries: [(Int, Color)]) -> some View {
+    HStack(spacing: size == 13 ? 0.5 : size * 0.25) {
+      ForEach(entries.indices, id: \.self) { index in
+        if index > 0 { separator }
+        let count = entries[index].0
+        let number = Text(abbreviates ? min(count, 99) : count, format: .number)
+        (abbreviates && count > 99 ? number + Text(verbatim: "+") : number)
+          .foregroundStyle(entries[index].1)
+      }
+    }
+  }
+}
+
+private struct AgentActivityAttentionBreakdown: View {
+  let summary: AgentActivityCountSummary
+
+  private var text: Text {
+    let pending = Text("activity.pendingCount \(summary.pending)").foregroundColor(AgentActivityPalette.attention)
+    let unread = Text("activity.unreadCount \(summary.unread)").foregroundColor(AgentActivityPalette.completed)
+    if summary.pending == 0 { return unread }
+    if summary.unread == 0 { return pending }
+    return pending + Text(verbatim: " · ").foregroundColor(AgentActivityPalette.islandSecondary) + unread
+  }
+
+  var body: some View {
+    text.font(.footnote).lineLimit(2).accessibilityHidden(true)
+  }
 }
 
 private struct AgentActivityBanner: View {
-  @Environment(\.colorScheme) private var colorScheme
   let context: ActivityViewContext<CindyAgentActivityAttributes>
 
   var body: some View {
     let state = context.state.displayState(isStale: context.isStale)
-    let tints = colorScheme == .dark ? AgentActivityTints.standard : .lightBanner
     HStack(spacing: 12) {
-      AgentActivityMascot(state: state, size: 38, showBadge: true, attentionTint: tints.attention)
+      AgentActivityMascot(state: state, size: 38, showBadge: true, attentionTint: AgentActivityTints.banner.attention)
       VStack(alignment: .leading, spacing: 4) {
         Text(state.title).font(.headline).lineLimit(1).privacySensitive()
         Text(state.detail)
-          .font(.subheadline).foregroundStyle(state.tint(in: tints)).lineLimit(2)
+          .font(.subheadline).foregroundStyle(state.tint(in: .banner)).lineLimit(2)
       }
       Spacer(minLength: 0)
-      AgentActivityCounts(state: state, size: 18, tints: tints)
+      AgentActivityCounts(state: state, size: 18, tints: .banner)
     }
     .padding(16)
-    .activityBackgroundTint(WidgetPalette.background(in: colorScheme))
+    .activityBackgroundTint(WidgetPalette.background)
     .activitySystemActionForegroundColor(WidgetPalette.ink)
-    .foregroundStyle(.primary)
+    .foregroundStyle(WidgetPalette.ink)
   }
 }
 
@@ -275,6 +323,9 @@ private enum AgentActivityPresentation {
         .lineLimit(1).privacySensitive()
       Text(state.detail)
         .font(.subheadline).foregroundStyle(state.tint).lineLimit(2)
+      if state.noticeCount > 0 {
+        AgentActivityAttentionBreakdown(summary: AgentActivityCountSummary(state))
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.horizontal, 12)
@@ -300,7 +351,7 @@ private enum AgentActivityPresentation {
             .padding(.leading, 4)
         }
         DynamicIslandExpandedRegion(.trailing) {
-          AgentActivityCounts(state: state, size: 20)
+          AgentActivityCounts(state: state, size: 20, showLabels: true)
             .padding(.trailing, 4)
             .dynamicIsland(verticalPlacement: .belowIfTooWide)
         }

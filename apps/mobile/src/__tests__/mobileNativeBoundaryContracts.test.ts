@@ -701,11 +701,10 @@ describe('iOS Live Activity lock screen banner colors', () => {
   };
 
   it.each(['running', 'attention', 'completed'])('keeps %s text legible on light and dark', (status) => {
-    const lightBackground = palette.match(/static let lightBackground = rgb\(0x([0-9A-F]{6})\)/);
-    const darkBackground = palette.match(/static let darkBackground = rgb\(0x([0-9A-F]{6})\)/);
-    const ink = activity.match(new RegExp(`${status}: bannerInk\\(0x([0-9A-F]{6})\\)`));
+    const background = palette.match(/static let background = dynamic\(rgb\(0x([0-9A-F]{6})\), rgb\(0x([0-9A-F]{6})\)\)/);
+    const ink = activity.match(new RegExp(`${status}: bannerInk\\(0x([0-9A-F]{6}), dark: standard.${status}\\)`));
     expect(ink, `${status} banner ink`).not.toBeNull();
-    expect(contrastRatio(`#${ink![1]}`, `#${lightBackground![1]}`)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(`#${ink![1]}`, `#${background![1]}`)).toBeGreaterThanOrEqual(4.5);
     const assetName = status === 'attention' ? 'pending-count' : status;
     if (status === 'attention') {
       expect(ink![1]).toBe('1D4ED8');
@@ -716,7 +715,7 @@ describe('iOS Live Activity lock screen banner colors', () => {
     )).colors[0].color;
     const dark = '#' + [components.red, components.green, components.blue]
       .map((value) => Math.round(Number(value) * 255).toString(16).padStart(2, '0')).join('');
-    expect(contrastRatio(dark, `#${darkBackground![1]}`)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(dark, `#${background![2]}`)).toBeGreaterThanOrEqual(4.5);
     if (status === 'attention') expect(dark).toBe('#60a5fa');
   });
 
@@ -727,9 +726,10 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(summary).toContain('running = max(0, state.runningCount)');
 
     const counts = between('private struct AgentActivityCounts', 'private struct AgentActivityBanner');
-    expect(counts).toContain('[(summary.pending, tints.attention), (summary.unread, tints.completed), (summary.running, tints.running)]');
+    expect(counts).toContain('[(summary.pending, tints.attention), (summary.unread, tints.completed)]');
+    expect(counts).toContain('let running = summary.running > 0 ? [(summary.running, tints.running)] : []');
     expect(counts).toContain('.filter { $0.0 > 0 }');
-    expect(counts).toContain('if index > 0 { Text(verbatim: "·")');
+    expect(counts).toContain('if index > 0 { separator }');
     expect(counts).toContain('.accessibilityLabel(summary.accessibilityLabel)');
     expect(counts).toContain('var abbreviates = false');
     expect(counts).toContain('abbreviates && count > 99');
@@ -740,12 +740,12 @@ describe('iOS Live Activity lock screen banner colors', () => {
 
   it('shares one attention tint between status text, badge and count', () => {
     const banner = between('private struct AgentActivityBanner: View', '\n}\n');
-    expect(banner).toContain('let tints = colorScheme == .dark ? AgentActivityTints.standard : .lightBanner');
-    expect(banner).toContain('.foregroundStyle(state.tint(in: tints))');
-    expect(banner).toContain('AgentActivityCounts(state: state, size: 18, tints: tints)');
-    expect(banner).toContain('.activityBackgroundTint(WidgetPalette.background(in: colorScheme))');
-    expect(palette).toContain('Color(colorScheme == .dark ? darkBackground : lightBackground)');
-    expect(banner).toContain('AgentActivityMascot(state: state, size: 38, showBadge: true, attentionTint: tints.attention)');
+    expect(banner).toContain('.foregroundStyle(state.tint(in: .banner))');
+    expect(banner).toContain('AgentActivityCounts(state: state, size: 18, tints: .banner)');
+    expect(banner).toContain('.activityBackgroundTint(WidgetPalette.background)');
+    expect(banner).toContain('.foregroundStyle(WidgetPalette.ink)');
+    expect(activity).toContain('UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : light }');
+    expect(banner).toContain('AgentActivityMascot(state: state, size: 38, showBadge: true, attentionTint: AgentActivityTints.banner.attention)');
     const mascot = between('private struct AgentActivityMascot', 'private struct AgentActivityCountSummary');
     expect(mascot).toContain('var attentionTint = AgentActivityTints.standard.attention');
     expect(mascot).toContain('Circle().fill(state.pose == "attention" ? attentionTint : state.tint)');
@@ -755,12 +755,27 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(activity).toContain('static let standard = Self(running: AgentActivityPalette.running, attention: AgentActivityPalette.attention, completed: AgentActivityPalette.completed)');
 
     const island = between('} dynamicIsland: { context in', '.keylineTint(state.tint)');
-    expect(island).toContain('AgentActivityCounts(state: state, size: 20)');
+    expect(island).toContain('AgentActivityCounts(state: state, size: 20, showLabels: true)');
     expect(island).toContain('.dynamicIsland(verticalPlacement: .belowIfTooWide)');
     const compact = between('} compactTrailing: {', '} minimal: {');
     expect(compact).toMatch(/ViewThatFits\(in: \.horizontal\) \{\s+AgentActivityCounts\(state: state, size: 13\)\s+AgentActivityCounts\(state: state, size: 13, abbreviates: true\)/);
     expect(island.match(/abbreviates: true/g)).toHaveLength(1);
     expect(island).not.toContain('tints:');
-    expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.lightBanner');
+    expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.banner');
+  });
+
+  it('shows expanded labels and the per-status notification breakdown', () => {
+    const counts = between('private struct AgentActivityCounts', 'private struct AgentActivityAttentionBreakdown');
+    expect(counts).toContain('var showLabels = false');
+    expect(counts).toContain('labeledCounts(notices, label: "activity.toReview")');
+    expect(counts).toContain('labeledCounts(running, label: "activity.inProgress")');
+
+    const breakdown = between('private struct AgentActivityAttentionBreakdown', 'private struct AgentActivityBanner');
+    expect(breakdown).toContain('activity.pendingCount \\(summary.pending)").foregroundColor(AgentActivityPalette.attention)');
+    expect(breakdown).toContain('activity.unreadCount \\(summary.unread)").foregroundColor(AgentActivityPalette.completed)');
+    expect(breakdown).toContain('if summary.pending == 0 { return unread }');
+    expect(breakdown).toContain('if summary.unread == 0 { return pending }');
+    const task = between('private static func expandedTask', 'static var configuration');
+    expect(task).toContain('AgentActivityAttentionBreakdown(summary: AgentActivityCountSummary(state))');
   });
 });
