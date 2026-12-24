@@ -24,14 +24,19 @@ function deferred() {
 
 function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false, hasBattery = false) {
   let enabled = initiallyEnabled;
+  let appearance: AwayGuardState['appearance'] = 'default';
   let keepAwake = false;
   let keepAwakeOnBattery = false;
-  const state = (): AwayGuardState => ({ available: true, enabled, delaySeconds: null, permission: 'granted' });
+  const state = (): AwayGuardState => ({ available: true, enabled, delaySeconds: null, appearance, permission: 'granted' });
   const privacyGate = deferred();
   const awakeGate = deferred();
   const setAwayGuardEnabled = vi.fn(async (next: boolean) => {
     await privacyGate.promise;
     enabled = next;
+    return state();
+  });
+  const setAwayGuardAppearance = vi.fn(async (next: AwayGuardState['appearance']) => {
+    appearance = next;
     return state();
   });
   const setKeepAwake = vi.fn(async (next: boolean, source?: KeepAwakePowerSource) => {
@@ -43,7 +48,11 @@ function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false, hasB
     configurable: true,
     value: {
       platform,
-      windowBehavior: { getAwayGuardState: vi.fn(async () => state()), setAwayGuardEnabled },
+      windowBehavior: {
+        getAwayGuardState: vi.fn(async () => state()),
+        setAwayGuardEnabled,
+        setAwayGuardAppearance,
+      },
       deviceLink: {
         getState: vi.fn(async () => ({ keepAwake, keepAwakeOnBattery, hasBattery })),
         setKeepAwake,
@@ -51,7 +60,7 @@ function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false, hasB
       },
     } as unknown as Window['electronAPI'],
   });
-  return { privacyGate, awakeGate, setAwayGuardEnabled, setKeepAwake, state, keepAwake: () => keepAwake };
+  return { privacyGate, awakeGate, setAwayGuardEnabled, setAwayGuardAppearance, setKeepAwake, state, keepAwake: () => keepAwake };
 }
 
 function options() {
@@ -101,6 +110,23 @@ it('hides the battery switch when the system reports no battery capability', asy
   installApi('linux');
   await renderReady();
   expect(screen.queryByRole('switch', { name: 'settings.awayFromComputer.keepAwakeOnBattery' })).toBeNull();
+});
+
+it('saves the privacy screen appearance and switches back to the default screen', async () => {
+  const api = installApi('darwin', true);
+  await renderReady();
+  const control = screen.getByRole('radiogroup', { name: 'settings.windowBehavior.awayGuard.appearance.label' });
+  const black = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.black' });
+  const standard = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.default' });
+  expect(standard.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(black);
+  await waitFor(() => expect(black.getAttribute('aria-checked')).toBe('true'));
+  expect(api.setAwayGuardAppearance.mock.calls).toEqual([['black']]);
+  expect(api.state().appearance).toBe('black');
+  fireEvent.click(standard);
+  await waitFor(() => expect(standard.getAttribute('aria-checked')).toBe('true'));
+  expect(api.setAwayGuardAppearance.mock.calls).toEqual([['black'], ['default']]);
+  expect(api.state().appearance).toBe('default');
 });
 
 describe.each(['darwin', 'linux'] as const)('away mode switching on %s', (platform) => {

@@ -16,6 +16,7 @@ import { modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/mo
 import { parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
 import {
   NATIVE_SUBSCRIPTION_ACCOUNT,
+  resolveAgentCredentialMode,
   Session,
   AgentStartupStoppedError,
   TurnDispatchRejectedError,
@@ -450,7 +451,7 @@ import { CodexResetAutoUse, DEFAULT_CODEX_RESET_AUTO_USE } from '../../usage/cod
 import { providerGroupMemberUsageState, providerGroupCodexUsageFromReads, providerGroupUsageSnapshot } from '../../provider-group/usage.js';
 import { readLegacySubscriptionQuota } from '../legacyQuota.js';
 import { withSubscriptionAccounts } from '../agent.js';
-import { getSessionSubscriptionAccount, getSessionSubscriptionAccountSignal, registerSessionSubscriptionAccount, poolFailuresAfterOutput, isLocalAccountPoolTurn } from '../session.js';
+import { getSessionSubscriptionAccount, getSessionSubscriptionAccountSignal, registerSessionSubscriptionAccount, poolFailuresAfterOutput, isLocalAccountPoolTurn, readPoolSessionExecution } from '../session.js';
 import { createModelGroupResolver } from '../../model-groups/resolver.js';
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel.js';
 import { clearSessionProvider, getSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
@@ -1167,6 +1168,46 @@ it('selects a subscription account when switching existing Pi history into the O
   h.pools.openai.accounts[1].paused = true;
   await expect(agent.startSession({ providerId: 'openai', model: 'chatgpt/gpt-6', sessionId: 'old-pi', resumeSessionId: previous.id } as StartSessionOptions)).rejects.toThrow();
   expect(start).toHaveBeenCalledTimes(2);
+});
+
+it('resumes unbound local Codex history with a matching account from the selected OpenAI pool', async () => {
+  const providerId = 'openai-sub-12345678';
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('first'), account('second')] };
+  h.created[providerId] = { kind: 'openai', name: 'Work Codex', account: 'first' };
+  h.placement['openai:first'] = providerId;
+  h.placement['openai:second'] = providerId;
+  h.rpc.mockImplementation(async (directory: string) => ({
+    data: [{ id: directory.endsWith('first') ? 'other-model' : 'gpt-6.3-astra' }], nextCursor: null,
+  }));
+  const start = vi.fn<BaseAgent['startSession']>(async () => ({ id: 'codex-history', close: async () => {} } as unknown as AgentSessionHandle));
+  const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent);
+  const options = { providerId, model: 'gpt-6.3-astra', sessionId: 'old-task', resumeSessionId: 'codex-history' } as StartSessionOptions;
+  const handle = await agent.startSession(options);
+  const routed = start.mock.lastCall![0];
+  expect(routed).toMatchObject({ ...options, providerId: 'openai' });
+  expect(resolveAgentCredentialMode({ agentKind: 'codex', providerId: routed.providerId, model: routed.model })).toBe('oauth-bearer');
+  expect(routed[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/second');
+  expect(readPoolSessionExecution(options.sessionId)).toMatchObject({ providerId, connectionId: 'openai' });
+  const binding = { providerId: 'openai', accountId: 'second', via: providerId };
+  expect(h.bindings.get('task:old-task')).toEqual(binding);
+  expect(h.bindings.get('native:codex-history')).toEqual(binding);
+  await handle.close();
+  expect(readPoolSessionExecution(options.sessionId)).toBeUndefined();
+});
+
+it.each(['paused', 'missing'])('stops an unbound local Codex resume when the selected OpenAI pool is %s', async state => {
+  const providerId = 'openai-sub-12345678';
+  if (state === 'paused')
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), { ...account('second'), paused: true }] };
+  h.created[providerId] = { kind: 'openai', name: 'Work Codex', account: 'second' };
+  h.placement['openai:second'] = providerId;
+  const start = vi.fn<BaseAgent['startSession']>(async () => ({ id: 'codex-history', close: async () => {} } as unknown as AgentSessionHandle));
+  const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent);
+  await expect(agent.startSession({
+    providerId, model: 'gpt-6.3-astra', sessionId: 'old-task', resumeSessionId: 'codex-history',
+  } as StartSessionOptions)).rejects.toThrow('No subscription account is available');
+  expect(start).not.toHaveBeenCalled();
+  expect(h.bindings.size).toBe(0);
 });
 
 it('keeps the selected created or legacy OpenAI subscription providerId for Pi sessions', async () => {
@@ -7413,6 +7454,26 @@ describe('native account assignment on the executing computer', () => {
     expect(await prepareSubscriptionAccountForSend('created', deps)).toBe(true);
     expect(h.bindings.get('task:created')?.accountId).toBe('second');
     expect(rebuild).toHaveBeenCalledTimes(2);
+  });
+  it('keeps the local subscription context separate from the native Codex route and guest grant', async () => {
+    const providerId = 'openai-sub-12345678';
+    h.created[providerId] = { kind: 'openai', name: 'Separate', account: 'second' };
+    h.placement = { 'openai:second': providerId };
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const startSession = vi.fn(async (options: StartSessionOptions) => ({ id: options.sessionId, close: async () => {} }));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession } as unknown as BaseAgent);
+    const handle = await agent.startSession({ sessionId: 'local-context', providerId, model: 'gpt-6' } as StartSessionOptions);
+    try {
+      const invoked = startSession.mock.calls[0]![0];
+      expect(invoked.providerId).toBe('openai');
+      const profile = invoked[NATIVE_SUBSCRIPTION_ACCOUNT];
+      expect(profile?.configDir).toBe('openai/second');
+      expect(profile?.sharedProviderId).toBeUndefined();
+      expect(profile?.contextProviderId).toBe(providerId);
+      expect(getSessionSubscriptionAccount('local-context')).toBe(profile);
+    } finally {
+      await handle.close();
+    }
   });
   it.each(['anthropic', 'openai'] as const)('keeps shared %s starts within their original provider grant', async kind => {
     const providerId = `${kind}-sub-12345678`;

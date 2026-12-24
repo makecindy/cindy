@@ -38,3 +38,13 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加后再从 RSS 中扣除。数据库初始化日志中的 `sqliteCacheTargetKiB` 和 `sqliteMmapLimitBytes` 是配置值。若上表中各项稳定而进程私有内存持续增长，需要结合系统分配器和内存映射工具继续定位。
 
 ARM64 主进程沿用 V8 启动时的正则编译策略。Electron 加载业务入口时已经初始化 V8，此时再用 `v8.setFlagsFromString` 切换到 `--regexp-interpret-all`，在 macOS arm64 的 Electron 42.11.16 上可触发 `SIGTRAP`，导致主窗口无法创建。无需再设置 `XDT_REGEXP_NATIVE`。排查长时间运行后的机器码压力时，继续观察上表的 `mainCodeSpaceCommittedBytes` 和空闲会话回收情况；V8 堆代码统计只用于区分代码类别变化，不参与回收判断。
+
+## 远程工作区恢复后机器码持续增长
+
+先用与崩溃报告中 Electron Framework 标识和架构匹配的符号还原主线程。若调用链包含 `CompileIrregexpFromBytecode`、`RegExpMacroAssemblerARM64::GetCode`、`CodeBuilder::BuildInternal` 和 `FatalProcessOutOfMemory`，可以确认最后失败的分配来自正则编译。仅凭这条栈无法判断此前哪些正则占用了空间。
+
+在隔离的同版本 Electron 进程中只使用合成路径。每轮创建 10 个带独立标识的 Windows 虚拟工作区，各含工作目录、主目录和 24 层祖先别名。重新构造其中一半，释放其中两个。分别用 ASCII 和中文文件名重复执行命令映射、输入和输出投影。连续六轮记录上表两项机器码指标，再释放全部引用并触发回收。比较时保持工作区数量、路径深度和采样时机一致。
+
+单独跑一次归因实验。按 V8 代码创建记录中正则源的哈希汇总生成字节，与同轮回收后堆快照中的存活指令块交叉核对。生成量可能包括已释放的代码，大小相同的指令块也可能来自不同来源，需单列未归因部分。代码记录和快照可能包含原文，只在隔离环境分析，公开结果仅保留汇总数字。
+
+旧版 `aliasPrefixes` 把所有路径拼成一个正则，还为每条路径构造独立正则。不同工作区的路径会产生不同的机器码，释放工作区也不能保证 V8 同步释放机器码。当前实现只用固定模式找候选位置，按原有优先级逐条比较路径。排查时应同时覆盖命中和未命中的输入。

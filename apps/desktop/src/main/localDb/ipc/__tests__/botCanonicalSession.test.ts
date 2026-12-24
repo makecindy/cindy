@@ -163,6 +163,7 @@ vi.mock('../../../maker-ipc/botDefaultProvisioning.js', () => ({
   },
 }));
 vi.mock('electron', () => ({
+  safeStorage: { isEncryptionAvailable: () => false },
   app: {
     getPath: vi.fn(() => h.userDataDir),
     getAppPath: () => resolve(__dirname, '../../../../..'),
