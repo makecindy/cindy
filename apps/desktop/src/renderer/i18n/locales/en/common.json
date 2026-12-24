@@ -20891,8 +20891,8 @@
     "subscriptionAccountError": {
       "poolCooling": "Accounts for this model are cooling down. Retry when the cooldown ends.",
       "poolModelUnsupported": "None of the signed-in accounts on this computer offer the selected model.",
-      "poolStatusUnavailable": "Could not confirm the subscription account status. Please try again.",
-      "poolBoundDisabled": "The task’s subscription account is disabled or removed, and no replacement is available.",
+      "poolStatusUnavailable": "Could not confirm the subscription account status. Try again.",
+      "poolBoundDisabled": "This session’s subscription account is disabled or removed, and no replacement is available.",
       "poolVerification": "Open model provider settings on the computer running the session and complete account verification, then retry.",
       "unreachable": "The Codex account service is temporarily unreachable.",
       "rechecking": "The Codex account service is temporarily unreachable. Retrying at {{resetAt}}.",

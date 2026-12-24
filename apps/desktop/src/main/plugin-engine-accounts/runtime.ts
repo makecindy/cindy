@@ -1388,7 +1388,6 @@ export async function acquirePluginEngineAccount(
         const displayed = new Set(displayedPluginEngineAccounts(state, engineKey, group, selectionSuffix).map(account => account.id));
         const visible = candidates.filter(entry => displayed.has(entry.id));
         const onlyQuota = (entry: SelectionMember) => entry.rejections.length === 1 && entry.rejections[0] === 'quota';
-        // Keep the generic failure when a hidden signed-out account masks a quota-only pool.
         if (visible.length && visible.every(onlyQuota) && !candidates.every(onlyQuota))
           throw unpinnedSelectionError([], now, options.replacingDisabledAccount);
         throw unpinnedSelectionError(visible.length ? visible : candidates, now, options.replacingDisabledAccount);
