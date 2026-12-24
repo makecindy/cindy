@@ -32,7 +32,7 @@ import {
 } from './computer-contract.js';
 import {
   computerResultOutcome, computerPointerTargetError, getComputerTool, isDesktopComputerTarget,
-  isTextEntryStep, isUnavailableDesktopObservation, isUnavailableWindowObservation, SECURE_FIELD_MESSAGES,
+  isTextEntryStep, readManagedPng, isUnavailableDesktopObservation, isUnavailableWindowObservation, SECURE_FIELD_MESSAGES,
 } from '@cindy/mcps/computer';
 import { probeWindowsInputTarget, type WindowsInputRefusalReason } from './windowsSecureInput.js';
 import { callComputerToolWithOutputValidation } from './computer-output.js';
@@ -2165,6 +2165,12 @@ function retireDesktopScreenshots(sessionId: string): void {
   }
 }
 
+async function attachManagedScreenshot(context: ComputerMcpCallContext | undefined, file: string, result: unknown) {
+  if (!context?.onManagedScreenshot || (result as { screenshot_file_path?: unknown })?.screenshot_file_path !== file) return;
+  const png = await readManagedPng(file);
+  if (png && !context.signal?.aborted) context.onManagedScreenshot(png);
+}
+
 async function readDesktopState(args: Record<string, unknown>, context?: ComputerMcpCallContext): Promise<unknown> {
   const sessionId = readSessionIdFromContext(context);
   if (!sessionId) return callComputerDriverToolImpl('get_desktop_state', args, context);
@@ -2185,11 +2191,13 @@ async function readDesktopState(args: Record<string, unknown>, context?: Compute
   owned.add(screenshot);
   let usable = false;
   try {
+    const outputPath = path.join(screenshot.directory, 'get_desktop_state.png');
     const result = await callComputerDriverToolImpl('get_desktop_state', {
       ...args,
-      screenshot_out_file: path.join(screenshot.directory, 'get_desktop_state.png'),
+      screenshot_out_file: outputPath,
     }, context);
     usable = !context?.signal?.aborted && !isUnavailableDesktopObservation(result);
+    if (usable && screenshot.current) await attachManagedScreenshot(context, outputPath, result);
     return result;
   } finally {
     screenshot.pending = false;
@@ -4295,6 +4303,8 @@ async function callComputerDriverToolImpl(
       )
     ) {
       cleanupManagedWindowScreenshot();
+    } else if (managedWindowScreenshotPath) {
+      await attachManagedScreenshot(context, managedWindowScreenshotPath, result);
     }
     return name === 'list_windows' ? enrichAndFilterListWindowsResult(result, rawArgs) : result;
   } catch (err) {
@@ -4382,6 +4392,8 @@ async function callComputerDriverToolImpl(
           )
         ) {
           cleanupManagedWindowScreenshot();
+        } else if (managedWindowScreenshotPath) {
+          await attachManagedScreenshot(context, managedWindowScreenshotPath, retryResult);
         }
         return name === 'list_windows' ? enrichAndFilterListWindowsResult(retryResult, rawArgs) : retryResult;
       }
