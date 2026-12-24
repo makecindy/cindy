@@ -3982,6 +3982,202 @@ describe('multi-display concurrent leases', () => {
     expect(h.controller.hasLease(lease2.lease)).toBe(true);
   });
 
+  it('lists active sessions without leaking leases, force-stops another peer without allowing silent resume, and supports standalone lockScreen', async () => {
+    const lockScreen = vi.fn(async () => {});
+    const h = harness();
+    h.deps.multiDisplay = true;
+    h.deps.lockScreen = lockScreen;
+    h.deps.capabilities = vi.fn(async () => ({
+      version: 1 as const,
+      enabled: true,
+      canControl: true,
+      platform: 'darwin',
+      displays: [
+        { id: '1', name: 'Main', width: 1440, height: 900 },
+        { id: '2', name: 'Side', width: 1920, height: 1080 },
+      ],
+    }));
+
+    const caps = (await h.controller.request('admin-peer', { op: 'capabilities' })) as {
+      sessionControl?: boolean;
+      standaloneLock?: boolean;
+    };
+    expect(caps.sessionControl).toBe(true);
+    expect(caps.standaloneLock).toBe(true);
+
+    const lease1 = (await h.controller.request('viewer-a', {
+      op: 'start',
+      displayId: '1',
+      multiDisplay: true,
+      control: true,
+    })) as RemoteDesktopLease;
+    await h.controller.request('viewer-a', {
+      op: 'start',
+      displayId: '2',
+      multiDisplay: true,
+    });
+
+    const listed = await h.controller.request('admin-peer', { op: 'sessions' });
+    expect(listed).toEqual({
+      sessions: [
+        {
+          peerDeviceId: 'viewer-a',
+          displayIds: ['1', '2'],
+          controlling: true,
+          kind: 'desktop',
+        },
+      ],
+    });
+    expect(JSON.stringify(listed)).not.toContain(lease1.lease);
+
+    expect(
+      await h.controller.request('admin-peer', {
+        op: 'forceStop',
+        peerDeviceId: 'other-peer',
+      }),
+    ).toEqual({ stopped: 0 });
+    expect(h.controller.hasLease(lease1.lease)).toBe(true);
+
+    expect(
+      await h.controller.request('admin-peer', {
+        op: 'forceStop',
+        peerDeviceId: 'viewer-a',
+        lockScreen: true,
+      }),
+    ).toEqual({ stopped: 2, locked: true });
+    expect(lockScreen).toHaveBeenCalledTimes(1);
+    expect(h.controller.hasLease(lease1.lease)).toBe(false);
+    expect(await h.controller.request('admin-peer', { op: 'sessions' })).toEqual({ sessions: [] });
+
+    await expect(
+      h.controller.request('viewer-a', { op: 'start', displayId: '1', resume: true }),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+
+    expect(await h.controller.request('admin-peer', { op: 'lockScreen' })).toEqual({ locked: true });
+    expect(lockScreen).toHaveBeenCalledTimes(2);
+  });
+
+  it('enforces authenticationSession on sessions, forceStop, and lockScreen', async () => {
+    const h = harness();
+    const lockScreen = vi.fn(async () => {});
+    h.deps.lockScreen = lockScreen;
+    h.deps.authenticationSession = (peer) => (peer === 'authed-peer' ? 'sess-1' : null);
+
+    const lease = (await h.controller.request('authed-peer', {
+      op: 'start',
+      displayId: '1',
+      control: true,
+    })) as RemoteDesktopLease;
+
+    await expect(h.controller.request('unauthed-peer', { op: 'sessions' })).rejects.toThrow(
+      'DESKTOP_AUTHENTICATION_REQUIRED',
+    );
+    await expect(
+      h.controller.request('unauthed-peer', { op: 'forceStop', lockScreen: true }),
+    ).rejects.toThrow('DESKTOP_AUTHENTICATION_REQUIRED');
+    await expect(h.controller.request('unauthed-peer', { op: 'lockScreen' })).rejects.toThrow(
+      'DESKTOP_AUTHENTICATION_REQUIRED',
+    );
+    expect(h.controller.hasLease(lease.lease)).toBe(true);
+    expect(lockScreen).not.toHaveBeenCalled();
+
+    expect(await h.controller.request('authed-peer', { op: 'sessions' })).toEqual({
+      sessions: [{ peerDeviceId: 'authed-peer', displayIds: ['1'], controlling: true, kind: 'desktop' }],
+    });
+  });
+
+  it('locks and blocks cover resume when forceStop races an in-flight cover exit, and validates caller auth rather than kicked peer', async () => {
+    const h = harness();
+    let releaseCover!: (outcome: 'covered' | void) => void;
+    let revokeViewerDuringLock = false;
+    let viewerAuthorized = true;
+    h.deps.authorized = (peer) => (peer === 'viewer-a' ? viewerAuthorized : true);
+    const lockScreen = vi.fn(async (current?: () => boolean) => {
+      if (revokeViewerDuringLock) viewerAuthorized = false;
+      expect(current?.()).toBe(true);
+    });
+    h.deps.protectOnExit = vi.fn(
+      () =>
+        new Promise<'covered' | void>((resolve) => {
+          releaseCover = resolve;
+        }),
+    );
+    h.deps.lockScreen = lockScreen;
+
+    await h.controller.request('viewer-a', { op: 'start', displayId: '1', control: true });
+    const coverStop = h.controller.stop('viewer-a', true, 'peer-offline');
+    await Promise.resolve();
+
+    const forcePromise = h.controller.request('admin-peer', {
+      op: 'forceStop',
+      peerDeviceId: 'viewer-a',
+      lockScreen: true,
+    });
+    releaseCover('covered');
+    await coverStop;
+    expect(await forcePromise).toEqual({ stopped: 1, locked: true });
+    expect(lockScreen).toHaveBeenCalledTimes(1);
+    await expect(
+      h.controller.request('viewer-a', { op: 'start', displayId: '1', resume: true }),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+
+    viewerAuthorized = true;
+    await h.controller.request('viewer-a', { op: 'start', displayId: '1', control: true });
+    revokeViewerDuringLock = true;
+    expect(
+      await h.controller.request('admin-peer', {
+        op: 'forceStop',
+        peerDeviceId: 'viewer-a',
+        lockScreen: true,
+      }),
+    ).toEqual({ stopped: 1, locked: true });
+    expect(lockScreen).toHaveBeenCalledTimes(2);
+  });
+
+  it('blocks start during standalone lockScreen, aborts standalone lock on revocation, and cancels in-flight start on forceStop', async () => {
+    const h = harness();
+    let releaseLock!: () => void;
+    let observedSignal: AbortSignal | undefined;
+    h.deps.lockScreen = vi.fn(
+      (_current, signal) =>
+        new Promise<void>((resolve) => {
+          observedSignal = signal;
+          releaseLock = resolve;
+        }),
+    );
+    let adminAuthorized = true;
+    h.deps.authorized = (peer) => (peer === 'admin-peer' ? adminAuthorized : true);
+
+    const lockPromise = h.controller.request('admin-peer', { op: 'lockScreen' });
+    await Promise.resolve();
+    await expect(
+      h.controller.request('viewer-a', { op: 'start', displayId: '1' }),
+    ).rejects.toThrow('DESKTOP_BUSY');
+
+    adminAuthorized = false;
+    h.controller.tick();
+    expect(observedSignal?.aborted).toBe(true);
+    releaseLock();
+    await lockPromise;
+
+    adminAuthorized = true;
+    let releasePrepare!: () => void;
+    h.deps.prepare = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releasePrepare = resolve;
+        }),
+    );
+    const starting = h.controller.request('viewer-a', { op: 'start', displayId: '1' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      await h.controller.request('admin-peer', { op: 'forceStop', peerDeviceId: 'viewer-a' }),
+    ).toEqual({ stopped: 0 });
+    releasePrepare();
+    await expect(starting).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  });
+
   it('unblocks switchDisplay, moveWindowHere, and switchInputSource after privacyScreen settles while keeping in-flight gating and settled idempotency', async () => {
     const h = multiHarness(twoDisplays);
     let releasePrivacy!: () => void;
