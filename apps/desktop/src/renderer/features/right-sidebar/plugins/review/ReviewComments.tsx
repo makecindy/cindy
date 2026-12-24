@@ -1,3 +1,4 @@
+import { Tip } from '@/components/ui/tooltip';
 import { createContext, useContext, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Trash2 } from 'lucide-react';
@@ -104,8 +105,10 @@ function CommentList({ draft, send }: {
         <div key={item.id} className="mb-2">
           <div className="flex items-center gap-2">
             <span className="min-w-0 flex-1 break-all">{location(item)}</span>
-            <Button type="button" size="xs" tone="quiet" aria-label={t('rightSidebar.review.removeComment') + ' ' + location(item)}
-              onClick={() => draft.edit(item.id)}><Trash2 size={12} /></Button>
+            <Tip text={t('rightSidebar.review.removeComment')}>
+              <Button type="button" size="xs" tone="quiet" aria-label={t('rightSidebar.review.removeComment') + ' ' + location(item)}
+                onClick={() => draft.edit(item.id)}><Trash2 size={12} /></Button>
+            </Tip>
           </div>
           <pre className="max-h-24 overflow-auto text-[var(--text-secondary)]">{item.code}</pre>
           <textarea autoFocus rows={2} aria-label={location(item)} placeholder={t('rightSidebar.review.addComment')}

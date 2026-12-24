@@ -45,7 +45,6 @@ interface ReviewReceipt {
   onRemoteOptimisticFailure?: () => void;
 }
 
-// Device-link enqueue returns optimistically. Only its receipt confirms delivery.
 export async function sendReviewMessage(
   remote: boolean,
   dispatch: (receipt: ReviewReceipt) => Promise<boolean | void>,

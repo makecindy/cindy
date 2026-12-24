@@ -407,19 +407,21 @@ export function PlainUnifiedDiff({
     const label = t('rightSidebar.review.addComment') + ' · '
       + t(side === 'old' ? 'rightSidebar.review.oldSide' : 'rightSidebar.review.newSide') + ' ' + number;
     return (
-      <button type="button" className="group/comment relative w-full cursor-pointer text-right hover:underline"
-        aria-label={label} title={label} onMouseDown={event => event.preventDefault()}
-        onClick={() => {
-          if (!parentRef.current) return;
-          const anchor = commentAnchor(diff, row.hunk, line, side, parentRef.current);
-          if (anchor) {
-            window.getSelection()?.removeAllRanges();
-            onComment(anchor);
-          }
-        }}>
-        <Plus aria-hidden size={11} className="absolute -left-1 top-1 hidden group-hover/comment:block group-focus-visible/comment:block" />
-        {number}
-      </button>
+      <Tip text={label}>
+        <button type="button" className="group/comment relative w-full cursor-pointer text-right hover:underline"
+          aria-label={label} onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            if (!parentRef.current) return;
+            const anchor = commentAnchor(diff, row.hunk, line, side, parentRef.current);
+            if (anchor) {
+              window.getSelection()?.removeAllRanges();
+              onComment(anchor);
+            }
+          }}>
+          <Plus aria-hidden size={11} className="absolute -left-1 top-1 hidden group-hover/comment:block group-focus-visible/comment:block" />
+          {number}
+        </button>
+      </Tip>
     );
   } : undefined;
   const virtualizer = useVirtualizer({
