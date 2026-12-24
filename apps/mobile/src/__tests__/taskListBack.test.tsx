@@ -20,13 +20,43 @@ vi.mock('expo-router', () => ({ useRouter: () => ({ dismiss: h.dismiss, dismissT
     },
   }) }));
 let root: ReturnType<typeof createRoot>, host: HTMLDivElement;
-function BackButton() { return createElement('button', { onClick: useTaskListBack() }, 'back'); }
+function BackButton({ animateSinglePop = false }: { animateSinglePop?: boolean }) {
+  return createElement('button', { onClick: useTaskListBack({ animateSinglePop }) }, 'back');
+}
 function GestureProbe({ enabled = true }: { enabled?: boolean }) {
   return createElement('span', { 'data-matches': String(useTaskListNativeBackMatchesHome(enabled)) });
 }
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); vi.clearAllMocks(); h.focused = true; h.stateListeners.clear();
   host = document.createElement('div'); root = createRoot(host); });
 afterEach(() => act(() => root.unmount()));
+function clickBack(animateSinglePop: boolean) {
+  const transition = vi.fn((_go: () => void) => true);
+  act(() => root.render(createElement(TaskListTransitionContext.Provider, { value: transition },
+    createElement(BackButton, { animateSinglePop }))));
+  act(() => host.querySelector('button')!.click());
+  return transition;
+}
+const companion = { name: 'sessions/[sessionId]', params: { resourceKind: 'bot' } };
+it.each(['index', 'devices/index'])('keeps native motion when popping a companion chat directly to %s', name => {
+  h.routes = [{ name }, companion];
+  const transition = clickBack(true);
+  expect(transition).not.toHaveBeenCalled();
+  expect(h.dismiss).toHaveBeenCalledExactlyOnceWith(1);
+});
+it.each([
+  { entry: 'sidebar', animateSinglePop: true, stack: [
+    { ...companion, params: { ...companion.params, taskListEntry: 'sidebar' } },
+  ] },
+  { entry: 'group', animateSinglePop: true, stack: [{ name: 'companions/groups/[groupId]' }, companion] },
+  { entry: 'drawer drag', animateSinglePop: false, stack: [companion] },
+])('waits for the instant transition before returning home from $entry', ({ animateSinglePop, stack }) => {
+  h.routes = [{ name: 'index' }, ...stack];
+  const transition = clickBack(animateSinglePop);
+  expect(transition).toHaveBeenCalledOnce();
+  expect(h.dismiss).not.toHaveBeenCalled();
+  act(() => transition.mock.calls[0][0]());
+  expect(h.dismiss).toHaveBeenCalledExactlyOnceWith(stack.length);
+});
 it.each(['sessions/[sessionId]', 'companions/groups/[groupId]', 'companions/cloud/[actorId]'])('returns from %s straight to the existing task list', name => {
   h.routes = [{ name: 'index', key: 'original-home', params: { search: 'kept' } },
     { name: 'sessions/[sessionId]' }, { name: 'companions/groups/[groupId]' }, { name }];

@@ -2,10 +2,11 @@ import { useCallback, useContext, useEffect, useState } from 'react';
 import { useNavigation, useRouter } from 'expo-router';
 import { Keyboard } from 'react-native';
 import { stackBackMatchesTaskListReturn } from '@/session/sessionDrawerNavigation';
+import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
 import { homeDismissCount } from '@/session/teammateNavigation';
 import { TaskListTransitionContext } from '@/session/SessionDrawerNavigationContext';
 
-export function useTaskListBack(): () => void {
+export function useTaskListBack({ animateSinglePop = false } = {}): () => void {
   const router = useRouter();
   const navigation = useNavigation();
   const transition = useContext(TaskListTransitionContext);
@@ -27,8 +28,16 @@ export function useTaskListBack(): () => void {
       } as never);
       else router.dismissTo('/devices');
     };
+    if (animateSinglePop) {
+      const state = navigation.getState();
+      if (state && state.index > 0 && stackBackMatchesTaskListReturn(state)
+        && taskListScreenAnimation(state.routes[state.index].params) === 'default') {
+        go();
+        return;
+      }
+    }
     if (transition?.(go) !== true) go();
-  }, [navigation, router, transition]);
+  }, [animateSinglePop, navigation, router, transition]);
 }
 
 export function useTaskListNativeBackMatchesHome(enabled = true): boolean {

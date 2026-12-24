@@ -3579,6 +3579,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     Boolean(companionEntry.threadRootSessionId),
   );
   const goBackToHome = returnsToTaskList ? backToTaskList : goBackOneLevel;
+  const backFromCompanion = useTaskListBack({ animateSinglePop: true });
+  const headerBack = Platform.OS === 'ios' && companionChat && returnsToTaskList ? backFromCompanion : goBackToHome;
   const { beginSendHandoff, deferSendNavigation } = useSessionSendNavigation(
     JSON.stringify([auth.accountGeneration, sessionId]),
   );
@@ -3589,8 +3591,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     };
   }, [deferSendNavigation, deferSendNavigationRef]);
   const deferredGoBackToHome = useCallback(() => {
-    if (!deferSendNavigation(goBackToHome)) goBackToHome();
-  }, [deferSendNavigation, goBackToHome]);
+    if (!deferSendNavigation(headerBack)) headerBack();
+  }, [deferSendNavigation, headerBack]);
   useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
