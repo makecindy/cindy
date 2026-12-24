@@ -1461,6 +1461,7 @@ import {
   setDeepLinkMainWindow,
   openMainWindowSettingsNavigation,
   openMainWindowSession,
+  focusAppWindow,
   focusMainWindow as activateMainWindow,
   takePendingDeepLinkFromRenderer,
 } from './deepLink.js';
@@ -10760,7 +10761,14 @@ const registerIpcHandlers = () => {
           ? Promise.resolve({ bytes: 0, fileCount: 0 })
           : withActiveChatAttachmentRoot((rootDir) => getFixedDirectoryStats(rootDir)),
     });
-    registerLocalAgentConfirmationIpc(() => mainWindowRef);
+    registerLocalAgentConfirmationIpc(() => mainWindowRef, {
+      focusWindow: focusAppWindow,
+      ensureWindow: () => {
+        if (!startupWindowCreationAllowed || isQuitting) return null;
+        if (!mainWindowRef || mainWindowRef.isDestroyed()) createWindow();
+        return mainWindowRef;
+      },
+    });
     ipcMain.handle('local-agent:connections', (event) => {
       assertTrustedAppRendererEvent(event);
       return localAgentConnections(() => assertTrustedAppRendererEvent(event));
