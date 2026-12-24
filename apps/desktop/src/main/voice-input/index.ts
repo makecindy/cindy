@@ -183,6 +183,7 @@ import {
 import { runSerializedVoiceInputConnectionTest } from './voiceInputConnectionTest.js';
 import { getSpeakerFilterService, registerVoiceSpeakerFilterIpc } from './speaker/index.js';
 import { getLocalAsrService, registerVoiceLocalAsrIpc } from './local-asr/index.js';
+import { getWakeWordService, registerWakeWordIpc } from './wake-word/index.js';
 import { LocalSherpaAsrProvider } from './local-asr/LocalSherpaAsrProvider.js';
 import { createDesktopHybridLocalAsrProvider } from './desktopHybridAsr.js';
 import {
@@ -343,7 +344,12 @@ async function ensureVoiceConversationSuspendedForDictation(): Promise<boolean> 
   return voiceConversationDictation.suspendForDictation();
 }
 
+function syncWakeWordDictationPause(): void {
+  getWakeWordService().setPaused('dictation', hasActiveDictationActivity());
+}
+
 function maybeResumeVoiceConversationAfterDictation(): void {
+  syncWakeWordDictationPause();
   if (hasActiveDictationActivity()) return;
   void voiceConversationDictation?.resumeFromDictation().catch(() => undefined);
 }
@@ -2275,7 +2281,9 @@ export function registerVoiceInputIpc(): void {
     invalidateVoiceInputReadiness();
     void refreshVoiceInputReadinessCache('local-asr-model-changed');
   });
+  registerWakeWordIpc({ getSettings: () => voiceInputDataStore.getSettings() });
   voiceInputDataStore.onSettingsUpdated((before, after) => {
+    getWakeWordService().applySettings(after);
     if (
       before.offlineAsrEnabled === after.offlineAsrEnabled
       && before.offlineAsrAlwaysLocal === after.offlineAsrAlwaysLocal
@@ -2554,6 +2562,7 @@ export function registerVoiceInputIpc(): void {
       return { ok: false, error: VOICE_CONVERSATION_ACTIVE_MESSAGE };
     }
     pendingDictationStarts++;
+    syncWakeWordDictationPause();
     try {
       if (event.sender.isDestroyed()) throw new Error('Voice input window was closed.');
       registerVoiceInputWebContentsDestroyedCleanup(event.sender);
@@ -2996,6 +3005,7 @@ export function registerVoiceInputIpc(): void {
         sourceLanguage: payload?.sourceLanguage,
         refinementEnabled: Boolean(refiner),
       });
+      syncWakeWordDictationPause();
       registerVoiceInputWebContentsDestroyedCleanup(event.sender);
       log.info('started', {
         runId,
@@ -3040,6 +3050,7 @@ export function registerVoiceInputIpc(): void {
       return { ok: false, error: VOICE_CONVERSATION_ACTIVE_MESSAGE };
     }
     pendingDictationStarts++;
+    syncWakeWordDictationPause();
     try {
       return await voiceInputOperations.run(event.sender.id,
         async () => {

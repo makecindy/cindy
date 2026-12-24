@@ -17,8 +17,14 @@ vi.mock('react-i18next', () => ({
 }));
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => log }));
+const voiceSettings = vi.hoisted(() => ({
+  microphoneDeviceId: null as string | null,
+  wakeWordEnabled: false,
+  wakeWordContinuousMode: false,
+}));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({
-  getVoiceInputSettings: () => ({ microphoneDeviceId: null }),
+  getVoiceInputSettings: () => voiceSettings,
+  subscribeVoiceInputSettings: () => () => {},
 }));
 vi.mock('../../BotAvatar', () => ({ BotAvatar: () => <span>Avatar</span> }));
 vi.mock('@/voice-input/workletUrl', () => ({ getVoiceInputWorkletUrl: () => 'worklet.js' }));
@@ -57,6 +63,9 @@ const start = vi.fn(async () => ({ callId: 'call' }));
 const refresh = vi.fn(async () => undefined);
 beforeEach(() => {
   vi.clearAllMocks();
+  voiceSettings.microphoneDeviceId = null;
+  voiceSettings.wakeWordEnabled = false;
+  voiceSettings.wakeWordContinuousMode = false;
   models = [];
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
@@ -72,6 +81,7 @@ beforeEach(() => {
         start,
         classifyExit: vi.fn(async () => false),
         setInputMuted: vi.fn(async () => ({ inputGeneration: 2 })),
+        setCallSleeping: vi.fn(async () => ({ inputGeneration: 3 })),
         finishUtterance: vi.fn(async () => {}),
         end: vi.fn(async () => {}),
         interrupt: vi.fn(async () => {}),
@@ -441,6 +451,68 @@ it('starts the saved route directly and releases capture when the panel unmounts
     callId: 'call',
     reason: 'view_cleanup',
   });
+});
+
+it('sleeps a continuous call after a quiet minute and wakes it from the toolbar', async () => {
+  vi.useFakeTimers();
+  voiceSettings.wakeWordEnabled = true;
+  voiceSettings.wakeWordContinuousMode = true;
+  models = [{ id: 'tts', name: 'Speech', defaultVoice: 'alloy' }];
+  const view = render(panel());
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.getByRole('status').textContent).toBe('bots.voiceMode.status.listening');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  expect(window.electronAPI.voiceConversation.setCallSleeping).toHaveBeenCalledWith('call', true);
+  expect(screen.getByRole('status').textContent).toBe('bots.voiceMode.status.sleeping');
+  expect(audio.stop).toHaveBeenCalled();
+  expect(window.electronAPI.voiceConversation.end).not.toHaveBeenCalled();
+  const wake = screen.getByRole('button', { name: 'bots.voiceMode.wake' });
+
+  fireEvent.click(wake);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(window.electronAPI.voiceConversation.setCallSleeping).toHaveBeenLastCalledWith(
+    'call',
+    false,
+  );
+  expect(screen.getByRole('status').textContent).toBe('bots.voiceMode.status.listening');
+  expect(audio.start).toHaveBeenCalledTimes(2);
+  view.unmount();
+});
+
+it('keeps an ordinary task call on the idle hang-up path outside continuous mode', async () => {
+  vi.useFakeTimers();
+  voiceSettings.wakeWordEnabled = true;
+  voiceSettings.wakeWordContinuousMode = true;
+  models = [{ id: 'tts', name: 'Speech', defaultVoice: 'alloy' }];
+  const view = render(
+    <CompanionVoicePanel
+      {...panel().props}
+      bot={{ id: '', kind: 'session', name: '整理周报' }}
+    />,
+  );
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.getByRole('status').textContent).toBe('bots.voiceMode.status.listening');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  expect(window.electronAPI.voiceConversation.setCallSleeping).not.toHaveBeenCalled();
+  expect(screen.getByRole('status').textContent).not.toBe('bots.voiceMode.status.sleeping');
+  view.unmount();
+  vi.useRealTimers();
 });
 
 it.each(['empty', 'missing-model', 'missing-voice', 'unknown-api', 'mismatched-api'])(

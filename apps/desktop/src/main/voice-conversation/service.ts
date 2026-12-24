@@ -1,4 +1,5 @@
 import type { RealtimeVoiceGuide } from '../../shared/realtimeVoice.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import { observeAssistantReply } from '../cindy-brain/assistantReplyHook.js';
 import { buildVoiceOpeningGreeting } from '@cindy/maker-core';
 import type { CompanionCallDialogue, VoiceChatSyncUpdate } from './dialogue.js';
@@ -44,6 +45,7 @@ import {
   acquireVoiceConversationLease,
   hasVoiceConversationLease,
   releaseVoiceConversationLease,
+  setVoiceConversationSleeping,
 } from './lease.js';
 import { SpeechSynthesisSession, type SpeechConnection } from './speech.js';
 import { SpeechSynthesisQueue } from './speechQueue.js';
@@ -66,6 +68,7 @@ export type VoiceCallStartOptions = {
   skipLocalAudioGate?: boolean;
   locale?: string;
   allowProviderShare?: boolean;
+  isWakeAuthorized?: () => boolean;
 };
 
 type Call = {
@@ -89,6 +92,9 @@ type Call = {
   realtimeQuestion?: boolean;
   realtimeReconnecting?: boolean;
   realtimeStandby?: boolean;
+  sleeping?: boolean;
+  sleepRequested?: boolean;
+  sleepTransition: Promise<unknown>;
   realtimeWakePromise?: Promise<void>;
   realtimeInitialDialing?: boolean;
   suspendedForDictation?: boolean;
@@ -341,6 +347,8 @@ export class VoiceConversationService {
       realtimeQuestion: false,
       realtimeReconnecting: false,
       realtimeStandby: false,
+      sleeping: false,
+      sleepTransition: Promise.resolve(),
       realtimeInitialDialing: true,
       suspendedForDictation: false,
       realtimeConnectionIdentity: JSON.stringify(initialConnection),
@@ -375,7 +383,12 @@ export class VoiceConversationService {
             if (!pending.some((item) => item.taskId === taskId)) {
               pending.push({ taskId, text });
             }
-            if (call.realtimeStandby && !call.realtimeReconnecting && !call.suspendedForDictation) {
+            if (
+              call.realtimeStandby &&
+              !call.realtimeReconnecting &&
+              !call.suspendedForDictation &&
+              !call.sleeping
+            ) {
               void this.wakeRealtimeFromStandby(call, selection, assertCurrent);
             }
           }
@@ -529,6 +542,8 @@ export class VoiceConversationService {
       call.dialogue?.requestChatSync?.();
       const realtimeStartMs = Date.now() - realtimeStartedAt;
       assertCurrent();
+      if (options?.isWakeAuthorized && !options.isWakeAuthorized())
+        throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
       this.deps.log?.info('realtime call ready', {
         callId: id,
         protocol: initialConnection.protocol,
@@ -686,6 +701,7 @@ export class VoiceConversationService {
     selection: VoiceConversationStart & RealtimeVoiceSelection,
     assertCurrent: () => void,
   ): Promise<void> {
+    if (call.sleeping) return Promise.resolve();
     if (call.realtimeWakePromise) return call.realtimeWakePromise;
     if (!call.realtimeStandby) return Promise.resolve();
     call.realtimeStandby = false;
@@ -712,6 +728,11 @@ export class VoiceConversationService {
         call.pendingRealtime = next;
         await next.start();
         if (call.pendingRealtime === next) call.pendingRealtime = undefined;
+        if (call.sleeping) {
+          next.stop();
+          call.realtimeStandby = true;
+          return;
+        }
         if (next.isStopped()) {
           const stoppedInfo = next.getLastDisconnect();
           throw new Error(stoppedInfo?.quotaExceeded ? 'quota_exceeded' : 'realtime_unavailable');
@@ -743,6 +764,10 @@ export class VoiceConversationService {
       } catch {
         next?.stop();
         if (call.pendingRealtime === next) call.pendingRealtime = undefined;
+        if (call.sleeping) {
+          call.realtimeStandby = true;
+          return;
+        }
         const failure = next?.getLastDisconnect() ?? null;
         if (failure && !failure.recoverable) {
           if (this.call === call && this.deps.owner() === call.owner) {
@@ -822,7 +847,7 @@ export class VoiceConversationService {
     });
 
     const isStillOwned = (): boolean => {
-      if (this.call !== call || this.deps.owner() !== call.owner) return false;
+      if (this.call !== call || this.deps.owner() !== call.owner || call.sleeping) return false;
       try {
         return JSON.stringify(this.deps.realtimeConnection!(selection)) === call.realtimeConnectionIdentity;
       } catch {
@@ -835,6 +860,10 @@ export class VoiceConversationService {
       if (!isStillOwned()) {
         call.realtimeReconnecting = false;
         call.reconnectAudio = undefined;
+        if (call.sleeping) {
+          call.realtimeStandby = true;
+          return;
+        }
         if (this.call === call && this.deps.owner() === call.owner) {
           this.deps.log?.warn('realtime reconnect aborted', {
             callId: call.id,
@@ -869,6 +898,10 @@ export class VoiceConversationService {
       if (!isStillOwned()) {
         call.realtimeReconnecting = false;
         call.reconnectAudio = undefined;
+        if (call.sleeping) {
+          call.realtimeStandby = true;
+          return;
+        }
         if (this.call === call && this.deps.owner() === call.owner) {
           this.deps.log?.warn('realtime reconnect aborted', {
             callId: call.id,
@@ -903,6 +936,12 @@ export class VoiceConversationService {
         call.pendingRealtime = next;
         await next.start();
         if (call.pendingRealtime === next) call.pendingRealtime = undefined;
+        if (call.sleeping) {
+          next.stop();
+          call.realtimeReconnecting = false;
+          call.realtimeStandby = true;
+          return;
+        }
         if (next.isStopped()) {
           const stoppedInfo = next.getLastDisconnect();
           throw new Error(stoppedInfo?.quotaExceeded ? 'quota_exceeded' : 'realtime_unavailable');
@@ -1013,6 +1052,11 @@ export class VoiceConversationService {
       } catch {
         next?.stop();
         if (call.pendingRealtime === next) call.pendingRealtime = undefined;
+        if (call.sleeping) {
+          call.realtimeReconnecting = false;
+          call.realtimeStandby = true;
+          return;
+        }
         const failure = next?.getLastDisconnect() ?? null;
         if (failure && !failure.recoverable) {
           call.realtimeReconnecting = false;
@@ -1059,7 +1103,7 @@ export class VoiceConversationService {
 
     call.realtimeReconnecting = false;
     call.reconnectAudio = undefined;
-    if (this.call === call && this.deps.owner() === call.owner) {
+    if (this.call === call && this.deps.owner() === call.owner && !call.sleeping) {
       this.deps.log?.warn('realtime reconnect exhausted', {
         callId: call.id,
         maxAttempts,
@@ -1114,6 +1158,7 @@ export class VoiceConversationService {
       call.suspendedForDictation ||
       call.realtimeReconnecting ||
       call.realtimeStandby ||
+      call.sleeping ||
       this.deps.owner() !== call.owner
     ) {
       return;
@@ -1152,6 +1197,7 @@ export class VoiceConversationService {
         call.suspendedForDictation ||
         call.realtimeReconnecting ||
         call.realtimeStandby ||
+        call.sleeping ||
         call.subtitleInput ||
         this.deps.owner() !== call.owner
       ) {
@@ -1171,6 +1217,7 @@ export class VoiceConversationService {
       call.suspendedForDictation ||
       call.realtimeReconnecting ||
       call.realtimeStandby ||
+      call.sleeping ||
       this.deps.owner() !== call.owner
     )
       return Promise.resolve();
@@ -1183,6 +1230,7 @@ export class VoiceConversationService {
       call.subtitleInputGeneration === sidecarGeneration &&
       !call.realtimeMuted &&
       !call.suspendedForDictation &&
+      !call.sleeping &&
       this.deps.owner() === call.owner;
     const audioGate = call.skipLocalAudioGate
       ? undefined
@@ -1364,6 +1412,7 @@ export class VoiceConversationService {
       inputReady: Promise.resolve(),
       skipLocalAudioGate: options?.skipLocalAudioGate === true,
       locale: options?.locale,
+      sleepTransition: Promise.resolve(),
     };
     this.call = call;
     const startedAt = Date.now();
@@ -1399,6 +1448,8 @@ export class VoiceConversationService {
         await call.inputReady;
       }
       assertCurrent();
+      if (options?.isWakeAuthorized && !options.isWakeAuthorized())
+        throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
       this.deps.log?.info('call ready', { callId: id, elapsedMs: Date.now() - startedAt });
       return { callId: id };
     } catch (error) {
@@ -1486,7 +1537,7 @@ export class VoiceConversationService {
     if (call.selection.mode === 'realtime') {
       call.realtimeMuted = muted;
       const inputGeneration = ++call.inputGeneration;
-      if (call.suspendedForDictation) {
+      if (call.suspendedForDictation || call.sleeping) {
         return { inputGeneration };
       }
       if (muted) {
@@ -1513,29 +1564,13 @@ export class VoiceConversationService {
     }
     const startedAt = Date.now();
     call.speechMuted = muted;
-    if (call.suspendedForDictation) {
+    if (call.suspendedForDictation || call.sleeping) {
       return { inputGeneration: ++call.inputGeneration };
     }
     if (muted) {
       await this.stopInput(call);
-    } else if (call.input) {
-      await call.inputReady;
     } else {
-      ++call.inputGeneration;
-      const input = this.createInput(call);
-      call.input = input;
-      call.inputReady = (async () => {
-        await call.inputTeardown;
-        if (this.call !== call || call.input !== input) throw new Error('input_ended');
-        await input.start();
-        if (this.call !== call || call.input !== input) throw new Error('input_ended');
-      })();
-      try {
-        await call.inputReady;
-      } catch (error) {
-        if (call.input === input) await this.stopInput(call);
-        throw error;
-      }
+      await this.ensureSpeechInput(call);
     }
     this.requireCall(sender, id);
     this.deps.log?.info('input mute changed', {
@@ -1545,6 +1580,174 @@ export class VoiceConversationService {
       elapsedMs: Date.now() - startedAt,
     });
     return { inputGeneration: call.inputGeneration };
+  }
+
+  private async ensureSpeechInput(call: Call): Promise<void> {
+    if (call.input) {
+      await call.inputReady;
+      return;
+    }
+    ++call.inputGeneration;
+    const input = this.createInput(call);
+    call.input = input;
+    call.inputReady = (async () => {
+      await call.inputTeardown;
+      if (this.call !== call || call.input !== input) throw new Error('input_ended');
+      await input.start();
+      if (this.call !== call || call.input !== input) throw new Error('input_ended');
+    })();
+    try {
+      await call.inputReady;
+    } catch (error) {
+      if (call.input === input) await this.stopInput(call);
+      throw error;
+    }
+  }
+
+  async setCallSleeping(
+    sender: VoiceCallSender,
+    id: string,
+    sleeping: boolean,
+    isWakeAuthorized?: () => boolean,
+  ): Promise<{ inputGeneration: number }> {
+    const call = this.requireCall(sender, id);
+    if (call.kind !== 'conversation') throw new Error('playback_only');
+    call.sleepRequested = sleeping;
+    try {
+      const transition: Promise<{ inputGeneration: number }> = Promise.allSettled([
+        call.sleepTransition,
+      ]).then(() => {
+        if (!sleeping && isWakeAuthorized && !isWakeAuthorized())
+          throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+        return this.transitionCallSleeping(call, isWakeAuthorized);
+      });
+      call.sleepTransition = transition;
+      const result = await transition;
+      this.requireCall(sender, id);
+      return result;
+    } catch (error) {
+      if (this.call !== call) throw new Error('call_ended');
+      throw error;
+    }
+  }
+
+  private async transitionCallSleeping(
+    call: Call,
+    isWakeAuthorized?: () => boolean,
+  ): Promise<{ inputGeneration: number }> {
+    const sleeping = call.sleepRequested === true;
+    if (Boolean(call.sleeping) === sleeping) {
+      setVoiceConversationSleeping(call.id, sleeping);
+      return { inputGeneration: call.inputGeneration };
+    }
+    if (sleeping) {
+      call.sleeping = true;
+      setVoiceConversationSleeping(call.id, true);
+      this.cancelExitJudgment(call);
+      call.cancelRealtimeReconnect?.();
+      call.cancelRealtimeReconnect = undefined;
+      call.realtimeReconnecting = false;
+      call.reconnectAudio = undefined;
+      call.speechMuted = false;
+      call.realtimeMuted = false;
+      if (call.selection.mode === 'realtime') {
+        const session = call.realtime;
+        const pending = call.pendingRealtime;
+        call.realtime = undefined;
+        call.pendingRealtime = undefined;
+        pending?.stop();
+        session?.stop();
+        call.realtimeStandby = true;
+        await this.stopRealtimeSubtitleSidecar(call);
+      } else {
+        await this.stopInput(call);
+      }
+      ++call.inputGeneration;
+      this.deps.log?.info('call entered sleep', {
+        callId: call.id,
+        mode: call.selection.mode ?? 'speech',
+        muted: Boolean(call.selection.mode === 'realtime' ? call.realtimeMuted : call.speechMuted),
+      });
+      return { inputGeneration: call.inputGeneration };
+    }
+    call.sleeping = false;
+    setVoiceConversationSleeping(call.id, false);
+    call.subtitleRestartAttempts = 0;
+    if (call.selection.mode === 'realtime') {
+      ++call.inputGeneration;
+      if (!call.suspendedForDictation) {
+        if (call.realtimeStandby || call.realtimeWakePromise) {
+          const selection = call.selection as VoiceConversationStart & RealtimeVoiceSelection;
+          const assertCurrent = () => {
+            if (this.call !== call || this.deps.owner() !== call.owner) throw new Error('call_ended');
+          };
+          await this.wakeRealtimeFromStandby(call, selection, assertCurrent);
+          if (this.call !== call) throw new Error('call_ended');
+        }
+        if (!call.realtime && !call.realtimeReconnecting && !call.realtimeStandby)
+          throw new Error('input_ended');
+        if (call.realtime && !call.realtimeMuted && !call.suspendedForDictation) {
+          call.realtime.setMuted(false);
+          if (!call.subtitleInput) this.startRealtimeSubtitleSidecar(call);
+        }
+      }
+    } else {
+      ++call.inputGeneration;
+      if (!call.suspendedForDictation) {
+        try {
+          await this.ensureSpeechInput(call);
+        } catch (error) {
+          if (this.call === call && isWakeAuthorized && !isWakeAuthorized()) {
+            await this.resumeSleepAfterRevokedWake(call);
+            throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+          }
+          if (
+            this.call === call &&
+            call.suspendedForDictation &&
+            error instanceof Error &&
+            error.message === 'input_ended'
+          ) {
+            this.deps.log?.info('call wake yielded to dictation', { callId: call.id });
+            return { inputGeneration: call.inputGeneration };
+          }
+          throw error;
+        }
+      }
+    }
+    if (this.call !== call) throw new Error('call_ended');
+    if (!sleeping && isWakeAuthorized && !isWakeAuthorized()) {
+      await this.resumeSleepAfterRevokedWake(call);
+      throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+    }
+    this.deps.log?.info('call resumed from sleep', {
+      callId: call.id,
+      mode: call.selection.mode ?? 'speech',
+      muted: Boolean(call.selection.mode === 'realtime' ? call.realtimeMuted : call.speechMuted),
+    });
+    return { inputGeneration: call.inputGeneration };
+  }
+
+  private async resumeSleepAfterRevokedWake(call: Call): Promise<void> {
+    if (this.call !== call) return;
+    call.sleeping = true;
+    setVoiceConversationSleeping(call.id, true);
+    call.cancelRealtimeReconnect?.();
+    call.cancelRealtimeReconnect = undefined;
+    call.realtimeReconnecting = false;
+    call.reconnectAudio = undefined;
+    if (call.selection.mode === 'realtime') {
+      const session = call.realtime;
+      const pending = call.pendingRealtime;
+      call.realtime = undefined;
+      call.pendingRealtime = undefined;
+      pending?.stop();
+      session?.stop();
+      call.realtimeStandby = true;
+      await this.stopRealtimeSubtitleSidecar(call);
+    } else {
+      await this.stopInput(call);
+    }
+    ++call.inputGeneration;
   }
 
   canSuspendForDictation(): boolean {
@@ -1561,6 +1764,16 @@ export class VoiceConversationService {
     if (typeof call.sender === 'string') return true;
     if (call.suspendedForDictation) return true;
     call.suspendedForDictation = true;
+    if (call.sleeping) {
+      if (this.call === call && this.deps.owner() === call.owner) {
+        this.deps.emit(call.sender, {
+          callId: call.id,
+          inputGeneration: call.inputGeneration,
+          event: { type: 'dictation-suspended', suspended: true },
+        });
+      }
+      return true;
+    }
     if (call.selection.mode === 'realtime') {
       ++call.inputGeneration;
       call.reconnectAudio = undefined;
@@ -1589,6 +1802,14 @@ export class VoiceConversationService {
     if (!call || !call.suspendedForDictation) return;
     call.suspendedForDictation = false;
     if (this.deps.owner() !== call.owner) return;
+    if (call.sleeping) {
+      this.deps.emit(call.sender, {
+        callId: call.id,
+        inputGeneration: call.inputGeneration,
+        event: { type: 'dictation-suspended', suspended: false },
+      });
+      return;
+    }
     if (call.selection.mode === 'realtime') {
       ++call.inputGeneration;
       const selection = call.selection as VoiceConversationStart & RealtimeVoiceSelection;
@@ -1658,6 +1879,7 @@ export class VoiceConversationService {
   ): void {
     const call = this.requireCall(sender, id);
     if (inputGeneration === call.inputGeneration) {
+      if (call.sleeping) return;
       if (call.selection.mode === 'realtime') {
         if (call.suspendedForDictation || call.realtimeStandby || call.realtimeMuted) return;
         if (call.realtimeReconnecting) {
@@ -1744,6 +1966,7 @@ export class VoiceConversationService {
     streaming = false,
   ): Promise<SpeechStartResult> {
     const call = this.requireCall(sender, id);
+    if (call.sleeping) throw new Error('call_sleeping');
     if (!call.speech || call.selection.mode === 'realtime') throw new Error('speech_model_required');
     if (streaming && (this.deps.hasReplyHook?.() ?? true)) {
       this.deps.log?.info('speech deferred', { callId: id, requestId, reason: 'reply_hook' });
@@ -1764,6 +1987,7 @@ export class VoiceConversationService {
     requestId: string,
   ): Promise<{ pcm: ArrayBuffer; done: boolean }> {
     const call = this.requireCall(sender, id);
+    if (call.sleeping) return Promise.resolve({ pcm: new ArrayBuffer(0), done: true });
     if (call.selection.mode === 'realtime') {
       if (!call.realtime || call.realtimeReconnecting) {
         return Promise.resolve({ pcm: new ArrayBuffer(0), done: true });
@@ -1784,13 +2008,16 @@ export class VoiceConversationService {
   }
 
   async promoteTurn(sender: VoiceCallSender, id: string, inputId: string): Promise<boolean> {
-    return this.requireCall(sender, id).dialogue?.promote(inputId) ?? false;
+    const call = this.requireCall(sender, id);
+    if (call.sleeping) return false;
+    return call.dialogue?.promote(inputId) ?? false;
   }
 
   submitRealtimeText(sender: VoiceCallSender, id: string, text: string): boolean {
     const call = this.requireCall(sender, id);
     if (call.kind !== 'conversation' || call.selection.mode !== 'realtime' ||
-      call.realtimeQuestion || call.realtimeReconnecting || call.suspendedForDictation) return false;
+      call.realtimeQuestion || call.realtimeReconnecting || call.suspendedForDictation ||
+      call.sleeping) return false;
     call.realtime?.interrupt();
     const accepted = call.realtime?.sendTextTurn(text) != null;
     if (accepted) call.userSpoke = true;
@@ -1799,6 +2026,7 @@ export class VoiceConversationService {
 
   async submitTurn(sender: VoiceCallSender, id: string, inputId: string, text: string, forceHandoff: boolean): Promise<boolean> {
     const call = this.requireCall(sender, id);
+    if (call.sleeping) return false;
     if (call.selection.mode === 'realtime') return false;
     if (!call.dialogue || call.kind !== "conversation") return false;
     call.userSpoke = true;
@@ -1818,6 +2046,7 @@ export class VoiceConversationService {
     if (
       call.userSpoke ||
       call.suspendedForDictation ||
+      call.sleeping ||
       call.realtimeMuted ||
       call.speechMuted ||
       call.realtimeQuestion ||
@@ -1854,6 +2083,8 @@ export class VoiceConversationService {
     this.clearSubtitleRestartTimer(call);
     call.realtimeReconnecting = false;
     call.realtimeStandby = false;
+    call.sleeping = false;
+    call.sleepRequested = false;
     call.suspendedForDictation = false;
     call.pendingRealtimeResults = undefined;
     call.reconnectAudio = undefined;

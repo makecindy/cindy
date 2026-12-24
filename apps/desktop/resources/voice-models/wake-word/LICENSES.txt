@@ -1,0 +1,8 @@
+Cindy voice wake word model
+
+Model: sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20 (int8 encoder/joiner)
+Source: https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models
+License: Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+
+The model is bundled with the desktop app so wake word detection works offline.
+It is only used for local keyword spotting; audio is never uploaded.

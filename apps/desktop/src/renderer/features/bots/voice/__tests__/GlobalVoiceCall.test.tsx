@@ -20,6 +20,7 @@ const voiceSettings = vi.hoisted(() => ({
 }));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({
   getVoiceInputSettings: () => voiceSettings,
+  subscribeVoiceInputSettings: () => () => {},
 }));
 vi.mock('../../BotAvatar', () => ({ BotAvatar: () => <span>Avatar</span> }));
 vi.mock('@/voice-input/workletUrl', () => ({ getVoiceInputWorkletUrl: () => 'worklet.js' }));
@@ -149,6 +150,7 @@ beforeEach(() => {
         preference: async () => ({ selection: null, customized: false }),
         start,
         end,
+        setCallSleeping: vi.fn(async () => ({ inputGeneration: 1 })),
         audio: vi.fn(),
         interrupt: vi.fn(async () => {}),
         onEvent: (callback: (event: VoiceConversationEvent) => void) => {
@@ -352,6 +354,94 @@ it('refuses a second call and ends the first only when asked', async () => {
   expect(start).toHaveBeenCalledTimes(2);
 });
 
+it('routes a hotword resume through Main even while the local host owns other commands', async () => {
+  render(<MainWindow />);
+  await begin();
+  const local = window.electronAPI.voiceConversation.callCommand;
+  vi.mocked(local).mockClear();
+
+  await act(async () => {
+    expect(await sendVoiceCallCommand({ type: 'resume', sessionId: 'a' })).toBe(true);
+  });
+  expect(local).not.toHaveBeenCalled();
+
+  vi.mocked(local).mockResolvedValueOnce({ ok: false });
+  await act(async () => {
+    expect(
+      await sendVoiceCallCommand({ type: 'resume', sessionId: 'a', wakeEpoch: 3 }),
+    ).toBe(false);
+  });
+  expect(local).toHaveBeenCalledExactlyOnceWith({ type: 'resume', sessionId: 'a', wakeEpoch: 3 });
+});
+
+it('ends a sleeping call through Main after the host rerenders without a new presentation', async () => {
+  vi.useFakeTimers();
+  render(<MainWindow />);
+  await begin();
+  expect(lastStartedCallId).not.toBe('');
+  fireEvent.click(screen.getByText('go-b'));
+  await act(async () => {});
+
+  let resolved: (() => void) | null = null;
+  end.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        resolved = resolve;
+      }),
+  );
+  let accepted = false;
+  await act(async () => {
+    accepted = await sendVoiceCallCommand({
+      type: 'end',
+      sessionId: 'a',
+      wakeEpoch: 7,
+    });
+  });
+  expect(accepted).toBe(true);
+  expect(end).toHaveBeenCalledExactlyOnceWith(lastStartedCallId, 7);
+  expect(vi.mocked(window.electronAPI.voiceConversation.publishCallStatus).mock.calls.at(-1)?.[0])
+    .toMatchObject({ status: { open: false, sessionId: 'a' } });
+
+  await act(async () => {
+    resolved?.();
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(400);
+  });
+  expect(publishCallStatus).toHaveBeenLastCalledWith({ status: null });
+  expect(document.querySelector('.companion-voice-toolbar')).toBeNull();
+});
+
+it('publishes a closed status while Main tears down a cross-buddy wake and restores it on refusal', async () => {
+  render(<MainWindow />);
+  await begin();
+  const local = window.electronAPI.voiceConversation;
+  vi.mocked(local.end).mockClear();
+  vi.mocked(local.publishCallStatus).mockClear();
+
+  const deferredEnd = Promise.withResolvers<Awaited<ReturnType<typeof end>>>();
+  vi.mocked(local.end).mockImplementationOnce(
+    () =>
+      deferredEnd.promise,
+  );
+  await act(async () => {
+    expect(
+      await sendVoiceCallCommand({ type: 'end', sessionId: 'a', wakeEpoch: 7 }),
+    ).toBe(true);
+  });
+  expect(vi.mocked(local.publishCallStatus).mock.calls.at(-1)?.[0]).toMatchObject({
+    status: { open: false, sessionId: 'a' },
+  });
+
+  await act(async () => {
+    deferredEnd.reject(new Error('VOICE_WAKE_REVOKED'));
+  });
+  expect(vi.mocked(local.publishCallStatus).mock.calls.at(-1)?.[0]).toMatchObject({
+    status: { open: true, sessionId: 'a' },
+  });
+  expect(screen.getByTestId('page-a').querySelector('.companion-voice-toolbar')).toBeTruthy();
+});
+
 it('pauses for a permission prompt of a task that is not on screen', async () => {
   render(<MainWindow />);
   await begin();
@@ -502,6 +592,56 @@ it('highlights reconnecting and disconnected error states with distinct status, 
   expect(phase()).toBe('bots.voiceMode.status.error');
   expect(screen.getByRole('alert').textContent).toContain('bots.voiceMode.errors.connection');
   fireEvent.click(screen.getByRole('button', { name: /bots.voiceMode.reconnect/ }));
+  expect(window.electronAPI.voiceConversation.callCommand).toHaveBeenCalledWith({
+    type: 'resume',
+    sessionId: 'a',
+  });
+});
+
+it('shows a sleeping call as locally waiting and wakes it from the toolbar', async () => {
+  let receive: (update: unknown) => void = () => {};
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback as typeof receive;
+    return () => {};
+  };
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <RemoteVoiceCallSurface />
+    </MemoryRouter>,
+  );
+  await act(async () => {});
+  await act(async () => {
+    receive({
+      status: {
+        open: true,
+        bot: { id: 'bot-a', name: 'Cindy' },
+        sessionId: 'a',
+        callId: 'call-1',
+        loading: false,
+        blocked: false,
+        configurationError: false,
+        questionPending: false,
+        questionElsewhere: false,
+        state: {
+          phase: 'sleeping',
+          transcript: '',
+          unsent: '',
+          level: 0,
+          error: null,
+          reconnecting: null,
+          muted: false,
+          microphonePending: false,
+          microphoneError: false,
+          speakerFiltered: false,
+          exitCountdown: null,
+        },
+      },
+    });
+  });
+  expect(document.querySelector('.companion-voice-bar')).toBeTruthy();
+  expect(phase()).toBe('bots.voiceMode.status.sleeping');
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.wake' }));
   expect(window.electronAPI.voiceConversation.callCommand).toHaveBeenCalledWith({
     type: 'resume',
     sessionId: 'a',

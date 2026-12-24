@@ -164,6 +164,19 @@ describe('VoiceInputDataStore persistence', () => {
     );
   });
 
+  it('applies per-companion wake phrase edits against the persisted map', () => {
+    const store = new VoiceInputDataStore();
+    registerVoiceInputDataStoreIpc(isOverlaySender);
+    const update = mocks.invokeHandlers.get('voice-input:settings:update')!;
+
+    update({ trusted: true }, { wakeWordPhrasePatch: { botId: 'bot-1', phrase: '你好小美' } });
+    update({ trusted: true }, { wakeWordPhrasePatch: { botId: 'bot-2', phrase: 'hi 小红' } });
+    update({ trusted: true }, { wakeWordPhrasePatch: { botId: 'bot-1', phrase: null } });
+    expect(store.getSettings().wakeWordPhrases).toEqual({ 'bot-2': 'hi 小红' });
+    expect(new VoiceInputDataStore().getSettings().wakeWordPhrases).toEqual({ 'bot-2': 'hi 小红' });
+    expect('wakeWordPhrasePatch' in store.getSettings()).toBe(false);
+  });
+
   it.each([
     ['writeFileSync', 'disk full'],
     ['renameSync', 'rename denied'],

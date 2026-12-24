@@ -73,7 +73,7 @@ describe('主 BrowserWindow 后台节流', () => {
 
   it('active turn 期间通过 webContents 运行态切换后台节流', () => {
     expect(source).toContain('function setMainWindowBackgroundThrottlingForActiveTurn(hasRunningTurn: boolean): void');
-    expect(source).toContain('const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall && !mainWindowHasLiveProjection;');
+    expect(source).toContain('const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall && !mainWindowHasWakeListener && !mainWindowHasLiveProjection;');
     expect(source).toMatch(/setBackgroundThrottling\(\s*mainWindowBackgroundThrottlingAllowed,?\s*\)/);
     expect(source).not.toContain('isRemoteDesktopVideoActive');
     expect(source).toMatch(/registerRemoteDesktopIpc\(\s*isGlobalVoiceInputOverlaySender,\s*\{/);

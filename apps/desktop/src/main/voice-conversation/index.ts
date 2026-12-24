@@ -6,6 +6,7 @@ import { remoteMessageCompletesTurn } from '@cindy/maker-shared/remote-turn-cost
 import { isTopLevelTitleAssistant } from '../localDb/latestMessageText.logic.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
+import { getWakeWordService } from '../voice-input/wake-word/service.js';
 import { createHash } from 'node:crypto';
 import { CompanionCallDialogue, CompanionSpeechUnsupportedError } from './dialogue.js';
 import {
@@ -165,6 +166,8 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
       return typeof text === 'string' && text.length <= limit ? { [key]: text } : {};
     };
     const isSession = bot.kind === 'session';
+    const wakeEpoch =
+      typeof value.wakeEpoch === 'number' && Number.isSafeInteger(value.wakeEpoch) ? value.wakeEpoch : undefined;
     const id = isSession
       ? typeof bot.id === 'string' && bot.id.length <= 256
         ? bot.id.trim()
@@ -179,6 +182,7 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
     return {
       type: 'start',
       sessionId,
+      ...(wakeEpoch !== undefined ? { wakeEpoch } : {}),
       bot: {
         id,
         name: boundedString(bot.name, 'botName', 256),
@@ -198,7 +202,16 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
     )
   )
     throwIpcError('INVALID_PARAMS', 'Invalid call command');
-  return { type: value.type, sessionId } as VoiceCallCommand;
+  const wakeEpoch =
+      (value.type === 'resume' || value.type === 'end') &&
+      typeof value.wakeEpoch === 'number' && Number.isSafeInteger(value.wakeEpoch)
+      ? value.wakeEpoch
+      : undefined;
+  return {
+    type: value.type,
+    sessionId,
+    ...(wakeEpoch !== undefined ? { wakeEpoch } : {}),
+  } as VoiceCallCommand;
 }
 
 function boundedString(value: unknown, name: string, limit: number): string {
@@ -475,6 +488,7 @@ export function registerVoiceConversationIpc(deps: {
         return await action(event, ...args);
       } catch (error) {
         log.warn('IPC operation failed', { operation: name, reason: voiceIpcFailureReason(error) });
+        if (isIpcError(error) && error.code === 'VOICE_WAKE_REVOKED') throw error;
         if (error instanceof SpeechError && error.code === 'timeout')
           throwIpcError('VOICE_SPEECH_TIMEOUT', 'Speech response timed out.');
         if (error instanceof Error && error.message === 'realtime_guide_outdated')
@@ -748,6 +762,14 @@ export function registerVoiceConversationIpc(deps: {
     handle(operation, async (event, raw) => {
       if (isAppSessionBoundaryPending()) throw new Error('changing_account');
       const value = requireObject(raw);
+      if (operation === 'start' && value.wakeEpoch !== undefined) {
+        if (typeof value.wakeEpoch !== 'number' || !Number.isSafeInteger(value.wakeEpoch))
+          throwIpcError('INVALID_PARAMS', 'Invalid wake epoch');
+        if (!getWakeWordService().isWakeResumeAuthorized(value.wakeEpoch))
+          throwIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+      }
+      const wakeWord =
+        operation === 'start' && typeof value.wakeEpoch === 'number' ? getWakeWordService() : undefined;
       if (operation === 'start' && value.remote === true) {
         const deviceId = boundedString(value.deviceId, 'deviceId', 256).trim();
         if (isScopedPeer(deviceId)) throw new Error('remote_unsupported_host');
@@ -784,7 +806,11 @@ export function registerVoiceConversationIpc(deps: {
         sessionId: boundedString(value.sessionId, 'sessionId', 256),
       };
       return operation === 'start'
-        ? service.start(event.sender.id, input)
+        ? service.start(event.sender.id, input, {
+            ...(wakeWord
+              ? { isWakeAuthorized: () => wakeWord.isWakeResumeAuthorized(value.wakeEpoch as number) }
+              : {}),
+          })
         : service.startPlayback(event.sender.id, input, value.messageId === undefined
           ? undefined : boundedString(value.messageId, 'messageId', 256));
     });
@@ -863,13 +889,37 @@ export function registerVoiceConversationIpc(deps: {
     }
     return service.setInputMuted(event.sender.id, callId, muted);
   });
+  handle('set-call-sleeping', (event, id, sleeping, rawWakeEpoch) => {
+    if (typeof sleeping !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid sleep state');
+    if (!sleeping && isAppSessionBoundaryPending()) throw new Error('changing_account');
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) throw new Error('unsupported_host');
+    if (rawWakeEpoch !== undefined && (typeof rawWakeEpoch !== 'number' || !Number.isSafeInteger(rawWakeEpoch)))
+      throwIpcError('INVALID_PARAMS', 'Invalid wake epoch');
+    const wakeWord = rawWakeEpoch !== undefined ? getWakeWordService() : undefined;
+    if (wakeWord && !wakeWord.isWakeResumeAuthorized(rawWakeEpoch!))
+      throwIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+    return service.setCallSleeping(
+      event.sender.id,
+      callId,
+      sleeping,
+      wakeWord ? () => wakeWord.isWakeResumeAuthorized(rawWakeEpoch!) : undefined,
+    );
+  });
   handle('call-status', (event) => {
     observe(event);
     return voiceCallCoordinator.subscribe(event.sender.id);
   });
   handle('call-command', (event, raw) => {
     observe(event);
-    return { ok: voiceCallCoordinator.command(readVoiceCallCommand(raw)) };
+    const command = readVoiceCallCommand(raw);
+    if (
+      (command.type === 'resume' || command.type === 'start' || command.type === 'end') &&
+      command.wakeEpoch !== undefined &&
+      !getWakeWordService().isWakeResumeAuthorized(command.wakeEpoch)
+    )
+      return { ok: false };
+    return { ok: voiceCallCoordinator.command(command) };
   });
   ipcMain.on('voice-conversation:call-publish', (event, raw: unknown) => {
     if (!guardTrustedAppRendererIpcOnEvent(event, 'voice-conversation:call-publish')) return;
@@ -881,8 +931,14 @@ export function registerVoiceConversationIpc(deps: {
       log.warn('IPC operation failed', { operation: 'call-publish' });
     }
   });
-  handle('end', async (event, id) => {
+  handle('end', async (event, id, rawWakeEpoch) => {
     const callId = boundedString(id, 'callId', 64);
+    if (rawWakeEpoch !== undefined) {
+      if (typeof rawWakeEpoch !== 'number' || !Number.isSafeInteger(rawWakeEpoch))
+        throwIpcError('INVALID_PARAMS', 'Invalid wake epoch');
+      if (!getWakeWordService().isWakeResumeAuthorized(rawWakeEpoch))
+        throwIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+    }
     await Promise.all([
       service.end(event.sender.id, callId),
       remoteClient.end(event.sender.id, callId),

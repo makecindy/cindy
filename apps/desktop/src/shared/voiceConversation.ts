@@ -86,6 +86,7 @@ export type VoiceCallSnapshot = {
     | 'thinking'
     | 'preparing'
     | 'speaking'
+    | 'sleeping'
     | 'paused'
     | 'error';
   transcript: string;
@@ -145,10 +146,11 @@ export type VoiceCallStatusUpdate =
   | { level: number }
   | { ready: boolean };
 export type VoiceCallCommand =
-  | { type: 'start'; bot: VoiceCallBot; sessionId: string }
+  | { type: 'start'; bot: VoiceCallBot; sessionId: string; wakeEpoch?: number }
   | {
       type: 'end' | 'mute' | 'interrupt' | 'send' | 'cancel-exit' | 'resume';
       sessionId: string;
+      wakeEpoch?: number;
     };
 
 export type VoiceExitDecision = boolean | 'submit_then_exit';
@@ -238,7 +240,9 @@ export type RemoteVoiceConversationStart = {
   sessionId: string;
   locale?: string;
 };
-export type VoiceConversationStartInput = VoiceConversationStart | RemoteVoiceConversationStart;
+export type VoiceConversationStartInput = (VoiceConversationStart | RemoteVoiceConversationStart) & {
+  wakeEpoch?: number;
+};
 export type VoiceConversationStartResult = {
   callId: string;
   inputGeneration?: number;
@@ -298,8 +302,13 @@ export interface VoiceConversationApi {
     trace?: AudioTrace;
   }): void;
   setInputMuted(callId: string, muted: boolean): Promise<{ inputGeneration: number }>;
+  setCallSleeping(
+    callId: string,
+    sleeping: boolean,
+    wakeEpoch?: number,
+  ): Promise<{ inputGeneration: number }>;
   finishUtterance(callId: string): Promise<void>;
-  end(callId: string): Promise<void>;
+  end(callId: string, wakeEpoch?: number): Promise<void>;
   speak(input: {
     callId: string;
     requestId: string;

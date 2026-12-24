@@ -3778,7 +3778,8 @@
         "conversation": "Voice conversation",
         "shared": "Shared recognition & audio",
         "dictionary": "Personal voice dictionary",
-        "dictation": "Voice dictation"
+        "dictation": "Voice dictation",
+        "wakeWord": "Voice wake word"
       },
       "serviceSource": {
         "label": "Voice service",
@@ -4254,6 +4255,43 @@
         "secondarySpeechHint": "Used for message read-aloud and buddies overridden to speech synthesis.",
         "secondaryRealtimeTitle": "Fallback: Realtime voice model & voice",
         "secondaryRealtimeHint": "Used for buddies overridden to realtime voice."
+      },
+      "wakeWord": {
+        "privacy": "Wake words are recognized on this computer only. Audio is not uploaded; once a call connects, audio follows your configured voice service.",
+        "label": "Voice wake word",
+        "hint": "Say a buddy hotword to open that buddy and start a realtime voice call. The default is “hi, {name}”.",
+        "ariaLabel": "Toggle voice wake word",
+        "unsupported": "Voice wake word is not supported on this computer.",
+        "sensitivity": {
+          "label": "Sensitivity",
+          "hint": "Higher is easier to wake and more likely to react to similar sounds.",
+          "low": "Low",
+          "balanced": "Balanced",
+          "high": "High"
+        },
+        "continuous": {
+          "label": "Continuous chat with auto-sleep",
+          "hint": "Keep chatting after a wake word. After 60 seconds of quiet on both sides, the call sleeps and wake-word listening stays on this computer; nearby conversation is not sent to the voice service.",
+          "ariaLabel": "Toggle continuous chat with auto-sleep"
+        },
+        "status": {
+          "label": "Listener",
+          "hint": "Only local keyword detection runs while waiting for a hotword.",
+          "listening": "Listening",
+          "idle": "Idle",
+          "error": "Unavailable"
+        },
+        "errors": {
+          "unsupported": "Voice wake word is not supported on this computer.",
+          "modelMissing": "The wake word model is missing. Reinstall the app.",
+          "noHotwords": "No usable hotwords. Check that buddy names use Chinese or English.",
+          "microphone": "Microphone unavailable. Check permission and device.",
+          "engine": "The wake word engine failed to start. Turn it off and on again."
+        },
+        "phrases": {
+          "label": "Wakeable buddies",
+          "hint": "{{count}} hotwords enabled."
+        }
       }
     },
     "sessionImport": {
@@ -16539,8 +16577,10 @@
         "preparing": "Preparing voice…",
         "loading": "Loading voice settings…",
         "microphone": "Turning on the microphone…",
-        "muted": "Microphone off · You can still listen"
+        "muted": "Microphone off · You can still listen",
+        "sleeping": "Sleeping · say the wake word to continue"
       },
+      "sleepingHint": "Waiting locally for a wake word · say it or click Wake to continue",
       "errors": {
         "busy": "Voice is in use by another call, read-aloud, preview or dictation. End it and try again.",
         "connection": "Voice connection interrupted. Your unsent text is kept below.",
@@ -16610,7 +16650,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope TTS"
-      }
+      },
+      "wake": "Wake"
     },
     "dmThread": {
       "clientUnavailable": "Threads in buddy chats are unavailable in client mode.",
@@ -16698,6 +16739,18 @@
       "metaSource": "Source",
       "metaWorkspace": "Workspace",
       "metaGoal": "Goal"
+    },
+    "wakeWord": {
+      "label": "Voice wake word",
+      "hint": "Default is “{{phrase}}”. Leave empty to use the default.",
+      "ariaLabel": "Buddy wake word",
+      "supportedHint": "Chinese and English names are supported; other scripts are not yet supported.",
+      "errors": {
+        "busy": "A voice call is already active. End it before waking another buddy.",
+        "noTarget": "Could not open that buddy session. Reopen it from the buddy list.",
+        "notConfigured": "This buddy has no voice model configured. Choose one in voice settings."
+      },
+      "unsupportedName": "This name is not supported for voice wake yet. Use a Chinese or English name."
     },
     "configSync": {
       "title": "Copy “{{name}}” Configuration",

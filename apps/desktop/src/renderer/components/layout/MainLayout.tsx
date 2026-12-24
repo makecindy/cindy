@@ -163,6 +163,7 @@ import {
   RemoteVoiceCallSurface,
   VoiceCallFloatingSlot,
 } from '@/features/bots/voice/GlobalVoiceCall';
+import { WakeWordRuntime } from '@/features/bots/voice/WakeWordRuntime';
 import { useUpdateNotice } from '@/hooks/useUpdateNotice';
 import { syncNotificationsEnabledToMain } from '@/hooks/useNotificationSettings';
 import {
@@ -2510,6 +2511,7 @@ function MainLayoutContent() {
       <RelayShareGlobalHost manualOnly={isSecondaryWindow()} />
       {!isSecondaryWindow() && <ChatInviteHost />}
       {isSecondaryWindow() ? <RemoteVoiceCallSurface /> : <GlobalVoiceCallHost />}
+      {!isSecondaryWindow() && <WakeWordRuntime />}
       {sharedTaskInvitation && !legalTermsGateBlocking && (
         <Suspense fallback={null}>
           <JoinSharedTaskDialog

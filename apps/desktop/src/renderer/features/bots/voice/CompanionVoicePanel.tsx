@@ -10,7 +10,7 @@ import {
 import { createPortal } from 'react-dom';
 import i18n from '@/i18n';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
+import { getVoiceInputSettings, subscribeVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { WebMicAudioEngine } from '@/voice-input/WebMicAudioEngine';
 import { playVoiceCallConnectCue, playVoiceDisconnectCue } from '@/voice-input/startCue';
@@ -32,7 +32,7 @@ export type VoicePresentation = {
   questionPending: boolean;
 };
 export type VoiceCallControls = {
-  resume(): void;
+  resume(wakeEpoch?: number): void;
   mute(): void;
   interrupt(): void;
   send(): void;
@@ -43,6 +43,7 @@ type Props = {
   open: boolean;
   bot: VoiceCallBot;
   sessionId: string;
+  wakeEpoch?: number;
   messages: readonly ChatMessage[];
   blocked: boolean;
   questionPending?: boolean;
@@ -95,6 +96,11 @@ export function CompanionVoicePanel(props: Props) {
                 (task) => task.state === 'accepted' || task.state === 'sending',
               )
             : latest.current.taskBusy,
+        isContinuousMode: () => {
+          if (remoteDeviceId || !effectiveBotId || props.bot.kind === 'session') return false;
+          const settings = getVoiceInputSettings();
+          return settings.wakeWordEnabled === true && settings.wakeWordContinuousMode === true;
+        },
         isQuestionPending: () => (latest.current.questionPending ?? false) && ownsQuestion(),
         getQuestionTarget: () =>
           ownsQuestion() ? (latest.current.questionBridge?.current ?? null) : null,
@@ -130,7 +136,7 @@ export function CompanionVoicePanel(props: Props) {
   );
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   recordRef.current = state.callRecord;
-  const start = useCallback(async () => {
+  const start = useCallback(async (wakeEpoch?: number) => {
     if (!latest.current.open) return;
     const version = ++launchVersion.current;
     setLoading(true);
@@ -156,7 +162,7 @@ export function CompanionVoicePanel(props: Props) {
         return;
       }
       controller.setBlocked(false);
-      await controller.start(selection, sentencePlayback, openingGreeting);
+      await controller.start(selection, sentencePlayback, openingGreeting, wakeEpoch);
       if (version === launchVersion.current && latest.current.open && !latest.current.blocked)
         controller.retryUnsent();
     } catch {
@@ -169,7 +175,8 @@ export function CompanionVoicePanel(props: Props) {
   useEffect(() => {
     if (!props.open) return;
     titleRef.current?.focus();
-    void start();
+    const wakeEpoch = latest.current.wakeEpoch;
+    void start(wakeEpoch);
     return () => {
       ++launchVersion.current;
       controller.end(latest.current.open ? 'view_cleanup' : 'view_closed');
@@ -193,6 +200,10 @@ export function CompanionVoicePanel(props: Props) {
   useEffect(() => {
     if (props.open) controller.refreshActivity();
   }, [controller, props.taskBusy, state.callRecord, props.open]);
+  useEffect(() => {
+    if (!props.open) return undefined;
+    return subscribeVoiceInputSettings(() => controller.refreshActivity());
+  }, [controller, props.open]);
   useEffect(() => {
     if (!props.open) return;
     const initialOwner = getDataOwnerGeneration();
@@ -238,7 +249,10 @@ export function CompanionVoicePanel(props: Props) {
     return unsubscribe;
   }, [controller, props.open, onLevel]);
   const actions = {
-    resume: () => void start(),
+    resume: (wakeEpoch?: number) => {
+      if (state.phase === 'sleeping') controller.wake(typeof wakeEpoch === 'number' ? wakeEpoch : undefined);
+      else void start();
+    },
     mute: () => void controller.toggleMute(),
     interrupt: () => controller.interrupt(),
     send: () => (state.transcript ? controller.finishUtterance() : controller.retryUnsent()),
@@ -267,7 +281,7 @@ export function CompanionVoicePanel(props: Props) {
         levelSource={levelSource}
         questionElsewhere={props.questionElsewhere}
         titleRef={titleRef}
-        onResume={actions.resume}
+        onResume={() => actions.resume()}
         onMute={actions.mute}
         onInterrupt={actions.interrupt}
         onSend={actions.send}

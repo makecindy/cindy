@@ -3778,7 +3778,8 @@
         "conversation": "Sprachgespräch",
         "shared": "Gemeinsame Erkennung & Audio",
         "dictionary": "Persönliches Sprachwörterbuch",
-        "dictation": "Sprachdiktat"
+        "dictation": "Sprachdiktat",
+        "wakeWord": "Sprach-Weckwort"
       },
       "serviceSource": {
         "label": "Sprachdienst",
@@ -4254,6 +4255,43 @@
         "secondarySpeechHint": "Für das Vorlesen und Freunde mit Sprachsynthese-Überschreibung.",
         "secondaryRealtimeTitle": "Reserve: Echtzeit-Modell & Stimme",
         "secondaryRealtimeHint": "Für Freunde mit Echtzeit-Überschreibung."
+      },
+      "wakeWord": {
+        "privacy": "Weckwörter werden nur auf diesem Computer erkannt. Audio wird nicht hochgeladen; sobald ein Gespräch verbunden ist, wird Audio gemäß deinem konfigurierten Sprachdienst verarbeitet.",
+        "label": "Sprach-Weckwort",
+        "hint": "Sage das Weckwort eines Freundes, um ihn zu öffnen und ein Echtzeit-Sprachgespräch zu starten. Standard ist „hi, {name}“.",
+        "ariaLabel": "Sprach-Weckwort umschalten",
+        "unsupported": "Sprach-Weckwort wird auf diesem Computer nicht unterstützt.",
+        "sensitivity": {
+          "label": "Empfindlichkeit",
+          "hint": "Höher ist leichter zu wecken und reagiert wahrscheinlicher auf ähnliche Geräusche.",
+          "low": "Niedrig",
+          "balanced": "Ausgewogen",
+          "high": "Hoch"
+        },
+        "continuous": {
+          "label": "Fortlaufendes Gespräch mit automatischem Ruhezustand",
+          "hint": "Nach einem Weckwort kannst du weiterreden. Nach 60 Sekunden Stille auf beiden Seiten wechselt der Anruf in den Ruhezustand und das Weckwort wird weiterhin lokal erkannt; Gespräche in der Nähe werden nicht an den Sprachdienst gesendet.",
+          "ariaLabel": "Fortlaufendes Gespräch mit automatischem Ruhezustand umschalten"
+        },
+        "status": {
+          "label": "Zuhörer",
+          "hint": "Während des Wartens auf ein Weckwort läuft nur die lokale Schlüsselerkennung.",
+          "listening": "Hört zu",
+          "idle": "Inaktiv",
+          "error": "Nicht verfügbar"
+        },
+        "errors": {
+          "unsupported": "Sprach-Weckwort wird auf diesem Computer nicht unterstützt.",
+          "modelMissing": "Das Weckwort-Modell fehlt. Installiere die App neu.",
+          "noHotwords": "Keine verwendbaren Weckwörter. Prüfe, ob die Namen der Freunde chinesisch oder englisch sind.",
+          "microphone": "Mikrofon nicht verfügbar. Prüfe Berechtigung und Gerät.",
+          "engine": "Die Weckwort-Engine konnte nicht gestartet werden. Schalte sie aus und wieder ein."
+        },
+        "phrases": {
+          "label": "Weckbare Freunde",
+          "hint": "{{count}} Weckwörter aktiviert."
+        }
       }
     },
     "sessionImport": {
@@ -16540,8 +16578,10 @@
         "preparing": "Stimme wird vorbereitet…",
         "loading": "Stimmeinstellungen werden geladen…",
         "microphone": "Mikrofon wird eingeschaltet…",
-        "muted": "Mikrofon aus · Du kannst weiter zuhören"
+        "muted": "Mikrofon aus · Du kannst weiter zuhören",
+        "sleeping": "Ruhezustand · Weckwort zum Weiterreden sagen"
       },
+      "sleepingHint": "Wartet lokal auf das Weckwort · sag es oder klicke auf Aufwecken",
       "errors": {
         "busy": "Die Sprachfunktion wird von einem anderen Anruf, Vorlesen, einer Hörprobe oder Diktat verwendet. Beende diese und versuche es erneut.",
         "connection": "Sprachverbindung unterbrochen. Dein ungesendeter Text bleibt unten erhalten.",
@@ -16611,7 +16651,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope TTS"
-      }
+      },
+      "wake": "Aufwecken"
     },
     "dmThread": {
       "clientUnavailable": "Themen in privaten Chats mit Freunden sind im Clientmodus nicht verfügbar.",
@@ -16699,6 +16740,18 @@
       "metaSource": "Quelle",
       "metaWorkspace": "Arbeitsbereich",
       "metaGoal": "Ziel"
+    },
+    "wakeWord": {
+      "label": "Sprach-Weckwort",
+      "hint": "Standard ist „{{phrase}}“. Leer lassen, um den Standard zu verwenden.",
+      "ariaLabel": "Weckwort für Freund",
+      "supportedHint": "Chinesische und englische Namen werden unterstützt; andere Schriften noch nicht.",
+      "errors": {
+        "busy": "Ein Sprachgespräch ist bereits aktiv. Beende es, bevor du einen anderen Freund weckst.",
+        "noTarget": "Die Aufgabe dieses Freundes konnte nicht geöffnet werden. Öffne sie erneut aus der Freundesliste.",
+        "notConfigured": "Für diesen Freund ist kein Sprachmodell konfiguriert. Wähle eines in den Spracheinstellungen."
+      },
+      "unsupportedName": "Dieser Name wird für das Sprach-Weckwort noch nicht unterstützt. Verwende einen chinesischen oder englischen Namen."
     },
     "configSync": {
       "title": "Konfiguration von „{{name}}“ kopieren",

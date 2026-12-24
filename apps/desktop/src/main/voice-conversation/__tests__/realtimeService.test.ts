@@ -3,7 +3,7 @@ import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
 import { VoiceConversationService } from '../service.js';
-import { hasVoiceConversationLease } from '../lease.js';
+import { hasVoiceConversationLease, isVoiceConversationSleeping } from '../lease.js';
 import { SpeechError } from '../speechError.js';
 import {
   VoiceCallContext,
@@ -59,6 +59,7 @@ async function fixture(
     nativeHandoff: vi.fn(async () => true),
     nativeInterrupt: vi.fn(),
   };
+  let nativeResultCb: ((taskId: string, text: string) => void) | undefined;
   server.on('connection', (socket) => {
     peer = socket;
     socket.on('message', (bytes) => {
@@ -75,7 +76,14 @@ async function fixture(
     hasDictation: () => false,
     assertCompanion: vi.fn(async () => {}),
     models: () => [],
-    createDialogue: () => dialogue as unknown as CompanionCallDialogue,
+    createDialogue: (
+      _sel: unknown,
+      _emitRecord: unknown,
+      onResult: (taskId: string, text: string) => void,
+    ) => {
+      nativeResultCb = onResult;
+      return dialogue as unknown as CompanionCallDialogue;
+    },
     realtimeConnection: (): RealtimeConnection => ({
       protocol,
       url: `ws://127.0.0.1:${address.port}`,
@@ -119,8 +127,57 @@ async function fixture(
     handshakeLocales,
     server,
     send: (e: object) => peer.send(JSON.stringify(e)),
+    emitTaskResult: (taskId: string, text: string) => nativeResultCb?.(taskId, text),
   };
 }
+
+it('sleeps a live realtime call in place, ignores audio and task results, and resumes on the same lease', async () => {
+  const f = await fixture();
+  await f.service.start(1, f.selection);
+  expect(f.server.clients.size).toBe(1);
+  expect(isVoiceConversationSleeping()).toBe(false);
+
+  const slept = await f.service.setCallSleeping(1, f.selection.callId, true);
+  expect(hasVoiceConversationLease()).toBe(true);
+  expect(isVoiceConversationSleeping()).toBe(true);
+  await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
+  const receivedWhileSleeping = f.received.length;
+  f.service.audio(1, f.selection.callId, new ArrayBuffer(640), undefined, slept.inputGeneration);
+  f.emitTaskResult('task-sleep-1', '后台巡检完成');
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(f.server.clients.size).toBe(0);
+  expect(f.received.length).toBe(receivedWhileSleeping);
+  expect(f.received.some((event) => event.item?.content?.[0]?.text?.includes('后台巡检完成'))).toBe(
+    false,
+  );
+
+  const woke = await f.service.setCallSleeping(1, f.selection.callId, false);
+  expect(isVoiceConversationSleeping()).toBe(false);
+  expect(woke.inputGeneration).toBeGreaterThan(slept.inputGeneration);
+  await vi.waitFor(() => expect(f.server.clients.size).toBe(1));
+  await vi.waitFor(() =>
+    expect(
+      f.received.some((event) => event.item?.content?.[0]?.text?.includes('后台巡检完成')),
+    ).toBe(true),
+  );
+  f.service.audio(1, f.selection.callId, new ArrayBuffer(640), undefined, slept.inputGeneration);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(f.received.filter((event) => event.type === 'input_audio_buffer.append')).toHaveLength(0);
+  f.service.audio(1, f.selection.callId, new ArrayBuffer(640), undefined, woke.inputGeneration);
+  await vi.waitFor(() =>
+    expect(f.received.filter((event) => event.type === 'input_audio_buffer.append')).toHaveLength(1),
+  );
+});
+
+it('tears down a hotword realtime start whose authorization is revoked during initialization', async () => {
+  const f = await fixture();
+  let authorized = true;
+  const opening = f.service.start(1, f.selection, { isWakeAuthorized: () => authorized });
+  authorized = false;
+  await expect(opening).rejects.toThrow('VOICE_WAKE_REVOKED');
+  expect(hasVoiceConversationLease()).toBe(false);
+  await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
+});
 
 it('uses the native production call entrance with exact ownership, mute generations and lease cleanup', async () => {
   const f = await fixture();

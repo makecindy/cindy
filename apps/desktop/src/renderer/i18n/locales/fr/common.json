@@ -3826,7 +3826,8 @@
         "conversation": "Conversation vocale",
         "shared": "Reconnaissance et audio partagés",
         "dictionary": "Dictionnaire vocal personnel",
-        "dictation": "Dictée vocale"
+        "dictation": "Dictée vocale",
+        "wakeWord": "Mot d’éveil vocal"
       },
       "serviceSource": {
         "label": "Service vocal",
@@ -4302,6 +4303,43 @@
         "secondarySpeechHint": "Utilisé pour la lecture et les amis réglés en synthèse vocale.",
         "secondaryRealtimeTitle": "Secours : Modèle et voix temps réel",
         "secondaryRealtimeHint": "Utilisé pour les amis réglés en voix temps réel."
+      },
+      "wakeWord": {
+        "privacy": "Les mots d’éveil sont reconnus uniquement sur cet ordinateur. L’audio n’est pas envoyé ; une fois l’appel connecté, l’audio suit votre service vocal configuré.",
+        "label": "Mot d’éveil vocal",
+        "hint": "Dites le mot d’éveil d’un ami pour l’ouvrir et démarrer un appel vocal en temps réel. Par défaut : « hi, {name} ».",
+        "ariaLabel": "Activer le mot d’éveil vocal",
+        "unsupported": "Le mot d’éveil vocal n’est pas pris en charge sur cet ordinateur.",
+        "sensitivity": {
+          "label": "Sensibilité",
+          "hint": "Plus elle est élevée, plus il est facile de réveiller l’assistant et plus les sons similaires peuvent déclencher une réaction.",
+          "low": "Faible",
+          "balanced": "Équilibrée",
+          "high": "Élevée"
+        },
+        "continuous": {
+          "label": "Conversation continue avec veille automatique",
+          "hint": "Après un mot de réveil, vous pouvez continuer à parler. Après 60 secondes de silence des deux côtés, l’appel passe en veille et le mot de réveil reste détecté localement ; les conversations alentour ne sont pas envoyées au service vocal.",
+          "ariaLabel": "Activer ou désactiver la conversation continue avec veille automatique"
+        },
+        "status": {
+          "label": "Écoute",
+          "hint": "Seule la détection locale de mots-clés s’exécute en attendant un mot d’éveil.",
+          "listening": "À l’écoute",
+          "idle": "Inactif",
+          "error": "Indisponible"
+        },
+        "errors": {
+          "unsupported": "Le mot d’éveil vocal n’est pas pris en charge sur cet ordinateur.",
+          "modelMissing": "Le modèle de mot d’éveil est manquant. Réinstallez l’application.",
+          "noHotwords": "Aucun mot d’éveil utilisable. Vérifiez que les noms des amis sont en chinois ou en anglais.",
+          "microphone": "Microphone indisponible. Vérifiez l’autorisation et l’appareil.",
+          "engine": "Le moteur de mot d’éveil n’a pas démarré. Désactivez-le puis réactivez-le."
+        },
+        "phrases": {
+          "label": "Amis réveillables",
+          "hint": "{{count}} mots d’éveil activés."
+        }
       }
     },
     "sessionImport": {
@@ -16683,8 +16721,10 @@
         "preparing": "Préparation de la voix…",
         "loading": "Chargement des paramètres vocaux…",
         "microphone": "Activation du micro…",
-        "muted": "Micro désactivé · Vous pouvez toujours écouter"
+        "muted": "Micro désactivé · Vous pouvez toujours écouter",
+        "sleeping": "En veille · dites le mot de réveil pour continuer"
       },
+      "sleepingHint": "En attente locale du mot de réveil · dites-le ou cliquez sur Réveiller",
       "errors": {
         "busy": "La voix est utilisée par un autre appel, une lecture, un aperçu ou une dictée. Terminez-le et réessayez.",
         "connection": "Connexion vocale interrompue. Votre texte non envoyé est conservé ci-dessous.",
@@ -16754,7 +16794,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope TTS"
-      }
+      },
+      "wake": "Réveiller"
     },
     "dmThread": {
       "clientUnavailable": "Les fils de discussion des conversations privées avec des amis sont indisponibles en mode client.",
@@ -16849,6 +16890,18 @@
       "metaSource": "Source",
       "metaWorkspace": "Espace",
       "metaGoal": "Objectif"
+    },
+    "wakeWord": {
+      "label": "Mot d’éveil vocal",
+      "hint": "Par défaut : « {{phrase}} ». Laissez vide pour utiliser la valeur par défaut.",
+      "ariaLabel": "Mot d’éveil de l’ami",
+      "supportedHint": "Les noms en chinois et en anglais sont pris en charge ; les autres écritures ne le sont pas encore.",
+      "errors": {
+        "busy": "Un appel vocal est déjà en cours. Terminez-le avant de réveiller un autre ami.",
+        "noTarget": "Impossible d’ouvrir la tâche de cet ami. Rouvrez-la depuis la liste des amis.",
+        "notConfigured": "Cet ami n’a pas de modèle vocal configuré. Choisissez-en un dans les paramètres vocaux."
+      },
+      "unsupportedName": "Ce nom n’est pas encore pris en charge pour l’éveil vocal. Utilisez un nom en chinois ou en anglais."
     },
     "configSync": {
       "title": "Copier la configuration de « {{name}} »",

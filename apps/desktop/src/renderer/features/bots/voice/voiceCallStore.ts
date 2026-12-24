@@ -129,7 +129,8 @@ export function installVoiceCallHost(
 export const publishVoiceCallStatus = setStatus;
 
 export async function sendVoiceCallCommand(command: VoiceCallCommand): Promise<boolean> {
-  if (localCommands && command.type !== 'start') return localCommands(command);
+  if (localCommands && command.type !== 'start' && command.wakeEpoch === undefined)
+    return localCommands(command);
   const result = await window.electronAPI.voiceConversation.callCommand(command);
   return result.ok;
 }

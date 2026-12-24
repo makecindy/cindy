@@ -3826,7 +3826,8 @@
         "conversation": "Conversa por voz",
         "shared": "Reconhecimento e áudio partilhados",
         "dictionary": "Dicionário pessoal de voz",
-        "dictation": "Ditado por voz"
+        "dictation": "Ditado por voz",
+        "wakeWord": "Palavra de ativação de voz"
       },
       "serviceSource": {
         "label": "Serviço de voz",
@@ -4302,6 +4303,43 @@
         "secondarySpeechHint": "Usado para leitura de mensagens e amigos com síntese de voz.",
         "secondaryRealtimeTitle": "Reserva: Modelo e voz em tempo real",
         "secondaryRealtimeHint": "Usado para amigos definidos em tempo real."
+      },
+      "wakeWord": {
+        "privacy": "As palavras de ativação são reconhecidas apenas neste computador. O áudio não é enviado; quando a chamada liga, o áudio segue o serviço de voz configurado.",
+        "label": "Palavra de ativação de voz",
+        "hint": "Diga a palavra de ativação de um amigo para o abrir e iniciar uma chamada de voz em tempo real. O padrão é «hi, {name}».",
+        "ariaLabel": "Ativar palavra de ativação de voz",
+        "unsupported": "A palavra de ativação de voz não é suportada neste computador.",
+        "sensitivity": {
+          "label": "Sensibilidade",
+          "hint": "Quanto mais alta, mais fácil é ativar e mais provável reagir a sons semelhantes.",
+          "low": "Baixa",
+          "balanced": "Equilibrada",
+          "high": "Alta"
+        },
+        "continuous": {
+          "label": "Conversa contínua com repouso automático",
+          "hint": "Depois da palavra de ativação, pode continuar a conversar. Após 60 segundos de silêncio de ambos os lados, a chamada entra em repouso e a palavra de ativação continua a ser detetada localmente; conversas ao redor não são enviadas ao serviço de voz.",
+          "ariaLabel": "Alternar conversa contínua com repouso automático"
+        },
+        "status": {
+          "label": "Escuta",
+          "hint": "Enquanto aguarda uma palavra de ativação, só é executada a deteção local de palavras-chave.",
+          "listening": "A ouvir",
+          "idle": "Inativo",
+          "error": "Indisponível"
+        },
+        "errors": {
+          "unsupported": "A palavra de ativação de voz não é suportada neste computador.",
+          "modelMissing": "Falta o modelo de palavra de ativação. Reinstale a aplicação.",
+          "noHotwords": "Não há palavras de ativação utilizáveis. Verifique se os nomes dos amigos estão em chinês ou inglês.",
+          "microphone": "Microfone indisponível. Verifique a permissão e o dispositivo.",
+          "engine": "O motor de palavra de ativação não arrancou. Desligue-o e volte a ligá-lo."
+        },
+        "phrases": {
+          "label": "Amigos que podem ser ativados",
+          "hint": "{{count}} palavras de ativação ativadas."
+        }
       }
     },
     "sessionImport": {
@@ -16683,8 +16721,10 @@
         "preparing": "A preparar a voz…",
         "loading": "A carregar definições de voz…",
         "microphone": "A ligar o microfone…",
-        "muted": "Microfone desligado · Pode continuar a ouvir"
+        "muted": "Microfone desligado · Pode continuar a ouvir",
+        "sleeping": "Em repouso · diga a palavra de ativação para continuar"
       },
+      "sleepingHint": "A aguardar localmente a palavra de ativação · diga-a ou clique em Despertar",
       "errors": {
         "busy": "A voz está a ser usada por outra chamada, leitura, amostra ou ditado. Termine e tente novamente.",
         "connection": "Ligação de voz interrompida. O texto não enviado foi mantido abaixo.",
@@ -16754,7 +16794,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope TTS"
-      }
+      },
+      "wake": "Despertar"
     },
     "dmThread": {
       "clientUnavailable": "Os tópicos das conversas privadas com amigos estão indisponíveis no modo cliente.",
@@ -16849,6 +16890,18 @@
       "metaSource": "Origem",
       "metaWorkspace": "Espaço",
       "metaGoal": "Objetivo"
+    },
+    "wakeWord": {
+      "label": "Palavra de ativação de voz",
+      "hint": "O padrão é «{{phrase}}». Deixe vazio para usar o padrão.",
+      "ariaLabel": "Palavra de ativação do amigo",
+      "supportedHint": "Os nomes em chinês e inglês são suportados; outros alfabetos ainda não.",
+      "errors": {
+        "busy": "Já existe uma chamada de voz ativa. Termine-a antes de ativar outro amigo.",
+        "noTarget": "Não foi possível abrir a tarefa desse amigo. Volte a abri-la na lista de amigos.",
+        "notConfigured": "Este amigo não tem um modelo de voz configurado. Escolha um nas definições de voz."
+      },
+      "unsupportedName": "Este nome ainda não é suportado para a ativação por voz. Use um nome em chinês ou inglês."
     },
     "configSync": {
       "title": "Copiar configuração de «{{name}}»",

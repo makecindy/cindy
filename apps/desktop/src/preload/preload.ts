@@ -9,6 +9,7 @@ import type { InterruptedAwaitingAnswer } from '../shared/interruptedTurn';
 import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
 import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
+import { WAKE_WORD_CHANNELS, type WakeWordApi } from '../shared/wakeWordIpc';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { createSoftwareCompositingSubscription } from './softwareCompositing';
@@ -2010,7 +2011,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     audio: (input) => ipcRenderer.send('voice-conversation:audio', input),
     finishUtterance: (callId) => ipcRenderer.invoke('voice-conversation:finish-utterance', callId),
     setInputMuted: (callId, muted) => ipcRenderer.invoke('voice-conversation:set-input-muted', callId, muted),
-    end: (callId) => ipcRenderer.invoke('voice-conversation:end', callId),
+    setCallSleeping: (callId, sleeping, wakeEpoch) =>
+      ipcRenderer.invoke('voice-conversation:set-call-sleeping', callId, sleeping, wakeEpoch),
+    end: (callId, wakeEpoch) => ipcRenderer.invoke('voice-conversation:end', callId, wakeEpoch),
     speak: (input) => ipcRenderer.invoke('voice-conversation:speak', input),
     readSpeech: (callId, requestId) => ipcRenderer.invoke('voice-conversation:read-speech', callId, requestId),
     interrupt: (callId, position, throughResponse) => ipcRenderer.invoke('voice-conversation:interrupt', callId, position, throughResponse),
@@ -2034,6 +2037,34 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     runVoiceConductorBenchmark: (input) => ipcRenderer.invoke('voice-conversation:benchmark-run', input),
   } satisfies VoiceConversationApi,
+  wakeWord: {
+    getStatus: () => ipcRenderer.invoke(WAKE_WORD_CHANNELS.getStatus),
+    sendAudio: (pcm: ArrayBuffer, epoch: number) =>
+      ipcRenderer.send(WAKE_WORD_CHANNELS.audio, { pcm, epoch }),
+    reportCaptureError: (message: string, epoch: number) =>
+      ipcRenderer.send(WAKE_WORD_CHANNELS.captureError, { message, epoch }),
+    reportTiming: (timing) => ipcRenderer.send(WAKE_WORD_CHANNELS.timing, timing),
+    onStatus: (callback) => {
+      const listener = (_event: unknown, status: Parameters<typeof callback>[0]) => callback(status);
+      ipcRenderer.on(WAKE_WORD_CHANNELS.status, listener);
+      return () => ipcRenderer.removeListener(WAKE_WORD_CHANNELS.status, listener);
+    },
+    onCapture: (callback) => {
+      const listener = (_event: unknown, command: Parameters<typeof callback>[0]) => callback(command);
+      ipcRenderer.on(WAKE_WORD_CHANNELS.capture, listener);
+      return () => ipcRenderer.removeListener(WAKE_WORD_CHANNELS.capture, listener);
+    },
+    onDetected: (callback) => {
+      const listener = (_event: unknown, detection: Parameters<typeof callback>[0]) => callback(detection);
+      ipcRenderer.on(WAKE_WORD_CHANNELS.detected, listener);
+      return () => ipcRenderer.removeListener(WAKE_WORD_CHANNELS.detected, listener);
+    },
+    onTriggerError: (callback) => {
+      const listener = (_event: unknown, failure: Parameters<typeof callback>[0]) => callback(failure);
+      ipcRenderer.on(WAKE_WORD_CHANNELS.triggerError, listener);
+      return () => ipcRenderer.removeListener(WAKE_WORD_CHANNELS.triggerError, listener);
+    },
+  } satisfies WakeWordApi,
   voiceInput: createVoiceInputBridge(),
 
   windowBehavior: {

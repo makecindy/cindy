@@ -88,6 +88,9 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => h.boundary,
   onAppSessionInvalidated: vi.fn(() => () => {}),
 }));
+vi.mock('../../voice-input/wake-word/service.js', () => ({
+  getWakeWordService: () => ({ isWakeResumeAuthorized: (epoch: number) => epoch === 7 }),
+}));
 vi.mock('../../localDb/ipc/bots.js', () => ({
   getBotRemoteResourceSource: async () => ({ hiddenAt: null, canonicalSessionId: 'canonical' }),
 }));
@@ -898,6 +901,29 @@ it('validates microphone mute ownership and drops PCM from previous input genera
   await expect(call('set-input-muted', 'call', true)).rejects.toThrow('untrusted frame');
 });
 
+it('validates call sleep ownership, account transitions and trusted senders', async () => {
+  await start();
+  await expect(call('set-call-sleeping', 'call', 'true')).rejects.toThrow();
+  await expect(
+    h.handlers.get('voice-conversation:set-call-sleeping')!(sender(2), 'call', true),
+  ).rejects.toThrow();
+  const slept = (await call('set-call-sleeping', 'call', true)) as {
+    inputGeneration: number;
+  };
+  expect(slept.inputGeneration).toBeGreaterThan(0);
+  h.boundary = true;
+  await expect(call('set-call-sleeping', 'call', false)).rejects.toThrow();
+  h.boundary = false;
+  const woke = (await call('set-call-sleeping', 'call', false)) as {
+    inputGeneration: number;
+  };
+  expect(woke.inputGeneration).toBeGreaterThan(slept.inputGeneration);
+  h.trusted.mockImplementation(() => {
+    throw new Error('untrusted frame');
+  });
+  await expect(call('set-call-sleeping', 'call', true)).rejects.toThrow('untrusted frame');
+});
+
 it('bounds semantic exit IPC to trusted local call/final/generation references', async () => {
   await start();
   expect(await call('classify-exit', 'call', 'unknown-final', 0)).toBe(false);
@@ -1101,6 +1127,7 @@ it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation sus
   await dictation.resumeFromDictation();
 
   invoke.mockResolvedValue({ ok: true, result: { ok: true } });
+  await expect(call('set-call-sleeping', 'remote-1', true)).rejects.toThrow();
   await call('realtime-question', 'remote-1', true);
   await call('interrupt', 'remote-1', { itemId: 'seg-1', playedMs: 120 }, 1);
   await call('finish-utterance', 'remote-1');
@@ -1155,4 +1182,56 @@ it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation sus
       },
     }),
   ).rejects.toThrow('Voice conversation is unavailable');
+
+  expect(await call('call-command', { type: 'resume', sessionId: 'sess-remote', wakeEpoch: 6 })).toEqual({
+    ok: false,
+  });
+  expect(receivedCommands.at(-1)).toEqual({
+    type: 'start',
+    sessionId: 'sess-remote',
+    bot: expect.objectContaining({ name: 'Remote Task' }),
+  });
+  expect(await call('call-command', { type: 'resume', sessionId: 'sess-remote', wakeEpoch: 7 })).toEqual({
+    ok: true,
+  });
+  expect(receivedCommands.at(-1)).toEqual({ type: 'resume', sessionId: 'sess-remote', wakeEpoch: 7 });
+  expect(await call('call-command', { type: 'resume', sessionId: 'sess-remote' })).toEqual({ ok: true });
+  expect(receivedCommands.at(-1)).toEqual({ type: 'resume', sessionId: 'sess-remote' });
+
+  const hotwordStart = {
+    type: 'start',
+    sessionId: 'sess-hot',
+    bot: { id: 'buddy', name: 'Buddy' },
+  };
+  const callsBefore = receivedCommands.length;
+  expect(await call('call-command', { ...hotwordStart, wakeEpoch: 6 })).toEqual({ ok: false });
+  expect(receivedCommands).toHaveLength(callsBefore);
+  voiceCallCoordinator.publish(99, { status: null });
+  expect(await call('call-command', { ...hotwordStart, wakeEpoch: 7 })).toEqual({ ok: true });
+  expect(receivedCommands.at(-1)).toEqual({ ...hotwordStart, wakeEpoch: 7 });
+
+  const callsBeforeEnd = receivedCommands.length;
+  expect(await call('call-command', { type: 'end', sessionId: 'sess-sleeping', wakeEpoch: 6 })).toEqual({
+    ok: false,
+  });
+  expect(receivedCommands).toHaveLength(callsBeforeEnd);
+  expect(await call('call-command', { type: 'end', sessionId: 'sess-sleeping', wakeEpoch: 7 })).toEqual({
+    ok: true,
+  });
+  expect(receivedCommands.at(-1)).toEqual({ type: 'end', sessionId: 'sess-sleeping', wakeEpoch: 7 });
+
+  const hotwordCall = {
+    callId: 'call-hot',
+    sessionId: 'sess-hot',
+    botId: 'buddy',
+    mode: 'realtime' as const,
+    providerId: 'xd',
+    modelId: 'realtime',
+    voice: 'v',
+    protocol: 'openai-realtime' as const,
+  };
+  await expect(call('start', { ...hotwordCall, wakeEpoch: 6 })).rejects.toThrow('VOICE_WAKE_REVOKED');
+  await expect(call('set-call-sleeping', 'call-hot', false, 6)).rejects.toThrow('VOICE_WAKE_REVOKED');
+
+  await expect(call('end', 'call-sleeping', 6)).rejects.toThrow('VOICE_WAKE_REVOKED');
 });

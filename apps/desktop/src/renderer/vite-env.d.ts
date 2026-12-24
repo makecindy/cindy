@@ -2096,6 +2096,7 @@ interface ElectronAPI {
   };
   pluginAuthor: import('../shared/pluginAuthor').PluginAuthorRendererApi;
   voiceConversation: import('../shared/voiceConversation').VoiceConversationApi;
+  wakeWord: import('../shared/wakeWordIpc').WakeWordApi;
   voiceInput: {
     supportsGlobalShortcut?: boolean;
     prewarm: (payload?: {

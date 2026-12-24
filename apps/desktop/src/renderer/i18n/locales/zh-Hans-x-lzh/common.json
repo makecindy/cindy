@@ -3740,7 +3740,8 @@
         "conversation": "语音对谈",
         "shared": "共参辨识与音频",
         "dictionary": "私家语音词典",
-        "dictation": "语音听写"
+        "dictation": "语音听写",
+        "wakeWord": "语音唤醒"
       },
       "serviceSource": {
         "label": "语音服务",
@@ -4216,6 +4217,43 @@
         "secondarySpeechHint": "供讯息朗读及别择语音合成之同伴用。",
         "secondaryRealtimeTitle": "备用：实时语音模型与音色",
         "secondaryRealtimeHint": "供别择实时语音之同伴用。"
+      },
+      "wakeWord": {
+        "privacy": "唤醒词唯于此机辨识，音频不上传；接通后，音频从所设语音服务。",
+        "label": "语音唤醒",
+        "hint": "言同伴之热词，即开该同伴并起实时语音。默认热词为「hi，同伴名」。",
+        "ariaLabel": "切换语音唤醒",
+        "unsupported": "此机暂不支持语音唤醒。",
+        "sensitivity": {
+          "label": "灵敏度",
+          "hint": "愈高愈易唤醒，亦更易为相似之音误触。",
+          "low": "低（少误触）",
+          "balanced": "标准",
+          "high": "高（更灵敏）"
+        },
+        "continuous": {
+          "label": "连续对话，闲置自动休眠",
+          "hint": "唤醒后可以连续对话；双方安静 60 秒后自动休眠，本地继续监听热词，普通闲聊不会送给语音服务。",
+          "ariaLabel": "切换连续对话，闲置自动休眠"
+        },
+        "status": {
+          "label": "监听状态",
+          "hint": "待热词时唯作本机关键词检测。",
+          "listening": "方监听",
+          "idle": "未监听",
+          "error": "不可用"
+        },
+        "errors": {
+          "unsupported": "此机暂不支持语音唤醒。",
+          "modelMissing": "唤醒模型缺失，请重装应用。",
+          "noHotwords": "无可用的唤醒词，请察同伴之名是否为中文或英文。",
+          "microphone": "麦克风不可用，请察权限与设备。",
+          "engine": "唤醒引擎未启，请重开之。"
+        },
+        "phrases": {
+          "label": "可唤醒之同伴",
+          "hint": "已启 {{count}} 个热词。"
+        }
       }
     },
     "sessionImport": {
@@ -16464,8 +16502,10 @@
         "preparing": "方备语音…",
         "loading": "方读语音规制…",
         "microphone": "方启麦克风…",
-        "muted": "麦克风已阖 · 仍可聆听"
+        "muted": "麦克风已阖 · 仍可聆听",
+        "sleeping": "已休眠 · 说出唤醒词继续"
       },
+      "sleepingHint": "已回到本地等待唤醒 · 说热词或点击「唤醒」继续",
       "errors": {
         "busy": "语音正为他处通话、朗读、试听或听写所占，请毕之再试。",
         "connection": "语音连接中断，未遣之文已留。",
@@ -16535,7 +16575,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope 语音合成"
-      }
+      },
+      "wake": "唤醒"
     },
     "dmThread": {
       "clientUnavailable": "客端之下，同伴私谈话题不可用。",
@@ -16616,6 +16657,18 @@
       "metaSource": "所出",
       "metaWorkspace": "治所",
       "metaGoal": "所期"
+    },
+    "wakeWord": {
+      "label": "语音唤醒词",
+      "hint": "默认是「{{phrase}}」。留空即用默认热词。",
+      "ariaLabel": "同伴语音唤醒词",
+      "supportedHint": "支持中文与英文名字；他语之名暂不支持。",
+      "errors": {
+        "busy": "已有语音通话进行中，先毕之，再唤醒他同伴。",
+        "noTarget": "未得该同伴之差事，请自同伴列表重开。",
+        "notConfigured": "此同伴未配语音模型，请先于语音设置择之。"
+      },
+      "unsupportedName": "此名暂不支持语音唤醒，请改用中文或英文名。"
     },
     "configSync": {
       "title": "录「{{name}}」之置",

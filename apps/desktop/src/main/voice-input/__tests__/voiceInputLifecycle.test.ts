@@ -94,6 +94,10 @@ vi.mock('../VoiceInputModelSelection.js', () => ({
 vi.mock('../VoiceInputDataStore.js', () => ({ registerVoiceInputDataStoreIpc: vi.fn(),
   voiceInputDataStore: { getSettings: () => ({ speakerFilterEnabled: false, offlineAsrEnabled: m.offlineEnabled }), updateSettings: vi.fn(), onSettingsUpdated: (callback: typeof m.settingsUpdated) => { m.settingsUpdated = callback; } } }));
 vi.mock('../speaker/index.js', () => ({ registerVoiceSpeakerFilterIpc: vi.fn(), getSpeakerFilterService: () => ({ createGate: () => undefined }) }));
+vi.mock('../wake-word/index.js', () => ({
+  registerWakeWordIpc: vi.fn(),
+  getWakeWordService: () => ({ setPaused: vi.fn(), applySettings: vi.fn() }),
+}));
 vi.mock('../local-asr/index.js', () => ({
   registerVoiceLocalAsrIpc: vi.fn(),
   getLocalAsrService: () => ({

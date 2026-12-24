@@ -3740,7 +3740,8 @@
         "conversation": "語音對談",
         "shared": "共參辨識與音訊",
         "dictionary": "私家語音詞典",
-        "dictation": "語音聽寫"
+        "dictation": "語音聽寫",
+        "wakeWord": "語音喚醒"
       },
       "serviceSource": {
         "label": "語音服務",
@@ -4216,6 +4217,43 @@
         "secondarySpeechHint": "供訊息朗讀及別擇語音合成之同伴用。",
         "secondaryRealtimeTitle": "備用：即時語音模型與音色",
         "secondaryRealtimeHint": "供別擇即時語音之同伴用。"
+      },
+      "wakeWord": {
+        "privacy": "喚醒詞唯於此機辨識，音訊不上傳；接通後，音訊從所設語音服務。",
+        "label": "語音喚醒",
+        "hint": "言同伴之熱詞，即開該同伴並起即時語音。預設熱詞為「hi，同伴名」。",
+        "ariaLabel": "切換語音喚醒",
+        "unsupported": "此機暫不支援語音喚醒。",
+        "sensitivity": {
+          "label": "靈敏度",
+          "hint": "愈高愈易喚醒，亦更易為相似之音誤觸。",
+          "low": "低（少誤觸）",
+          "balanced": "標準",
+          "high": "高（更靈敏）"
+        },
+        "continuous": {
+          "label": "連續對話，閒置自動休眠",
+          "hint": "喚醒後可以連續對話；雙方安靜 60 秒後自動休眠，本機繼續監聽熱詞，一般閒聊不會送給語音服務。",
+          "ariaLabel": "切換連續對話，閒置自動休眠"
+        },
+        "status": {
+          "label": "監聽狀態",
+          "hint": "待熱詞時唯作本機關鍵詞檢測。",
+          "listening": "方監聽",
+          "idle": "未監聽",
+          "error": "不可用"
+        },
+        "errors": {
+          "unsupported": "此機暫不支援語音喚醒。",
+          "modelMissing": "喚醒模型缺失，請重裝應用。",
+          "noHotwords": "無可用的喚醒詞，請察同伴之名是否為中文或英文。",
+          "microphone": "麥克風不可用，請察權限與裝置。",
+          "engine": "喚醒引擎未啟，請重開之。"
+        },
+        "phrases": {
+          "label": "可喚醒之同伴",
+          "hint": "已啟 {{count}} 個熱詞。"
+        }
       }
     },
     "sessionImport": {
@@ -16464,8 +16502,10 @@
         "preparing": "方備語音…",
         "loading": "方讀語音規制…",
         "microphone": "方啟麥克風…",
-        "muted": "麥克風已闔 · 仍可聆聽"
+        "muted": "麥克風已闔 · 仍可聆聽",
+        "sleeping": "已休眠 · 說出喚醒詞繼續"
       },
+      "sleepingHint": "已回到本機等待喚醒 · 說熱詞或點擊「喚醒」繼續",
       "errors": {
         "busy": "語音正為他處通話、朗讀、試聽或聽寫所占，請畢之再試。",
         "connection": "語音連線中斷，未遣之文已留。",
@@ -16535,7 +16575,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope 語音合成"
-      }
+      },
+      "wake": "喚醒"
     },
     "dmThread": {
       "clientUnavailable": "客端之下，同伴私談話題不可用。",
@@ -16616,6 +16657,18 @@
       "metaSource": "所出",
       "metaWorkspace": "治所",
       "metaGoal": "所期"
+    },
+    "wakeWord": {
+      "label": "語音喚醒詞",
+      "hint": "預設是「{{phrase}}」。留空即用預設熱詞。",
+      "ariaLabel": "同伴語音喚醒詞",
+      "supportedHint": "支援中文與英文名字；他語之名暫不支援。",
+      "errors": {
+        "busy": "已有語音通話進行中，先畢之，再喚醒他同伴。",
+        "noTarget": "未得該同伴之差事，請自同伴列表重開。",
+        "notConfigured": "此同伴未配語音模型，請先於語音設定擇之。"
+      },
+      "unsupportedName": "此名暫不支援語音喚醒，請改用中文或英文名。"
     },
     "configSync": {
       "title": "錄「{{name}}」之置",

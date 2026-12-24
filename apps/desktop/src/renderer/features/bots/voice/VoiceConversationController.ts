@@ -25,6 +25,7 @@ import type { VoiceQuestionTarget } from '@/components/new-chat/voiceQuestionSel
 
 const log = createLogger('voice-conversation');
 const IDLE_EXIT_DELAY_MS = 60_000;
+const IDLE_SLEEP_DELAY_MS = 60_000;
 const IDLE_COUNTDOWN_MS = 10_000;
 const FAREWELL_COUNTDOWN_MS = 3_000;
 const MIC_RECOVERY_MAX_ATTEMPTS = 2;
@@ -96,6 +97,7 @@ export class VoiceConversationController {
   private get streamManaged(): boolean { return this.realtime || Boolean(this.deps.remoteDeviceId); }
   private blocked = false;
   private suspendedForDictation = false;
+  private sleeping = false;
   private enabled = false;
   private tracker = new VoiceReplyTracker();
   private pendingInput: string | null = null;
@@ -148,6 +150,7 @@ export class VoiceConversationController {
       remoteDeviceId?: string;
       locale?: string;
       isTaskBusy(): boolean;
+      isContinuousMode?(): boolean;
       isQuestionPending?(): boolean;
       getQuestionTarget?(): VoiceQuestionTarget | null;
       onAutoEnd(): void;
@@ -213,7 +216,7 @@ export class VoiceConversationController {
     const pending = this.pendingLevel;
     this.pendingLevel = null;
     if (!pending || pending.epoch !== this.levelEpoch) return;
-    if (!this.enabled || !this.callId || this.blocked || this.suspendedForDictation) return;
+    if (!this.enabled || !this.callId || this.blocked || this.suspendedForDictation || this.sleeping) return;
     if (
       pending.source === 'mic' &&
       (this.state.muted ||
@@ -273,8 +276,11 @@ export class VoiceConversationController {
       this.enabled &&
       !!this.callId &&
       !this.blocked &&
+      !this.sleeping &&
       !this.suspendedForDictation &&
       !this.realtimeReconnecting &&
+      !this.micRecovering &&
+      !this.resumingInput &&
       !this.deps.isQuestionPending?.() &&
       this.state.phase === 'listening' &&
       !this.state.microphonePending &&
@@ -288,18 +294,36 @@ export class VoiceConversationController {
       !this.playback &&
       !this.replyPhase &&
       !this.deferringSpeech &&
+      !this.realtimeThinking &&
+      !this.realtimeItem &&
+      !this.realtimeQueue.length &&
       !this.deps.isTaskBusy()
     );
   }
 
+  private isContinuousMode(): boolean {
+    return this.deps.isContinuousMode?.() === true;
+  }
+
   refreshActivity(): void {
     if (this.hasIntentCountdown()) return;
+    if (this.isContinuousMode() && this.state.exitCountdown?.reason === 'idle') {
+      this.clearExitTimer();
+      this.idleSince = null;
+      this.patch({ exitCountdown: null });
+    }
     if (!this.isIdle()) {
       this.cancelCountdown('activity');
       return;
     }
     this.idleSince ??= Date.now();
     if (this.exitTimer || this.state.exitCountdown) return;
+    if (this.isContinuousMode()) {
+      const remaining = IDLE_SLEEP_DELAY_MS - (Date.now() - this.idleSince);
+      if (remaining <= 0) void this.enterSleep();
+      else this.scheduleExitCheck(remaining, () => this.refreshActivity());
+      return;
+    }
     const remaining = IDLE_EXIT_DELAY_MS - (Date.now() - this.idleSince);
     if (remaining <= 0) this.beginCountdown('idle', IDLE_COUNTDOWN_MS);
     else this.scheduleExitCheck(remaining, () => this.refreshActivity());
@@ -344,6 +368,10 @@ export class VoiceConversationController {
   private tickCountdown(): void {
     const countdown = this.state.exitCountdown;
     if (!countdown) return;
+    if (countdown.reason === 'idle' && this.isContinuousMode()) {
+      this.cancelCountdown('activity');
+      return;
+    }
     if (countdown.reason === 'idle' && !this.isIdle()) {
       this.refreshActivity();
       return;
@@ -429,16 +457,129 @@ export class VoiceConversationController {
     this.deps.onAutoEnd();
   }
 
+  private async enterSleep(): Promise<void> {
+    if (!this.enabled || !this.callId || this.blocked || this.sleeping || !this.isIdle()) return;
+    const callId = this.callId;
+    const epoch = this.epoch;
+    this.clearExitTimer();
+    this.idleSince = null;
+    this.exitAfterSend = null;
+    ++this.semanticVersion;
+    this.sleeping = true;
+    this.clearEntryCueGuard();
+    this.cancelMicRecovery?.();
+    this.micRecovering = false;
+    this.pendingInput = null;
+    this.tracker.interrupt();
+    if (this.playback) {
+      this.playback.cancel();
+      this.playback = null;
+    }
+    this.realtimeItem = null;
+    this.realtimeQueue = [];
+    this.realtimeThinking = false;
+    this.realtimeReconnecting = false;
+    this.replyComplete = false;
+    this.deferringSpeech = false;
+    this.speechCandidate = false;
+    this.replyPhase = null;
+    this.queued = [];
+    this.latestUtterance = null;
+    this.capturedQuestion = undefined;
+    ++this.captureVersion;
+    ++this.speechEpoch;
+    this.player?.cancel();
+    this.player?.pause();
+    const mic = this.microphone;
+    this.microphone = null;
+    void mic?.stop().catch(() => undefined);
+    this.clearSpeakerFiltered();
+    this.resetLevel();
+    this.patch({
+      phase: 'sleeping',
+      transcript: '',
+      unsent: '',
+      questionDraft: '',
+      level: 0,
+      muted: false,
+      microphonePending: false,
+      microphoneError: false,
+      exitCountdown: null,
+      reconnecting: null,
+    });
+    log.info('voice mode entered idle sleep', { callId });
+    try {
+      await this.deps.api.setCallSleeping(callId, true);
+    } catch {
+      if (this.enabled && epoch === this.epoch && this.callId === callId && this.sleeping)
+        this.fail('connection');
+    }
+  }
+
+  wake(wakeEpoch?: number): void {
+    if (!this.enabled || !this.callId || !this.sleeping || this.blocked || this.suspendedForDictation)
+      return;
+    const callId = this.callId;
+    const epoch = this.epoch;
+    const current = () =>
+      this.enabled && epoch === this.epoch && this.callId === callId && !this.blocked;
+    this.sleeping = false;
+    this.patch({ error: null, reconnecting: null });
+    void (async () => {
+      try {
+        const result =
+          wakeEpoch === undefined
+            ? await this.deps.api.setCallSleeping(callId, false)
+            : await this.deps.api.setCallSleeping(callId, false, wakeEpoch);
+        if (!current() || this.sleeping) return;
+        this.patch({ phase: 'microphone' });
+        this.inputGeneration = result.inputGeneration;
+        this.questionPending = this.deps.isQuestionPending?.() ?? false;
+        const sync = this.deps.api.setRealtimeQuestion?.(callId, this.questionPending);
+        if (sync) await sync.catch(() => undefined);
+        if (!current() || this.sleeping) return;
+        if (!this.state.muted) {
+          const capturing = this.openMicrophone(epoch);
+          this.pendingCapture = capturing.catch(() => undefined);
+          try {
+            await capturing;
+          } catch {
+            if (current() && !this.sleeping) this.fail('microphone');
+            return;
+          }
+        }
+        if (!current() || this.sleeping) return;
+        this.resumeReply();
+        this.setReplyPhase(null);
+        this.updateMessages(this.latestMessages);
+        log.info('voice mode woke from idle sleep', { callId });
+      } catch (error) {
+        if (!current() || this.sleeping) return;
+        if (extractIpcError(error)?.code === 'VOICE_WAKE_REVOKED') {
+          this.sleeping = true;
+          this.patch({ phase: 'sleeping' });
+          return;
+        }
+        const code = extractIpcError(error)?.code;
+        if (code === 'VOICE_MODEL_UNAVAILABLE') this.fail('modelUnavailable');
+        else if (code === 'VOICE_UNSUPPORTED_HOST') this.fail('unsupportedHost');
+        else this.fail('connection');
+      }
+    })();
+  }
+
   async start(
     selection: VoiceCallSelection,
     sentencePlayback = this.sentencePlayback,
     openingGreeting = this.openingGreeting,
+    wakeEpoch?: number,
   ): Promise<void> {
     return this.startSession({
       remote: false,
       selection,
       sentencePlayback,
       openingGreeting,
+      wakeEpoch,
     });
   }
 
@@ -455,6 +596,7 @@ export class VoiceConversationController {
           selection: VoiceCallSelection;
           sentencePlayback: boolean;
           openingGreeting: boolean;
+              wakeEpoch?: number;
         },
   ): Promise<void> {
     if (this.blocked || this.callId || this.state.phase === 'connecting') return;
@@ -466,6 +608,7 @@ export class VoiceConversationController {
     this.sentencePlayback = config.remote ? true : config.sentencePlayback;
     this.openingGreeting = config.remote ? false : config.openingGreeting;
     this.enabled = true;
+    this.sleeping = false;
     const epoch = ++this.epoch;
     this.inputGeneration = 0;
     this.micRecovering = false;
@@ -491,6 +634,13 @@ export class VoiceConversationController {
       if (!current()) return;
       this.unsubscribe = this.deps.api.onEvent(({ callId, inputGeneration = 0, event }) => {
         if (!current() || callId !== this.callId) return;
+        if (
+          this.sleeping &&
+          event.type !== 'call-record' &&
+          event.type !== 'ended' &&
+          event.type !== 'dictation-suspended'
+        )
+          return;
         if (event.type === 'call-record') {
           this.receiveCallRecord(event.record);
           return;
@@ -738,6 +888,7 @@ export class VoiceConversationController {
             callId: this.callId,
             ...(this.deps.botId ? { botId: this.deps.botId } : {}),
             sessionId: this.deps.sessionId,
+            ...(config.remote ? {} : config.wakeEpoch !== undefined ? { wakeEpoch: config.wakeEpoch } : {}),
           });
       this.pendingStart = opening
         .then(async (result) => {
@@ -781,6 +932,11 @@ export class VoiceConversationController {
     } catch (error) {
       if (current()) {
         const code = extractIpcError(error)?.code;
+        if (code === 'VOICE_WAKE_REVOKED') {
+          this.end('user');
+          this.deps.onAutoEnd();
+          return;
+        }
         if (code === 'VOICE_MODEL_UNAVAILABLE' && localCompanionSpeech) {
           this.fail('companionSpeechUnsupported');
           return;
@@ -812,7 +968,8 @@ export class VoiceConversationController {
       epoch === this.epoch &&
       version === this.captureVersion &&
       !this.blocked &&
-      !this.suspendedForDictation;
+      !this.suspendedForDictation &&
+      !this.sleeping;
     let firstFrame = true;
     let started = false;
     let interrupted = false;
@@ -994,6 +1151,7 @@ export class VoiceConversationController {
       epoch === this.epoch &&
       !!this.callId &&
       !this.blocked &&
+      !this.sleeping &&
       !this.suspendedForDictation &&
       !this.state.muted;
     if (!isStillLive()) return;
@@ -1050,6 +1208,7 @@ export class VoiceConversationController {
   }
 
   private setReplyPhase(phase: typeof this.replyPhase): void {
+    if (this.sleeping) return;
     this.replyPhase = phase;
     this.resetLevel();
     this.patch({
@@ -1078,7 +1237,7 @@ export class VoiceConversationController {
   }
 
   private resumeReply(): void {
-    if (this.suspendedForDictation || this.deps.isQuestionPending?.()) return;
+    if (this.sleeping || this.suspendedForDictation || this.deps.isQuestionPending?.()) return;
     this.player?.resume();
     this.playback?.resume();
     this.reconcileCallPlayback();
@@ -1088,6 +1247,7 @@ export class VoiceConversationController {
     const pending = this.deps.isQuestionPending?.() ?? false;
     if (pending === this.questionPending) return;
     this.questionPending = pending;
+    if (this.sleeping) return;
     if (this.streamManaged && this.callId) {
       if (pending) this.interrupt();
       const epoch = this.epoch;
@@ -1114,6 +1274,7 @@ export class VoiceConversationController {
     throughResponse?: number,
     notifyHost = true,
   ): void {
+    if (this.sleeping) return;
     if (reason === 'user_stop') this.cancelCountdown('control');
     log.info('reply interrupted', {
       callId: this.callId,
@@ -1157,8 +1318,9 @@ export class VoiceConversationController {
     epoch: number,
     preserveCurrentSpeech = false,
   ): Promise<boolean> {
+    if (this.sleeping) return false;
     const captureVersion = this.captureVersion;
-    const current = () => this.enabled && epoch === this.epoch && !this.blocked;
+    const current = () => this.enabled && epoch === this.epoch && !this.blocked && !this.sleeping;
     const canEnqueue = () => current() && captureVersion === this.captureVersion && !this.deps.isQuestionPending?.();
     if (!current()) return false;
     const candidate = this.speechCandidate;
@@ -1245,6 +1407,7 @@ export class VoiceConversationController {
       this.epoch === epoch &&
       this.callId === callId &&
       !this.blocked &&
+      !this.sleeping &&
       !this.deps.isQuestionPending?.() &&
       captureVersion === this.captureVersion &&
       semanticVersion === this.semanticVersion &&
@@ -1322,7 +1485,7 @@ export class VoiceConversationController {
     this.latestMessages = messages;
     this.latestTaskFailure = failure;
     this.refreshActivity();
-    if (!this.enabled || !this.callId || this.blocked || !this.pendingInput) return;
+    if (!this.enabled || !this.callId || this.blocked || this.sleeping || !this.pendingInput) return;
     if (failure?.clientId === this.pendingInput && !this.replyComplete) {
       const speechCandidate = this.speechCandidate;
       this.interrupt(failure.reason === 'error' ? 'task_error' : 'task_cancelled');
@@ -1379,7 +1542,7 @@ export class VoiceConversationController {
   private receiveCallRecord(record: import('@cindy/maker-core').VoiceCallRecord): void {
     const previous = this.state.callRecord;
     this.patch({ callRecord: record });
-    if (this.streamManaged) return;
+    if (this.streamManaged || this.sleeping) return;
     const failed = record.turns.filter(turn => turn.role === 'user' && turn.failed
       && !previous?.turns.some(old => old.id === turn.id && old.failed));
     if (failed.length) {
@@ -1392,7 +1555,7 @@ export class VoiceConversationController {
   private reconcileCallPlayback(): void {
     if (this.streamManaged) return;
     const record = this.state.callRecord;
-    if (!record || !this.enabled || !this.callId) return;
+    if (!record || !this.enabled || !this.callId || this.sleeping) return;
     if (record.handoffs.some(task => task.inputId === this.pendingInput
       && (task.state === 'accepted' || task.state === 'completed'))) {
       this.pendingInput = null;
@@ -1461,7 +1624,11 @@ export class VoiceConversationController {
     if (!callId || !player) return null;
     const bestEffort = options?.bestEffort === true;
     const current = () =>
-      epoch === this.epoch && speechEpoch === this.speechEpoch && this.enabled && !this.blocked;
+      epoch === this.epoch &&
+      speechEpoch === this.speechEpoch &&
+      this.enabled &&
+      !this.blocked &&
+      !this.sleeping;
     return new SpeechPlaybackQueue({
       api: this.deps.api,
       callId,
@@ -1529,6 +1696,7 @@ export class VoiceConversationController {
   }
 
   finishUtterance(): void {
+    if (this.sleeping) return;
     this.cancelCountdown('control');
     const epoch = this.epoch;
     if (this.callId && !this.state.muted && !this.state.microphonePending)
@@ -1569,6 +1737,11 @@ export class VoiceConversationController {
     inputGeneration: number,
   ): void {
     if (!this.enabled || epoch !== this.epoch || !this.callId || this.blocked) return;
+    if (this.sleeping) {
+      this.suspendedForDictation = suspended;
+      this.inputGeneration = inputGeneration;
+      return;
+    }
     if (suspended) {
       if (this.suspendedForDictation) return;
       this.suspendedForDictation = true;
@@ -1619,6 +1792,7 @@ export class VoiceConversationController {
   }
 
   toggleMute(): Promise<void> {
+    if (this.sleeping) return Promise.resolve();
     if (
       !this.callId ||
       this.state.microphonePending ||
@@ -1729,7 +1903,7 @@ export class VoiceConversationController {
   }
 
   retryUnsent(): void {
-    if (!this.callId || this.blocked) return;
+    if (!this.callId || this.blocked || this.sleeping) return;
     if (this.state.questionDraft) {
       const text = this.state.questionDraft;
       const target = this.retainedQuestion;
@@ -1782,6 +1956,7 @@ export class VoiceConversationController {
     this.clearEntryCueGuard();
     this.resetLevel();
     this.suspendedForDictation = false;
+    this.sleeping = false;
     this.remoteMode = null;
     this.remoteSubmitRetainedText = false;
     this.realtimeInputs.clear();

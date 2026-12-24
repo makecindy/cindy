@@ -3826,7 +3826,8 @@
         "conversation": "Conversación por voz",
         "shared": "Reconocimiento y audio compartidos",
         "dictionary": "Diccionario de voz personal",
-        "dictation": "Dictado por voz"
+        "dictation": "Dictado por voz",
+        "wakeWord": "Palabra de activación de voz"
       },
       "serviceSource": {
         "label": "Servicio de voz",
@@ -4302,6 +4303,43 @@
         "secondarySpeechHint": "Usado para lectura de mensajes y amigos con síntesis de voz.",
         "secondaryRealtimeTitle": "Respaldo: Modelo y voz en tiempo real",
         "secondaryRealtimeHint": "Usado para amigos configurados en tiempo real."
+      },
+      "wakeWord": {
+        "privacy": "Las palabras de activación se reconocen solo en este equipo. El audio no se sube; una vez conectada la llamada, el audio sigue tu servicio de voz configurado.",
+        "label": "Palabra de activación de voz",
+        "hint": "Di la palabra de activación de un amigo para abrirlo e iniciar una llamada de voz en tiempo real. La predeterminada es “hi, {name}”.",
+        "ariaLabel": "Activar la palabra de activación de voz",
+        "unsupported": "La palabra de activación de voz no es compatible con este equipo.",
+        "sensitivity": {
+          "label": "Sensibilidad",
+          "hint": "Cuanto más alta, más fácil será activarla y más probable que reaccione a sonidos similares.",
+          "low": "Baja",
+          "balanced": "Equilibrada",
+          "high": "Alta"
+        },
+        "continuous": {
+          "label": "Conversación continua con reposo automático",
+          "hint": "Tras la palabra de activación puedes seguir hablando. Cuando ambos lados guardan silencio durante 60 segundos, la llamada entra en reposo y la palabra de activación se sigue detectando en este equipo; las conversaciones cercanas no se envían al servicio de voz.",
+          "ariaLabel": "Activar conversación continua con reposo automático"
+        },
+        "status": {
+          "label": "Escucha",
+          "hint": "Mientras espera una palabra de activación, solo se ejecuta la detección local de palabras clave.",
+          "listening": "Escuchando",
+          "idle": "Inactivo",
+          "error": "No disponible"
+        },
+        "errors": {
+          "unsupported": "La palabra de activación de voz no es compatible con este equipo.",
+          "modelMissing": "Falta el modelo de palabra de activación. Vuelve a instalar la aplicación.",
+          "noHotwords": "No hay palabras de activación utilizables. Comprueba que los nombres de los amigos estén en chino o inglés.",
+          "microphone": "Micrófono no disponible. Comprueba el permiso y el dispositivo.",
+          "engine": "El motor de palabras de activación no se pudo iniciar. Desactívalo y vuelve a activarlo."
+        },
+        "phrases": {
+          "label": "Amigos que se pueden activar",
+          "hint": "{{count}} palabras de activación habilitadas."
+        }
       }
     },
     "sessionImport": {
@@ -16683,8 +16721,10 @@
         "preparing": "Preparando voz…",
         "loading": "Cargando configuración de voz…",
         "microphone": "Activando el micrófono…",
-        "muted": "Micrófono desactivado · Puedes seguir escuchando"
+        "muted": "Micrófono desactivado · Puedes seguir escuchando",
+        "sleeping": "En reposo · di la palabra de activación para continuar"
       },
+      "sleepingHint": "Esperando en local la palabra de activación · dila o pulsa Activar",
       "errors": {
         "busy": "La voz está en uso por otra llamada, lectura, muestra o dictado. Termínalo e inténtalo de nuevo.",
         "connection": "Se interrumpió la conexión de voz. Tu texto sin enviar se conserva abajo.",
@@ -16754,7 +16794,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope TTS"
-      }
+      },
+      "wake": "Activar"
     },
     "dmThread": {
       "clientUnavailable": "Los hilos de los chats privados con amigos no están disponibles en el modo cliente.",
@@ -16849,6 +16890,18 @@
       "metaSource": "Origen",
       "metaWorkspace": "Espacio",
       "metaGoal": "Objetivo"
+    },
+    "wakeWord": {
+      "label": "Palabra de activación de voz",
+      "hint": "La predeterminada es “{{phrase}}”. Déjalo vacío para usar la predeterminada.",
+      "ariaLabel": "Palabra de activación del amigo",
+      "supportedHint": "Se admiten nombres en chino e inglés; otros alfabetos aún no.",
+      "errors": {
+        "busy": "Ya hay una llamada de voz activa. Termínala antes de activar a otro amigo.",
+        "noTarget": "No se pudo abrir la tarea de ese amigo. Vuelve a abrirla desde la lista de amigos.",
+        "notConfigured": "Este amigo no tiene un modelo de voz configurado. Elige uno en la configuración de voz."
+      },
+      "unsupportedName": "Este nombre aún no es compatible con la activación por voz. Usa un nombre en chino o inglés."
     },
     "configSync": {
       "title": "Copiar configuración de «{{name}}»",

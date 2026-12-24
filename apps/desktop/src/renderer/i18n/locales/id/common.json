@@ -3775,7 +3775,8 @@
         "conversation": "Percakapan suara",
         "shared": "Pengenalan suara dan audio bersama",
         "dictionary": "Kamus suara pribadi",
-        "dictation": "Dikte suara"
+        "dictation": "Dikte suara",
+        "wakeWord": "Kata pemicu suara"
       },
       "serviceSource": {
         "label": "Layanan suara",
@@ -4251,6 +4252,43 @@
         "secondarySpeechHint": "Digunakan untuk pembacaan pesan dan rekan yang memilih sintesis suara.",
         "secondaryRealtimeTitle": "Cadangan: model dan suara waktu nyata",
         "secondaryRealtimeHint": "Digunakan untuk rekan yang memilih suara waktu nyata."
+      },
+      "wakeWord": {
+        "privacy": "Kata pemicu hanya dikenali di komputer ini. Audio tidak diunggah; setelah panggilan tersambung, audio mengikuti layanan suara yang Anda konfigurasi.",
+        "label": "Kata pemicu suara",
+        "hint": "Ucapkan kata pemicu rekan untuk membukanya dan memulai panggilan suara real-time. Bawaannya adalah “hi, {name}”.",
+        "ariaLabel": "Alihkan kata pemicu suara",
+        "unsupported": "Kata pemicu suara tidak didukung di komputer ini.",
+        "sensitivity": {
+          "label": "Sensitivitas",
+          "hint": "Semakin tinggi, semakin mudah dibangunkan dan semakin mungkin bereaksi pada suara serupa.",
+          "low": "Rendah",
+          "balanced": "Seimbang",
+          "high": "Tinggi"
+        },
+        "continuous": {
+          "label": "Obrolan berkelanjutan dengan tidur otomatis saat menganggur",
+          "hint": "Setelah kata pemicu, kamu bisa terus berbicara. Setelah 60 detik hening dari kedua pihak, panggilan tidur dan kata pemicu tetap didengarkan di komputer ini; obrolan di sekitar tidak dikirim ke layanan suara.",
+          "ariaLabel": "Aktifkan obrolan berkelanjutan dengan tidur otomatis saat menganggur"
+        },
+        "status": {
+          "label": "Pendengar",
+          "hint": "Hanya deteksi kata kunci lokal yang berjalan saat menunggu kata pemicu.",
+          "listening": "Mendengarkan",
+          "idle": "Menganggur",
+          "error": "Tidak tersedia"
+        },
+        "errors": {
+          "unsupported": "Kata pemicu suara tidak didukung di komputer ini.",
+          "modelMissing": "Model kata pemicu hilang. Pasang ulang aplikasi.",
+          "noHotwords": "Tidak ada kata pemicu yang dapat dipakai. Periksa apakah nama rekan menggunakan bahasa Mandarin atau Inggris.",
+          "microphone": "Mikrofon tidak tersedia. Periksa izin dan perangkat.",
+          "engine": "Mesin kata pemicu gagal dimulai. Matikan lalu nyalakan lagi."
+        },
+        "phrases": {
+          "label": "Rekan yang dapat dibangunkan",
+          "hint": "{{count}} kata pemicu aktif."
+        }
       }
     },
     "sessionImport": {
@@ -16518,8 +16556,10 @@
         "preparing": "Menyiapkan suara…",
         "loading": "Memuat pengaturan suara…",
         "microphone": "Menyalakan mikrofon…",
-        "muted": "Mikrofon nonaktif · kamu tetap bisa mendengarkan"
+        "muted": "Mikrofon nonaktif · kamu tetap bisa mendengarkan",
+        "sleeping": "Tidur · ucapkan kata pemicu untuk melanjutkan"
       },
+      "sleepingHint": "Menunggu kata pemicu secara lokal · ucapkan atau klik Bangunkan",
       "errors": {
         "busy": "Suara sedang dipakai panggilan, pembacaan, pratinjau, atau dikte lain. Akhiri dulu lalu coba lagi.",
         "connection": "Koneksi suara terputus. Teks yang belum terkirim tetap disimpan.",
@@ -16589,7 +16629,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope TTS"
-      }
+      },
+      "wake": "Bangunkan"
     },
     "dmThread": {
       "clientUnavailable": "Topik dalam chat pribadi dengan rekan tidak tersedia dalam mode klien.",
@@ -16677,6 +16718,18 @@
       "metaWorkspace": "Ruang kerja",
       "metaGoal": "Tujuan",
       "summaryDone_one": "{{count}} selesai"
+    },
+    "wakeWord": {
+      "label": "Kata pemicu suara",
+      "hint": "Bawaannya adalah “{{phrase}}”. Biarkan kosong untuk memakai bawaan.",
+      "ariaLabel": "Kata pemicu rekan",
+      "supportedHint": "Nama berbahasa Mandarin dan Inggris didukung; aksara lain belum didukung.",
+      "errors": {
+        "busy": "Panggilan suara sedang aktif. Akhiri dulu sebelum membangunkan rekan lain.",
+        "noTarget": "Tidak dapat membuka tugas rekan tersebut. Buka lagi dari daftar rekan.",
+        "notConfigured": "Rekan ini belum memiliki model suara. Pilih salah satu di pengaturan suara."
+      },
+      "unsupportedName": "Nama ini belum didukung untuk pemicu suara. Gunakan nama berbahasa Mandarin atau Inggris."
     },
     "configSync": {
       "title": "Salin Konfigurasi “{{name}}”",

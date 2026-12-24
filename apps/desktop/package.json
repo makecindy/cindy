@@ -189,6 +189,7 @@
     "node-pty": "^1.0.0",
     "pdfjs-dist": "^6.2.108",
     "picomatch": "^4.0.5",
+    "pinyin-pro": "3.29.5",
     "postcss": "8.5.28",
     "pptxgenjs": "^4.0.1",
     "qrcode": "^1.5.4",

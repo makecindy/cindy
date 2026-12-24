@@ -138,7 +138,9 @@ type HostedCallProps = {
   instanceId: number;
   bot: VoiceCallBot;
   sessionId: string;
+  wakeEpoch?: number;
   open: boolean;
+  suppressStatus?: boolean;
   controlsRef: React.RefObject<VoiceCallControls | null>;
   onClose(): void;
   onStatus(instanceId: number, status: VoiceCallStatus): void;
@@ -149,7 +151,9 @@ function HostedVoiceCall({
   instanceId,
   bot,
   sessionId,
+  wakeEpoch,
   open,
+  suppressStatus,
   controlsRef,
   onClose,
   onStatus,
@@ -194,6 +198,7 @@ function HostedVoiceCall({
   const metaRef = useRef({
     instanceId,
     open,
+    suppressStatus,
     bot,
     sessionId,
     callId,
@@ -204,6 +209,7 @@ function HostedVoiceCall({
     metaRef.current = {
       instanceId,
       open,
+      suppressStatus,
       bot,
       sessionId,
       callId,
@@ -214,7 +220,7 @@ function HostedVoiceCall({
   const emitStatus = useCallback((frame: VoicePresentation) => {
     const meta = metaRef.current;
     const next: VoiceCallStatus = {
-      open: meta.open,
+      open: meta.open && !meta.suppressStatus,
       bot: meta.bot,
       sessionId: meta.sessionId,
       callId: meta.callId,
@@ -256,7 +262,7 @@ function HostedVoiceCall({
   );
   useEffect(() => {
     if (frameRef.current) emitStatus(frameRef.current);
-  }, [instanceId, open, bot, sessionId, callId, questionElsewhere, onStatus, emitStatus]);
+  }, [instanceId, open, suppressStatus, bot, sessionId, callId, questionElsewhere, onStatus, emitStatus]);
   const openConversation = useCallback(
     () => navigate(conversationPath(bot, sessionId)),
     [navigate, bot, sessionId],
@@ -270,6 +276,7 @@ function HostedVoiceCall({
       open={open}
       bot={bot}
       sessionId={sessionId}
+      wakeEpoch={wakeEpoch}
       messages={messages}
       blocked={blocked}
       questionPending={questionAsked && questionVisible}
@@ -304,12 +311,15 @@ type Hosted = {
   instanceId: number;
   bot: VoiceCallBot;
   sessionId: string;
+  wakeEpoch?: number;
   phase: 'mounting' | 'open' | 'closing';
+  tearingDown?: boolean;
 };
 
 export function GlobalVoiceCallHost() {
   const [hosted, setHosted] = useState<Hosted | null>(null);
   const hostedRef = useRef(hosted);
+  const hostedCallIdRef = useRef<string | null>(null);
   hostedRef.current = hosted;
   const nextInstanceIdRef = useRef(0);
   const controlsRef = useRef<VoiceCallControls | null>(null);
@@ -318,15 +328,21 @@ export function GlobalVoiceCallHost() {
     if (hostedRef.current) hostedRef.current = { ...hostedRef.current, phase: 'closing' };
     setHosted((value) => (value ? { ...value, phase: 'closing' } : value));
   }, []);
+  const setTearingDown = useCallback((tearingDown: boolean) => {
+    if (hostedRef.current) hostedRef.current = { ...hostedRef.current, tearingDown };
+    setHosted((value) => (value ? { ...value, tearingDown } : value));
+  }, []);
   const handleCommand = useCallback(
     (command: VoiceCallCommand): boolean => {
       const current = hostedRef.current;
       if (command.type === 'start') {
         if (current && current.phase !== 'closing') return false;
+        hostedCallIdRef.current = null;
         const next: Hosted = {
           instanceId: ++nextInstanceIdRef.current,
           bot: command.bot,
           sessionId: command.sessionId,
+          ...(command.wakeEpoch !== undefined ? { wakeEpoch: command.wakeEpoch } : {}),
           phase: 'mounting',
         };
         hostedRef.current = next;
@@ -336,15 +352,30 @@ export function GlobalVoiceCallHost() {
       if (!current || current.phase === 'closing' || current.sessionId !== command.sessionId)
         return false;
       const controls = controlsRef.current;
-      if (command.type === 'end') close();
+      if (command.type === 'end' && command.wakeEpoch !== undefined) {
+        const callId = hostedCallIdRef.current;
+        if (!callId) return false;
+        setTearingDown(true);
+        void window.electronAPI.voiceConversation
+          .end(callId, command.wakeEpoch)
+          .catch(() => false)
+          .then((result) => {
+            if (hostedRef.current?.phase === 'closing') return;
+            if (result !== false) close();
+            else setTearingDown(false);
+          });
+      }
+      else if (command.type === 'end') close();
       else if (command.type === 'mute') controls?.mute();
       else if (command.type === 'interrupt') controls?.interrupt();
       else if (command.type === 'send') controls?.send();
       else if (command.type === 'cancel-exit') controls?.cancelExit();
+      else if (command.type === 'resume' && command.wakeEpoch !== undefined)
+        controls?.resume(command.wakeEpoch);
       else controls?.resume();
       return true;
     },
-    [close],
+    [close, setTearingDown],
   );
   useEffect(() => {
     const dispose = installVoiceCallHost(handleCommand);
@@ -371,6 +402,7 @@ export function GlobalVoiceCallHost() {
   const onStatus = useCallback(
     (instanceId: number, status: VoiceCallStatus) => {
       if (hostedRef.current?.instanceId !== instanceId) return;
+      hostedCallIdRef.current = status.callId ?? null;
       publishVoiceCallStatus(status);
       publishRemote.publishStatus(instanceId, status);
     },
@@ -389,7 +421,9 @@ export function GlobalVoiceCallHost() {
       instanceId={hosted.instanceId}
       bot={hosted.bot}
       sessionId={hosted.sessionId}
+      wakeEpoch={hosted.wakeEpoch}
       open={hosted.phase === 'open'}
+      suppressStatus={hosted.tearingDown === true}
       controlsRef={controlsRef}
       onClose={close}
       onStatus={onStatus}

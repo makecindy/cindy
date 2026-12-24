@@ -57,6 +57,14 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({
   getVoiceInputSettings: () => ({ microphoneDeviceId: null }),
+  useVoiceInputSettings: () => ({
+    settings: { wakeWordPhrases: {} },
+    setWakeWordPhrase: () => undefined,
+  }),
+}));
+vi.mock('../../botStore', () => ({
+  getBotProfiles: () => [],
+  subscribeBotProfiles: () => () => undefined,
 }));
 vi.mock('../../BotAvatar', () => ({ BotAvatar: () => <span>Avatar</span> }));
 vi.mock('@/voice-input/workletUrl', () => ({ getVoiceInputWorkletUrl: () => 'worklet.js' }));
@@ -86,6 +94,8 @@ vi.mock('../PcmSpeechPlayer', () => ({
 
 import { CompanionVoiceSettings } from '../CompanionVoiceSettings';
 import { resolveVoiceConfiguration } from '../voiceConfiguration';
+import { BotSettingsTargetContext } from '../../botSettingsTarget';
+import { localBotSettingsTarget } from '../../localBotSettingsTarget';
 const sessionState = vi.hoisted(() => ({ value: {} }));
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: { subscribeLight: () => () => {}, getLightSnapshot: () => sessionState.value },
@@ -135,10 +145,41 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
-const renderSettings = (botId = 'bot') =>
+const renderSettings = (botId = 'bot', target = localBotSettingsTarget) =>
   render(
-    <CompanionVoiceSettings botId={botId} sessionId="canonical" onOpenProviders={openProviders} />,
+    <BotSettingsTargetContext.Provider value={target}>
+      <CompanionVoiceSettings botId={botId} sessionId="canonical" onOpenProviders={openProviders} />
+    </BotSettingsTargetContext.Provider>,
   );
+
+it('renders the wake word editor only for local buddies', async () => {
+  const view = renderSettings('bot', { ...localBotSettingsTarget, kind: 'remote' });
+  expect(screen.queryByText('bots.wakeWord.label')).toBeNull();
+  await act(async () => {});
+  expect(screen.queryByText('bots.wakeWord.label')).toBeNull();
+  view.unmount();
+  renderSettings();
+  expect(screen.getByText('bots.wakeWord.label')).toBeTruthy();
+  await act(async () => {});
+});
+
+it('ignores composing Enter in the wake word editor and blurs on a plain Enter', async () => {
+  renderSettings();
+  await act(async () => {});
+  const input = screen.getByLabelText('bots.wakeWord.ariaLabel') as HTMLInputElement;
+  const blur = vi.spyOn(input, 'blur');
+
+  act(() => {
+    fireEvent.change(input, { target: { value: 'hi 小明' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  });
+  expect(blur).not.toHaveBeenCalled();
+
+  act(() => {
+    fireEvent.keyDown(input, { key: 'Enter' });
+  });
+  expect(blur).toHaveBeenCalledOnce();
+});
 
 it('saves realtime choices on selection, retries failed choices and rejects stale edits', async () => {
   const api = window.electronAPI.voiceConversation;
