@@ -1383,7 +1383,6 @@ export class ExecutorWorkspace {
           advanceState(outer, index);
           return !outer.escaped && outer.quote === 'none';
         });
-        // A known shell-local assignment leaves the variable unset in the child.
         return parent.exported || parent.value === undefined ? parent.value : '';
       };
       const outerClose = nested ? (state.quote === 'single' ? "'" : '"') : undefined;
