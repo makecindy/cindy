@@ -112,8 +112,8 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
   let embeddedSessionKind: 'desktop' | 'handoff' | 'screen' | null = null;
   let pendingDaemonSession: {
     service: StandbyRemoteDesktopService;
-    lease: string;
     peer: string;
+    leases: string[];
     startedAt: number;
   } | null = null;
   let startInFlight = false;
@@ -192,6 +192,38 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     return activeLeasesOf(service.currentRemoteDesktop);
   }
 
+  function recordPendingDaemonLease(
+    service: StandbyRemoteDesktopService,
+    peer: string,
+    lease: string,
+    priorLeases: ReadonlyArray<string | null | undefined>,
+    preserveSamePeer: boolean,
+  ): void {
+    const excluded = new Set(priorLeases.filter((id): id is string => Boolean(id)));
+    const retained =
+      preserveSamePeer &&
+      pendingDaemonSession?.service === service &&
+      pendingDaemonSession.peer === peer
+        ? pendingDaemonSession.leases.filter(
+            (id) => id !== lease && !excluded.has(id) && !inactiveDaemonLeases.has(id),
+          )
+        : [];
+    const leases = [...retained, lease].slice(-TRACKED_LEASE_LIMIT);
+    pendingDaemonSession = { service, peer, leases, startedAt: now() };
+  }
+
+  function removePendingDaemonLeases(
+    service: StandbyRemoteDesktopService,
+    leases: ReadonlyArray<string | null | undefined>,
+  ): void {
+    if (!pendingDaemonSession || pendingDaemonSession.service !== service) return;
+    const removed = new Set(leases.filter((id): id is string => Boolean(id)));
+    if (removed.size === 0) return;
+    const remaining = pendingDaemonSession.leases.filter((id) => !removed.has(id));
+    pendingDaemonSession =
+      remaining.length > 0 ? { ...pendingDaemonSession, leases: remaining } : null;
+  }
+
   function activeDaemonSession(
     service: StandbyRemoteDesktopService | null,
   ): { lease: string; peer: string; leases?: string[] } | null {
@@ -206,13 +238,17 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       } else if (
         current &&
         current.peer === pendingDaemonSession.peer &&
-        current.leases.includes(pendingDaemonSession.lease)
+        pendingDaemonSession.leases.every((id) => current.leases.includes(id))
       ) {
         pendingDaemonSession = null;
         return current;
       } else if (!current) {
         if (now() - pendingDaemonSession.startedAt < PENDING_DAEMON_SESSION_TTL_MS) {
-          return { lease: pendingDaemonSession.lease, peer: pendingDaemonSession.peer };
+          return {
+            lease: pendingDaemonSession.leases[0],
+            peer: pendingDaemonSession.peer,
+            leases: [...pendingDaemonSession.leases],
+          };
         }
         return null;
       } else {
@@ -254,23 +290,32 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     const pending = pendingDaemonSession;
     const fallback = filteredBridgeSession(service);
     if (typeof service.fetchStatus !== 'function') {
-      pendingDaemonSession = null;
       if (fallback) {
         if (fallback.peer === pending.peer) {
-          const leases = [...new Set([...fallback.leases, pending.lease])];
-          return { lease: pending.lease, peer: fallback.peer, leases };
+          const leases = [...new Set([...fallback.leases, ...pending.leases])];
+          if (pendingDaemonSession === pending) {
+            pendingDaemonSession = {
+              service,
+              peer: fallback.peer,
+              leases,
+              startedAt: pending.startedAt,
+            };
+          }
+          return { lease: leases[0], peer: fallback.peer, leases };
         }
+        if (pendingDaemonSession === pending) pendingDaemonSession = null;
         return fallback;
       }
+      if (pendingDaemonSession === pending) pendingDaemonSession = null;
       return null;
     }
     const status = await fetchStatusBounded(service);
     if (!status) {
       if (fallback && fallback.peer === pending.peer) {
-        const leases = [...new Set([...fallback.leases, pending.lease])];
-        return { lease: pending.lease, peer: pending.peer, leases };
+        const leases = [...new Set([...fallback.leases, ...pending.leases])];
+        return { lease: leases[0], peer: pending.peer, leases };
       }
-      return { lease: pending.lease, peer: pending.peer };
+      return { lease: pending.leases[0], peer: pending.peer, leases: [...pending.leases] };
     }
     const live = activeLeasesOf(status.activeRemoteDesktop);
     if (!live) {
@@ -280,8 +325,8 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     if (pendingDaemonSession === pending) {
       pendingDaemonSession = {
         service,
-        lease: live.leases.includes(pending.lease) ? pending.lease : live.lease,
         peer: live.peer,
+        leases: [...live.leases],
         startedAt: now(),
       };
     }
@@ -309,7 +354,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       }
       rememberBounded(displacedDaemonLeases, leaseId);
       markDaemonLeaseInactive(leaseId);
-      if (pendingDaemonSession?.lease === leaseId) pendingDaemonSession = null;
+      removePendingDaemonLeases(service, [leaseId]);
     }
     rememberBounded(displacedPeers, active.peer);
     if (endedLeaseError && typeof service.fetchStatus === 'function') {
@@ -317,7 +362,12 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       if (!status) throw new Error('DESKTOP_BUSY');
       const live = activeLeasesOf(status.activeRemoteDesktop);
       if (live) {
-        pendingDaemonSession = { service, lease: live.lease, peer: live.peer, startedAt: now() };
+        pendingDaemonSession = {
+          service,
+          peer: live.peer,
+          leases: [...live.leases],
+          startedAt: now(),
+        };
         throw new Error('DESKTOP_BUSY');
       }
     }
@@ -356,6 +406,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     value: unknown,
     priorLeases: ReadonlyArray<string | null | undefined>,
     isResume: boolean,
+    preserveSamePeer = false,
   ): Promise<unknown> {
     const result = await service.requestDesktop(peer, value);
     const lease = readLeaseId(result);
@@ -375,17 +426,11 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         if (stopped) {
           rememberBounded(displacedDaemonLeases, lease);
           markDaemonLeaseInactive(lease);
-          if (
-            pendingDaemonSession?.service === service &&
-            (pendingDaemonSession.lease === lease ||
-              priorLeases.includes(pendingDaemonSession.lease))
-          ) {
-            pendingDaemonSession = null;
-          }
+          removePendingDaemonLeases(service, [lease, ...priorLeases]);
         } else {
           displacedDaemonLeases.delete(lease);
           inactiveDaemonLeases.delete(lease);
-          pendingDaemonSession = { service, lease, peer, startedAt: now() };
+          recordPendingDaemonLease(service, peer, lease, priorLeases, preserveSamePeer);
         }
       }
       if (invalid) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
@@ -397,7 +442,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       for (const prior of priorLeases) {
         if (prior && prior !== lease) markDaemonLeaseInactive(prior);
       }
-      pendingDaemonSession = { service, lease, peer, startedAt: now() };
+      recordPendingDaemonLease(service, peer, lease, priorLeases, preserveSamePeer);
     }
     if (!isResume) displacedPeers.delete(peer);
     if (lease && token.protectedDisplay === undefined) protectedPeers.delete(peer);
@@ -516,12 +561,13 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
                   peer,
                   value,
                   [
-                    pendingDaemonSession?.lease,
+                    ...(pendingDaemonSession?.leases ?? []),
                     ...(service.currentRemoteDesktop?.leases?.length
                       ? service.currentRemoteDesktop.leases
                       : [service.currentRemoteDesktop?.lease]),
                   ],
                   isResume,
+                  false,
                 );
               }
               assertStartCurrent(token);
@@ -542,7 +588,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
                 priorLeases.push(...(activeBefore.leases?.length ? activeBefore.leases : [activeBefore.lease]));
               }
               if (pendingDaemonSession && (!preserveSamePeer || pendingDaemonSession.peer !== peer)) {
-                priorLeases.push(pendingDaemonSession.lease);
+                priorLeases.push(...pendingDaemonSession.leases);
               }
               if (service.currentRemoteDesktop && (!preserveSamePeer || service.currentRemoteDesktop.peer !== peer)) {
                 priorLeases.push(...(service.currentRemoteDesktop.leases?.length
@@ -556,6 +602,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
                 value,
                 priorLeases,
                 isResume,
+                preserveSamePeer,
               );
             }
             assertStartCurrent(token);
@@ -581,9 +628,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       const result = await service.requestDesktop(peer, value);
       if (parsed.op === 'stop') {
         markDaemonLeaseInactive(parsed.lease);
-        if (pendingDaemonSession?.lease === parsed.lease) {
-          pendingDaemonSession = null;
-        }
+        removePendingDaemonLeases(service, [parsed.lease]);
       }
       return result;
     }

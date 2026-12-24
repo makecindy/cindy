@@ -111,18 +111,18 @@ function disposeOwnedPeerMedia(uri: string, entry: OwnedPeerMedia) {
   } catch {
   }
 }
-export function releasePeerMedia(uri: string) {
+export function releasePeerMedia(uri: string, force = false) {
   const entry = owned.get(uri);
   if (!entry) return;
-  if (entry.protections > 0) {
+  if (entry.protections > 0 && !force) {
     entry.releaseWhenUnprotected = true;
     return;
   }
   disposeOwnedPeerMedia(uri, entry);
 }
-export function protectPeerMedia(uri: string, releaseOnClose = false): (() => void) | null {
+export function protectPeerMedia(uri: string, releaseOnClose = true): () => void {
   const entry = owned.get(uri);
-  if (!entry) return null;
+  if (!entry) return () => undefined;
   entry.protections += 1;
   if (releaseOnClose) entry.releaseWhenUnprotected = true;
   if (entry.timer) {
@@ -144,7 +144,7 @@ export function protectPeerMedia(uri: string, releaseOnClose = false): (() => vo
   };
 }
 export function clearPeerMedia() {
-  for (const [uri, entry] of [...owned]) disposeOwnedPeerMedia(uri, entry);
+  for (const uri of [...owned.keys()]) releasePeerMedia(uri, true);
 }
 export function recordPeerMedia(
   value: LocalPeerMedia,

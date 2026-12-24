@@ -165,3 +165,134 @@ it('keeps the consistent page available for manual retry after a transient pagin
     expect(hook.value.indexedQuestions?.map(row => row.clientId)).toEqual(['7', '8', '9']);
   } finally { await hook.unmount(); }
 });
+
+it('reports a transient pagination failure as retryable and keeps the page', async () => {
+  const read = vi.fn<Input['readNavIndex']>()
+    .mockResolvedValueOnce(page([9], 8))
+    .mockRejectedValueOnce({ message: 'SYNC_FAILED' });
+  const hook = await mount(read);
+  try {
+    await act(async () => hook.value.loadOlder());
+    expect(hook.value.error).toBe('retry');
+    expect(hook.value).toMatchObject({ active: true, hasMore: true, loadingOlder: false });
+    expect(hook.value.indexedQuestions?.map(row => row.clientId)).toEqual(['9']);
+  } finally { await hook.unmount(); }
+});
+
+it('treats a request aborted by the other side as retryable too', async () => {
+  const read = vi.fn<Input['readNavIndex']>()
+    .mockResolvedValueOnce(page([9], 8))
+    .mockRejectedValueOnce({ name: 'AbortError' });
+  const hook = await mount(read, { deviceId: 'aborted-device' });
+  try {
+    await act(async () => hook.value.loadOlder());
+    expect(hook.value.error).toBe('retry');
+    expect(hook.value).toMatchObject({ active: true, hasMore: true, loadingOlder: false });
+    expect(hook.value.indexedQuestions?.map(row => row.clientId)).toEqual(['9']);
+  } finally { await hook.unmount(); }
+});
+
+it.each([
+  [{ code: 'ACCESS_REVOKED' }, 'SYNC_ACCESS_REVOKED'],
+  [{ code: 'PAYLOAD_TOO_LARGE' }, 'NAV_INDEX_OVERSIZED'],
+])('reports the %j (%s) index as unavailable and drops the page', async (rejection, code) => {
+  log.mockClear();
+  const read = vi.fn<Input['readNavIndex']>()
+    .mockResolvedValueOnce(page([9], 8))
+    .mockRejectedValueOnce(rejection);
+  const hook = await mount(read, { deviceId: 'dropped-device' });
+  try {
+    await act(async () => hook.value.loadOlder());
+    expect(hook.value.error).toBe('unavailable');
+    expect(hook.value).toMatchObject({ active: false, indexedQuestions: null, hasMore: false, loadingOlder: false });
+    expect(log).toHaveBeenCalledExactlyOnceWith('warn', 'device-link', '[nav-index]', { stage: 'older', code });
+    await act(async () => hook.value.loadOlder());
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { await hook.unmount(); }
+});
+
+it('reports a failed first page as unavailable', async () => {
+  const read = vi.fn<Input['readNavIndex']>().mockRejectedValue({ message: 'SYNC_FAILED' });
+  const hook = await mount(read, { deviceId: 'first-page-device' });
+  try {
+    expect(hook.value.error).toBe('unavailable');
+    expect(hook.value).toMatchObject({ active: false, indexedQuestions: null, hasMore: false, loadingOlder: false });
+  } finally { await hook.unmount(); }
+});
+
+it('leaves no error for a device that has no question index', async () => {
+  const read = vi.fn<Input['readNavIndex']>().mockRejectedValue({ code: 'CHANNEL_NOT_ALLOWED', message: 'private' });
+  const hook = await mount(read, { deviceId: 'legacy-device' });
+  try {
+    expect(hook.value.error).toBeNull();
+    expect(hook.value).toMatchObject({ active: false, indexedQuestions: null, hasMore: false });
+  } finally { await hook.unmount(); }
+});
+
+it('sets no error for a read cut off by closing the menu', async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof page>>();
+  const read = vi.fn<Input['readNavIndex']>()
+    .mockResolvedValueOnce(page([9], 8))
+    .mockReturnValueOnce(pending.promise);
+  const hook = await mount(read);
+  try {
+    await act(async () => { void hook.value.loadOlder(); });
+    expect(hook.value.loadingOlder).toBe(true);
+    await hook.render({ settingsOpen: false });
+    await act(async () => pending.reject({ name: 'AbortError' }));
+    expect(hook.value.error).toBeNull();
+    expect(hook.value).toMatchObject({ active: false, indexedQuestions: null, loadingOlder: false });
+  } finally { await hook.unmount(); }
+});
+
+it('clears the error while a new attempt is in flight and keeps it clear when that attempt succeeds', async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof page>>();
+  const read = vi.fn<Input['readNavIndex']>()
+    .mockResolvedValueOnce(page([9], 8))
+    .mockRejectedValueOnce({ message: 'SYNC_FAILED' })
+    .mockReturnValueOnce(pending.promise);
+  const hook = await mount(read);
+  try {
+    await act(async () => hook.value.loadOlder());
+    expect(hook.value.error).toBe('retry');
+    await act(async () => { void hook.value.loadOlder(); });
+    expect(hook.value).toMatchObject({ error: null, loadingOlder: true });
+    await act(async () => pending.resolve(page([7, 8], null)));
+    expect(hook.value.error).toBeNull();
+    expect(hook.value.indexedQuestions?.map(row => row.clientId)).toEqual(['7', '8', '9']);
+  } finally { await hook.unmount(); }
+});
+
+it('sets the error again when the new attempt fails as well', async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof page>>();
+  const read = vi.fn<Input['readNavIndex']>()
+    .mockResolvedValueOnce(page([9], 8))
+    .mockRejectedValueOnce({ code: 'INVOKE_TIMEOUT', message: 'private' })
+    .mockReturnValueOnce(pending.promise);
+  const hook = await mount(read);
+  try {
+    await act(async () => hook.value.loadOlder());
+    expect(hook.value.error).toBe('retry');
+    await act(async () => { void hook.value.loadOlder(); });
+    expect(hook.value.error).toBeNull();
+    await act(async () => pending.reject({ code: 'INVOKE_TIMEOUT', message: 'private' }));
+    expect(hook.value.error).toBe('retry');
+    expect(hook.value).toMatchObject({ active: true, hasMore: true, loadingOlder: false });
+    expect(hook.value.indexedQuestions?.map(row => row.clientId)).toEqual(['9']);
+  } finally { await hook.unmount(); }
+});
+
+it('clears the error when the menu closes and reopens', async () => {
+  const read = vi.fn<Input['readNavIndex']>()
+    .mockRejectedValueOnce({ code: 'PAYLOAD_TOO_LARGE' })
+    .mockResolvedValueOnce(page([9], 8));
+  const hook = await mount(read, { deviceId: 'reopen-device' });
+  try {
+    expect(hook.value.error).toBe('unavailable');
+    await hook.render({ settingsOpen: false });
+    expect(hook.value.error).toBeNull();
+    await hook.render({ settingsOpen: true });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(hook.value).toMatchObject({ error: null, active: true, hasMore: true });
+  } finally { await hook.unmount(); }
+});

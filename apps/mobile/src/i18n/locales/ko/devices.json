@@ -32,6 +32,7 @@
   "usageOther": "기타",
   "usageTitle": "사용량 개요",
   "usageAutomatic": "자동",
+  "usageAutomaticAway": "지금은 {{name}}에 연결할 수 없음",
   "usageAllComputers": "모든 컴퓨터",
   "usageAllWaitingNotice": "동기화 대기 중: {{names}}",
   "usageAllOutdatedNotice": "Cindy 업데이트 필요: {{names}}",
@@ -781,7 +782,9 @@
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
         "teammates": "동반자의 작업",
-        "im": "IM 작업"
+        "im": "IM 작업",
+        "taskSuggestions": "작업 추천",
+        "inboxClearedHint": "받은 편지함 비움 안내"
       },
       "taskInfoSection": {
         "identity": "작업 표시",
@@ -854,6 +857,7 @@
     },
     "viewAllConversations": "작업 {{count}}개 모두 보기",
     "viewAllRuns": "실행 {{count}}회 모두 보기",
+    "viewAllRunsEntry": "실행 모두 보기",
     "preview": {
       "needAttention": "확인 필요 {{count}}개",
       "waiting": "확인 대기 {{count}}개",

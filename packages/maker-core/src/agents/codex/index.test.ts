@@ -297,6 +297,7 @@ const { MockCodexTransport, createdTransports, createdStdioOptions, spawnedChild
   const createdTransports: MockCodexTransport[] = [];
   const spawnedChildren: ChildProcessWithoutNullStreams[] = [];
   const createdStdioOptions: Array<{
+    exclusiveReader?: boolean;
     extraArgs?: string[];
     env?: Record<string, string>;
     onProcessSpawned?: (pid: number, child: ChildProcessWithoutNullStreams) => void | (() => void);
@@ -6343,6 +6344,7 @@ describe('CodexAgent.refreshLocalModels', () => {
       [{ pid: 7_001, child: spawnedChildren[0], role: 'task-host' }],
       [{ pid: 7_002, child: spawnedChildren[1], role: 'control-plane-service' }],
     ]);
+    expect(createdStdioOptions.map(options => options.exclusiveReader)).toEqual([true, true]);
     expect(createdTransports[0].closed).toBe(false);
     expect(prepareCodexLocalCredentialModeSwitch).not.toHaveBeenCalled();
     expect(createdTransports[0].lines.some((line) => (
@@ -7393,6 +7395,10 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(host.request).toHaveBeenLastCalledWith(Method.McpServerStatusList,
       expect.objectContaining({ threadId: 'future-child', serverName: 'cindy', detail: 'toolsAndAuthOnly' }), expect.anything());
     host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { ghost_info: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(false);
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { list_tools: {}, call_tool: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(true);
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { list_tools: {} } }], nextCursor: null });
     expect(await input.probe()).toBe(false);
     await handle.close();
   });
@@ -9601,6 +9607,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     const agent = new CodexAgent(deps);
     try {
       await expect(agent.listAgentSkills({ workingDir: path.join(os.tmpdir(), 'codex-skill-project') })).rejects.toThrow('Skill discovery unavailable');
+      expect(createdStdioOptions.map(options => options.exclusiveReader)).toEqual([true]);
       expect(createdTransports).toHaveLength(1);
       expect(createdTransports[0].closed).toBe(true);
     } finally { await agent.dispose(); }
@@ -19036,8 +19043,10 @@ describe('CodexAgent MCP thread context hooks', () => {
       const safe = ['complete', 'missing-name', 'missing-arguments', 'missing-both'].includes(source);
       expect(result.action).toBe(safe ? 'accept' : 'decline');
       expect(policy).toHaveBeenCalledWith(safe || source === 'ghost-call'
-        ? { serverName: 'cindy', toolName: tool, toolParams: args }
-        : source === 'ambiguous-with-params' ? { serverName: 'cindy', toolParams: args } : { serverName: 'cindy' });
+        ? { serverName: 'cindy', toolName: tool, toolParams: args, sessionId: 'mcp-evidence' }
+        : source === 'ambiguous-with-params'
+          ? { serverName: 'cindy', toolParams: args, sessionId: 'mcp-evidence' }
+          : { serverName: 'cindy', sessionId: 'mcp-evidence' });
       expect(review).toHaveBeenCalledTimes(source === 'ghost-call' || source === 'ambiguous-with-params' ? 1 : 0);
       expect(resolver).not.toHaveBeenCalled();
       await handle.close();
@@ -19069,7 +19078,7 @@ describe('CodexAgent MCP thread context hooks', () => {
       requestedSchema: {}, _meta: { codex_approval_kind: 'mcp_tool_call' } });
     expect(result.action).toBe('accept');
     expect(policy).toHaveBeenLastCalledWith({ serverName: 'cindy', toolName: 'ghost_info',
-      toolParams: { ghost_id: 'current-plugin' } });
+      toolParams: { ghost_id: 'current-plugin' }, sessionId: 'omitted-context' });
     await handle.close();
   });
 
@@ -19109,6 +19118,9 @@ describe('CodexAgent MCP thread context hooks', () => {
     ['interaction_timeout', `Cindy could not approve this tool call (interaction_timeout). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`],
     ['auto-block', 'Cindy Auto-review denied this tool call.'],
     ['no_interaction_route', 'Cindy could not approve this tool call: no_interaction_route'],
+    ['owner_changed', 'Cindy could not approve this tool call: owner_changed'],
+    ['session_replaced', 'Cindy could not approve this tool call: session_replaced'],
+    ['unknown_code', 'User denied this tool call via Cindy: unknown_code'],
     [undefined, 'User denied this tool call via Cindy.'],
     ['User denied', 'User denied this tool call via Cindy.'],
     ['  User denied  ', 'User denied this tool call via Cindy.'],
@@ -19241,6 +19253,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(policy).toHaveBeenCalledWith({
       serverName: 'cindy_contacts',
       toolParams: { name: 'contacts_search', args: { query: 'Carol' } },
+      sessionId: 'session-trusted-elicitation',
     });
     await handle.close();
   });
@@ -19447,6 +19460,58 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
+  it('never offers or persists session approval for cindy call_tool or missing toolName even when policy is prompt', async () => {
+    const agent = new CodexAgent(createDeps({}, {
+      getMcpToolApprovalPolicy: () => 'prompt',
+    }));
+    const host = installFakeHost(agent);
+
+    const handle = await agent.startSession({
+      sessionId: 'session-cindy-multiplexed-elicitation',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'ask',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers?.mcpServerElicitation) throw new Error('expected mcpServerElicitation handler');
+    const resolver = vi.fn(async (req: InteractionRequest) => {
+      expect(req).toMatchObject({ kind: 'permission', toolName: 'mcp:cindy' });
+      if (req.kind !== 'permission') throw new Error('expected permission request');
+      expect(req.suggestions).toBeUndefined();
+      return {
+        kind: 'permission' as const,
+        behavior: 'allow' as const,
+        permissionUpdates: [{ destination: 'session' }],
+      };
+    });
+    handle.setInteractionResolver(resolver);
+
+    const metas: Array<Record<string, unknown>> = [
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'call_tool', tool_params: { name: 'ghost_call', args: { ghost_id: 'demo', tool: 'read' } } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_params: { name: 'ghost_call', args: { ghost_id: 'demo', tool: 'read' } } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_params: '{"name":"ghost_call","args":{"ghost_id":"demo","tool":"read"}}' },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'] },
+    ];
+
+    for (const meta of metas) {
+      expect(await handlers.mcpServerElicitation({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        serverName: 'cindy',
+        mode: 'form',
+        _meta: meta,
+        message: 'Allow tool call',
+        requestedSchema: {},
+      })).toEqual({
+        action: 'accept',
+        content: null,
+        _meta: null,
+      });
+    }
+    expect(resolver).toHaveBeenCalledTimes(4);
+    await handle.close();
+  });
+
   it.each(['companion_connections', 'companion_import'])('does not persist an imported bridge approval across tools or operations: %s', async (serverName) => {
     const policy = vi.fn(() => 'prompt-each-time' as const);
     const agent = new CodexAgent(createDeps({}, { getMcpToolApprovalPolicy: policy }));
@@ -19481,7 +19546,7 @@ describe('CodexAgent MCP thread context hooks', () => {
       })).toEqual({
         action: index === 0 ? 'accept' : 'decline', content: null, _meta: null,
       });
-      expect(policy).toHaveBeenLastCalledWith({ serverName, toolName, toolParams });
+      expect(policy).toHaveBeenLastCalledWith({ serverName, toolName, toolParams, sessionId: 'session-imported-mcp-approval' });
     }
     expect(resolver).toHaveBeenCalledTimes(3);
     await handle.close();
@@ -20767,7 +20832,11 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.steer!({ type: 'user', content: 'Send this.' }, source('/tmp/attachment-b.txt'));
     expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
     expect(reviewer).toHaveBeenCalledTimes(2);
-    expect(reviewer.mock.calls[0][0].userIntent).toBe(reviewer.mock.calls[1][0].userIntent);
+    const currentUserReferences = { attachments: { images: 0, files: 1 } };
+    expect(reviewer.mock.calls.map(([request]) => request.userIntent)).toEqual([
+      { earlierUserMessages: [], currentUserMessage: 'Send this.', currentUserReferences },
+      { earlierUserMessages: ['Send this.'], currentUserMessage: 'Send this.', currentUserReferences },
+    ]);
     release({ verdict });
     expect(await old).toMatchObject({ verdict: 'block', reason: expect.stringContaining('User instructions changed') });
     await handle.close();

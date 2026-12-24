@@ -32,6 +32,7 @@
   "usageOther": "其餘",
   "usageTitle": "用度總覽",
   "usageAutomatic": "自動",
+  "usageAutomaticAway": "暫不能通 {{name}}",
   "usageAllComputers": "諸電腦",
   "usageAllWaitingNotice": "尚未同步：{{names}}",
   "usageAllOutdatedNotice": "須更新 Cindy：{{names}}",
@@ -781,7 +782,9 @@
         "automations": "自動之務",
         "taskCreated": "他差事所立之務",
         "teammates": "同伴之務",
-        "im": "即時通訊之務"
+        "im": "即時通訊之務",
+        "taskSuggestions": "差事之薦",
+        "inboxClearedHint": "收件匣既清之示"
       },
       "taskInfoSection": {
         "identity": "差事之識",
@@ -854,6 +857,7 @@
     },
     "viewAllConversations": "盡覽差事 {{count}} 件",
     "viewAllRuns": "盡覽所行 {{count}} 次",
+    "viewAllRunsEntry": "盡覽所行",
     "preview": {
       "needAttention": "{{count}} 件須留意",
       "waiting": "待理 {{count}} 件",

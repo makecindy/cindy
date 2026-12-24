@@ -187,6 +187,7 @@ const core = {
   ...group('windowBehavior', { windowsCloseBehavior: z.enum(['quit', 'tray']).nullable() }, 'general', 'WindowBehaviorSection', 'shared/windowBehavior.ts#WindowsCloseBehavior', 'cloudDesktop', 'immediate', 'value', ['win32']),
   ...group('windowBehavior', { linuxCloseBehavior: z.enum(['quit', 'minimize']).nullable() }, 'general', 'WindowBehaviorSection', 'shared/windowBehavior.ts#LinuxCloseBehavior', 'cloudDesktop', 'immediate', 'value', ['linux']),
   ...group('deviceLink', { remoteDesktopEnabled: bool, remoteControlEnabled: bool, keepAwake: bool }, 'remote-control', 'RemoteControlSection', 'main/device-link/settings-store.ts', 'profile', 'nextConnection'),
+  ...group('deviceLink', { keepAwakeOnBattery: bool }, 'general', 'AwayFromComputerSection', 'main/device-link/settings-store.ts'),
   ...group('updateChannel', { enableBeta: bool }, 'about', 'BetaChannelCell', 'shared/updateChannelCapability.ts', 'profile', 'nextConnection'),
   ...group('autoUpdate', { autoRelaunchOnIdle: bool }, 'about', 'AboutSection', 'main/auto-update-settings-store.ts'),
   ...group('analytics', { analyticsEnabled: bool }, 'about', 'AboutSection', 'shared/analyticsSettings.ts'),
@@ -300,6 +301,15 @@ export const SETTINGS_READ_COLLECTION_CATALOG = {
   modelPrices: collectionDefinition(z.strictObject({ ...entryBase, currency: z.enum(['USD', 'CNY']).optional(),
     inputPerMtok: number(0, Number.MAX_VALUE).optional(), outputPerMtok: number(0, Number.MAX_VALUE).optional(),
     cacheReadPerMtok: number(0, Number.MAX_VALUE).nullable().optional(), cacheCreatePerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+    timeOfUse: z.strictObject({
+      schedule: z.literal('deepseek-official'),
+      offPeak: z.strictObject({
+        inputPerMtok: number(0, Number.MAX_VALUE),
+        outputPerMtok: number(0, Number.MAX_VALUE),
+        cacheReadPerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+        cacheCreatePerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+      }),
+    }).optional(),
   }), 'providers', 'ModelPriceOverrideDialog', 'shared/modelPriceOverride.ts'),
   modelParameterHistory: collectionDefinition(z.strictObject({ ...entryBase, effort: effort.optional(), fast: bool.optional(), thinking: bool.optional(), lastSelected: bool }), 'providers', 'UnifiedModelList', 'shared/newTaskPreferenceHistory.ts'),
   visionBridgeTargets: collectionDefinition(z.strictObject({ ...entryBase, model: settingsReadReferenceSchema }), 'personalization', 'VisionBridgeSection', 'main/host-settings/readers/core.ts', 'profile'),

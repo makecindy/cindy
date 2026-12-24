@@ -27,6 +27,7 @@ import { mobileDebugLog } from "@/debug/mobileDebugLog";
 
 export interface ExportRemoteFileDeps {
   stream?: boolean;
+  latest?: boolean;
   playback?: boolean;
   videoCompat?: FilePeerVideoCompat;
   skipCache?: boolean;
@@ -217,6 +218,7 @@ export async function exportRemoteFile(
       () => deps.openLink(deps.deviceId),
       {
         stream: deps.stream === true,
+        ...(deps.latest ? { latest: true } : {}),
         ...(deps.playback ? { playback: true } : {}),
         ...(deps.videoCompat ? { videoCompat: deps.videoCompat } : {}),
         ...(forceSkipCache ? { skipCache: true } : {}),

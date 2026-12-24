@@ -30,6 +30,7 @@ import {
 
 export interface RemoteAbsFileFetchDeps {
   stream?: boolean;
+  latest?: boolean;
   mediaKind?: 'image' | 'video' | 'audio';
   videoCompat?: FilePeerVideoCompat;
   skipCache?: boolean;
@@ -236,6 +237,7 @@ export async function fetchRemoteAbsFileToMedia(
       beforeFetch: () => deps.openLink(deps.deviceId),
       ...(deps.deleteOssObject ? { discardBackgroundOssKey: deps.deleteOssObject } : {}),
       ...(deps.stream === false ? { stream: false } : { reusable: true }),
+      ...(deps.latest ? { latest: true } : {}),
       ...(deps.videoCompat ? { videoCompat: deps.videoCompat } : {}),
       ...(deps.onProgress ? { onProgress: deps.onProgress } : {}),
       ...(forceSkipCache ? { skipCache: true } : {}),

@@ -32,6 +32,7 @@
   "usageOther": "Other",
   "usageTitle": "Usage overview",
   "usageAutomatic": "Automatic",
+  "usageAutomaticAway": "Can't reach {{name}} right now",
   "usageAllComputers": "All computers",
   "usageAllWaitingNotice": "Waiting for data: {{names}}",
   "usageAllOutdatedNotice": "Update Cindy on: {{names}}",
@@ -781,7 +782,9 @@
         "automations": "Automation sessions",
         "taskCreated": "Sessions from other sessions",
         "teammates": "Buddy sessions",
-        "im": "IM sessions"
+        "im": "IM sessions",
+        "taskSuggestions": "Session suggestions",
+        "inboxClearedHint": "Inbox clear message"
       },
       "taskInfoSection": {
         "identity": "Session markers",
@@ -854,6 +857,7 @@
     },
     "viewAllConversations": "View all {{count}} sessions",
     "viewAllRuns": "View all {{count}} runs",
+    "viewAllRunsEntry": "View all runs",
     "preview": {
       "needAttention": "{{count}} need attention",
       "waiting": "{{count}} waiting",

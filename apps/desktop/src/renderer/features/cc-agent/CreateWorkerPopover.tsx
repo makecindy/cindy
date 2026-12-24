@@ -152,7 +152,7 @@ import { clearWorkerTeamDraftMemory, newTaskWorkerTeamDraftScope, readWorkerTeam
 import { parkWorkerTeamDraft, workerTeamDraftSignature } from './workerTeamFavoriteDraft';
 import {
   buildWorkerRequest,
-  canCreateWorker,
+  workerCreationIssue,
   clearRemovedWorkerRole,
   createWorkerDraft,
   isAbsoluteRemoteDir,
@@ -265,6 +265,7 @@ interface PreparedTeamMember {
 }
 
 interface TeamMemberPreparation {
+  missingCompanionGoal: boolean;
   warning?: string;
   projectName?: string;
   worktreeBranch?: string;
@@ -507,6 +508,7 @@ function CreateWorkerPopoverForm({
       if (!next && !existing) return current;
       if (next && existing?.permission.mode === next.permission.mode
         && existing.permission.followingDefault === next.permission.followingDefault
+        && existing.missingCompanionGoal === next.missingCompanionGoal
         && existing.warning === next.warning
         && existing.projectName === next.projectName
         && existing.worktreeBranch === next.worktreeBranch
@@ -1017,6 +1019,9 @@ function CreateWorkerPopoverForm({
       providersLoading,
       providersError,
       providersUnsupported: deviceId ? remoteProviders.unsupported : false,
+      selectedSource: !deviceId && !leadDeviceId && !sshRemote && providerSource
+        ? { providerId: providerSource, modelId: model }
+        : undefined,
       excludeSubscriptionDirect: sshRemote === true,
       excludeChatBridgedCodex: sshRemote === true,
       isVisible: deviceId
@@ -1027,6 +1032,9 @@ function CreateWorkerPopoverForm({
     activeCaps,
     agent,
     deviceId,
+    leadDeviceId,
+    model,
+    providerSource,
     providers,
     providersError,
     providersLoading,
@@ -1974,7 +1982,7 @@ function CreateWorkerPopoverForm({
   const newTaskHostDialogueSelected = newTaskHostDialogueSupported !== undefined && !executionDeviceId
     && draft.project.target && 'dialogue' in draft.project.target;
   const newTaskHostDialogueBlocked = newTaskHostDialogueSelected && !newTaskHostDialogueSupported;
-  const canCreate = !resettingPermission && !isSubmitting && !remoteEffortUnavailable && canCreateWorker(draft, {
+  const creationIssue = resettingPermission || isSubmitting || remoteEffortUnavailable ? 'settings' : workerCreationIssue(draft, {
     role: activeRole,
     companion: selectedCompanion,
     companionLaunch: !!companionLaunchContext,
@@ -1992,6 +2000,7 @@ function CreateWorkerPopoverForm({
     customModelGroupAvailable: modelGroupsAllowed && !restoredModelGroupUnavailable && !customModelGroupLoading,
     modelAvailable: !remoteModelListBlocked && !rememberedSourceUnavailable && !!currentModel,
   });
+  const canCreate = creationIssue === null;
   const resolvedTitle = title ?? t('orca.createWorker.title');
   const resolvedSubmitLabel = submitLabel ?? t('orca.createWorker.submit');
 
@@ -2181,6 +2190,7 @@ function CreateWorkerPopoverForm({
           : savedModelUnavailable ? t(followsRemoteDefault ? 'settings.collaboration.remoteWorkerModelUnavailable' : 'orca.createWorker.savedModelUnavailable')
             : undefined;
     reportTeamMember(preparedMemberId, {
+      missingCompanionGoal: creationIssue === 'companionGoal',
       warning,
       projectName: projectEnabled && project.context && !project.dialogueSelected
         ? workerProjectName(project.context) : undefined,
@@ -2816,6 +2826,7 @@ function CreateWorkerPopoverForm({
           worktreeBranch={(id) => memberPreparations.get(id)?.worktreeBranch}
           memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
           memberWarning={id => memberPreparations.get(id)?.warning}
+          memberNeedsGoal={id => memberPreparations.get(id)?.missingCompanionGoal === true}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
           engineName={(id) => memberPreparations.get(id)?.prepared?.pluginEngineName}
           memberPermission={(id) => memberPreparations.get(id)?.permission}

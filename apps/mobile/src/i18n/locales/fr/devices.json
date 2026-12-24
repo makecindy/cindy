@@ -32,6 +32,7 @@
   "usageOther": "Autres",
   "usageTitle": "Aperçu de l’utilisation",
   "usageAutomatic": "Automatique",
+  "usageAutomaticAway": "{{name}} est injoignable pour le moment",
   "usageAllComputers": "Tous les ordinateurs",
   "usageAllWaitingNotice": "En attente de données : {{names}}",
   "usageAllOutdatedNotice": "Mise à jour de Cindy requise : {{names}}",
@@ -789,7 +790,9 @@
         "automations": "Tâches automatisées",
         "taskCreated": "Tâches créées par d’autres tâches",
         "teammates": "Tâches des amis",
-        "im": "Tâches IM"
+        "im": "Tâches IM",
+        "taskSuggestions": "Suggestions de tâches",
+        "inboxClearedHint": "Message de boîte de réception vide"
       },
       "taskInfoSection": {
         "identity": "Repères de tâche",
@@ -862,6 +865,7 @@
     },
     "viewAllConversations": "Voir les {{count}} tâches",
     "viewAllRuns": "Voir les {{count}} exécutions",
+    "viewAllRunsEntry": "Voir toutes les exécutions",
     "preview": {
       "needAttention": "{{count}} à traiter",
       "waiting": "{{count}} en attente",
