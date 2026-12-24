@@ -1,6 +1,8 @@
 import { customMcpSecretStorageKey } from '@/../shared/providerSecrets';
 
-import type { CustomMcpConfig } from '@/../shared/customMcp';
+import type { CustomMcpConfig, CustomMcpOAuthState } from '@/../shared/customMcp';
+
+export type CustomMcpServerEntry = CustomMcpConfig & { oauthState?: CustomMcpOAuthState };
 
 export async function readCustomMcpToken(mcpId: string): Promise<string | null> {
   try {
@@ -11,9 +13,27 @@ export async function readCustomMcpToken(mcpId: string): Promise<string | null> 
   }
 }
 
-export async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
+export async function listCustomMcpServers(): Promise<CustomMcpServerEntry[]> {
   const res = await window.electronAPI.maker.listCustomMcpServers();
   return res.servers;
+}
+
+export async function authorizeCustomMcpServer(
+  config: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>,
+): Promise<boolean> {
+  const authorize = window.electronAPI.maker.authorizeCustomMcp;
+  if (typeof authorize !== 'function') return false;
+  try {
+    return await authorize(config);
+  } catch {
+    return false;
+  }
+}
+
+export async function disconnectCustomMcpServer(mcpId: string): Promise<void> {
+  const disconnect = window.electronAPI.maker.disconnectCustomMcp;
+  if (typeof disconnect !== 'function') throw new Error('MCP_OAUTH_UNSUPPORTED');
+  if (!(await disconnect(mcpId))) throw new Error('MCP_OAUTH_FAILED');
 }
 
 export async function createCustomMcpServer(

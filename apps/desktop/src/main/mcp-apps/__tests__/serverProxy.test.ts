@@ -1151,4 +1151,41 @@ describe('remote MCP initialize failure diagnostics', () => {
     });
     expect((error as { data?: unknown }).data).toBeUndefined();
   });
+
+  it.each([
+    {
+      name: '401 unauthorized',
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer realm="loopback"' },
+      expected: 'MCP_APP_INITIALIZE_FAILED: HTTP 401 unauthorized',
+    },
+    {
+      name: '404 client error',
+      status: 404,
+      headers: {},
+      expected: 'MCP_APP_INITIALIZE_FAILED: HTTP 404 http_client_error',
+    },
+    {
+      name: '502 server error',
+      status: 502,
+      headers: {},
+      expected: 'MCP_APP_INITIALIZE_FAILED: HTTP 502 http_server_error',
+    },
+  ])('puts only the fixed $name classification in the visible initialize error message', async ({ status, headers, expected }) => {
+    const error = await initializeError((_request, response) => {
+      response.writeHead(status, headers).end('SECRET_BODY_MARKER');
+    });
+    expect((error as Error).message).toContain(expected);
+    expect((error as Error).message).not.toContain('SECRET_BODY_MARKER');
+    expect((error as Error).message).not.toContain('SECRET_QUERY_MARKER');
+    expect((error as Error).message).not.toContain('Bearer realm');
+  });
+
+  it('puts only the fixed network classification in the visible initialize error message', async () => {
+    const error = await initializeError((request) => {
+      request.socket.destroy();
+    });
+    expect((error as Error).message).toContain('MCP_APP_INITIALIZE_FAILED: network_error');
+    expect((error as Error).message).not.toContain('SECRET_QUERY_MARKER');
+  });
 });

@@ -18,6 +18,8 @@ export interface CustomMcpListContext {
   modelChain?: BotModelRoute[];
 }
 
+export type CustomMcpOAuthState = 'available' | 'connected' | 'needs_relogin';
+
 export interface CustomMcpListEntry extends CustomMcpConfig {
   available?: boolean;
 }
