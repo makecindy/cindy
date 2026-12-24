@@ -532,6 +532,9 @@ export function mergeDiscoveredRuntimeModels(
         (incomingMetadata.supportsReasoning !== undefined ||
           previousMetadata?.supportsReasoning !== undefined || previousMetadata?.efforts?.length === 0)) {
       delete discoveredMetadata.efforts;
+      if (incomingMetadata.supportsReasoning !== undefined && incomingMetadata.defaultEffort === undefined) {
+        delete discoveredMetadata.defaultEffort;
+      }
     }
     if (discoveredMetadata.contextWindow !== undefined &&
         discoveredMetadata.contextWindowMax !== undefined &&
