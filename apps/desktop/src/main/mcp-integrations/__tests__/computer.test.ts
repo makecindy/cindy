@@ -542,6 +542,49 @@ describe('computer mcp integration', () => {
       rmSync(tempRoot, { recursive: true, force: true });
     });
 
+    it('attaches only the current managed PNG to reads and final observations', async () => {
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+      const server = createComputerMcpServer(getComputerMcpDeps(), { getSessionContext: () => ({ sessionId: 'capture-a', workingDir: tempRoot, agentKind: 'claude-code' }) });
+      const target = { pid: 42, window_id: 7 };
+      const observe = { include_screenshot: true };
+      const step = { tool: 'click', args: { x: 15, y: 20, delivery_mode: 'background' } };
+      let mode = 'normal';
+      const other = path.join(tempRoot, 'other.png');
+      writeFileSync(other, Buffer.from(png, 'base64'));
+      mcpCallToolMock.mockImplementation(async ({ name, arguments: args }) => {
+        if (name !== 'get_window_state' && name !== 'get_desktop_state') return { structuredContent: { effect: 'confirmed' } };
+        const file = args.screenshot_out_file as string;
+        if (file) writeFileSync(file, Buffer.concat([Buffer.from(png, 'base64'), Buffer.alloc(mode === 'large' ? 140000 : 0)]));
+        return { structuredContent: {
+          capture_id: 'current', screenshot_frame_valid: mode !== 'failed',
+          screenshot_file_path: mode === 'foreign' || !file ? other : file,
+        } };
+      });
+      try {
+        for (const [name, args] of [
+          ['get_desktop_state', {}],
+          ['get_window_state', { ...target, ...observe }],
+          ['click', { ...target, ...step.args, observe }],
+          ['run_steps', { ...target, steps: [step], observe }],
+        ] as const) {
+          const result = await server.hostTools.call(name, args);
+          expect(result.content).toEqual([expect.objectContaining({ type: 'text', text: expect.stringContaining('"capture_id":"current"') }),
+            { type: 'image', mimeType: 'image/png', data: png }]);
+        }
+        for (mode of ['large', 'foreign', 'failed', 'text', 'export']) {
+          const result = await server.hostTools.call('get_window_state', {
+            ...target, include_screenshot: mode !== 'text',
+            ...(mode === 'export' ? { screenshot_out_file: other } : {}),
+          });
+          expect(result.content).toHaveLength(1);
+          expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('screenshot_file_path') });
+          expect(Boolean(result.isError)).toBe(mode === 'failed');
+        }
+      } finally {
+        await server.hostTools.close();
+      }
+    });
+
     it('replaces generated files per session and preserves explicit exports', async () => {
       await callComputerDriverTool('get_desktop_state', {}, { sessionId: 'capture-a' });
       await callComputerDriverTool('get_desktop_state', {}, { sessionId: 'capture-b' });
