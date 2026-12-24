@@ -1200,6 +1200,7 @@ import {
   cancelStartupInterruptedAutoResume,
   getStartupInterruptedAutoResumeSummary,
   listStartupAutoResumeCoveredSessionIds,
+  readStartupInterruptedActivity,
   startupAutoContinuePending,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
   disposeRemoteStartupRecoveriesForOwnerBoundary,
@@ -12049,6 +12050,8 @@ async function initializeReadyDesktop(): Promise<void> {
   }
   initDeviceLinkService({
     taskActivity: getAgentIslandService() ?? undefined,
+    readStartupInterruptedActivity: hostClientMode || isIndependentRemoteDaemonOptIn() ? undefined : readStartupInterruptedActivity,
+    isDesktopFocused: hasFocusedAppWindow,
     onOnline: isIndependentRemoteDaemonOptIn() ? maybeResumeRemoteDesktopViewer : undefined,
     onControlledStateChanged: refreshQuotaPanelsControlState,
     onUpdateRelaunchBusyChanged: (busy) => {

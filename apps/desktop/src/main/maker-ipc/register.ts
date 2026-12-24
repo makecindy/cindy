@@ -557,7 +557,7 @@ import {
   isControllerAccessAllowed,
   remoteControlAccessGeneration,
 } from '../device-link/remoteControlAccess.js';
-import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceLinkPeerOnline, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
+import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceLinkPeerOnline, refreshDeviceLinkTaskActivity, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
 import { desktopAccountPreferenceChanges } from '../account-preferences/accountPreferences.desktop.js';
 import { createDesktopPeerInboxHolder } from '../peer-inbox/peerInbox.desktop.js';
@@ -1731,8 +1731,10 @@ import {
 } from './networkRecoveryAutoResume.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME, type SavedNetworkRecoveryWait } from './networkRecoveryStore.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
-import { listInterruptedResumeCandidateRows } from '../localDb/interruptedResumeCandidates.js';
-import { readHostAutoContinueInterruption } from '../localDb/sessionInterruptionBoot.js';
+import { findInterruptedAwaitingAnswerCards, listInterruptedResumeCandidateRows } from '../localDb/interruptedResumeCandidates.js';
+import type { StartupInterruptedActivity, StartupInterruptedTask } from '../device-link/taskActivity.js';
+import { readRemoteBotSessionAccess } from '../localDb/ipc/botRemoteSessionAccess.js';
+import { getSessionInterruptionBootAt, readHostAutoContinueInterruption } from '../localDb/sessionInterruptionBoot.js';
 import { readCompanionFailoverSnapshot as readCompanionFailoverSnapshotFor } from '../localDb/companionFailoverSnapshot.js';
 import { hasStartupAutoResumeStoppedIn, OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS, startupContinueQueuedItem } from './startupResumeRules.js';
 import {
@@ -3303,6 +3305,7 @@ type StartupWorkerRouteReachability = (agentDeviceId: string | null, leadSession
 let startupAutoResumeState: {
   scope: string;
   promise: Promise<StartupInterruptedAutoResumeSummary>;
+  decided: boolean;
 } | null = null;
 let startupAutoResumeReadyScope: string | null = null;
 
@@ -3319,7 +3322,10 @@ export const startupAutoContinuePending = new StartupAutoContinuePending({
     isStartupInterruptedAutoResumeEnabled() &&
     !(!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1'),
   readBootInterruption: async (sessionId) => (await listInterruptedPendingRows({ sessionId }))[0]?.startedAt ?? null,
-  broadcastPatch: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
+  broadcastPatch: (sessionId, patch) => {
+    broadcastSessionPatched(sessionId, patch);
+    refreshDeviceLinkTaskActivity();
+  },
   setTimer: (fn, delayMs) => {
     const timer = setTimeout(fn, delayMs);
     timer.unref?.();
@@ -3640,7 +3646,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
   if (!agentInputCoordinatorHolder || (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) {
     startupAutoContinuePending.decide(scope, []);
     const fallback = Promise.resolve<StartupInterruptedAutoResumeSummary>({ mode: 'none', count: 0 }).then(settleDeferred);
-    startupAutoResumeState = { scope, promise: fallback };
+    startupAutoResumeState = { scope, promise: fallback, decided: true };
     return fallback;
   }
   const settingsEnabledAtStartup = readInterruptedTurnAutoResumeSettings().enabled;
@@ -3734,10 +3740,14 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
         if (!runner.isCovering(sessionId)) leadAuthorities.delete(sessionId);
       }
       startupAutoContinuePending.decide(scope, []);
+      if (activeStartupAutoResumeRunner === runner && startupAutoResumeState?.scope === scope) {
+        startupAutoResumeState.decided = true;
+        refreshDeviceLinkTaskActivity();
+      }
       return summary;
     })
     .then(settleDeferred);
-  startupAutoResumeState = { scope, promise };
+  startupAutoResumeState = { scope, promise, decided: false };
   return promise;
 }
 
@@ -3801,6 +3811,68 @@ export async function getStartupInterruptedAutoResumeSummary(): Promise<StartupI
 }
 
 const STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS = 45_000;
+
+export async function readStartupInterruptedActivity(): Promise<StartupInterruptedActivity> {
+  const scope = activeOwnerScopeKey();
+  const startup = startupAutoResumeState;
+  const db = getCurrentDbClientSnapshot();
+  const pending = { waiting: true, unresolved: null, tasks: [] };
+  const current = () => db !== null && db === getCurrentDbClientSnapshot() && startup === startupAutoResumeState
+    && scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
+  if (!current() || startup?.scope !== scope || !startup.decided) return pending;
+  const rows = await listInterruptedPendingRows({ includeBotTasks: true });
+  const questions = await findInterruptedAwaitingAnswerCards(rows);
+  const groups = new Map<string, StartupInterruptedTask>();
+  const unresolved = new Set(rows.map(({ sessionId, startedAt }) => JSON.stringify([sessionId, startedAt])));
+  const leads = new Map<string, Awaited<ReturnType<typeof readLead>>>();
+  const canOpen = async (id: string) => ['ordinary', 'visible'].includes(await readRemoteBotSessionAccess(id, 'active-session'));
+  const readLead = (id: string) => Promise.all([getSessionRowSnapshotStrict(id), listWorkersByLead(id), canOpen(id)]);
+  let waiting = false;
+  for (const { sessionId, startedAt } of rows) {
+    if (!current()) return pending;
+    const key = JSON.stringify([sessionId, startedAt]);
+    const row = await getSessionRowSnapshotStrict(sessionId);
+    if (!row || row.activeTurnStartedAt !== startedAt || row.status !== 'active' || row.hiddenAt != null
+      || Math.max(row.clearedAt ?? 0, row.lastTurnEndedAt ?? 0) >= startedAt || (row.userSendAt ?? 0) >= getSessionInterruptionBootAt()
+      || row.remoteHostId || row.orcaRemoteLead || sessionTurnActivityTracker.isSessionInTurn(sessionId)
+      || agentInputCoordinatorHolder?.getLastUserActionAt(sessionId) != null || await hasStartupAutoResumeStopped(sessionId)) {
+      unresolved.delete(key);
+      continue;
+    }
+    if (questions.has(sessionId) || hasPendingAgentInteractionForSession(sessionId) || isSessionSharedTaskActive(sessionId)
+      || agentInputCoordinatorHolder?.isExecutionPaused(sessionId)) continue;
+    if (startupAutoContinuePending.hasResponsibility(sessionId) || activeStartupAutoResumeRunner?.isWaitingForNetwork(sessionId)
+      || hasSavedOrActiveNetworkRecoveryWait(sessionId) || hasSavedOrActiveUsageLimitWait(sessionId)
+      || goalStartupResumeObserver?.isCovering(sessionId)
+      || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId, row.orcaRole === 'worker')) {
+      waiting = true;
+      continue;
+    }
+    const leadId = row.orcaRole === 'worker' ? (await getWorkerLink({ workerSessionId: sessionId }))?.leadSessionId : undefined;
+    if (leadId && !leads.has(leadId)) leads.set(leadId, await readLead(leadId));
+    const [lead, workers, open] = leadId ? leads.get(leadId) ?? [] : [];
+    const worker = workers?.find(item => item.sessionId === sessionId);
+    if (worker?.status === 'done' || worker?.executionDevice) {
+      unresolved.delete(key);
+      continue;
+    }
+    const targetId = worker && leadId && open && lead?.status === 'active' && lead.hiddenAt == null && !lead.remoteHostId
+      && lead.workingDir && !isSessionSharedTaskActive(leadId) && !agentInputCoordinatorHolder?.isExecutionPaused(leadId) ? leadId : sessionId;
+    if (targetId === sessionId && !await canOpen(sessionId)) continue;
+    const target = targetId === sessionId ? row : lead;
+    const direct = row.orcaRole !== 'worker' && row.source !== 'scheduler' && row.userSendAt != null;
+    const task = groups.get(targetId) ?? {
+      sessionId: targetId, title: target?.title ?? '', startedAt, direct, interruptions: [],
+    };
+    task.startedAt = Math.max(task.startedAt, startedAt);
+    task.direct ||= direct;
+    task.interruptions.push([sessionId, startedAt]);
+    groups.set(targetId, task);
+  }
+  const tasks = [...groups.values()].sort((a, b) =>
+    Number(b.direct) - Number(a.direct) || b.startedAt - a.startedAt || a.sessionId.localeCompare(b.sessionId));
+  return current() ? { waiting, unresolved: [...unresolved], tasks, exhausted: rows.length === 0 } : pending;
+}
 
 export async function listStartupAutoResumeCoveredSessionIds(
   sessionIds: readonly string[],
