@@ -12147,6 +12147,12 @@
       "subtitle": "Conecta tus propios servidores MCP remotos. Los servidores HTTP/Streamable HTTP funcionan con Claude y Codex; SSE solo funciona con Claude.",
       "cancel": "Cancelar",
       "save": "Guardar",
+      "initialize": {
+        "oauth": "Se requiere autorización Bearer. Revisa el token OAuth.",
+        "unauthorized": "Acceso denegado. Revisa las credenciales.",
+        "server": "Error del servidor. Inténtalo más tarde.",
+        "network": "Error de conexión. Revisa la red y la URL."
+      },
       "editAria": "Editar",
       "deleteAria": "Eliminar",
       "addCustom": {

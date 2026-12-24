@@ -147,6 +147,21 @@ describe('mcp:custom:* CRUD handlers', () => {
     await expect(harness.invoke(MAKER_INVOKE.MCP_DUPLICATES_CHOOSE, input)).rejects.toThrow(/NOT_FOUND/);
     expect(deps.broadcastChanged).toHaveBeenCalledOnce();
   });
+  it('only attaches temporary initialization issues to the settings list', async () => {
+    mountDb();
+    await createCustomMcpServer(validConfig);
+    const harness = new IpcHarness();
+    const issue = { category: 'oauth', httpStatus: 401 } as const;
+    registerMcpHandlers(harness, makeDeps({ readInitializeIssue: id => id === validConfig.id ? issue : undefined }));
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).toEqual({
+      servers: [{ ...validConfig, initializeIssue: issue }],
+    });
+    expect(await listCustomMcpServers()).toEqual([validConfig]);
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, { agentKind: 'codex' })).toEqual({
+      agentKind: 'codex', servers: [{ ...validConfig, available: false }],
+    });
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)(
     'projects registered MCP availability for %s while preserving the configuration list',
     async (agentKind) => {

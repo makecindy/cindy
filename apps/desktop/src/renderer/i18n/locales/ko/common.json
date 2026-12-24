@@ -11975,6 +11975,12 @@
       "subtitle": "직접 만든 원격 MCP 서버를 연결합니다. HTTP / Streamable HTTP 서버는 Claude와 Codex 모두에서 사용 가능하며, SSE는 Claude 전용입니다.",
       "cancel": "취소",
       "save": "저장",
+      "initialize": {
+        "oauth": "Bearer 인증이 필요합니다. OAuth 토큰을 확인하세요.",
+        "unauthorized": "인증에 실패했습니다. 자격 증명을 확인하세요.",
+        "server": "서버 오류입니다. 나중에 다시 시도하세요.",
+        "network": "연결에 실패했습니다. 네트워크와 URL을 확인하세요."
+      },
       "editAria": "편집",
       "deleteAria": "삭제",
       "addCustom": {
