@@ -52,6 +52,7 @@ import { rememberComposerEntry } from './composerMorph';
 import type { ComposerMorphOrigin } from './composerGeometry';
 import { RemoteTaskSuggestions } from '@/session/RemoteTaskSuggestions';
 import { isTaskSuggestionsSyncPending, useRemoteTaskSuggestionsPresentation } from '@/session/useRemoteTaskSuggestionsPresentation';
+import { useAwaitingFirstListSync } from '@/session/useAwaitingFirstListSync';
 import { inboxFooterKind, resolveHomeFooterHints, showsTaskSuggestionsFooter } from '@/session/homeFooterHints';
 import { countHomeSuggestionSessions, remoteTaskSuggestionsMode, type RemoteTaskSuggestionId } from '@/session/remoteTaskSuggestionsModel';
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
@@ -418,6 +419,8 @@ import {
   RemoteSessionStoreSubscriptionGate,
   remoteSessionStore,
   useRemoteHomeStatusVersion,
+  useRemoteRunningStepVersion,
+  useRemoteSessionRunningStep,
   useRemoteMessageVersion,
   useRemoteSessionMessagePreview,
   useRemoteHomeSessions,
@@ -2791,6 +2794,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }), [sidebarSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection]);
   const normalizedSearchQuery = searchQuery.trim();
   const messageSearchVersion = useRemoteMessageVersion(normalizedSearchQuery.length > 0);
+  const runningStepSearchVersion = useRemoteRunningStepVersion(normalizedSearchQuery.length > 0);
   const homeStatusVersion = useRemoteHomeStatusVersion();
   const searchFilterA11y = t('devices.list.search.filterAria', {
     agent: t(`devices.list.search.filter.agent.${indexedSearch.agentFilter}`),
@@ -2925,7 +2929,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     homeLiveActivityIndexRef.current = next;
     return next;
-  }, [homeStatusVersion, sessions]);
+  }, [homeStatusVersion, runningStepSearchVersion, sessions]);
   const liveActivityIndex = useStableValue(liveActivityIndexRaw, mapContentEqual);
   const remoteReadReplayVersion = useSyncExternalStore(
     subscribeMobileRemoteReadReplay,
@@ -3519,6 +3523,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   const initialHomeLoading = (!initialHomeSettled || homeListScopePending || indexedSearch.status === 'searching') && !connectionError;
   const initialHomeError = !!connectionError;
+  const awaitingFirstListSync = useAwaitingFirstListSync({
+    scope: JSON.stringify([accountGeneration, selectedDeviceId, requestedListFilter]),
+    scopeChanging: homeListFilterChanged,
+    deviceIds: homeSyncDeviceIds,
+    ownedDeviceIds: homeListOwnedDeviceIdsRef.current,
+    connectionStates: rawDeviceConnectionStates,
+  });
+  const inboxFooterLoading = (!initialHomeSettled || awaitingFirstListSync || indexedSearch.status === 'searching') && !connectionError;
   const selectionRelayRoute = getSelfHostedRelayRouteGeneration();
   const selectionAgentNetGeneration = getMobileAgentNetPreferences().generation;
   useEffect(() => {
@@ -5035,7 +5047,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }}
         renderSectionFooter={({ section }) => {
           const inboxFooter = section.key === 'inbox-inbox' ? inboxFooterKind({
-            pendingCount: section.count, collapsed: inboxCollapsed.has('inbox-inbox'), loading: initialHomeLoading,
+            pendingCount: section.count, collapsed: inboxCollapsed.has('inbox-inbox'), loading: inboxFooterLoading,
             narrowFiltered: inboxNarrowFiltered, hints: footerHints,
           }) : null;
           if (inboxFooter) {
@@ -6872,6 +6884,7 @@ function HomeSessionRowInner({
     && rowIdentity.showTaskOriginMark
     && !(!group && taskTeammate && item.session.createdBySession?.botId);
   const textMode = (pinnedView ?? viewMode) === 'text';
+  const runningStep = useRemoteSessionRunningStep(item.session.id, !textMode && !group && pinnedView !== 'card');
   const blockMode = asBlock && !!group;
   const preview = group
     ? null
@@ -6879,7 +6892,7 @@ function HomeSessionRowInner({
         loadedMessagePreview === undefined || loadedMessagePreview === item.messagePreview
           ? item
           : { ...item, messagePreview: loadedMessagePreview },
-        { running, pinnedCard: pinnedView === 'card' },
+        { running, pinnedCard: pinnedView === 'card', runningStep },
       );
   const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showScheduleIcon);
   const { showTitleMeta, statusRow } = resolveMobileSessionRowRightSlots(rightStatus, showPreviewLine);

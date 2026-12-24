@@ -299,7 +299,7 @@ export function GhostPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
-      onShowDetails={onShowDetails}
+      marketItem={marketItem} onShowDetails={onShowDetails}
       pluginId={!remote && marketItem?.sourceType === 'server' ? marketItem.pluginId : undefined}
       name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
     {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
@@ -315,7 +315,7 @@ export function GhostPluginDetailView({
           {openReviews ? <span hidden={!showShortcut} className={showShortcut ? undefined : 'hidden'}>
             <Button variant="secondary" size="sm" onClick={openReviews}>{t('settings.ghosts.reviews.view')}</Button>
           </span> : null}
-          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
+          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} allowReview={!remote} onReviewChanged={onReviewChanged} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Tip text={t('settings.ghosts.detail.moreActions')}>
