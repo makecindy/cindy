@@ -175,11 +175,13 @@ import {
   type MenubarState,
 } from '../shared/menubarQuota';
 import {
+  AWAY_GUARD_ACTIVATE_CHANNEL,
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
   AWAY_GUARD_SET_APPEARANCE_CHANNEL,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  type AwayGuardActivateResult,
   type AwayGuardAppearance,
   type AwayGuardDelaySeconds,
   type AwayGuardPreviewResult,
@@ -2054,6 +2056,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setAwayGuardAppearance: (appearance: AwayGuardAppearance): Promise<AwayGuardState> =>
       ipcRenderer.invoke(AWAY_GUARD_SET_APPEARANCE_CHANNEL, appearance),
     previewAwayGuard: (): Promise<AwayGuardPreviewResult> => ipcRenderer.invoke(AWAY_GUARD_PREVIEW_CHANNEL),
+    activateAwayGuard: (): Promise<AwayGuardActivateResult> => ipcRenderer.invoke(AWAY_GUARD_ACTIVATE_CHANNEL),
     setSwallowActivationClick: (enabled: boolean): Promise<{ ok: true }> =>
       ipcRenderer.invoke(WINDOW_BEHAVIOR_SET_SWALLOW_ACTIVATION_CLICK_CHANNEL, enabled),
     getWindowsCloseBehavior: (): Promise<WindowsCloseBehavior | null> =>

@@ -874,7 +874,13 @@ import {
 } from './remote-desktop';
 import { registerAiVirtualDisplayIpc } from './ai-virtual-display';
 import { registerLocalNetworkIpc } from './local-network/index.js';
-import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
+import {
+  activateAwayGuardFromNativeMenu,
+  isAwayCoverUp,
+  registerAwayGuardIpc,
+  startAwayGuard,
+  supportsAwayGuard,
+} from './remote-desktop/awayGuardService';
 import { DisplayDemand } from './remote-desktop/displayDemand';
 import {
   autoUpdateComputerDriver,
@@ -5146,6 +5152,17 @@ function installApplicationMenu(
               activateWindow: false,
             }),
         },
+        ...(supportsAwayGuard()
+          ? [
+              { type: 'separator' as const },
+              {
+                label: labels.openPrivacyScreen,
+                click: () => {
+                  void activateAwayGuardFromNativeMenu();
+                },
+              },
+            ]
+          : []),
         { type: 'separator' },
         { role: 'services' },
         { type: 'separator' },
@@ -7072,6 +7089,7 @@ const registerIpcHandlers = () => {
       seedScreenLocked: seedDesktopScreenLocked,
       msSinceOwnerInput: () => msSinceForeignDesktopInput(),
     });
+    refreshQuotaPanelsControlState();
     startLinuxAwayCover();
     setPhysicalInputShielded(() => isAwayCoverUp() || isLinuxAwayCoverUp());
   }

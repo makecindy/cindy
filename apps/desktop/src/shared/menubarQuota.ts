@@ -338,6 +338,7 @@ export interface MenubarView {
   attentionCount?: number;
   activities?: MenubarActivity[];
   remotelyControlled?: boolean;
+  privacyScreenAvailable?: boolean;
   devices?: MenubarDevice[];
   deviceIcons?: Record<string, string>;
   updatedAtMs: number | null;
@@ -376,6 +377,7 @@ export type MenubarHelperMessage =
   | { type: 'detail-action'; sourceId: string }
   | { type: 'open-provider-settings' }
   | { type: 'open-device-management' }
+  | { type: 'activate-privacy-screen' }
   | { type: 'settings'; patch: MenubarSettingsPatch };
 
 export const MENUBAR_GET_STATE_CHANNEL = 'menubar:get-state';

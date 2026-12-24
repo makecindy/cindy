@@ -303,6 +303,7 @@ describe('QuotaTray routing UI parity with macOS', () => {
       updateSettings,
       openProviderSettings: vi.fn(),
       openDeviceManagement: vi.fn(),
+      activatePrivacyScreen: vi.fn(),
       resize: vi.fn(),
       onWindowHiddenChange(listener) {
         notifyHidden = listener;
