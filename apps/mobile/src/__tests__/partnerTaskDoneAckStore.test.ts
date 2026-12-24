@@ -68,4 +68,24 @@ describe('mobile partnerTaskDoneAckStore', () => {
     expect(Object.keys(getMobilePartnerTaskDoneAckMap('user-a'))).toHaveLength(2);
     expect(getMobilePartnerTaskDoneAckMap('user-b')).toEqual({});
   });
+
+  it('drops legacy conversation-seen timestamps during hydration while keeping acknowledged completions', async () => {
+    const storageKey = 'cindy.partnerTaskDoneAck.v2.user-1';
+    const partner = JSON.stringify(['mac', 'helper']);
+    const doneKey = partnerTaskDoneAckKey(partner, JSON.stringify(['mac', 'old-task', 1_000]));
+    const legacySeenKey = JSON.stringify(['conversation-seen', 'mac', 'helper']);
+    storage.set(storageKey, JSON.stringify({
+      [doneKey]: 4_000,
+      [legacySeenKey]: 999_999,
+    }));
+
+    expect(acknowledgeMobilePartnerTaskDone('user-1', partner, [JSON.stringify(['mac', 'next-task', 2_000])])).toBe(true);
+    await vi.waitFor(() => {
+      expect(getMobilePartnerTaskDoneAckMap('user-1')[doneKey]).toBe(4_000);
+    });
+    expect(getMobilePartnerTaskDoneAckMap('user-1')[legacySeenKey]).toBeUndefined();
+    const persisted = JSON.parse(storage.get(storageKey)!);
+    expect(persisted[doneKey]).toBe(4_000);
+    expect(persisted[legacySeenKey]).toBeUndefined();
+  });
 });

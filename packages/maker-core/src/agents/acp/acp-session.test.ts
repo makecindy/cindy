@@ -352,6 +352,43 @@ describe('openAcpSession handshake', () => {
     expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
   });
 
+  it('carries the last subagent reply into the terminal update and tool result, bounded and with late descriptions', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const chunk = (text: string, sessionId: string, kind = 'agent_message_chunk') =>
+      agent.update({ sessionUpdate: kind, content: { type: 'text', text } }, sessionId);
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', title: 'Counter' });
+    chunk('intermediate draft', 'child');
+    agent.update({ sessionUpdate: 'session_message', messageId: 'peer-1',
+      content: [{ type: 'text', text: 'Peer note after the draft' }] }, 'child');
+    agent.update({ sessionUpdate: 'session_message', messageId: 'final-1', senderSessionId: 'child',
+      content: [{ type: 'text', text: `Final answer ${'x'.repeat(9000)}` }] }, 'child');
+    chunk('   ', 'child');
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', description: 'Count the rows' });
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', state: { state: 'idle', stopReason: 'end_turn' } });
+    await session.close();
+    await ended;
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    const terminal = updates.at(-1)!;
+    expect(terminal).toMatchObject({
+      provider: 'acp', status: 'completed', title: 'Counter', description: 'Count the rows',
+    });
+    expect(typeof terminal.summary).toBe('string');
+    expect((terminal.summary as string).startsWith('Final answer ')).toBe(true);
+    expect((terminal.summary as string).length).toBe(8192);
+    expect((terminal.summary as string).endsWith('…')).toBe(true);
+    const full = events.filter(event => event.type === 'tool_result_full').map(event => event.data as AcpRecord);
+    expect(full).toEqual([{ toolUseId: expect.any(String), fullText: terminal.summary, isError: false }]);
+    const toolUses = events.filter(event => event.type === 'tool_use').map(event => event.data as AcpRecord);
+    expect(toolUses[0]).toMatchObject({ toolName: 'acp:subagent', input: { name: 'Counter' } });
+    expect(toolUses.at(-1)).toMatchObject({
+      toolUseId: toolUses[0]!.toolUseId,
+      toolName: 'acp:subagent',
+      acpInputPatch: true,
+      input: { name: 'Counter', description: 'Count the rows' },
+    });
+  });
+
   it.each([
     ['local', ''],
     ['remote', ''],
@@ -6532,6 +6569,149 @@ describe('AcpSession turnChangeCapture', () => {
     expect(deleteReply).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
     expect(beforeKnownFileWrite).toHaveBeenCalledTimes(2);
     expect(noteOpaqueWrite).not.toHaveBeenCalled();
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+    await ended;
+  });
+
+  it('captures a diff target introduced by the completing update', async () => {
+    const recordKnownFilePreimage = vi.fn(async () => {});
+    const noteOpaqueWrite = vi.fn();
+
+    const agent = createFakeAgent();
+    const { session, ended } = await open(agent, {
+      permissionMode: 'bypassPermissions',
+      captureSessionId: 'biz-session-diff-complete',
+      turnChangeCapture: { beforeKnownFileWrite: vi.fn(async () => {}), recordKnownFilePreimage, noteOpaqueWrite },
+    });
+
+    session.send({ type: 'user', content: 'create a file' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-complete-diff',
+      title: 'Edit',
+      kind: 'edit',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-complete-diff',
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/complete.ts', oldText: null, newText: 'export const x = 1;\n' }],
+    });
+    await vi.waitFor(() => expect(recordKnownFilePreimage).toHaveBeenCalledWith({
+      sessionId: 'biz-session-diff-complete',
+      provider: 'acp',
+      cwd: '/work/project',
+      targetPath: 'src/complete.ts',
+      beforeExists: false,
+      beforeText: '',
+    }));
+    expect(noteOpaqueWrite).not.toHaveBeenCalled();
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+    await ended;
+  });
+
+  it('keeps a between-turn diff target for a later content-less update in the next turn', async () => {
+    const recordKnownFilePreimage = vi.fn(async () => {});
+    const noteOpaqueWrite = vi.fn();
+
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'bypassPermissions',
+      captureSessionId: 'biz-session-between-turn',
+      turnChangeCapture: { beforeKnownFileWrite: vi.fn(async () => {}), recordKnownFilePreimage, noteOpaqueWrite },
+    });
+
+    session.send({ type: 'user', content: 'round 1' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-between-turn',
+      title: 'Edit',
+      kind: 'edit',
+      status: 'in_progress',
+    });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    noteOpaqueWrite.mockClear();
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-between-turn',
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/between.ts', oldText: null, newText: 'export const between = true;\n' }],
+    });
+    session.send({ type: 'user', content: 'round 2' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-between-turn',
+      title: 'Edit (late)',
+    });
+    await vi.waitFor(() => expect(recordKnownFilePreimage).toHaveBeenCalledWith({
+      sessionId: 'biz-session-between-turn',
+      provider: 'acp',
+      cwd: '/work/project',
+      targetPath: 'src/between.ts',
+      beforeExists: false,
+      beforeText: '',
+    }));
+    expect(noteOpaqueWrite).not.toHaveBeenCalled();
+
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+    await ended;
+  });
+
+  it('calls beforeKnownFileWrite for a late permission request after an edit completed with diff', async () => {
+    const beforeKnownFileWrite = vi.fn(async () => {});
+    const recordKnownFilePreimage = vi.fn(async () => {});
+    const noteOpaqueWrite = vi.fn();
+
+    const agent = createFakeAgent();
+    const { session, ended } = await open(agent, {
+      captureSessionId: 'biz-session-late-permission',
+      turnChangeCapture: { beforeKnownFileWrite, recordKnownFilePreimage, noteOpaqueWrite },
+    });
+    session.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'allow' }));
+
+    await session.send({ type: 'user', content: 'edit file' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-late-permission',
+      title: 'Edit',
+      kind: 'edit',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-late-permission',
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/late-permission.ts', oldText: 'v1\n', newText: 'v2\n' }],
+    });
+
+    const reply = await agent.requestPermission({
+      toolCall: {
+        toolCallId: 'tc-late-permission',
+        title: 'Edit',
+        kind: 'edit',
+      },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(reply).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(beforeKnownFileWrite).toHaveBeenCalledWith({
+      sessionId: 'biz-session-late-permission',
+      provider: 'acp',
+      cwd: '/work/project',
+      targetPath: 'src/late-permission.ts',
+    });
 
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await session.close();

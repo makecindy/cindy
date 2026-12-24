@@ -5111,6 +5111,8 @@
           "close": "Schließen",
           "saved": "API-Preisschätzung gespeichert",
           "invalid": "Gültige, nicht negative Eingabe- und Ausgabepreise eingeben",
+          "invalidFields": "{{fields}}: Gültigen, nicht negativen Preis eingeben",
+          "invalidSeparator": "{{fields}}: Preis mit Dezimalpunkt eingeben, z. B. 0.8",
           "loadFailed": "Preisschätzung konnte nicht geladen werden. Bitte versuche es erneut.",
           "saveFailed": "Preisschätzung konnte nicht gespeichert werden. Bitte versuche es erneut.",
           "timeOfUse": "Zeitabhängige Preise (Spitzen-/Nebenzeiten)",
@@ -12119,6 +12121,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (bei Netzbetrieb)",
+      "keepAwakeOnBattery": "Im Akkubetrieb wach bleiben",
+      "batteryHint": "Deaktiviere diese Option, um im Akkubetrieb die Energiespareinstellungen des Systems zu verwenden.",
+      "batteryPrivacyHint": "Der Sichtschutz hält den Computer auch im Akkubetrieb wach.",
       "title": "Wenn du weg bist",
       "mode": {
         "system": {
@@ -12772,6 +12778,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Aufgabe {{cost}}",
     "sessionEstimateLabel": "Geschätzte Aufgabenkosten {{cost}}",
+    "sessionValueEstimateLabel": "Schätzwert {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19648,6 +19655,9 @@
       "attachmentSourceUnavailableNamed": "Der Anhang „{{name}}“ ist nicht mehr verfügbar",
       "attachmentSourceUnavailable": "Ein Anhang ist nicht mehr verfügbar",
       "attachmentSourceUnavailableRecovery": "Entferne den Anhang oder füge ihn erneut hinzu und sende dann die Nachricht.",
+      "workdirMissing": "Das Arbeitsverzeichnis dieser Aufgabe existiert nicht mehr, daher wurde deine Nachricht nicht gesendet.",
+      "workdirMissingQueuedRecovery": "Deine Nachricht bleibt erhalten. Stelle das Verzeichnis wieder her und wähle „Erneut versuchen“, um sie unverändert zu senden, oder starte eine neue Aufgabe.",
+      "workdirMissingRecovery": "Stelle das Verzeichnis vor einem neuen Versuch wieder her oder starte eine neue Aufgabe.",
       "attachmentAccessDeniedRecovery": "Speichere eine Kopie unter Downloads oder in einem anderen zugänglichen Ordner, entferne den ursprünglichen Anhang und füge die Kopie über die Anhang-Schaltfläche hinzu, bevor du erneut sendest.",
       "providerSafetyRefusalWithProvider": "Die Sicherheitsrichtlinie von {{provider}} hat diese Antwort blockiert. Passe deine Anfrage an oder wechsle das Modell und versuche es erneut.",
       "overloadRetryingWithProvider": "{{provider}} ist vorübergehend ausgelastet. Automatischer Neuversuch ({{attempt}}/{{maxAttempts}})…",
@@ -21776,6 +21786,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Ordner als Projekt hinzufügen",
         "menu": "Projektmenü für {{name}}",
         "previewFailed": "Die Aufgaben dieses Projekts konnten nicht geladen werden. Versuche es erneut.",
         "remotePreviewFailed": "Die Aufgaben des Remote-Projekts konnten nicht geladen werden. Prüfe die Verbindung und die Cindy-Version auf dem anderen Computer.",
@@ -23089,7 +23100,8 @@
         "finishSendToGroup": "An Cindy-Gruppe senden",
         "groupPickerPlaceholder": "Gruppe auswählen",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computer"
+        "device": "Computer",
+        "timezone": "Zeitzone"
       },
       "runSession": {
         "label": "Ausführungsaufgabe",
@@ -23408,7 +23420,13 @@
       },
       "runSettings": "Ausführungseinstellungen",
       "deviceOfflineWarning": "{{device}} ist offline. Der Entwurf bleibt erhalten und kann nach erneuter Verbindung gespeichert werden.",
-      "remoteWorkingDirPlaceholder": "Ordnerpfad auf dem Zielcomputer eingeben"
+      "remoteWorkingDirPlaceholder": "Ordnerpfad auf dem Zielcomputer eingeben",
+      "timezone": {
+        "common": "Häufige Zeitzonen",
+        "all": "Alle Zeitzonen",
+        "searchPlaceholder": "Zeitzone suchen…",
+        "noResults": "Keine passenden Zeitzonen"
+      }
     },
     "chips": {
       "selectProject": "Projekt auswählen",
@@ -28775,6 +28793,7 @@
       "retiredStrategies": "Nicht mehr angeboten",
       "effort": "Denkintensität",
       "effortHint": "Standard für Quellen ohne eigene Einstellung; unterstützt ein Modell diese Stufe nicht, wird die nächstgelegene verwendet.",
+      "autoEffortFollow": "Modell folgen",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
       "invalidKey": "Ungültiger API-Schlüssel",

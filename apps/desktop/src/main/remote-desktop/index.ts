@@ -370,7 +370,15 @@ const displayMediaSessions = new WeakSet<Electron.Session>();
 function createVideoSlot(isPrimary = false): VideoSlot {
   const slot: VideoSlot = {
     captureWindow: null as unknown as DesktopCaptureWindow,
-    nativeCapture: new NativeDesktopCapture({ encodeOnRequest: true }),
+    nativeCapture: new NativeDesktopCapture({
+      encodeOnRequest: true,
+      onUserStopped: () => {
+        const activeLease = slot.videoLease ?? slot.reservedLease;
+        if (activeLease ? remoteDesktop.hasLease(activeLease) : Boolean(remoteDesktop.state)) {
+          remoteDesktop.stopByUser();
+        }
+      },
+    }),
     hyprlandCapture: new HyprlandCapture(),
     gpuCapture: new WindowsGpuCapture(),
     host: null,

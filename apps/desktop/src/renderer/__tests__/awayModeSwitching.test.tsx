@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AwayFromComputerSection } from '@/components/settings/AwayFromComputerSection';
 import type { AwayGuardState } from '../../shared/awayGuard';
+import type { KeepAwakePowerSource } from '../../shared/deviceLinkIpc';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -21,9 +22,10 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false) {
+function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false, hasBattery = false) {
   let enabled = initiallyEnabled;
   let keepAwake = false;
+  let keepAwakeOnBattery = false;
   const state = (): AwayGuardState => ({
     available: true,
     enabled,
@@ -39,16 +41,21 @@ function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false) {
     enabled = next;
     return state();
   });
-  const setKeepAwake = vi.fn(async (next: boolean) => {
+  const setKeepAwake = vi.fn(async (next: boolean, source?: KeepAwakePowerSource) => {
     await awakeGate.promise;
-    keepAwake = next;
+    if (source === 'battery') keepAwakeOnBattery = next;
+    else keepAwake = next;
   });
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
       platform,
       windowBehavior: { getAwayGuardState: vi.fn(async () => state()), setAwayGuardEnabled },
-      deviceLink: { getState: vi.fn(async () => ({ keepAwake })), setKeepAwake, onKeepAwakeChanged: () => () => {} },
+      deviceLink: {
+        getState: vi.fn(async () => ({ keepAwake, keepAwakeOnBattery, hasBattery })),
+        setKeepAwake,
+        onKeepAwakeChanged: () => () => {},
+      },
     } as unknown as Window['electronAPI'],
   });
   return { privacyGate, awakeGate, setAwayGuardEnabled, setKeepAwake, state, keepAwake: () => keepAwake };
@@ -66,6 +73,41 @@ async function renderReady() {
 afterEach(() => {
   cleanup();
   delete (window as Partial<Window>).electronAPI;
+});
+
+function batterySwitch() {
+  return screen.getByRole('switch', { name: 'settings.awayFromComputer.keepAwakeOnBattery' });
+}
+
+it('saves AC and battery preferences independently on a computer with a battery', async () => {
+  const api = installApi('darwin', false, true);
+  await renderReady();
+  await act(async () => api.awakeGate.resolve());
+  fireEvent.click(batterySwitch());
+  await waitFor(() => expect(batterySwitch().getAttribute('aria-checked')).toBe('true'));
+  expect(options()[0].getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(options()[1]);
+  await waitFor(() => expect(options()[1].getAttribute('aria-checked')).toBe('true'));
+  expect(batterySwitch().getAttribute('aria-checked')).toBe('true');
+  expect(api.setKeepAwake.mock.calls).toEqual([[true, 'battery'], [true, 'ac']]);
+});
+
+it('shows that the privacy screen keeps a battery-powered computer awake without changing the battery preference', async () => {
+  const api = installApi('darwin', true, true);
+  await renderReady();
+  expect(batterySwitch().getAttribute('aria-checked')).toBe('true');
+  expect(batterySwitch().hasAttribute('disabled')).toBe(true);
+  fireEvent.click(options()[0]);
+  await act(async () => api.privacyGate.resolve());
+  expect(batterySwitch().getAttribute('aria-checked')).toBe('false');
+  expect(batterySwitch().hasAttribute('disabled')).toBe(false);
+  expect(api.setKeepAwake).not.toHaveBeenCalled();
+});
+
+it('hides the battery switch when the system reports no battery capability', async () => {
+  installApi('linux');
+  await renderReady();
+  expect(screen.queryByRole('switch', { name: 'settings.awayFromComputer.keepAwakeOnBattery' })).toBeNull();
 });
 
 describe.each(['darwin', 'linux'] as const)('away mode switching on %s', (platform) => {
