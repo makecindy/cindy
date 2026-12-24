@@ -345,11 +345,13 @@ import {
   firstAvailableSlashCommandIndex,
   hasAvailableSlashCommand,
   hasUnavailableProjectSkillPreview,
+  invalidateSlashCommandCache,
   isSlashCommandUnavailable,
   isDesktopCommandConfirmed,
   isSlashCommandRosterReady,
   loadAllCommands,
   nextAvailableSlashCommandIndex,
+  peekCachedCommands,
   PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
   pluginSkillSetupName,
   rewriteBuiltInSkillDraftForSend,
@@ -4222,22 +4224,69 @@ export function ChatInput({
     status: 'loading',
     commands: EMPTY_SLASH_COMMANDS,
   });
-  const [piRuntimeCommandStatus, setPiRuntimeCommandStatus] =
-    useState<PiPackageCommandRuntimeStatus | null>(null);
+  const [piRuntimeCommandState, setPiRuntimeCommandState] = useState<{
+    contextKey: string;
+    status: PiPackageCommandRuntimeStatus | null;
+  }>({ contextKey: '', status: null });
   const [piRuntimeLoadRevision, setPiRuntimeLoadRevision] = useState(0);
+  let activeSlashLoadState = slashCommandLoadState;
+  let activePiRuntimeStatus: PiPackageCommandRuntimeStatus | null =
+    piRuntimeCommandState.contextKey === slashCommandContextKey
+      ? piRuntimeCommandState.status
+      : null;
+  const readWarmCachedSlashCommands = useCallback(
+    () => slashContextReady
+      ? peekCachedCommands(
+          paletteAgentKind,
+          slashWorkingDir,
+          {
+            contextReady: slashContextReady,
+            skipAgentSkills: isRemoteSession,
+            ...(pluginEngineActive ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
+            sessionId,
+            allowManagedPiPackagePreview: !isRemoteSession,
+          },
+          deviceLinkDeviceId ?? undefined,
+        )
+      : null,
+    [
+      slashContextReady,
+      paletteAgentKind,
+      slashWorkingDir,
+      isRemoteSession,
+      pluginEngineActive,
+      sessionId,
+      deviceLinkDeviceId,
+    ],
+  );
+  const warmCachedSlashCommands =
+    slashCommandLoadState.contextKey !== slashCommandContextKey
+      ? readWarmCachedSlashCommands()
+      : null;
+  if (warmCachedSlashCommands) {
+    activeSlashLoadState = {
+      contextKey: slashCommandContextKey,
+      ...(slashCommandReuseKey !== undefined ? { reuseKey: slashCommandReuseKey } : {}),
+      ownedContextKey: slashCommandContextKey,
+      status: 'ready',
+      commands: warmCachedSlashCommands.commands,
+    };
+    activePiRuntimeStatus = warmCachedSlashCommands.piRuntimeStatus ?? null;
+  }
+  const piRuntimeCommandStatus = activePiRuntimeStatus;
   const reuseSlashCommandRoster = canReuseSlashCommandRoster(
-    slashCommandLoadState,
+    activeSlashLoadState,
     slashCommandReuseKey,
   );
   const slashCommandsReady = slashContextReady && (
-    isSlashCommandRosterReady(slashCommandLoadState, slashCommandContextKey)
+    isSlashCommandRosterReady(activeSlashLoadState, slashCommandContextKey)
     || reuseSlashCommandRoster
   );
   const localClearConfirmed = slashContextReady &&
-    isDesktopCommandConfirmed(slashCommandLoadState, slashCommandContextKey, 'clear');
+    isDesktopCommandConfirmed(activeSlashLoadState, slashCommandContextKey, 'clear');
   const mergedCommands =
-    slashCommandLoadState.contextKey === slashCommandContextKey || reuseSlashCommandRoster
-      ? slashCommandLoadState.commands
+    activeSlashLoadState.contextKey === slashCommandContextKey || reuseSlashCommandRoster
+      ? activeSlashLoadState.commands
       : EMPTY_SLASH_COMMANDS;
   const planModeCommandAvailable = planModeEntry !== undefined;
   const composerSlashCommands = useMemo(
@@ -4257,7 +4306,7 @@ export function ChatInput({
     [],
   );
   const reloadSlashCommands = useCallback(
-    (opts?: { forceReload?: boolean }) => {
+    (opts?: { forceReload?: boolean; preferWarmCache?: boolean }) => {
       const seq = ++slashCommandLoadSeqRef.current;
       setSlashCommandLoadState((current) =>
         beginSlashCommandRosterLoad(current, slashCommandContextKey, slashCommandReuseKey),
@@ -4273,7 +4322,9 @@ export function ChatInput({
           sessionId,
           allowManagedPiPackagePreview: !isRemoteSession,
           onPiRuntimeStatus: (status) => {
-            if (slashCommandLoadSeqRef.current === seq) setPiRuntimeCommandStatus(status);
+            if (slashCommandLoadSeqRef.current === seq) {
+              setPiRuntimeCommandState({ contextKey: slashCommandContextKey, status });
+            }
           },
         },
         deviceLinkDeviceId ?? undefined,
@@ -4314,15 +4365,40 @@ export function ChatInput({
   );
   useEffect(() => {
     piRuntimeRetryRef.current = 0;
-    setPiRuntimeCommandStatus(null);
   }, [slashCommandContextKey]);
   useEffect(() => {
-    reloadSlashCommands();
-  }, [reloadSlashCommands]);
+    const warmCached = slashContextReady ? readWarmCachedSlashCommands() : null;
+    if (warmCached) {
+      slashCommandLoadSeqRef.current += 1;
+      setSlashCommandLoadState((current) =>
+        completeSlashCommandRosterLoad(
+          current,
+          slashCommandContextKey,
+          warmCached.commands,
+          slashCommandReuseKey,
+        ),
+      );
+      const nextPiStatus = warmCached.piRuntimeStatus ?? null;
+      setPiRuntimeCommandState((current) =>
+        current.contextKey === slashCommandContextKey && current.status === nextPiStatus
+          ? current
+          : { contextKey: slashCommandContextKey, status: nextPiStatus },
+      );
+      return;
+    }
+    reloadSlashCommands({ preferWarmCache: true });
+  }, [
+    slashContextReady,
+    slashCommandContextKey,
+    slashCommandReuseKey,
+    reloadSlashCommands,
+    readWarmCachedSlashCommands,
+  ]);
 
   useEffect(() => {
     if (deviceLinkDeviceId) return;
     return window.electronAPI.skillhub?.onLocalStateChanged?.(() => {
+      invalidateSlashCommandCache({ deviceId: null });
       void reloadSlashCommands({ forceReload: true });
     });
   }, [deviceLinkDeviceId, reloadSlashCommands]);
@@ -4330,12 +4406,14 @@ export function ChatInput({
   useEffect(() => {
     if (deviceLinkDeviceId) return;
     return window.electronAPI.maker.onPiPackagesChanged?.(() => {
+      invalidateSlashCommandCache({ deviceId: null });
       reloadSlashCommands({ forceReload: true });
     });
   }, [deviceLinkDeviceId, reloadSlashCommands]);
   useEffect(() => {
     if (deviceLinkDeviceId) return;
     return window.electronAPI.ghosts.onChanged(({ rosterChanged }) => {
+      invalidateSlashCommandCache({ deviceId: null });
       reloadSlashCommands(
         rosterChanged || paletteAgentKind !== 'pi' ? { forceReload: true } : undefined,
       );
