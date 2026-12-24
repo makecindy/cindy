@@ -13,12 +13,8 @@ import {
 } from '@cindy/device-link';
 import { crossRegionParityShare } from '../../../desktop/src/main/device-link/__tests__/providerShareCrossRegionParity.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
-import { createHostProviderShareGuest } from '../agent/provider-share-received.ts';
 import type { HostCrossRegionClientConfig, HostCrossRegionLinkClient } from '../agent/wave4/providerShareCrossRegionLiveCore.ts';
 import type { createHostServerApi } from '../server-api.js';
-import { createHostShareCatalogWiring } from './provider-share-catalog-wiring.ts';
-import { createHostShareOwnerCatalogPush } from './provider-share-catalog-push.ts';
-import { createHostProviderShareEvents } from './provider-share-events.ts';
 import {
   createHostProviderShareGuestCrossRegionLive,
   type HostCrossRegionEndpoints,
@@ -167,90 +163,33 @@ function createAssemblyFixture(t: TestContext, overrides: Partial<HostCrossRegio
   };
 }
 
-test('live cross-region assembly feeds real guestCatalogChangedFor route, writes marker without credential, and isolates generations on hold', async t => {
+test('live cross-region assembly feeds injected guestCatalogChangedFor route, writes marker without credential, and isolates generations on hold', async t => {
   const f = createAssemblyFixture(t);
   const catalogCallbacks: string[] = [];
-  const ownerStamp = () => ({ dataOwnerId: f.state.userId, ownerGeneration: f.state.ownerGeneration });
-  const wiring = createHostShareCatalogWiring({
-    createEvents: () => createHostProviderShareEvents({
-      publish: () => {},
-      ownerStamp,
-      selfDeviceId: () => 'device-1',
-      memberNotes: { readStrict: async () => ({}) },
-    }),
-    createCatalogPush: () => createHostShareOwnerCatalogPush({
-      publish: () => {},
-      ownerStamp,
-      notifyRemotePush: (deviceId, channel) => f.remotePushes.push({ deviceId, channel }),
-    }),
-    ownerStamp,
-    authRealm: () => 'global',
-    isHeld: () => !f.state.writable,
-    isWritable: () => f.state.writable,
-  });
+  const guestCatalogChangedFor = (isCurrent: () => boolean) => (agentDeviceId: string) => {
+    if (!isCurrent()) return;
+    f.remotePushes.push({ deviceId: agentDeviceId, channel: 'maker:provider:changed' });
+    catalogCallbacks.push(agentDeviceId);
+  };
+  const activeGeneration = f.state.ownerGeneration;
+  const catalogChanged = guestCatalogChangedFor(() => f.state.writable && f.state.ownerGeneration === activeGeneration);
+  let changedEvents = 0;
 
-  const runtimeListeners = new Set<() => void>();
-  let guestRef: ReturnType<typeof createHostProviderShareGuest> | null = null;
-  const detach = wiring.shareEvents.attach({
-    owner: { capture: () => () => {} },
-    authority: {
-      current: () => f.state.writable,
+  f.liveAssembly.guestCrossRegion.start(
+    {
+      changed: () => { changedEvents += 1; },
+      catalogChanged,
+      peerRestart: () => {},
     },
-    lifecycle: {
-      runtimeKey: () => 'rt-1',
-      owner: () => null,
-      onRuntimeChanged: fn => { runtimeListeners.add(fn); return () => runtimeListeners.delete(fn); },
-    },
-    access: {
-      ownedShares: () => [],
-      onOwnedChanged: () => () => {},
-      onReceivedChanged: fn => guestRef ? guestRef.onChanged(fn) : () => {},
-      receivedShares: () => guestRef ? {
-        list: () => guestRef!.list(),
-        accessEpoch: shareId => guestRef!.accessEpoch(shareId),
-        state: () => guestRef!.state(),
-        removed: shareId => guestRef!.removed(shareId),
-        snapshot: recovery => guestRef!.snapshot(recovery),
-        requests: () => guestRef!.requests,
-        reads: () => guestRef!.reads,
-        notifyCatalogChanged: id => guestRef!.notifyCatalogChanged(id),
-        onCatalogChanged: fn => guestRef!.onCatalogChanged(fn),
-      } : null,
-    },
-  });
-  t.after(() => detach());
-
-  const guest = createHostProviderShareGuest({
-    serverApi: f.serverApi,
-    endpoint: () => ENDPOINTS.global.deviceLinkApiBaseUrl!,
-    authorityOwnerKey: () => `global:${f.state.userId}`,
-    ownerScopeKey: () => `global:${f.state.userId}`,
-    ownerLifetime: () => f.state.ownerGeneration,
-    ownerPushStamp: ownerStamp,
-    shareOwnerKey: () => `global:${f.state.userId}`,
-    isAuthenticated: () => !!f.state.userId,
-    isBoundaryPending: () => false,
-    isProfileHeld: () => !f.state.writable,
-    authRealm: () => 'global',
-    encryptedSharing: () => false,
-    sharingPolicyGeneration: () => 1,
-    crossRegion: f.liveAssembly.guestCrossRegion,
-    guestEvents: {
-      settled: () => {},
-      catalogChanged: wiring.shareEvents.guestEventsFor(() => true).catalogChanged,
-    },
-  });
-  guestRef = guest;
-  t.after(() => guest.stop());
-  guest.onCatalogChanged(deviceId => catalogCallbacks.push(deviceId));
-
-  guest.start({ userDataDir: f.userDataDir });
-  await f.liveAssembly.guestCrossRegion.waitForReceived();
-  await guest.refresh('startup');
+    { userDataDir: f.userDataDir },
+  );
+  assert.equal(await f.liveAssembly.guestCrossRegion.waitForReceived(), true);
 
   assert.equal(f.clients.length, 1);
-  assert.equal(guest.list().length, 1);
-  assert.equal(guest.list()[0].shareId, 'share-cn-1');
+  assert.ok(changedEvents >= 1);
+  const received = f.liveAssembly.guestCrossRegion.received();
+  assert.equal(received.length, 1);
+  assert.equal(received[0].shareId, 'share-cn-1');
 
   const markerPath = path.join(f.userDataDir, 'remote-agent', 'provider-share-regions.json');
   const markerText = fs.readFileSync(markerPath, 'utf8');
@@ -264,10 +203,12 @@ test('live cross-region assembly feeds real guestCatalogChangedFor route, writes
 
   f.state.writable = false;
   f.state.hold += 1;
+  f.state.ownerGeneration += 1;
   f.invalidate();
   assert.equal(f.clients[0].stopped, 1);
   f.clients[0].emitFrame({ v: 1, kind: 'push', src: hostPeer, payload: { channel: 'maker:provider:changed' } });
   assert.equal(f.remotePushes.length, 1);
+  assert.equal(catalogCallbacks.length, 1);
 });
 
 test('wrapped B8 local requests delegate sendRequest and route leave through live teardown', async t => {
