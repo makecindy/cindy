@@ -11321,11 +11321,9 @@ function cleanupLegacyDevShortcut(): Promise<void> {
 
 async function initializeReadyDesktop(): Promise<void> {
   const smoke = parseSmokeArgs();
-  if (smoke.enabled) {
-    await runSmokeTest(smoke.userId, smoke.pluginStorage, smoke.resultFile);
-    return;
-  }
+  if (smoke.enabled) return runSmokeTest(smoke.userId, smoke.pluginStorage, smoke.resultFile);
 
+  applyDockIcon();
   void appDisplayVersionCache.prewarm();
 
   const sleepAwareLog = createLogger('sleep-aware');
@@ -11374,8 +11372,6 @@ async function initializeReadyDesktop(): Promise<void> {
   });
 
   initializeUpdatePresentationRecovery();
-
-  applyDockIcon();
 
   await ensureMainAppPresence('app-ready');
 
