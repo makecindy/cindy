@@ -836,4 +836,29 @@ describe('mobile session composer desktop-first surface', () => {
     expect(sharedSource).toContain('paddingTop: COMPOSER_CARD_PADDING_TOP,');
     expect(sharedSource).toContain('paddingTop: COMPOSER_CARD_PADDING_TOP_IOS }');
   });
+
+  it('caps attachment errors to two lines and reserves their height so the composer stays visible', () => {
+    const session = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    expect(session).toContain('const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;');
+    expect(session).toContain(
+      'const COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT = lineHeight.caption * COMPOSER_ATTACHMENT_ERROR_MAX_LINES + spacing.xs;',
+    );
+    expect(session).toContain(
+      '<Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.attachmentErrorText} testID="session.attachmentStatus">',
+    );
+    expect(session).toContain('const attachmentErrorReserve = attachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0;');
+    expect(session).toContain(
+      'COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + attachmentErrorReserve + rowChrome + composerAttachmentTrayHeight',
+    );
+    expect(session).toContain('}, [attachmentError, composerAttachmentTrayHeight, composerCardActive, headerHeight, voiceStatusVisible]);');
+    const create = readTextLf(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8');
+    expect(create).toContain('const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;');
+    expect(create).toContain(
+      '<Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.errorText} testID="newSession.attachmentStatus">',
+    );
+    expect(create).toContain('hasAttachmentError={attachmentError !== null}');
+    expect(create).toContain('+ (hasAttachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0);');
+    const group = readTextLf(resolve(process.cwd(), 'src/session/BotGroupComposer.tsx'), 'utf8');
+    expect(group).toContain('{hint ? <Text numberOfLines={2} accessibilityLiveRegion="polite" style={styles.hint}>{hint}</Text>');
+  });
 });
