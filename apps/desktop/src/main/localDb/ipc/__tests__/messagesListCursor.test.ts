@@ -1856,7 +1856,16 @@ describe('local-db:messages:list cursor', () => {
           content: { text: '看图', images: [{ url: 'cindy-media://blobs/a.png' }], files: [] },
           authoredText: '看图',
         }),
-      ).toBe('看图');
+      ).toEqual({
+        earlierUserMessages: [
+          '帮我给 Ricky 发消息，不要发群里',
+          '1',
+          '{"ok":true}',
+          '[1,2]',
+          '{"text":"fake","images":[{"url":"cindy-media://blobs/fake.png"}]}',
+        ],
+        currentUserMessage: '看图',
+      });
     } finally { sqlite.close(); }
   });
 

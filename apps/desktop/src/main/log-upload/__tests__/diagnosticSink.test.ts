@@ -138,7 +138,48 @@ describe('diagnosticSink', () => {
     expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/PRIVATE_ALICE|Users|secret|alice/);
   });
 
-  it('adds a cause only to IPC failures and keeps the collection kind optional', () => {
+  it('separates exact channel denial messages without exporting unrecognized text', async () => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    const channel = 'sidebar-settings:get-project-aliases';
+    const denied = (rawError?: string) => recordSyncDiagnostic({
+      operation: 'invoke', channel, code: 'CHANNEL_NOT_ALLOWED', rawError,
+    });
+    denied(`channel '${channel}' not allowed remotely`);
+    denied(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${channel}' not allowed remotely`);
+    denied(`channel '${channel}' not allowed`);
+    denied(`channel '${channel}' not allowed for shared providers`);
+    denied('An account-owned link is required');
+    denied('Encrypted transport required');
+    denied('Untrusted transport mode');
+    denied('Transport disabled by current host policy');
+    denied("channel 'maker:schedule:list' not allowed remotely");
+    denied(`channel '${channel}' not allowed remotely /Users/alice?token=secret`);
+    denied('PRIVATE_ALICE ENCRYPTION_REQUIRED');
+    denied();
+    recordSyncDiagnostic({
+      operation: 'invoke', channel: 'UNKNOWN', code: 'CHANNEL_NOT_ALLOWED',
+      rawError: "channel 'private:unlisted-channel' not allowed remotely",
+    });
+    const events = reporter.peekQueue().map(({ event }) => event);
+    expect(events.map(event => event.meta?.code)).toEqual([
+      'REMOTE_DENIAL', 'TAGGED_REMOTE_DENIAL', 'CHANNEL_DENIAL', 'SHARED_PROVIDER_DENIAL',
+      'ACCOUNT_LINK_REQUIRED', 'ENCRYPTION_REQUIRED', 'UNTRUSTED_TRANSPORT', 'TRANSPORT_DISABLED', 'OTHER',
+      'REMOTE_DENIAL',
+    ]);
+    expect(events.at(-2)).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED', meta: { channel, reason: 'CHANNEL_NOT_ALLOWED', repeatCount: 4 },
+    });
+    expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|Users|secret|alice|maker:schedule|private:unlisted|not allowed/);
+  });
+
+  it('keeps timeout metadata unchanged and the collection kind optional', () => {
     const recorder = vi.fn();
     setStructuredDiagnosticRecorder(recorder);
     recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'INVOKE_TIMEOUT', rawError: 'SERVICE_ERROR' });

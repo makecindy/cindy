@@ -13,6 +13,8 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { deleteCustomMcpServer, listCustomMcpServers } from '@/lib/customMcpServers';
+import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { McpServerDialog } from './McpServerDialog';
 import { McpDuplicateNotice } from './McpDuplicateNotice';
@@ -48,11 +50,13 @@ function Divider() {
 
 export function McpRow({
   config,
+  description,
   onEdit,
   onDelete,
   actions,
 }: {
-  config: CustomMcpConfig;
+  config: CustomMcpConfig & { oauthState?: 'connected' | 'available' };
+  description?: string;
   onEdit?: () => void;
   onDelete?: () => void;
   actions?: React.ReactNode;
@@ -83,6 +87,17 @@ export function McpRow({
         >
           {config.url}
         </span>
+        {description && <span className="text-13 text-[var(--text-secondary)]">{description}</span>}
+        {config.oauthState && onEdit && (
+          <button
+            type="button"
+            data-settings-search-action="Open the selected MCP server editor to manage OAuth sign-in"
+            onClick={onEdit}
+            className="self-start text-13 text-[var(--text-secondary)] underline"
+          >
+            {config.oauthState === 'connected' ? t('settings.mcp.oauthConnected') : t('settings.mcp.oauthSignIn')}
+          </button>
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {onEdit && (
@@ -138,14 +153,16 @@ export function McpServersSection() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const [state, setState] = useState<{ owner: DataOwnerGeneration; servers: CustomMcpConfig[] | null }>(() => ({
+  const [state, setState] = useState<{ owner: DataOwnerGeneration; servers: CustomMcpConfig[] | null; failed?: boolean }>(() => ({
     owner,
     servers: mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) ?? null,
   }));
   const [dialog, setDialog] = useState<DialogState>(null);
   const ownerState = state.owner === owner ? state.servers : null;
   const servers = ownerState ?? mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) ?? [];
-  const loading = ownerState === null && mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) === undefined;
+  const unread = ownerState === null && mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) === undefined;
+  const failed = unread && state.owner === owner && state.failed === true;
+  const loading = unread && !failed;
 
   const refetch = useCallback(async () => {
     const reqOwner = getDataOwnerGeneration();
@@ -159,7 +176,7 @@ export function McpServersSection() {
       setState((prev) => (
         prev.owner === reqOwner && prev.servers !== null
           ? prev
-          : { owner: reqOwner, servers: mcpServersCache.get(MCP_SERVERS_CACHE_KEY, reqOwner) ?? [] }
+          : { owner: reqOwner, servers: mcpServersCache.get(MCP_SERVERS_CACHE_KEY, reqOwner) ?? null, failed: true }
       ));
     }
   }, []);
@@ -193,6 +210,17 @@ export function McpServersSection() {
   return (
     <SettingsSection title={t('settings.mcp.title')} description={t('settings.mcp.subtitle')}>
       <McpDuplicateNotice />
+      {failed && (
+        <ErrorNotice
+          role="alert"
+          message={t('bots.capabilities.mcpLoadFailed')}
+          actions={
+            <Button variant="secondary" size="sm" data-settings-search-action="Retry loading the MCP server list after a failed read" onClick={() => void refetch()}>
+              {t('bots.retry')}
+            </Button>
+          }
+        />
+      )}
       {!loading && (
         <SettingsCard className="flex flex-col">
           {servers.map((s, i) => (

@@ -109,12 +109,14 @@ describe('Host task action authorization', () => {
       expect(effects).toHaveBeenCalledTimes(1);
     }
   });
-  it('keeps Guide reads/validation read-only and admits saves through the task gate', async () => {
+  it('keeps Guide reads/validation read-only and admits saves and clears through the task gate', async () => {
     const h = fixture();
     for (const action of ['get', 'validate']) expect(await withToolCallAuthority(h.authorize,
       { ...call('manage_media_guide'), args: { change: { action } } }, async () => 'read')).toBe('read');
     const write = vi.fn();
-    expect(await withToolCallAuthority(h.authorize, { ...call('manage_media_guide'), args: { change: { action: 'save' } } }, write)).toMatchObject({ isError: true });
+    for (const action of ['save', 'clear']) {
+      expect(await withToolCallAuthority(h.authorize, { ...call('manage_media_guide'), args: { change: { action } } }, write)).toMatchObject({ isError: true });
+    }
     expect(write).not.toHaveBeenCalled();
   });
   it('keeps provider settings reads free and admits their writes through the task gate', async () => {
@@ -343,7 +345,8 @@ const releases: Array<() => void> = [];
 afterEach(() => {
   releases.splice(0).forEach((release) => release());
 });
-function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUiLocale?: () => SupportedLocale) {
+function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUiLocale?: () => SupportedLocale,
+  sharedTaskGuestsMayDelegate?: () => boolean) {
   const caller = {
     source: 'bot',
     role: kind === 'group' ? 'group' : 'canonical',
@@ -405,7 +408,7 @@ function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUi
   };
   const getSession = vi.fn((): typeof runtime | undefined => runtime);
   const authorize = createDesktopTaskActionAuthorizer({
-    input: () => ({ ...activeInput }), confirm, getSession, getUiLocale,
+    input: () => ({ ...activeInput }), confirm, getSession, getUiLocale, sharedTaskGuestsMayDelegate,
   });
   return { authorize, confirm, activeInput, caller, rows, runtime, getSession };
 }
@@ -416,6 +419,86 @@ const ownerWrites = [
   ['cindy_orca', 'send_to_worker'],
   ['cindy_orca', 'switch_focus'],
 ] as const;
+
+describe('shared task guest delegation', () => {
+  function guestFixture(enabled = true) {
+    const setting = vi.fn(() => enabled);
+    const h = desktopFixture('automatic', undefined, setting);
+    Object.assign(h.caller, { botId: null, source: 'desktop', role: 'canonical' });
+    Object.assign(h.activeInput, { accountScoped: false });
+    h.activeInput.permission = { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => true };
+    const guest = { id: 'companion', instanceId: h.runtime.instanceId };
+    const release = markSharedGuestSteer(guest);
+    releases.push(release);
+    return { ...h, setting, release, guest };
+  }
+
+  it.each([undefined, 'existing-task', 'device::existing-task'])('applies the owner setting to send_to_session targeting %s', async target => {
+    const h = guestFixture(false);
+    const request = { ...call('send_to_session'), args: { message: 'Work', ...(target ? { target_session_id: target } : {}) } };
+    const send = vi.fn(async () => {
+      await assertTaskActionCurrent();
+      return 'sent';
+    });
+    expect(await withToolCallAuthority(h.authorize, request, send)).toMatchObject({ isError: true });
+    expect(send).not.toHaveBeenCalled();
+    h.setting.mockReturnValue(true);
+    expect(await withToolCallAuthority(h.authorize, request, send)).toBe('sent');
+    expect(send).toHaveBeenCalledOnce();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps other actions, imported sessions, plan mode and stale permissions blocked', async () => {
+    const h = guestFixture();
+    for (const request of [call('steer_session'), call('set_session_runtime'),
+      { ...call('create_worker'), server: 'cindy_orca' as const }]) {
+      expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED' });
+    }
+    const send = call('send_to_session');
+    h.activeInput.permission!.planModeEnabled = true;
+    expect(await h.authorize(send)).toMatchObject({ ok: false });
+    h.activeInput.permission!.planModeEnabled = false;
+    h.activeInput.permission!.isCurrent = () => false;
+    expect(await h.authorize(send)).toMatchObject({ ok: false });
+    h.activeInput.permission!.isCurrent = () => true;
+    h.caller.source = 'shared';
+    expect(await h.authorize(send)).toMatchObject({ ok: false });
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(['disabled', 'next guest', 'owner', 'input', 'permission', 'channel'])('expires an admitted send on %s', async change => {
+    const h = guestFixture();
+    const decision = await h.authorize(call('send_to_session'));
+    if (!decision.ok || !decision.run) throw new Error('Expected a guarded dispatch');
+    if (change === 'disabled') h.setting.mockReturnValue(false);
+    if (change === 'owner' || change === 'next guest') h.release();
+    if (change === 'next guest') releases.push(markSharedGuestSteer(h.guest));
+    if (change === 'input') h.activeInput.key = 'new input';
+    if (change === 'permission') h.activeInput.permission!.isCurrent = () => false;
+    if (change === 'channel') releases.push(beginChannelToolScope({
+      sessionId: h.guest.id, sessionInstanceId: h.guest.instanceId,
+      scope: { channel: 'wechat', botId: 'bot', laneUserId: 'visitor', chatId: 'chat',
+        chatKind: 'direct', requesterIsOwner: false, companion: false },
+    }));
+    const send = vi.fn(async () => 'sent');
+    await expect(decision.run(send)).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rechecks queued guest sends after revocation and never restores them as owner sends', async () => {
+    const h = guestFixture();
+    const item = input();
+    expect(await withToolCallAuthority(h.authorize, call('send_to_session'), async () => {
+      bindTaskActionInput('target', item);
+      return 'queued';
+    })).toBe('queued');
+    const guard = taskActionInputGuard('target', item);
+    expect(readPersistedLocalTaskActionAuth('target', item)).toBeUndefined();
+    await expect(guard!()).resolves.toBeUndefined();
+    h.setting.mockReturnValue(false);
+    await expect(guard!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+});
 
 describe('self rewind admission across its own Stop', () => {
   async function selfRewindFixture() {

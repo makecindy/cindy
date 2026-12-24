@@ -64,7 +64,8 @@ export interface ShareAvailabilityPublisherPorts {
 }
 
 const MODEL_METADATA_FIELDS = ['supportsToolCalls', 'reasoningRequired', 'supportsImageInput', 'supportsFastMode', 'supportsUltrafastMode',
-  'thinkingToggle', 'effortsUnknown', 'defaultEnabled', 'group', 'mode', 'family', 'icon', 'status', 'modalities'] as const;
+  'thinkingToggle', 'effortsUnknown', 'defaultEnabled', 'group', 'mode', 'family', 'icon', 'status', 'modalities',
+  'contextWindowMax', 'contextWindowVerified'] as const;
 
 export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublisherPorts): (shares: readonly ProviderShareOwned[]) => Promise<void> {
   const enabledFor = (providerId: string, group: ProviderGroupConfig | null) =>
