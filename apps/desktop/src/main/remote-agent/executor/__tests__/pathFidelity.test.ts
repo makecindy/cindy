@@ -708,6 +708,15 @@ describe('remote provider file paths', () => {
     ['explicit empty override', `export part=-backup; bash -c 'gap=; part=; cat "@"$gap"$part"/file'`, 'project'],
     ['export followed by reassignment', `export part=-backup; part=/sub; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
     ['short-circuited export', `part=-backup; false && export part=-backup; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project'],
+    ['command prefix', `part=/sub bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['prefix overriding export', `export part=-backup; part=/sub bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['empty prefix overriding export', `export part=-backup; part= bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project'],
+    ['child unset', `export part=-backup; bash -c 'gap=; unset part; cat "@"$gap"$part"/file'`, 'project'],
+    ['reassignment after unset', `export part=-backup; bash -c 'gap=; unset part; part=/sub; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['parent after temporary override and child unset', `export part=-backup; part=/sub bash -c 'unset part'; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['skipped child unset', `export part=-backup; bash -c 'gap=; false && unset part; cat "@"$gap"$part"/file'`, 'p-backup'],
+    ['skipped child reassignment', `part=/sub bash -c 'gap=; true || part=-backup; cat "@"$gap"$part"/file'`, 'project/sub'],
+    ['skipped temporary override', `export part=/sub; false && part=-backup bash -c ':'; bash -c 'gap=; cat "@"$gap"$part"/file'`, 'project/sub'],
     ['consecutive expansions', 'suffix=; tail=-backup; cat "@"${suffix}${tail}/file', 'p-backup'],
   ])('maps and reads the Bash path after %s', async (_case, script, destination) => {
     const { parent, workingDir, workspace, executor } = setup(path.join(root, 'project'));

@@ -270,14 +270,19 @@ function assignedVariableValue(
       const synchronous = operator !== '&' && operator !== '|' && scope.connector !== '|';
       const simple = segment.trim();
       const exportName = /^export\s+([A-Za-z_][A-Za-z0-9_]*)$/.exec(simple);
+      const unsetName = /^unset\s+(?:-v\s+)?([A-Za-z_][A-Za-z0-9_]*)$/.exec(simple);
       if (executes && synchronous) {
         if (standalone && prefix?.[2] === name) {
           scope.value = assigned.value;
           if (prefix[1]) scope.exported = true;
         }
         if (exportName?.[1] === name) scope.exported = true;
+        if (unsetName?.[1] === name) {
+          scope.value = '';
+          scope.exported = false;
+        }
       }
-      scope.status = executes && synchronous && (standalone || exportName || /^(?:true|:|false)$/.test(simple))
+      scope.status = executes && synchronous && (standalone || exportName || unsetName || /^(?:true|:|false)$/.test(simple))
         ? simple !== 'false'
         : undefined;
     }
@@ -1145,11 +1150,15 @@ export class ExecutorWorkspace {
       opaqueNested: boolean;
     };
 
-    const stripCommandPrefixes = (text: string): string => {
+    const parseCommandPrefixes = (text: string, name?: string) => {
+      let value: string | undefined;
       let rest = text.trimStart();
       for (;;) {
-        const keyword = /^(?:(?:\{|!|then|do|else|elif|command|exec|nohup|time)(?:\s+|$)|env(?:\s+-[A-Za-z0-9-]+)*\s+|[A-Za-z_][A-Za-z0-9_]*=(?:[^\s'";|&()<>]+|'[^']*'|"[^"]*")\s+)/.exec(rest);
-        if (!keyword) return rest;
+        const keyword = /^(?:(?:\{|!|then|do|else|elif|command|exec|nohup|time)(?:\s+|$)|env(?:\s+-[A-Za-z0-9-]+)*\s+|([A-Za-z_][A-Za-z0-9_]*)=(?:[^\s'";|&()<>]*|'[^']*'|"[^"]*")\s+)/.exec(rest);
+        if (!keyword) return { rest, value };
+        if (name && keyword[1] === name) {
+          value = readAssignedValue(rest, name.length + 1, keyword[0].length)?.value;
+        }
         rest = rest.slice(keyword[0].length).trimStart();
       }
     };
@@ -1159,7 +1168,7 @@ export class ExecutorWorkspace {
       let probe = quoteStart - 1;
       while (probe >= segmentStart && /\s/.test(command[probe])) probe -= 1;
       if (probe < segmentStart || !/[cCkKrRdDmMnNoOaA:=]/.test(command[probe])) return false;
-      const before = stripCommandPrefixes(command.slice(segmentStart, quoteStart));
+      const { rest: before } = parseCommandPrefixes(command.slice(segmentStart, quoteStart));
       if (!before) return false;
       const trailingSpace = /\s$/.test(before);
       const tokens = before.trim().split(/\s+/);
@@ -1378,6 +1387,8 @@ export class ExecutorWorkspace {
             : scanner.quote === 'none';
         });
         if (!payloadStart || local.value !== undefined) return local.value;
+        const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
+        if (prefix.value !== undefined) return prefix.value;
         const outer = contextAt(0);
         const parent = assignedVariableValue(text, 0, payloadStart, name, (index) => {
           advanceState(outer, index);
