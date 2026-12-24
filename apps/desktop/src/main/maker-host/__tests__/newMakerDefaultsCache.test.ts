@@ -760,6 +760,50 @@ it('reads a shared ACP app default without a separate plugin draft', () => {
   });
 });
 
+it('preserves local modelGroup when reconstructing an ACP app default route from selectedPluginEngine', () => {
+  const owner = { dataOwnerId: 'C', ownerGeneration: 2 };
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedPluginEngine: {
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    },
+    selectedModelGroup: { type: 'route', id: 'acp-first' },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'C:2', false)).toBe(true);
+  expect(getSelectedAppDefaultRoute('C:2')).toEqual({
+    harness: 'acp',
+    providerId: 'acp-plugin:agy:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    fastMode: false,
+    modelGroup: 'acp-first',
+  });
+
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedPluginEngine: {
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    },
+    selectedModelGroup: { type: 'route', id: 'remote-route', deviceId: 'other-mac' },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'C:2', false)).toBe(true);
+  expect(getSelectedAppDefaultRoute('C:2')).toEqual({
+    harness: 'acp',
+    providerId: 'acp-plugin:agy:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    fastMode: false,
+  });
+});
+
 it('keeps local built-in fallback isolated from remote app default even when providerId and model match across computers', () => {
   const owner = { dataOwnerId: 'D', ownerGeneration: 5 };
   const localFallback = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'low', fastMode: false };
