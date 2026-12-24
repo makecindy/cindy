@@ -770,6 +770,8 @@ function JoinRequestsPage({ groupId, k, disabled, load, decide }: {
   const [requests, setRequests] = useState<ChatJoinRequestItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorValue, setErrorValue] = useState<unknown>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const mounted = useRef(true);
   const loadRef = useRef(load);
@@ -777,13 +779,14 @@ function JoinRequestsPage({ groupId, k, disabled, load, decide }: {
   useEffect(() => {
     mounted.current = true;
     setLoading(true);
+    setLoadFailed(false);
     setErrorValue(null);
     void loadRef.current().then(
       items => { if (mounted.current) { setRequests(items); setLoading(false); } },
-      err => { if (mounted.current) { setErrorValue(err); setLoading(false); } },
+      err => { if (mounted.current) { setErrorValue(err); setLoadFailed(true); setLoading(false); } },
     );
     return () => { mounted.current = false; };
-  }, [groupId]);
+  }, [groupId, attempt]);
 
   const handle = async (request: ChatJoinRequestItem, decision: ChatJoinRequestDecision) => {
     if (decidingId || disabled) return;
@@ -804,9 +807,15 @@ function JoinRequestsPage({ groupId, k, disabled, load, decide }: {
     }
   };
 
-  const error = errorValue ? botGroupActionErrorText(t, errorValue, 'groupChat.groupSettings.saveFailed') : '';
+  const error = errorValue ? botGroupActionErrorText(t, errorValue, loadFailed ? 'groupChat.server.loadFailed' : 'groupChat.groupSettings.saveFailed') : '';
 
   if (loading) return <ActivityIndicator size="small" color={colors.textSecondary} style={styles.spinner} testID="botGroup.joinRequests.loading" />;
+  if (loadFailed) return <View style={styles.status}>
+    <Text accessibilityRole="alert" style={[styles.error, styles.flex]}>{error}</Text>
+    <Pressable accessibilityRole="button" onPress={() => setAttempt(value => value + 1)} style={styles.retry} testID="botGroup.joinRequests.retry">
+      <Text style={styles.retryText}>{t('groupChat.settings.retry')}</Text>
+    </Pressable>
+  </View>;
   return <>
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
     {requests.length === 0
