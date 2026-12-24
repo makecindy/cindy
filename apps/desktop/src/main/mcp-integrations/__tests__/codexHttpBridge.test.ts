@@ -2043,7 +2043,12 @@ describe('codexHttpBridge', () => {
       requestInit: { headers: { Authorization: 'Bearer tok-a' } },
     }));
     try {
-      await clientA.listTools();
+      const listing = await clientA.listTools();
+      await vi.waitFor(() => expect(recorderA.readCatalogFootprint?.(['cindy'])).toEqual({
+        bytes: Buffer.byteLength(JSON.stringify(listing)),
+        trimmed: true,
+      }));
+      expect(recorderB.readCatalogFootprint?.(['cindy'])).toBeUndefined();
       await clientA.callTool({
         name: 'ghost_call',
         arguments: { ghost_id: 'cindy-github', tool: 'pr_card', args: { pr: '12880' }, toolSummary: 'Update PR card' },

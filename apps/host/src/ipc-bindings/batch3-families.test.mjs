@@ -854,6 +854,22 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   h.assertNoResultMismatch();
 });
 
+test('Host usage history preserves cache metadata on the extended contract', async () => {
+  const row = { model: 'acp-model', cacheUsageUnavailable: true, cacheRateBasis: { read: 4, prompt: 8 } };
+  const history = { models: [row], modelDaily: [{ ...row, day: '2026-01-01' }] };
+  const bindings = makerUsageIpcBindings({
+    getUsageService: () => ({ readUsageHistory: async () => history }),
+  });
+  assert.deepEqual(await bindings['maker:usage:history']([]), {
+    models: [{ model: 'acp-model' }],
+    modelDaily: [{ model: 'acp-model', day: '2026-01-01' }],
+  });
+  assert.deepEqual(await bindings['maker:usage:history:v2']([]), {
+    models: [{ model: 'acp-model', cacheUsageUnavailable: true, cacheRateBasis: { read: 4, prompt: 8 } }],
+    modelDaily: [{ model: 'acp-model', day: '2026-01-01', cacheUsageUnavailable: true, cacheRateBasis: { read: 4, prompt: 8 } }],
+  });
+});
+
 test('Host capacity IPC returns the original result shape even when estimates include weighted tokens', () => {
   const estimate = {
     poolKey: 'weekly', windowMinutes: 10_080, status: 'ready', fullUsd: null, fullTokens: 2000,

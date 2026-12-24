@@ -20423,6 +20423,10 @@
           "freeSpace": "Espace libre"
         },
         "estimate": {
+          "acpNote": "Estimation du texte fourni par Cindy et visible. Elle exclut les instructions et outils du moteur, son historique interne compressé et la tokenisation réelle. Elle apparaît séparément de la saisie et du contexte rapportés.",
+          "engineUsageUnavailable": "Utilisation du contexte du moteur indisponible",
+          "mcpTrimmed": "≈ {{tokens}} jetons (limite de 12 Ko appliquée)",
+          "mcpUntrimmed": "≈ {{tokens}} jetons (déclarations complètes)",
           "title": "Estimations du texte",
           "delivery": "Présentation des réponses",
           "host": "Instructions Cindy",

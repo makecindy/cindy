@@ -1301,21 +1301,24 @@ describe('AcpSession turns', () => {
     ['input excludes the cache (agy turn 2)',
       { inputTokens: 2161, outputTokens: 15, cachedReadTokens: 9459, cachedWriteTokens: 0, thoughtTokens: 12, totalTokens: 11635 },
       { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
-    ['input includes the cache',
-      { inputTokens: 11620, outputTokens: 15, cachedReadTokens: 9459, totalTokens: 11635 },
+    ['complete receipt where input already includes the cache',
+      { inputTokens: 11620, outputTokens: 15, cachedReadTokens: 9459, cachedWriteTokens: 0, totalTokens: 11635 },
       { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
     ['input includes the cache with thoughtTokens counted in totalTokens',
       { inputTokens: 11620, outputTokens: 15, cachedReadTokens: 9459, thoughtTokens: 120, totalTokens: 11755 },
-      { inputTokens: 2161, outputTokens: 135, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
+      { inputTokens: 2161, outputTokens: 135, cacheReadTokens: 9459, cacheCreationTokens: 0, cacheUsageUnavailable: true }],
     ['input excludes the cache with reasoningTokens counted in totalTokens',
       { inputTokens: 2161, outputTokens: 15, cachedReadTokens: 9459, reasoningTokens: 120, totalTokens: 11755 },
-      { inputTokens: 2161, outputTokens: 135, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
+      { inputTokens: 2161, outputTokens: 135, cacheReadTokens: 9459, cacheCreationTokens: 0, cacheUsageUnavailable: true }],
     ['ambiguous totals do not move cached tokens into reasoning',
       { inputTokens: 1_000, outputTokens: 200, cachedReadTokens: 150, thoughtTokens: 150, totalTokens: 1_350 },
-      { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 150, cacheCreationTokens: 0 }],
+      { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 150, cacheCreationTokens: 0, cacheUsageUnavailable: true }],
     ['the input cannot contain more cache tokens than its own total',
       { inputTokens: 100, outputTokens: 200, cachedReadTokens: 150, thoughtTokens: 250, totalTokens: 550 },
-      { inputTokens: 100, outputTokens: 200, cacheReadTokens: 150, cacheCreationTokens: 0 }],
+      { inputTokens: 100, outputTokens: 200, cacheReadTokens: 150, cacheCreationTokens: 0, cacheUsageUnavailable: true }],
+    ['cache fields not reported',
+      { inputTokens: 100, outputTokens: 20 },
+      { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheCreationTokens: 0, cacheUsageUnavailable: true }],
     ['no usage reported', undefined, undefined],
   ])('reports the turn tokens from the prompt result: %s', async (_name, reported, expected) => {
     const agent = createFakeAgent();
@@ -1693,9 +1696,9 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
       } },
       { type: 'account_usage', turnScope: 'background', data: {
         type: 'acp/compact_usage',
-        usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 },
+        usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0, cacheUsageUnavailable: true },
         usageModel: '',
-        usageParts: [{ usageModel: '', usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 } }],
+        usageParts: [{ usageModel: '', usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0, cacheUsageUnavailable: true } }],
       } },
       { type: 'compact_boundary', turnScope: 'background', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
       { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },
@@ -5684,6 +5687,11 @@ describe('AcpSession extraDirs and writableDirs', () => {
       expect(libBlock).toContain('<cindy-library-native-read>');
       expect(libBlock).toContain(JSON.stringify({ libraryRoot: libRoot }));
       expect(libBlock).toContain(assetRef);
+      const directoryEstimate1 = (await handle.getContextUsage?.())?.textEstimate?.items
+        .find((item) => item.source === 'directories');
+      expect(directoryEstimate1?.tokens).toBe(Math.ceil((
+        Buffer.byteLength(turn1Blocks[0]!.text!, 'utf8') + Buffer.byteLength(libBlock, 'utf8')
+      ) / 4));
       agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
 
       await handle.setExtraDirs?.([], null);
@@ -5694,6 +5702,11 @@ describe('AcpSession extraDirs and writableDirs', () => {
       expect(turn2Blocks[0]!.text).toContain('<cindy-directory-grants-update>');
       expect(turn2Blocks[0]!.text).toContain('No extra reference directories or extra writable directories are currently authorized');
       expect(turn2Blocks.at(-1)?.text ?? '').toContain(JSON.stringify({ libraryRoot: null }));
+      const directoryEstimate2 = (await handle.getContextUsage?.())?.textEstimate?.items
+        .find((item) => item.source === 'directories');
+      expect(directoryEstimate2?.tokens).toBe(Math.ceil((
+        Buffer.byteLength(turn2Blocks[0]!.text!, 'utf8') + Buffer.byteLength(turn2Blocks.at(-1)!.text!, 'utf8')
+      ) / 4));
       agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
       await handle.close();
     } finally {
@@ -7352,7 +7365,9 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect((sharedDirNew?.params as AcpRecord).additionalDirectories).toEqual(['/extra/user', '/lib/shared']);
     await sharedDirSession.close();
 
-    await expect(session.getContextUsage()).rejects.toThrow();
+    await expect(session.getContextUsage()).resolves.toMatchObject({
+      maxTokens: 0, textEstimate: { scope: 'acp-host' },
+    });
     await session.send({ type: 'user', content: 'hi' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
     agent.update({ sessionUpdate: 'usage_update', used: 25_000, size: 200_000 });
@@ -7376,6 +7391,66 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
         cache_read_input_tokens: 500,
       },
     });
+    await session.close();
+  });
+
+  it.each([1, 32])('estimates visible context separately from backend usage (%i turns)', async (turns) => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent, {
+      briefing: () => ({ text: 'Host instructions\n\nMemory instructions', contextBytes: { host: 17, memoryRules: 19 } }),
+      readMcpCatalogFootprint: () => ({ bytes: 80, trimmed: turns > 1 }),
+    });
+    for (let turn = 0; turn < turns; turn++) {
+      await session.send({ type: 'user', content: 'abcdefghijklmnop' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(turn + 1));
+      if (turns > 1) agent.update({ sessionUpdate: 'usage_update', used: 2_000, size: 10_000 });
+      agent.prompts[turn]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    }
+    const context = await session.getContextUsage();
+    expect(JSON.stringify(context)).not.toMatch(/Host instructions|Memory instructions|abcdefghijklmnop/);
+    expect(context).toMatchObject({
+      categories: [],
+      totalTokens: turns > 1 ? 2_000 : 0,
+      maxTokens: turns > 1 ? 10_000 : 0,
+      textEstimate: {
+        method: 'text-heuristic',
+        scope: 'acp-host',
+        mcpCatalogTrimmed: turns > 1,
+        items: expect.arrayContaining([
+          { source: 'host', tokens: 5 }, { source: 'memoryRules', tokens: 5 },
+          { source: 'tools', tokens: 20 }, { source: 'messages', tokens: 4 * turns },
+        ]),
+      },
+    });
+    await session.close();
+  });
+
+  it('estimates only the handoff text sent in the fitted prompt', async () => {
+    const agent = createFakeAgent();
+    const briefing = 'Host instructions';
+    const { session } = await open(agent, {
+      briefing: () => ({ text: briefing, contextBytes: { host: Buffer.byteLength(briefing) } }),
+    });
+    const handoff = [
+      '[Session handoff · internal context]',
+      '例'.repeat(170_000),
+      "== End of handoff note; the user's new message follows ==",
+      'hello',
+    ].join('\n');
+    await session.send({ type: 'user', content: handoff });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const [sentBriefing, sentMessage] = agent.prompts[0]!.params.prompt as Array<{ text: string }>;
+    expect(sentBriefing!.text).toBe(briefing);
+    expect(sentMessage!.text.length).toBeLessThan(handoff.length);
+    expect(sentMessage!.text.endsWith('hello')).toBe(true);
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    expect((await session.getContextUsage()).textEstimate?.items).toEqual(expect.arrayContaining([
+      { source: 'host', tokens: Math.ceil(Buffer.byteLength(briefing) / 4) },
+      { source: 'messages', tokens: Math.ceil(Buffer.byteLength(sentMessage!.text) / 4) },
+    ]));
     await session.close();
   });
 

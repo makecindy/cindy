@@ -317,6 +317,24 @@ describe('host IPC proxy', () => {
     });
   });
 
+  it.each([
+    { channel: 'maker:get-context-usage', args: ['session-1'] },
+    { channel: 'maker:usage:history', args: [{ days: 7 }] },
+  ])('negotiates the extended usage contract for $channel', async ({ channel, args }) => {
+    const legacy = findHostIpcEntry(channel)!;
+    const extended = findHostIpcEntry(`${channel}:v2`)!;
+
+    for (const offer of [undefined, 'stale', hostIpcFingerprint(extended)]) {
+      const { host, proxy } = fakeHost();
+      host.offered.set(channel, hostIpcFingerprint(legacy));
+      if (offer) host.offered.set(extended.channel, offer);
+      await proxy().invoke(legacy, args);
+      const chosen = offer === hostIpcFingerprint(extended) ? extended : legacy;
+      expect(host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(chosen));
+      expect(host.ipc[0]?.body.args).toEqual(args);
+    }
+  });
+
   it('reads the legacy schedule sidebar when the Host lacks the precheck contract', async () => {
     const legacy = findHostIpcEntry('maker:schedule:list-sidebar-index-runs')!;
     const { host, proxy } = fakeHost();

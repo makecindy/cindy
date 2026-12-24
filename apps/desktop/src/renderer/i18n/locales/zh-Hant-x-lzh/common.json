@@ -20136,6 +20136,10 @@
           "freeSpace": "餘地"
         },
         "estimate": {
+          "acpNote": "僅估 Cindy 所發及所見之文。不計引擎內置諸令及器具、內壓之舊事與實分詞。與實報輸入及上下文總數分列。",
+          "engineUsageUnavailable": "引擎未報上下文用量",
+          "mcpTrimmed": "約 {{tokens}} tokens（已依 12 KB 裁節）",
+          "mcpUntrimmed": "約 {{tokens}} tokens（全宣告）",
           "title": "文字估數",
           "delivery": "答覆呈式",
           "host": "Cindy 規約",

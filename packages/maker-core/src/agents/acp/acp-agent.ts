@@ -1,3 +1,4 @@
+import { measureContextBlocks } from '../shared/context-footprint.js';
 import { randomUUID } from 'node:crypto';
 import type { Effort } from '../../types/common.js';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
@@ -18,7 +19,7 @@ import {
   collectPluginEngineSkillNames,
   defusePluginEngineSlashMentions,
   formatPluginEngineCompactionBriefing,
-  renderPluginEngineCapabilityBriefing,
+  pluginEngineCapabilityBriefingParts,
   type PluginEngineBriefingSkill,
 } from './briefing.js';
 import { loadMemoryContext } from '../../memory/context.js';
@@ -461,45 +462,49 @@ export class AcpAgent extends BaseAgent {
         skills: skillsAllowed ? await readSkills() : [],
       };
     };
-    const renderMemoryText = (
+    const memoryParts = (
       ctx: { rules: string; index: string; projectDirectory?: string } | null,
       acceptedMcpServers: readonly string[],
       names: readonly string[],
-    ): string => {
-      if (!ctx) return '';
+    ): ReadonlyArray<readonly [string, string]> => {
+      if (!ctx) return [];
       const includeRules = Boolean(ctx.projectDirectory) || acceptedMcpServers.includes('cindy_memory');
-      const raw = [
-        includeRules ? ctx.rules.trim() : '',
-        ctx.index.trim(),
-      ].filter(Boolean).join('\n\n');
-      return raw ? defusePluginEngineSlashMentions(raw, names) : '';
+      return [
+        ['memoryRules', includeRules ? defusePluginEngineSlashMentions(ctx.rules.trim(), names) : ''],
+        ['memoryIndex', defusePluginEngineSlashMentions(ctx.index.trim(), names)],
+      ];
     };
+    const assembleBriefing = (parts: ReadonlyArray<readonly [string, string]>) => ({
+      text: parts.flatMap(([, text]) => text.trim() ? [text] : []).join('\n\n'),
+      contextBytes: measureContextBlocks(parts).blocks,
+    });
     const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing() : null;
     const capabilities = !opts.resumeSessionId ? await loadCapabilitiesForBriefing() : null;
     const skillCommandNames = capabilities ? collectPluginEngineSkillNames(capabilities.skills) : [];
     const hostedBriefing = hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '';
     const roleBriefing = application ? '' : opts.pluginEngineBriefing ?? '';
-    const briefing = (acceptedMcpServers: readonly string[]): string => reviewMode ? '' : [
-      hostedBriefing,
-      companionBriefing,
-      renderMemoryText(memoryContext, acceptedMcpServers, skillCommandNames),
-      capabilities ? renderPluginEngineCapabilityBriefing(capabilities, acceptedMcpServers) : '',
-      roleBriefing,
-    ].filter((part) => part.trim()).join('\n\n');
+    const briefing = (acceptedMcpServers: readonly string[]) => assembleBriefing(reviewMode ? [] : [
+      ['host', hostedBriefing],
+      ['profile', companionBriefing],
+      ...memoryParts(memoryContext, acceptedMcpServers, skillCommandNames),
+      ...(capabilities ? pluginEngineCapabilityBriefingParts(capabilities, acceptedMcpServers) : []),
+      ['host', roleBriefing],
+    ]);
     const refreshDurableBriefing: OpenAcpSessionOptions['refreshDurableBriefing'] = reviewMode ? undefined : async (acceptedMcpServers, reason) => {
       const [freshMemory, freshCapabilities] = await Promise.all([
         loadMemoryForBriefing(),
         loadCapabilitiesForBriefing(),
       ]);
       const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];
-      const body = [
-        hostedBriefing,
-        companionBriefing,
-        renderMemoryText(freshMemory, acceptedMcpServers, freshSkillNames),
-        freshCapabilities ? renderPluginEngineCapabilityBriefing(freshCapabilities, acceptedMcpServers) : '',
-      ].filter((part) => part.trim()).join('\n\n');
+      const body = assembleBriefing([
+        ['host', hostedBriefing],
+        ['profile', companionBriefing],
+        ...memoryParts(freshMemory, acceptedMcpServers, freshSkillNames),
+        ...(freshCapabilities ? pluginEngineCapabilityBriefingParts(freshCapabilities, acceptedMcpServers) : []),
+      ]);
       return {
-        text: reason === 'compaction' ? formatPluginEngineCompactionBriefing(body) : body,
+        ...body,
+        text: reason === 'compaction' ? formatPluginEngineCompactionBriefing(body.text) : body.text,
         skillCommandNames: freshSkillNames,
       };
     };
@@ -558,12 +563,12 @@ export class AcpAgent extends BaseAgent {
               ? await Promise.all([loadMemoryForBriefing(), loadCapabilitiesForBriefing()])
               : [memoryContext, capabilities];
             const names = currentCapabilities ? collectPluginEngineSkillNames(currentCapabilities.skills) : [];
-            const text = [
-              renderMemoryText(memory, acceptedMcpServers, names),
-              currentCapabilities ? renderPluginEngineCapabilityBriefing(currentCapabilities, acceptedMcpServers) : '',
-              personalSystemPrompt ?? '',
-            ].filter((part) => part.trim()).join('\n\n');
-            return { snapshotId: randomUUID(), text, skillCommandNames: names };
+            const context = assembleBriefing([
+              ...memoryParts(memory, acceptedMcpServers, names),
+              ...(currentCapabilities ? pluginEngineCapabilityBriefingParts(currentCapabilities, acceptedMcpServers) : []),
+              ['user', personalSystemPrompt ?? ''],
+            ]);
+            return { snapshotId: randomUUID(), ...context, skillCommandNames: names };
           },
           onApplied: (nativeId, snapshot) => {
             retainContextEntry(this.contextSnapshots, snapshotKey(nativeId), { snapshot, mcpScope });
@@ -645,6 +650,7 @@ export class AcpAgent extends BaseAgent {
           ...(companionBriefing ? { resumedCompanionBriefing: companionBriefing } : {}),
           ...(skillCommandNames.length > 0 ? { skillCommandNames } : {}),
           ...(expandSlashInvocation ? { expandSlashInvocation } : {}),
+          ...(extra?.readMcpCatalogFootprint ? { readMcpCatalogFootprint: (names) => extra?.readMcpCatalogFootprint?.(names) } : {}),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: (query) => extra?.takeMcpToolResult?.(query) ?? null } : {}),
           ...(observeContextWindow ? { observeContextWindow } : {}),
           ...(onPromptSent ? { onPromptSent } : {}),

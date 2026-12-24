@@ -20229,6 +20229,10 @@
           "freeSpace": "Sisa tersedia"
         },
         "estimate": {
+          "acpNote": "Perkiraan teks yang dikirim Cindy dan terlihat. Tidak mencakup instruksi dan alat mesin, riwayat internal terkompresi, atau tokenisasi aktual. Ditampilkan terpisah dari total masukan dan konteks yang dilaporkan.",
+          "engineUsageUnavailable": "Penggunaan konteks mesin tidak tersedia",
+          "mcpTrimmed": "≈ {{tokens}} token (batas 12 KB diterapkan)",
+          "mcpUntrimmed": "≈ {{tokens}} token (deklarasi lengkap)",
           "title": "Estimasi teks",
           "delivery": "Pengiriman jawaban",
           "host": "Aturan Cindy",

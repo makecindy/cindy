@@ -20145,6 +20145,10 @@
           "freeSpace": "空き容量"
         },
         "estimate": {
+          "acpNote": "Cindy が送信したテキストと表示されるテキストの推定値です。エンジン内蔵の指示やツール、内部で圧縮された履歴、実際のトークン化は含みません。報告された入力とコンテキストの合計とは分けて表示します。",
+          "engineUsageUnavailable": "エンジンのコンテキスト使用量は未報告です",
+          "mcpTrimmed": "約 {{tokens}} トークン（12 KB の制限を適用）",
+          "mcpUntrimmed": "約 {{tokens}} トークン（完全な宣言）",
           "title": "テキストの推定値",
           "delivery": "回答の表示",
           "host": "Cindy の指示",
