@@ -5515,6 +5515,28 @@ it('still reports command images when the summary already stored the same text',
   expect(onToolResultFullEvent(SESSION, { toolUseId: 'summary-first-shot', fullText: 'saved /tmp/a.png' }, null)).toBeNull();
 });
 
+it.each(['preserved from the turn', 'started in the background'] as const)('reports the command a plugin tool filled in later, when its step is %s', (origin) => {
+  const id = `acp-patched-${origin}`;
+  const start = (scope: 'turn' | 'background', input: unknown, patch = false) => onToolUseEvent(
+    SESSION, { toolUseId: id, toolName: 'Bash', input, ...(patch ? { acpInputPatch: true } : {}) }, null, scope, undefined, undefined, true,
+  );
+  noteSessionAgentKind(SESSION, 'acp');
+  try {
+    if (origin === 'started in the background') {
+      start('background', {});
+      start('background', { command: 'shoot /tmp/a.png' }, true);
+    } else {
+      start('turn', {});
+      preserveTurnPersistStateForBackground(SESSION);
+      start('turn', { command: 'shoot /tmp/a.png' }, true);
+    }
+    const result = onToolResultFullEvent(SESSION, { toolUseId: id, fullText: 'saved' }, null, 'background');
+    expect(result?.commandImages?.paths).toEqual(['/tmp/a.png']);
+  } finally {
+    noteSessionAgentKind(SESSION, 'cc');
+  }
+});
+
 it.each([[null, true], ['ssh-host', false]] as const)('attaches new command images to their step for local files only (SSH host: %s)', async (remoteHostId, attached) => {
   const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
   const persistence = await import('../messagePersistBroadcaster.desktop.js');

@@ -1478,17 +1478,21 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       if (!persistId || (scope === 'background' && backgroundTurnPredatesSessionClear(sessionId, backgroundTurnStartedAt))) {
         return undefined;
       }
-      const tools = toolUseInfoBySession.get(sessionId);
-      if (tools?.has(toolUseId)) {
-        const commandImages = mcpToolName ? undefined : readCommandImageScope(toolName, persistedInput);
-        const resolvedHistoryToolName = resolveHistoryToolName(toolName, persistedInput);
-        tools.set(toolUseId, {
-          toolName,
-          ...(resolvedHistoryToolName !== toolName ? { historyToolName: resolvedHistoryToolName } : {}),
-          ...(mcpToolName ? { mcpToolName } : {}),
-          ...(commandImages ? { commandImages } : {}),
-          input: retainToolUseInputForTurn(toolName, persistedInput, mcpToolName),
-        });
+      const commandImages = mcpToolName ? undefined : readCommandImageScope(toolName, persistedInput);
+      const resolvedHistoryToolName = resolveHistoryToolName(toolName, persistedInput);
+      const patchedInfo = {
+        toolName,
+        ...(resolvedHistoryToolName !== toolName ? { historyToolName: resolvedHistoryToolName } : {}),
+        ...(mcpToolName ? { mcpToolName } : {}),
+        ...(commandImages ? { commandImages } : {}),
+        input: retainToolUseInputForTurn(toolName, persistedInput, mcpToolName),
+      };
+      const infoMaps = [
+        toolUseInfoBySession.get(sessionId),
+        ...(backgroundTurnPersistStatesBySession.get(sessionId) ?? []).map((state) => state.toolUseInfo),
+      ];
+      for (const infoMap of infoMaps) {
+        if (infoMap?.has(toolUseId)) infoMap.set(toolUseId, patchedInfo);
       }
       enqueueWrite(sessionId, `tool_use_update:${sessionId}:${persistId}`, async (ownerScope) => {
         const updated = await updateDbMessageContent(sessionId, persistId, content);
