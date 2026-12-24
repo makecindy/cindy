@@ -46,6 +46,7 @@ import {
 import { buildChildrenByParent, type OsProcessRow } from '../agent-scan.js';
 import { readRegisteredProcessIdentity } from '../codex-process-registry.js';
 import { _resetProcessMonitorIpcForTests, registerProcessMonitorIpc } from '../ipc.js';
+import { createAsyncWindowsAgentProcessTermination } from '../terminateAgentCore.js';
 import { ResourceUsageWindowController } from '../../resource-usage-window/controller.js';
 
 const SELF_PID = 4242;
@@ -852,5 +853,44 @@ describe('terminate ownership validation', () => {
       [981, 'SIGKILL'],
       [980, 'SIGKILL'],
     ]);
+  });
+
+  it('terminates Windows agent processes asynchronously using off-thread scan, identity check, and pinned kill', async () => {
+    const originalIdentity = {
+      start: '133500000000000000',
+      executable: 'c:\\program files\\cindy\\claude.exe',
+      commandHash: 'hash-1',
+    };
+    const ownershipScan = vi.fn(async () => ({
+      rows: [osRow({ pid: 995, ppid: SELF_PID, cmdLineLower: 'claude.exe --stdio', startIdentity: originalIdentity.start })],
+      childrenByParent: new Map(),
+    }));
+    const readIdentityAsync = vi.fn(async () => originalIdentity);
+    const killTreeAsync = vi.fn(async () => ({ status: 'terminated' as const, via: 'native' as const }));
+    const terminate = createAsyncWindowsAgentProcessTermination({
+      selfPid: SELF_PID,
+      classify: (cmd) => (cmd.includes('claude') ? 'claude' : null),
+      isAcpHarnessCmd: () => false,
+      resolveAgentRegistration: () => ({
+        kind: 'claude',
+        role: 'task-host',
+        sessionId: null,
+        instanceId: 'inst-995',
+        osIdentity: originalIdentity,
+      }),
+      ownershipScan,
+      readIdentityAsync,
+      killTreeAsync,
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+
+    await expect(terminate(terminateRequest(995, 'inst-995'))).resolves.toEqual({ pid: 995, kind: 'claude' });
+    expect(ownershipScan).toHaveBeenCalledTimes(1);
+    expect(readIdentityAsync).toHaveBeenCalledWith(995);
+    expect(killTreeAsync).toHaveBeenCalledWith(995, originalIdentity);
+
+    readIdentityAsync.mockResolvedValueOnce({ ...originalIdentity, commandHash: 'changed-hash' });
+    await expect(terminate(terminateRequest(995, 'inst-995'))).rejects.toThrow('NOT_FOUND');
+    expect(killTreeAsync).toHaveBeenCalledTimes(1);
   });
 });

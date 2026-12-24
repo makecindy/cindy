@@ -130,4 +130,52 @@ describe('group list reads', () => {
     await finish(0);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('serves cached reads within TTL, revalidates via SWR with dedup and backoff, and invalidates on revision change', async () => {
+    const cachedReads = createGroupListReads<Result>(() => revision, { ttlMs: 15_000, swrMs: 60_000 });
+    const askCached = (key = 'list') => cachedReads.run(key, () => {
+      const call = { ...Promise.withResolvers<Result>(), at: Date.now() };
+      calls.push(call);
+      return call.promise;
+    }, { allowCache: true });
+
+    const cold = askCached();
+    await finish(0);
+    expect(await cold).toEqual({ ok: true, read: 0 });
+    expect(calls).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await askCached()).toEqual({ ok: true, read: 0 });
+    expect(calls).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    const [swrA, swrB] = await Promise.all([askCached(), askCached()]);
+    expect(swrA).toEqual({ ok: true, read: 0 });
+    expect(swrB).toEqual({ ok: true, read: 0 });
+    expect(calls).toHaveLength(2);
+
+    await finish(1, false);
+    expect(await askCached()).toEqual({ ok: true, read: 0 });
+    expect(calls).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await askCached()).toEqual({ ok: true, read: 0 });
+    expect(calls).toHaveLength(3);
+    await finish(2, true);
+
+    expect(await askCached()).toEqual({ ok: true, read: 2 });
+    expect(calls).toHaveLength(3);
+
+    revision += 1;
+    const afterWrite = askCached();
+    expect(calls).toHaveLength(4);
+    await finish(3, true);
+    expect(await afterWrite).toEqual({ ok: true, read: 3 });
+
+    cachedReads.clear();
+    const afterClear = askCached();
+    expect(calls).toHaveLength(5);
+    await finish(4, true);
+    expect(await afterClear).toEqual({ ok: true, read: 4 });
+  });
 });

@@ -659,7 +659,7 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect([firstOpen, firstVisit, revisit, firstList, nextList].every(read => read.value.ok)).toBe(true);
     expect(firstVisit.ms).toBe(300);
     expect(revisit.ms).toBe(200);
-    expect(nextList.ms).toBe(300);
+    expect(nextList.ms).toBe(200);
     expect(revisit.routes).toHaveLength(5);
   });
 

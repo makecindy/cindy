@@ -43,7 +43,7 @@ export interface ControlledModelCatalogDeps {
 
 type LocationsSnapshot = { status: 'complete' | 'degraded'; locations: ControlledModelLocation[] };
 
-export const CONTROLLED_SOURCE_ADMISSION_REUSE_MS = 5_000;
+export const CONTROLLED_SOURCE_ADMISSION_REUSE_MS = 30_000;
 
 export function createControlledModelCatalogReader(deps: ControlledModelCatalogDeps) {
   let recent: { snapshot: LocationsSnapshot; at: number; assertOwner: () => void } | undefined;

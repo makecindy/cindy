@@ -698,4 +698,37 @@ describe('plugin engines with accounts', () => {
       ],
     });
   });
+
+  it('uses SWR for remote plugin usage by default and bypasses SWR on explicit forceRefresh', async () => {
+    const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
+    const readUsageSpy = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    const handlers = new Map<string, (event: unknown, ...input: unknown[]) => unknown>();
+    let deviceLink = true;
+    host.harnesses = [dsh()];
+    disposers.push(registerPluginEnginesIpc({
+      handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, ...input: unknown[]) => unknown); },
+      assertTrusted: () => {},
+      broadcast: () => {},
+      isDeviceLinkInvoke: () => deviceLink,
+      remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
+      settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+    }));
+    const usage = handlers.get(PLUGIN_ENGINES_INVOKE.USAGE)!;
+    await usage({}, KEY);
+    expect(readUsageSpy).toHaveBeenLastCalledWith(KEY, undefined, {
+      reportWorkerFailure: true,
+      staleWhileRevalidate: true,
+    });
+    await usage({}, KEY, { forceRefresh: true });
+    expect(readUsageSpy).toHaveBeenLastCalledWith(KEY, undefined, {
+      reportWorkerFailure: true,
+      force: true,
+    });
+    deviceLink = false;
+    await usage({}, KEY);
+    expect(readUsageSpy).toHaveBeenLastCalledWith(KEY, undefined, {
+      reportWorkerFailure: false,
+    });
+    readUsageSpy.mockRestore();
+  });
 });

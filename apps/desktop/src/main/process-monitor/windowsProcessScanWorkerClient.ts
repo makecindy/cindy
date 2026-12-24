@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import path from 'node:path';
 // eslint-disable-next-line no-restricted-imports -- Windows child-process pipes must be isolated from Electron Main.
 import { Worker } from 'node:worker_threads';
@@ -281,15 +281,23 @@ function terminatePowerShell(slot: PersistentWindowsProcessScanSlot, pid: number
 
 function terminateWindowsProcessTree(pid: number): void {
   if (process.platform === 'win32') {
-    try {
-      execFileSync('taskkill', ['/T', '/F', '/PID', String(pid)], {
+    const child = execFile(
+      'taskkill',
+      ['/T', '/F', '/PID', String(pid)],
+      {
         timeout: 2_000,
         windowsHide: true,
-        stdio: 'ignore',
-      });
-      return;
-    } catch {
-    }
+      },
+      (error) => {
+        if (!error) return;
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+        }
+      },
+    );
+    child.unref?.();
+    return;
   }
   try {
     process.kill(pid, 'SIGKILL');

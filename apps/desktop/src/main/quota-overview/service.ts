@@ -856,6 +856,7 @@ export class QuotaOverviewService {
     const { incomplete, unreachable, ...value } = await this.remoteInFlight.run(ownerId, async () => {
       const read = await readRemoteSubscriptions({
         nowMs,
+        ...(force ? { forceRefresh: true } : {}),
         listDevices: async () => {
           requireAppCapability('canUseDeviceLink', 'Device Link requires a Cindy account.');
           const directory = await handleListDevices(deviceDirectoryDeps());

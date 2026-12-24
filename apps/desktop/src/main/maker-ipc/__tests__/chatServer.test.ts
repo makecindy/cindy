@@ -7041,7 +7041,7 @@ describe('Chat Server result delivery and refresh', () => {
     let attempts = 0;
     fixture.handle.mockImplementation(route => {
       if (route.startsWith('/conversations?')) return { body: [room(roomId)] };
-      if (route.endsWith('/executions') && ++attempts === 1)
+      if (route.endsWith('/snapshot') && ++attempts === 1)
         return { status: 429, body: { error: { code: 'RATE_LIMITED' } } };
       return response(route);
     });
@@ -7794,6 +7794,64 @@ describe('Chat Server result delivery and refresh', () => {
       expect(result.ok && result.groups.map(group => group.id)).toEqual([roomId, second]);
       expect(routesSince(moved).filter(call => call.includes(roomId))).toEqual([]);
       expect(routesSince(moved).filter(call => call.includes(`${second}/snapshot`))).toHaveLength(1);
+    });
+
+    it('skips per-room /executions and /plans HTTP fan-out during listGroups while getGroup keeps full metadata', async () => {
+      const second = '10000000-0000-4000-8000-000000000002';
+      fixture.handle.mockImplementation(route => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId), room(second)] };
+        if (route.endsWith('/snapshot')) return { body: { ...snapshotOf().body, room: room(route.split('/')[2]!) } };
+        return response(route);
+      });
+      const beforeList = fixture.handle.mock.calls.length;
+      const listed = await service.listGroups();
+      expect(listed.ok).toBe(true);
+      const listRoutes = routesSince(beforeList);
+      expect(listRoutes.filter(call => call.includes('/executions'))).toEqual([]);
+      expect(listRoutes.filter(call => call.includes('/plans'))).toEqual([]);
+
+      const beforeDetail = fixture.handle.mock.calls.length;
+      const opened = await service.getGroup(roomId);
+      expect(opened.ok).toBe(true);
+      const detailRoutes = routesSince(beforeDetail);
+      expect(detailRoutes.some(call => call.includes(`/conversations/${roomId}/executions`))).toBe(true);
+      expect(detailRoutes.some(call => call.includes(`/conversations/${roomId}/plans`))).toBe(true);
+    });
+
+    it('caches remote listGroups within TTL, serves SWR after TTL, and invalidates on write', async () => {
+      const { runDeviceLinkInvokeContext } = await import('../../device-link/invoke-context.js');
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId)] };
+        if (route.endsWith('/snapshot')) return { body: { ...snapshotOf().body, room: room(roomId) } };
+        if (method === 'PATCH' && route === `/conversations/${roomId}`) return { body: { ...room(roomId), title: 'Renamed Remote Cache Group' } };
+        return response(route);
+      });
+      const remoteList = () => runDeviceLinkInvokeContext(
+        { controllerDeviceId: 'peer-mac', channel: 'maker:remote-resources:list' },
+        () => service.listGroups(),
+      );
+      const beforeCold = fixture.handle.mock.calls.length;
+      const cold = await remoteList();
+      expect(cold.ok).toBe(true);
+      expect(routesSince(beforeCold).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(1);
+
+      const beforeHit = fixture.handle.mock.calls.length;
+      const hit = await remoteList();
+      expect(hit.ok).toBe(true);
+      expect(routesSince(beforeHit).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      const beforeSwr = fixture.handle.mock.calls.length;
+      const stale = await remoteList();
+      expect(stale.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(routesSince(beforeSwr).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(1);
+
+      await service.updateGroup({ groupId: roomId, name: 'Renamed Remote Cache Group' });
+      const beforeAfterWrite = fixture.handle.mock.calls.length;
+      const afterWrite = await remoteList();
+      expect(afterWrite.ok).toBe(true);
+      expect(routesSince(beforeAfterWrite).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(1);
     });
 
     it('claims newly queued work from its realtime notice instead of waiting for the poll', async () => {
