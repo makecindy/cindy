@@ -1135,6 +1135,7 @@
     "changed": "Modifié ailleurs. Vos modifications non enregistrées sont conservées.",
     "discardAndReload": "Abandonner et recharger",
     "memoryEntries": "Mémoires enregistrées",
+    "memoryAboutYou": "À votre sujet",
     "memorySearch": "Rechercher dans les mémoires",
     "memoryEmpty": "Aucune mémoire",
     "memoryNoResults": "Aucune mémoire correspondante",

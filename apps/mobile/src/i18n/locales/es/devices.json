@@ -1135,6 +1135,7 @@
     "changed": "Cambiado en otro lugar. Se conservan las ediciones no guardadas.",
     "discardAndReload": "Descartar ediciones y recargar",
     "memoryEntries": "Recuerdos guardados",
+    "memoryAboutYou": "Sobre ti",
     "memorySearch": "Buscar recuerdos",
     "memoryEmpty": "Aún no hay recuerdos",
     "memoryNoResults": "No hay recuerdos coincidentes",

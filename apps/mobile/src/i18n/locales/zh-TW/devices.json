@@ -1123,6 +1123,7 @@
     "changed": "內容已在別處變更，你未儲存的編輯已保留。",
     "discardAndReload": "放棄編輯並重新載入",
     "memoryEntries": "已存記憶",
+    "memoryAboutYou": "關於你",
     "memorySearch": "搜尋記憶",
     "memoryEmpty": "還沒有記憶",
     "memoryNoResults": "找不到相關記憶",

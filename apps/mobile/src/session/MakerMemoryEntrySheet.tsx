@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
 import {
   MAKER_MEMORY_CHANGED,
   MAKER_MEMORY_REMOTE_ACTION,
-  MAKER_MEMORY_REMOTE_COLLECTION_ID,
   MAKER_MEMORY_TITLE_MAX,
-  parseMakerMemoryRemoteEnvelope,
   type MakerMemoryRemoteActionId,
   type MakerMemoryRemoteDetail,
   type MakerMemoryRemoteReadResult,
@@ -41,6 +38,7 @@ import {
 import { CompanionSettingsRow } from './CompanionSettingsRow';
 import { CompanionSheet } from './CompanionSheet';
 import { coldStartRelayKey } from './mobileColdStartCache';
+import { invokeMakerMemoryRemote, RemoteMemoryDomainError, UnsupportedRemoteMemoryError } from './makerMemoryRemoteTransport';
 import { companionMemoryDate, memoryBodyTooLong } from './useCompanionMemory';
 
 const MAX_MEMORY_ENTRY_CACHE = 48;
@@ -142,43 +140,11 @@ subscribeSelfHostedRelayRoute(() => {
   clearMakerMemoryEntryCache();
 });
 
-const REMOTE_CLIENT = {
-  protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
-  primitives: [],
-};
-
 export interface MobileMemoryEntryTarget {
   filename: string;
   title: string;
   scope?: 'user' | 'project';
   task?: MakerMemoryRemoteTaskLocation | null;
-}
-
-class UnsupportedRemoteMemoryError extends Error {
-  constructor() {
-    super('UNSUPPORTED_CAPABILITY');
-    this.name = 'UnsupportedRemoteMemoryError';
-  }
-}
-
-class RemoteMemoryDomainError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'RemoteMemoryDomainError';
-  }
-}
-
-function errorCodeOf(error: unknown): string | null {
-  if (error instanceof RemoteMemoryDomainError) return error.code;
-  const text = error instanceof Error ? error.message : String(error ?? '');
-  const match = /^\[([A-Z0-9_]+)\]/.exec(text);
-  if (match) return match[1]!;
-  if (/(^|\s)NOT_FOUND(\s|:|$)/.test(text)) return 'NOT_FOUND';
-  if (/(^|\s)UNSUPPORTED_CAPABILITY(\s|:|$)/.test(text)) return 'UNSUPPORTED_CAPABILITY';
-  return null;
 }
 
 function isConflictError(error: unknown): boolean {
@@ -244,29 +210,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
     async <T,>(actionId: MakerMemoryRemoteActionId, input: Record<string, unknown>): Promise<T> => {
       await openLink(deviceId);
       if (!isCurrent()) throw new Error('Memory entry is no longer active');
-      let raw: unknown;
-      try {
-        raw = await invoke(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [
-          {
-            client: REMOTE_CLIENT,
-            collectionId: MAKER_MEMORY_REMOTE_COLLECTION_ID,
-            actionId,
-            input,
-          },
-        ]);
-      } catch (error) {
-        const code = errorCodeOf(error);
-        if (code === 'NOT_FOUND' || code === 'UNSUPPORTED_CAPABILITY') {
-          throw new UnsupportedRemoteMemoryError();
-        }
-        throw error;
-      }
-      const envelope = parseMakerMemoryRemoteEnvelope<T>(
-        raw && typeof raw === 'object' ? (raw as { result?: unknown }).result : null,
-      );
-      if (!envelope) throw new Error('Invalid remote memory response');
-      if (!envelope.ok) throw new RemoteMemoryDomainError(envelope.code, envelope.message);
-      return envelope.value;
+      return invokeMakerMemoryRemote<T>(invoke, deviceId, actionId, input);
     },
     [deviceId, invoke, isCurrent, openLink],
   );

@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-const h = vi.hoisted(() => ({ account: 1, view: {} as any, create: {} as any, model: {} as any, primary: {} as any, picker: {} as any, importing: null as any, importMounts: 0, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), close: vi.fn(), closed: vi.fn(), push: vi.fn(), created: vi.fn(), deleted: vi.fn(), alert: vi.fn() }));
+const h = vi.hoisted(() => ({ account: 1, view: {} as any, create: {} as any, model: {} as any, primary: {} as any, picker: {} as any, importing: null as any, importMounts: 0, accountMemory: null as any, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), close: vi.fn(), closed: vi.fn(), push: vi.fn(), created: vi.fn(), deleted: vi.fn(), alert: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, StyleSheet: { create: (v: unknown) => v }, View: 'div', Alert: { alert: h.alert }, Image: 'img', Pressable: 'button', ScrollView: 'div', Switch: 'input', ActivityIndicator: 'progress' }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }), useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
@@ -25,6 +25,7 @@ vi.mock('@/session/CompanionCardButton', () => ({
 vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: () => null }));
 vi.mock('@/session/CompanionChoice', () => ({ CompanionChoice: () => null }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: () => null }));
+vi.mock('@/session/MakerAccountMemorySheet', () => ({ MakerAccountMemorySheet: (p: any) => { h.accountMemory = p; return null; } }));
 vi.mock('@/session/CompanionProfileArtifacts', () => ({ CompanionProfileArtifacts: () => null }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('@/session/companionProfileData', async original => ({ ...await original<object>(), loadCompanionProfile: (...args: unknown[]) => h.read(...args) }));
@@ -408,6 +409,22 @@ it('opens the host saved-memories page from Memory and steps back to the toggle'
   expect(h.read).toHaveBeenLastCalledWith(h.invoke, 'host', { collectionId: 'teammates', kind: 'bot', id: 'settings:bot/memory' }, 'en', { query: '' });
   await act(async () => h.view.onBack());
   expect(h.view.page).toBe('memory');
+});
+it('opens account-level memories after the profile sheet dismisses and returns to the memory page', async () => {
+  h.read.mockResolvedValue({ resource, panels: [panel, memoryForm, memoriesEntry] });
+  await render(); await act(async () => h.view.onOpen('memory'));
+  expect(h.accountMemory.visible).toBe(false);
+  await act(async () => h.view.onOpen('memoryAboutYou'));
+  expect(h.view.page).toBe('memory');
+  expect(h.view.visible).toBe(false);
+  expect(h.accountMemory.visible).toBe(false);
+  await act(async () => h.view.onClosed());
+  expect(h.accountMemory).toMatchObject({ visible: true, deviceId: 'host', online: true });
+  await act(async () => h.accountMemory.onClose());
+  expect(h.accountMemory.visible).toBe(false);
+  await act(async () => h.accountMemory.onClosed());
+  expect(h.view.page).toBe('memory');
+  expect(h.view.visible).toBe(true);
 });
 it('keeps the upgrade path when the host has no saved-memories page', async () => {
   h.read.mockResolvedValue({ resource, panels: [panel, memoryForm] });

@@ -47,6 +47,7 @@ import { CompanionChannelTasks } from './CompanionChannelTasks';
 import { CompanionProfileArtifacts } from './CompanionProfileArtifacts';
 import { companionEditorSections, loadCompanionProfile, profileFormDirty, type CompanionProfileData, type ProfilePanel, type ProfileValues } from './companionProfileData';
 import { CompanionMemoryPage } from './CompanionMemoryPage';
+import { MakerAccountMemorySheet } from './MakerAccountMemorySheet';
 import { useCompanionMemory } from './useCompanionMemory';
 import { useCompanionAutomations } from './useCompanionAutomations';
 import { saveCompanionReplyTargetPreference, useCompanionReplyTargetPreference } from './companionReplyTargetPreference';
@@ -241,7 +242,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     getCachedCompanionProfile(accountGeneration, deviceId, collectionId, resource?.ref.kind, resource?.ref.id, i18n.language),
   );
   const [page, setPage] = useState('home');
-  const [modelStage, setModelStage] = useState<'profile' | 'closing-profile' | 'picker' | 'closing-picker' | 'closing-profile-voice' | 'voice' | 'closing-voice'>('profile');
+  const [modelStage, setModelStage] = useState<'profile' | 'closing-profile' | 'picker' | 'closing-picker' | 'closing-profile-voice' | 'voice' | 'closing-voice' | 'closing-profile-memory' | 'memory' | 'closing-memory'>('profile');
   const [modelIndex, setModelIndex] = useState(0);
   const [editor, setEditor] = useState<CompanionProfileData | null>(null);
   const [editorPanel, setEditorPanel] = useState<string | null>(null);
@@ -367,6 +368,11 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const open = (next: string) => {
     if (inFlight.current) return;
     setModelSelection(false);
+    if (next === 'memoryAboutYou') {
+      void settleDraft(() => {
+        setReceipt(null); setError(false); setNameTakenOnSave(false); setConfirmation(null); setEditing(false); setModelStage('closing-profile-memory');
+      }); return;
+    }
     if (next === 'memoryEntries') {
       void settleDraft(() => {
         setReceipt(null); setError(false); setNameTakenOnSave(false); setConfirmation(null); setEditing(false); setPage(next);
@@ -560,6 +566,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const afterClosed = () => {
     if (modelStage === 'closing-profile') { setModelStage('picker'); return; }
     if (modelStage === 'closing-profile-voice') { setModelStage('voice'); return; }
+    if (modelStage === 'closing-profile-memory') { setModelStage('memory'); return; }
+    if (modelStage === 'closing-memory') { setModelStage('profile'); return; }
     const taskId = pendingTask.current; pendingTask.current = null;
     const wallpaperTarget = pendingWallpaper.current; pendingWallpaper.current = null;
     const deletionNotice = pendingDeleted.current;
@@ -655,7 +663,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     onConfirm={confirm}
     onRetry={retry} onDiscard={discardDraft}
     onEditor={id => void openEditor(id)} onEditorPanel={selectEditorPanel}
-    onSearch={onOpenSearch} {...(onOpenHome ? { onHome: onOpenHome } : {})} /></>;
+    onSearch={onOpenSearch} {...(onOpenHome ? { onHome: onOpenHome } : {})} />
+    <MakerAccountMemorySheet visible={visible && modelStage === 'memory'} onClose={() => setModelStage('closing-memory')} onClosed={afterClosed} deviceId={deviceId} online={online} /></>;
 
   const isModelPage = page === 'models';
   const headerSavePanel = (isModelPage || page === 'profile' || page === 'memory' || page === 'permissions'
@@ -762,10 +771,11 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
           {page === 'profile' && actionPanel('avatar')?.entries?.length ? <View style={styles.group}>{row('avatar', Camera)}</View> : null}
           {formPanel(panel)}
           {(page === 'profile' || page === 'memory') && panel && !panel.action ? note('largeProfileRecovery') : null}
-          {page === 'memory' && data ? memoryList ? <View style={styles.group}>{row('memoryEntries', Brain)}</View> : panel?.action ? note('hostUpgrade') : null : null}
+          {page === 'memory' && data ? memoryList ? <View style={styles.group}>{row('memoryAboutYou', Brain)}{row('memoryEntries', Brain)}</View> : panel?.action ? note('hostUpgrade') : null : null}
         </>}
     </View>
-  </CompanionSheet></>;
+  </CompanionSheet>
+  <MakerAccountMemorySheet visible={visible && modelStage === 'memory'} onClose={() => setModelStage('closing-memory')} onClosed={afterClosed} deviceId={deviceId} online={online} /></>;
 }
 
 export function CompanionCreateSheet(props: { visible: boolean; onClose: () => void; onClosed?: () => void; deviceId: string; deviceName: string; deviceOptions?: readonly RemoteResourceHostTarget[]; onDeviceChange?(deviceId: string): void; collectionId: string; online: boolean; onCreated: (ref: RemoteResourceRef) => void }) {

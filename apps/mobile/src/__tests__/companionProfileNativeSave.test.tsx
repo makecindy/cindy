@@ -135,8 +135,7 @@ it.each([
   expect(container.querySelector<HTMLButtonElement>(`[data-testid="companionProfile.${id}.save"]`)!.disabled).toBe(true);
 });
 
-it('sections a host editor list by block title and shows entry subtitles', () => {
-  const id = 'settings:bot/skills'; const ref = { collectionId: 'teammates', kind: 'bot', id };
+it('sections a host editor list by block title and shows entry subtitles', () => {  const id = 'settings:bot/skills'; const ref = { collectionId: 'teammates', kind: 'bot', id };
   const editor = parseCompanionProfileData({ ref, revision: 'r1', display: { title: 'Skills' }, links: [], blocks: [
     { id: 'core', primitive: 'list', fallbackMarkdown: '', data: { entries: [{ id: 'core', title: 'Core Skill', subtitle: 'Shared by every teammate', resourceId: `${id}/_core` }] } },
     { id: 'skills', title: 'Personal Skills', primitive: 'list', fallbackMarkdown: '', data: { entries: [{ id: 'learned', title: 'Write briefs', subtitle: 'Off', resourceId: `${id}/learned` }] } },
@@ -147,4 +146,15 @@ it('sections a host editor list by block title and shows entry subtitles', () =>
     [null, ['Core SkillShared by every teammate']], ['Personal Skills', ['Write briefsOff']]]);
   act(() => [...container.querySelectorAll('button')].find(button => button.textContent === 'Write briefsOff')!.click());
   expect(props.onEditor).toHaveBeenCalledExactlyOnceWith(`${id}/learned`);
+});
+
+it('offers both account-level and companion saved memories on the memory page', () => {
+  const ref = { collectionId: 'teammates', kind: 'bot', id: 'host' };
+  const data = parseCompanionProfileData({ ref, revision: 'r1', display: { title: 'Cindy' }, links: [], blocks: [] }, ref);
+  const { container, props } = mount({ page: 'memory', panel: undefined, data, hasMemoryEntries: true, dirty: false });
+  const account = container.querySelector<HTMLButtonElement>('[data-testid="companionProfile.memoryAboutYou"]')!;
+  expect(account.textContent).toContain('devices.companionProfile.memoryAboutYou');
+  expect(container.querySelector('[data-testid="companionProfile.memoryEntries"]')!.textContent).toContain('devices.companionProfile.memoryEntries');
+  act(() => account.click());
+  expect(props.onOpen).toHaveBeenCalledExactlyOnceWith('memoryAboutYou');
 });
