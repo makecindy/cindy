@@ -1097,6 +1097,16 @@ it('applies the final dictation document without focusing and keeps the remember
   expect(ref.current?.getSelection('voice suffix')).toEqual({ start: 5, end: 5 });
 });
 
+it('moves the caret past an appended quote without focusing the web editor', () => {
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  const document: ComposerDocument = { version: 1, nodes: [{ type: 'text', text: 'draft' }, { type: 'quote', quote: { text: 'quoted' } }] };
+  act(() => ref.current?.applyDocumentAndSetSelectionToEnd(document, { focus: false }));
+  expect(page.document).toEqual(document);
+  expect(page.applyDocument.mock.lastCall?.slice(1, 3)).toEqual([false, { nodeIndex: 2, offset: 0 }]);
+  expect(page.focus).not.toHaveBeenCalled();
+});
+
 it('restores a hidden dictation draft without focusing or losing its saved insertion end', () => {
   const { ref, page, send } = mount(true);
   send({ type: 'ready' });

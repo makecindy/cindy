@@ -31,6 +31,7 @@ import type { LocalPluginOauthRequest, LocalPluginSecretRequest, LocalPluginConn
 import {
   INPUT_HANDOFF_ACTION_ID,
   INPUT_HANDOFF_GHOST_ID,
+  isScopedPeer,
   isSharedTaskPeer,
   type InputHandoffPicture,
   type InputHandoffPresentation,
@@ -1202,9 +1203,9 @@ function remoteOrcaWorkflows(deviceId: string): RoutableOrcaWorkflows {
       label?: string;
     }) => invokeRemote(deviceId, 'maker:worker:update', [input])) as FullOrca['updateWorker'],
     endTeam: t('maker:team:end') as FullOrca['endTeam'],
-    getCollaborationSettings: t(
-      'maker:collaboration-settings:get',
-    ) as FullOrca['getCollaborationSettings'],
+    getCollaborationSettings: (isScopedPeer(deviceId)
+      ? async () => null
+      : t('maker:collaboration-settings:get')) as FullOrca['getCollaborationSettings'],
     listExecutionDevices: t('maker:orca:execution-devices') as FullOrca['listExecutionDevices'],
     projectContext: t('maker:worker:project-context') as FullOrca['projectContext'],
   };

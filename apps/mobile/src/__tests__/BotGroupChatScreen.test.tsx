@@ -385,9 +385,9 @@ vi.mock('@/session/BotGroupAvatars', () => {
 vi.mock('@/session/TeammateProcess', () => ({ useTeammateElapsedTitle: () => 'Working', TeammateWorkSegment: ({ title, children }: any) => el('div', null, title, children), TeammateProcessLink: ({ title, onPress }: any) => el('button', { onClick: onPress }, title), TeammateProcess: ({ title, children }: any) => el('section', null, title, children) }));
 vi.mock('@/session/InteractionPanel', () => ({ InteractionPanel: () => null }));
 vi.mock('@/session/BotGroupSpeakerRow', () => ({
-  BotGroupSpeakerRow: ({ identity, activity, sessionId, onStop, stopPending, footer, avatar }: any) => {
+  BotGroupSpeakerRow: ({ identity, activity, sessionId, onStop, stopPending, headerAction, footer, avatar }: any) => {
     const inspect = useContext(ProcessDisclosureViewport);
-    return el('div', { 'data-testid': `speaker.${identity.botId}.${activity}`, 'data-session': sessionId }, avatar, identity.name, footer,
+    return el('div', { 'data-testid': `speaker.${identity.botId}.${activity}`, 'data-session': sessionId }, avatar, identity.name, headerAction, footer,
       h.speakerDisclosure ? el('button', { 'data-testid': 'fixture.processCollapse', onClick: () => inspect?.(300) }, 'Collapse process') : null,
       onStop ? el('button', { 'data-testid': 'botGroup.work.stop', disabled: stopPending, onClick: onStop }, 'stop') : null);
   },
@@ -503,14 +503,17 @@ vi.mock('@/session/MessageRenderer', async () => {
     ? el('div', { 'data-testid': 'diagramModal', 'data-source': payload.body },
       el('button', { 'data-testid': 'diagramModal.close', onClick: onClose }, '关闭'))
     : null,
-  AttachmentStrip: ({ attachments, onOpen, onOpenFile, align }: any) => el('div', { 'data-testid': 'attachmentStrip', 'data-align': align },
+  AttachmentStrip: ({ attachments, onOpen, onOpenFile, onOpenImage, align }: any) => el('div', { 'data-testid': 'attachmentStrip', 'data-align': align },
     attachments.map((item: any, index: number) => el('button', {
       key: index, 'data-testid': `attachment.${item.kind}`, 'data-uri': item.uri ?? '',
-      onClick: () => item.kind === 'file' && onOpenFile
-        ? onOpenFile(attachments.slice(0, index).filter((attachment: any) => attachment.kind === 'file').length)
-        : onOpen(item.kind === 'image'
-        ? { kind: 'media', media: { kind: 'image', url: item.uri, previewable: false } }
-        : { kind: 'file', title: item.name, body: '' }),
+      onClick: () => {
+        const kindIndex = attachments.slice(0, index).filter((attachment: any) => attachment.kind === item.kind).length;
+        if (item.kind === 'image' && onOpenImage) return onOpenImage(kindIndex);
+        if (item.kind === 'file' && onOpenFile) return onOpenFile(kindIndex);
+        return onOpen(item.kind === 'image'
+          ? { kind: 'media', media: { kind: 'image', url: item.uri, previewable: false } }
+          : { kind: 'file', title: item.name, body: '' });
+      },
     }, item.name))),
 };
 });
@@ -5191,6 +5194,64 @@ describe('mobile group threads', () => {
       expect(h.scrollToEnd).not.toHaveBeenCalled();
     });
 
+    it.each([true, false])('replaces the cached thread entry and divider once with the verified read position (online: %s)', async online => {
+      Object.assign(h.chat, { server: true, online, verified: false, threadMeta: { shares: {}, readSeq: '3' } });
+      await render(data(6), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 3 });
+      expect(byId('botGroup.row.reply-4')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).toBeTruthy();
+
+      Object.assign(h.chat, { online: true, verified: true, threadMeta: { shares: {}, readSeq: '6' } });
+      await render(data(6), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 6 });
+      expect(byId('botGroup.row.reply-7')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).toBeTruthy();
+
+      h.chat.threadMeta = { shares: {}, readSeq: '7' };
+      await render(data(6), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 6 });
+      expect(byId('botGroup.row.reply-7')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).toBeTruthy();
+    });
+
+    it('opens at the latest reply and clears the cached divider when verification finds no unread replies', async () => {
+      Object.assign(h.chat, { server: true, verified: false, threadMeta: { shares: {}, readSeq: '3' } });
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 3 });
+      Object.assign(h.chat, { verified: true, threadMeta: { shares: {}, readSeq: '13' } });
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toBeUndefined();
+      expect(h.scroll.initialScrollAtEnd).toBe(true);
+      expect(byId('botGroup.newMessagesDivider')).toBeNull();
+    });
+
+    it('corrects only the divider when the reader has dragged before verification', async () => {
+      Object.assign(h.chat, { server: true, verified: false, threadMeta: { shares: {}, readSeq: '3' } });
+      await render(data(), 'ready', rootId, '');
+      const timeline = byId('botGroup.timeline');
+      await act(async () => h.scroll.onScrollBeginDrag());
+      h.scrollTo.mockClear();
+      h.scrollToEnd.mockClear();
+      Object.assign(h.chat, { verified: true, threadMeta: { shares: {}, readSeq: '6' } });
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 3 });
+      expect(byId('botGroup.timeline')).toBe(timeline);
+      expect(h.scrollTo).not.toHaveBeenCalled();
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(byId('botGroup.row.reply-7')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).toBeTruthy();
+    });
+
+    it('waits for a verified read sequence and resets it on an account change', async () => {
+      Object.assign(h.chat, { server: true, verified: false, threadMeta: { shares: {}, readSeq: '3' } });
+      await render(data(), 'ready', rootId, '');
+      Object.assign(h.chat, { verified: true, threadMeta: { shares: {} } });
+      await render(data(), 'ready', rootId, '');
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 6 });
+      h.accountGeneration++;
+      h.chat.threadMeta = { shares: {}, readSeq: '9' };
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 9 });
+    });
+
     it('opens at the first unread capability notice when the unread replies are only notices', async () => {
       h.chat.server = true;
       h.chat.threadMeta = { shares: {}, readSeq: '6' };
@@ -5407,6 +5468,47 @@ describe('mobile group threads', () => {
       await clampAtTail();
       expect(calls).toHaveLength(1);
       expect(h.chat.markRead).not.toHaveBeenCalled();
+    });
+
+    it('does not advance a fully visible cached thread before its read position is verified', async () => {
+      const calls = startReceipts('3');
+      h.chat.verified = false;
+      await render(data(6), 'ready', rootId, '');
+      await clampAtTail();
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+      Object.assign(h.chat, { verified: true, threadMeta: { shares: {}, readSeq: '6' } });
+      await render(data(6), 'ready', rootId, '');
+      await clampAtTail();
+      expect(entry()).toMatchObject({ index: 6 });
+      expect(h.chat.markRead).toHaveBeenLastCalledWith(replies(6).map(reply => reply.id));
+      expect(calls).toHaveLength(0);
+    });
+
+    it('acknowledges a measured cached tail when verification reuses the same page without another layout', async () => {
+      startReceipts('3');
+      Object.assign(h.chat, { verified: false, state: { kind: 'ready', group: data(6) } });
+      const show = () => act(async () => root.render(el(BotGroupChatScreen, {
+        groupId: 'g1', deviceId: '', deviceName: '', threadRootId: rootId,
+      })));
+      await show();
+      await clampAtTail();
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+      h.chat.verified = true;
+      await show();
+      await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
+      expect(h.chat.markRead).toHaveBeenCalledWith(replies(6).map(reply => reply.id));
+    });
+
+    it('skips stale backfill when the verified first unread is already in the cached page', async () => {
+      const calls = startReceipts('3');
+      h.chat.verified = false;
+      await render(pageFrom(8), 'ready', rootId, '');
+      expect(calls).toHaveLength(0);
+      Object.assign(h.chat, { verified: true, threadMeta: { shares: {}, readSeq: '10' } });
+      await render(pageFrom(8), 'ready', rootId, '');
+      expect(calls).toHaveLength(0);
+      expect(entry()).toMatchObject({ index: 4 });
+      expect(byId('botGroup.row.reply-11')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).toBeTruthy();
     });
 
     it('marks the visible tail immediately when no entry backfill is needed', async () => {
@@ -5899,10 +6001,32 @@ it.each([undefined, 'thread-root'])('sends a rich answer independently of the co
   await act(async () => h.row.onChangeText('Keep composer draft'));
   expect(h.chat.act).not.toHaveBeenCalled();
   await click('rich-group-send');
-  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: 'uuid-1', mentions: { all: false, botIds: [] } });
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: 'uuid-1', mentions: { all: false, botIds: ['mimi'] } });
   expect(h.row.value).toBe('Keep composer draft');
   await render({ ...data, archived: true }, 'ready', threadRootId, '');
   expect(byId('rich-group-send')!.disabled).toBe(true);
+});
+
+it('sends a mobile rich answer without a mention when its author has left the group', async () => {
+  h.chat.server = true;
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Reply', send: 'Visible rich reply' } }) + '\n```';
+  const data = group({ openPlan: null, plans: [], members: group().members.filter(member => member.botId !== 'mimi'),
+    messages: [message('rich-departed', 1, { authorBotId: 'mimi', content })] });
+  await render(data, 'ready', undefined, '');
+  await act(async () => h.row.onChangeText('Keep composer draft'));
+  await click('rich-group-send');
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] } });
+  expect(h.row.value).toBe('Keep composer draft');
+});
+
+it('sends a mobile rich answer without a group mention in a direct chat', async () => {
+  h.chat.server = true;
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Reply', send: 'Visible rich reply' } }) + '\n```';
+  const data = group({ openPlan: null, plans: [], conversationKind: 'direct',
+    messages: [message('rich-direct', 1, { authorBotId: 'mimi', content })] });
+  await render(data, 'ready', undefined, '');
+  await click('rich-group-send');
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] } });
 });
 
 it('keeps a shared rich thread answer readable without inheriting the main group sender', async () => {
@@ -6432,6 +6556,81 @@ describe('main group timeline unread divider', () => {
     expect(inReadingTimeline('botGroup.row.msg203')?.textContent).toContain('groupChat.quote.deleted');
     expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
     expect(byId('botGroup.jumpToLatest')).not.toBeNull();
+  });
+
+  it('drops deleted or outdated topic reply previews while patching the unread reading window', async () => {
+    const reply = (id: string, text: string) => ({ id, authorKind: 'user' as const, authorBotId: 'u-leo', authorName: 'Leo', isSelf: false, text, attachments: [], createdAt: 5_000 });
+    const preview = { replies: [reply('r-first', 'First reply'), reply('r-old', 'Older reply'), reply('r-new', 'Newest reply')] };
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { authorKind: 'user', authorBotId: 'u-ada', authorName: 'Ada', content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const readingRows = rows(201, 50);
+    readingRows[0] = { ...readingRows[0]!, replyCount: 3, threadPreview: preview };
+    readingRows[1] = { ...readingRows[1]!, replyCount: 1, threadPreview: { replies: [reply('r-other', 'Another topic')] } };
+    readingRows[2] = { ...readingRows[2]!, replyCount: 2, threadPreview: { replies: [reply('r-x', 'Fresh reply')] } };
+    readingRows[3] = { ...readingRows[3]!, replyCount: 2, threadPreview: { replies: [reply('r-y', 'Doomed reply')] } };
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: readingRows, plans: [], next: '250' });
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta: { shares: {}, readSeq: '200' } });
+    const tail = rows(1101, 100);
+    const data = (messageUpdates: BotGroupRemoteChatData['messages']) => group({
+      serverBacked: true, supportsTopicMode: true, chatMode: 'topic', topicPostPermission: 'all',
+      messages: tail, messageUpdates, hasMoreBefore: true, pageOldestSequence: 1101,
+    });
+    const row = (id: string) => inReadingTimeline('botGroup.row.' + id);
+    const texts = (id: string) => [...row(id)?.querySelectorAll('[data-testid="botGroup.topicCard.latestReply"]') ?? []].map(line => Array.from(line.querySelectorAll('[data-testid$=".author"], [data-testid$=".summary"]'), child => child.textContent).join(' '));
+    await render(data([]), 'ready', undefined, '');
+    expect(texts('msg201')).toEqual(['Leo Older reply', 'Leo Newest reply']);
+    expect(texts('msg202')).toEqual(['Leo Another topic']);
+
+    await render(data([{ ...readingRows[1]!, threadPreview: undefined }]), 'ready', undefined, '');
+    expect(texts('msg202')).toEqual([]);
+    expect(row('msg202')?.textContent).not.toContain('Another topic');
+    await render(data([{ ...readingRows[0]!, reactions: [{ emoji: '👍', count: 1, me: true }] }]), 'ready', undefined, '');
+    expect(texts('msg201')).toEqual(['Leo Older reply', 'Leo Newest reply']);
+
+    await render(data([message('r-new', 0, { threadRootId: 'msg201', deleted: true })]), 'ready', undefined, '');
+    expect(texts('msg201')).toEqual(['Leo First reply', 'Leo Older reply']);
+    expect(texts('msg202')).toEqual([]);
+    expect(row('msg201')?.textContent).not.toContain('Newest reply');
+
+    await render(data(['r-first', 'r-old'].map(id => message(id, 0, { threadRootId: 'msg201', deleted: true }))), 'ready', undefined, '');
+    expect(texts('msg201')).toEqual([]);
+    expect(row('msg201')?.textContent).not.toContain('First reply');
+    expect(row('msg201')?.textContent).not.toContain('Older reply');
+    expect(row('msg201')?.textContent).toContain('groupChat.thread.replyCount(count=3)');
+
+    expect(texts('msg203')).toEqual(['Leo Fresh reply']);
+    expect(texts('msg204')).toEqual(['Leo Doomed reply']);
+    await render(data([{ ...readingRows[2]!, replyCount: 3, threadPreview: undefined }, { ...readingRows[3]!, replyCount: 1, threadPreview: undefined }]), 'ready', undefined, '');
+    expect(texts('msg203')).toEqual([]);
+    expect(row('msg203')?.textContent).toContain('groupChat.thread.replyCount(count=3)');
+    expect(texts('msg204')).toEqual([]);
+    expect(row('msg204')?.textContent).not.toContain('Doomed reply');
+    expect(row('msg204')?.textContent).toContain('groupChat.thread.replyCount(count=1)');
+  });
+
+  it('drops deleted or outdated reply previews from topic posts after the group returns to standard mode', async () => {
+    const reply = (id: string, text: string) => ({ id, authorKind: 'user' as const, authorBotId: 'u-leo', authorName: 'Leo', isSelf: false, text, attachments: [], createdAt: 5_000 });
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { authorKind: 'user', authorBotId: 'u-ada', authorName: 'Ada', content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const readingRows = rows(201, 50);
+    readingRows[0] = { ...readingRows[0]!, entryMode: 'topic', replyCount: 2, threadPreview: { replies: [reply('r-old', 'Older reply'), reply('r-new', 'Newest reply')] } };
+    readingRows[1] = { ...readingRows[1]!, entryMode: 'topic', replyCount: 1, threadPreview: { replies: [reply('r-other', 'Another topic')] } };
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: readingRows, plans: [], next: '250' });
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta: { shares: {}, readSeq: '200' } });
+    const data = (messageUpdates: BotGroupRemoteChatData['messages']) => group({
+      serverBacked: true, supportsTopicMode: true, chatMode: 'standard',
+      messages: rows(1101, 100), messageUpdates, hasMoreBefore: true, pageOldestSequence: 1101,
+    });
+    const row = (id: string) => inReadingTimeline('botGroup.row.' + id);
+    const summaries = (id: string) => Array.from(row(id)?.querySelectorAll('[data-testid="botGroup.topicCard.latestReply.summary"]') ?? [], line => line.textContent);
+    await render(data([]), 'ready', undefined, '');
+    expect(summaries('msg201')).toEqual(['Older reply', 'Newest reply']);
+    expect(summaries('msg202')).toEqual(['Another topic']);
+
+    await render(data([message('r-new', 0, { threadRootId: 'msg201', deleted: true }), { ...readingRows[1]!, threadPreview: undefined }]), 'ready', undefined, '');
+    expect(summaries('msg201')).toEqual(['Older reply']);
+    expect(row('msg201')?.textContent).not.toContain('Newest reply');
+    expect(summaries('msg202')).toEqual([]);
   });
 
   it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {
@@ -8240,6 +8439,95 @@ describe('Topic Mode interactive UI flows', () => {
     expect(byId('botGroup.topicCard.selfTag')?.textContent).toBe('groupChat.mask.catchup.me');
     expect(byId('botGroup.topicCard.unreadMention')?.textContent).toContain('groupChat.thread.mentioned');
     expect(byId('botGroup.topicCard.unreadCount')?.textContent).toContain('groupChat.thread.newReplies');
+  });
+
+  it('shows the latest two topic replies with author and summary inside the reply bar and opens the topic from them', async () => {
+    h.chat.server = true;
+    const { formatBotTimelineClock } = await import('@cindy/maker-shared/botTimeline');
+    const replyTime = Date.now();
+    const reply = (id: string, authorName: string, text: string, attachments: Array<{ name: string; category: 'image' | 'file' }> = []) => ({
+      id, authorKind: 'user' as const, authorBotId: 'u-' + authorName.toLowerCase(), authorName, isSelf: false, text, attachments, createdAt: replyTime });
+    const topic = (id: string, sequence: number, overrides: Partial<BotGroupRemoteChatData['messages'][number]>) =>
+      message(id, sequence, { serverSequence: String(sequence), authorKind: 'user', authorBotId: 'u-ada', authorName: 'Ada', content: 'Body ' + id, ...overrides });
+    const initialReplies = [reply('r-0', 'Ada', 'Oldest hidden'), reply('r-1', 'Leo', 'Earlier reply'), reply('r-2', 'Ada', 'Line one\n\n   line two')];
+    const topics = (replies = initialReplies, count = 3) => [
+      topic('t-text', 1, { replyCount: count, threadUnread: { count: 1, mentioned: true }, threadPreview: { replies } }),
+      topic('t-image', 2, { replyCount: 2, threadPreview: { replies: [reply('r-3', 'Ada', ' \n '), reply('r-4', 'Leo', '  ', [{ name: 'shot.png', category: 'image' }])] } }),
+      topic('t-blank', 3, { replyCount: 1, threadPreview: { replies: [reply('r-5', 'Leo', ' \n ')] } }),
+      topic('t-none', 4, { replyCount: 0, threadPreview: { replies: [reply('r-6', 'Leo', 'Stale reply')] } }),
+      topic('t-locked', 5, { locked: true, replyCount: 1, threadPreview: { replies: [reply('r-7', 'Leo', 'Closed note')] } }),
+      topic('t-plain', 6, { replyCount: 3 }),
+      topic('t-deleted', 7, { deleted: true, content: '', replyCount: 1, threadPreview: { replies: [reply('r-8', 'Leo', 'Under tombstone')] } }),
+    ];
+    const data = (messages: BotGroupRemoteChatData['messages'], chatMode: 'topic' | 'standard' = 'topic') => group({
+      serverBacked: true, supportsTopicMode: true, chatMode, topicPostPermission: 'all', hasMoreBefore: false, plans: [], openPlan: null,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-ada', actorId: 'u-ada', actorKind: 'human', role: 'owner', name: 'Ada', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-leo', actorId: 'u-leo', actorKind: 'human', role: 'member', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages,
+    });
+    const bar = (id: string) => byId('botGroup.row.' + id)?.querySelector<HTMLButtonElement>('[data-testid="botGroup.topicCard.replyBar"]') ?? null;
+    const lines = (id: string) => [...bar(id)?.querySelectorAll<HTMLElement>('[data-testid="botGroup.topicCard.latestReply"]') ?? []];
+    const texts = (id: string) => lines(id).map(line => Array.from(line.querySelectorAll('[data-testid$=".author"], [data-testid$=".summary"]'), child => child.textContent).join(' '));
+
+    await render(data(topics()), 'ready', undefined, '');
+    expect(texts('t-text')).toEqual(['Leo Earlier reply', 'Ada Line one line two']);
+    expect(bar('t-text')?.textContent).not.toContain('Oldest hidden');
+    expect(bar('t-text')?.getAttribute('aria-label')).toBe('groupChat.thread.open(count=3)');
+    expect(bar('t-text')?.getAttribute('aria-description')).toBe('groupChat.thread.replyCount(count=3) · Leo: Earlier reply · Ada: Line one line two');
+    expect(bar('t-text')?.textContent?.split('groupChat.thread.replyCount').length).toBe(2);
+    expect(bar('t-text')?.textContent).not.toContain('groupChat.topicCard.replyTopic');
+    expect(bar('t-text')?.querySelectorAll('[data-testid="botGroup.topicCard.latestReply.avatar"]')).toHaveLength(2);
+    expect(lines('t-text').map(line => line.lastElementChild?.getAttribute('data-testid'))).toEqual(['botGroup.topicCard.latestReply.time', 'botGroup.topicCard.latestReply.time']);
+    expect(lines('t-text').map(line => line.querySelector('[data-testid="botGroup.topicCard.latestReply.time"]')?.textContent)).toEqual([formatBotTimelineClock(replyTime, 'zh-CN'), formatBotTimelineClock(replyTime, 'zh-CN')]);
+    const style = (element: Element | null | undefined) => JSON.parse(element?.getAttribute('data-style') ?? '{}');
+    expect(style(bar('t-text'))).toMatchObject({ borderRadius: expect.any(Number), backgroundColor: expect.any(String) });
+    expect(style(bar('t-text'))).not.toHaveProperty('borderTopWidth');
+    expect(style(lines('t-text')[0]!.querySelector('[data-testid="botGroup.topicCard.latestReply.summary"]'))).toMatchObject({ flex: 1, minWidth: 0 });
+    expect(style(lines('t-text')[0]!.querySelector('[data-testid="botGroup.topicCard.latestReply.author"]'))).toMatchObject({ flexShrink: 1, maxWidth: '40%', fontWeight: expect.anything() });
+    expect(style(lines('t-text')[0]!.querySelector('[data-testid="botGroup.topicCard.latestReply.time"]'))).toMatchObject({ flexShrink: 0, maxWidth: '30%' });
+    expect(bar('t-text')?.querySelector('[data-testid="botGroup.topicCard.unreadMention"]')).not.toBeNull();
+    expect(bar('t-text')?.querySelector('[data-testid="botGroup.topicCard.unreadCount"]')?.textContent).toBe('groupChat.thread.newReplies(count=1)');
+    expect(bar('t-text')?.textContent).toContain('groupChat.thread.replyCount(count=3)');
+    expect(texts('t-image')).toEqual(['Leo groupChat.thread.rootKind.image']);
+    expect(bar('t-image')?.textContent).not.toContain('shot.png');
+    expect(texts('t-blank')).toEqual([]);
+    expect(bar('t-blank')?.getAttribute('aria-description')).toBe('groupChat.thread.replyCount(count=1)');
+    expect(bar('t-blank')?.querySelector('[data-testid="botGroup.topicCard.replyCount"]')?.textContent).toBe('groupChat.thread.replyCount(count=1)');
+    expect(texts('t-none')).toEqual([]);
+    expect(bar('t-none')?.getAttribute('aria-label')).toBe('groupChat.topicCard.replyTopic');
+    expect(bar('t-none')?.textContent).toBe('groupChat.topicCard.replyTopic');
+    expect(JSON.parse(bar('t-none')?.getAttribute('data-style') ?? '{}')).toMatchObject({ borderTopWidth: expect.any(Number) });
+    expect(bar('t-none')?.querySelector('[data-testid="botGroup.topicCard.replyCount"]')).toBeNull();
+    expect(texts('t-locked')).toEqual(['Leo Closed note']);
+    expect(bar('t-locked')?.textContent).not.toContain('groupChat.topicCard.viewTopic');
+    expect(bar('t-locked')?.getAttribute('aria-label')).toBe('groupChat.thread.open(count=1)');
+    expect(byId('botGroup.row.t-locked')?.querySelector('[data-testid="botGroup.topicCard.lockedBadge"]')).not.toBeNull();
+    expect(texts('t-plain')).toEqual([]);
+    expect(bar('t-plain')?.textContent).toContain('groupChat.thread.replyCount(count=3)');
+    expect(byId('botGroup.row.t-deleted')?.querySelector('[data-testid="botGroup.topicCard.deleted"]')).not.toBeNull();
+    expect(byId('botGroup.row.t-deleted')?.textContent).not.toContain('Under tombstone');
+
+    await act(async () => { lines('t-text')[0]!.click(); });
+    expect(h.push).toHaveBeenLastCalledWith(expect.objectContaining({ params: expect.objectContaining({ threadRootId: 't-text' }) }));
+    await act(async () => { bar('t-plain')!.querySelector<HTMLElement>('[data-testid="botGroup.topicCard.replyCount"]')!.click(); });
+    expect(h.push).toHaveBeenLastCalledWith(expect.objectContaining({ params: expect.objectContaining({ threadRootId: 't-plain' }) }));
+
+    await render(data(topics([...initialReplies, reply('r-9', 'Leo', 'Newest answer')], 4)), 'ready', undefined, '');
+    expect(texts('t-text')).toEqual(['Ada Line one line two', 'Leo Newest answer']);
+    expect(bar('t-text')?.getAttribute('aria-description')).toBe('groupChat.thread.replyCount(count=4) · Ada: Line one line two · Leo: Newest answer');
+    expect(bar('t-text')?.textContent).toContain('groupChat.thread.replyCount(count=4)');
+
+    await render(data(topics([initialReplies[1]!], 1)), 'ready', undefined, '');
+    expect(texts('t-text')).toEqual(['Leo Earlier reply']);
+    expect(bar('t-text')?.textContent).not.toContain('Line one');
+    expect(bar('t-text')?.textContent).not.toContain('Newest answer');
+
+    await render(data(topics(), 'standard'), 'ready', undefined, '');
+    expect(all('botGroup.topicCard')).toHaveLength(0);
+    expect(all('botGroup.topicCard.latestReply')).toHaveLength(0);
   });
 
   it('keeps the @mention floating hint persistent in topic mode until explicitly dismissed', async () => {

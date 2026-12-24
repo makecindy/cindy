@@ -1959,6 +1959,67 @@ describe('provider share guest routing', () => {
       expect(providerShareApi.leave).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])('blocks a new trust setting until leave finishes (cross-region: %s)', async (crossRegion) => {
+      const original = received('active');
+      state.received = [original];
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('loaded');
+      const response = Promise.withResolvers<void>();
+      if (crossRegion) {
+        vi.mocked(crossRegionLeave).mockImplementationOnce(async () => {
+          await response.promise;
+          return true;
+        });
+      } else {
+        vi.mocked(providerShareApi.leave).mockReturnValueOnce(response.promise);
+      }
+      const leaving = leaveProviderShare('m1');
+      await vi.waitFor(() => expect(crossRegion ? crossRegionLeave : providerShareApi.leave).toHaveBeenCalledOnce());
+      try {
+        await setProviderShareCredentialConsent('share-1', 'global', true);
+        await setProviderShareCredentialConsent('unrelated-share', 'global', true);
+        expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
+        expect(isProviderShareCredentialConsentSkipped('unrelated-share')).toBe(true);
+        expect(JSON.parse(fs.readFileSync(prefsFile(), 'utf8')).shares).toEqual({
+          'unrelated-share': { region: 'global', skipCredentialConsent: true },
+        });
+      } finally {
+        state.received = [];
+        response.resolve();
+        await leaving;
+      }
+
+      state.received = [{ ...original, memberId: 'm2' }];
+      await refreshReceivedShares('rejoined');
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+      await trustReceivedShareCredentialConsent('share:share-1');
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(true);
+    });
+
+    it('keeps trust blocked when the first of two overlapping leaves fails', async () => {
+      state.received = [received('active')];
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('loaded');
+      const first = Promise.withResolvers<void>();
+      const second = Promise.withResolvers<void>();
+      vi.mocked(providerShareApi.leave).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      const attempt = leaveProviderShare('m1');
+      await vi.waitFor(() => expect(providerShareApi.leave).toHaveBeenCalledOnce());
+      const retry = leaveProviderShare('m1');
+      await vi.waitFor(() => expect(providerShareApi.leave).toHaveBeenCalledTimes(2));
+      first.reject(new Error('leave unavailable'));
+      await expect(attempt).rejects.toThrow('leave unavailable');
+      try {
+        await setProviderShareCredentialConsent('share-1', 'global', true);
+        expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
+      } finally {
+        second.reject(new Error('leave unavailable'));
+        await expect(retry).rejects.toThrow('leave unavailable');
+      }
+      await trustReceivedShareCredentialConsent('share:share-1');
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(true);
+    });
+
     it('keeps revocation on disk when the remote leave fails', async () => {
       const events = { changed: vi.fn(), settled: vi.fn() };
       state.received = [received('active')];

@@ -26,6 +26,7 @@ import {
 } from '../../../desktop/src/main/usage/gatewayVideoSettlementServiceCore.js';
 import { refreshMediaUserTurnCost } from '../../../desktop/src/main/usage/mediaTurnCost.js';
 import { captureHostMediaWriter } from '../agent/media-invocation-runtime.js';
+import { notifyHostScheduleChanged } from '../agent/schedule-changed.js';
 import { hostBlobStore } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
 import { hostPluginVideoCatalog, type HostPluginCindyVideoService } from '../plugins/pluginCindyVideoCore.js';
@@ -101,7 +102,7 @@ export function createHostPluginCindyVideoPorts(sources: HostPluginCindyVideoSou
     },
     refreshMediaUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
     broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
-    broadcastSchedulerChanged: () => {},
+    broadcastSchedulerChanged: scheduleId => notifyHostScheduleChanged(scheduleId),
     broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
     rebroadcastTodaySpend: () => {},
     log,

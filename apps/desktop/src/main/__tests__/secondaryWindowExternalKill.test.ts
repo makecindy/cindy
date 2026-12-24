@@ -262,11 +262,51 @@ describe('external kill of a secondary session window', () => {
     expectAlive();
   });
 
-  it.each(['crashed', 'oom'])('keeps the shutdown policy for %s', async (reason) => {
+  it('retires only the crashed secondary window without shutting down the app and logs crash diagnostics', async () => {
+    const { secondary, main, open, expectAlive } = await boot();
+    const target = open('synthetic-a');
+    const other = open('synthetic-b');
+    const order: string[] = [];
+    target.webContents.on('render-process-gone', () => order.push('gone'));
+    target.webContents.on('destroyed', () => order.push('destroyed'));
+    target.on('closed', () => order.push('closed'));
+
+    gone(target, 'crashed');
+    await nextTurn();
+
+    expect(order).toEqual(['gone', 'destroyed', 'closed']);
+    expect(target.closeEvents).toBe(0);
+    expect(target.webContents.reload).not.toHaveBeenCalled();
+    expect(other.isDestroyed()).toBe(false);
+    expect(main.webContents.reload).not.toHaveBeenCalled();
+    expect(secondary.findSecondaryWindowForSession({ sessionId: 'synthetic-a' })).toBeNull();
+    expect(secondary.findSecondaryWindowForSession({ sessionId: 'synthetic-b' })?.window).toBe(other);
+    expect(state.log.error).toHaveBeenCalledWith(
+      expect.stringContaining('render-process-gone: reason=crashed exitCode=15'),
+    );
+    expectAlive();
+  });
+
+  it('lets the spare pool retire and replenish a crashed prewarmed window without shutting down', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { secondary, expectAlive } = await boot();
+    secondary.prewarmSecondaryWindow();
+    const spare = lastWindow();
+    gone(spare, 'crashed');
+    await nextTurn();
+    expect(spare.destroyCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const replacement = lastWindow();
+    expect(replacement).not.toBe(spare);
+    expect(secondary.isPrewarmedSecondaryWindow(replacement as unknown as BrowserWindow)).toBe(true);
+    expectAlive();
+  });
+
+  it('keeps the shutdown policy for oom', async () => {
     const { open, fatal } = await boot();
     const target = open('synthetic-a');
-    gone(target, reason);
-    expect(fatal.mock.calls).toEqual([[`render-process-gone:${reason}`]]);
+    gone(target, 'oom');
+    expect(fatal.mock.calls).toEqual([['render-process-gone:oom']]);
     await vi.waitFor(() => expect(app().exit).toHaveBeenCalledWith(1));
     expect(target.destroyCalls).toBe(0);
   });

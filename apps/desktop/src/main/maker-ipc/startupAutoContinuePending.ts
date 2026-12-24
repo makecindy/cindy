@@ -107,6 +107,12 @@ export class StartupAutoContinuePending {
 
   release(sessionId: string, canReveal?: () => boolean): void {
     if (this.scope !== this.deps.currentScope()) return;
+    if (this.deciding && !canReveal) {
+      const observed = this.provisional.get(sessionId);
+      this.provisional.set(sessionId, null);
+      if (observed?.interruption != null) this.restoreInterruption(sessionId, observed.interruption);
+      return;
+    }
     const entry = this.batch.get(sessionId);
     if (!entry || entry.phase === 'releasing') return;
     this.deps.clearTimer(entry.timer);
