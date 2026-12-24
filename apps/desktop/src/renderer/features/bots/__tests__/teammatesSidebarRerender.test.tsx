@@ -42,12 +42,15 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn() }),
 }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({
-  getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }),
-  isDataOwnerGenerationCurrent: () => true,
-  isDataOwnerPushCurrent: () => true,
-  subscribeDataOwnerGeneration: () => () => {},
-}));
+vi.mock('@/contexts/dataOwnerGeneration', () => {
+  const owner = { dataOwnerId: 'owner', generation: 1 };
+  return {
+    getDataOwnerGeneration: () => owner,
+    isDataOwnerGenerationCurrent: () => true,
+    isDataOwnerPushCurrent: () => true,
+    subscribeDataOwnerGeneration: () => () => {},
+  };
+});
 vi.mock('../useRemoteBots', () => {
   const none: unknown[] = [];
   const noIds = new Set<string>();
@@ -55,7 +58,10 @@ vi.mock('../useRemoteBots', () => {
 });
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => {
   const none: unknown[] = [];
-  return { useDeviceLinkDeviceList: () => none };
+  return {
+    useDeviceLinkDeviceList: () => none,
+    useDeviceLinkDeviceListAuthoritative: () => false,
+  };
 });
 vi.mock('@/hooks/useCCSessions', async importOriginal => ({
   ...await importOriginal<typeof import('@/hooks/useCCSessions')>(),

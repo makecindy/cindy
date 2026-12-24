@@ -160,7 +160,7 @@ describe('伙伴创建兼容旧创建链接', () => {
 
   it('侧栏加号复用同一个创建弹窗入口', () => {
     expect(sidebar).not.toContain('?add=1');
-    expect(sidebar).toContain('<BotCreateMenu variant="header" />');
+    expect(sidebar).toContain('<BotCreateMenu variant="header" onCreateFolder=');
     expect(sidebar).toContain("<BotCreateMenu label={t('bots.add')} />");
   });
 });

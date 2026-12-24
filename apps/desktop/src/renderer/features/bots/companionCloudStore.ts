@@ -14,6 +14,7 @@ import {
 type MakerApi = Window['electronAPI']['maker'];
 
 let snapshot: CompanionCloudSnapshot = EMPTY_COMPANION_CLOUD_SNAPSHOT;
+let verifiedSnapshot: CompanionCloudSnapshot = EMPTY_COMPANION_CLOUD_SNAPSHOT;
 let owner = getDataOwnerGeneration();
 let pushes = 0;
 let hydratedOwner = '';
@@ -45,6 +46,7 @@ function accept(next: CompanionCloudSnapshot): void {
       void companionCloudApi()?.chatDisplayCache?.({ action: 'remove', key: `companion:${actor.externalId}`, owner }).catch(() => undefined);
     }
   }
+  verifiedSnapshot = next;
   apply(next);
   if (next.enabled || next.humanActorId) {
     void companionCloudApi()?.chatDisplayCache?.({ action: 'write', key: 'cloud-homes', owner, value: next }).catch(() => undefined);
@@ -69,6 +71,7 @@ function ensureOwner(): void {
   if (isDataOwnerGenerationCurrent(owner)) return;
   owner = getDataOwnerGeneration();
   snapshot = EMPTY_COMPANION_CLOUD_SNAPSHOT;
+  verifiedSnapshot = EMPTY_COMPANION_CLOUD_SNAPSHOT;
 }
 
 export function refreshCompanionCloudSettled(): Promise<void> {
@@ -131,9 +134,15 @@ function read(): CompanionCloudSnapshot {
   return snapshot;
 }
 
-export function useCompanionCloud(): CompanionCloudSnapshot {
+function readVerified(): CompanionCloudSnapshot {
+  ensureOwner();
+  return verifiedSnapshot;
+}
+
+export function useCompanionCloud(verifiedOnly = false): CompanionCloudSnapshot {
   useEffect(() => start(), []);
-  return useSyncExternalStore(subscribe, read, read);
+  const readSnapshot = verifiedOnly ? readVerified : read;
+  return useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
 }
 
 export function getCompanionCloudSnapshot(): CompanionCloudSnapshot {
@@ -145,6 +154,7 @@ export function resetCompanionCloudStoreForTests(next: CompanionCloudSnapshot = 
   hydratedOwner = '';
   pushes++;
   flight = undefined;
+  verifiedSnapshot = next;
   apply(next);
 }
 

@@ -1,3 +1,4 @@
+import { useMemo, useSyncExternalStore } from 'react';
 import {
   readSidebarOwnerStorage,
   sidebarOwnerStorageKey,
@@ -38,7 +39,10 @@ export function writeCollapsedTeammateAvatars(ownerId: string | null, enabled: b
 const HIDDEN_REMOTE_BOTS_KEY = 'sidebar.hiddenRemoteBots.v1';
 
 export function readHiddenRemoteBotKeys(ownerId: string | null): string[] {
-  const raw = readSidebarOwnerStorage(HIDDEN_REMOTE_BOTS_KEY, ownerId);
+  return parseHiddenRemoteBotKeys(readSidebarOwnerStorage(HIDDEN_REMOTE_BOTS_KEY, ownerId));
+}
+
+function parseHiddenRemoteBotKeys(raw: string | null): string[] {
   if (!raw) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -49,13 +53,30 @@ export function readHiddenRemoteBotKeys(ownerId: string | null): string[] {
   }
 }
 
-export function writeHiddenRemoteBotKeys(ownerId: string | null, keys: readonly string[]): void {
+export function writeHiddenRemoteBotKeys(ownerId: string | null, keys: readonly string[]): boolean {
   const unique = [...new Set(keys.filter((item) => typeof item === 'string' && item.length > 0))];
-  writeSidebarOwnerStorage(HIDDEN_REMOTE_BOTS_KEY, ownerId, JSON.stringify(unique));
+  if (!ownerId || !writeSidebarOwnerStorage(HIDDEN_REMOTE_BOTS_KEY, ownerId, JSON.stringify(unique))) return false;
+  window.dispatchEvent(new StorageEvent('storage', { key: sidebarOwnerStorageKey(HIDDEN_REMOTE_BOTS_KEY, ownerId) }));
+  return true;
 }
 
-export function isHiddenRemoteBotsStorageEvent(event: StorageEvent, ownerId: string | null): boolean {
-  return Boolean(ownerId) && (event.key === null || event.key === sidebarOwnerStorageKey(HIDDEN_REMOTE_BOTS_KEY, ownerId!));
+export function useHiddenRemoteBotKeys(ownerId: string | null): string[] {
+  const { subscribe, getSnapshot } = useMemo(() => {
+    const key = ownerId === null ? null : sidebarOwnerStorageKey(HIDDEN_REMOTE_BOTS_KEY, ownerId);
+    return {
+      subscribe(onChange: () => void) {
+        if (!key || typeof window === 'undefined') return () => {};
+        const onStorage = (event: StorageEvent) => {
+          if (event.key === key || event.key === null) onChange();
+        };
+        window.addEventListener('storage', onStorage);
+        return () => window.removeEventListener('storage', onStorage);
+      },
+      getSnapshot: () => readSidebarOwnerStorage(HIDDEN_REMOTE_BOTS_KEY, ownerId),
+    };
+  }, [ownerId]);
+  const raw = useSyncExternalStore(subscribe, getSnapshot, () => null);
+  return useMemo(() => parseHiddenRemoteBotKeys(raw), [raw]);
 }
 
 const PINNED_BOT_GROUPS_KEY = 'sidebar.pinnedBotGroups.v1';
