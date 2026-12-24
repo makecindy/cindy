@@ -5656,7 +5656,13 @@
         "manualAdd": "亲增模型",
         "manualId": "模型 ID",
         "saveProvider": "存供方",
-        "removeModel": "除模型"
+        "removeModel": "除模型",
+        "manualContextWindow": "上下文上限（选填）",
+        "manualContextWindowHint": "依模型实容填 token 数，亦可用 K、M、万；未明可留白。",
+        "manualContextWindowUnverified": "上下文窗口未核实",
+        "manualContextWindowUnverifiedHint": "上下文窗口未核实。可于此选填，亦可存后于该模型「高级之设」填之。",
+        "editContextWindow": "填上限",
+        "manualContextWindowValue": "上下文上限：{{tokens}} tokens"
       },
       "byok": {
         "managed": "连接与模型由企业掌管",

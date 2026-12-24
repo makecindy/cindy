@@ -5656,7 +5656,13 @@
         "manualAdd": "모델 직접 추가",
         "manualId": "모델 ID",
         "saveProvider": "제공자 저장",
-        "removeModel": "모델 제거"
+        "removeModel": "모델 제거",
+        "manualContextWindow": "컨텍스트 상한 (선택 사항)",
+        "manualContextWindowHint": "모델이 실제로 지원하는 용량에 따라 토큰 수 또는 K, M을 입력하세요. 모르면 비워 두세요.",
+        "manualContextWindowUnverified": "컨텍스트 윈도우 미확인",
+        "manualContextWindowUnverifiedHint": "컨텍스트 윈도우가 확인되지 않았습니다. 여기서 선택적으로 입력하거나 저장 후 모델의 ‘고급 설정’에서 설정할 수 있습니다.",
+        "editContextWindow": "상한 설정",
+        "manualContextWindowValue": "컨텍스트 상한: {{tokens}} tokens"
       },
       "byok": {
         "managed": "조직에서 연결 및 모델 관리",

@@ -5656,7 +5656,13 @@
         "manualAdd": "モデルを手動で追加",
         "manualId": "モデル ID",
         "saveProvider": "プロバイダーを保存",
-        "removeModel": "モデルを削除"
+        "removeModel": "モデルを削除",
+        "manualContextWindow": "コンテキスト上限（任意）",
+        "manualContextWindowHint": "モデルの実際の容量に応じてトークン数、または K・M を入力してください。不明な場合は空欄のままで構いません。",
+        "manualContextWindowUnverified": "コンテキストウィンドウ未確認",
+        "manualContextWindowUnverifiedHint": "コンテキストウィンドウは未確認です。ここで任意に入力するか、保存後にモデルの「詳細設定」から設定できます。",
+        "editContextWindow": "上限を設定",
+        "manualContextWindowValue": "コンテキスト上限: {{tokens}} tokens"
       },
       "byok": {
         "managed": "組織が接続とモデルを管理",

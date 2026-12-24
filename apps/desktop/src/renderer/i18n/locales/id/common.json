@@ -5704,7 +5704,13 @@
         "manualAdd": "Tambah model secara manual",
         "manualId": "Model ID",
         "saveProvider": "Simpan penyedia",
-        "removeModel": "Hapus model"
+        "removeModel": "Hapus model",
+        "manualContextWindow": "Batas konteks (opsional)",
+        "manualContextWindowHint": "Masukkan jumlah token, K, atau M sesuai kapasitas asli model. Biarkan kosong jika tidak diketahui.",
+        "manualContextWindowUnverified": "Jendela konteks belum diverifikasi",
+        "manualContextWindowUnverifiedHint": "Jendela konteks belum diverifikasi. Opsional di sini — bisa juga diatur nanti di “Pengaturan lanjutan” model.",
+        "editContextWindow": "Atur batas",
+        "manualContextWindowValue": "Batas konteks: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Dikelola oleh organisasimu",

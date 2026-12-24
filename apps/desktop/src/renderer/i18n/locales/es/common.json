@@ -5795,7 +5795,13 @@
         "manualAdd": "Agregar un modelo manualmente",
         "manualId": "ID del modelo",
         "saveProvider": "Guardar proveedor",
-        "removeModel": "Quitar modelo"
+        "removeModel": "Quitar modelo",
+        "manualContextWindow": "Límite de contexto (opcional)",
+        "manualContextWindowHint": "Introduce los tokens o usa K o M según la capacidad real del modelo. Déjalo en blanco si no lo conoces.",
+        "manualContextWindowUnverified": "Ventana de contexto sin verificar",
+        "manualContextWindowUnverifiedHint": "La ventana de contexto no está verificada. Puedes indicarla aquí o más tarde en «Configuración avanzada» del modelo.",
+        "editContextWindow": "Definir límite",
+        "manualContextWindowValue": "Límite de contexto: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Gestionado por su organización",

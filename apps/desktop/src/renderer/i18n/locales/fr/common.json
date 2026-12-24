@@ -5795,7 +5795,13 @@
         "manualAdd": "Ajouter un modèle manuellement",
         "manualId": "ID du modèle",
         "saveProvider": "Enregistrer le fournisseur",
-        "removeModel": "Retirer le modèle"
+        "removeModel": "Retirer le modèle",
+        "manualContextWindow": "Limite de contexte (facultatif)",
+        "manualContextWindowHint": "Saisissez le nombre de tokens ou utilisez K ou M selon la capacité réelle du modèle. Laissez vide si inconnue.",
+        "manualContextWindowUnverified": "Fenêtre de contexte non vérifiée",
+        "manualContextWindowUnverifiedHint": "La fenêtre de contexte n’est pas vérifiée. Vous pouvez la renseigner ici ou plus tard dans « Paramètres avancés » du modèle.",
+        "editContextWindow": "Définir la limite",
+        "manualContextWindowValue": "Limite de contexte : {{tokens}} tokens"
       },
       "byok": {
         "managed": "Géré par votre organisation",

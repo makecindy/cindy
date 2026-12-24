@@ -5718,7 +5718,13 @@
         "manualAdd": "Add a model manually",
         "manualId": "Model ID",
         "saveProvider": "Save provider",
-        "removeModel": "Remove model"
+        "removeModel": "Remove model",
+        "manualContextWindow": "Context limit (optional)",
+        "manualContextWindowHint": "Enter tokens, K, or M based on the model’s actual capacity. Leave blank if unknown.",
+        "manualContextWindowUnverified": "Context window unverified",
+        "manualContextWindowUnverifiedHint": "Context window is unverified. Optional here — you can also set it later in the model’s Advanced settings.",
+        "editContextWindow": "Set context limit",
+        "manualContextWindowValue": "Context limit: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Managed by your organization",
