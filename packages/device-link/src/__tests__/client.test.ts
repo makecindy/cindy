@@ -618,6 +618,7 @@ describe('outbound invoke admission', () => {
     const h = makeHarness({ logger: { info, warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
       timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 60_000 } });
     try {
+      await vi.advanceTimersByTimeAsync(5_000);
       h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
       const linked = establishInboundReliableLink(h, 'peer-stream');
       await vi.advanceTimersByTimeAsync(0); await linked;

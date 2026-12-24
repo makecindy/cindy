@@ -861,6 +861,7 @@ export class DeviceLinkClient {
   private slowPongBudget: { pingAt: number; timeoutMs: number } | undefined;
   private slowPongReconnectStreak = 0;
   private relayOnlineAt = 0;
+  private statusOnlineAt: number | undefined;
   private lastSlowPongAt = 0;
   private relayHeartbeat: RelayHeartbeatMeasurements | null = null;
   private lastInboundAt = 0;
@@ -8292,7 +8293,7 @@ export class DeviceLinkClient {
       sendPhase: peer?.sendPhase ?? 'absent', phaseMs: ageMs(peer?.sendPhaseSince),
       ...(peer && peer.sendPhase !== 'ready' ? { downReason: peer.downReason } : {}),
       inboundMs: ageMs(peer?.lastFrameReceivedAt), peerOnlineMs: ageMs(this.presenceOnlineAt.get(peerDevice)),
-      relayOnlineMs: this.status === 'online' ? ageMs(this.relayOnlineAt) : null,
+      relayOnlineMs: ageMs(this.statusOnlineAt),
       ack: peer?.highestAckSeq ?? null, next: peer?.nextSeq ?? null,
       pending: peer?.pending.size ?? 0, bytes: peer?.pendingBytes ?? 0,
       head: [...(peer?.pending.values() ?? [])].slice(0, 3).map(p => ({ seq: p.seq, request: diagnosticRef(p.envelope.id),
@@ -8377,6 +8378,7 @@ export class DeviceLinkClient {
   }
 
   private clearPeerTransport(): void {
+    this.presenceOnlineAt.clear();
     this.recentOutboundLinkOpens.clear();
     this.recoveryPresence.clear();
     for (const peer of this.peerTransport.values()) this.clearStalledPeerRecovery(peer);
@@ -8463,6 +8465,7 @@ export class DeviceLinkClient {
   private setStatus(s: DeviceLinkStatus): void {
     if (this.status === s) return;
     this.status = s;
+    this.statusOnlineAt = s === 'online' ? this.monotonicNow() : undefined;
     this.clearSlowPongWatchdog();
     this.relayHeartbeat?.stop();
     this.relayHeartbeat = s === 'online' ? new RelayHeartbeatMeasurements(this.stallDiagnostics) : null;
