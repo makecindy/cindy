@@ -29,19 +29,27 @@ const UNSUPPORTED_PREFIX_RE = new RegExp(
   `(?:大前天|前天|昨天|昨日|大后天|本周|这周|下周|上周|本星期|下星期|这星期|上星期|(?:星期|礼拜|周)[一二三四五六日天末]|本月|这个月|下个月|下月|上个月|上月|次月|每月|月底|月初|明年|今年|后年|去年|每日|每天|每晚|每早|次早|次晚|今早|今晚|明早|明晚|今晨|明晨|昨早|昨晚|午夜|半夜|凌晨|上午|下午|早上|早晨|中午|傍晚|晚上|夜间|夜里|午后|早间|晚间)${QUALIFIER_SEPARATOR_SOURCE}$`,
 );
 
-const UNSUPPORTED_NUMERIC_DATE_RE =
-  /(?:(?:^|[^\d])\d{1,2}[-/.]\d{1,2}(?:[T\s]+(?:的\s*)?|[，,、]\s*|\s*)|(?:^|[^\d])\d{1,2}\s*[日号]\s*(?:的|[，,、])?\s*)$/;
+const NUMERIC_DATE_SEPARATOR_SOURCE = `(?:[T\\s]*T)?${QUALIFIER_SEPARATOR_SOURCE}`;
 
-const ABSOLUTE_ZH_DATE_RE =
-  /(?:^|[^\d])(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]\s*(?:的|[，,、])?\s*$/;
+const UNSUPPORTED_NUMERIC_DATE_RE = new RegExp(
+  String.raw`(?:^|[^\d])(?:\d{1,2}[-/.]\d{1,2}${NUMERIC_DATE_SEPARATOR_SOURCE}|\d{1,2}\s*[日号]${QUALIFIER_SEPARATOR_SOURCE})$`,
+);
 
-const ABSOLUTE_NUMERIC_DATE_RE =
-  /(?:^|[^\d])(\d{4})([-/.])(\d{1,2})\2(\d{1,2})(?:[T\s]+(?:的\s*)?|[，,、]\s*|\s*)$/;
+const ABSOLUTE_ZH_DATE_RE = new RegExp(
+  String.raw`(?:^|[^\d])(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]${QUALIFIER_SEPARATOR_SOURCE}$`,
+);
 
-const MONTH_DAY_ZH_DATE_RE =
-  /(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]\s*(?:的|[，,、])?\s*$/;
+const ABSOLUTE_NUMERIC_DATE_RE = new RegExp(
+  String.raw`(?:^|[^\d])(\d{4})([-/.])(\d{1,2})\2(\d{1,2})${NUMERIC_DATE_SEPARATOR_SOURCE}$`,
+);
 
-const RELATIVE_DAY_RE = /(今天|今日|当天|当日|明天|明日|次日|后天)\s*(?:的|[，,、])?\s*$/;
+const MONTH_DAY_ZH_DATE_RE = new RegExp(
+  String.raw`(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]${QUALIFIER_SEPARATOR_SOURCE}$`,
+);
+
+const RELATIVE_DAY_RE = new RegExp(
+  `(今天|今日|当天|当日|明天|明日|次日|后天)${QUALIFIER_SEPARATOR_SOURCE}$`,
+);
 
 const RELATIVE_DAY_OFFSETS: Record<string, number> = {
   今天: 0,

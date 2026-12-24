@@ -225,9 +225,18 @@ describe('usage limit recovery detection', () => {
     'keeps date qualifiers separate from clock punctuation across "%s"',
     (separator) => {
       const hint = (message: string) => extractUsageLimitRecoveryHint({ errorStatus: 429, message }, NOW);
+      for (const date of ['23日', '01/23', '昨天', '下周一']) {
+        const message = `${date}${separator}UTC 18:58 后可重试`;
+        expect(hint(message), message).toEqual({ resetAtMs: null });
+        expect(hint(`${message}。UTC 19:30 后可重试`))
+          .toEqual({ resetAtMs: Date.parse('2026-01-24T19:30:00Z') });
+      }
+      for (const date of ['2026-01-26', '2026年1月26日', '1月26日']) {
+        expect(hint(`${date}${separator}UTC 18:58 后可重试`))
+          .toEqual({ resetAtMs: Date.parse('2026-01-26T18:58:00Z') });
+      }
       const yesterday = `昨天${separator}（UTC）18:58 后可重试`;
       expect(hint(yesterday)).toEqual({ resetAtMs: null });
-      expect(hint(`下周一${separator}UTC 18:58 后可重试`)).toEqual({ resetAtMs: null });
       expect(hint(`${yesterday}。UTC 19:30 后可重试`))
         .toEqual({ resetAtMs: Date.parse('2026-01-24T19:30:00Z') });
       expect(hint(`明天${separator}UTC 18：58 后可重试`))
