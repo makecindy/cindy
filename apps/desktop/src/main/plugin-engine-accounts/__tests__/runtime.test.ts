@@ -2321,9 +2321,24 @@ describe('plugin engine account pool', () => {
     it('reports overlapping quota and cooling with the later reset', async () => {
       const { until } = await arrange(['default', A], { [A]: 'quota' });
       (h.cooling[ENGINE] ??= {})[A] = { [`model:${model}`]: until + 60_000 };
-      expect(await startMessage()).toBe(`[PLUGIN_ENGINE_POOL_UNAVAILABLE] quota+cooling
+      const message = await startMessage();
+      expect(decideProviderGroupFailure({ message }, 'start')).toEqual(decideProviderGroupFailure({ message: generic }, 'start'));
+      expect(message).toBe(`[PLUGIN_ENGINE_POOL_UNAVAILABLE] quota+cooling
 resetAtMs=${until + 60_000}
 Cause: Error: ${generic}`);
+    });
+
+    it.each([
+      ['login', 'quota'],
+      ['quota', 'verification'],
+      ['cooling', 'quota'],
+    ] as const)('keeps the generic provider group decision for %s and %s on different accounts', async (first, second) => {
+      const { until } = await arrange(['default', A, B], { [A]: first, [B]: second });
+      const message = await startMessage();
+      expect(message).toBe(`[PLUGIN_ENGINE_POOL_UNAVAILABLE] ${first}+${second}\nresetAtMs=${until}\nCause: Error: ${generic}`);
+      expect(decideProviderGroupFailure({ message }, 'start')).toEqual(decideProviderGroupFailure({ message: generic }, 'start'));
+      expect(decideProviderGroupFailure({ message, reason: 'acp-usage-limit' }, 'start'))
+        .toMatchObject({ action: 'switch', cause: 'usage-limit', cool: true });
     });
 
     it('reports a login in progress', async () => {
