@@ -2231,6 +2231,7 @@ import {
 } from '../localDb/ipc/pluginWorkspaceSessions.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { deliverTeammateRefusalReceipt } from './teammateRefusalReceipt.js';
+import { configureGroupReplyFollows, notifyGroupReplyFollows, resumeGroupReplyFollows } from './groupReplyFollows.desktop.js';
 import {
   classifyChildTaskTerminalFailure,
   createDeferredChildTaskFailureTracker,
@@ -16937,7 +16938,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const qClientId = explicitClientId ?? createId();
         const durableDelivery = qClientId.startsWith('schedule-delivery:')
           || qClientId.startsWith('teammate-refusal:')
-          || qClientId.startsWith('child-task-failure:');
+          || qClientId.startsWith('child-task-failure:')
+          || qClientId.startsWith('group-reply-follow:');
         if (durableDelivery) {
           await inputCoordinator.ensureQueueRestored(targetSessionId);
           const persisted = await getPersistedInputClientIds(targetSessionId, [qClientId]);
@@ -17530,6 +17532,37 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inheritTargetPlanMode: true,
       resumeWithStoredPermissionMode: true,
       silent: true,
+    }),
+  });
+
+  configureGroupReplyFollows({
+    agentTools: () => tryGetBotGroupChatService()?.agentTools,
+    deliver: reply => runTaskActionRequest(async () => {
+      const db = getCurrentDbClientSnapshot();
+      const assertDispatchCurrent = () => {
+        if (isAppSessionBoundaryPending() || db !== getCurrentDbClientSnapshot()) throw new Error('STALE_GROUP_REPLY_FOLLOW');
+      };
+      assertDispatchCurrent();
+      const result = await sendToSessionInternal({
+        assertDispatchCurrent,
+        targetSessionId: reply.sessionId,
+        clientId: reply.clientId,
+        message: reply.message,
+        persistedContent: reply.message,
+        origin: {
+          kind: 'session', senderSessionId: '', displayText: reply.message,
+          groupThread: {
+            groupId: reply.groupId, groupName: reply.groupName, speakerId: reply.speakerId,
+            speakerName: reply.speakerName, messageId: reply.messageId, threadRootId: reply.threadRootId,
+          },
+        },
+        autoReviewUserText: { kind: 'delegated-continuation' },
+        forceQueue: true,
+        inheritTargetPlanMode: true,
+        resumeWithStoredPermissionMode: true,
+      });
+      if (result.ok) return 'delivered' as const;
+      return result.errorCode === 'NOT_FOUND' || result.errorCode === 'ARCHIVED' || result.errorCode === 'DELETED' ? 'gone' as const : 'retry' as const;
     }),
   });
   setVoiceCallMemoryReader(async botId =>
@@ -18331,6 +18364,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       desktopProviderUseResumed(missed);
       peerInboxHolder.noteChanged();
     },
+    onGroupMessagesCreated: (groupId, messages, current) => notifyGroupReplyFollows(groupId, messages, current),
+    onGroupConnectionReady: current => resumeGroupReplyFollows(current),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;
