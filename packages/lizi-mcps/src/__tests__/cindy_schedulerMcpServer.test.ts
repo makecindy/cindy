@@ -1588,7 +1588,7 @@ describe('Webhook 触发需要可用的接收方', () => {
 });
 
 describe('schedule_create — bindToCurrentSession', () => {
-  function setup(sessionId?: string, withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin']) {
+  function setup(sessionId?: string, withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin'], vendorOptions?: LiziMcpSessionContext['vendorOptions']) {
     const created: { input?: { targetSessionId?: string } } = {};
     const fakeScheduler = {
       create: (input: { targetSessionId?: string }) => {
@@ -1601,6 +1601,7 @@ describe('schedule_create — bindToCurrentSession', () => {
       agentKind: 'claude-code',
       workingDir: '/x',
       sessionId,
+      ...(vendorOptions ? { vendorOptions } : {}),
     };
     registerScheduleCreateTool(
       registry,
@@ -1625,6 +1626,13 @@ describe('schedule_create — bindToCurrentSession', () => {
     return JSON.parse((res.content[0] as { text: string }).text) as {
       ok: boolean;
       code?: string;
+      data?: {
+        id?: string;
+        targetSessionId?: string;
+        wechatDeliveryNotice?: string;
+        groupNeedsConfirmation?: boolean;
+        groupDeliveryNotice?: string;
+      };
     };
   }
 
@@ -1636,6 +1644,51 @@ describe('schedule_create — bindToCurrentSession', () => {
     });
     expect(env.ok).toBe(true);
     expect(created.input?.targetSessionId).toBe('sess-current');
+  });
+
+  it('微信来源绑定当前会话创建成功时提示未配置自动回发微信且执行成功不能证明送达', async () => {
+    const { created, registry } = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const env = await callCreate(registry, { bindToCurrentSession: true });
+    expect(env.ok).toBe(true);
+    expect(created.input?.targetSessionId).toBe('sess-current');
+    expect(env.data?.id).toBe('new-sched');
+    expect(env.data?.targetSessionId).toBe('sess-current');
+    expect(env.data?.wechatDeliveryNotice).toContain('绑定当前会话');
+    expect(env.data?.wechatDeliveryNotice).toContain('只在应用内回复');
+    expect(env.data?.wechatDeliveryNotice).toContain('未配置自动回发微信');
+    expect(env.data?.wechatDeliveryNotice).toContain('执行成功不能证明微信送达');
+  });
+
+  it('普通来源绑定当前会话创建成功时结果不变', async () => {
+    const { registry } = setup('sess-current');
+    const env = await callCreate(registry, { bindToCurrentSession: true });
+    expect(env.ok).toBe(true);
+    expect(env.data).not.toHaveProperty('wechatDeliveryNotice');
+  });
+
+  it('微信来源未绑定当前会话创建成功时不追加提示', async () => {
+    const { registry } = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const env = await callCreate(registry, {});
+    expect(env.ok).toBe(true);
+    expect(env.data).not.toHaveProperty('wechatDeliveryNotice');
+    const explicitOther = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const otherEnv = await callCreate(explicitOther.registry, { targetSessionId: 'sess-other' });
+    expect(otherEnv.ok).toBe(true);
+    expect(otherEnv.data).not.toHaveProperty('wechatDeliveryNotice');
+  });
+
+  it('微信来源绑定当前会话且需群确认时同时保留两项提示', async () => {
+    const { registry } = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const groupId = '20000000-0000-4000-8000-000000000100';
+    const env = await callCreate(registry, {
+      bindToCurrentSession: true,
+      groupDelivery: { groupId },
+    });
+    expect(env.ok).toBe(true);
+    expect(env.data?.groupNeedsConfirmation).toBe(true);
+    expect(env.data?.groupDeliveryNotice).toContain('发到群聊前仍需确认');
+    expect(env.data?.wechatDeliveryNotice).toContain('未配置自动回发微信');
+    expect(env.data?.wechatDeliveryNotice).toContain('执行成功不能证明微信送达');
   });
 
   it('requires host provenance admission for the current task without stamping another task', async () => {
