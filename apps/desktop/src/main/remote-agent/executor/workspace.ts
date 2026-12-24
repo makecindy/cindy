@@ -283,9 +283,11 @@ function variableSuffixReachesPathBoundary(
   command: string,
   expansion: number,
   variableValue: (name: string) => string | undefined,
-  isBoundary: (index: number) => boolean,
+  outerClose: string | undefined,
+  isBoundary: (index: number, quoted: boolean) => boolean,
 ): boolean {
   const variable = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/y;
+  let quoted = false;
   while (command[expansion] === '$') {
     variable.lastIndex = expansion;
     const matched = variable.exec(command);
@@ -294,9 +296,19 @@ function variableSuffixReachesPathBoundary(
     if (value === undefined) return false;
     if (value !== '') return value[0] === '/' || value[0] === '\\';
     expansion = variable.lastIndex;
-    while (command[expansion] === '\\' && command[expansion + 1] === '\n') expansion += 2;
+    while (command[expansion] !== outerClose) {
+      const char = command[expansion];
+      if (char === '"') {
+        quoted = !quoted;
+        expansion += 1;
+      } else if (char === '\\' && command[expansion + 1] === '\n') {
+        expansion += 2;
+      } else if (!quoted && char === "'" && command[expansion + 1] === "'") {
+        expansion += 2;
+      } else break;
+    }
   }
-  return isBoundary(expansion);
+  return isBoundary(expansion, quoted);
 }
 
 function matchingExpansionClose(text: string, open: number): number {
@@ -1359,14 +1371,11 @@ export class ExecutorWorkspace {
         });
       };
       const outerClose = nested ? (state.quote === 'single' ? "'" : '"') : undefined;
-      return variableSuffixReachesPathBoundary(text, expansion, variableValue, (index) => {
-        let char = text[index];
-        while (char !== outerClose && (char === "'" || char === '"')) {
-          if (text[index + 1] !== char) {
-            return text[index + 1] === '/' || pathListSeparatorAt(text, index + 1, start, state);
-          }
-          index += 2;
-          char = text[index];
+      return variableSuffixReachesPathBoundary(text, expansion, variableValue, outerClose, (index, quoted) => {
+        const char = text[index];
+        if (quoted || (char === "'" && char !== outerClose)) {
+          const first = quoted ? index : index + 1;
+          return text[first] === '/' || pathListSeparatorAt(text, first, start, state);
         }
         return char === undefined || /[\s/\\;|&()<>*?[{]/.test(char)
           || char === outerClose
