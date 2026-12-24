@@ -7,6 +7,7 @@ import { create } from 'tar';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ userData: '', version: '', archive: Buffer.alloc(0) as Buffer }));
+vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 vi.mock('electron', () => ({
   app: { isPackaged: true, getPath: () => state.userData, getVersion: () => '1.0.0' },
   BrowserWindow: { getAllWindows: () => [] },
@@ -36,6 +37,8 @@ vi.mock('../binary-version-probe.js', async importOriginal => ({
 }));
 
 afterEach(() => {
+  // reset-modules: 隔离每个临时目录对应的进程配置。
+  vi.resetModules();
   fs.rmSync(state.userData, { recursive: true, force: true });
 });
 
@@ -75,6 +78,50 @@ it.each(['claude-code', 'codex'] as const)('keeps %s installs, updates and clean
   const restarted = await import('../index.js');
   expect(restarted.getCachedBinaryStatus(kind).binaryPath).toBe(binary('2.0.0'));
   expect(await restarted.prepare(kind, { localOnly: true })).toMatchObject({ path: binary('2.0.0') });
+  const ready = binary('2.0.0');
+  const launch = (await import('../../maker-host/launch-binary.js')).createLaunchBinaryResolver();
+  const pkg = path.join(root, installSubdir, '2.0.0');
+  const launcher = path.join(pkg, 'codex-path', 'codex');
+  if (kind === 'codex') {
+    fs.mkdirSync(path.dirname(launcher));
+    fs.writeFileSync(path.join(pkg, 'codex-package.json'), JSON.stringify({ pathDir: 'codex-path' }));
+  }
+  expect(launch(kind)).toBe(ready);
+  if (kind === 'codex' && process.platform !== 'win32') fs.unlinkSync(launcher);
+  const prepareAgain = async () => {
+    expect(() => launch(kind)).toThrow('engineRootUnavailable');
+    expect(restarted.getReadyBinaryPath(kind)).toBeUndefined();
+    expect(await restarted.prepare(kind, { localOnly: true })).toMatchObject({ path: ready });
+    expect(launch(kind)).toBe(ready);
+    if (kind === 'codex' && process.platform !== 'win32') expect(fs.existsSync(launcher)).toBe(true);
+  };
+  expect(restarted.getReadyBinaryPath(kind)).toBe(ready);
+  fs.renameSync(root, root + '-original');
+  fs.mkdirSync(path.dirname(ready), { recursive: true });
+  fs.writeFileSync(ready, 'replacement', { mode: 0o755 });
+  expect(() => launch(kind)).toThrow('engineRootUnavailable');
+  expect(restarted.getReadyBinaryPath(kind)).toBeUndefined();
+  fs.renameSync(root, root + '-replacement');
+  fs.renameSync(root + '-original', root);
+  await prepareAgain();
+
+  fs.renameSync(ready, ready + '-original');
+  fs.writeFileSync(ready, 'replacement', { mode: 0o755 });
+  expect(restarted.getReadyBinaryPath(kind)).toBeUndefined();
+  fs.unlinkSync(ready);
+  fs.renameSync(ready + '-original', ready);
+  await prepareAgain();
+
+  fs.renameSync(ready, ready + '-missing');
+  expect(() => launch(kind)).toThrow('engineRootUnavailable');
+  fs.renameSync(ready + '-missing', ready);
+  await prepareAgain();
+
+  const verified = path.join(pkg, '.verified');
+  fs.renameSync(verified, verified + '-original');
+  expect(restarted.getReadyBinaryPath(kind)).toBeUndefined();
+  fs.renameSync(verified + '-original', verified);
+  await prepareAgain();
   expect(fs.existsSync(binary('1.0.0'))).toBe(true);
   await restarted.cleanupObsoleteVersions(kind, binary('2.0.0'));
   expect(fs.existsSync(binary('1.0.0'))).toBe(false);

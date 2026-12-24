@@ -3543,6 +3543,7 @@
         "dialogueDirectoryDescription": "Hanya untuk tugas baru, berkas yang sudah ada tetap di lokasinya.",
         "engineRoot": "Folder unduhan Claude Code dan Codex",
         "engineRootHint": "Perubahan berlaku setelah mulai ulang. File yang ada tetap di tempatnya.",
+        "engineRootUnavailable": "Mesin atau foldernya tidak dapat diverifikasi. Sambungkan kembali drive atau ubah folder di Pengaturan → Tentang, lalu mulai ulang aplikasi.",
         "engineRootError": "Folder ini tidak dapat digunakan. Pilih folder kosong yang dapat ditulisi.",
         "projectsRootTitle": "Lokasi penyimpanan proyek baru",
         "projectsRootInferred": "Disarankan",

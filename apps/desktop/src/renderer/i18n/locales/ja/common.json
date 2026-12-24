@@ -3508,6 +3508,7 @@
         "dialogueDirectoryDescription": "新しいタスクにのみ適用されます。既存のファイルの場所は変わりません。",
         "engineRoot": "Claude Code と Codex のダウンロード先",
         "engineRootHint": "再起動後に反映されます。既存のファイルは移動しません。",
+        "engineRootUnavailable": "エンジンまたはフォルダーを確認できません。ドライブを再接続するか、「設定 → このアプリについて」でフォルダーを変更し、アプリを再起動してください。",
         "engineRootError": "このフォルダは使えません。書き込み可能な空のフォルダを選択してください。",
         "projectsRootTitle": "新規プロジェクトの保存先",
         "projectsRootInferred": "推奨",

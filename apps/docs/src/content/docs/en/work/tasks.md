@@ -84,7 +84,7 @@ When starting a local task on desktop, Cindy remembers the model you choose. If 
 
 Before the first download, you can choose a shared folder for Claude Code and Codex or keep the default. To change or reset it later, open **Settings → About** and restart the app after making your choice. Existing files stay in place. Missing engines download again in the selected folder.
 
-If the drive is disconnected or the folder has been replaced, reconnect the original drive or choose a new empty folder in **Settings → About**, then restart the app.
+If the app can’t verify the custom folder or engine file, the task won’t start. If the drive is disconnected or the folder has been replaced, reconnect the original drive or choose a new empty folder in **Settings → About**, then restart the app.
 
 ### Choose when to create a separate copy
 

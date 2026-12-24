@@ -1,0 +1,23 @@
+import { getReadyBinaryPath } from '../agent-binaries/index.js';
+import { ensureCodexCliLauncher } from '../agent-binaries/codex-cli-launcher.js';
+import { usesCustomEngineRoot } from '../agent-binaries/managed-root.js';
+import { t } from '../i18n.desktop.js';
+
+export function createLaunchBinaryResolver() {
+  let codexLauncherFor: string | undefined;
+  return (kind: 'claude-code' | 'codex'): string => {
+    const binary = getReadyBinaryPath(kind);
+    if (!binary) {
+      const name = kind === 'claude-code' ? 'Claude Code' : 'Codex';
+      if (usesCustomEngineRoot()) {
+        throw new Error(`${name} — ${t('settings.about.storage.engineRootUnavailable')}`);
+      }
+      throw new Error(`${name} is not installed. Connect to the network, then open Settings → About to install it.`);
+    }
+    if (kind === 'codex' && (usesCustomEngineRoot() || codexLauncherFor !== binary)) {
+      ensureCodexCliLauncher(binary);
+      codexLauncherFor = binary;
+    }
+    return binary;
+  };
+}

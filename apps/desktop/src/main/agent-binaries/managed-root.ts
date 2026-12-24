@@ -36,6 +36,11 @@ function checkOwnership(root: string): boolean {
 }
 
 let active: string | undefined;
+export function usesCustomEngineRoot(): boolean {
+  active ??= configuredEngineRoot();
+  return !!active;
+}
+
 export function engineRoot(kind?: string): string {
   if (kind === 'pi') return app.getPath('userData');
   active ??= configuredEngineRoot();

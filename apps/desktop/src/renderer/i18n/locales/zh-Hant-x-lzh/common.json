@@ -3508,6 +3508,7 @@
         "dialogueDirectoryDescription": "僅用於新開差事，舊卷仍居原處。",
         "engineRoot": "Claude Code 與 Codex 下載之所",
         "engineRootHint": "重啟乃效，舊檔不移。",
+        "engineRootUnavailable": "引擎或其目錄未能核驗。請重接磁碟，或於「設定 → 關於」易其目錄，再啟應用。",
         "engineRootError": "此處不可用，請擇可寫之空目錄。",
         "projectsRootTitle": "新案存放處",
         "projectsRootInferred": "薦",
