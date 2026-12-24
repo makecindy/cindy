@@ -1244,7 +1244,9 @@ async function boundTargetQueue(t: TestContext, extra: {
   const previous = getActiveCatalog();
   setActiveCatalog(catalog);
   t.after(() => setActiveCatalog(previous));
-  const state = { writable: true, generation: 1, onInsert: undefined as (() => void) | undefined };
+  const state = {
+    writable: true, generation: 1, onInsert: undefined as (() => void) | undefined, onReceiptRead: undefined as (() => void) | undefined,
+  };
   let held: { profileHoldGeneration(): number; isHeldForDesktop(): boolean } | undefined;
   const taskWriteAdmission: HostTaskWriteAdmissionDeps = {
     readOwnerStamp: () => ({ dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: state.generation }),
@@ -1256,6 +1258,12 @@ async function boundTargetQueue(t: TestContext, extra: {
     ...(extra.extraPlugins ? { extraPlugins: extra.extraPlugins } : {}),
     maker,
     onStatement(sql) {
+      if (state.onReceiptRead && /^select .+ from "plugin_task_requests" where .+"plugin_task_requests"\."id" = /i.test(sql)) {
+        const read = state.onReceiptRead;
+        state.onReceiptRead = undefined;
+        read();
+        return;
+      }
       if (!state.onInsert || !/^insert into "plugin_task_requests"/i.test(sql)) return;
       const fire = state.onInsert;
       state.onInsert = undefined;
@@ -1405,6 +1413,87 @@ test('targets-request queues and steers into a local task once, withdraws on can
   const delivered = JSON.stringify(live.sent);
   assert.ok(['First note', 'Also check the logs', 'Queued note'].every(text => delivered.includes(text)), delivered);
   assert.equal(['Later note', 'Revoked note', 'Never delivered'].some(text => delivered.includes(text)), false);
+  assertSlowFsObserved(t);
+});
+
+test('targets-request keeps an accepted queued note behind a real profile hold or owner boundary and never delivers it twice after recovery', async t => {
+  t.after(() => commitVolatileAppSession('local', null, true));
+  for (const mode of ['hold', 'switch', 'stop'] as const) for (const at of ['queued', 'accepting', 'dispatching'] as const) {
+    const cut = `${mode}@${at}`;
+    const f = await boundTargetQueue(t);
+    const target = { kind: 'task', id: f.taskId };
+    const send = (requestKey: string, text: string) => f.call({ kind: 'send', requestKey, target, text });
+    const outcome = (requestKey: string) => (JSON.parse((f.db.prepare(`SELECT payload FROM plugin_task_requests
+      WHERE operation = 'target' AND request_key = ?`).get(requestKey) as { payload: string }).payload) as { terminal?: { outcome: string } })
+      .terminal?.outcome;
+    let phase = 'before';
+    const delivered: Array<{ phase: string; text: string | undefined }> = [];
+    f.maker.onSent((id: string) => { delivered.push({ phase, text: f.maker.getSession(id)?.sent.at(-1)?.split('\n\n').at(-1) }); });
+    const olds = () => delivered.filter(entry => entry.text === 'Old note').map(entry => entry.phase);
+    assert.equal((await send('first', 'First note')).ok, true, cut);
+    await waitUntil(() => delivered.length === 1, `${cut}: the first note must start a turn`);
+    const live = f.maker.getSession(f.taskId)!;
+    assert.equal((await send('old', 'Old note')).data.delivery, 'queue', cut);
+    let fired = 0;
+    const handover = () => {
+      fired++;
+      if (mode === 'hold') {
+        phase = 'held';
+        f.queue.holdForDesktop(HOLD_MESSAGE);
+        f.runtime.pauseForDesktop(HOLD_MESSAGE);
+        return;
+      }
+      phase = 'stopping';
+      f.queue.beginStop();
+      if (mode === 'stop') return;
+      phase = 'new-owner';
+      commitVolatileAppSession('cloud', 'next-owner');
+      f.state.generation++;
+    };
+    if (at === 'queued') handover();
+    if (at === 'accepting') f.state.onReceiptRead = handover;
+    if (at === 'dispatching') {
+      const dispatch = live.send;
+      live.send = (...[text, opts]: Parameters<typeof dispatch>) => dispatch(text, { ...opts as object, onDispatching() {
+        handover();
+        (opts as { onDispatching?: () => void } | undefined)?.onDispatching?.();
+      } });
+    }
+    live.emit({ type: 'done', data: { status: 'completed' } });
+    await waitUntil(() => fired === 1, `${cut}: the handover must land at its cut`);
+    if (mode === 'hold') {
+      await waitUntil(async () => at === 'dispatching' ? olds().length === 1 : at === 'queued' ? !f.queue.isTurnRunning(f.taskId)
+        : (await f.queue.getProjection(f.taskId)).error === 'Plugin target delivery is no longer authorized', `${cut}: the cut must resolve under the hold`);
+      const busy = f.maker.getSession(f.taskId);
+      if (busy?.running) busy.emit({ type: 'done', data: { status: 'completed' } });
+      await waitUntil(() => !f.queue.isTurnRunning(f.taskId), `${cut}: the held task must go idle`);
+      assert.equal(await f.queue.releaseDesktopHold(), true, cut);
+      assert.equal(await f.runtime.resumeAfterDesktop(), true, cut);
+      phase = 'released';
+    } else {
+      await f.runtime.close();
+      await f.queue.dispose();
+      if (mode === 'stop') {
+        phase = 'new-owner';
+        commitVolatileAppSession('cloud', 'next-owner');
+        f.state.generation++;
+      }
+    }
+    const restored = (await f.queue.getProjection(f.taskId)).pendingQueue.length;
+    assert.ok(restored + olds().length <= 1 && (at !== 'queued' || restored === 1), `${cut}: ${restored} restored after ${olds()}`);
+    await f.queue.resume(f.taskId);
+    if (mode === 'hold' && at === 'queued') {
+      await waitUntil(() => olds().length === 1, `${cut}: the restored note must run after the hold`);
+      f.maker.getSession(f.taskId)!.emit({ type: 'done', data: { status: 'completed' } });
+      await waitUntil(() => outcome('old') === 'completed', `${cut}: the restored note must settle with its own turn`);
+    }
+    await waitUntil(async () => (await f.queue.getProjection(f.taskId)).pendingQueue.length === 0, `${cut}: nothing may stay queued`);
+    await f.queue.dispose();
+    const allowed = mode === 'hold' ? (at === 'dispatching' ? 'held' : 'released') : mode === 'stop' && at !== 'queued' ? 'stopping' : 'never';
+    assert.ok(olds().length <= 1 && olds().every(seen => seen === allowed), `${cut}: ${olds()}`);
+    if (mode === 'hold' && at !== 'accepting') assert.deepEqual(olds(), [allowed], cut);
+    assert.deepEqual([fired, delivered[0], f.receipts()], [1, { phase: 'before', text: 'First note' }, { n: 2 }], cut);
+  }
   assertSlowFsObserved(t);
 });
 
