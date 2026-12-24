@@ -499,6 +499,57 @@ describe('ToolLoopGuard', () => {
     expect(verdict.kind === 'hard' ? verdict.invalidArgs : undefined).toBeUndefined();
   });
 
+  it('keeps the latest INVALID_ARGS summary when pingpong interrupts on another tool result', () => {
+    const guard = new ToolLoopGuard();
+    const invalidArgsReceipt = JSON.stringify({
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      data: { validation_errors: [{}], missing: ['args'] },
+    });
+    let verdict: ToolLoopGuardVerdict = { kind: 'ok' };
+    for (let i = 0; i < 12; i++) {
+      const isHelper = i % 2 === 0;
+      verdict = feed(
+        guard,
+        String(i),
+        isHelper ? 'mcp:cindy_helper:call_tool' : 'other',
+        isHelper ? { name: 'send_to_session' } : { name: 'ping' },
+        isHelper ? invalidArgsReceipt : 'offline',
+        true,
+      );
+      if (i < 11) expect(verdict.kind).toBe('ok');
+    }
+    expect(verdict).toMatchObject({
+      kind: 'hard',
+      reason: 'pingpong',
+      count: 12,
+      invalidArgs: {
+        toolName: 'mcp:cindy_helper:call_tool',
+        errorCode: 'INVALID_ARGS',
+        missing: ['args'],
+      },
+    });
+  });
+
+  it('keeps repeatedInvalidArgs for scheduler argument rejections with a long hint', () => {
+    const guard = new ToolLoopGuard();
+    const invalidArgsReceipt = JSON.stringify({
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      data: { validation_errors: [{}], hint: 'x'.repeat(128_001) },
+    });
+    let verdict: ToolLoopGuardVerdict = { kind: 'ok' };
+    for (let i = 0; i < 4; i++) {
+      verdict = feed(guard, String(i), 'mcp:cindy_scheduler:call_tool', { name: 'schedule_get' }, invalidArgsReceipt, true);
+    }
+    expect(verdict).toMatchObject({
+      kind: 'hard',
+      reason: 'consecutive',
+      count: 4,
+      repeatedInvalidArgs: true,
+    });
+  });
+
   it('resetTurn 同样清空契约错误计数', () => {
     const g = new ToolLoopGuard();
     feed(g, 'c0', 'Edit', { old_string: 'a' }, MISSING, true);

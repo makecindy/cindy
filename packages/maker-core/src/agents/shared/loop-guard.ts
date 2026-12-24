@@ -78,7 +78,7 @@ export function classifyToolContractError(
 }
 
 function readInvalidArgsReceipt(output: string): { missing: unknown } | null {
-  if (output.length === 0 || output.length > 128_000) return null;
+  if (output.length === 0) return null;
   let receipt: unknown;
   try {
     receipt = JSON.parse(output);
@@ -96,16 +96,6 @@ function readInvalidArgsReceipt(output: string): { missing: unknown } | null {
 
 function isSchedulerArgumentRejection(output: string): boolean {
   return readInvalidArgsReceipt(output) !== null;
-}
-
-function readInvalidArgsDetails(toolName: string, output: string): ToolLoopInvalidArgsDetails | undefined {
-  const receipt = readInvalidArgsReceipt(output);
-  if (!receipt) return undefined;
-  return parseToolLoopInvalidArgsDetails({
-    toolName,
-    errorCode: 'INVALID_ARGS',
-    missing: receipt.missing,
-  });
 }
 
 function isRepeatedIdenticalError(recent: readonly ToolLoopEvidence[]): boolean {
@@ -221,6 +211,8 @@ export class ToolLoopGuard {
   private lastOrdinaryStartedAt: number | null = null;
   private lastOrdinaryFinishedAt: number | null = null;
   private evidence: ToolLoopEvidence[] = [];
+  private evidenceSequence = 0;
+  private lastInvalidArgs: { details: ToolLoopInvalidArgsDetails; sequence: number } | undefined;
   private suspicionGraceResults = 0;
 
   private lastFullFingerprint: string | null = null;
@@ -319,7 +311,20 @@ export class ToolLoopGuard {
     this.lastResultObservedValue = true;
 
     const finishedAt = this.now();
-    const invalidArgs = isError && output !== null ? readInvalidArgsDetails(toolUse.name, output) : undefined;
+    const sequence = ++this.evidenceSequence;
+    const invalidArgsReceipt = isError && output !== null ? readInvalidArgsReceipt(output) : null;
+    if (invalidArgsReceipt) {
+      const details = parseToolLoopInvalidArgsDetails({
+        toolName: toolUse.name,
+        errorCode: 'INVALID_ARGS',
+        missing: invalidArgsReceipt.missing,
+      });
+      this.lastInvalidArgs = details ? { details, sequence } : undefined;
+    }
+    const invalidArgs = this.lastInvalidArgs
+      && this.evidenceSequence - this.lastInvalidArgs.sequence < EVIDENCE_SIZE
+      ? this.lastInvalidArgs.details
+      : undefined;
     const withInvalidArgs = (verdict: ToolLoopGuardVerdict): ToolLoopGuardVerdict => (
       verdict.kind === 'hard' && invalidArgs ? { ...verdict, invalidArgs } : verdict
     );
@@ -548,6 +553,8 @@ export class ToolLoopGuard {
     this.lastOrdinaryStartedAt = null;
     this.lastOrdinaryFinishedAt = null;
     this.evidence = [];
+    this.evidenceSequence = 0;
+    this.lastInvalidArgs = undefined;
     this.suspicionGraceResults = 0;
     this.callWindow = [];
     this.stableReadWindow = [];
