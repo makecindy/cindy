@@ -3,7 +3,7 @@ import { parseAgentNetSharingInvitation, AgentNetSharingTransport } from '@cindy
 import { identityFromSeed, signature, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { agentNetSharingSubject } from '@cindy/agent-net-protocol';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { buildSharedTaskInvitationLink, createSharedTaskApi, parseSharedTaskInvitation, sharedTaskAccountName,
+import { buildSharedTaskInvitationLink, createSharedTaskApi, parseSharedTaskInvitation, sharedTaskAccountName, sharedTaskHostPeer,
   type SharedTaskListing } from '@cindy/device-link';
 import type { AgentNetSharingRoute } from '../../desktop/src/main/device-link/agentNetSharing.js';
 import type { SharingVaultCodec } from '../../desktop/src/main/device-link/agentNetSharingVaultCore.js';
@@ -63,6 +63,7 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       if (!sources.size) throw new Error('DEVICE_LINK_NOT_CONNECTED');
       const requestedAdmissions = new Map(known.map(r => [r.resourceId, routeAdmission(r)]));
       const unavailable = new Set(net.allowLegacy() ? [] : previousIds.filter(id => !known.some(r => r.resourceId === id)));
+      const pendingGuestPeers = new Set<string>();
       const byId = new Map<string, { origin: AgentNetSharingRoute | null; row: SharedTaskListing[number]; owned: boolean }>();
       let succeeded = false, incomplete = false;
       for (const origin of sources.values()) {
@@ -77,7 +78,8 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
         check();
         succeeded = true;
         incomplete ||= !!page.authorityIncomplete;
-        for (const id of page.unavailableSharedTaskIds ?? []) unavailable.add(id);
+        const unavailableHere = new Set(page.unavailableSharedTaskIds);
+        for (const id of unavailableHere) unavailable.add(id);
         const member = origin && !origin.memberId && !origin.guest ? pinnedMember(origin) : null;
         const subject = origin?.v === 3 ? member?.certificate.subject : origin && agentNetSharingSubject(owner, net.realm, origin.region);
         const originIds = new Set<string>();
@@ -94,14 +96,17 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
           }
           byId.set(row.sharedTaskId, { origin, owned, row });
         }
-        if (origin && !page.authorityIncomplete) {
+        if (origin) {
           for (const existing of known) {
             if (!existing.guest || existing.retired || sourceKey(existing) !== sourceKey(origin)) continue;
             const latest = routeFor(existing.resourceId);
             if (!latest || latest.retired || routeAdmission(latest) !== requestedAdmissions.get(existing.resourceId)) continue;
-            if (!originIds.has(existing.resourceId)) {
-              remember({ ...latest, retired: true });
+            if (originIds.has(existing.resourceId)) continue;
+            if (page.authorityIncomplete || unavailableHere.has(existing.resourceId)) {
+              if (latest.memberId) pendingGuestPeers.add(sharedTaskHostPeer(latest.resourceId, latest.hostDeviceId));
+              continue;
             }
+            remember({ ...latest, retired: true });
           }
         }
       }
@@ -119,6 +124,10 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       if (incomplete) {
         rows.authorityIncomplete = true;
         for (const id of previousIds) if (!byId.has(id)) unavailable.add(id);
+      }
+      if (pendingGuestPeers.size) {
+        rows.authorityIncomplete = true;
+        rows.pendingGuestPeers = pendingGuestPeers;
       }
       if (unavailable.size) rows.unavailableSharedTaskIds = [...unavailable];
       return rows;

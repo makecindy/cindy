@@ -77,7 +77,7 @@ export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): 
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
     const op = (request as { op?: unknown }).op;
-    return op === 'screens';
+    return op === 'screens' || op === 'sessions';
   }
   if (channel === WOL_WAKE_CHANNEL) {
     const request = args?.[0];

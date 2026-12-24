@@ -436,9 +436,35 @@ interface MainRendererRecoveryState {
   timeout?: NodeJS.Timeout;
 }
 const mainRendererRecoveryStates = new WeakMap<Electron.WebContents, MainRendererRecoveryState>();
+interface MainRendererCrashRecoveryState {
+  timestamps: number[];
+  pending: boolean;
+  timeout?: NodeJS.Timeout;
+}
+const mainRendererCrashRecoveryStates = new WeakMap<
+  Electron.WebContents,
+  MainRendererCrashRecoveryState
+>();
 const MAIN_RENDERER_RELOAD_LIMIT = 2;
 const MAIN_RENDERER_RELOAD_TIMEOUT_MS = 30_000;
+const MAIN_RENDERER_CRASH_WINDOW_MS = 10 * 60 * 1000;
+const MAIN_RENDERER_CRASH_RELOAD_LIMIT = 2;
 let currentMainRenderer: WeakRef<Electron.WebContents> | undefined;
+let currentMainRendererIsQuitting: (() => boolean) | undefined;
+
+function clearMainRendererExternalKillRecovery(contents: Electron.WebContents): void {
+  const recovery = mainRendererRecoveryStates.get(contents);
+  if (recovery?.timeout) clearTimeout(recovery.timeout);
+  mainRendererRecoveryStates.delete(contents);
+}
+
+function clearPendingMainRendererCrashReload(contents: Electron.WebContents): void {
+  const recovery = mainRendererCrashRecoveryStates.get(contents);
+  if (!recovery) return;
+  if (recovery.timeout) clearTimeout(recovery.timeout);
+  recovery.timeout = undefined;
+  recovery.pending = false;
+}
 
 export function trackIsolatedRenderer(contents: Electron.WebContents, description: string): void {
   isolatedRenderers.set(contents, description);
@@ -446,21 +472,45 @@ export function trackIsolatedRenderer(contents: Electron.WebContents, descriptio
 
 export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean): void {
   const contents = window.webContents;
+  const previousMain = currentMainRenderer?.deref();
+  if (previousMain && previousMain !== contents) {
+    clearMainRendererExternalKillRecovery(previousMain);
+    clearPendingMainRendererCrashReload(previousMain);
+  }
   mainRenderers.add(contents);
   currentMainRenderer = new WeakRef(contents);
+  currentMainRendererIsQuitting = isQuitting;
   contents.on?.('did-finish-load', () => {
-    const recovery = mainRendererRecoveryStates.get(contents);
-    if (recovery?.timeout) clearTimeout(recovery.timeout);
-    mainRendererRecoveryStates.delete(contents);
+    clearMainRendererExternalKillRecovery(contents);
+    clearPendingMainRendererCrashReload(contents);
   });
   contents.on?.('did-fail-load', (_event, errorCode, _description, _validatedURL, isMainFrame) => {
     if (isMainFrame !== true || errorCode === -3) return;
+    if (mainRendererCrashRecoveryStates.get(contents)?.pending === true) {
+      if (_isDisposing || currentMainRenderer?.deref() !== contents || isQuitting()) {
+        clearPendingMainRendererCrashReload(contents);
+        return;
+      }
+      if (!recoverMainRendererAfterCrash(contents, undefined, isQuitting)) {
+        shutDownAfterMainRendererCrashRecoveryFailure(contents);
+      }
+      return;
+    }
     if (mainRendererRecoveryStates.has(contents) && !reloadMainRendererAfterExternalKill(contents, isQuitting)) {
       shutDownAfterMainRendererRecoveryFailure(contents);
     }
   });
   window.on('close', () => {
-    if (isQuitting() && currentMainRenderer?.deref() === contents) currentMainRenderer = undefined;
+    if (isQuitting() && currentMainRenderer?.deref() === contents) {
+      clearMainRendererExternalKillRecovery(contents);
+      clearPendingMainRendererCrashReload(contents);
+      currentMainRenderer = undefined;
+      currentMainRendererIsQuitting = undefined;
+    }
+  });
+  window.on('closed', () => {
+    clearMainRendererExternalKillRecovery(contents);
+    clearPendingMainRendererCrashReload(contents);
   });
 }
 
@@ -481,6 +531,7 @@ function reloadMainRendererAfterExternalKill(
   isQuitting?: () => boolean,
 ): boolean {
   if (currentMainRenderer?.deref() !== contents || isQuitting?.() === true) return false;
+  clearPendingMainRendererCrashReload(contents);
   const recovery = mainRendererRecoveryStates.get(contents);
   const attempts = recovery?.attempts ?? 0;
   if (attempts >= MAIN_RENDERER_RELOAD_LIMIT) {
@@ -525,6 +576,117 @@ function retireSecondaryWindowAfterExternalKill(contents: Electron.WebContents):
       findLiveSecondaryWindowByContents(contents)?.destroy();
     } catch (err) {
       log.error(`failed to close secondary window after external kill${diagnosticsSuffix}`, err);
+    }
+  });
+  return true;
+}
+
+function shutDownAfterMainRendererCrashRecoveryFailure(contents: Electron.WebContents): void {
+  if (_isDisposing) return;
+  armShutdownHardKillWatchdog();
+  log.error(
+    `main renderer did not recover after crash — shutting down${renderProcessGoneDiagnosticsSuffix(contents, 'main')}`,
+  );
+  void beginShutdown(_quitTimeoutMs, 'render-process-gone:crashed').finally(() => {
+    flushMainLogSync({ enterSyncMode: true });
+    app.exit(1);
+  });
+}
+
+function recoverMainRendererAfterCrash(
+  contents: Electron.WebContents,
+  details?: Pick<Electron.RenderProcessGoneDetails, 'reason' | 'exitCode'>,
+  isQuitting?: () => boolean,
+): boolean {
+  if (_isDisposing) return false;
+  if (currentMainRenderer?.deref() !== contents) return false;
+  if ((isQuitting ?? currentMainRendererIsQuitting)?.() === true) return false;
+  try {
+    if (contents.isDestroyed() || typeof contents.reload !== 'function') return false;
+  } catch {
+    return false;
+  }
+  clearMainRendererExternalKillRecovery(contents);
+  const now = Date.now();
+  const previous = mainRendererCrashRecoveryStates.get(contents);
+  if (previous?.timeout) clearTimeout(previous.timeout);
+  const recentTimestamps = (previous?.timestamps ?? []).filter(
+    (timestamp) => now - timestamp < MAIN_RENDERER_CRASH_WINDOW_MS,
+  );
+  const diagnosticsSuffix = renderProcessGoneDiagnosticsSuffix(contents, 'main');
+  if (recentTimestamps.length >= MAIN_RENDERER_CRASH_RELOAD_LIMIT) {
+    mainRendererCrashRecoveryStates.set(contents, {
+      timestamps: recentTimestamps,
+      pending: false,
+    });
+    if (details) {
+      log.error(
+        `main renderer crash recovery budget exhausted (${recentTimestamps.length}/${MAIN_RENDERER_CRASH_RELOAD_LIMIT} within ${MAIN_RENDERER_CRASH_WINDOW_MS}ms)${diagnosticsSuffix}`,
+      );
+    }
+    return false;
+  }
+  const nextTimestamps = [...recentTimestamps, now];
+  const nextState: MainRendererCrashRecoveryState = {
+    timestamps: nextTimestamps,
+    pending: true,
+  };
+  mainRendererCrashRecoveryStates.set(contents, nextState);
+  try {
+    contents.reload();
+    if (mainRendererCrashRecoveryStates.get(contents) === nextState && nextState.pending) {
+      nextState.timeout = setTimeout(() => {
+        if (mainRendererCrashRecoveryStates.get(contents) !== nextState || !nextState.pending) return;
+        nextState.timeout = undefined;
+        if (
+          _isDisposing ||
+          currentMainRenderer?.deref() !== contents ||
+          (isQuitting ?? currentMainRendererIsQuitting)?.() === true
+        ) {
+          nextState.pending = false;
+          return;
+        }
+        if (!recoverMainRendererAfterCrash(contents, undefined, isQuitting)) {
+          shutDownAfterMainRendererCrashRecoveryFailure(contents);
+        }
+      }, MAIN_RENDERER_RELOAD_TIMEOUT_MS);
+    }
+    if (details) {
+      log.error(
+        `render-process-gone: reason=${details.reason} exitCode=${details.exitCode}` +
+          `${diagnosticsSuffix} — reloading main renderer (${nextTimestamps.length}/${MAIN_RENDERER_CRASH_RELOAD_LIMIT})`,
+      );
+    } else {
+      log.warn(
+        `main renderer crash recovery retrying reload (${nextTimestamps.length}/${MAIN_RENDERER_CRASH_RELOAD_LIMIT})${diagnosticsSuffix}`,
+      );
+    }
+    return true;
+  } catch (err) {
+    if (nextState.timeout) clearTimeout(nextState.timeout);
+    nextState.timeout = undefined;
+    nextState.pending = false;
+    log.error(`failed to reload main renderer after crash${diagnosticsSuffix}`, err);
+    return false;
+  }
+}
+
+function retireSecondaryWindowAfterCrash(
+  contents: Electron.WebContents,
+  details: Pick<Electron.RenderProcessGoneDetails, 'reason' | 'exitCode'>,
+): boolean {
+  if (!findLiveSecondaryWindowByContents(contents)) return false;
+  const diagnosticsSuffix = renderProcessGoneDiagnosticsSuffix(contents, 'secondary');
+  log.error(
+    `render-process-gone: reason=${details.reason} exitCode=${details.exitCode}` +
+      `${diagnosticsSuffix} — closing secondary window`,
+  );
+  setImmediate(() => {
+    if (_isDisposing) return;
+    try {
+      findLiveSecondaryWindowByContents(contents)?.destroy();
+    } catch (err) {
+      log.error(`failed to close secondary window after crash${diagnosticsSuffix}`, err);
     }
   });
   return true;
@@ -616,6 +778,11 @@ function isolatedRendererDescription(contents: Electron.WebContents): IsolatedRe
 function beginShutdown(timeoutMs: number, reason: string): Promise<void> {
   if (_disposeStarted) return _disposeStarted;
   _isDisposing = true;
+  const main = currentMainRenderer?.deref();
+  if (main) {
+    clearMainRendererExternalKillRecovery(main);
+    clearPendingMainRendererCrashReload(main);
+  }
   armShutdownHardKillWatchdog();
   log.info(`beginShutdown timeoutMs=${timeoutMs} reason=${reason}`);
   noteShutdownBegin(reason);
@@ -788,6 +955,8 @@ export function installQuitHandler(timeoutMs = 2000): void {
           : 'unregistered';
     if (details.reason === 'killed' && !_isDisposing && reloadMainRendererAfterExternalKill(webContents)) return;
     if (details.reason === 'killed' && !_isDisposing && retireSecondaryWindowAfterExternalKill(webContents)) return;
+    if (details.reason === 'crashed' && !_isDisposing && recoverMainRendererAfterCrash(webContents, details)) return;
+    if (details.reason === 'crashed' && !_isDisposing && retireSecondaryWindowAfterCrash(webContents, details)) return;
     armShutdownHardKillWatchdog();
     log.error(
       `render-process-gone: reason=${details.reason} exitCode=${details.exitCode}` +

@@ -52,6 +52,7 @@ import {
   setGhostEnabledForUser,
   storeGhostUserSecretsForSetup,
 } from '../cindy-brain/index.js';
+import { DeviceLinkReadinessError } from '../device-link/backgroundLink.js';
 import { remoteBackgroundInvoke } from '../device-link/index.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { setSetupSnapshotRemoteHandler, setSetupTransferRemoteHandler } from '../device-link/dispatch.desktop.js';
@@ -102,6 +103,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { registerSetupMigrationRendererHost } from './rendererPrefsHost.js';
 import {
   createSetupMigrationService,
+  unwrapSetupSnapshotReply,
   type PersistedSetupMigrationState,
   type SetupDeviceFact,
 } from './service.js';
@@ -553,9 +555,14 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       );
     },
     invokeRemote: async (deviceId: string, request: SetupSnapshotRequest) => {
-      const reply = await remoteBackgroundInvoke(deviceId, SETUP_SNAPSHOT_CHANNEL, [request]);
-      if (reply.ok) return reply.result;
-      throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
+      try {
+        return unwrapSetupSnapshotReply(await remoteBackgroundInvoke(deviceId, SETUP_SNAPSHOT_CHANNEL, [request]));
+      } catch (error) {
+        if (error instanceof DeviceLinkReadinessError) {
+          throwIpcError('SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'This computer could not connect for migration');
+        }
+        throw error;
+      }
     },
     targetGhosts: () => listGhosts().map(ghostFact),
     catalog: async (plugins: SetupSnapshotPlugin[]) => {
