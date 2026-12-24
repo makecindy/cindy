@@ -3078,6 +3078,8 @@
       "soundAria": "切換任務膠囊之音",
       "soundSelectAria": "{{event}}之音",
       "soundPreviewAria": "先聽{{event}}之音",
+      "soundVolume": "音之大小",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "切換{{skin}}之先覽動畫",
       "skins": {
         "cindy": {

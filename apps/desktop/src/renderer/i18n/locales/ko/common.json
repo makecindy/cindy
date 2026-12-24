@@ -3078,6 +3078,8 @@
       "soundAria": "Agent Notch 사운드 전환",
       "soundSelectAria": "{{event}} 사운드",
       "soundPreviewAria": "{{event}} 사운드 미리 듣기",
+      "soundVolume": "볼륨",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "{{skin}} 미리보기 애니메이션 전환",
       "skins": {
         "cindy": {
