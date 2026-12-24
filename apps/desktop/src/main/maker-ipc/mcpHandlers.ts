@@ -21,6 +21,7 @@ import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 
 export interface McpHandlerDeps {
+  readInitializeIssue?(id: string): import('../../shared/customMcp.js').CustomMcpInitializeIssue | undefined;
   listDuplicates?(): Promise<McpDuplicateReport>;
   chooseDuplicate?(id: string, choice: McpDuplicateChoice | null): Promise<boolean>;
   listMcpServers(context: { agentKind: MakerAgentKindWire; remoteHostId?: string }): ReturnType<NonNullable<BotProfileRuntimeDeps['listMcpServers']>>;
@@ -92,7 +93,12 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       : input ? { agentKind: input.agentKind } : undefined;
     if (input?.botSessionId && !runtime) throwIpcError('NOT_FOUND', 'Canonical Bot task not found');
     const servers = await listCustomMcpServers();
-    if (!runtime) return { servers };
+    if (!runtime) return {
+      servers: servers.map((server) => {
+        const initializeIssue = deps.readInitializeIssue?.(server.id);
+        return initializeIssue ? { ...server, initializeIssue } : server;
+      }),
+    };
     const engineKind = runtime.agentKind;
     const agentKind = engineKind === 'acp' ? 'pi' : engineKind;
     const catalog = await deps.listMcpServers({ agentKind, remoteHostId: runtime.remoteHostId });

@@ -11964,6 +11964,12 @@
       "subtitle": "Connect your own remote MCP servers. HTTP/Streamable HTTP servers work with both Claude and Codex; SSE is Claude-only.",
       "cancel": "Cancel",
       "save": "Save",
+      "initialize": {
+        "oauth": "Bearer authorization required. Check the OAuth token.",
+        "unauthorized": "Unauthorized. Check credentials.",
+        "server": "Server error. Try again later.",
+        "network": "Connection failed. Check the network and URL."
+      },
       "editAria": "Edit",
       "deleteAria": "Delete",
       "addCustom": {

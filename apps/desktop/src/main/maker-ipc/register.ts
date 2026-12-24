@@ -236,6 +236,7 @@ import { readTaskActionInput } from './taskActionInput.js';
 import { registerMcpAppsIpc } from '../mcp-apps/ipc.js';
 import { createAppMessageSender } from '../mcp-apps/messageSender.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
+import { readInitializeIssue, setInitializeIssueListener } from '../mcp-apps/serverProxy.desktop.js';
 import { mcpAppModelContext } from '../mcp-apps/runtime.js';
 import { prepareCompanionImportDeletion } from '../bot-import/host.js';
 import { createTeammateDirectory } from './teammateDirectory.js';
@@ -10554,7 +10555,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         log.warn('Custom MCP hot-mount sync failed', { error: String(error) });
       });
     };
+  const broadcastMcpChanged = () => broadcastToAllWindows(MAKER_PUSH.MCP_CHANGED, {});
+  setInitializeIssueListener(broadcastMcpChanged);
   registerMcpHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {
+    readInitializeIssue: (id) => readInitializeIssue(getCurrentDbClientSnapshot(), id),
     listDuplicates: () => listMcpDuplicates(),
     chooseDuplicate: saveMcpDuplicateChoice,
     listMcpServers: listBotRuntimeMcpServers,
@@ -10565,7 +10569,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return meta ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId, remoteHostId: meta.remoteHostId } : null;
     },
     refreshProviders: () => refreshCustomMcpProviders(),
-    broadcastChanged: () => broadcastToAllWindows(MAKER_PUSH.MCP_CHANGED, {}),
+    broadcastChanged: broadcastMcpChanged,
     getReservedMcpIds: () => getBuiltinMcpServerNames(),
     invalidateCodex: refreshMcpHarnesses,
     storeMcpToken: storeCustomMcpToken,

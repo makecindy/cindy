@@ -11901,6 +11901,12 @@
       "subtitle": "接入你自己的远程 MCP 服务器。HTTP / Streamable HTTP 服务器 Claude 和 Codex 均可调用；SSE 仅支持 Claude。",
       "cancel": "取消",
       "save": "保存",
+      "initialize": {
+        "oauth": "需要 Bearer 授权，请检查 OAuth 令牌。",
+        "unauthorized": "未授权，请检查凭据。",
+        "server": "服务器出错，请稍后重试。",
+        "network": "连接失败，请检查网络和地址。"
+      },
       "editAria": "编辑",
       "deleteAria": "删除",
       "addCustom": {

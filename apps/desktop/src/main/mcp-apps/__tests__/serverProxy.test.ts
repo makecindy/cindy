@@ -46,7 +46,7 @@ import { startMockAppServer } from '../../../../scripts/mcp-apps-mock.mjs';
 import { McpAppsHost } from '../host.js';
 import { AppToolCancellation } from '../toolCancellation.js';
 import { AppConnection } from '../connection.js';
-import { createAppServerProxy } from '../serverProxy.desktop.js';
+import { createAppServerProxy, readInitializeIssue } from '../serverProxy.desktop.js';
 import { setMcpAppsHost, registerAppServer, clearAppServerConfigs } from '../runtime.js';
 
 const capabilities: ServerCapabilities = {
@@ -895,6 +895,49 @@ it('snapshots the configured MCP name and overwrites upstream custom identity', 
 });
 
 describe('remote MCP initialize failure diagnostics', () => {
+  describe.each(['http', 'sse'] as const)('%s settings diagnostics', (transport) => {
+    it.each([
+      [401, 'Bearer resource_metadata="SECRET"', 'oauth'],
+      [401, 'Basic realm="SECRET"', 'unauthorized'],
+      [401, '', 'unauthorized'],
+      [503, '', 'server'],
+      [502, '', 'server'],
+      [0, '', 'network'],
+    ] as const)('reports %i %s and clears on reconnect or replacement', async (status, challenge, category) => {
+      const config = { id: 'settings', transport, url: transport === 'http' ? endpoint.url : endpoint.sseUrl };
+      const owner = {};
+      const host = new McpAppsHost({
+        localPluginEnvironment: () => undefined, owner: () => owner, config: () => config,
+        readCard: async () => { throw new Error('No App'); },
+        writeCard: vi.fn(), authorizeTool: async () => {}, sendMessage: async () => {},
+      });
+      setMcpAppsHost(host);
+      registerAppServer(config.id, () => config);
+      const connect = async () => {
+        const facade = createAppServerProxy(() => config, { agentKind: 'codex', sessionId: 'task', workingDir: '' });
+        const client = new Client({ name: 'model', version: '1' });
+        const [a, b] = InMemoryTransport.createLinkedPair();
+        cleanup.push(async () => { await client.close(); await facade.close(); await host.reset(); });
+        await facade.connect(b);
+        await client.connect(a);
+      };
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        if (!status) throw new Error('SECRET');
+        return new Response('SECRET', { status, headers: challenge ? { 'www-authenticate': challenge } : {} });
+      });
+      try {
+        await expect(connect()).rejects.toThrow('MCP_APP_INITIALIZE_FAILED');
+      } finally {
+        fetchMock.mockRestore();
+      }
+      expect(readInitializeIssue(owner, config.id)).toStrictEqual(status ? { category, httpStatus: status } : { category });
+      expect(readInitializeIssue({}, config.id)).toBeUndefined();
+      if (status === 502) registerAppServer(config.id, () => ({ ...config, headers: { 'x-key': 'changed' } }));
+      else await connect();
+      expect(readInitializeIssue(owner, config.id)).toBeUndefined();
+    });
+  });
+
   async function initializeError(
     handler: (request: IncomingMessage, response: ServerResponse) => void,
     options: { revoke?: () => void; transport?: 'http' | 'sse' } = {},

@@ -11948,6 +11948,12 @@
       "subtitle": "Hubungkan server MCP jarak jauh milikmu sendiri. Server HTTP / Streamable HTTP bisa dipanggil oleh Claude maupun Codex; SSE hanya mendukung Claude.",
       "cancel": "Batal",
       "save": "Simpan",
+      "initialize": {
+        "oauth": "Otorisasi Bearer diperlukan. Periksa token OAuth.",
+        "unauthorized": "Akses ditolak. Periksa kredensial.",
+        "server": "Kesalahan server. Coba lagi nanti.",
+        "network": "Koneksi gagal. Periksa jaringan dan URL."
+      },
       "editAria": "Ubah",
       "deleteAria": "Hapus",
       "addCustom": {

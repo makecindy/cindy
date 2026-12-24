@@ -74,6 +74,12 @@ export interface McpAppInitializeDiagnostic {
   hasAuthChallenge: boolean;
 }
 
+const bearerChallenges = new WeakSet<object>();
+
+export function hasBearerChallenge(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && bearerChallenges.has(error);
+}
+
 const initializeDiagnostics = new WeakMap<object, McpAppInitializeDiagnostic>();
 
 function categoryForHttpStatus(status: number): McpAppInitializeFailureCategory | undefined {
@@ -211,6 +217,7 @@ export class AppConnection {
       let initializeHasAuthChallenge = false;
       let initializeNetworkFailed = false;
       let initializePending = true;
+      let bearerChallenge = false;
       const trackedFetch: FetchLike = async (input, init) => {
         try {
           const response = await fetch(input, init);
@@ -219,7 +226,9 @@ export class AppConnection {
             const tolerated405 = this.config.transport === 'http' && method === 'GET' && response.status === 405;
             if (!response.ok && !tolerated405) {
               initializeHttpStatus = response.status;
-              initializeHasAuthChallenge = response.headers.has('www-authenticate');
+              const challenge = response.headers.get('www-authenticate');
+              initializeHasAuthChallenge = challenge !== null;
+              bearerChallenge = response.status === 401 && /(?:^|,)\s*Bearer(?:\s|,|$)/i.test(challenge ?? '');
             } else {
               initializeHttpStatus = undefined;
               initializeHasAuthChallenge = false;
@@ -292,6 +301,8 @@ export class AppConnection {
             initializeNetworkFailed,
           );
           if (diagnostic) initializeDiagnostics.set(error, diagnostic);
+          if (diagnostic?.httpStatus === 401 && diagnostic.hasAuthChallenge && bearerChallenge)
+            bearerChallenges.add(error);
         }
         throw error;
       });

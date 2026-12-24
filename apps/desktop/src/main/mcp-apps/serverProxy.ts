@@ -32,6 +32,7 @@ import type { McpProviderContext } from '@cindy/maker-core';
 import type { McpAppRecord } from '../../shared/mcpApps.js';
 import {
   AppConnection,
+  hasBearerChallenge,
   mcpAppInitializeDiagnostic,
   type AppServerConfig,
   type McpAppInitializeDiagnostic,
@@ -134,7 +135,9 @@ class AppProxyServer extends McpServer {
   }
 }
 
-export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer'>) {
+export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer'> & {
+  reportInitialize?(owner: object, id: string, revision: string, issue?: import('../../shared/customMcp.js').CustomMcpInitializeIssue): void;
+}) {
 const { getMcpAppsHost, readAppServer } = ports;
 function createAppServerProxy(
   readConfig: () => AppServerConfig,
@@ -210,7 +213,20 @@ function createAppServerProxy(
     };
   };
   const server: AppProxyServer = new AppProxyServer(config.id, async () => {
-    const client = await currentClient();
+    const client = await currentClient().catch((error: unknown) => {
+      const data = initializeFailureData(error);
+      if (!config.plugin && data) {
+        assertCurrent();
+        const category = data.category === 'unauthorized' ? (hasBearerChallenge(error) ? 'oauth' : 'unauthorized')
+          : data.category === 'http_server_error' ? 'server'
+          : data.category === 'network_error' ? 'network' : undefined;
+        ports.reportInitialize?.(owner, config.id, liveRevision, category && {
+          category, ...(data.httpStatus !== undefined ? { httpStatus: data.httpStatus } : {}),
+        });
+      }
+      throw error;
+    });
+    if (!config.plugin) ports.reportInitialize?.(owner, config.id, liveRevision);
     return {
       capabilities: client.getServerCapabilities() ?? {},
       instructions: client.getInstructions(),
