@@ -12,7 +12,7 @@ import { execServerActions } from '../../controller/execServerRelay';
 import { handleExecMcpRequest } from '../ccMcp';
 import { credentialGrantFor, forgetCredentialGrants } from '../credentialGrants';
 import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions } from '../executor';
-import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction } from '../gate';
+import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction, type ExecutorGateMode } from '../gate';
 import type { PdfTextExtractor } from '../files';
 import type { GitCredentialHistory } from '../gitCredentials';
 import { cleanupWindowsMsysGroup, findWindowsGitBash, runOnce, ShellSession, truncateOutput } from '../shell';
@@ -29,7 +29,7 @@ let captured: string[];
 let opaque: number;
 
 function makeExecutor(
-  mode: ReturnType<typeof executorGateModeFor> = 'normal',
+  mode: ExecutorGateMode = 'normal',
   extra: {
     aliases?: Array<{ from: string; to: string }>;
     now?: () => number;
@@ -42,6 +42,7 @@ function makeExecutor(
     videoMaxBytes?: number;
     readTaskMedia?: RemoteExecutorOptions['readTaskMedia'];
     compactToolCatalog?: boolean;
+    imProjectQuery?: RemoteExecutorOptions['imProjectQuery'];
   } = {},
 ) {
   const workspace = new ExecutorWorkspace({ workingDir: project, aliases: extra.aliases });
@@ -60,6 +61,7 @@ function makeExecutor(
     ...(extra.videoMaxBytes !== undefined ? { videoMaxBytes: extra.videoMaxBytes } : {}),
     ...(extra.readTaskMedia ? { readTaskMedia: extra.readTaskMedia } : {}),
     ...(extra.compactToolCatalog !== undefined ? { compactToolCatalog: extra.compactToolCatalog } : {}),
+    ...(extra.imProjectQuery ? { imProjectQuery: extra.imProjectQuery } : {}),
     capture: {
       beforeWrite: async (p) => {
         captured.push(p);
@@ -1411,6 +1413,64 @@ describe('cindy_exec MCP endpoint', () => {
     expect((await handleExecMcpRequest(executor, 'POST', Buffer.from('{bad'))).status).toBe(400);
     const fetchCall = await post({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'WebFetch', arguments: { url: 'https://example.com' } } });
     expect(fetchCall.json.result).toMatchObject({ isError: true, content: [{ text: 'Unknown tool: WebFetch' }] });
+  });
+
+  it('enforces hard read-only project queries without confirmation or gate loosening', async () => {
+    const confirm = vi.fn(async () => true as const);
+    const query = { requested: false, imLazyWorktree: true };
+    const { executor, gate } = makeExecutor('readonly', { confirm, imProjectQuery: query });
+    const file = path.join(project, 'a.txt');
+    fs.writeFileSync(file, 'hello readonly');
+    fs.writeFileSync(path.join(project, '.env'), 'SECRET=value');
+    fs.writeFileSync(path.join(outside, 'outside.txt'), 'outside secret');
+
+    expect(executor.toolDefinitions().map((tool) => tool.name))
+      .toEqual(['Read', 'Glob', 'Grep', 'ReadDir', 'cindy_request_worktree']);
+    expect(gate.authorize({ kind: 'read', path: file }).ok).toBe(true);
+    expect(gate.authorize({ kind: 'write', path: file }).ok).toBe(false);
+    expect(gate.authorize({ kind: 'exec', command: 'echo hi', cwd: project }).ok).toBe(false);
+    gate.setMode('full');
+    expect(gate.getMode()).toBe('readonly');
+    expect(gate.authorize({ kind: 'write', path: file }).ok).toBe(false);
+    expect(await executor.confirm({ kind: 'write', path: file })).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+
+    for (const [name, args] of [
+      ['Bash', { command: 'echo hi' }],
+      ['BashOutput', { bash_id: 'missing' }],
+      ['KillShell', { shell_id: 'missing' }],
+      ['Write', { file_path: file, content: 'changed' }],
+      ['Edit', { file_path: file, old_string: 'hello', new_string: 'changed' }],
+      ['NotebookEdit', { notebook_path: file, new_source: 'changed' }],
+    ] as const) {
+      expect((await executor.callTool(name, args)).isError).toBe(true);
+    }
+    expect(fs.readFileSync(file, 'utf8')).toBe('hello readonly');
+    expect(confirm).not.toHaveBeenCalled();
+
+    expect(text(await executor.callTool('Read', { file_path: file }))).toContain('hello readonly');
+    expect((await executor.callTool('Read', { file_path: path.join(project, '.env') })).isError).toBe(true);
+    expect((await executor.callTool('Read', { file_path: path.join(outside, 'outside.txt') })).isError).toBe(true);
+    expect(text(await executor.callTool('Glob', { pattern: '*.txt', path: project }))).toContain('a.txt');
+    expect(text(await executor.callTool('Grep', { pattern: 'hello readonly', path: project }))).toContain('hello readonly');
+    expect(text(await executor.callTool('ReadDir', { path: project }))).toContain('a.txt');
+
+    await expect(executor.handle('fs.write', {
+      path: file, data: Buffer.from('changed').toString('base64'),
+    })).rejects.toMatchObject({ code: 'EACCES' });
+    await expect(executor.handle('fs.mkdir', { path: path.join(project, 'new-dir') }))
+      .rejects.toMatchObject({ code: 'EACCES' });
+    await expect(executor.handle('exec.run', { command: 'echo hi', cwd: project }))
+      .rejects.toMatchObject({ code: 'EACCES' });
+    expect(fs.readFileSync(file, 'utf8')).toBe('hello readonly');
+    expect(fs.existsSync(path.join(project, 'new-dir'))).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+
+    const requested = await executor.callTool('cindy_request_worktree', {});
+    expect(requested.isError).not.toBe(true);
+    expect(text(requested)).toContain('End this turn immediately');
+    expect(query.requested).toBe(true);
+    await executor.close();
   });
 
   it('offers WebFetch when enabled and fetches private addresses only after the user confirms', async () => {

@@ -71,6 +71,7 @@ import {
   throwIfScheduleCallAborted,
   waitForSchedulerReady,
 } from './scheduler-call-context.js';
+import { deviceName } from '../../../desktop/src/main/device-link/deviceName.js';
 import { runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { getHostNewTaskDraftSelection } from './remote-draft-preferences.js';
 import { createHostQuietRunArchive } from './scheduler-quiet-archive.js';
@@ -471,6 +472,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),
           remotePiNotFoundHint: () => i18n.t('scheduler.remotePiNotFoundHint'),
+          describeAgentDevice: deviceId => deviceId ? null : deviceName(),
           shouldApplyExclusiveProviderRerouteLive,
           createMessage: (...args) => {
             assertOwner();

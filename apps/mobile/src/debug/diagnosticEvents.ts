@@ -188,7 +188,9 @@ export function projectDiagnostic(
       if (kind) fields.kind = kind;
       const name = JS_ERROR_NAMES.find((value) => value === record.name);
       if (name) fields.name = name;
-      if (record.stage === "launch") fields.stage = "launch";
+      if (record.stage === "launch" || record.stage === "runtime") {
+        fields.stage = record.stage;
+      }
       const component = safeJsErrorComponent(record.component);
       if (component) fields.component = component;
       const reason = safeJsErrorReason(record.reason);

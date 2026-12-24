@@ -631,6 +631,68 @@ describe('virtual workspace', () => {
     await executor.close();
   });
 
+  it('filters forwarded MCP tools/call to the project-query whitelist in hard read-only mode', async () => {
+    const project = path.join(root, 'real project');
+    fs.mkdirSync(project);
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const executor = new RemoteExecutor({
+      workspace, gate: new ExecutorGate(workspace, 'readonly'), rgPath: 'unused',
+      imProjectQuery: { requested: false },
+    });
+    const received: Array<Record<string, any>> = [];
+    const router = createReverseHttpRouter({
+      executor,
+      mcpTarget: () => ({ url: 'http://unused', headers: {} }),
+      fetch: async (_url, options) => {
+        received.push(JSON.parse(Buffer.from(options!.body as Uint8Array).toString()));
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    const rpc = (method: string, params: Record<string, unknown>) => router({
+      method: 'POST', path: '/mcp/cindy', headers: [],
+      body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })).toString('base64'),
+    });
+    try {
+      const allowed = await rpc('tools/call', {
+        name: 'ghost_call',
+        arguments: {
+          ghost_id: 'cindy-github', tool: 'call_tool',
+          args: { name: 'get_pull_request', args: { owner: 'o', repo: 'r', pull_number: 1 } },
+        },
+      });
+      expect(allowed).toMatchObject({ type: 'http', status: 200 });
+      expect(received.at(-1)?.params.arguments.namespace).toBeNull();
+
+      const listed = await rpc('tools/list', {});
+      expect(listed).toMatchObject({ type: 'http', status: 200 });
+
+      const forwarded = received.length;
+      const denied = await rpc('tools/call', {
+        name: 'ghost_call',
+        arguments: {
+          ghost_id: 'cindy-github', namespace: null, tool: 'call_tool',
+          args: { name: 'create_pull_request', args: { owner: 'o', repo: 'r', title: 'x' } },
+        },
+      });
+      expect(denied).toMatchObject({ type: 'http', status: 403 });
+      expect(received).toHaveLength(forwarded);
+
+      const deniedServer = await router({
+        method: 'POST', path: '/mcp/cindy_helper', headers: [],
+        body: Buffer.from(JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name: 'file_tool', arguments: { path: 'x' } },
+        })).toString('base64'),
+      });
+      expect(deniedServer).toMatchObject({ type: 'http', status: 403 });
+      expect(received).toHaveLength(forwarded);
+    } finally {
+      await executor.close();
+    }
+  });
+
   it.each([
     { virtual: '/home/agent/workspace', sse: false, serialized: false },
     { virtual: 'C:\\Agent\\workspace', sse: true, serialized: true },

@@ -21,6 +21,11 @@ import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { taskMoveImNotice } from './taskMoveNotice.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { getSessionRuntimeStartOverride } from '../../maker-ipc/sessionRuntimeControl';
+import {
+  hashLogSessionId,
+  recordImStartupFailure,
+  recordImStartupSuccess,
+} from '../../maker-ipc/imStartupDiagnostics.js';
 import { BOT_INACTIVE_INPUT_MESSAGE } from '../../maker-ipc/botSessionInputGuard';
 import {
   createLocalImSource,
@@ -3401,22 +3406,31 @@ export function createTurnRunner(
       setSessionEffort(row.id, startOverride.model ? startOverride.effort : (row.effort || undefined));
       setSessionFastMode(row.id, startOverride.fastMode ?? row.fastMode ?? false);
     }
-    const makerSession = await runtime.createSession({
-      id: row.id,
-      agentKind: row.agentKind,
-      workingDir: row.workingDir,
-      model: row.model,
-      ...(row.effort ? { effort: row.effort } : {}),
-      permissionMode: row.permissionMode,
-      fastMode: row.fastMode,
-      providerId: row.providerId,
-      agentDeviceId: row.agentDeviceId ?? undefined,
-      remoteHostId: row.remoteHostId ?? undefined,
-      ...startOverride,
-      title: preserveSessionConfig ? undefined : adapter.sessions.defaultTitle(userId),
-      vendorOptions,
-      resumeSessionId: row.sdkSessionId ?? undefined,
-    });
+    recordImStartupSuccess(row.id, 'im.wire.before-create-session');
+    let makerSession: MakerSession;
+    try {
+      makerSession = await runtime.createSession({
+        id: row.id,
+        agentKind: row.agentKind,
+        workingDir: row.workingDir,
+        model: row.model,
+        ...(row.effort ? { effort: row.effort } : {}),
+        permissionMode: row.permissionMode,
+        fastMode: row.fastMode,
+        providerId: row.providerId,
+        agentDeviceId: row.agentDeviceId ?? undefined,
+        remoteHostId: row.remoteHostId ?? undefined,
+        ...startOverride,
+        title: preserveSessionConfig ? undefined : adapter.sessions.defaultTitle(userId),
+        vendorOptions,
+        resumeSessionId: row.sdkSessionId ?? undefined,
+      });
+      recordImStartupSuccess(row.id, 'im.wire.create-session');
+    } catch (error) {
+      recordImStartupFailure(row.id, 'im.wire.create-session', error);
+      throw error;
+    }
+    recordImStartupSuccess(row.id, 'im.wire.after-create-session');
 
     wireSessionToIpcExternal(makerSession);
 
@@ -4774,6 +4788,7 @@ export function createTurnRunner(
   ): Promise<ImTurnDispatch> {
     const { row, scopeKey } = target;
     const normalized = normalizeSendError(err, source);
+    recordImStartupFailure(row.id, 'im.wire.reject', err, { reason: normalized.reason });
     const engine = readLocalSignInEngine(row);
     const friendly = await formatPersonalImFailureMessage(err, row.id, {
       modelLabel: row.model, agentDeviceId: row.agentDeviceId,
@@ -4960,10 +4975,6 @@ export function createTurnRunner(
       }
     }
     return { kind: 'none' };
-  }
-
-  function hashLogSessionId(sessionId: string): string {
-    return `session:${createHash('sha256').update(sessionId).digest('hex').slice(0, 12)}`;
   }
 
   function normalizeSendError(err: unknown, source = 'session.prepare'): {

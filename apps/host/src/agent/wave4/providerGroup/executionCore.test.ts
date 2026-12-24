@@ -28,10 +28,16 @@ import { readProviderGroupSessionRow } from '../../../../../desktop/src/main/pro
 import { apiKeyPoolMembers, saveApiKeyPoolMembers } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { defaultPool, readAccountBinding, updatePool, writeAccountBindings } from '../../../../../desktop/src/main/subscription-accounts/store.js';
 import { LOCAL, MINI, MINI_KEY, claude, claudeUsage, minicomputer } from '../../../test-support/provider-group-fixture.js';
-import { createHostSubscriptionFastPolicies } from '../../codex-runtime.js';
+import type { HostProviderGroupCommandSources } from '../../../assembly/provider-group-command.js';
+import { createHostGroupStorage } from '../../../assembly/provider-group-storage.js';
+import { hostProviderGroupScheduling } from '../../../assembly/provider-group-scheduling.js';
 import { createHostProviderGroupRuntime } from '../../provider-group-runtime.js';
 import { createHostProviderExecutionCheck } from '../../send-preflight.js';
-import { createProviderExecutionCore, type ProviderExecutionPorts, type ExecutionTurn } from './executionCore.js';
+import {
+  createProviderExecutionCore, type ExecutionTurn, type ProviderExecutionPorts, type ProviderExecutionSources,
+} from './executionCore.js';
+import { createProviderGroupHostInputs, type ProviderGroupOwnerInputs, type ProviderGroupOwnerServices } from './hostInputsCore.js';
+import { createProviderGroupHostRuntime, createProviderGroupWriterSlot } from './hostRuntimeCore.js';
 
 async function openProfile(ownerId = 'owner-a') {
   const dir = fs.mkdtempSync(join(fs.realpathSync.native(tmpdir()), 'pg-execution-'));
@@ -53,9 +59,10 @@ async function openProfile(ownerId = 'owner-a') {
   const opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: vecPath });
   const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
   const setDb = (nextOwner = ownerId) => setCurrentDbClient(db, nextOwner);
+  const renewDb = (nextOwner: string) => setCurrentDbClient(createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle }), nextOwner);
   setDb();
   return {
-    db, profile, lease, ownerId, setDb, release: occupancy.release, watch(check: () => boolean) { held = check; },
+    db, profile, lease, ownerId, setDb, renewDb, release: occupancy.release, watch(check: () => boolean) { held = check; },
     async close() {
       if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
       else process.env.CINDY_HOST_APP_DATA_DIR = previous;
@@ -117,7 +124,13 @@ function attachGuest(t: TestContext, state: { generation: number; held: boolean;
   return { service, policy, openWindow, upstream };
 }
 
-async function fixture(t: TestContext, mixed = false, withGuest = false) {
+const DAY = 24 * 60 * 60_000;
+const week = (used: number) => ({ updatedAt: Date.now(), fiveHour: null, sevenDay: { utilization: used, resetsAt: (Date.now() + DAY) / 1000 },
+  scoped: [], rateLimitStatus: 'allowed', representativeClaim: null });
+
+interface Sources { execution?: boolean; relocate?: boolean; unusable?: boolean }
+
+async function fixture(t: TestContext, mixed = false, withGuest = false, sources: Sources = {}) {
   const id = 'turn-' + crypto.randomUUID(), ownerId = 'owner-' + id;
   configureHostOwner({ userDataDir: host.profile, ownerId, mode: 'cloud' });
   host.setDb(ownerId);
@@ -126,6 +139,9 @@ async function fixture(t: TestContext, mixed = false, withGuest = false) {
     subscriptions: 0, held: false, generation: 0, writer: true, peerEpoch: 0, authorized: true, sources: [] as unknown[], active: true, lease: true,
     releases: 0, accounts: 0, failures: 0, successes: 0, usage: 0, ready: true, running: 0,
     beforeReserve: () => {}, reply: () => false as boolean,
+    localWeek: null as number | null, miniWeek: null as number | null, beforeMiniUsage: () => {},
+    relocations: [] as string[], relocateFails: false, beforeRelocate: () => {}, queued: new Set<string>(),
+    cooling: [] as Promise<void>[], opened: [] as ProviderGroupOwnerInputs[], warnings: [] as string[], commands: [] as HostProviderGroupCommandSources[],
   };
   host.watch(() => state.held);
   t.after(() => {
@@ -138,19 +154,19 @@ async function fixture(t: TestContext, mixed = false, withGuest = false) {
     id, title: id, workingDir: host.profile, status: 'active', createdAt: 1, updatedAt: 1, providerId,
     agentKind: mixed ? 'codex' : 'cc', model: mixed ? 'gpt-4.1-mini' : 'claude-fable-5-2',
   });
-  const { groupStorage: storage } = createHostSubscriptionFastPolicies(createAvailabilityPolicy(async () => assert.fail('unexpected share')));
+  const writer = createProviderGroupWriterSlot();
+  const storage = createHostGroupStorage(writer.policy);
+  const availability = createAvailabilityPolicy(async () => assert.fail('unexpected share'));
   const shared = withGuest ? attachGuest(t, state) : undefined;
-  if (mixed) {
-    await updatePool('openai', () => defaultPool());
-    await saveApiKeyPoolMembers(providerId, [{ connectionId: 'work-key' }], host.lease.assertCurrent);
-  } else {
-    await storage.groups.writeProviderGroup(providerId, { members: [LOCAL, shared ? SHARE : MINI], autoSwitch: true });
-  }
   const link = {
     async invokeRemoteWorker(peer: string, name: string, args: unknown[], check?: () => void) {
       check?.();
       assert.equal(peer, 'mini');
       if (mixed && name === 'maker:provider:list') return { ok: true as const, result: { providers: [codex] } };
+      if (name === 'maker:usage:claude-subscription' && state.miniWeek !== null) {
+        state.beforeMiniUsage();
+        return { ok: true as const, result: { providerId: MINI.providerId, ...week(state.miniWeek) } };
+      }
       return minicomputer(name, args) as InvokeResultPayload;
     },
     async listAccountDevices() {
@@ -159,42 +175,61 @@ async function fixture(t: TestContext, mixed = false, withGuest = false) {
     },
     getRemoteLinkCloseEpoch: () => state.peerEpoch,
     onRemoteLinkClosed: () => () => {}, onRemotePushChannel: () => () => {},
+    getSelfDeviceId: () => 'fixture-device', remoteAgentTurnRunningProviders: () => [],
+    invokeRemoteAgent: async () => assert.fail('unexpected remote agent call'),
   };
-  const ports: ProviderExecutionPorts = {
-    profileDir: host.profile, admission: () => state.lease ? host.lease : null, held: () => state.held,
-    holdGeneration: () => state.generation, assertExclusiveWriter: () => { if (!state.writer) throw new Error('writer lost'); },
-    assertDeviceAuthorized(peer, command, sessionId, source) {
+  const services = (): ProviderGroupOwnerServices => ({
+    usage: {
+      readClaudeSubscription: async () => { state.usage++; return state.localWeek === null ? claudeUsage(10, 15) : week(state.localWeek); },
+      readAccount: async () => null,
+      readCodexRateLimits: async () => null,
+    } as unknown as ProviderGroupOwnerServices['usage'],
+    providerConfig: null, codexRuntime: null, confirmations: null, agentGraph: null,
+  });
+  let owner = services();
+  const inputs = createProviderGroupHostInputs({
+    owner: () => owner,
+    runtime: {
+      listLocalProviders: async () => [mixed ? codex : claude('anthropic')], pluginGroups: null, localDeviceName: () => 'fixture',
+      localAppVersion: () => '9.9.9', deviceLinkEndpoint: () => 'https://link.invalid', readSubscriptionPoolUsage: async () => undefined,
+    },
+    readProviderGroupBinding: sessionId => storage.bindings.readProviderGroupBinding(sessionId),
+    readSessionRow: sessionId => readProviderGroupSessionRow(db, sessionId, true),
+    readPoolView: async () => ({ accounts: [] }),
+    readLocalLoadRoutes: async () => [],
+    eligibility: {
+      isPaused: () => false, readSession: async () => ({ source: 'user', status: 'active' }) as never, isShared: () => false,
+      goal: () => ({ ownsAutomaticRecovery: async () => false }), companionShadow: () => null, readCompanion: async () => null,
+      ownsCompanionInput: () => false, ownsScheduledQuotaInput: () => false,
+    },
+    ownerKey: activeOwnerScopeKey,
+    currentDeviceId: () => 'fixture-device',
+    credentials: () => null,
+    isQueuedTurnRunning: sessionId => state.queued.has(sessionId),
+    captureBroadcastScope: () => () => true,
+    publish: () => {},
+    tapBroadcast: () => {},
+  });
+  const ports = {
+    assertDeviceAuthorized(peer: string, command: string, sessionId: string, source?: unknown) {
       state.sources.push(source);
       if (!state.authorized || peer !== 'controller' || command !== channel || sessionId !== id) throw new Error('device revoked');
     },
-    subscriptions: {
-      onSubscriptionAccountsChanged: () => { state.subscriptions++; return () => { state.subscriptions--; }; },
-      readSubscriptionPoolScheduling: async () => null,
-      readSubscriptionPoolModelAvailability: async () => null,
-    },
-    prepareGroup: async (_, check) => check(), isRunning: () => false, storage,
-    createRuntime: input => createHostProviderGroupRuntime({
-      ...input, receivedShares: shared?.service.receivedShares, pluginGroups: null, ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
-      deviceLink: () => link, listLocalProviders: async () => [mixed ? codex : claude('anthropic')],
-      localDeviceName: () => 'fixture', localAppVersion: () => '9.9.9', deviceLinkEndpoint: () => 'https://link.invalid',
-      readSubscriptionPoolUsage: async () => undefined,
-      usage: { localLoad: async () => new Map(), claude: async () => { state.usage++; return claudeUsage(10, 15); },
-        codex: async () => null, codexRateLimits: async () => null },
-    }),
-    async reserveTarget(turn, route, check) {
+    isMakerTurnRunning: (_sessionId: string) => false,
+    async reserveTarget(...[turn, route, check]: Parameters<ProviderExecutionSources['reserveTarget']>) {
       check();
       state.beforeReserve();
       if (!state.ready) return null;
       return {
         assertCurrent() { if (!state.ready) throw new Error('target lost'); },
-        async persistRoute(beforeWrite) {
+        async persistRoute(beforeWrite: () => void) {
           beforeWrite();
           db.update(sessions).set({ providerId: route.providerId, agentDeviceId: route.agentDeviceId }).where(eq(sessions.id, turn.sessionId)).run();
         },
         release() { state.releases++; },
       };
     },
-    async acquireAccount(pool, model, keys, control, opts, check) {
+    acquireAccount: (async (pool, model, keys, control, opts, check) => {
       check();
       assert.equal(control, false);
       assert.equal(opts.includeApiKeys, true);
@@ -210,10 +245,82 @@ async function fixture(t: TestContext, mixed = false, withGuest = false) {
         running: value => { state.running += value ? 1 : -1; },
         release: () => { state.accounts++; }, observeFailure() { state.failures++; return true; }, observeSuccess() { state.successes++; },
       };
-    },
+    }) as ProviderExecutionSources['acquireAccount'],
   };
-  const core = createProviderExecutionCore(ports);
-  t.after(core.close);
+  const execution: ProviderExecutionSources = {
+    assertDeviceAuthorized: (...args) => ports.assertDeviceAuthorized(...args),
+    acquireAccount: (...args) => ports.acquireAccount(...args),
+    reserveTarget: (...args) => ports.reserveTarget(...args),
+    isMakerTurnRunning: sessionId => ports.isMakerTurnRunning(sessionId),
+    ...(sources.relocate === false ? {} : {
+      async relocate(sessionId, route, check) {
+        state.beforeRelocate();
+        check();
+        state.relocations.push(`${sessionId} ${route.providerId} ${route.agentDeviceId}`);
+        if (state.relocateFails) throw new Error('history copy failed');
+        db.update(sessions).set({ providerId: route.providerId, agentDeviceId: route.agentDeviceId }).where(eq(sessions.id, sessionId)).run();
+        check();
+      },
+    }),
+  };
+  const scheduling = hostProviderGroupScheduling({ subscribe: () => { state.subscriptions++; return () => { state.subscriptions--; }; } }, storage);
+  const invalidated = new Set<() => void>();
+  const runtime = createProviderGroupHostRuntime({
+    profileDir: host.profile,
+    scope: {
+      readOwnerStamp: getActiveDataOwnerPushStamp, ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
+      admission: () => (state.lease ? host.lease : null), isHeldForDesktop: () => state.held, profileHoldGeneration: () => state.generation,
+      assertWritable: () => { if (!state.writer) throw new Error('writer lost'); },
+      deviceLink: () => link as never,
+      onInvalidated(listener) { invalidated.add(listener); return () => { invalidated.delete(listener); }; },
+    },
+    storage,
+    writer,
+    withAvailabilityPolicyMutation: availability.withAvailabilityPolicyMutation,
+    inputs: { generation: inputs.generation, open: opener => { const opened = inputs.open(opener); state.opened.push(opened); return opened; } },
+    scheduling: {
+      ...scheduling,
+      writeCooling(value, check) {
+        const write = scheduling.writeCooling(value, check);
+        state.cooling.push(write);
+        return write;
+      },
+    },
+    ...(sources.execution === false ? {} : { execution }),
+    createAccounts: () => ({}) as never,
+    share: {
+      receivedShares: () => {
+        const received = shared?.service.receivedShares;
+        return received ? {
+          list: options => received.list(options), accessEpoch: shareId => received.accessEpoch(shareId), state: () => received.state(),
+          requests: () => ({ refresh: async () => {} }),
+        } : null;
+      },
+      shareDirectory: () => null,
+      onReceivedChanged: () => () => {},
+      shareChanged: () => {},
+    },
+    cutover: () => ({ remote: {} }) as never,
+    createRuntime: deps => createHostProviderGroupRuntime(sources.unusable ? { ...deps, scheduling: Object.assign({}, deps.scheduling) } : deps),
+    createCommand(command) {
+      state.commands.push(command);
+      return { command: async () => null, close: async () => {} };
+    },
+    warn: code => { state.warnings.push(code); },
+  });
+  t.after(runtime.dispose);
+  async function next() {
+    await runtime.drained();
+    return runtime.current() ?? assert.fail('the group owner did not open');
+  }
+  const bundle = await next();
+  if (mixed) {
+    await updatePool('openai', () => defaultPool());
+    await saveApiKeyPoolMembers(providerId, [{ connectionId: 'work-key' }], host.lease.assertCurrent);
+  } else {
+    await storage.groups.writeProviderGroup(providerId, { members: [LOCAL, shared ? SHARE : MINI], autoSwitch: true });
+  }
+  const core = bundle.execution!;
   const abort = new AbortController();
   const row = async () => (await readProviderGroupSessionRow(db, id))!;
   const turn: ExecutionTurn = {
@@ -224,17 +331,24 @@ async function fixture(t: TestContext, mixed = false, withGuest = false) {
   };
   const preflight = createHostProviderExecutionCheck({ hostProviderGroups: storage.groups, hostProviderBindings: storage.bindings });
   assert.throws(() => preflight(id, providerId), /UNSUPPORTED_CAPABILITY/);
-  return { state, turn, core, row, ports, id, abort, shared, binding: () => storage.bindings.readProviderGroupBinding(id) };
+  function retire() {
+    owner = services();
+    for (const listener of [...invalidated]) listener();
+  }
+  return {
+    state, turn, core, bundle, runtime, row, ports, execution, storage, writer, id, ownerId, abort, shared, next, retire,
+    binding: () => storage.bindings.readProviderGroupBinding(id),
+  };
 }
 
 test('one guest keeps local execution and directory consistent through policy changes and last window retirement', async t => {
-  const { shared, core, turn, row, ports, binding, state } = await fixture(t, false, true);
+  const { shared, core, turn, row, storage, binding, state } = await fixture(t, false, true);
   const { service, policy, openWindow, upstream } = shared!;
   const { directory } = core.runtime, shares = service.receivedShares;
-  const group = ports.storage.groups.readProviderGroup('anthropic')!;
+  const group = storage.groups.readProviderGroup('anthropic')!;
   async function verify(mode: 'inactive' | 'retained' | 'confirmed') {
     const live = mode === 'confirmed';
-    if (binding()) await ports.storage.bindings.writeProviderGroupBinding(turn.sessionId, null, Date.now(), host.lease.assertCurrent);
+    if (binding()) await storage.bindings.writeProviderGroupBinding(turn.sessionId, null, Date.now(), host.lease.assertCurrent);
     assert.equal(binding(), null);
     assert.equal(await core.execute({ ...turn, row: await row() }, async (route, send) => {
       send();
@@ -326,6 +440,8 @@ test('explicit failed start cools local on disk and retries on the other compute
   assert.deepEqual(attempts, ['local', MINI_KEY]);
   assert.equal(binding()?.memberKey, MINI_KEY);
   assert.equal((await row()).agentDeviceId, 'mini');
+  assert.equal(state.cooling.length, 1);
+  await Promise.all(state.cooling);
   assert.ok(readProviderGroupCooling().anthropic?.local);
   assert.ok(fs.statSync(ownerScopedUserDataPath('provider-group-cooling.json')).size > 0);
   assert.equal(state.releases, 2);
@@ -400,9 +516,15 @@ for (const lost of ['hold', 'writer', 'lease', 'session', 'database', 'document'
 }
 
 test('no second flight, replay on ambiguous failure, or dispatch through a read-only runtime', async t => {
-  const { core, turn, ports, state } = await fixture(t);
-  const build = ports.createRuntime;
-  assert.throws(() => createProviderExecutionCore({ ...ports, createRuntime: input => build({ ...input, scheduling: undefined! }) }));
+  const { core, turn, state, bundle, runtime, storage, execution } = await fixture(t);
+  const ports: ProviderExecutionPorts = {
+    ...execution, profileDir: host.profile, admission: () => host.lease, held: () => false, holdGeneration: () => 0, live: () => true,
+    assertExclusiveWriter() {}, storage, runtime: bundle.runtime, scheduling: bundle.scheduling, rebalance: bundle.rebalance,
+    locator: { resolveImplicitProvider: async () => null, localDeviceId: () => null },
+  };
+  createProviderExecutionCore(ports).close();
+  assert.throws(() => createProviderExecutionCore({ ...ports, scheduling: { ...bundle.scheduling } }), /authority/);
+  assert.throws(() => createProviderExecutionCore({ ...ports, live: () => false }), /authority/);
   await assert.rejects(core.execute({ ...turn, row: { ...turn.row, model: 'other' } }, async () => assert.fail()));
   await assert.rejects(core.execute(turn, async (_, send) => {
     await assert.rejects(core.execute(turn, async () => assert.fail()), /authority/);
@@ -414,8 +536,9 @@ test('no second flight, replay on ambiguous failure, or dispatch through a read-
   assert.equal(state.subscriptions, 1);
   core.close();
   core.close();
-  assert.equal(state.subscriptions, 0);
   await assert.rejects(core.execute(turn, async () => assert.fail()), /authority/);
+  await runtime.dispose();
+  assert.equal(state.subscriptions, 0);
 });
 
 test('a hold under the actual mutation lock prevents publication even after admission', async t => {
@@ -435,7 +558,7 @@ test('a hold under the actual mutation lock prevents publication even after admi
 });
 
 test('old document or lease cannot receive completed mixed results and failure releases the account', async t => {
-  const { core, turn, state, abort } = await fixture(t, true);
+  const { core, turn, state, abort, next } = await fixture(t, true);
   await assert.rejects(core.execute(turn, async (_, send) => {
     send();
     state.lease = false;
@@ -443,7 +566,7 @@ test('old document or lease cannot receive completed mixed results and failure r
   }));
   assert.deepEqual([state.accounts, state.running, state.releases], [1, 0, 1]);
   state.lease = true;
-  await core.execute(turn, async (_, send) => {
+  await (await next()).execution!.execute(turn, async (_, send) => {
     send();
     state.held = true;
     return accepted('done');
@@ -484,7 +607,7 @@ test('settlement keeps a completed answer after target retirement without credit
 
 async function remoteFirst(t: TestContext) {
   const f = await fixture(t);
-  await f.ports.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: MINI_KEY },
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: MINI_KEY },
     Date.now(), host.lease.assertCurrent);
   host.db.drizzle.update(sessions).set({ providerId: MINI.providerId, agentDeviceId: 'mini' }).where(eq(sessions.id, f.id)).run();
   return { ...f, turn: { ...f.turn, phase: 'retry' as const, row: await f.row() } };
@@ -512,11 +635,11 @@ test('settlement retries an explicit remote refusal on local after the old devic
 
 async function mixedGroup(t: TestContext, autoSwitch = true) {
   const f = await fixture(t, true);
-  await f.ports.storage.groups.writeProviderGroup('openai', {
+  await f.storage.groups.writeProviderGroup('openai', {
     members: [{ ...LOCAL, providerId: 'openai' }, { ...MINI, providerId: 'openai', key: 'device:mini:openai' }],
     autoSwitch,
   });
-  await f.ports.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'openai', memberKey: 'local' },
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'openai', memberKey: 'local' },
     Date.now(), host.lease.assertCurrent);
   return f;
 }
@@ -651,4 +774,270 @@ test('a binding replaced under the group mutation lock stops publication and pre
   assert.equal(sent, 0);
   assert.equal(state.releases, 1);
   assert.deepEqual(binding(), replacement);
+});
+
+const decisionControl = { assertWritable() {}, async writeAutoRebalance() {}, markCommitted() {} } as never;
+
+async function rebalancing(t: TestContext, sources: Sources = {}) {
+  const f = await fixture(t, false, false, sources);
+  await f.storage.groups.writeProviderGroup('anthropic', { strategy: 'expiring', members: [LOCAL, MINI], autoSwitch: true });
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  f.state.localWeek = 70;
+  f.state.miniWeek = 10;
+  const get = (index = 0) => f.state.commands[index]!.rebalance;
+  const decide = (clientId: string, index = 0) => get(index).decision(f.id, MINI_KEY, false, clientId, decisionControl);
+  const suggested = async () => (await get().suggestion(f.id))?.memberKey ?? null;
+  const turnFor = async (extra: Partial<ExecutionTurn> = {}): Promise<ExecutionTurn> => ({ ...f.turn, phase: 'continue', row: await f.row(), ...extra });
+  const send = (sent: string[], result: string) => async (route: { memberKey?: string }, beforeSend: () => void) => {
+    sent.push(route.memberKey!);
+    beforeSend();
+    return accepted(result);
+  };
+  return { ...f, decide, suggested, turnFor, send };
+}
+
+test('get and execute read one runtime: the reservation and the running turn show in the get router and clear afterwards', async t => {
+  const { core, turn, state, bundle } = await fixture(t);
+  assert.deepEqual(state.commands.map(command => command.runtime.router), [core.runtime.router]);
+  assert.equal(bundle.runtime, core.runtime);
+  const router = bundle.runtime.router;
+  const seen: number[] = [];
+  state.beforeReserve = () => { seen.push(router.running('anthropic', 'local')); };
+  assert.equal(await core.execute(turn, async (_, send) => {
+    seen.push(router.running('anthropic', 'local'));
+    assert.equal(core.isRunning(turn.sessionId), true);
+    send();
+    return accepted('shared');
+  }), 'shared');
+  assert.deepEqual(seen, [1, 1]);
+  assert.equal(router.running('anthropic', 'local'), 0);
+  assert.equal(core.isRunning(turn.sessionId), false);
+});
+
+test('an accepted rebalance moves the conversation to the chosen computer before sending, and a scheduled turn keeps its member', async t => {
+  const f = await rebalancing(t);
+  assert.equal(await f.suggested(), MINI_KEY);
+  assert.equal(await f.decide('scheduled'), true);
+  const sent: string[] = [];
+  assert.equal(await f.core.execute(await f.turnFor({ clientId: 'scheduled', scheduled: true }), f.send(sent, 'kept')), 'kept');
+  assert.deepEqual([sent, f.state.relocations, f.binding()?.memberKey], [['local'], [], 'local']);
+  assert.equal(await f.decide('c1'), true);
+  assert.equal(await f.core.execute(await f.turnFor({ clientId: 'c1' }), async (route, send) => {
+    assert.equal(f.binding()?.memberKey, MINI_KEY);
+    return f.send(sent, 'moved')(route, send);
+  }), 'moved');
+  assert.deepEqual(sent, ['local', MINI_KEY]);
+  assert.deepEqual(f.state.relocations, [`${f.id} ${MINI.providerId} mini`]);
+  const moved = await f.row();
+  assert.deepEqual([f.binding()?.memberKey, moved.providerId, moved.agentDeviceId], [MINI_KEY, MINI.providerId, 'mini']);
+  for (const key of ['local', MINI_KEY]) assert.equal(f.core.runtime.router.running('anthropic', key), 0);
+  assert.equal(f.state.releases, 2);
+});
+
+for (const reason of ['the group stopped spending expiring quota first', 'the prompt cache is still warm'] as const) {
+  test(`an accepted rebalance stays put when ${reason} by the time the message is sent`, async t => {
+    const f = await rebalancing(t);
+    assert.equal(await f.decide('c1'), true);
+    if (reason === 'the prompt cache is still warm') host.db.drizzle.update(sessions).set({ lastTurnEndedAt: Date.now() }).where(eq(sessions.id, f.id)).run();
+    else await f.storage.groups.writeProviderGroup('anthropic', { strategy: 'weighted', members: [LOCAL, MINI], autoSwitch: true });
+    const sent: string[] = [];
+    assert.equal(await f.core.execute(await f.turnFor({ clientId: 'c1' }), f.send(sent, 'stayed')), 'stayed');
+    assert.deepEqual([sent, f.state.relocations, f.binding()?.memberKey], [['local'], [], 'local']);
+  });
+}
+
+for (const miss of ['pick', 'relocate'] as const) {
+  test(`a rebalance refused at the ${miss} restores the binding, backs off the target and sends on the original member`, async t => {
+    const f = await rebalancing(t);
+    assert.equal(await f.decide('c1'), true);
+    if (miss === 'pick') f.state.miniWeek = 95;
+    else f.state.relocateFails = true;
+    const sent: string[] = [];
+    assert.equal(await f.core.execute(await f.turnFor({ clientId: 'c1' }), f.send(sent, 'stayed')), 'stayed');
+    assert.deepEqual(sent, ['local']);
+    assert.equal(f.state.relocations.length, miss === 'relocate' ? 1 : 0);
+    const row = await f.row();
+    assert.deepEqual([f.binding()?.memberKey, row.providerId, row.agentDeviceId], ['local', 'anthropic', null]);
+    f.state.miniWeek = 10;
+    f.core.runtime.directory.invalidate('mini');
+    assert.equal(await f.suggested(), null);
+    assert.equal(await f.decide('c2'), true);
+    assert.equal(await f.bundle.rebalance.plan(f.id, 'c2', () => false), null);
+  });
+}
+
+for (const [kind, point] of [['retire', 'move'], ['hold', 'move'], ['retire', 'target'], ['hold', 'target']] as const) {
+  test(`an owner ${kind} during the ${point} refuses the turn in flight, frees every reservation and keeps the binding; the next owner starts clean`, async t => {
+    const f = await rebalancing(t);
+    assert.equal(await f.decide('c1'), true);
+    assert.equal(await f.decide('c2'), true);
+    const revoke = () => { if (kind === 'hold') f.state.held = true; else f.retire(); };
+    if (point === 'move') f.state.beforeMiniUsage = revoke;
+    else f.state.beforeReserve = revoke;
+    let calls = 0;
+    await assert.rejects(f.core.execute(await f.turnFor(point === 'move' ? { clientId: 'c1' } : {}), async () => { calls++; return accepted('bad'); }));
+    assert.deepEqual([calls, f.state.relocations, f.binding()?.memberKey, f.state.releases], [0, [], 'local', point === 'target' ? 1 : 0]);
+    for (const key of ['local', MINI_KEY]) assert.equal(f.core.runtime.router.running('anthropic', key), 0);
+    await assert.rejects(f.core.execute(await f.turnFor(), async () => assert.fail()), /authority/);
+    f.state.beforeMiniUsage = () => {};
+    f.state.beforeReserve = () => {};
+    f.state.held = false;
+    const next = await f.next();
+    assert.notEqual(next, f.bundle);
+    const sent: string[] = [];
+    assert.equal(await next.execution!.execute(await f.turnFor({ clientId: 'c2' }), f.send(sent, 'clean')), 'clean');
+    assert.deepEqual([sent, f.state.relocations], [['local'], []]);
+    assert.equal(await f.decide('c3', 1), true);
+    assert.equal(await next.execution!.execute(await f.turnFor({ clientId: 'c3' }), f.send(sent, 'moved')), 'moved');
+    assert.deepEqual([sent, f.state.relocations.length], [['local', MINI_KEY], 1]);
+  });
+}
+
+for (const [name, sources, moves] of [
+  ['no execution source', { execution: false }, false],
+  ['no history relocation', { relocate: false }, false],
+  ['a runtime that cannot execute', { unusable: true }, false],
+  ['both sources', {}, true],
+] as const) {
+  test(`with ${name} the owner ${moves ? 'moves sessions until it retires' : 'never moves sessions'} and get keeps working`, async t => {
+    const f = await rebalancing(t, sources);
+    const [opened] = f.state.opened;
+    assert.equal(opened!.session.movesSessions(), moves);
+    assert.equal(f.bundle.execution !== null, name !== 'no execution source' && name !== 'a runtime that cannot execute');
+    assert.deepEqual(f.state.warnings, name === 'a runtime that cannot execute' ? ['PROVIDER_GROUP_EXECUTION_UNAVAILABLE'] : []);
+    assert.equal(f.state.commands.length, 1);
+    assert.equal(await f.suggested(), moves ? MINI_KEY : null);
+    assert.equal(await f.decide('c1'), moves);
+    if (!moves) return;
+    f.retire();
+    assert.equal(opened!.session.movesSessions(), false);
+    await f.next();
+    assert.equal(f.state.opened.at(-1)!.session.movesSessions(), true);
+  });
+}
+
+for (const route of ['this computer', 'another computer'] as const) {
+  test(`a reply finished on ${route} ${route === 'this computer' ? 'still delivers' : 'is refused delivery'} after a profile hold, and the target, router and account holds are all released`, async t => {
+    const f = route === 'this computer' ? await fixture(t, true) : await remoteFirst(t);
+    assert.equal(await f.core.execute(f.turn, async (selected, send) => {
+      assert.equal(selected.agentDeviceId, route === 'this computer' ? null : 'mini');
+      send();
+      return accepted('finished');
+    }), 'finished');
+    assert.equal(f.state.reply(), true);
+    f.state.held = true;
+    assert.equal(f.state.reply(), route === 'this computer');
+    assert.deepEqual([f.state.releases, f.state.accounts, f.state.running], [1, route === 'this computer' ? 1 : 0, 0]);
+    for (const key of ['local', MINI_KEY]) assert.equal(f.core.runtime.router.running('anthropic', key), 0);
+  });
+}
+
+for (const lost of ['an account switch', 'a new database generation', 'a lease change', 'the core closing'] as const) {
+  test(`a turn already bound to its member is refused at the next checkpoint after ${lost}, before anything is sent`, async t => {
+    const f = await fixture(t);
+    await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+    f.state.beforeReserve = () => {
+      if (lost === 'an account switch') configureHostOwner({ userDataDir: host.profile, ownerId: 'next-' + f.id, mode: 'cloud' });
+      if (lost === 'a new database generation') host.renewDb(f.ownerId);
+      if (lost === 'a lease change') f.state.lease = false;
+      if (lost === 'the core closing') f.core.close();
+    };
+    let calls = 0;
+    await assert.rejects(f.core.execute({ ...f.turn, phase: 'continue', row: await f.row() }, async () => { calls++; return accepted('bad'); }));
+    configureHostOwner({ userDataDir: host.profile, ownerId: f.ownerId, mode: 'cloud' });
+    assert.deepEqual([calls, f.state.releases, f.binding()?.memberKey], [0, 1, 'local']);
+    assert.equal(f.core.runtime.router.running('anthropic', 'local'), 0);
+  });
+}
+
+test('a session left bound to the target when its owner retired mid-move is taken back to the member holding its history by the next owner', async t => {
+  const f = await rebalancing(t);
+  assert.equal(await f.decide('c1'), true);
+  f.state.beforeRelocate = () => f.retire();
+  await assert.rejects(f.core.execute(await f.turnFor({ clientId: 'c1' }), async () => assert.fail()));
+  const left = await f.row();
+  assert.deepEqual([f.binding()?.memberKey, left.providerId, left.agentDeviceId, f.state.relocations], [MINI_KEY, 'anthropic', null, []]);
+  f.state.beforeRelocate = () => {};
+  const next = await f.next();
+  const sent: string[] = [];
+  assert.equal(await next.execution!.execute(await f.turnFor(), f.send(sent, 'healed')), 'healed');
+  assert.deepEqual([sent, f.binding()?.memberKey, f.state.relocations], [['local'], 'local', []]);
+});
+
+for (const reason of ['the history sits on a computer outside the group', 'the group released the session'] as const) {
+  test(`a binding that disagrees with where the history is stays refused when ${reason}`, async t => {
+    const f = await rebalancing(t);
+    await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: MINI_KEY }, Date.now(), host.lease.assertCurrent);
+    if (reason === 'the group released the session') await f.storage.bindings.markProviderGroupReleased(f.id, { providerId: 'anthropic' });
+    else host.db.drizzle.update(sessions).set({ providerId: 'elsewhere', agentDeviceId: 'desk' }).where(eq(sessions.id, f.id)).run();
+    const before = f.binding();
+    assert.equal(before?.memberKey, MINI_KEY);
+    let calls = 0;
+    await assert.rejects(f.core.execute(await f.turnFor(), async () => { calls++; return accepted('bad'); }));
+    assert.deepEqual([calls, f.binding()], [0, before]);
+  });
+}
+
+test('a turn the input queue already counts as running is neither blocked nor kept from moving; only a running Maker turn blocks it', async t => {
+  const f = await rebalancing(t);
+  f.ports.isMakerTurnRunning = () => true;
+  await assert.rejects(f.core.execute(await f.turnFor(), async () => assert.fail()), /authority/);
+  f.ports.isMakerTurnRunning = () => false;
+  assert.equal(await f.decide('c1'), true);
+  f.state.queued.add(f.id);
+  assert.equal(await f.suggested(), null);
+  const sent: string[] = [];
+  assert.equal(await f.core.execute(await f.turnFor({ clientId: 'c1' }), f.send(sent, 'moved')), 'moved');
+  assert.deepEqual([sent, f.state.relocations.length, f.binding()?.memberKey], [[MINI_KEY], 1, MINI_KEY]);
+});
+
+const turns = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test('an owner change waits for a turn still before its send to be refused and release its holds before the next owner takes the writer', async t => {
+  const f = await fixture(t);
+  const gate = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+  f.state.beforeReserve = () => reached.resolve();
+  const reserve = f.ports.reserveTarget;
+  f.ports.reserveTarget = async (...args) => {
+    const target = await reserve(...args);
+    await gate.promise;
+    return target;
+  };
+  let calls = 0;
+  const running = f.core.execute(f.turn, async () => { calls++; return accepted('bad'); });
+  await reached.promise;
+  f.retire();
+  let drained = false;
+  const draining = f.runtime.drained().then(() => { drained = true; });
+  for (let i = 0; i < 20; i++) await turns();
+  assert.deepEqual([drained, f.writer.policy() === f.bundle.policy, f.runtime.current()], [false, true, null]);
+  await assert.rejects(f.storage.groups.writeProviderGroup('anthropic', { members: [LOCAL], autoSwitch: true }));
+  gate.resolve();
+  await assert.rejects(running, /authority|retired/);
+  await draining;
+  assert.deepEqual([calls, f.state.releases, f.binding(), f.core.runtime.router.running('anthropic', 'local')], [0, 1, null, 0]);
+  f.ports.reserveTarget = reserve;
+  const next = await f.next();
+  assert.notEqual(next.policy, f.bundle.policy);
+  assert.equal(f.writer.policy(), next.policy);
+  assert.equal(await next.execution!.execute({ ...f.turn, row: await f.row() }, async (_, send) => { send(); return accepted('next'); }), 'next');
+});
+
+test('a turn already handed to the send path does not hold up the owner change, and its late send is refused', async t => {
+  const f = await fixture(t);
+  const gate = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+  const running = f.core.execute(f.turn, async (_, send) => {
+    reached.resolve();
+    await gate.promise;
+    send();
+    return accepted('late');
+  });
+  await reached.promise;
+  f.retire();
+  await f.runtime.drained();
+  const next = await f.next();
+  assert.equal(f.writer.policy(), next.policy);
+  gate.resolve();
+  await assert.rejects(running, /authority|retired/);
+  assert.deepEqual([f.state.releases, f.core.isRunning(f.id)], [1, false]);
 });

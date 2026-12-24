@@ -1,5 +1,6 @@
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { isPiPlan } from './plan.js';
+import { PI_REQUEST_BODY_LIMIT_400 } from './upstream-status.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
@@ -5377,6 +5378,7 @@ export default async function cindyBridge(piApi: any) {
           const reply = await ctx.ui.input('cindy:project-query:' + imWorktreeToken, JSON.stringify(params));
           const result = JSON.parse(reply || '{}');
           if (signal?.aborted || !result?.text) throw new Error('Project query unavailable');
+          if (result.isError === true) throw new Error(result.text);
           return { content: [{ type: 'text', text: result.text }], details: {} };
         },
       });
@@ -5403,6 +5405,139 @@ export default async function cindyBridge(piApi: any) {
   const GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER = 'skip_thought_signature_validator';
   const googleThoughtSignatureRepairIds = new Set<string>();
   let googleMergeRejectedRecovery = false;
+  const stripNulText = (text: string): string =>
+    text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
+  const stripNulFromStructuredValue = (value: any): any => {
+    if (typeof value === 'string') return stripNulText(value);
+    if (Array.isArray(value)) {
+      let changed = false;
+      const next = value.map((item: any) => {
+        const cleaned = stripNulFromStructuredValue(item);
+        if (cleaned !== item) changed = true;
+        return cleaned;
+      });
+      return changed ? next : value;
+    }
+    if (value && typeof value === 'object') {
+      let changed = false;
+      const next: any = {};
+      for (const key of Object.keys(value)) {
+        const item = value[key];
+        const cleaned = stripNulFromStructuredValue(item);
+        if (cleaned !== item) changed = true;
+        next[key] = cleaned;
+      }
+      return changed ? { ...value, ...next } : value;
+    }
+    return value;
+  };
+  function stripNulFromContent(content: any): any {
+    if (typeof content === 'string') return stripNulText(content);
+    if (!Array.isArray(content)) return content;
+    let changed = false;
+    const next = content.map((block: any) => {
+      const cleaned = stripNulFromBlock(block);
+      if (cleaned !== block) changed = true;
+      return cleaned;
+    });
+    return changed ? next : content;
+  }
+  function stripNulFromBlock(block: any): any {
+    if (typeof block === 'string') return stripNulText(block);
+    if (!block || typeof block !== 'object' || Array.isArray(block)) return block;
+    let next = block;
+    if (typeof next.text === 'string') {
+      const text = stripNulText(next.text);
+      if (text !== next.text) next = { ...next, text };
+    }
+    if (typeof next.thinking === 'string') {
+      const thinking = stripNulText(next.thinking);
+      if (thinking !== next.thinking) next = { ...next, thinking };
+    }
+    if (next.type === 'tool_result' && next.content !== undefined) {
+      const content = stripNulFromContent(next.content);
+      if (content !== next.content) next = { ...next, content };
+    }
+    const functionResponse = next.functionResponse;
+    if (functionResponse && typeof functionResponse === 'object' && 'response' in functionResponse) {
+      const response = stripNulFromStructuredValue(functionResponse.response);
+      if (response !== functionResponse.response) {
+        next = { ...next, functionResponse: { ...functionResponse, response } };
+      }
+    }
+    return next;
+  }
+  function stripNulFromMessageList(messages: any): any {
+    if (!Array.isArray(messages)) return messages;
+    let changed = false;
+    const next = messages.map((message: any) => {
+      if (!message || typeof message !== 'object' || Array.isArray(message)) return message;
+      let updated = message;
+      if (typeof updated.content === 'string' || Array.isArray(updated.content)) {
+        const content = stripNulFromContent(updated.content);
+        if (content !== updated.content) updated = { ...updated, content };
+      }
+      if (typeof updated.output === 'string' || Array.isArray(updated.output)) {
+        const output = stripNulFromContent(updated.output);
+        if (output !== updated.output) updated = { ...updated, output };
+      }
+      if (Array.isArray(updated.parts)) {
+        let partsChanged = false;
+        const parts = updated.parts.map((part: any) => {
+          const cleaned = stripNulFromBlock(part);
+          if (cleaned !== part) partsChanged = true;
+          return cleaned;
+        });
+        if (partsChanged) updated = { ...updated, parts };
+      }
+      if (updated !== message) changed = true;
+      return updated;
+    });
+    return changed ? next : messages;
+  }
+  function stripNulFromProviderPayload(payload: any): any {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+    let next = payload;
+    for (const field of ['messages', 'contents']) {
+      const value = next[field];
+      if (!Array.isArray(value)) continue;
+      const cleaned = stripNulFromMessageList(value);
+      if (cleaned !== value) next = { ...next, [field]: cleaned };
+    }
+    if (typeof next.input === 'string') {
+      const cleaned = stripNulText(next.input);
+      if (cleaned !== next.input) next = { ...next, input: cleaned };
+    } else if (Array.isArray(next.input)) {
+      const cleaned = stripNulFromMessageList(next.input);
+      if (cleaned !== next.input) next = { ...next, input: cleaned };
+    }
+    for (const field of ['system', 'instructions', 'systemInstruction']) {
+      const value = next[field];
+      if (typeof value === 'string') {
+        const cleaned = stripNulText(value);
+        if (cleaned !== value) next = { ...next, [field]: cleaned };
+      } else if (Array.isArray(value)) {
+        const cleaned = stripNulFromContent(value);
+        if (cleaned !== value) next = { ...next, [field]: cleaned };
+      }
+    }
+    const config = next.config;
+    if (config && typeof config === 'object' && !Array.isArray(config)) {
+      const systemInstruction = config.systemInstruction;
+      if (typeof systemInstruction === 'string') {
+        const cleaned = stripNulText(systemInstruction);
+        if (cleaned !== systemInstruction) {
+          next = { ...next, config: { ...config, systemInstruction: cleaned } };
+        }
+      } else if (Array.isArray(systemInstruction)) {
+        const cleaned = stripNulFromContent(systemInstruction);
+        if (cleaned !== systemInstruction) {
+          next = { ...next, config: { ...config, systemInstruction: cleaned } };
+        }
+      }
+    }
+    return next;
+  }
   const substantiveUserEntry = (message: any): boolean => {
     if (!message || typeof message !== 'object') return false;
     if (message.role === 'bashExecution') return message.excludeFromContext !== true;
@@ -5672,6 +5807,7 @@ export default async function cindyBridge(piApi: any) {
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
     next = lunaChatToolPayload(next, model);
+    next = stripNulFromProviderPayload(next);
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
     const token = process.env.CINDY_PI_TURN_TOOL_POLICY;
@@ -5694,10 +5830,13 @@ export default async function cindyBridge(piApi: any) {
     googleThoughtSignatureRepairIds.clear();
     googleMergeRejectedRecovery = false;
     const filtered = filterRejectedToolCallsInContext(event?.messages);
-    if (!filtered) return undefined;
+    if (!filtered) {
+      const cleaned = stripNulFromMessageList(event?.messages);
+      return cleaned === event?.messages ? undefined : { messages: cleaned };
+    }
     for (const id of filtered.googleThoughtSignatureRepairIds) googleThoughtSignatureRepairIds.add(id);
     googleMergeRejectedRecovery = filtered.googleMerge;
-    return { messages: filtered.messages };
+    return { messages: stripNulFromMessageList(filtered.messages) };
   });
   let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean; directGhostCall?: boolean }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
@@ -5712,6 +5851,10 @@ export default async function cindyBridge(piApi: any) {
   pi.on('message_end', (event: any) => {
     const message = event?.message;
     if (message?.role !== 'assistant' || message.stopReason !== 'error' || typeof message.errorMessage !== 'string') return;
+    if (${PI_REQUEST_BODY_LIMIT_400}.test(message.errorMessage)) {
+      return { message: { ...message, cindyCacheRecoveryHandled: true,
+        errorMessage: message.errorMessage.replace(/\bUpstream request failed:\s*/i, '') } };
+    }
     const terminal = normalizePiBalanceRejection(message.errorMessage);
     if (terminal) return { message: { ...message, errorMessage: terminal } };
   });
@@ -6022,7 +6165,7 @@ export default async function cindyBridge(piApi: any) {
       let result;
       try {
         const branch = entryId === undefined ? null
-          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit);
+          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit, ${PI_REQUEST_BODY_LIMIT_400});
         const entries = manager.getBranch();
         const lastAssistantIndex = entries.findLastIndex((entry: any) =>
           entry.type === 'message' && entry.message?.role === 'assistant');
@@ -6404,6 +6547,11 @@ export default async function cindyBridge(piApi: any) {
     } catch {
       // Best-effort capture; tool results must never fail because observability did.
     }
+  });
+
+  pi.on('tool_result', (event: any) => {
+    const content = stripNulFromContent(event?.content);
+    return content === event?.content ? undefined : { content };
   });
 
   // ── MCP 桥 ────────────────────────────────────────────────────────────────

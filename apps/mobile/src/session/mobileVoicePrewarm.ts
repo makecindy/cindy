@@ -16,6 +16,7 @@ import {
   createMobileCindyVoiceCredential,
   MobileCindyVoiceRunContext,
 } from '@/session/mobileCindyVoiceSession';
+import { applyMobileVoiceInteractionSoundToCredential } from '@/session/mobileVoiceInteractionSoundStore';
 
 export type PrewarmedMobileVoiceAsr = {
   credential: StoredMobileVoiceCredential;
@@ -74,7 +75,11 @@ export function takePrewarmedMobileVoiceAsr(
   }
   pendingPrewarm = null;
   clearTimeout(entry.expireTimer);
-  return entry.promise;
+  return entry.promise.then((prewarmed) => {
+    if (!prewarmed) return null;
+    const credential = applyMobileVoiceInteractionSoundToCredential(prewarmed.credential, deviceId);
+    return credential === prewarmed.credential ? prewarmed : { ...prewarmed, credential };
+  });
 }
 
 export function discardPendingPrewarm(): void {
