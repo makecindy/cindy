@@ -1233,6 +1233,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       let changingModel = false;
       let renewing = false;
       let stopped = false;
+      let rescheduleRenewal: () => void = () => {};
       const clearLiveTarget = trackLiveSharedTaskTarget(sessionId, input.deviceId, target,
         () => !stopped && permissionCurrent() && Date.now() < Math.min(authorizedUntil, wallDeadline) && performance.now() < leaseDeadline);
       let awaitingTurnEnd = false;
@@ -1310,6 +1311,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           { ...directTasks.get(taskKey)!, direct: true });
         armLeaseExpiry();
         nextRenewAt = staggeredRenewAt(directTasks.get(taskKey)!.renewAt);
+        rescheduleRenewal();
         if (permissionCurrent()) reusedHistory = false;
       };
       let grantTurn = Promise.resolve();
@@ -1339,7 +1341,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         authorizedUntil = Math.min(authorizedUntil, restored.authorizedUntil ?? authorizedUntil);
         leaseDeadline = Math.min(leaseDeadline, restored.leaseDeadline ?? leaseDeadline);
         wallDeadline = Math.min(wallDeadline, restored.wallDeadline ?? wallDeadline);
-        if (restored.renewAt !== undefined) nextRenewAt = Math.min(nextRenewAt, staggeredRenewAt(restored.renewAt));
+        if (restored.renewAt !== undefined) {
+          nextRenewAt = Math.min(nextRenewAt, staggeredRenewAt(restored.renewAt));
+          rescheduleRenewal();
+        }
         armLeaseExpiry();
       });
       const confirmExistingExecutor = async (isCurrent: () => boolean, force = false): Promise<void> => {
@@ -1407,15 +1412,28 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         return owner?.status === 'active' && (owner.hostDeviceOnline ?? owner.hostOnline);
       };
       let renewTimer: ReturnType<typeof setTimeout> | undefined;
+      let renewTimerAt = Number.POSITIVE_INFINITY;
+      const renewalWait = (delay?: number) => {
+        const remaining = nextRenewAt - Date.now();
+        return delay ?? (remaining > 0 ? Math.min(RENEWAL_TICK_MS, remaining) : 1_000);
+      };
       const scheduleRenewal = (delay?: number) => {
         if (stopped) return;
         if (renewTimer) clearTimeout(renewTimer);
-        const remaining = nextRenewAt - Date.now();
-        const wait = delay ?? (remaining > 0 ? Math.min(RENEWAL_TICK_MS, remaining) : 1_000);
+        const wait = Math.max(1, Math.ceil(renewalWait(delay)));
+        renewTimerAt = Date.now() + wait;
         renewTimer = setTimeout(() => {
+          renewTimer = undefined;
+          renewTimerAt = Number.POSITIVE_INFINITY;
           void renew().finally(() => scheduleRenewal());
-        }, Math.max(1, Math.ceil(wait)));
+        }, wait);
         renewTimer.unref?.();
+      };
+      rescheduleRenewal = () => {
+        if (stopped || !deps.renewSharedProviderLink) return;
+        const wait = Math.max(1, Math.ceil(renewalWait()));
+        if (renewTimer && renewTimerAt <= Date.now() + wait) return;
+        scheduleRenewal(wait);
       };
       const renew = async (): Promise<void> => {
         if (stopped || !grantRenewable || changingModel || renewing || Date.now() < nextRenewAt || !canRenew()) return;
@@ -1443,7 +1461,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (deps.renewSharedProviderLink) {
         const phase = statusBatch || openingDirectRoute?.standby
           ? Math.min(nextRenewAt - Date.now(), renewalPhaseMs)
-          : RENEWAL_TICK_MS;
+          : undefined;
         scheduleRenewal(phase);
       }
       if (handle.requiresModelSwitchRebuild) {
@@ -1526,7 +1544,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         clearLiveTarget();
         clearDirectIdentity();
         if (statusTimer) clearInterval(statusTimer);
-        if (renewTimer) clearTimeout(renewTimer);
+        if (renewTimer) {
+          clearTimeout(renewTimer);
+          renewTimer = undefined;
+          renewTimerAt = Number.POSITIVE_INFINITY;
+        }
         if (expiryTimer) clearTimeout(expiryTimer);
         if (statusBatch) statusBatch.close();
         else report(false);

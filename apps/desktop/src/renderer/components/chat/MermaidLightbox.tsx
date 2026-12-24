@@ -2,7 +2,7 @@ import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { PlaintextEditor } from '@/components/markdown/PlaintextEditor';
 
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import {
   PREVIEW_PANEL_CLASS,
@@ -43,6 +43,7 @@ import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 interface MermaidLightboxProps {
   svg: string;
   source?: string;
+  menu?: ReactNode;
   onAnnotate?: () => void;
   onClose: () => void;
   forceModal?: boolean;
@@ -83,7 +84,7 @@ export function MermaidLightbox(props: MermaidLightboxProps) {
   return <MermaidLightboxContent {...props} />;
 }
 
-function MermaidLightboxContent({ svg, source, onAnnotate, onClose }: MermaidLightboxProps) {
+function MermaidLightboxContent({ svg, source, menu, onAnnotate, onClose }: MermaidLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const [showSource, setShowSource] = useState(false);
@@ -344,9 +345,12 @@ function MermaidLightboxContent({ svg, source, onAnnotate, onClose }: MermaidLig
           }}
           menu={
             source ? (
-              <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
-                {t(showSource ? 'attachmentPreview.rendered' : 'attachmentPreview.source')}
-              </DropdownMenuItem>
+              <>
+                {menu}
+                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
+                  {t(showSource ? 'attachmentPreview.rendered' : 'attachmentPreview.source')}
+                </DropdownMenuItem>
+              </>
             ) : undefined
           }
         />

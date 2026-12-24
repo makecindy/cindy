@@ -442,7 +442,7 @@ import {
   refreshCodexSubscriptionAccountAfterReset,
   hasRestoredPooledCodexQuota,
 } from '../runtime.js';
-import { AccountServiceUnreachableError, runCodexAccountReadRetry } from '../accountServiceError.js';
+import { AccountServiceUnreachableError, CodexAccountReadClosedError, runCodexAccountReadRetry } from '../accountServiceError.js';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity.js';
 import { createCodexRateLimitResetService } from '../../usage/codexRateLimitReset.js';
 import { CodexResetAutoUse, DEFAULT_CODEX_RESET_AUTO_USE } from '../../usage/codexResetAutoUse.js';
@@ -461,7 +461,8 @@ import type { DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import * as localDbSchema from '../../localDb/schema.js';
 import { createSessionModelChoiceStore } from '../../localDb/sessionModelChoice.js';
-import { getActiveCatalog, getActiveCatalogWithCodexModels, setActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog.js';
+import { getActiveCatalog, getActiveCatalogWithClaudeModels, getActiveCatalogWithCodexModels, setActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog.js';
+import { projectSubscriptionPoolCatalog } from '../../maker-host/subscriptionPoolCatalog.js';
 import { refreshCatalogDerivedModels } from '../../maker-host/catalog-to-descriptors.js';
 import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../failover.js';
@@ -519,10 +520,10 @@ import {
 } from '../../maker-ipc/sessionAgentSwitchHandler.js';
 import { composeForkOriginHandoff, createAgentHandoffPendingRegistry, extractPlainText, prependHandoffToUserMessage, type HandoffSourceMessage } from '../../maker-ipc/agentHandoff.js';
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
-import { readAccountBinding } from '../store.js';
+import { readAccountBinding, readPool, readProviderBoundAccountIds } from '../store.js';
 import { legacyApiKeyPoolBinding } from '../apiKeyMembers.js';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
-import { createSubscriptionProvider, resolveSubscriptionPoolProvider } from '../placement.js';
+import { accountProviderId, createSubscriptionProvider, readMergedProviderAccount, resolveSubscriptionPoolProvider } from '../placement.js';
 import { createAccountCodexImageChannel, createCodexImageAuthAcquirer, setCodexImageAuthBinding } from '../../cindy-brain/codexImageAuthBinding.js';
 import { subscriptionPoolSources } from '../../menubar/collect.js';
 import { codexCapacityAccountKey, getSubscriptionCapacityStore } from '../../usage/subscriptionCapacityQuota.js';
@@ -1165,6 +1166,71 @@ it('selects a subscription account when switching existing Pi history into the O
   h.pools.openai.accounts[1].paused = true;
   await expect(agent.startSession({ providerId: 'openai', model: 'chatgpt/gpt-6', sessionId: 'old-pi', resumeSessionId: previous.id } as StartSessionOptions)).rejects.toThrow();
   expect(start).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the selected created or legacy OpenAI subscription providerId for Pi sessions', async () => {
+  const createdId = 'openai-sub-12345678';
+  const legacyId = 'openai-old';
+  const apiId = 'openai-api';
+  h.pools.openai = {
+    strategy: 'order',
+    disconnected: true,
+    legacyCodexAccounts: { [legacyId]: 'legacy-own' },
+    accounts: [account('first'), account('legacy-own'), account('legacy-extra')],
+  };
+  h.created[createdId] = { kind: 'openai', name: 'Work Codex', account: 'first' };
+  h.placement['openai:first'] = createdId;
+  h.placement['openai:legacy-own'] = legacyId;
+  h.placement['openai:legacy-extra'] = legacyId;
+  h.rpc.mockImplementation(async () => ({
+    data: [{ id: 'gpt-6.3-astra' }, { id: 'gpt-6.1-terra' }, { id: 'gpt-6-luna' }],
+    nextCursor: null,
+  }));
+
+  const start = vi.fn<BaseAgent['startSession']>(async () => ({ id: 'pi-pool', close: async () => {} } as unknown as AgentSessionHandle));
+  const fork = vi.fn<BaseAgent['forkSdkSession']>(async () => ({ newSdkSessionId: 'pi-pool-fork', uuidMap: new Map() }));
+  const agent = withSubscriptionAccounts({ kind: 'pi', startSession: start, forkSdkSession: fork } as unknown as BaseAgent);
+
+  const createdHandle = await agent.startSession({
+    sessionId: 'pi-created-pool',
+    providerId: createdId,
+    model: 'chatgpt/gpt-6.3-astra',
+  } as StartSessionOptions);
+  expect(start.mock.lastCall?.[0].providerId).toBe(createdId);
+  expect(start.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/first');
+  await agent.forkSdkSession({
+    sourceSdkSessionId: 'pi-pool',
+    workingDir: '/tmp',
+    providerId: createdId,
+    model: 'chatgpt/gpt-6.3-astra',
+  } as ForkSdkSessionOptions);
+  expect(fork.mock.lastCall?.[0].providerId).toBe(createdId);
+  expect(fork.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/first');
+  await createdHandle.close();
+
+  h.pools.openai.accounts[1].paused = true;
+  const legacyHandle = await agent.startSession({
+    sessionId: 'pi-legacy-pool',
+    providerId: legacyId,
+    model: 'chatgpt/gpt-6.1-terra',
+  } as StartSessionOptions);
+  expect(start.mock.lastCall?.[0].providerId).toBe(legacyId);
+  expect(start.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/legacy-extra');
+  await legacyHandle.close();
+
+  h.pools.openai.accounts[0].paused = true;
+  h.apiMembers = [{ ...account('mixed-key'), connectionId: apiId, providerId: createdId }];
+  setCustomProviderKeyReader(id => id === apiId ? 'synthetic-key' : null);
+  try {
+    const mixedHandle = await agent.startSession({
+      sessionId: 'pi-mixed-key',
+      providerId: createdId,
+      model: 'chatgpt/gpt-6-luna',
+    } as StartSessionOptions);
+    expect(start.mock.lastCall?.[0].providerId).toBe(apiId);
+    expect(start.mock.lastCall?.[0].model).toBe('gpt-6-luna');
+    await mixedHandle.close();
+  } finally { setCustomProviderKeyReader(() => null); }
 });
 
 it('does not fall back to legacy authentication for an unbound Pi resume with a disconnected pool', async () => {
@@ -3413,6 +3479,97 @@ describe('pooled Codex model discovery', () => {
       await expect(rediscover(sub)).rejects.toThrow(/current snapshot/);
     });
   });
+
+  it.each(['openai', undefined])('refreshes the serving legacy catalog with a paused default (source: %s)', async providerId => {
+    h.pools.openai = { strategy: 'order', accounts: [{ ...account('default'), paused: true }, account('imported')],
+      legacyCodexAccounts: { 'openai-old': 'imported' } };
+    let discovered = 'stale-model';
+    const refresh = vi.fn<BaseAgent['refreshLocalModels']>(async options => {
+      if (options?.providerId !== 'openai-old' || options.credentialMode !== 'oauth-bearer') return false;
+      discovered = 'gpt-new-from-account';
+      return true;
+    });
+    const agent = withSubscriptionAccounts({ kind: 'codex', refreshLocalModels: refresh } as unknown as BaseAgent);
+    const listed = () => {
+      const legacy = buildUserProvider({ id: 'openai-old', name: 'Legacy account', auth: { method: 'oauth', native: 'codex' },
+        runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', models: [{ id: discovered, name: discovered }] } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+      const catalog = projectSubscriptionPoolCatalog({ ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, legacy] }, {
+        readPool, accountProviderId, readMergedProviderAccount, readProviderBoundAccountIds,
+        readSubscriptionPoolCodexModels, readSubscriptionPoolClaudeModels, getActiveCatalogWithCodexModels,
+        getActiveCatalogWithClaudeModels, codexAccountState: () => ({ authenticated: true }),
+      });
+      return catalog.providers.find(row => row.id === 'openai')?.models.codex?.map(model => model.id);
+    };
+    expect(listed()).toContain('stale-model');
+    expect(await agent.refreshLocalModels({ providerId, credentialMode: 'oauth-bearer' })).toBe(true);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(h.rpc).not.toHaveBeenCalled();
+    expect(listed()).toContain('gpt-new-from-account');
+    expect(listed()).not.toContain('stale-model');
+    expect(h.bindings.size).toBe(0);
+  });
+
+  it('refreshes native and merged accounts together without probing paused or separately placed legacy accounts', async () => {
+    h.pools.openai = { strategy: 'order',
+      accounts: [account('default'), account('one'), account('two'), { ...account('paused'), paused: true }, account('elsewhere')],
+      legacyCodexAccounts: { 'openai-one': 'one', 'openai-two': 'two', 'openai-paused': 'paused', 'openai-elsewhere': 'elsewhere' } };
+    h.placement['openai:elsewhere'] = 'openai-sub-12345678';
+    h.created['openai-sub-12345678'] = { kind: 'openai', name: 'Separate', account: 'elsewhere' };
+    const refresh = vi.fn<BaseAgent['refreshLocalModels']>().mockResolvedValue(true);
+    const agent = withSubscriptionAccounts({ kind: 'codex', refreshLocalModels: refresh } as unknown as BaseAgent);
+    expect(await agent.refreshLocalModels({ providerId: 'openai' })).toBe(true);
+    expect(refresh.mock.calls.map(([options]) => options?.providerId).sort()).toEqual(['openai-one', 'openai-two']);
+    expect(h.rpc.mock.calls.map(([directory]) => directory)).toEqual(['openai/default']);
+    expect(await agent.refreshLocalModels({ providerId: 'openai-sub-12345678' })).toBe(true);
+    expect(refresh.mock.lastCall?.[0]?.providerId).toBe('openai-elsewhere');
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(h.rpc).toHaveBeenCalledOnce();
+  });
+
+  it('targets the merged provider without a native account and preserves isolated API discovery', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('imported')], legacyCodexAccounts: { 'openai-old': 'imported' } };
+    const refresh = vi.fn<BaseAgent['refreshLocalModels']>().mockResolvedValue(true);
+    const agent = withSubscriptionAccounts({ kind: 'codex', refreshLocalModels: refresh } as unknown as BaseAgent);
+    expect(await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' })).toBe(true);
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerId: 'openai-old', credentialMode: 'oauth-bearer' }));
+    const onModelsListed = vi.fn();
+    await agent.refreshLocalModels({ credentialMode: 'provider-oauth', onModelsListed });
+    expect(refresh).toHaveBeenLastCalledWith({ credentialMode: 'provider-oauth', onModelsListed });
+    expect(h.rpc).not.toHaveBeenCalled();
+    expect(h.bindings.size).toBe(0);
+  });
+
+  it('does not refresh a paused legacy login during automatic account discovery', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [{ ...account('imported'), paused: true }],
+      legacyCodexAccounts: { 'openai-old': 'imported' } };
+    const refresh = vi.fn<BaseAgent['refreshLocalModels']>().mockResolvedValue(true);
+    const agent = withSubscriptionAccounts({ kind: 'codex', refreshLocalModels: refresh } as unknown as BaseAgent);
+    expect(await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' })).toBe(false);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(h.rpc).not.toHaveBeenCalled();
+  });
+
+  it.each(['paused', 'signed-out', 'disconnected', 'failed', 'moved', 'owner'] as const)(
+    'does not report a successful legacy rediscovery after %s', async reason => {
+      h.pools.openai = { strategy: 'order', disconnected: reason === 'disconnected',
+        accounts: [{ ...account('default'), paused: true }, { ...account('imported'), paused: reason === 'paused' }],
+        legacyCodexAccounts: { 'openai-old': 'imported' } };
+      if (reason === 'signed-out') h.importedRead.mockResolvedValue({ authenticated: false });
+      const refresh = vi.fn<BaseAgent['refreshLocalModels']>(async options => {
+        if (reason === 'moved') h.placement['openai:imported'] = 'openai-sub-12345678';
+        if (reason === 'owner') h.owner += '-switched';
+        options?.assertCurrent?.();
+        return reason !== 'failed';
+      });
+      const agent = withSubscriptionAccounts({ kind: 'codex', refreshLocalModels: refresh } as unknown as BaseAgent);
+      const refreshing = agent.refreshLocalModels({ providerId: 'openai', credentialMode: 'oauth-bearer' });
+      if (reason === 'moved' || reason === 'owner') await expect(refreshing).rejects.toThrow(/changed/);
+      else expect(await refreshing).toBe(false);
+      expect(refresh).toHaveBeenCalledTimes(['failed', 'moved', 'owner'].includes(reason) ? 1 : 0);
+      expect(h.rpc).not.toHaveBeenCalled();
+    },
+  );
 
   it('manually refreshes a renamed independent source without using the disconnected default', async () => {
     const providerId = 'openai-sub-12345678';
@@ -5746,6 +5903,35 @@ describe('native account assignment on the executing computer', () => {
     });
     await expect(acquireSubscriptionAccount('anthropic', undefined, ['task:existing']))
       .rejects.toThrow(state === 'signed-out' ? '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]' : '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  });
+
+  it('exposes fixed Codex read reasons in account rows without exposing unknown errors', async () => {
+    h.bound = true;
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second'), account('third')] };
+    h.read.mockImplementation(async (_provider, directory: string) => {
+      if (directory === 'openai/default') throw new Error('codex_config_invalid');
+      if (directory === 'openai/second') return { authenticated: false, errorReason: 'codex_auth_mode_apikey' };
+      throw new Error('private fixture detail');
+    });
+    const { accounts } = await runSubscriptionAccountCommand({ action: 'read', providerId: 'openai' });
+    expect(accounts).toMatchObject([
+      { id: 'default', status: 'unavailable', codexErrorReason: 'codex_config_invalid' },
+      { id: 'second', status: 'signed-out', codexErrorReason: 'codex_auth_mode_apikey' },
+      { id: 'third', status: 'unavailable' },
+    ]);
+    expect(accounts[2]).not.toHaveProperty('codexErrorReason');
+    expect(JSON.stringify(accounts)).not.toContain('private fixture detail');
+  });
+
+  it('preserves confirmed sign-in when a quota read fails with a fixed Codex error', async () => {
+    h.bound = true;
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+    h.read.mockResolvedValue({ authenticated: true, identity: 'signed-in@example.test' });
+    h.usage.mockRejectedValue(new Error('codex_rpc_error'));
+    const { accounts } = await runSubscriptionAccountCommand({ action: 'read', providerId: 'openai' });
+    expect(accounts[0]).toMatchObject({
+      status: 'ready', identity: 'signed-in@example.test', codexErrorReason: 'codex_rpc_error',
+    });
   });
 
   it('re-reads a failed account snapshot instead of serving it for the whole success window', async () => {
@@ -8207,6 +8393,19 @@ describe('native account assignment on the executing computer', () => {
     h.bindings.set('task:bound-key', { providerId: 'openai', accountId: 'key-fixture' });
     await expect(readBoundSubscriptionBelowReserve('openai', 'bound-key', 'gpt-5', 10)).resolves.toBe(false);
     await expect(readBoundSubscriptionBelowReserve('openai', 'unbound', 'gpt-5', 10)).resolves.toBeUndefined();
+  });
+
+  it('reads the bound account window against the reserve with an inclusive boundary and task-before-native binding', async () => {
+    const resetsAt = Date.now() / 1000 + 7200;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      claudeUsage: { updatedAt: Date.now(), fiveHour: { utilization: dir.endsWith('second') ? 90 : 10, resetsAt } },
+    }));
+    h.bindings.set('task:task-1', { providerId: 'anthropic', accountId: 'second' });
+    h.bindings.set('native:sdk-1', { providerId: 'anthropic', accountId: 'default' });
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'task-1', 'claude-sonnet-5', 10, 'sdk-1')).resolves.toBe(true);
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'task-1', 'claude-sonnet-5', 9, 'sdk-1')).resolves.toBe(false);
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'other', 'claude-sonnet-5', 9, 'sdk-1')).resolves.toBe(false);
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'other', 'claude-sonnet-5', 10)).resolves.toBeUndefined();
   });
 
   it('forces fresh usage on post-limit task lookup and preserves pre-pool default fallback', async () => {
@@ -11824,6 +12023,18 @@ describe('unreachable account service', () => {
     expect(h.login).toHaveBeenCalledWith('openai', 'openai/second', expect.any(AbortSignal));
     expect((await readSubscriptionPool('openai')).accounts.find((entry) => entry.id === 'second')?.status).toBe('unavailable');
   });
+
+  it.each(['codex_cli_exited', 'codex_config_invalid'])(
+    'runs login for a known Codex account when the preliminary account read closes with %s',
+    async (reason) => {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')] };
+      h.read.mockRejectedValue(new CodexAccountReadClosedError(reason));
+      await expect(runSubscriptionAccountCommand({
+        action: 'login', providerId: 'openai', accountId: 'second', loginKey: 'closed',
+      })).rejects.toThrow(reason);
+      expect(h.login).toHaveBeenCalledExactlyOnceWith('openai', 'openai/second', expect.any(AbortSignal));
+    },
+  );
 
   it('keeps the last identity while unreadable and announces the change both ways', async () => {
     h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };

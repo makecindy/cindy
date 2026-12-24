@@ -97,7 +97,7 @@ import { checkDraftBranchBeforeStart } from '../newMakerDraftBranchCheck';
 import { resolveDraftWorktreeBeforeSend, type WorktreeDetectView } from '../draftWorktreeReadiness';
 import { alternateDraftModelFor, applyAlternateDraftModel, setAlternateDraftModel, type AlternateDraftModel } from '../alternateDraftModel';
 import { isExcludedDraftFallback, modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
-import { attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, resolveDraftPluginSourceRoute } from '../../model-groups/sourceRouteProviders';
+import { attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, isLocalCustomModelGroupSelection, resolveDraftPluginSourceRoute } from '../../model-groups/sourceRouteProviders';
 
 vi.mock('@/lib/makerTransport', () => ({ makerApiFor: vi.fn() }));
 const remoteProjectsStore = vi.hoisted(() => ({
@@ -684,17 +684,19 @@ async function submit(options: {
     }),
     modelGroupsConfig: options.sourceRoutes ?? { routes: [] },
     implicitSourceRouteSelection,
+    isLocalCustomModelGroupSelection,
     resolveDraftPluginSourceRoute,
     routeTaskEffortRef: { current: options.routeTaskEffort ?? null },
     setRouteTaskEffort: vi.fn(),
     isBelowReserveUnavailable, isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
-    bindModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
+    bindModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', modelGroupHarnessName: noop, keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
     bindDeviceModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitDeviceModelGroupDecision: vi.fn(),
     prebindDeviceModelGroupSession: vi.fn(async () => {}),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
     activePluginModel: options.pluginRoute ? { pluginId: 'router', pluginName: 'Router', id: 'auto', name: 'Auto' } : null,
     activePluginEngine: options.activePluginEngine ?? null,
     dlPluginEngine: options.dlPluginEngine ?? null,
+    draft: options.sourcePinnedDraft ?? { pluginEngine: null },
     dlModelGroup: options.deviceId ? options.activeModelGroup ?? null : null,
     setRemoteDraftPluginEngine: vi.fn(),
     setRemoteDraftModelGroup: vi.fn(),
@@ -4341,7 +4343,7 @@ describe('local draft submission with a host-routed plugin engine', () => {
     harnessId: 'grok',
     name: 'Grok',
     models: [],
-    hostModelRouting: { protocols: ['openai-chat' as const] },
+    hostModelRouting: { protocols: ['openai-responses' as const] },
   };
 
   it.each([
@@ -4361,6 +4363,7 @@ describe('local draft submission with a host-routed plugin engine', () => {
   });
 
   it.each([
+    { engine: { ...ordinaryEngine, hostModelRouting: { protocols: ['openai-chat' as const] } }, hostProviderId: 'xai', modelId: 'grok-4.7' },
     { engine: { ...byokRelayEngine, hostModelRouting: undefined }, hostProviderId: 'xai', modelId: 'grok-4.7' },
     { engine: ordinaryEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
   ])('does not resolve $engine.name for $hostProviderId without its matching capability', ({ engine, hostProviderId, modelId }) => {
@@ -7134,7 +7137,7 @@ describe('a merged source route attached to a local plugin engine', () => {
       activeDraftModelGroupSelection: modelGroup, isDraftSourcePinned: draftStore.isDraftSourcePinned,
       modelGroupsAllowed: true, modelGroupsConfig: config, devicesModelGroups: new Map(), isDeviceLinkDraft: false,
       effectiveRemoteHostId: null, effectiveAgentDeviceId: null, activePluginModel: null, usesDeviceCatalog: false,
-      attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, findModelGroupRoute,
+      attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, isLocalCustomModelGroupSelection, findModelGroupRoute,
       chatInitialProviderId: providerId, draftInitialModel: modelId, localPluginEnginePending: false,
       savedPluginEngineIssue: draftEffort.savedPluginEngineIssue, savedDraft: { defaultTupleSelectionCustomized: false },
       localAlternate: null, activeRestoredWorkdir: null,
@@ -7191,5 +7194,221 @@ describe('a merged source route attached to a local plugin engine', () => {
   it('leaves the existing routing of an uninstalled or suspended engine unchanged', async () => {
     const { page } = await open({ engine: { models: [], defaultModelAllowed: false, availability: { state: 'unavailable' } } });
     expect(page).toEqual({ activeModelGroup: merged, effectiveDisplayModelGroup: merged, localModelIssue: null });
+  });
+});
+
+describe('custom smart route with an ACP plugin engine preview', () => {
+  const names = ['restrictedDraftPluginEngine', 'sourcePinnedForRouting', 'sourceRoutesImplicit', 'unresolvedDraftPluginEngine',
+    'activeModelGroup', 'implicitDraftSourceRoute', 'effectiveDisplayModelGroup', 'pluginEngineModelIssue', 'localModelIssue'];
+  const found = new Map<string, string>();
+  const collect = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && names.includes(node.name.text) && node.initializer) {
+      const memo = ts.isCallExpression(node.initializer) && node.initializer.expression.getText(source) === 'useMemo';
+      found.set(node.name.text, memo
+        ? `(${(node.initializer as ts.CallExpression).arguments[0]!.getText(source)})()` : node.initializer.getText(source));
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(source);
+  const declared = names.filter((name) => found.has(name));
+  const pageCode = ts.transpileModule(`${declared.map((name) => `const ${name} = ${found.get(name)};`).join('\n')}
+    ({ activeModelGroup, effectiveDisplayModelGroup, localModelIssue });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+  const local = syntheticPluginEngine.engine;
+  const saved = { providerId: local.providerId, modelId: syntheticPluginEngine.modelId };
+  const custom = { type: 'route' as const, id: 'custom:acp-first' };
+  const merged = { type: 'route' as const, id: 'src:merged' };
+  const config: ModelGroupsConfig = { routes: [
+    { id: custom.id, name: 'Gemini First', strategy: 'order', candidates: [
+      { agentKind: 'acp', providerId: saved.providerId, model: saved.modelId },
+      { agentKind: 'pi', providerId, model: modelId },
+    ] },
+    { id: merged.id, name: 'Merged', strategy: 'order', parent: { id: 'merged', name: 'Merged' }, candidates: [
+      { agentKind: 'acp', providerId: saved.providerId, model: saved.modelId },
+    ] },
+  ] };
+  const routedBuiltin: ModelGroupResolveResult = {
+    outcome: 'routed', groupName: 'Gemini First', modelName: modelId, sourceName: 'Fallback', why: 'order', quota: null, trace: [],
+    route: { agentKind: 'pi', providerId, model: modelId },
+  };
+  const routedAcp: ModelGroupResolveResult = {
+    outcome: 'routed', groupName: 'Gemini First', modelName: saved.modelId, sourceName: 'Gemini', why: 'order', quota: null, trace: [],
+    route: { agentKind: 'acp', providerId: saved.providerId, model: saved.modelId },
+  };
+  const unavailable: ModelGroupResolveResult = { outcome: 'unavailable', groupName: 'Gemini First', trace: [] };
+
+  const openCustom = async (options: {
+    engine?: Partial<ActivePluginEngine['engine']>;
+    selection?: { providerId: string; modelId: string; deviceId?: string } | null;
+    entry?: 'send' | 'goal';
+    route?: ModelGroupResolveResult | null;
+    routesConfig?: ModelGroupsConfig;
+    deviceId?: string;
+    dlPluginEngine?: PluginEngineSelection | null;
+  } = {}) => {
+    const engine = { ...local, ...options.engine };
+    const selection: { providerId: string; modelId: string; deviceId?: string } | null =
+      options.selection === undefined ? saved : options.selection;
+    const routesConfig = options.routesConfig ?? config;
+    const isRemote = Boolean(options.deviceId);
+    const activePluginEngine = resolveActivePluginEngine([engine], isRemote ? (options.dlPluginEngine ?? null) : selection, 'default');
+    const rememberedPluginEngineDeviceId = isRemote ? undefined : selection?.deviceId;
+    const draft = { deviceLinkDeviceId: options.deviceId ?? null, remoteHostId: null, remoteModelChoice: undefined, modelGroup: custom,
+      pluginEngine: selection, pluginEngineSourcePinned: false, sourcePinned: false };
+    const page = runInNewContext(pageCode, {
+      draft, activePluginEngine, restrictedPluginEngine, pluginEngineChoices: [engine],
+      controlledPluginEnginesAllowed: isRemote, pluginEnginesAllowed: !isRemote, dlPluginEngine: options.dlPluginEngine ?? null, rememberedPluginEngineDeviceId,
+      activeDraftModelGroupSelection: custom, isDraftSourcePinned: draftStore.isDraftSourcePinned,
+      modelGroupsAllowed: true, modelGroupsConfig: routesConfig, devicesModelGroups: new Map(), isDeviceLinkDraft: isRemote,
+      effectiveRemoteHostId: null, effectiveAgentDeviceId: null, activePluginModel: null, usesDeviceCatalog: isRemote,
+      attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, isLocalCustomModelGroupSelection, findModelGroupRoute,
+      chatInitialProviderId: providerId, draftInitialModel: modelId, localPluginEnginePending: false,
+      savedPluginEngineIssue: draftEffort.savedPluginEngineIssue, savedDraft: { defaultTupleSelectionCustomized: false },
+      localAlternate: null, activeRestoredWorkdir: null,
+    }) as { activeModelGroup: typeof custom | null; effectiveDisplayModelGroup: typeof custom | null; localModelIssue: string | null };
+    const resolvedRoute = options.route === undefined ? routedBuiltin : options.route;
+    const result = await submit({
+      entry: options.entry,
+      deviceId: options.deviceId,
+      dlPluginEngine: options.dlPluginEngine,
+      activePluginEngine,
+      activeModelGroup: page.activeModelGroup,
+      sourceRoutes: routesConfig,
+      sourcePinnedDraft: draft,
+      rememberedPluginEngineDeviceId,
+      resolveDraftModelGroupImpl: async () => resolvedRoute,
+      localModelIssueText: page.localModelIssue ?? undefined,
+    });
+    return { page, result };
+  };
+
+  it('keeps the custom route binding over implicit merged routes and routes through resolveDraftModelGroup', async () => {
+    const { page, result } = await openCustom({ route: routedAcp });
+    expect(page).toEqual({ activeModelGroup: custom, effectiveDisplayModelGroup: custom, localModelIssue: null });
+    expect(result.environment.resolveDraftModelGroup).toHaveBeenCalledWith(custom, expect.any(Object));
+    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), custom, routedAcp.route);
+  });
+
+  it('does not send with a disabled ACP preview candidate and preserves the custom route binding', async () => {
+    const disabledConfig: ModelGroupsConfig = { routes: [
+      { id: custom.id, name: 'Gemini First', strategy: 'order', candidates: [
+        { agentKind: 'acp', providerId: saved.providerId, model: saved.modelId, off: true },
+        { agentKind: 'pi', providerId, model: modelId },
+      ] },
+    ] };
+    const fallback = await openCustom({ routesConfig: disabledConfig, route: routedBuiltin });
+    expect(fallback.page).toEqual({ activeModelGroup: custom, effectiveDisplayModelGroup: custom, localModelIssue: null });
+    expect(fallback.result.environment.resolveDraftModelGroup).toHaveBeenCalledWith(custom, expect.any(Object));
+    expect(fallback.result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentKind: 'pi', providerId, model: modelId }));
+    expect(fallback.result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), custom, routedBuiltin.route);
+
+    const allUnavailable = await openCustom({ routesConfig: disabledConfig, route: unavailable });
+    expect(allUnavailable.result.ipcCreate).not.toHaveBeenCalled();
+    expect(allUnavailable.result.sendMessage).not.toHaveBeenCalled();
+    expect(allUnavailable.result.clearDraft).not.toHaveBeenCalled();
+    expect(allUnavailable.result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+  });
+
+  it.each(['send', 'goal'] as const)('continues to other candidates when the remote ACP preview source is offline (%s)', async (entry) => {
+    const { page, result } = await openCustom({
+      entry,
+      selection: { ...saved, deviceId: 'offline-mac' },
+      route: routedBuiltin,
+    });
+    expect(page).toEqual({ activeModelGroup: custom, effectiveDisplayModelGroup: custom, localModelIssue: null });
+    expect(result.toastWarning).not.toHaveBeenCalled();
+    expect(result.environment.resolveDraftModelGroup).toHaveBeenCalledWith(custom, expect.any(Object));
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentKind: 'pi', providerId, model: modelId }));
+  });
+
+  it('continues to other candidates when the local ACP preview engine is restricted', async () => {
+    const { page, result } = await openCustom({
+      engine: { models: [], defaultModelAllowed: false },
+      route: routedBuiltin,
+    });
+    expect(page).toEqual({ activeModelGroup: custom, effectiveDisplayModelGroup: custom, localModelIssue: null });
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentKind: 'pi', providerId, model: modelId }));
+  });
+
+  it.each(['send', 'goal'] as const)('blocks %s explicitly when every candidate in the custom route is unavailable instead of falling back to an old built-in model', async (entry) => {
+    for (const selection of [{ ...saved, deviceId: 'offline-mac' }, saved] as const) {
+      const { page, result } = await openCustom({
+        entry,
+        selection,
+        route: unavailable,
+      });
+      expect(page).toEqual({ activeModelGroup: custom, effectiveDisplayModelGroup: custom, localModelIssue: null });
+      expect(result.ipcCreate).not.toHaveBeenCalled();
+      expect(result.sendMessage).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+      else expect(String(result.errors.at(-1))).toContain('newChat.modelSelector.source.emptyTitle');
+    }
+  });
+
+  it.each(
+    (['send', 'goal'] as const).flatMap((entry) => [
+      { entry, kind: 'missing', route: { outcome: 'missing' as const, groupName: 'Gemini First', trace: [] } },
+      { entry, kind: 'null', route: null },
+    ]),
+  )('blocks $entry explicitly when custom route resolution returns $kind instead of falling back to an old built-in model', async ({ entry, route }) => {
+    const { page, result } = await openCustom({ entry, route });
+    expect(page).toEqual({ activeModelGroup: custom, effectiveDisplayModelGroup: custom, localModelIssue: null });
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+    else expect(String(result.errors.at(-1))).toContain('newChat.modelSelector.source.emptyTitle');
+  });
+
+  it('keeps remote draft routing untouched when a controlled device route shares an id with a local custom route', async () => {
+    const remoteUnavailablePlugin = { providerId: saved.providerId, modelId: saved.modelId, deviceId: 'offline-peer' };
+    const { page, result } = await openCustom({
+      entry: 'send',
+      deviceId: 'host',
+      dlPluginEngine: remoteUnavailablePlugin,
+      route: routedBuiltin,
+    });
+    expect(page.activeModelGroup).toBeNull();
+    expect(result.toastWarning).toHaveBeenCalledWith('newChat.pluginEngines.unavailable');
+    expect(result.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+
+    const remoteActiveResult = await submit({
+      entry: 'send',
+      deviceId: 'host',
+      activeModelGroup: custom,
+      activePluginEngine: syntheticPluginEngine,
+      dlPluginEngine: saved,
+      sourceRoutes: config,
+      resolveDraftModelGroupImpl: async () => routedBuiltin,
+    });
+    expect(remoteActiveResult.environment.resolveDraftModelGroup).toHaveBeenCalledWith(
+      merged,
+      expect.objectContaining({ draftDeviceId: 'host' }),
+    );
+    expect(remoteActiveResult.environment.resolveDraftModelGroup).not.toHaveBeenCalledWith(custom, expect.anything());
+  });
+});
+
+describe('custom smart route picked with a built-in model', () => {
+  const builtinFirst: ModelGroupsConfig = { routes: [
+    { id: 'r1', name: 'Saved', strategy: 'order', candidates: [{ agentKind: 'pi', providerId, model: 'another-model' }] },
+  ] };
+  const unavailable: ModelGroupResolveResult = { outcome: 'unavailable', groupName: 'Saved', trace: [{
+    agentKind: 'pi', providerId, model: 'another-model', modelName: 'Another', sourceName: 'S', state: 'skipped', why: 'limited', quota: null,
+  }] };
+  const group = { type: 'route' as const, id: 'r1' };
+  it.each((['send', 'goal'] as const).flatMap((entry) => [
+    { entry, where: 'local', kind: 'unavailable', route: unavailable, remoteHostId: undefined },
+    { entry, where: 'local', kind: 'null', route: null, remoteHostId: undefined },
+    { entry, where: 'ssh', kind: 'unavailable', route: unavailable, remoteHostId: 'ssh-host' },
+  ]))('keeps the existing fallback for $entry on $where when resolution returns $kind', async ({ entry, route, remoteHostId }) => {
+    const result = await submit({
+      entry, remoteHostId, providerId: 'independent', providers: [provider(), provider('independent')],
+      sourceRoutes: builtinFirst, activeModelGroup: group, resolveDraftModelGroupImpl: async () => route,
+    });
+    expect({ toast: result.toastError.mock.calls, errors: result.errors.map(String) }).toEqual({ toast: [], errors: [] });
+    expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'independent' }));
   });
 });

@@ -589,7 +589,7 @@ export interface SchedulerRunnerRuntime {
     Promise<{
       hasTarget: boolean;
       finish(text: string, silent?: boolean): Promise<string | { needsConfirmation: true } | undefined>;
-      advancePersistentBinding?(previous: Schedule, next: Schedule): Promise<void>;
+      advanceHostScheduleUpdate?(previous: Schedule, next: Schedule): Promise<void>;
     } | undefined>;
   didSystemSuspendSince?(sinceMs: number): boolean | undefined;
   remotePiNotFoundHint(): string;
@@ -1942,7 +1942,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             `[runner] persistent session ${sessionId} unavailable; auto-rebinding`,
           );
           try {
-            await this.updatePersistentBinding(schedule.id, holder, sessionId, undefined);
+            const rebound = await this.updatePersistentBinding(schedule.id, holder, sessionId, undefined);
+            if (rebound) schedule = { ...schedule, workspaceKind: rebound.workspaceKind };
           } catch (err) {
             this.deps.logger.warn?.('[runner] persistent rebind clear failed', err);
           }
@@ -2273,7 +2274,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       });
       if (schedule.workspaceKind !== 'dialogue' && this.scheduler) {
         try {
-          await this.scheduler.update(schedule.id, { workspaceKind: 'dialogue' });
+          await this.persistDialogueWorkspaceKind(savedDefinition, holder);
         } catch (err) {
           this.deps.logger.warn?.('[runner] persist dialogue workspaceKind failed', err);
         }
@@ -3506,12 +3507,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
       holder.releaseAgentSwitchLock = undefined;
     }
 
-    let runError: string | undefined = sendError;
+    let runError: string | Error | undefined = sendError;
     if (!sendError) {
       try {
         await turnFinished;
       } catch (err) {
-        runError = err instanceof Error ? err.message : String(err);
+        runError = err instanceof Error ? err : String(err);
         if (ctx.signal.aborted && turnAccepted && !isHeartbeat && !schedule.persistentSession) {
           holder.closeOnAbort = true;
         }
@@ -4632,7 +4633,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     sq.releasePrompt?.(sessionId, clientId);
     this.commitBoundModelGroupDecision(holder);
 
-    let runError: string | undefined;
+    let runError: string | Error | undefined;
     let assistantText = '';
     const activeWaiter = waiterSlot.current;
     if (!activeWaiter) {
@@ -4649,7 +4650,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           ctx.signal.removeEventListener('abort', onAbort);
           return this.settleInvalidatedDispatch(schedule, ctx, sessionId);
         }
-        runError = err instanceof Error ? err.message : String(err);
+        runError = err instanceof Error ? err : String(err);
       } finally {
         activeWaiter.stopListening();
       }
@@ -5133,36 +5134,73 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
   }
 
+  private async persistDialogueWorkspaceKind(
+    savedDefinition: Schedule,
+    holder: EphemeralSessionHolder,
+  ): Promise<void> {
+    if (!this.scheduler) return;
+    if (typeof this.scheduler.updateFromCurrent === 'function') {
+      let previous: Schedule | undefined;
+      const next = await this.scheduler.updateFromCurrent(savedDefinition.id, async current => {
+        if (
+          current.workspaceKind === 'dialogue' ||
+          current.targetSessionId ||
+          current.useWorktree ||
+          (current.workingDir ?? '').trim() !== '' ||
+          (current.executionMode ?? 'agent') === 'script'
+        ) {
+          return null;
+        }
+        previous = current;
+        return { workspaceKind: 'dialogue' };
+      });
+      if (previous) {
+        await holder.cindyGroupDelivery?.advanceHostScheduleUpdate?.(previous, next);
+      }
+      return;
+    }
+    const next = await this.scheduler.update(savedDefinition.id, { workspaceKind: 'dialogue' });
+    if (next) {
+      await holder.cindyGroupDelivery?.advanceHostScheduleUpdate?.(savedDefinition, next);
+    }
+  }
+
   private async updatePersistentBinding(
     scheduleId: string,
     holder: EphemeralSessionHolder,
     oldTarget: string | undefined,
     newTarget: string | undefined,
-  ): Promise<void> {
+  ): Promise<Schedule | undefined> {
     let previous: Schedule | undefined;
     const next = await this.scheduler!.updateFromCurrent(scheduleId, async current => {
-      if (!current.persistentSession || current.targetSessionId !== oldTarget) return {};
+      if (!current.persistentSession || current.targetSessionId !== oldTarget) return null;
       previous = current;
       return { targetSessionId: newTarget };
     });
-    if (previous) await holder.cindyGroupDelivery?.advancePersistentBinding?.(previous, next);
+    if (previous) {
+      await holder.cindyGroupDelivery?.advanceHostScheduleUpdate?.(previous, next);
+      return next;
+    }
+    return undefined;
   }
 
   private async finalizeRun(
     schedule: Schedule,
     ctx: FireContext,
     sessionId: string,
-    runError: string | undefined,
+    runError: string | Error | undefined,
     assistantText: string,
     finalTextMatchesStream: boolean,
     holder: EphemeralSessionHolder,
     silentCompletion = false,
   ): Promise<FireResult> {
+    const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
+    const blockedPermissions = takeUnattendedPermissionBlocks(sessionId);
+    if (runError instanceof ScheduleQueueInterruptedError) throw runError;
+    if (runError instanceof Error) runError = runError.message;
     const noReply = !runError && holder.cindyGroupDelivery?.hasTarget === true
       && assistantText.trim() === BOT_GROUP_NO_REPLY_SENTINEL;
     const finalText = noReply ? '' : assistantText;
-    const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
-    const blockedPermissions = takeUnattendedPermissionBlocks(sessionId);
     const permissionBlocked = blockedPermissions.count > 0 ? blockedPermissions : undefined;
     const silent = !runError && !permissionBlocked && (noReply || silentCompletion || !!this.scheduler?.isRunSilenced(ctx.runId));
     const deliveryText = runError || silent ? '' : finalText;
@@ -5315,6 +5353,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       let off: () => void = () => undefined;
       let offStatus: () => void = () => undefined;
       let currentSession: Session | null = null;
+      let stoppedGeneration: number | undefined;
       let settled = false;
       let quotaWaiting = false;
       let lastTerminalError: string | undefined;
@@ -5338,6 +5377,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         offStatus();
         offStatus = () => undefined;
         currentSession = null;
+        stoppedGeneration = undefined;
       };
       const cleanup = (): void => {
         options.onTurnSettled?.();
@@ -5370,6 +5410,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const failContinuation = (continuationId: number | undefined, rawReason: unknown): void => {
         if (settled) return;
         const reason = safeTurnContinuationCancellationReason(rawReason) ?? 'unknown';
+        if (reason === 'user_stop') {
+          fail(new ScheduleQueueInterruptedError());
+          return;
+        }
         const id = typeof continuationId === 'number' && Number.isSafeInteger(continuationId) && continuationId > 0
           ? continuationId : 'unknown';
         this.deps.logger.warn?.('[runner] turn continuation cancelled', {
@@ -5383,6 +5427,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         status: 'active' | 'aborting' | 'closed' | 'error',
       ): void => {
         if (owner !== currentSession) return;
+        if (status === 'aborting') stoppedGeneration = owner.getTurnGeneration();
         if (status !== 'closed' && status !== 'error') return;
         if (isCurrentAutoResumePending() || isSharedReconnectPending()) {
           clearSessionListeners();
@@ -5455,6 +5500,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
           if (isCurrentAutoResumePending(owner, ev)) return;
           const terminalOutcome = ev.data as { status?: unknown; cancelled?: boolean } | null;
           const terminalStatus = terminalOutcome?.cancelled === true ? 'cancelled' : terminalOutcome?.status;
+          const generation = ev.sessionTurnGeneration ?? owner.getTurnGeneration?.();
+          if (stoppedGeneration !== undefined && stoppedGeneration === generation &&
+            (terminalStatus === 'cancelled' || terminalStatus === 'aborted' || terminalStatus === 'interrupted')) {
+            fail(new ScheduleQueueInterruptedError());
+            return;
+          }
           if (['cancelled', 'aborted', 'interrupted', 'failed'].includes(String(terminalStatus))) {
             fail(new Error(`Scheduled turn ended with status: ${terminalStatus}`));
             return;
@@ -5492,7 +5543,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
             );
             return;
           }
-          const generation = ev.sessionTurnGeneration ?? owner.getTurnGeneration?.();
           if (generation !== undefined) options.onCompletedTurn(owner, generation);
           silentCompletion = isSilencedTurnEvent(sessionId, ev);
           if (isSilentStopDone) {

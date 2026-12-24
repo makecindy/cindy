@@ -13,7 +13,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
-import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
+import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
 import { botTaskStatusLabelKey } from '../botTaskStatusLabel';
@@ -54,6 +54,7 @@ const h = vi.hoisted(() => ({
   runningSnapshot: new Map<string, Record<string, unknown>>(),
   prRefs: [] as SessionPrRef[],
   schedules: [] as Schedule[],
+  autoRunsFor: (): undefined => undefined,
   mainViewMode: vi.fn((): { mode: 'text' | 'list' } => ({ mode: 'list' })),
   showPrInfo: false,
   showProjectName: false,
@@ -81,6 +82,7 @@ vi.mock('@/features/scheduler/lib/scheduleSessionBinding', async (importOriginal
   useActiveFollowUpSessions: (sessions: readonly Session[]) =>
     new Set(sessions.filter(session => h.followedIds.has(session.id))),
 }));
+vi.mock('@/features/scheduler/lib/inboxAutoRuns', () => ({ useInboxAutoRuns: () => h.autoRunsFor }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({
   useSidebarMainViewMode: h.mainViewMode,
 }));
@@ -364,6 +366,26 @@ describe('classifyBotWorkspaceTasks', () => {
     expect(fresh.inbox[0]?.unreadDone).toBe(true);
     expect(fresh.archived).toHaveLength(1);
     expect(classify(false).inbox[0]?.unreadDone).toBe(false);
+  });
+
+  it('keeps a finished task in Working until its next automatic run is overdue, but not a failed one', () => {
+    const delivered = Date.parse('2026-12-06T09:20:00Z');
+    const at = new Date(delivered).toISOString();
+    const tasks = ['held', 'failed'].map(id =>
+      makeSession({ id, title: id, workingDir: '/repo/cindy', userSendAt: at, lastActivityAt: at, updatedAt: at }));
+    const classify = (nowMs: number) => classifyBotWorkspaceTasks(
+      tasks, new Set(), new Map([['held', 'done'], ['failed', 'error']]), new Map(), () => null, undefined, Infinity,
+      { getAutoRuns: () => [{ nextFireAt: delivered + 300_000 }] }, { nowMs },
+    );
+    const ids = (rows: ReadonlyArray<{ session: Session }>) => rows.map(({ session }) => session.id).sort();
+    const early = classify(delivered);
+    expect(ids(early.working)).toEqual(['held']);
+    expect(ids(early.inbox)).toEqual(['failed']);
+    expect(early.unreadDoneCount).toBe(0);
+    const overdue = classify(delivered + 360_000);
+    expect(ids(overdue.working)).toEqual([]);
+    expect(ids(overdue.inbox)).toEqual(['failed', 'held']);
+    expect(overdue.unreadDoneCount).toBe(1);
   });
 
   it('groups tasks across CC / Codex / Pi into native Inbox buckets (inbox, working, snoozed, archived)', () => {
@@ -2500,7 +2522,7 @@ it('returns a snoozed task to the inbox when its snooze ends without any other c
   try {
     const task = makeSession({ id: 't-wake', title: 'Wake later', agentKind: 'cc', snoozedUntil: '2026-12-06T10:05:00Z', snoozedAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T09:00:00Z' });
     const sessions = [task];
-    const { result } = renderHook(() => useTaskSnoozeClock(sessions));
+    const { result } = renderHook(() => useTaskInboxClock(sessions));
     const bucketAt = (nowMs: number) => {
       const summary = classifyBotWorkspaceTasks(sessions, new Set(), new Map([['t-wake', 'done']]), new Map(), () => null, undefined, undefined, undefined, { nowMs });
       return [...summary.inbox.map(() => 'inbox'), ...summary.working.map(() => 'working'), ...summary.snoozed.map(() => 'snoozed')];
@@ -2519,7 +2541,7 @@ it('rechecks snooze deadlines when the window regains focus after sleep', () => 
   vi.useFakeTimers({ now: Date.parse('2026-12-06T10:00:00Z') });
   try {
     const sessions = [makeSession({ id: 't-sleep', title: 'Wake after sleep', agentKind: 'cc', snoozedUntil: '2026-12-06T10:05:00Z', snoozedAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T09:00:00Z' })];
-    const { result } = renderHook(() => useTaskSnoozeClock(sessions));
+    const { result } = renderHook(() => useTaskInboxClock(sessions));
     vi.setSystemTime(Date.parse('2026-12-06T11:00:00Z'));
     act(() => { window.dispatchEvent(new Event('focus')); });
     expect(result.current).toBe(Date.parse('2026-12-06T11:00:00Z'));

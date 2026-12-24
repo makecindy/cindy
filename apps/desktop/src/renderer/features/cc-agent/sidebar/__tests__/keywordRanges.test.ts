@@ -106,6 +106,16 @@ describe('keywordRanges', () => {
     expect(
       keywordRanges(greekText, '"ΟΣ login error"').map((r) => greekText.slice(r.start, r.end)),
     ).toEqual(['ΟΣ login error']);
+    const greekFinalSigma = 'İ prefix ΟΣΑ and οδος suffix';
+    expect(
+      keywordRanges(greekFinalSigma, 'ΟΣ').map((r) => greekFinalSigma.slice(r.start, r.end)),
+    ).toEqual(['ΟΣ', 'ος']);
+    expect(
+      keywordRanges(greekFinalSigma, 'ΟΔΟΣ').map((r) => greekFinalSigma.slice(r.start, r.end)),
+    ).toEqual(['οδος']);
+    expect(
+      keywordRanges('prefix ΟΔΟΣ suffix', 'οδοσ').map((r) => 'prefix ΟΔΟΣ suffix'.slice(r.start, r.end)),
+    ).toEqual(['ΟΔΟΣ']);
 
     const matchAllText = 'Build step then Directory.Build.targets';
     expect(
