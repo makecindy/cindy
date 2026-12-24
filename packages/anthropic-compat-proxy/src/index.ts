@@ -1,7 +1,7 @@
 export { createAnthropicCompatProxy } from './server.js';
 export { createMissingReasoningItemRecoveryRule } from './missing-reasoning-recovery.js';
 export { recoverInlineAttachments, recoverOversizedMessage } from './oversized-attachments.js';
-export type { OversizedBody, RecoveredAttachment, AttachmentKeeper } from './oversized-attachments.js';
+export type { OversizedBody, RecoveredAttachment, AttachmentKeeper, RecoverableBodyDiagnostics } from './oversized-attachments.js';
 export type { OversizedRequestRecovery } from './types.js';
 export {
   controlRequestSize,
@@ -13,6 +13,7 @@ export {
   requestSizeModelFamily,
   summarizeInlineRequestImages,
   hashImageBytes,
+  readRequestSizeControlDiagnostics,
   routeInfoFor,
   DEFAULT_QUICK_PATH_BYTES,
   DEFAULT_REQUEST_SIZE_TARGET,
@@ -27,6 +28,9 @@ export type {
   PreparedImage,
   RequestSizePolicy,
   RequestSizeBudget,
+  RequestSizeControlDiagnostics,
+  RequestSizeControlObserver,
+  RequestSizeControlStage,
   RequestSizeResult,
   WireFormat,
 } from './request-size-control.js';

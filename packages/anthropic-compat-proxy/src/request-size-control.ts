@@ -61,6 +61,21 @@ export interface RequestSizePolicy {
   parsedBody?: unknown;
 }
 
+export type RequestSizeControlStage = 'media_scan' | 'rewrite' | 'serialize' | 'json_parse' | 'output_too_large';
+
+export interface RequestSizeControlDiagnostics {
+  originalBytes: number;
+  stage: RequestSizeControlStage | null;
+  firstFailureStage: RequestSizeControlStage | null;
+  rawJsonParseable: boolean | null;
+  processedBytes: number | null;
+  processedSha256: string | null;
+  imageCount?: number;
+  removedImages?: number;
+}
+
+export type RequestSizeControlObserver = (diagnostics: RequestSizeControlDiagnostics) => void;
+
 export interface RequestSizeResult {
   parsedBody?: unknown;
   body: Buffer;
@@ -70,6 +85,24 @@ export interface RequestSizeResult {
   removedImages: number;
   imageCount: number;
   reason: string;
+  diagnostics?: RequestSizeControlDiagnostics;
+}
+
+export function readRequestSizeControlDiagnostics(error: unknown): RequestSizeControlDiagnostics | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const value = (error as { requestSizeDiagnostics?: unknown }).requestSizeDiagnostics;
+  return value && typeof value === 'object' ? value as RequestSizeControlDiagnostics : undefined;
+}
+
+function attachRequestSizeControlDiagnostics(error: unknown, diagnostics: RequestSizeControlDiagnostics): void {
+  if (!error || typeof error !== 'object') return;
+  try {
+    Object.defineProperty(error, 'requestSizeDiagnostics', {
+      value: { ...diagnostics },
+      enumerable: false,
+      configurable: true,
+    });
+  } catch { }
 }
 
 const MiB = 1024 * 1024;
@@ -1030,7 +1063,13 @@ export async function withParsedBodyHint<T>(body: Buffer, parsed: unknown, run: 
 
 const INVALID_BASE64_CANDIDATE = Symbol('INVALID_BASE64_CANDIDATE');
 
-export async function controlRequestSize(body: Buffer, format: WireFormat, policy: RequestSizePolicy = {}, preserve: (bytes: Buffer, mimeType: string, occurrence: number) => Promise<string>): Promise<RequestSizeResult | null> {
+export async function controlRequestSize(
+  body: Buffer,
+  format: WireFormat,
+  policy: RequestSizePolicy = {},
+  preserve: (bytes: Buffer, mimeType: string, occurrence: number) => Promise<string>,
+  observer?: RequestSizeControlObserver,
+): Promise<RequestSizeResult | null> {
   const disableRemoval = policy.allowRemoval === false;
   const trigger = disableRemoval ? Number.MAX_SAFE_INTEGER : policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER;
   const target = disableRemoval ? Number.MAX_SAFE_INTEGER : policy.targetBytes ?? DEFAULT_REQUEST_SIZE_TARGET;
@@ -1039,9 +1078,42 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
   const quickLimit = Math.min(trigger, DEFAULT_QUICK_PATH_BYTES);
   if (body.length <= quickLimit && !hasRequestMediaMarkers(body, false)) return null;
 
-  const scanned = new BufferJsonMediaScanner(body).scan([format]).get(format)!;
+  const diagnostics: RequestSizeControlDiagnostics = {
+    originalBytes: body.length,
+    stage: null,
+    firstFailureStage: null,
+    rawJsonParseable: null,
+    processedBytes: null,
+    processedSha256: null,
+  };
+  const report = (patch: Partial<RequestSizeControlDiagnostics>): void => {
+    Object.assign(diagnostics, patch);
+    observer?.({ ...diagnostics });
+  };
+  const fail = (error: unknown, failureStage: RequestSizeControlStage, patch: Partial<RequestSizeControlDiagnostics> = {}): never => {
+    report({
+      stage: failureStage,
+      firstFailureStage: diagnostics.firstFailureStage ?? failureStage,
+      ...patch,
+    });
+    attachRequestSizeControlDiagnostics(error, diagnostics);
+    throw error;
+  };
+  report({ stage: 'media_scan' });
+  let scanned: ScannedFormatResult;
+  try {
+    scanned = new BufferJsonMediaScanner(body).scan([format]).get(format)!;
+  } catch (error) {
+    return fail(error, 'media_scan', { rawJsonParseable: false });
+  }
+  report({ rawJsonParseable: true });
   const rawCandidates = scanned.candidates;
-  if (body.length > trigger && rawCandidates.length === 0) throw new Error('REQUEST_TEXT_TOO_LARGE');
+  if (body.length > trigger && rawCandidates.length === 0) {
+    return fail(new Error('REQUEST_TEXT_TOO_LARGE'), 'output_too_large');
+  }
+  let currentStage: RequestSizeControlStage = 'rewrite';
+  try {
+  report({ stage: currentStage });
 
   const shouldYield = body.length >= YIELD_MIN_BODY_BYTES;
   let sliceStart = shouldYield ? performance.now() : 0;
@@ -1161,7 +1233,9 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
     prepared.set(index, next);
   }
 
-  if (body.length > trigger && occurrences.length === 0) throw new Error('REQUEST_TEXT_TOO_LARGE');
+  if (body.length > trigger && occurrences.length === 0) {
+    return fail(new Error('REQUEST_TEXT_TOO_LARGE'), 'output_too_large');
+  }
 
   const needParsedBlocks = policy.parsedBody !== undefined || parsedBodyHints.has(body);
   const rewrites = new Map<number, { start: number; end: number; bytes: Buffer; block: Record<string, unknown> }>();
@@ -1243,9 +1317,17 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
   }
   prefixBytes += body.length - prefixEnd;
   await compactPrefix(scanned.assistantCount);
-  if (prefixBytes > trigger) throw new Error('REQUEST_TEXT_TOO_LARGE');
-  if (rewrites.size === 0) return null;
+  if (prefixBytes > trigger) {
+    return fail(new Error('REQUEST_TEXT_TOO_LARGE'), 'output_too_large');
+  }
+  if (rewrites.size === 0) {
+    report({ processedBytes: null, processedSha256: null });
+    observer?.({ ...diagnostics, imageCount: prepared.size, removedImages });
+    return null;
+  }
 
+  currentStage = 'serialize';
+  report({ stage: currentStage });
   const replacements = [...rewrites.values()].sort((a, b) => a.start - b.start);
   const segments: Buffer[] = [];
   let cursor = 0;
@@ -1266,10 +1348,14 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
     totalBytes += tail.length;
   }
   if (totalBytes > trigger) {
-    throw new Error('REQUEST_TEXT_TOO_LARGE');
+    return fail(new Error('REQUEST_TEXT_TOO_LARGE'), 'output_too_large');
   }
   const result = Buffer.concat(segments, totalBytes);
+  const processedSha256 = observer ? createHash('sha256').update(result).digest('hex') : null;
+  report({ processedBytes: result.length, processedSha256 });
 
+  currentStage = 'json_parse';
+  report({ stage: currentStage });
   let parsedBody: unknown;
   const parsedSource = policy.parsedBody !== undefined ? policy.parsedBody : parsedBodyHints.get(body);
   if (parsedSource !== undefined) {
@@ -1280,9 +1366,24 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
     parsedBody = applyCowParsedBody(parsedSource, updates);
   }
   if (parsedBody === undefined) {
-    parsedBody = JSON.parse(result.toString('utf8'));
+    try {
+      parsedBody = JSON.parse(result.toString('utf8'));
+    } catch (error) {
+      return fail(error, 'json_parse');
+    }
   }
 
+  const finishedDiagnostics: RequestSizeControlDiagnostics = {
+    ...diagnostics,
+    stage: 'json_parse',
+    firstFailureStage: null,
+    rawJsonParseable: diagnostics.rawJsonParseable ?? true,
+    processedBytes: result.length,
+    processedSha256,
+    imageCount: prepared.size,
+    removedImages,
+  };
+  observer?.({ ...finishedDiagnostics });
   return {
     body: result,
     parsedBody,
@@ -1292,7 +1393,12 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
     removedImages,
     imageCount: prepared.size,
     reason: policy.reason ?? (removed.size ? 'budget' : 'preprocessed'),
+    diagnostics: finishedDiagnostics,
   };
+  } catch (error) {
+    if (readRequestSizeControlDiagnostics(error)) throw error;
+    return fail(error, currentStage);
+  }
 }
 
 export function routeInfoFor(model: string, endpoint?: string): ImageRouteInfo {

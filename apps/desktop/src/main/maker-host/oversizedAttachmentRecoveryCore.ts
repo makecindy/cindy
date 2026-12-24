@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
-import { requestSizeBudgetAfterRejection, requestSizeModelFamily, countInlineRequestImages, hasRequestMediaMarkers, DEFAULT_REQUEST_SIZE_TRIGGER, controlRequestSize, recoverInlineAttachments, type ImageRouteInfo, type InlineImagePreprocessor, type OversizedRequestRecovery, type RequestSizeController } from '@cindy/anthropic-compat-proxy';
+import { requestSizeBudgetAfterRejection, requestSizeModelFamily, countInlineRequestImages, hasRequestMediaMarkers, DEFAULT_REQUEST_SIZE_TRIGGER, controlRequestSize, readRequestSizeControlDiagnostics, recoverInlineAttachments, type ImageRouteInfo, type InlineImagePreprocessor, type OversizedRequestRecovery, type RequestSizeController, type RequestSizeControlDiagnostics, type RequestSizeControlObserver } from '@cindy/anthropic-compat-proxy';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions, mediaRefs } from '../localDb/schema.js';
 import { addRef, removeRefById } from '../cindy-media/ledger.js';
@@ -207,6 +207,8 @@ function createRequestSizeController(
       return result?.body ?? null;
     },
     control: async (body, format, policy) => {
+      let controlDiagnostics: RequestSizeControlDiagnostics | undefined;
+      const observer: RequestSizeControlObserver = value => { controlDiagnostics = value; };
       const overBudget = body.length > (policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER)
         && policy.allowRemoval !== false && controller.enabled?.() !== false;
       if (!hasRequestMediaMarkers(body, format === 'responses' && overBudget)) {
@@ -222,19 +224,41 @@ function createRequestSizeController(
         },
         tighten: preprocessor.tighten?.bind(preprocessor),
       };
-      const skipped = (reason: string, error?: unknown) => log.info('request size control skipped', {
-        reqId: policy.context?.reqId,
-        reason,
-        originalBytes: body.length,
-        imageCount: error === undefined ? imageCount : countInlineRequestImages(body, format),
-        ...(error === undefined ? {} : { errorType: error instanceof TypeError ? 'TypeError'
-          : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
-          : error instanceof Error ? 'Error' : typeof error }),
-      });
+      const skipped = (reason: string, error?: unknown) => {
+        if (error === undefined) {
+          log.info('request size control skipped', {
+            reqId: policy.context?.reqId,
+            reason,
+            originalBytes: body.length,
+            imageCount,
+          });
+          return;
+        }
+        const control = readRequestSizeControlDiagnostics(error) ?? controlDiagnostics;
+        const firstFailureStage = control?.firstFailureStage ?? 'rewrite';
+        const stage = firstFailureStage;
+        const processedBytes = control?.processedBytes ?? null;
+        log.info('request size control skipped', {
+          reqId: policy.context?.reqId,
+          reason,
+          originalBytes: body.length,
+          originalSha256: createHash('sha256').update(body).digest('hex'),
+          imageCount: countInlineRequestImages(body, format),
+          errorType: error instanceof TypeError ? 'TypeError'
+            : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
+            : error instanceof Error ? 'Error' : typeof error,
+          stage,
+          firstFailureStage,
+          rawJsonParseable: control?.rawJsonParseable ?? false,
+          processedBytes,
+          processedSha256: control?.processedSha256 ?? null,
+          bytes: processedBytes,
+        });
+      };
       const compressOnly = async (reason: string) => {
         const result = await controlRequestSize(body, format,
           { ...policy, preprocessor: countingPreprocessor, allowRemoval: false },
-          async () => { throw new Error('Image preservation unavailable'); });
+          async () => { throw new Error('Image preservation unavailable'); }, observer);
         skipped(reason);
         return result;
       };
@@ -242,7 +266,7 @@ function createRequestSizeController(
         const hostedId = resolveSession(policy.context?.headers ?? {});
         const hosted = hostedId ? hostedAttachmentPreservation(hostedId) : undefined;
         if (hosted) return await hosted(policy.signal, preserve => controlRequestSize(
-          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve,
+          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve, observer,
         ));
         const snapshot = getCurrentDbClientSnapshot();
         if (!snapshot) return await compressOnly('no-db');
@@ -262,7 +286,7 @@ function createRequestSizeController(
           }
         };
         return await attachmentPreservation(sessionId, assertCurrent)(policy.signal, preserve => controlRequestSize(
-          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve,
+          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve, observer,
         ));
       } catch (error) {
         if (error instanceof Error && error.message === 'REQUEST_TEXT_TOO_LARGE') throw error;
