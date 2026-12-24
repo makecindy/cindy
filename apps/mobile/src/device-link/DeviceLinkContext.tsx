@@ -77,6 +77,7 @@ import {
   FILE_BROWSER_EVENT_CHANNEL,
   isBestEffortTeardownInvoke,
   isLatestHistoryRead,
+  isMakerSessionListRead,
   PLUGIN_COLLECTION,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   PR_REFS_CHANGED_CHANNEL,
@@ -3019,6 +3020,14 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const preSend = () => {
       reconnect?.assertCurrent();
       if (opts?.cancelWhileQueued?.aborted) throw opts.cancelWhileQueued.reason;
+      if (
+        backgroundReleaseInFlightRef.current && backgroundHoldsRef.current === 0
+        && (channel === 'local-db:sessions:list' || isMakerSessionListRead(channel))
+        && !isScopedPeer(deviceId)
+        && getEffectiveAppState() === 'background'
+      ) {
+        throw new DeviceLinkError('NOT_CONNECTED', 'List refresh paused in background');
+      }
       if (presenceAvailableByDeviceRef.current.get(deviceId) === false) {
         const disabled = presenceUnavailableVerdictsRef.current.get(deviceId)?.kind === 'disabled';
         throw new DeviceLinkError(disabled ? 'REMOTE_DISABLED' : 'DEVICE_OFFLINE', 'remote device is unavailable');

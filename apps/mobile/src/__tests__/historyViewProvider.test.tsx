@@ -2651,6 +2651,53 @@ describe('Provider shared-task relay compatibility', () => {
 });
 
 describe('Provider network recovery priority', () => {
+  it('checks again at dispatch when the app backgrounds while a list read waits', async () => {
+    const client = transport.clients[0]!;
+    const write = vi.fn();
+    let dispatch!: () => void;
+    client.invoke.mockImplementationOnce((_device, _payload, _timeout, options) => new Promise((resolve, reject) => {
+      dispatch = () => {
+        try {
+          options?.preSend?.();
+          write();
+          resolve({ ok: true, result: [] });
+        } catch (error) { reject(error); }
+      };
+    }));
+    const pending = context.invoke('host', 'maker:list-active', []);
+    await act(async () => {});
+    await act(async () => { networkEvents.state = 'background'; networkEvents.app('background'); });
+    dispatch();
+    await expect(pending).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicitly held background connection usable until the caller releases it', async () => {
+    const release = context.holdBackgroundConnection!();
+    try {
+      await act(async () => { networkEvents.state = 'background'; networkEvents.app('background'); });
+      await expect(context.invoke('host', 'maker:list-active', [])).resolves.toBe('history page');
+    } finally { release(); }
+    await expect(context.invoke('host', 'maker:list-active', [])).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+  });
+
+  it('prevents stale list requests after backgrounding but permits cleanup and foreground refresh', async () => {
+    const client = transport.clients[0]!;
+    await act(async () => { networkEvents.state = 'background'; networkEvents.app('background'); });
+    const calls = ['maker:list-active', 'maker:side-chat:list:v1', 'local-db:sessions:list'];
+    for (const name of calls) {
+      const notSent = vi.fn();
+      await expect(context.invoke('host', name, [], { onNotSent: notSent })).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(notSent).toHaveBeenCalledTimes(1);
+    }
+    await context.invoke('host', 'device-link:unsubscribe', []);
+    await context.invoke('host', 'maker:send', ['session', 'message']);
+    expect(client.invoke.mock.calls.map(([, p]) => p.channel)).toEqual(['device-link:unsubscribe', 'maker:send']);
+    await act(async () => { networkEvents.state = 'active'; networkEvents.app('active'); });
+    for (const name of calls) await context.invoke('host', name, []);
+    expect(client.invoke.mock.calls.map(([, p]) => p.channel)).toEqual(expect.arrayContaining(calls));
+  });
+
   it('holds background reads until the focused screen commits, logging only summary fields and the app version', async () => {
     vi.useFakeTimers();
     const release = focusRecoverySession('host', 'visible');
