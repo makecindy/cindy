@@ -1395,22 +1395,85 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     expect(auth.loginState?.step).toBe('sso-verification');
   });
 
-  it('restores the browser wait after a cold launch without an initial URL', async () => {
-    await act(async () => { await auth.cancelAddAccount(); });
-    const pending = JSON.stringify({ state: 'fixture-cold-state', codeVerifier: 'fixture-verifier',
-      deviceId: 'fixture-device', realm: 'cn', label: 'Fixture SSO', createdAt: Date.now() });
-    native.storage.set(pendingKey, pending);
-    await act(async () => root.unmount());
-    root = createRoot(document.createElement('div'));
+  it.each(['sso', 'social'] as const)('offers login after an Android launcher cold start with unfinished %s', async kind => {
+    native.open.mockImplementationOnce(() => new Promise(() => {}));
+    await act(async () => {
+      void auth.dispatchLoginAction(kind === 'sso'
+        ? { type: 'discover-sso-org', org: 'example.invalid' }
+        : { type: 'start-social-browser', provider: 'wechat', label: 'WeChat' });
+    });
+    expect(auth.loginState?.step).toBe('browser-redirect');
+    const pending = native.storage.get(pendingKey);
+    await restartProvider();
+    native.providers.mockClear();
+    await mountLoginScreen('initial');
+    expect(auth.loginState?.step).toBe('identifier');
+    expect(auth.isBusy).toBe(false);
+    expect(auth.authError).toBeNull();
+    expect(native.open).toHaveBeenCalledTimes(1);
+    expect(native.exchange).not.toHaveBeenCalled();
+    expect(native.storage.get(pendingKey)).toBe(pending);
+    await mountLoginScreen('remounted');
+    expect(native.providers).toHaveBeenCalledTimes(1);
+    await emitLink(callbackUrl());
+    expect(native.exchange).toHaveBeenCalledExactlyOnceWith('fixture-code', 'fixture-verifier');
+    expect(auth.loginState?.step).toBe('sso-verification');
+  });
+
+  it('preserves the iOS cold browser wait and delayed callback', async () => {
+    native.platform = 'ios';
+    native.storage.set(pendingKey, JSON.stringify({
+      state: 'fixture-cold-state', codeVerifier: 'fixture-verifier', deviceId: 'fixture-device',
+      realm: 'cn', label: 'Fixture SSO', createdAt: Date.now(),
+    }));
+    await restartProvider();
     native.providers.mockClear();
     await mountLoginScreen('initial');
     expect(auth.loginState).toEqual({ step: 'browser-redirect', label: 'Fixture SSO' });
-    expect(auth.isBusy).toBe(false);
-    expect(native.storage.get(pendingKey)).toBe(pending);
-    await mountLoginScreen('remounted');
     expect(native.providers).not.toHaveBeenCalled();
     await emitLink(callbackUrl());
     expect(auth.loginState?.step).toBe('sso-verification');
+  });
+
+  it('rejects the interrupted Android callback once the user retries SSO discovery', async () => {
+    await start();
+    const oldUrl = callbackUrl();
+    await restartProvider();
+    await mountLoginScreen('cold-start');
+    let finishDiscovery!: () => void;
+    const discovery = await native.discoverOrganization.mock.results[0].value;
+    native.discoverOrganization.mockImplementationOnce(() => new Promise(resolve => {
+      finishDiscovery = () => resolve(discovery);
+    }));
+    let retry!: Promise<boolean>;
+    await act(async () => {
+      retry = auth.dispatchLoginAction({ type: 'discover-sso-org', org: 'example.invalid' });
+    });
+    expect(native.discoverOrganization).toHaveBeenCalledTimes(2);
+    await emitLink(oldUrl);
+    expect(native.exchange).not.toHaveBeenCalled();
+    await act(async () => { finishDiscovery(); expect(await retry).toBe(true); });
+    expect(auth.loginState?.step).toBe('browser-redirect');
+    expect(native.open).toHaveBeenCalledTimes(2);
+    await emitLink(oldUrl);
+    expect(native.exchange).not.toHaveBeenCalled();
+    await emitLink(callbackUrl());
+    expect(auth.loginState?.step).toBe('sso-verification');
+  });
+
+  it('allows the Android callback continuation after cold start even if OAuth cleanup fails', async () => {
+    await start();
+    const url = callbackUrl();
+    await restartProvider();
+    await mountLoginScreen('cold-start');
+    native.writeSecure.mockRejectedValue(new Error('fixture storage unavailable'));
+    native.deleteSecure.mockRejectedValue(new Error('fixture storage unavailable'));
+    await emitLink(url);
+    expect(auth.loginState?.step).toBe('sso-verification');
+    await act(async () => {
+      expect(await auth.dispatchLoginAction({ type: 'request-sso-verification-code' })).toBe(true);
+    });
+    expect(native.requestVerification).toHaveBeenCalledExactlyOnceWith('fixture-ticket');
   });
 
   it.each(['email', 'phone'] as const)('cancels a restored OAuth attempt before starting %s login', async kind => {
@@ -1419,7 +1482,7 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     await act(async () => root.unmount());
     root = createRoot(document.createElement('div'));
     await mountLoginScreen('cold-start');
-    expect(auth.loginState?.step).toBe('browser-redirect');
+    expect(auth.loginState?.step).toBe('identifier');
     let complete!: (value: typeof verifiedOutcome) => void;
     native.exchange.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
     await emitLink(url);
@@ -1512,15 +1575,14 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
   );
 
   it('keeps a cold getInitialURL callback alive when the login screen mounts during exchange', async () => {
-    await act(async () => root.unmount());
-    native.storage.set(pendingKey, JSON.stringify({ state: 'fixture-cold-state', codeVerifier: 'fixture-verifier',
-      deviceId: 'fixture-device', realm: 'cn', label: 'Fixture SSO', createdAt: Date.now() }));
+    await start();
     native.initialUrl.mockResolvedValue(callbackUrl());
+    await act(async () => root.unmount());
     let complete!: (value: typeof verifiedOutcome) => void;
     native.exchange.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
     root = createRoot(document.createElement('div'));
     await mountLoginScreen('cold-start');
-    expect(native.exchange).toHaveBeenCalledTimes(1);
+    expect(native.exchange).toHaveBeenCalledExactlyOnceWith('fixture-code', 'fixture-verifier');
     expect(native.storage.has(pendingKey)).toBe(true);
     await act(async () => { complete(verifiedOutcome); });
     expect(auth.loginState?.step).toBe('sso-verification');
