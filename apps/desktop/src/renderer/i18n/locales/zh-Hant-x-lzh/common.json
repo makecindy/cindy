@@ -7034,6 +7034,7 @@
           "noAuthDb": "未得可複製之瀏覽器登入資料。請先於日常瀏覽器登入，或關閉「用我之瀏覽器登入態」後於 Agent 專用瀏覽器中登入。",
           "copyFailed": "無法複製瀏覽器登入態。請完全結束日常瀏覽器後再試，或關閉「用我之瀏覽器登入態」。",
           "headlessForbidden": "Agent 專用瀏覽器以無介面模式執行時，不能用君之瀏覽器登入狀態。",
+          "statusUnavailable": "瀏覽之服務有故，請再試。",
           "stopFailed": "請盡闔 Agent 專用之瀏覽器，而後再試。",
           "appBoundEncryptionUnsupported": "Windows 已以應用程式繫結加密護此等瀏覽器登入狀態，Cindy 無法複製。請關閉「用我之瀏覽器登入態」，開 Agent 專用瀏覽器並於其中登入一次。"
         },
