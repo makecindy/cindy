@@ -1,7 +1,10 @@
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import * as React from 'react';
+import { createRoot } from 'react-dom/client';
+import { createRemoteSyncCoordinator, useRemoteSyncTask } from '@/device-link/remoteSyncTask';
 import { describe, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readHomeSessionList } from '@/session/homeDeviceSync';
@@ -20,6 +23,14 @@ const detailSource = ts.createSourceFile('detail.tsx', readFileSync(
   resolve(process.cwd(), 'app/devices/[deviceId].tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let syncCode = '';
+const detail = detailSource.statements.find((node): node is ts.FunctionDeclaration =>
+  ts.isFunctionDeclaration(node) && node.name?.text === 'DeviceDetailScreenContent');
+const detailBody = detail?.body?.statements ?? [];
+const declarations = (names: string[]) => detailBody.filter(node => ts.isVariableStatement(node)
+  && node.declarationList.declarations.some(item => names.includes(item.name.getText(detailSource))));
+const effect = (text: string) => detailBody.find(node => ts.isExpressionStatement(node)
+  && node.getText(detailSource).startsWith('useEffect(') && node.getText(detailSource).includes(text));
+
 const presentation = new Map<string, string>();
 const pendingPlaceholders: string[] = [];
 function compileExpression(expression: ts.Expression) {
@@ -85,10 +96,12 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
   const published: unknown[][] = [];
   let syncedScope: unknown = null;
   let loading = false;
+  let loadingRequest: object | null = null;
   let error: unknown = null;
   const compile = (listQueryScope: typeof firstScope) => {
     const bindings = {
       deviceId: 'mac', deviceName: 'Mac', listQueryScope, listQueryScopeRef,
+      getListConnectionEpoch: () => 1,
       getMobileAuthOwner, isMobileAuthOwnerCurrent, readHomeSessionList, readTeammateTasks,
       requestedListFilter: listQueryScope.filter, automationScopeKey: null, includeScheduleHistory: false, statusFilter: listQueryScope.filter,
       remoteListStatusFilter: (filter: string) => filter,
@@ -109,6 +122,10 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
       setScheduleIndex: () => undefined, setLastSyncedAt: () => undefined,
       setSyncedListQueryScope: (value: unknown) => { syncedScope = value; },
       setLoading: (value: boolean) => { loading = value; },
+      setListLoadingRequest: (next: object | ((current: object | null) => object | null)) => {
+        loadingRequest = typeof next === 'function' ? next(loadingRequest) : next;
+        loading = loadingRequest !== null;
+      },
       setError: (value: unknown) => { error = value; }, formatRemoteError: String,
     };
     return new Function(...Object.keys(bindings), `${syncCode}\nreturn sync;`)(...Object.values(bindings)) as () => Promise<void>;
@@ -229,4 +246,110 @@ describe('shouldSuppressRemoteListEmptyState', () => {
     expect(shouldSuppressRemoteListEmptyState({ itemCount: 3, hasSyncedThisOpen: false })).toBe(false);
     expect(shouldSuppressRemoteListEmptyState({ itemCount: 3, hasSyncedThisOpen: true })).toBe(false);
   });
+});
+
+it.each([
+  ['before', 'resolve', 'list'],
+  ['after', 'reject', 'list'],
+  ['before', 'resolve', 'companion batch'],
+  ['unavailable', 'reject', 'list'],
+] as const)('recovers the device list (%s React commit, old read %s, %s)', async (order, outcome, inFlight) => {
+  const scope = declarations([
+    'listQueryScope', 'listQueryScopeRef', 'listConnectionEpochRef', 'getListConnectionEpoch', '[syncedListQueryScope, setSyncedListQueryScope]',
+    '[loading, setLoading]', '[listLoadingRequest, setListLoadingRequest]', 'loading', '[error, setError]',
+  ]);
+  const scopeCommit = detailBody.find(node => ts.isExpressionStatement(node) && node.getText(detailSource).startsWith('useLayoutEffect(')
+    && node.getText(detailSource).includes('listQueryScopeRef'));
+  const setup = declarations(['syncSessions'])[0];
+  const reseed = effect('registerReseedHandler');
+  const initial = effect('[loadSessions, listQueryScope]');
+  if (!scopeCommit || !setup || !reseed || !initial) throw new Error('Missing production device list entry');
+  const runner = detailSource.text.slice(setup.getStart(detailSource), reseed.getStart(detailSource));
+  const source = ts.transpileModule(`return function DeviceScope({ connectionEpoch }) {
+    ${scope.map(node => node.getText(detailSource)).join('\n')}
+    ${scopeCommit.getText(detailSource)}
+    ${runner}
+    ${reseed.getText(detailSource)}
+    ${initial.getText(detailSource)}
+    return React.createElement('output', null, error ?? (loading ? 'pending' : 'ready'));
+  };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  let liveEpoch = 1;
+  let resolveOldRead!: (value: unknown[]) => void, rejectOldRead!: (error: Error) => void;
+  const oldRead = new Promise<unknown[]>((yes, no) => { resolveOldRead = yes; rejectOldRead = no; });
+  const projectRow = { id: 'recovered-task', title: 'Recovered', source: 'cc', status: 'active' };
+  const teammate = { id: 'companion-task', title: 'Fresh companion', source: 'bot', status: 'active', companion: { id: 'bot', role: 'routine' } };
+  let batchCalls = 0;
+  const invoke = vi.fn((_device: string, channel: string) => {
+    if (channel === 'local-db:sessions:list') {
+      return inFlight === 'list' && liveEpoch === 1 ? oldRead : Promise.resolve([projectRow]);
+    }
+    if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [teammate] });
+    if (channel === 'local-db:sessions:get-many') return ++batchCalls === 1 ? oldRead : Promise.resolve([teammate]);
+    return Promise.resolve({ collectionId: 'teammates', items: [] });
+  });
+  const listCalls = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:list').length;
+  const registered = new Map<string, () => void>();
+  const setDeviceSessions = vi.fn();
+  const ret = vi.fn();
+  const bindings = {
+    React, useState: React.useState, useEffect: React.useEffect, useMemo: React.useMemo,
+    useLayoutEffect: React.useLayoutEffect, useRef: React.useRef, useCallback: React.useCallback,
+    useRemoteSyncTask, createRemoteSyncCoordinator, getMobileAuthOwner, isMobileAuthOwnerCurrent,
+    getConnectionEpoch: () => liveEpoch,
+    deviceId: 'fixture-device', deviceName: 'Fixture', includeScheduleHistory: false, requestedListFilter: 'active',
+    canLoadScheduleIndex: () => false, getSubscriptionIdentity: () => 1, subscribe: async () => undefined,
+    unsubscribe: async () => undefined, invoke, maker: {}, LIST_LIMIT: 200,
+    remoteSessionStore: {
+      getHomeSessions: () => [], captureDeviceSessionListMutationEpoch: () => 0,
+      isDeviceSessionListMutationEpochCurrent: () => true, requestReseed: ret, setDeviceSessions,
+      registerReseedHandler: (id: string, run: () => void) => {
+        registered.set(id, run);
+        return () => registered.delete(id);
+      },
+    },
+    withTransientRemoteRetry: (read: () => Promise<unknown>) => read(),
+    readHomeSessionList,
+    readTeammateTasks: inFlight === 'companion batch' ? readTeammateTasks : async ({ sessions }: { sessions: unknown[] }) => sessions,
+    remoteScheduleEventStore: { clearDeviceMirrorInvalidation: () => undefined },
+    invalidateOfflineScheduleIndexFailureFor: () => undefined, loadSharedSessionScheduleIndex: async () => new Map(),
+    isCurrentSessionScheduleIndex: () => false, setScheduleIndex: () => undefined, setLastSyncedAt: () => undefined,
+    formatRemoteError: (error: Error) => error.message,
+  };
+  const DeviceScope = new Function(...Object.keys(bindings), source)(...Object.values(bindings)) as React.ComponentType<{ connectionEpoch: number }>;
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div'), root = createRoot(host);
+  try {
+    await React.act(async () => root.render(React.createElement(DeviceScope, { connectionEpoch: 1 })));
+    expect(listCalls()).toBe(1);
+    if (inFlight === 'companion batch') expect(batchCalls).toBe(1);
+    expect(host.textContent).toBe('pending');
+    liveEpoch = 2;
+    const updateReact = () => root.render(React.createElement(DeviceScope, { connectionEpoch: 2 }));
+    if (order !== 'before') await React.act(async () => updateReact());
+    expect(listCalls()).toBe(1);
+    if (order === 'unavailable') {
+      expect(host.textContent).toBe('ready');
+    } else {
+      await React.act(async () => registered.get('fixture-device')?.());
+      expect(listCalls()).toBe(2);
+      if (order === 'before') await React.act(async () => updateReact());
+      expect(listCalls()).toBe(2);
+      if (inFlight === 'companion batch') expect(batchCalls).toBe(2);
+      expect(setDeviceSessions.mock.lastCall?.[2]).toEqual(inFlight === 'list' ? [projectRow] : [
+        { ...projectRow, taskTeammate: null }, { ...teammate, taskTeammate: null },
+      ]);
+      expect(host.textContent).toBe('ready');
+    }
+    const commitsBeforeOldRead = setDeviceSessions.mock.calls.length;
+    await React.act(async () => {
+      if (outcome === 'resolve') resolveOldRead([{ ...teammate, title: 'Obsolete companion' }]);
+      else rejectOldRead(new Error('stale failed read'));
+    });
+    expect(host.textContent).toBe('ready');
+    expect(setDeviceSessions).toHaveBeenCalledTimes(commitsBeforeOldRead);
+  } finally {
+    await React.act(async () => root.unmount());
+    rejectOldRead(new Error('fixture cleanup'));
+    await Promise.resolve();
+  }
 });

@@ -42,7 +42,7 @@ import { buildMainWindowLayout } from '@/components/mainWindowLayout';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
-import { useRemoteSyncTask } from '@/device-link/remoteSyncTask';
+import { createRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import { useDeviceSessionListVersionSync } from '@/session/useDeviceSessionListVersionSync';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { resolveMobileProjectRouteTitle } from '@/session/projectAliasPresentation';
@@ -183,7 +183,7 @@ function DeviceDetailScreenContent() {
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const { width: screenWidth } = useWindowDimensions();
-  const { connectionIssue, getPresenceAvailability, getSubscriptionIdentity, invoke, status, subscribe, unsubscribe } = useDeviceLink();
+  const { connectionEpoch, connectionIssue, getConnectionEpoch, getPresenceAvailability, getSubscriptionIdentity, invoke, status, subscribe, unsubscribe } = useDeviceLink();
   const localNetworkStatus = useLocalNetworkStatus();
   const maker = useMobileMakerTransport(deviceId);
   const scheduleEventSnapshot = useRemoteScheduleEventSnapshot(deviceId);
@@ -237,16 +237,21 @@ function DeviceDetailScreenContent() {
     [deviceId, requestedListFilter, includeScheduleHistory],
   );
   const listQueryScopeRef = useRef<typeof listQueryScope | null>(listQueryScope);
+  const listConnectionEpochRef = useRef(connectionEpoch);
   useLayoutEffect(() => {
     listQueryScopeRef.current = listQueryScope;
+    listConnectionEpochRef.current = connectionEpoch;
     return () => { listQueryScopeRef.current = null; };
-  }, [listQueryScope]);
+  }, [connectionEpoch, listQueryScope]);
+  const getListConnectionEpoch = useCallback(() => getConnectionEpoch?.(deviceId) ?? listConnectionEpochRef.current, [deviceId, getConnectionEpoch]);
   const [syncedListQueryScope, setSyncedListQueryScope] = useState<typeof listQueryScope | null>(null);
   const [searchOpen, setSearchOpen] = useState(() => readRouteString(params.search) === '1');
   const [searchFilterOpen, setSearchFilterOpen] = useState(false);
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
-  const [loading, setLoading] = useState(false);
+  const [listLoadingRequest, setListLoadingRequest] = useState<{ scope: typeof listQueryScope; epoch: number } | null>(null);
+  const loading = listLoadingRequest?.scope === listQueryScope
+    && listLoadingRequest.epoch === (getConnectionEpoch?.(deviceId) ?? connectionEpoch);
   const [error, setError] = useState<string | null>(null);
   useLayoutEffect(() => { setError(null); }, [listQueryScope]);
   const unresponsiveDevices = useUnresponsiveDevices();
@@ -342,13 +347,17 @@ function DeviceDetailScreenContent() {
   const syncSessions = useCallback(async () => {
     if (!deviceId) return;
     const owner = getMobileAuthOwner();
-    const isCurrentQuery = () => listQueryScopeRef.current === listQueryScope && isMobileAuthOwnerCurrent(owner);
+    const epochAtStart = getListConnectionEpoch();
+    const isCurrentQuery = () => listQueryScopeRef.current === listQueryScope
+      && getListConnectionEpoch() === epochAtStart && isMobileAuthOwnerCurrent(owner);
     if (!isCurrentQuery()) return;
-    setLoading(true);
+    const loadingRequest = { scope: listQueryScope, epoch: epochAtStart };
+    setListLoadingRequest(loadingRequest);
     setError(null);
     try {
       const mutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId);
       const { list, subscription } = await withTransientRemoteRetry(async () => {
+        if (!isCurrentQuery()) return { list: [], subscription: undefined };
         await subscribe(`device:${deviceId}`, deviceId, ['sessions']);
         const subscription = getSubscriptionIdentity?.(deviceId, ['sessions']);
         const isCurrentList = () => isCurrentQuery() && getSubscriptionIdentity?.(deviceId, ['sessions']) === subscription;
@@ -363,7 +372,7 @@ function DeviceDetailScreenContent() {
           return rows;
         });
         if (!isCurrentList()) return { list: [], subscription };
-        const list = await readTeammateTasks({ invoke, deviceId, deviceName, scope: JSON.stringify([owner, deviceId, listQueryScope]),
+        const list = await readTeammateTasks({ invoke, deviceId, deviceName, scope: JSON.stringify([owner, deviceId, listQueryScope, epochAtStart]),
           sessions, previous: remoteSessionStore.getHomeSessions(),
           status: requestedListFilter, limit: LIST_LIMIT, current: isCurrentList,
           publishInitial: rows => {
@@ -395,10 +404,23 @@ function DeviceDetailScreenContent() {
     } catch (err) {
       if (isCurrentQuery()) setError(formatRemoteError(err));
     } finally {
-      if (isCurrentQuery()) setLoading(false);
+      if (listQueryScopeRef.current === listQueryScope) {
+        setListLoadingRequest(current => current === loadingRequest ? null : current);
+      }
     }
-  }, [canLoadScheduleIndex, deviceId, deviceName, getSubscriptionIdentity, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
-  const loadSessions = useRemoteSyncTask(syncSessions);
+  }, [canLoadScheduleIndex, deviceId, deviceName, getListConnectionEpoch, getSubscriptionIdentity, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
+  const listSyncContext = useCallback(() => JSON.stringify([listQueryScope, getListConnectionEpoch()]), [getListConnectionEpoch, listQueryScope]);
+  const listSyncTargetRef = useRef({ syncSessions, listSyncContext });
+  const listSync = useMemo(() => createRemoteSyncCoordinator(() => listSyncTargetRef.current.syncSessions()), []);
+  useLayoutEffect(() => {
+    listSyncTargetRef.current = { syncSessions, listSyncContext };
+    listSync.setContext(listSyncContext());
+  }, [connectionEpoch, listSync, listSyncContext, syncSessions]);
+  useEffect(() => () => listSync.setContext('unmounted'), [listSync]);
+  const loadSessions = useCallback(() => {
+    listSync.setContext(listSyncTargetRef.current.listSyncContext());
+    return listSync.request({ reason: 'device-session-list' });
+  }, [listSync]);
 
   useEffect(() => {
     const unregisterReseed = remoteSessionStore.registerReseedHandler(deviceId, () => void loadSessions());
