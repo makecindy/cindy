@@ -611,6 +611,71 @@ test('an empty Claude quota read keeps the last quota only for the same plan wit
   assert.equal(f.state.usageCalls.length, 6);
 });
 
+test('a long-lived Claude token read without a plan is compared with the saved plan, so an empty quota read keeps the quota both ways and drops it for another plan', async t => {
+  const cases = [
+    ['both missing', undefined, undefined, 40],
+    ['explicit max, then missing', 'max', undefined, 40],
+    ['missing, then explicit max', undefined, 'max', 40],
+    ['explicit max both times', 'max', 'max', 40],
+    ['saved max, then explicit pro', undefined, 'pro', undefined],
+  ] as const;
+  const saved = { lastConfirmedIdentity: 'p@example.invalid', longLivedToken: { verification: 'verified' as const, plan: 'max' } };
+  const f = await fixture(t, { anthropic: cases.map(() => saved) });
+  const resetsAt = Math.floor((START + 3_600_000) / 1000);
+  const slot = (index: number) => ({ id: f.ids[`anthropic${index}`]!, dir: path.join(os.homedir(), `.claude-${f.ids[`anthropic${index}`]}`) });
+  const login = (plan: string | undefined): ClaudeStatus => ({ loggedIn: true, longLivedToken: 'settings', ...(plan ? { subscriptionType: plan } : {}) });
+  const fiveHour = async (id: string) => (await f.source.facts('anthropic', id, ok))?.usage?.claudeUsage?.fiveHour?.utilization;
+  for (const [index, [, first]] of cases.entries()) {
+    const { id, dir } = slot(index);
+    f.state.claude.set(dir, login(first));
+    f.state.claudeUsage.set(dir, { rateLimits: { five_hour: { utilization: 40, resets_at: resetsAt } } } as unknown as ClaudeUsage);
+    assert.equal(await fiveHour(id), 40);
+  }
+  f.state.now = START + 180_000;
+  const kept: Record<string, number | undefined> = {};
+  for (const [index, [name, , second]] of cases.entries()) {
+    const { id, dir } = slot(index);
+    f.state.claude.set(dir, login(second));
+    f.state.claudeUsage.set(dir, null);
+    const facts = await f.source.facts('anthropic', id, ok);
+    assert.equal(facts?.identity, 'p@example.invalid', name);
+    assert.equal(facts?.authenticated, true, name);
+    kept[name] = facts?.usage?.claudeUsage?.fiveHour?.utilization;
+  }
+  assert.deepEqual(kept, Object.fromEntries(cases.map(([name, , , expected]) => [name, expected])));
+});
+
+test('a signed-out result from a rejected Claude login is cached only until the rejection window ends, after a hold or a cleared cache too', async t => {
+  const f = await fixture(t, { anthropic: ['r', 's', 'u'].map(name => ({ lastConfirmedIdentity: `${name}@example.invalid` })) });
+  const held = f.ids.anthropic0!, cleared = f.ids.anthropic1!, cached = f.ids.anthropic2!;
+  for (const [id, email] of [[held, 'r@example.invalid'], [cleared, 's@example.invalid'], [cached, 'u@example.invalid']] as const) {
+    f.state.claude.set(path.join(os.homedir(), `.claude-${id}`), { loggedIn: true, email });
+  }
+  const signedIn = async (id: string, at: number) => { f.state.now = START + at; return (await f.source.facts('anthropic', id, ok))?.authenticated; };
+  assert.equal(await signedIn(held, 0), true);
+  assert.equal(await signedIn(cleared, 0), true);
+  f.state.held = true;
+  f.state.hold++;
+  f.state.now = START + 1_000;
+  f.source.rejectCredential('anthropic', held, { owner: f.state.owner });
+  f.source.rejectCredential('anthropic', cleared, { owner: f.state.owner });
+  f.state.held = false;
+  assert.equal(await signedIn(held, 20_000), false);
+  assert.equal(await signedIn(cleared, 10_000), false);
+  f.state.now = START + 20_000;
+  f.source.invalidate('anthropic', cleared, 'quota-reset');
+  assert.equal(await signedIn(cleared, 20_000), false);
+  const rows = [];
+  for (const at of [30_999, 31_000]) rows.push([at - 1_000, await signedIn(held, at), await signedIn(cleared, at)]);
+  assert.deepEqual(rows, [[29_999, false, false], [30_000, true, true]]);
+  assert.equal(await signedIn(cached, 32_000), true);
+  f.source.rejectCredential('anthropic', cached, { owner: f.state.owner });
+  const reads = f.state.statusCalls.length;
+  const rewritten = [];
+  for (const at of [61_999, 62_000]) rewritten.push([at - 32_000, await signedIn(cached, at), f.state.statusCalls.length - reads]);
+  assert.deepEqual(rewritten, [[29_999, false, 0], [30_000, true, 1]]);
+});
+
 test('a bound default account stops reading as signed in once its binding is removed, including from the cache', async t => {
   const f = await fixture(t, {});
   bindNativeProviderAuth('anthropic');

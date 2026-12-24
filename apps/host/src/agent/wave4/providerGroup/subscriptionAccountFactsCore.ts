@@ -108,6 +108,16 @@ export function settleSubscriptionAccountAuth(
   return { authenticated, ...(identity ? { identity } : {}), ...(accountKey ? { accountKey } : {}) };
 }
 
+export function settleSubscriptionAccountPlan(
+  provider: SubscriptionProvider,
+  account: SubscriptionAccountConfig | undefined,
+  read: SubscriptionAccountAuthRead,
+): string | undefined {
+  if (provider === 'anthropic' && read.authenticated && read.longLivedToken && !read.identity?.trim())
+    return read.plan ?? account?.longLivedToken?.plan;
+  return read.plan;
+}
+
 function unavailableReader(): never {
   throwIpcError('PRECONDITION_FAILED', 'Subscription account facts are unavailable');
 }
@@ -162,9 +172,12 @@ export function createHostSubscriptionAccountFacts(
       const raw = await readers.readAuth(provider, accountId, { force: !!expected });
       if (!current(key, stamp)) return null;
       let auth = settleSubscriptionAccountAuth(provider, account, raw);
+      const plan = settleSubscriptionAccountPlan(provider, account, raw);
       const refused = rejected.get(key);
       const signedOut = { authenticated: false, ...(auth.identity ? { identity: auth.identity } : {}) };
-      if (auth.authenticated && (rejectedUntil.get(key) ?? 0) > now()) auth = signedOut;
+      const windowEnd = rejectedUntil.get(key) ?? 0;
+      const windowed = auth.authenticated && windowEnd > now();
+      if (windowed) auth = signedOut;
       else if (provider === 'openai' && auth.authenticated && refused) {
         if (raw.credential === undefined) throw new Error('The rejected credential could not be read');
         if (refused.has(raw.credential)) auth = signedOut;
@@ -187,7 +200,7 @@ export function createHostSubscriptionAccountFacts(
           usageRetryAt = undefined;
         } else if (provider === 'anthropic') {
           usageRetryAt = now() + SUBSCRIPTION_USAGE_TTL_MS;
-          if (value && !(raw.plan === known?.plan && hasLiveClaudeQuotaWindow(usage?.claudeUsage, now()))) {
+          if (value && !(plan === known?.plan && hasLiveClaudeQuotaWindow(usage?.claudeUsage, now()))) {
             usage = undefined;
             usageAt = undefined;
           }
@@ -203,9 +216,10 @@ export function createHostSubscriptionAccountFacts(
         ...(auth.authenticated && usage ? { usage } : {}),
         ...(auth.authenticated && models ? { models } : {}),
       };
-      return { facts, at: now(), ttl: SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, stamp,
+      const at = now();
+      return { facts, at, ttl: windowed ? Math.min(SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, windowEnd - at) : SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, stamp,
         ...(auth.authenticated && raw.credential ? { credential: raw.credential } : {}),
-        ...(auth.authenticated && raw.plan ? { plan: raw.plan } : {}),
+        ...(auth.authenticated && plan ? { plan } : {}),
         ...(auth.authenticated && usageAt !== undefined ? { usageAt } : {}),
         ...(auth.authenticated && usageRetryAt !== undefined ? { usageRetryAt } : {}) };
     } catch (error) {
