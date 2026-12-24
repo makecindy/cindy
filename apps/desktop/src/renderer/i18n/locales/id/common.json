@@ -19754,6 +19754,7 @@
       "overloadBusy": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Klik “Coba lagi”, atau ganti ke model lain.",
       "overloadBusyNoRetry": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Coba lagi nanti, atau ganti ke model lain.",
       "streamInterrupted": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara; klik “Coba lagi”.",
+      "streamInterruptedSavedReply": "Balasan terputus. Teks yang sudah diterima telah disimpan.",
       "streamInterruptedNoRetry": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara. Coba lagi nanti.",
       "networkShowRaw": "Detail error",
       "networkHideRaw": "Sembunyikan detail",
