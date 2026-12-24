@@ -380,6 +380,7 @@ async function startCodexHttpBridge(
     for (const [sessionId, entry] of owned) {
       if (remainingToEvict <= 0) break;
       if (entry.activeRequests > 0) continue;
+      if (ownedTransportHandshakeGraceMs > 0 && now - entry.initializedAt < ownedTransportHandshakeGraceMs) continue;
       closeTransport(transports, sessionId);
       remainingToEvict -= 1;
     }
@@ -402,6 +403,7 @@ async function startCodexHttpBridge(
     for (let index = 0; index < newestIndex; index++) {
       const [sessionId, entry] = owned[index];
       if (entry.activeRequests > 0) continue;
+      if (ownedTransportHandshakeGraceMs > 0 && now - entry.initializedAt < ownedTransportHandshakeGraceMs) continue;
       const exceedsCap = remainingOverflow > 0;
       const idleSuperseded =
         evictIdleSuperseded && now - entry.lastActivityAt >= ownedDuplicateIdleTimeoutMs;

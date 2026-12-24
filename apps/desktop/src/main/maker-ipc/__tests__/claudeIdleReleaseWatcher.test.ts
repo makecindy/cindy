@@ -6,7 +6,7 @@ import { Maker, type AgentSessionHandle, type BaseAgent, type SessionMeta, type 
 import { createRehydrateCloseSuppression } from '../../maker-host/rehydrateCloseSuppression';
 import { defaultIdleResidentWatermarks } from '../../remote-agent/host/idleReclaimPolicy';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, type IdleClaudeSession, type IdleReleaseAgentKind } from '../claudeIdleReleaseWatcher';
+import { BOT_BOUND_IDLE_RELEASE_SQL, createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, type IdleClaudeSession, type IdleReleaseAgentKind } from '../claudeIdleReleaseWatcher';
 import { AgentInputCoordinator } from '../agent-input-coordinator';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput, hasScheduledIdleReleaseAutoResume } from '../idleReleaseInputGates';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
@@ -31,6 +31,7 @@ function fixture(agentKind: IdleReleaseAgentKind = 'claude-code') {
     agentKind, memoryPressure: vi.fn(() => false),
     listSessions: () => live, getSession: (id: string) => live.find(s => s.id === id),
     readMinutes: vi.fn(() => 30), isOrdinaryTask: vi.fn(async (_id: string, _nativeId: string) => true),
+    isBotBound: vi.fn(async (_id: string, _nativeId: string) => false),
     hasPendingInput: vi.fn(async () => false), hasInFlightBotInput: vi.fn(() => false),
     isHostBusy: vi.fn(() => false),
     withLock: async <T>(_id: string, fn: () => Promise<T>) => fn(),
@@ -357,6 +358,42 @@ describe('ordinary Claude idle runtime release', () => {
     f.watcher.stop();
   });
 
+  it('keeps a bot-bound session with pending async questions protected beyond the ordinary async question cap', async () => {
+    const f = fixture();
+    f.deps.isBotBound.mockResolvedValue(true);
+    vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue({
+      questions: [{ request_id: 'q-bot-pending', question: 'Still waiting?', status: 'pending' }],
+    });
+    await f.watcher.scanNow();
+    f.advance(30); await f.watcher.scanNow();
+    f.advance(90); await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.advance(240); await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.deps.memoryPressure.mockReturnValue(true);
+    f.advance(5); await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.deps.memoryPressure.mockReturnValue(false);
+    vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue({ questions: [] });
+    f.advance(24); await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.advance(1); await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledOnce();
+    f.watcher.stop();
+  });
+
+  it('abandons release when the sdk session changes during the bot binding check', async () => {
+    const f = fixture();
+    await aged(f);
+    f.deps.isBotBound.mockImplementation(async () => {
+      Object.defineProperty(f.session, 'sdkSessionId', { value: 'new-history' });
+      return false;
+    });
+    await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.watcher.stop();
+  });
+
   it('releases idle sessions with pending async questions after the bounded cap while keeping answer_in_flight protected', async () => {
     const f = fixture();
     vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue({
@@ -474,6 +511,38 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       expect(f.deps.hasPendingInput).toHaveBeenCalledOnce();
       expect(f.deps.close).not.toHaveBeenCalled();
     } finally { f.watcher.stop(); db.close(); }
+  });
+  it('protects pending async questions on a session bound through bot_session_links past the ordinary cap', async () => {
+    const db = database();
+    const f = fixture();
+    try {
+      db.exec("INSERT INTO bot_session_links VALUES ('task')");
+      const eligible = db.prepare(ORDINARY_CLAUDE_TASK_SQL);
+      const botBound = db.prepare(BOT_BOUND_IDLE_RELEASE_SQL);
+      f.deps.isOrdinaryTask.mockImplementation(async (id, nativeId) => Boolean(eligible.get(id, nativeId)));
+      f.deps.isBotBound.mockImplementation(async (id, nativeId) => Boolean(botBound.get(id, nativeId)));
+      vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue({
+        questions: [{ request_id: 'q-linked-pending', question: 'Still waiting?', status: 'pending' }],
+      });
+      await f.watcher.scanNow();
+      f.advance(30); await f.watcher.scanNow();
+      f.advance(120); await f.watcher.scanNow();
+      expect(f.deps.isBotBound).toHaveBeenCalled();
+      expect(f.deps.close).not.toHaveBeenCalled();
+    } finally { f.watcher.stop(); db.close(); }
+  });
+  it.each([
+    ['desktop without link', "UPDATE sessions SET source = 'desktop'", false],
+    ['bot source', "UPDATE sessions SET source = 'bot'", true],
+    ['scheduler source', "UPDATE sessions SET source = 'scheduler'", true],
+    ['desktop with bot link', "UPDATE sessions SET source = 'desktop'; INSERT INTO bot_session_links VALUES ('task')", true],
+  ] as const)('detects bot-bound sessions for %s', (_label, change, expected) => {
+    const db = database();
+    try {
+      db.exec(change);
+      expect(Boolean(db.prepare(BOT_BOUND_IDLE_RELEASE_SQL).get('task', 'native-history'))).toBe(expected);
+      expect(Boolean(db.prepare(BOT_BOUND_IDLE_RELEASE_SQL).get('task', 'other-history'))).toBe(false);
+    } finally { db.close(); }
   });
   it.each([
     { kind: 'codex', sql: ORDINARY_CODEX_TASK_SQL },

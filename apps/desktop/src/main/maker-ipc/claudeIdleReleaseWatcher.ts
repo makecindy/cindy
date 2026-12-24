@@ -28,6 +28,7 @@ export interface ClaudeIdleReleaseDeps {
   readMinutes(): number;
   memoryPressure?(): boolean | Promise<() => boolean>;
   isOrdinaryTask(id: string, sdkSessionId: string): Promise<boolean>;
+  isBotBound?(id: string, sdkSessionId: string): Promise<boolean>;
   hasPendingInput(id: string): Promise<boolean>;
   hasInFlightBotInput?(id: string): boolean;
   isHostBusy(id: string): boolean;
@@ -53,6 +54,10 @@ AND NOT EXISTS (SELECT 1 FROM session_goals g WHERE g.session_id = s.id AND g.st
 export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc');
 export const ORDINARY_CODEX_TASK_SQL = ordinaryTaskSql('codex');
 export const ORDINARY_PLUGIN_ENGINE_TASK_SQL = ordinaryTaskSql('acp');
+export const BOT_BOUND_IDLE_RELEASE_SQL = `SELECT id FROM sessions s
+WHERE s.id = ? AND s.sdk_session_id = ? AND s.sdk_session_id != '<pending>'
+AND s.status IN ('active', 'archived')
+AND (s.source IN ('bot', 'scheduler') OR EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id))`;
 
 const policy = resolveIdleResidentReclaimPolicy();
 const MEMORY_READ_TIMEOUT_MS = 2_000;
@@ -119,6 +124,14 @@ export function createOrdinaryIdleReleaseTaskCheck(
   );
 }
 
+export function createBotBoundIdleReleaseCheck(
+  getDbClient: () => Pick<DbClient, 'queryOne'>,
+): (id: string, sdkSessionId: string) => Promise<boolean> {
+  return async (id, sdkSessionId) => Boolean(
+    await getDbClient().queryOne(BOT_BOUND_IDLE_RELEASE_SQL, [id, sdkSessionId]),
+  );
+}
+
 export function createIdleReleaseRuntimeClose(
   maker: Pick<Maker, 'closeSessionIfCurrent'>,
   withRehydrateCloseSuppressed: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>,
@@ -145,7 +158,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
     drainingToTarget = false;
     for (const session of tracked.keys()) forget(session);
   };
-  const activity = (session: IdleClaudeSession) => {
+  const activity = (session: IdleClaudeSession, botBound = false) => {
     const state = tracked.get(session);
     const status = session.getStatus();
     if (!state || state.generation !== session.getTurnGeneration() || state.sdkSessionId !== session.sdkSessionId
@@ -156,6 +169,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
     if (status !== 'active') return 'idle';
     const questions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
     if (questions.some(q => q.status === 'answer_in_flight')) return 'busy';
+    if (questions.length > 0 && botBound) return 'busy';
     return questions.length ? 'pending' : 'idle';
   };
   const scanNow = async () => {
@@ -211,12 +225,12 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
           idle.delete(session);
           state.since = deps.now();
         };
-        const releaseReason = (base: number) => {
+        const releaseReason = (base: number, botBound = false) => {
           if (scanEpoch !== epoch || deps.getSession(session.id) !== session || !Number.isFinite(base) || base <= 0) {
             idle.delete(session);
             return;
           }
-          const status = activity(session);
+          const status = activity(session, botBound);
           if (status === 'busy') {
             postpone();
             state.generation = session.getTurnGeneration();
@@ -235,12 +249,14 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
           await deps.withLock(session.id, async () => {
             if (!releaseReason(minutes)) return;
             const sdkSessionId = session.sdkSessionId;
+            const botBound = deps.isBotBound ? await deps.isBotBound(session.id, sdkSessionId) === true : true;
+            if (session.sdkSessionId !== sdkSessionId) return postpone();
             if (!await deps.isOrdinaryTask(session.id, sdkSessionId) || await deps.hasPendingInput(session.id)
               || deps.hasInFlightBotInput?.(session.id) === true
               || await session.hasLiveBackgroundWork?.() || !await deps.isOrdinaryTask(session.id, sdkSessionId)
               || deps.hasInFlightBotInput?.(session.id) === true
               || session.sdkSessionId !== sdkSessionId) return postpone();
-            const reason = releaseReason(deps.readMinutes());
+            const reason = releaseReason(deps.readMinutes(), botBound);
             if (!reason) return;
             try {
               if (await deps.close(session, state.closeFailed)) {

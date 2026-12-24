@@ -2377,6 +2377,7 @@ describe('codexHttpBridge', () => {
       serverFactories: { cindy_orca: createTestServer },
       maxTransportsPerOwner: 3,
       ownedDuplicateIdleTimeoutMs: 40,
+      ownedTransportHandshakeGraceMs: 0,
       sweepIntervalMs: 30,
       logger: noopLogger(),
     });
@@ -2450,6 +2451,95 @@ describe('codexHttpBridge', () => {
     expect(await readRpcResponse(call)).toMatchObject({
       result: { content: [{ type: 'text', text: 'pi-long-session' }] },
     });
+  });
+
+  it('protects freshly handshaken same-owner transports during the handshake grace and evicts them only after it expires', async () => {
+    bridge = await startCodexHttpBridge({
+      serverFactories: { cindy_orca: createTestServer },
+      maxTransportsPerOwner: 3,
+      ownedDuplicateIdleTimeoutMs: 10,
+      ownedTransportHandshakeGraceMs: 30_000,
+      sweepIntervalMs: 20,
+      memoryPressure: () => false,
+      logger: noopLogger(),
+    });
+    const ctx = {
+      agentKind: 'pi' as const,
+      sessionId: 'pi-grace-session',
+      sessionInstanceId: 'pi-grace-instance',
+      workingDir: '/repo',
+      vendorOptions: {},
+    };
+    bridge.registerSessionCtx('pi-grace-session', ctx);
+    bridge.registerSessionToken('pi-grace-session', 'pi-grace-token');
+    const url = withMcpRouteIdentity(bridge.url('cindy_orca'), {
+      sessionId: 'pi-grace-session',
+      sessionInstanceId: 'pi-grace-instance',
+    });
+    const headers = {
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+      authorization: 'Bearer pi-grace-token',
+    };
+    const init = async () => {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2024-11-05',
+            capabilities: {},
+            clientInfo: { name: 'pi', version: '1.0.0' },
+          },
+        }),
+      });
+      const sid = resp.headers.get('mcp-session-id') ?? '';
+      const status = resp.status;
+      await resp.text();
+      return { sid, status };
+    };
+    const call = (sid: string) => fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'mcp-session-id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'current_session', arguments: {} },
+      }),
+    });
+
+    const openedAt = 50_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
+    try {
+      const ids: string[] = [];
+      for (let index = 0; index < 3; index += 1) {
+        clock.mockReturnValue(openedAt + index);
+        const opened = await init();
+        expect(opened.status).toBe(200);
+        ids.push(opened.sid);
+      }
+      clock.mockReturnValue(openedAt + 4);
+      const rejected = await init();
+      expect(rejected.status).toBe(503);
+      expect(bridge.mcpSessionCount()).toBe(3);
+
+      clock.mockReturnValue(openedAt + 15);
+      // real-wait: periodic sweep runs after the duplicate idle timeout but within the handshake grace
+      await new Promise(resolve => setTimeout(resolve, 80));
+      expect(bridge.mcpSessionCount()).toBe(3);
+      expect((await call(ids[0]!)).status).toBe(200);
+
+      clock.mockReturnValue(openedAt + 40_000);
+      await vi.waitFor(() => expect(bridge!.mcpSessionCount()).toBe(1), { timeout: 2_000 });
+      expect((await call(ids[0]!)).status).toBe(200);
+      expect((await call(ids[1]!)).status).toBe(404);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('rejects oversized post-init JSON-RPC bodies with HTTP 413', async () => {
@@ -2528,6 +2618,7 @@ describe('codexHttpBridge', () => {
       serverFactories: { cindy_orca: createSlowServer },
       maxTransportsPerOwner: 2,
       ownedDuplicateIdleTimeoutMs: 40,
+      ownedTransportHandshakeGraceMs: 0,
       sweepIntervalMs: 30,
       logger: noopLogger(),
     });

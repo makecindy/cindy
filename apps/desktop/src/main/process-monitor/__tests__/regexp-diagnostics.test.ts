@@ -62,20 +62,42 @@ describe('regexp diagnostics privacy and limits', () => {
     expect(regexpGroupHash(secret, 'gi')).not.toBe(regexpGroupHash(secret, 'g'));
     expect(regexpGroupHash(secret, 'gi')).toHaveLength(16);
     expect(stableHash('abc')).toMatch(/^[0-9a-f]{16}$/);
-    expect(summarizeRegexpSource('a\nb\tc\\d')).toBe('a\\nb\\tc\\\\d');
-    expect(summarizeRegexpSource('line1\nline2', 5)).toBe('line1…');
+    expect(summarizeRegexpSource('a\nb\tc\\d')).toBe('a\\nb\\tc\\\\…');
+    expect(summarizeRegexpSource('line1\nline2', 5)).toBe('*****…');
 
     const report = groupRegexpObjects(samples, { maxGroups: 2, maxSummaryChars: 16 });
     expect(report.totalObjects).toBe(6);
     expect(report.totalGroups).toBe(3);
     expect(report.groupsTruncated).toBe(true);
     expect(report.groups).toHaveLength(2);
-    expect(report.groups[0]).toMatchObject({ flags: '', count: 3, summary: 'a\\nb\\tc\\\\d', totalBytes: 120 });
+    expect(report.groups[0]).toMatchObject({ flags: '', count: 3, summary: 'a\\nb\\tc\\\\…', totalBytes: 120 });
     expect(report.groups[1]).toMatchObject({ flags: 'gi', count: 2, totalBytes: 112 });
     expect(report.groups[1]!.summary.endsWith('…')).toBe(true);
     expect(report.groups[1]!.summary).not.toContain(secret);
     expect(JSON.stringify(report)).not.toContain('\n');
     expect(JSON.stringify(report)).not.toContain(secret);
+  });
+
+  it('never emits the full source and redacts literal runs and paths in summaries', () => {
+    const cases = ['privateCustomer42', '/Users/alice/secret.txt', 'C:\\Users\\alice\\secret.txt', '用户私密文本', 'ab', 'a'];
+    for (const source of cases) {
+      const summary = summarizeRegexpSource(source);
+      expect(summary.endsWith('…')).toBe(true);
+      expect(summary).not.toContain(source);
+      for (const fragment of ['privateCustomer', 'Users', 'alice', 'secret', '用户', '私密']) {
+        if (source.includes(fragment)) expect(summary).not.toContain(fragment);
+      }
+    }
+    const report = groupRegexpObjects(cases.map(source => ({ source, flags: 'g', selfSize: 56 })), {
+      maxGroups: 10, maxSummaryChars: 64,
+    });
+    const payload = buildRegexpDiagnosticsPayload(report, {}, {
+      maxGroups: 10, maxSummaryChars: 64, maxOutputBytes: 4096,
+    });
+    const serialized = JSON.stringify(payload);
+    for (const secret of ['privateCustomer42', 'privateCustomer', '/Users/alice', 'alice', 'secret.txt', '用户', '私密']) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 
   it('handles an empty or malformed heap snapshot without inventing entries', () => {
@@ -132,13 +154,20 @@ describe('regexp diagnostics privacy and limits', () => {
 
   it('samples the current heap through the inspector and snapshot without logging raw sources or paths', async () => {
     const secret = `regexp-private-${'k'.repeat(80)}`;
-    const held = [new RegExp(secret, 'gi'), /sample\nline/g];
-    expect(held).toHaveLength(2);
+    const shortSecret = 'privateCustomer42';
+    const pathSecret = '/Users/alice/secret.txt';
+    const held = [
+      new RegExp(secret, 'gi'),
+      /sample\nline/g,
+      ...Array.from({ length: 200 }, () => new RegExp(shortSecret, 'g')),
+      ...Array.from({ length: 200 }, () => new RegExp(pathSecret, 'gu')),
+    ];
+    expect(held).toHaveLength(402);
     const log = { info: vi.fn(), warn: vi.fn() };
     await runRegexpDiagnosticsSample({
       intervalMs: 60_000,
       log,
-      limits: { maxGroups: 40, maxSummaryChars: 16, maxOutputBytes: 16_000 },
+      limits: { maxGroups: 100, maxSummaryChars: 64, maxOutputBytes: 200_000 },
       countBridgeMcpSessions: () => 3,
     });
     expect(log.warn).not.toHaveBeenCalled();
@@ -146,12 +175,19 @@ describe('regexp diagnostics privacy and limits', () => {
     const [, payload] = log.info.mock.calls[0]!;
     const serialized = JSON.stringify(payload);
     expect(serialized).not.toContain(secret);
+    expect(serialized).not.toContain(shortSecret);
+    expect(serialized).not.toContain('privateCustomer');
+    expect(serialized).not.toContain('/Users/alice');
+    expect(serialized).not.toContain('secret.txt');
     expect(payload).toMatchObject({ mcpBridgeSessions: 3 });
     expect(Number(payload.regexpTotalObjects)).toBeGreaterThan(0);
     expect(Number(payload.regexpTotalBytes)).toBeGreaterThan(0);
     expect(Array.isArray(payload.regexpGroups)).toBe(true);
-    expect((payload.regexpGroups as Array<Record<string, unknown>>).some(group => typeof group.flags === 'string')).toBe(true);
-    expect(Buffer.byteLength(serialized, 'utf8')).toBeLessThanOrEqual(16_000);
+    const groups = payload.regexpGroups as Array<Record<string, unknown>>;
+    expect(groups.some(group => typeof group.flags === 'string')).toBe(true);
+    expect(groups.find(group => group.hash === regexpGroupHash(shortSecret, 'g').slice(0, 12))).toBeDefined();
+    expect(groups.find(group => group.hash === regexpGroupHash(new RegExp(pathSecret, 'gu').source, 'gu').slice(0, 12))).toBeDefined();
+    expect(Buffer.byteLength(serialized, 'utf8')).toBeLessThanOrEqual(200_000);
   }, 30_000);
 
   it('logs only warnings and omits fields when collection fails, and never logs raw sources', async () => {
@@ -168,7 +204,9 @@ describe('regexp diagnostics privacy and limits', () => {
     log.info.mockClear();
     log.warn.mockClear();
     const secret = `secret-${'q'.repeat(160)}`;
-    const snapshot = minimalSnapshot([secret, secret], [56, 56]);
+    const shortSecret = 'privateCustomer42';
+    const pathSecret = '/Users/alice/secret.txt';
+    const snapshot = minimalSnapshot([secret, secret, shortSecret, shortSecret, pathSecret], [56, 56, 56, 56, 56]);
     await runRegexpDiagnosticsSample({
       intervalMs: 60_000,
       log,
@@ -190,11 +228,15 @@ describe('regexp diagnostics privacy and limits', () => {
       heapTotalBytes: 444,
       heapSizeLimitBytes: 555,
       mcpBridgeSessions: 7,
-      regexpTotalObjects: 2,
-      regexpTotalBytes: 112,
+      regexpTotalObjects: 5,
+      regexpTotalBytes: 280,
     });
     const serialized = JSON.stringify(payload);
     expect(serialized).not.toContain(secret);
     expect(serialized).not.toContain('private-pattern');
+    expect(serialized).not.toContain(shortSecret);
+    expect(serialized).not.toContain('privateCustomer');
+    expect(serialized).not.toContain('/Users/alice');
+    expect(serialized).not.toContain('secret.txt');
   });
 });
