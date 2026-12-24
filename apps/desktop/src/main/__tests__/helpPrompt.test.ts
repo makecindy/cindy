@@ -38,6 +38,12 @@ describe('parseAssistantOutput', () => {
     });
   });
 
+  it.each(['builtin-tools', 'computer-use'])('opens the existing %s settings page from help', (tab) => {
+    expect(parseAssistantOutput(`Open settings. <action tab="${tab}" />`)).toEqual({
+      kind: 'ai', answer: 'Open settings.', action: { kind: 'settings-tab', tab },
+    });
+  });
+
   it('honors only the first action and strips every tag from the prose', () => {
     const r = parseAssistantOutput('a <action tab="import" /> b <action tab="api-keys" />');
     expect(r).toEqual({ kind: 'ai', answer: 'a  b', action: { kind: 'settings-tab', tab: 'import' } });
@@ -79,6 +85,12 @@ describe('buildHelpPrompt', () => {
     for (const tab of ['import', 'providers', 'im-bot', 'voice-input', 'personalization']) {
       expect(p).toContain(tab);
     }
+  });
+
+  it('offers separate destinations for custom MCP servers and device automation', () => {
+    const prompt = buildHelpPrompt(history, 'zh-CN', null, []);
+    expect(prompt).toMatch(/^- builtin-tools -> .*custom MCP servers/im);
+    expect(prompt).toMatch(/^- computer-use -> .*Android/im);
   });
 
   it('serializes history in order with the latest user turn last', () => {
