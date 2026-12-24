@@ -304,8 +304,8 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
             opened = await node.openScopedSocket(api, guard, {
               onRelayClosed: (closeCode, _serverReason, _localReason, grant) => {
                 if ([4401, 4403, 4408, 4410].includes(closeCode)) {
-                  lease.invalidate?.(grant);
-                  if (!handshakeInFlight && !replacing && !relayAuthRejected && [4401, 4403, 4410].includes(closeCode)) {
+                  const grantCurrent = lease.invalidate ? lease.invalidate(grant) : true;
+                  if (grantCurrent && !handshakeInFlight && !replacing && !relayAuthRejected && [4401, 4403, 4410].includes(closeCode)) {
                     if (connectedAt > 0 && now() - connectedAt >= PROVIDER_SHARE_LINKED_LIVE_LIMITS.stableConnectionMs) {
                       authRejectFailures.delete(authRejectKey(link));
                     }

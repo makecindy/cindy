@@ -87,11 +87,17 @@ function fixture(options: {
       } as never;
     },
     createLease: () => {
-      const l = { acquires: [] as Array<{ resolve(d: Delegation): void; reject(e: unknown): void }>, invalidated: [] as Array<unknown>, closed: false };
+      const l = { acquires: [] as Array<{ resolve(d: Delegation): void; reject(e: unknown): void }>, invalidated: [] as Array<unknown>, closed: false, cached: null as Delegation | null };
       leases.push(l);
       return {
-        acquire: () => new Promise<Delegation>((resolve, reject) => { l.acquires.push({ resolve, reject }); }),
-        invalidate: (grant?: unknown) => { l.invalidated.push(grant ?? 'all'); },
+        acquire: () => new Promise<Delegation>((resolve, reject) => { l.acquires.push({ resolve: (d: Delegation) => { l.cached = d; resolve(d); }, reject }); }),
+        invalidate: (grant?: { id?: string }) => {
+          l.invalidated.push(grant ?? 'all');
+          if (!l.cached) return false;
+          if (grant?.id !== undefined && l.cached.id !== grant.id) return false;
+          l.cached = null;
+          return true;
+        },
         close: () => { l.closed = true; },
       } as never;
     },
@@ -543,6 +549,30 @@ test('deduplicates handshake auth-rejection counting, preserves failure streak a
   f.sockets[1]!.onRelayClosed?.(4410, 'access unavailable', undefined, { id: 'g-live-2', expiresAt: f.state.now + 500_000 });
   await f.tick();
   assert.deepEqual(f.left, ['share-1']);
+});
+
+test('ignores delayed relay auth closes carrying a grant that is no longer the cached one so they never count against a valid grant', async () => {
+  const f = fixture();
+  f.live.port.install(link());
+  const first = (f.clients[0]!.options.createWebSocket as () => Promise<unknown>)();
+  await f.tick();
+  f.leases[0]!.acquires.shift()!.resolve(f.delegation(f.state.now + 600_000, 'g-live-1'));
+  await first;
+  f.state.now += 61_000;
+  f.sockets[0]!.onRelayClosed?.(4410, 'access unavailable', undefined, { id: 'g-stale', expiresAt: f.state.now + 500_000 });
+  await f.tick();
+  assert.deepEqual(f.left, []);
+
+  f.live.port.stop('share-1');
+  f.live.port.install(link());
+  const second = (f.clients[1]!.options.createWebSocket as () => Promise<unknown>)();
+  await f.tick();
+  f.leases[1]!.acquires.shift()!.resolve(f.delegation(f.state.now + 600_000, 'g-live-2'));
+  await second;
+  f.state.now += 5_000;
+  f.sockets[1]!.onRelayClosed?.(4410, 'access unavailable', undefined, { id: 'g-live-2', expiresAt: f.state.now + 500_000 });
+  await f.tick();
+  assert.deepEqual(f.left, []);
 });
 
 test('invalidates lease and counts auth rejection when renewal fails with 401 after socket already closed', async () => {
