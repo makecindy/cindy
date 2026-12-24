@@ -160,7 +160,9 @@ import {
   getComputerMcpDeps,
   getComputerDriverStatus,
   grantComputerDriverPermissions,
+  hasActiveComputerDriverOperations,
   installComputerDriver,
+  isComputerDriverBackgroundUpdateInstalling,
   listComputerWindowsForAtMention,
   pauseComputerDriverPermissionProbe,
   resumeComputerDriverPermissionProbe,
@@ -176,6 +178,8 @@ import {
   extractCurlOutputPath,
   installIdleTimeoutForPlatform,
   matchAssetSizeByFilename,
+  resolveInstallActivityTimeouts,
+  resolveWindowsBackgroundInstallEnv,
   updateComputerDriver,
   autoUpdateComputerDriver,
 } from '../computer.desktop.js';
@@ -7224,6 +7228,307 @@ describe('install activity timeout and stale lock preflight', () => {
     expect(fs.existsSync(lockDir)).toBe(true);
 
     fs.rmSync(base, { recursive: true, force: true });
+  });
+});
+
+describe('Windows background driver update autostart guard', () => {
+  const windowsBackgroundEnvKeys = [
+    'LOCALAPPDATA',
+    'USERPROFILE',
+    'CUA_DRIVER_RS_INSTALL_DIR',
+    'CUA_DRIVER_RS_HOME',
+    'XDT_CUA_DRIVER_PATH',
+  ] as const;
+  const DEFAULT_INSTALL_DIR = 'C:\\Users\\tester\\AppData\\Local\\Programs\\Cua\\cua-driver\\bin';
+  const DEFAULT_DRIVER_EXE = `${DEFAULT_INSTALL_DIR}\\cua-driver.exe`;
+  let savedWindowsBackgroundEnv: Map<string, string | undefined> = new Map();
+
+  function mockExistingDriverFiles(...driverPaths: string[]) {
+    existsSyncMock.mockReset().mockImplementation((driverPath: unknown) => driverPaths.includes(String(driverPath)));
+  }
+
+  function simulateAutostartRegistration(
+    plan: { isolated: boolean; autoStartRequested: boolean; noAutoStart: boolean },
+    hasExistingTask: boolean,
+  ): 'register' | 're-register' | 'unchanged' {
+    if (plan.isolated && !plan.autoStartRequested) return 'unchanged';
+    if (!plan.noAutoStart) return 'register';
+    return hasExistingTask ? 're-register' : 'unchanged';
+  }
+
+  function findInstallerCall() {
+    return spawnMock.mock.calls.find(
+      (call) => (call[2] as { env?: Record<string, string> } | undefined)?.env?.CUA_DRIVER_NO_CONNECT === '1',
+    );
+  }
+
+  function planFromInstallerCall() {
+    const call = findInstallerCall();
+    const args = (call?.[1] ?? []) as string[];
+    const command = args[args.length - 1] ?? '';
+    const env = (call?.[2] as { env?: Record<string, string> } | undefined)?.env ?? {};
+    return {
+      command,
+      env,
+      plan: {
+        isolated: Boolean(env.CUA_DRIVER_RS_INSTALL_DIR || env.CUA_DRIVER_RS_HOME),
+        autoStartRequested: /(?:^|\s)-AutoStart(?:\s|:|$)/.test(command),
+        noAutoStart: /(?:^|\s)-NoAutoStart(?:\s|:|$)/.test(command),
+      },
+    };
+  }
+
+  function mockSuccessfulInstallSpawns() {
+    mockDriverSpawn({ stdout: 'installed\n' });
+    mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
+    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
+  }
+
+  beforeEach(() => {
+    setPlatform('win32');
+    spawnMock.mockReset();
+    mockExistingDriverFiles(DEFAULT_DRIVER_EXE);
+    resetComputerDriverUpdateStateForTests();
+    savedWindowsBackgroundEnv = new Map(
+      windowsBackgroundEnvKeys.map((key) => [key, process.env[key]]),
+    );
+    for (const key of windowsBackgroundEnvKeys) delete process.env[key];
+    process.env.LOCALAPPDATA = 'C:\\Users\\tester\\AppData\\Local';
+    process.env.USERPROFILE = 'C:\\Users\\tester';
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    setPlatform(originalPlatform);
+    for (const key of windowsBackgroundEnvKeys) {
+      const value = savedWindowsBackgroundEnv.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  it('passes -NoAutoStart and the original-path isolated env to the mirror installer in the background', async () => {
+    mockSuccessfulInstallSpawns();
+
+    await installComputerDriver(undefined, '0.7.0', { background: true });
+
+    const { command, env, plan } = planFromInstallerCall();
+    expect(command).toContain('hotfix.cindy.com.cn/cindy/dependencies/cua-driver/install.ps1');
+    expect(command).toContain('raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.ps1');
+    expect(plan.noAutoStart).toBe(true);
+    expect(plan.autoStartRequested).toBe(false);
+    expect(env.CUA_DRIVER_RS_INSTALL_DIR).toBe('C:\\Users\\tester\\AppData\\Local\\Programs\\Cua\\cua-driver\\bin');
+    expect(env.CUA_DRIVER_RS_HOME).toBe('C:\\Users\\tester\\.cua-driver');
+    expect(simulateAutostartRegistration(plan, true)).toBe('unchanged');
+    expect(simulateAutostartRegistration(plan, false)).toBe('unchanged');
+  });
+
+  it('covers the upstream fallback installer in the background', async () => {
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 500 })
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValue(assetHeadResponse());
+    await expect(checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch)).resolves.toMatchObject({
+      currentVersion: '0.5.8',
+      latestVersion: '0.7.0',
+      updateAvailable: true,
+    });
+    mockSuccessfulInstallSpawns();
+
+    await installComputerDriver(undefined, '0.7.0', { background: true });
+
+    const { command, env, plan } = planFromInstallerCall();
+    expect(command).toContain('raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.ps1');
+    expect(command).not.toContain('hotfix.cindy.com.cn');
+    expect(plan.noAutoStart).toBe(true);
+    expect(env.CUA_DRIVER_RS_INSTALL_DIR).toBe('C:\\Users\\tester\\AppData\\Local\\Programs\\Cua\\cua-driver\\bin');
+    expect(env.CUA_DRIVER_RS_HOME).toBe('C:\\Users\\tester\\.cua-driver');
+    expect(simulateAutostartRegistration(plan, true)).toBe('unchanged');
+    expect(simulateAutostartRegistration(plan, false)).toBe('unchanged');
+  });
+
+  it('keeps an existing custom home while targeting the verified default bin in the background', async () => {
+    process.env.CUA_DRIVER_RS_HOME = 'D:\\custom\\.cua-driver';
+    mockSuccessfulInstallSpawns();
+
+    await installComputerDriver(undefined, '0.7.0', { background: true });
+
+    const { env, plan } = planFromInstallerCall();
+    expect(env.CUA_DRIVER_RS_HOME).toBe('D:\\custom\\.cua-driver');
+    expect(env.CUA_DRIVER_RS_INSTALL_DIR).toBe(DEFAULT_INSTALL_DIR);
+    expect(plan.noAutoStart).toBe(true);
+    expect(simulateAutostartRegistration(plan, true)).toBe('unchanged');
+    expect(simulateAutostartRegistration(plan, false)).toBe('unchanged');
+  });
+
+  it('resolves the shortened Windows background timeouts only', () => {
+    expect(resolveInstallActivityTimeouts({ background: true })).toEqual({
+      idleTimeoutMs: 300_000,
+      hardTimeoutMs: 300_000,
+    });
+    expect(resolveInstallActivityTimeouts()).toEqual({
+      idleTimeoutMs: 1_800_000,
+      hardTimeoutMs: 1_800_000,
+    });
+    setPlatform('darwin');
+    expect(resolveInstallActivityTimeouts({ background: true })).toEqual({
+      idleTimeoutMs: 180_000,
+      hardTimeoutMs: 1_800_000,
+    });
+  });
+
+  it('verifies the current driver location before choosing background install paths', () => {
+    const baseEnv = {
+      LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local',
+      USERPROFILE: 'C:\\Users\\tester',
+    };
+    expect(resolveWindowsBackgroundInstallEnv(baseEnv)).toEqual({
+      CUA_DRIVER_RS_INSTALL_DIR: DEFAULT_INSTALL_DIR,
+      CUA_DRIVER_RS_HOME: 'C:\\Users\\tester\\.cua-driver',
+    });
+    expect(resolveWindowsBackgroundInstallEnv({
+      ...baseEnv,
+      CUA_DRIVER_RS_HOME: 'D:\\custom\\.cua-driver',
+    })).toEqual({
+      CUA_DRIVER_RS_INSTALL_DIR: DEFAULT_INSTALL_DIR,
+    });
+    mockExistingDriverFiles('D:\\custom\\bin\\cua-driver.exe');
+    expect(resolveWindowsBackgroundInstallEnv({
+      CUA_DRIVER_RS_INSTALL_DIR: 'D:\\custom\\bin',
+      CUA_DRIVER_RS_HOME: 'D:\\custom\\.cua-driver',
+      XDT_CUA_DRIVER_PATH: 'D:\\custom\\bin\\cua-driver.exe',
+    })).toEqual({});
+
+    mockExistingDriverFiles(DEFAULT_DRIVER_EXE, 'C:\\old\\cua-driver.exe');
+    expect(() => resolveWindowsBackgroundInstallEnv({
+      ...baseEnv,
+      XDT_CUA_DRIVER_PATH: 'C:\\old\\cua-driver.exe',
+    })).toThrow('cannot verify the existing install paths');
+    expect(() => resolveWindowsBackgroundInstallEnv({
+      ...baseEnv,
+      CUA_DRIVER_RS_INSTALL_DIR: 'D:\\other\\bin',
+    })).toThrow('cannot verify the existing install paths');
+
+    mockExistingDriverFiles();
+    expect(() => resolveWindowsBackgroundInstallEnv(baseEnv))
+      .toThrow('cannot verify the existing install paths');
+    expect(() => resolveWindowsBackgroundInstallEnv({
+      ...baseEnv,
+      CUA_DRIVER_RS_HOME: 'D:\\custom\\.cua-driver',
+    })).toThrow('cannot verify the existing install paths');
+
+    mockExistingDriverFiles(DEFAULT_DRIVER_EXE);
+    expect(() => resolveWindowsBackgroundInstallEnv({ LOCALAPPDATA: baseEnv.LOCALAPPDATA }))
+      .toThrow('cannot verify the existing install paths');
+  });
+
+  it('refuses the background install when the existing install paths cannot be verified', async () => {
+    delete process.env.LOCALAPPDATA;
+    delete process.env.USERPROFILE;
+
+    await expect(installComputerDriver(undefined, '0.7.0', { background: true }))
+      .rejects.toThrow('cannot verify the existing install paths');
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(hasActiveComputerDriverOperations()).toBe(false);
+  });
+
+  it('refuses the background auto-update when the default bin is empty and the current driver comes from PATH', async () => {
+    mockExistingDriverFiles();
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    mockProcessSnapshotSpawn([]);
+    mockProcessSnapshotSpawn([]);
+    mockSuccessfulInstallSpawns();
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValue(assetHeadResponse());
+
+    await expect(autoUpdateComputerDriver({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })).resolves.toMatchObject({
+      kind: 'install-failed',
+      version: '0.7.0',
+      message: expect.stringContaining('cannot verify the existing install paths'),
+    });
+    expect(findInstallerCall()).toBeUndefined();
+    expect(isComputerDriverBackgroundUpdateInstalling()).toBe(false);
+    expect(hasActiveComputerDriverOperations()).toBe(false);
+  });
+
+  it('leaves the manual Windows install unchanged', async () => {
+    mockSuccessfulInstallSpawns();
+
+    await installComputerDriver();
+
+    const { command, env, plan } = planFromInstallerCall();
+    expect(command).not.toContain('-NoAutoStart');
+    expect(env.CUA_DRIVER_RS_INSTALL_DIR).toBeUndefined();
+    expect(env.CUA_DRIVER_RS_HOME).toBeUndefined();
+    expect(simulateAutostartRegistration(plan, true)).toBe('register');
+    expect(simulateAutostartRegistration(plan, false)).toBe('register');
+  });
+
+  it('threads the background flag from the background auto-update entry point', async () => {
+    mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
+    mockProcessSnapshotSpawn([]);
+    mockProcessSnapshotSpawn([]);
+    mockSuccessfulInstallSpawns();
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(publishedVersionResponse('0.7.0'))
+      .mockResolvedValue(assetHeadResponse());
+
+    await expect(autoUpdateComputerDriver({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })).resolves.toMatchObject({ kind: 'updated' });
+
+    const { env, plan } = planFromInstallerCall();
+    expect(plan.noAutoStart).toBe(true);
+    expect(env.CUA_DRIVER_RS_INSTALL_DIR).toBe('C:\\Users\\tester\\AppData\\Local\\Programs\\Cua\\cua-driver\\bin');
+    expect(env.CUA_DRIVER_RS_HOME).toBe('C:\\Users\\tester\\.cua-driver');
+    expect(simulateAutostartRegistration(plan, true)).toBe('unchanged');
+    expect(isComputerDriverBackgroundUpdateInstalling()).toBe(false);
+  });
+
+  it('times out the Windows background install at the shortened hard cap and cleans up its process tree', async () => {
+    const installer = new EventEmitter() as EventEmitter & {
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+      pid: number;
+      kill: ReturnType<typeof vi.fn>;
+      unref: ReturnType<typeof vi.fn>;
+    };
+    installer.stdout = new EventEmitter();
+    installer.stderr = new EventEmitter();
+    installer.pid = 4242;
+    installer.kill = vi.fn();
+    installer.unref = vi.fn();
+    spawnMock.mockImplementationOnce(() => installer);
+    const taskkill = new EventEmitter() as EventEmitter & {
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+    };
+    taskkill.stdout = new EventEmitter();
+    taskkill.stderr = new EventEmitter();
+    spawnMock.mockImplementationOnce(() => taskkill);
+
+    vi.useFakeTimers();
+    let settled = false;
+    const install = installComputerDriver(undefined, '0.7.0', { background: true });
+    void install.then(
+      () => { settled = true; },
+      () => { settled = true; },
+    );
+    const assertion = expect(install).rejects.toThrow(/timed out after 300000ms \(hard cap\)/);
+    await vi.advanceTimersByTimeAsync(299_000);
+    expect(settled).toBe(false);
+    expect(spawnMock.mock.calls.some((call) => call[0] === 'taskkill')).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await assertion;
+    expect(settled).toBe(true);
+    const taskkillCall = spawnMock.mock.calls.find((call) => call[0] === 'taskkill');
+    expect(taskkillCall?.[1]).toEqual(['/pid', '4242', '/T', '/F']);
+    expect(hasActiveComputerDriverOperations()).toBe(false);
   });
 });
 
