@@ -928,3 +928,16 @@ describe('MessageActionBar', () => {
     });
   });
 });
+
+it.each(['left', 'right'] as const)('opens a companion topic directly on the %s while keeping quote separate', align => {
+  const open = vi.fn();
+  const quote = vi.fn();
+  render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="reply" align={align}
+    simplifiedBotConversation companionFooter onAddToChat={quote}
+    replyAction={{ inline: true, label: 'Start topic', onClick: open }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Start topic' }));
+  expect(open).toHaveBeenCalledOnce();
+  expect(quote).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.reply' }));
+  expect(quote).toHaveBeenCalledOnce();
+});

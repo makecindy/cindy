@@ -305,11 +305,9 @@ function PendingAttachment({
 
 const CHAT_SERVER_THUMBNAIL_CACHE_SUFFIX = "~thumbnail";
 
-function documentPreviewMaxBytes(name: string): number {
+function cacheDocumentPreview(name: string): boolean {
   const kind = attachmentPreviewKind(name);
-  if (["file", "audio", "video", "image"].includes(kind)) return -1;
-  if (kind === "model") return Infinity;
-  return (kind === "pdf" ? 30 : 10) * 1024 * 1024;
+  return !["file", "audio", "video", "image"].includes(kind);
 }
 
 async function cachedServerImage(baseKey: string): Promise<{ uri: string; thumbnail: boolean } | null> {
@@ -755,7 +753,7 @@ function ServerAttachments({
                   }));
                 }
               }
-              return !forceRefresh && (value.category === "image" || value.size <= documentPreviewMaxBytes(item.name))
+              return !forceRefresh && (value.category === "image" || cacheDocumentPreview(item.name))
                 ? localFile(item.id, value, signal)
                 : { url: value.url, mimeType: value.mimeType, size: value.size };
             },

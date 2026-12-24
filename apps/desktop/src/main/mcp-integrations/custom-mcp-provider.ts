@@ -40,7 +40,8 @@ export class CustomMcpProvider implements McpProvider {
   readonly supportsApps: boolean;
   private readonly appProxy?: (read: () => AppServerConfig, context: McpProviderContext) => McpServer;
 
-  constructor(config: CustomMcpConfig, tokenReader: (id: string) => string | null, appProxy?: CustomMcpProvider['appProxy']) {
+  constructor(config: CustomMcpConfig, tokenReader: (id: string) => string | null, appProxy?: CustomMcpProvider['appProxy'],
+    private readonly oauth?: AppServerConfig['oauth']) {
     this.config = config;
     this.name = config.id;
     this.displayName = config.name.trim();
@@ -50,7 +51,7 @@ export class CustomMcpProvider implements McpProvider {
   }
 
   appServerConfig(): AppServerConfig {
-    return { id: this.config.id, name: this.displayName, url: this.config.url, transport: this.config.transport, headers: this.buildHeaders() };
+    return { id: this.config.id, name: this.displayName, url: this.config.url, transport: this.config.transport, headers: this.buildHeaders(), ...(this.oauth && { oauth: this.oauth }) };
   }
 
   getConfigFingerprint(_context: McpProviderContext): string {
@@ -61,6 +62,7 @@ export class CustomMcpProvider implements McpProvider {
       transport: this.config.transport,
       headers: this.buildHeaders() ?? null,
       supportsApps: this.supportsApps,
+      ...(this.oauth?.read() && { oauth: true }),
     });
   }
 

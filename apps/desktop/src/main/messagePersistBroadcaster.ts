@@ -1598,6 +1598,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       notePersistedMessage(sessionId, 'tool_use', existingPersistId);
       return existingPersistId;
     }
+    if (toolUseId && !isSnapshot) {
+      toolResultIdByToolUseId.get(sessionId)?.delete(toolUseId);
+    }
     const meta = agentTaskMetaForToolUse(
       sessionId,
       toolUseId,

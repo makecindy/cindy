@@ -1,4 +1,5 @@
 import type { ManualCompactResult, Session } from '@cindy/maker-core';
+import { isRemoteAgentDeviceSource } from '../../shared/providerShare.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -40,11 +41,17 @@ function isManualCompactUnsupported(error: unknown): boolean {
 export async function compactAcpSessionNatively(
   sessionId: string,
   instructions: string | undefined,
-  hooks: { beforeMutation?: () => Promise<void>; beforeDelivery?: () => Promise<void> },
+  hooks: {
+    beforeMutation?: () => Promise<void>;
+    beforeDelivery?: () => Promise<void>;
+    beforeRemoteDelivery?: () => Promise<void>;
+  },
   deps: AcpNativeCompactionDeps,
 ): Promise<{ result: ManualCompactResult } | null> {
   const row = await deps.readRow(sessionId);
-  if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId) {
+  const remote = !!row?.agentDeviceId;
+  if (!row || row.status !== 'active' || row.remoteHostId
+    || (remote && (deps.restorePolicy === 'host' || !isRemoteAgentDeviceSource(row.agentDeviceId)))) {
     if (deps.restorePolicy === 'host') throwIpcError(row ? 'PRECONDITION_FAILED' : 'NOT_FOUND', 'Task unavailable for local compaction');
     return null;
   }
@@ -60,8 +67,8 @@ export async function compactAcpSessionNatively(
   try {
     session = await deps.restore(sessionId);
   } catch (error) {
-    if (deps.restorePolicy === 'host' && !(error instanceof NativeSessionUnrecoverableError &&
-        error.sdkSessionId === row.sdkSessionId)) {
+    if (remote || (deps.restorePolicy === 'host' && !(error instanceof NativeSessionUnrecoverableError &&
+        error.sdkSessionId === row.sdkSessionId))) {
       try { await deps.release(sessionId); } finally { throw error; }
     }
     deps.log.warn('plugin engine compaction: native session not restored; rebuilding from the handoff', {
@@ -78,9 +85,13 @@ export async function compactAcpSessionNatively(
     await hooks.beforeMutation?.();
     let result: ManualCompactResult;
     try {
-      result = await session.compactSession(instructions, hooks.beforeDelivery);
+      result = await session.compactSession(instructions,
+        remote ? hooks.beforeRemoteDelivery ?? hooks.beforeDelivery : hooks.beforeDelivery);
     } catch (error) {
-      if (isManualCompactUnsupported(error)) return null;
+      if (isManualCompactUnsupported(error)) {
+        if (remote) throwIpcError('UNSUPPORTED_CAPABILITY', 'This plugin engine does not offer native compaction');
+        return null;
+      }
       if ((error as { code?: unknown } | null)?.code === 'UNSUPPORTED_CAPABILITY') {
         throwIpcError('UNSUPPORTED_CAPABILITY', (error as Error).message);
       }

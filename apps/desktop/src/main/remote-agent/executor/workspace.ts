@@ -150,7 +150,7 @@ function segmentEnd(text: string, index: number): 'separator' | 'punctuation' | 
 
 interface AliasPrefixes<T extends ExecutorPathAlias> {
   finder: RegExp;
-  prefixes: Array<{ alias: T; pattern: RegExp }>;
+  prefixes: Array<{ alias: T; matchEnd: (text: string, index: number) => number }>;
 }
 
 type AgentAliasSnapshot = readonly Readonly<ExecutorPathAlias>[];
@@ -163,19 +163,51 @@ function samePathAliases(left: AgentAliasSnapshot, right: AgentAliasSnapshot): b
   });
 }
 
+function canonicalPathUnit(unit: string): string {
+  const upper = unit.toUpperCase();
+  return upper.length !== 1 || (unit.charCodeAt(0) >= 128 && upper.charCodeAt(0) < 128) ? unit : upper;
+}
+
+function windowsPrefixEnd(text: string, index: number, prefix: string, escapedSeparators: boolean): number {
+  let cursor = index;
+  for (let i = 0; i < prefix.length; i++) {
+    if (prefix[i] !== '/') {
+      if (cursor >= text.length || (prefix[i] !== text[cursor] && canonicalPathUnit(prefix[i]) !== canonicalPathUnit(text[cursor]))) return -1;
+      cursor++;
+      continue;
+    }
+    const first = i;
+    while (prefix[i + 1] === '/') i++;
+    const count = i - first + 1;
+    const start = cursor;
+    let pairs = 0;
+    while (text[cursor] === '/' || text[cursor] === '\\') {
+      if (escapedSeparators && text.startsWith('\\\\', cursor)) {
+        pairs++;
+        cursor += 2;
+      } else {
+        cursor++;
+      }
+      if (cursor - start - pairs > count) return -1;
+    }
+    if (cursor - start < count) return -1;
+  }
+  return cursor;
+}
+
 function aliasPrefixes<T extends ExecutorPathAlias>(
   aliases: readonly T[], { escapedSeparators = false }: { escapedSeparators?: boolean } = {},
 ): AliasPrefixes<T> {
   const prefixes = aliases.map((alias) => {
-    const windows = WINDOWS_PATH.test(alias.from);
-    const separator = !windows ? '/' : escapedSeparators ? String.raw`(?:\\\\|[/\\])` : String.raw`[/\\]`;
-    return {
-      alias,
-      pattern: new RegExp(alias.from.replace(/[\\/]+$/, '').split(/[\\/]/)
-        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(separator), windows ? 'iy' : 'y'),
-    };
+    const prefix = alias.from.replace(/[\\/]+$/, '').replace(/\\/g, '/');
+    const matchEnd = WINDOWS_PATH.test(alias.from)
+      ? (text: string, index: number) => windowsPrefixEnd(text, index, prefix, escapedSeparators)
+      : (text: string, index: number) => text.startsWith(prefix, index) ? index + prefix.length : -1;
+    return { alias, matchEnd };
   });
-  return { finder: new RegExp(prefixes.map((item) => item.pattern.source).join('|'), 'gi'), prefixes };
+  const rooted = aliases.every(({ from }) => /^[\\/]|^[a-z]:/i.test(from));
+  const finder = new RegExp(rooted ? /[\\/]|[a-z]:/gi : /[\s\S]/g);
+  return { finder, prefixes };
 }
 
 function followsDriveLetter(text: string, index: number): boolean {
@@ -305,12 +337,10 @@ function nextAliasPrefix<T extends ExecutorPathAlias>(
     if (!found) return null;
     const index = found.index;
     if (index === 0 || !/[A-Za-z0-9_]/.test(text[index - 1])) {
-      for (const { alias, pattern } of prefixes) {
+      for (const { alias, matchEnd } of prefixes) {
         if (!WINDOWS_PATH.test(alias.from) && followsDriveLetter(text, index)) continue;
-        pattern.lastIndex = index;
-        const hit = pattern.exec(text);
-        if (!hit) continue;
-        const end = index + hit[0].length;
+        const end = matchEnd(text, index);
+        if (end < 0) continue;
         const kind = boundary(text, end, index, alias);
         if (!kind || (kind === 'punctuation' && continuesName?.(alias, text.slice(end, end + 1024)))) continue;
         return { index, end, alias };
