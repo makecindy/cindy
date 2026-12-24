@@ -27648,6 +27648,8 @@
     "reading": "‘{{name}}’의 설정을 읽는 중…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "‘{{name}}’의 Cindy가 오래되어 옮기기를 지원하지 않습니다. 그 컴퓨터의 Cindy를 업데이트한 뒤 다시 시도하세요",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "설정을 읽을 수 없습니다. 이 컴퓨터의 연결을 확인한 후 다시 시도하세요.",
+      "SETUP_READ_FAILED": "“{{name}}”의 설정을 읽을 수 없습니다. 다시 시도하세요.",
       "SETUP_SOURCE_UNAVAILABLE": "‘{{name}}’의 설정을 읽지 못했습니다. 옮기려면 그 컴퓨터가 온라인이고 ‘동일 계정 기기의 이 컴퓨터 제어 허용’이 켜져 있어야 합니다",
       "SETUP_SNAPSHOT_INVALID": "‘{{name}}’에서 받은 설정을 인식하지 못했습니다. 두 컴퓨터의 Cindy 버전이 다를 때 생깁니다. 같은 버전으로 업데이트한 뒤 다시 시도하세요",
       "SETUP_PLAN_EXPIRED": "옮기기 목록이 만료되었습니다. ‘{{name}}’의 설정을 다시 읽어 주세요",
