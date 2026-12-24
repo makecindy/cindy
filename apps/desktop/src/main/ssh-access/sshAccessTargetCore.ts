@@ -24,6 +24,7 @@ import {
   type AuthorizedKeyLine,
 } from './authorizedKeysFile.js';
 import type { SessionTerminator } from './sessionTerminator.js';
+import { isBenchmarkFakeIp } from './sshdProbe.js';
 import {
   SSH_ACCESS_MAX_DEVICES,
   SSH_ACCESS_MAX_MANUAL_KEYS,
@@ -333,6 +334,7 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
   function endpointOf(facts: SshEndpointFacts, publicIpv4: string | null): SshAccessEndpoint {
     const addresses: SshAccessAddress[] = [];
     const add = (address: SshAccessAddress) => {
+      if (isBenchmarkFakeIp(address.host)) return;
       if (addresses.length < SSH_ACCESS_MAX_ADDRESSES && !addresses.some((known) => known.host === address.host)) addresses.push(address);
     };
     if (publicIpv4) add({ kind: 'public', host: publicIpv4 });

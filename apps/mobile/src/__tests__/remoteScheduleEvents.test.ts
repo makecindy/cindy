@@ -400,7 +400,7 @@ describe('remote schedule event store', () => {
     }
 
     expect(modernSessionsListCalls).toBe(0);
-    expect(modernScheduleListCalls).toBe(2);
+    expect(modernScheduleListCalls).toBe(0);
     expect(modernIndexRunsCalls).toBe(2);
     expect(modernEffectiveIndex().get('sess-1')?.nextFireAt).toBe(180_000);
     expect(legacyChangedReconciles).toBe(2);
@@ -530,6 +530,7 @@ describe('remote schedule event store', () => {
     };
     const refreshed = new Map([['sess-multi', {
       ...refreshedInfo, latestRunAt: 140_000, latestFailedRun: newerFailure,
+      autoRuns: refreshedInfo.autoRuns!.map(run => run.scheduleId === 'sched-fail' ? { ...run, nextFireAt: 210_000 } : run),
     }]]);
     expect(applyRemoteScheduleTimingsToIndex(refreshed, afterBackoffSnap.scheduleTimings)).toBe(refreshed);
     expect(refreshed.get('sess-multi')?.latestFailedRun.nextFireAt).toBe(210_000);
@@ -554,4 +555,18 @@ describe('remote schedule event store', () => {
     expect(indexReads).toBe(readsBeforeRecovery + 1);
     expect(rawIndex.get('sess-multi')?.latestFailedRun).toBeUndefined();
   });
+});
+
+it('moves the next automatic run forward for a schedule that is not the latest one on the task', () => {
+  const info = {
+    scheduleId: 'daily', running: false, nextFireAt: 90_000, latestRunAt: 1_000,
+    autoRuns: [{ scheduleId: 'daily', nextFireAt: 90_000 }, { scheduleId: 'watch', nextFireAt: 5_000 }],
+  };
+  const index = new Map([['task', info]]);
+  const skipped = applyRemoteScheduleTimingsToIndex(index, new Map([['watch', { scheduleId: 'watch', nextFireAt: 8_000 }]]));
+  expect(skipped.get('task')).toMatchObject({
+    scheduleId: 'daily', nextFireAt: 90_000,
+    autoRuns: [{ scheduleId: 'daily', nextFireAt: 90_000 }, { scheduleId: 'watch', nextFireAt: 8_000 }],
+  });
+  expect(applyRemoteScheduleTimingsToIndex(index, new Map([['watch', { scheduleId: 'watch', nextFireAt: 4_000 }]]))).toBe(index);
 });

@@ -17,6 +17,14 @@ func widgetDisplayLogo(id: String, name: String, logo: String?, detailTitle: Str
   return knownId || legacy ? "google" : logo
 }
 
+struct WidgetQuotaWindows: Equatable {
+  let shortFill: Double
+  let weekFill: Double
+
+  var shortPercent: Int { Int((shortFill * 100).rounded()) }
+  var weekPercent: Int { Int((weekFill * 100).rounded()) }
+}
+
 struct WidgetSource: Decodable, Identifiable {
   let id: String
   let kind: String
@@ -30,6 +38,8 @@ struct WidgetSource: Decodable, Identifiable {
   let level: String
   let fill: Double
   var cycleFill: Double? = nil
+  var shortFill: Double? = nil
+  var weekFill: Double? = nil
   let reserve: Bool
   let emphasized: Bool
   let when: String
@@ -45,6 +55,13 @@ struct WidgetSource: Decodable, Identifiable {
     return "×\(count)"
   }
   var expandable: Bool { !(children ?? []).isEmpty }
+  var quotaWindows: WidgetQuotaWindows? {
+    guard !reserve, let shortFill, let weekFill, shortFill.isFinite, weekFill.isFinite else { return nil }
+    return WidgetQuotaWindows(
+      shortFill: min(1, max(0, shortFill)),
+      weekFill: min(1, max(0, weekFill))
+    )
+  }
   var pickerSubtitle: String? {
     let names = (children ?? []).map(\.name).filter { !$0.isEmpty }
     return names.isEmpty ? countLabel : names.joined(separator: " · ")
@@ -415,9 +432,27 @@ struct WidgetStore: Decodable {
     let name: String
   }
 
+  struct Automatic: Decodable {
+    let deviceId: String
+  }
+
   let autoDeviceId: String?
+  let automatic: Automatic?
   let computers: [Computer]
   let states: [String: WidgetState]
+
+  var automaticName: String? { name(of: autoDeviceId) }
+
+  var automaticStandsInFor: String? {
+    autoDeviceId == nil || automatic?.deviceId == autoDeviceId ? nil : name(of: automatic?.deviceId)
+  }
+
+  private func name(of id: String?) -> String? {
+    guard let id else { return nil }
+    if let listed = computers.first(where: { $0.id == id }) { return listed.name }
+    guard case .snapshot(_, let deviceName, _)? = states[id] else { return nil }
+    return deviceName
+  }
 
   static var group: String? {
     Bundle.main.object(forInfoDictionaryKey: "CindyAppGroupId") as? String

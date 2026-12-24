@@ -12,7 +12,7 @@ import { SETTINGS_HINT, SettingsCard, SettingsRow, SettingsSection } from '@/com
 import { cn } from '@/lib/utils';
 import { useAwayGuardSetting } from '@/hooks/useAwayGuardSetting';
 import { useKeepAwakeSetting } from '@/hooks/useKeepAwakeSetting';
-import { isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
+import { isAwayGuardAppearance, isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
 import { awayFromComputerSettings } from './AwayFromComputerSection.settings-search';
 import { AwayGuardShortcutRow, useAwayGuardShortcutAvailable } from './AwayGuardShortcutRow';
 import { BehaviorRow } from './BehaviorRow';
@@ -73,7 +73,7 @@ function ModeOption({ selected, disabled, title, hint, onSelect, ...rest }: {
 
 export function AwayFromComputerSection() {
   const { t } = useTranslation();
-  const { keepAwake, setKeepAwake } = useKeepAwakeSetting();
+  const { keepAwake, keepAwakeOnBattery, hasBattery, saving, setKeepAwake } = useKeepAwakeSetting();
   const awayGuard = useAwayGuardSetting();
   const modeChangePending = useRef(false);
   const modeFocus = useRef<HTMLButtonElement | null>(null);
@@ -168,9 +168,11 @@ export function AwayFromComputerSection() {
 
   const modeAvailable = awayGuard.available || awayGuard.readFailed;
   const mode: AwayMode = privacyOn ? 'privacy' : keepAwake ? 'awake' : 'system';
-  const modeBusy = changingMode || awayGuard.busy;
+  const modeBusy = changingMode || awayGuard.busy || saving;
+  const setPluggedInMode = (enabled: boolean, announce: boolean) =>
+    setKeepAwake(enabled, hasBattery ? { announce, source: 'ac' } : { announce });
   const chooseMode = async (next: AwayMode, button: HTMLButtonElement) => {
-    if (modeChangePending.current || awayGuard.busy) return;
+    if (modeChangePending.current || awayGuard.busy || saving) return;
     modeChangePending.current = true;
     modeFocus.current = document.activeElement === button ? button : null;
     setChangingMode(true);
@@ -179,8 +181,8 @@ export function AwayFromComputerSection() {
         await awayGuard.setEnabled(true);
         return;
       }
-      if (next === 'awake' && !keepAwake && !(await setKeepAwake(true, { announce: false }))) return;
-      if (next === 'system' && keepAwake && !(await setKeepAwake(false, { announce: false }))) return;
+      if (next === 'awake' && !keepAwake && !(await setPluggedInMode(true, false))) return;
+      if (next === 'system' && keepAwake && !(await setPluggedInMode(false, false))) return;
       if (privacyOn) await awayGuard.setEnabled(false);
     } finally {
       modeChangePending.current = false;
@@ -193,6 +195,20 @@ export function AwayFromComputerSection() {
       : platform === 'linux'
         ? 'settings.windowBehavior.awayGuard.hintLinux'
         : awayFromComputerSettings.awayGuard.descriptionKey,
+  );
+  const sleepModeLabel = (label: string) => hasBattery ? t('settings.awayFromComputer.pluggedInMode', { mode: label }) : label;
+  const batterySetting = awayFromComputerSettings.keepAwakeOnBattery;
+  const batteryRow = hasBattery && (
+    <BehaviorRow
+      id={awayFromComputerSettings.keepAwakeOnBattery.targetId}
+      data-setting-id={batterySetting.id}
+      label={t(batterySetting.titleKey)}
+      hint={t(privacyOn ? 'settings.awayFromComputer.batteryPrivacyHint' : batterySetting.descriptionKey)}
+      checked={privacyOn || (keepAwakeOnBattery ?? keepAwake)}
+      disabled={privacyOn || modeBusy}
+      onCheckedChange={(enabled) => void setKeepAwake(enabled, { announce: false, source: 'battery' })}
+      ariaLabel={t(batterySetting.titleKey)}
+    />
   );
 
   const tryNow = canTryNow && (
@@ -239,6 +255,32 @@ export function AwayFromComputerSection() {
           />
         }
       />
+      {platform !== 'linux' && (
+        <SettingsRow
+          flush
+          className="cindy-segmented-row"
+          title={
+            <span id={awayFromComputerSettings.awayGuardAppearance.targetId}>
+              {t(awayFromComputerSettings.awayGuardAppearance.titleKey)}
+            </span>
+          }
+          hint={t(awayFromComputerSettings.awayGuardAppearance.descriptionKey!)}
+          trailing={
+            <SegmentedControl
+              data-setting-id={awayFromComputerSettings.awayGuardAppearance.id}
+              aria-label={t(awayFromComputerSettings.awayGuardAppearance.titleKey)}
+              value={awayGuard.state.appearance}
+              onValueChange={(value) => {
+                if (isAwayGuardAppearance(value)) void awayGuard.setAppearance(value);
+              }}
+              options={awayFromComputerSettings.awayGuardAppearance.options.map((option) => ({
+                value: option.value,
+                label: t(option.labelKey),
+              }))}
+            />
+          }
+        />
+      )}
       {shortcutAvailable && <AwayGuardShortcutRow flush />}
     </>
   ) : null;
@@ -250,12 +292,14 @@ export function AwayFromComputerSection() {
           <BehaviorRow
             id={awayFromComputerSettings.devicesKeepAwake.targetId}
             data-setting-id={awayFromComputerSettings.devicesKeepAwake.id}
-            label={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
+            label={sleepModeLabel(t(awayFromComputerSettings.devicesKeepAwake.titleKey))}
             hint={t(awayFromComputerSettings.devicesKeepAwake.descriptionKey)}
             checked={keepAwake}
-            onCheckedChange={(v) => void setKeepAwake(v)}
-            ariaLabel={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
+            disabled={saving}
+            onCheckedChange={(v) => void setPluggedInMode(v, !hasBattery)}
+            ariaLabel={sleepModeLabel(t(awayFromComputerSettings.devicesKeepAwake.titleKey))}
           />
+          {batteryRow}
         </SettingsCard>
       </SettingsSection>
     );
@@ -275,7 +319,7 @@ export function AwayFromComputerSection() {
             data-setting-id={awayFromComputerSettings.awayModeSystem.id}
             selected={mode === 'system'}
             disabled={modeBusy}
-            title={t(awayFromComputerSettings.awayModeSystem.titleKey)}
+            title={sleepModeLabel(t(awayFromComputerSettings.awayModeSystem.titleKey))}
             hint={t(awayFromComputerSettings.awayModeSystem.descriptionKey)}
             onSelect={(button) => void chooseMode('system', button)}
           />
@@ -284,7 +328,7 @@ export function AwayFromComputerSection() {
             data-setting-id={awayFromComputerSettings.devicesKeepAwake.id}
             selected={mode === 'awake'}
             disabled={modeBusy}
-            title={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
+            title={sleepModeLabel(t(awayFromComputerSettings.devicesKeepAwake.titleKey))}
             hint={t(awayFromComputerSettings.devicesKeepAwake.descriptionKey)}
             onSelect={(button) => void chooseMode('awake', button)}
           />
@@ -309,6 +353,7 @@ export function AwayFromComputerSection() {
             {privacySettings}
           </div>
         )}
+        {batteryRow}
       </SettingsCard>
     </SettingsSection>
   );

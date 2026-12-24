@@ -13,6 +13,16 @@ const fail = () => emit({ type: 'error' });
 const clock = (ms) => Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0');
 const pauseFrame = () => new Promise((r) => requestAnimationFrame(r));
 const makeCanvas = () => document.createElement('canvas');
+function classifyExportError(error) {
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  if (/insecure context/i.test(text)) return 'insecure-context';
+  if (/VideoEncoder is not available|AudioEncoder is not available/i.test(text))
+    return 'encoder-unavailable';
+  if (/encoder configuration|not supported|unsupported/i.test(text)) return 'codec-unsupported';
+  if (/timeout/i.test(text)) return 'timeout';
+  if (/memory|alloc/i.test(text)) return 'oom';
+  return 'unknown';
+}
 
 window.loadRecap = async ({ history, year, locale, source, partial, reduced, copy, connections }) => {
   const t = RECAP_LABELS[locale] || RECAP_LABELS[locale.startsWith('zh') ? 'zh-CN' : 'en'];
@@ -288,13 +298,14 @@ window.loadRecap = async ({ history, year, locale, source, partial, reduced, cop
   window.exportRecap = async (kind, id) => {
     const post = (msg) => emit({ ...msg, id });
     if (!movie || job) {
-      post({ type: 'error' });
+      post({ type: 'error', stage: 'guard', code: 'unknown' });
       return;
     }
     pause();
     job = new AbortController();
     job.id = id;
     const { signal } = job;
+    let stage = kind === 'poster' ? 'poster' : 'encode';
     document.body.inert = true;
     try {
       let blob;
@@ -321,8 +332,10 @@ window.loadRecap = async ({ history, year, locale, source, partial, reduced, cop
         });
         blob = output.blob;
       }
+      stage = 'empty';
       if (!blob?.size) throw Error('Empty');
       signal.throwIfAborted();
+      stage = 'transfer';
       post({ type: 'start', year: data.year, size: blob.size, mime: blob.type });
       for (let at = 0; at < blob.size; at += 192 * 1024) {
         const chunk = await new Promise((ok, no) => {
@@ -343,8 +356,12 @@ window.loadRecap = async ({ history, year, locale, source, partial, reduced, cop
       }
       signal.throwIfAborted();
       post({ type: 'end' });
-    } catch {
-      post({ type: signal.aborted ? 'cancelled' : 'error' });
+    } catch (error) {
+      post(
+        signal.aborted
+          ? { type: 'cancelled' }
+          : { type: 'error', stage, code: classifyExportError(error) },
+      );
     } finally {
       job = resume = null;
       document.body.inert = false;
