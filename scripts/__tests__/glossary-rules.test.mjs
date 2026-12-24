@@ -332,7 +332,7 @@ test('glossary.json: 声明的译法必须是现状主流，否则要写明为�
       const ratio = hit / keys.length;
       if (ratio >= MIN_RATIO) continue;
       if (term.minorityByDesign?.[locale]?.trim()) continue;
-      const pct = (Math.floor(ratio * 1000) / 10).toFixed(1);
+      const pct = (Math.floor((hit * 1000) / keys.length) / 10).toFixed(1);
       problems.push(
         `${term.id}/${locale}: 声明「${declared}」只覆盖 ${hit}/${keys.length} ` +
           `(${pct}%)，既非主流又没写 minorityByDesign 理由`,
