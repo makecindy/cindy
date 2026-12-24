@@ -7,7 +7,7 @@ export async function scanCandidateDirectories(
   candidates: ImportCandidate[],
   env: ClassifyEnv,
   force: boolean,
-): Promise<boolean> {
+): Promise<void> {
   const directories = new Map<string, { cwd: string; candidates: ImportCandidate[] }>();
   for (const candidate of candidates) {
     if (!candidate.cwd || candidate.dialogue) continue;
@@ -18,7 +18,6 @@ export async function scanCandidateDirectories(
   }
 
   const pending = directories.values();
-  let probeTimedOut = false;
   const consume = () => withDirectoryProbe<string, void>(async probe => {
     for (const entry of pending) {
       const info = await probe(entry.cwd);
@@ -27,9 +26,6 @@ export async function scanCandidateDirectories(
         if (info?.worktreeRoot) Object.assign(candidate, groupFor(candidate.cwd, false, env, info.worktreeRoot));
       }
     }
-  }, force, () => {
-    probeTimedOut = true;
-  });
+  }, force);
   await Promise.all([consume(), consume()]);
-  return probeTimedOut;
 }
