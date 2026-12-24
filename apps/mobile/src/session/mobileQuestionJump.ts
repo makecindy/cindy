@@ -1,14 +1,35 @@
+import { isSteerUserRow } from '@cindy/maker-shared/message-render';
 import { historyViewLeaves, type HistoryViewController } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '../device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
 
 type HistoryView = HistoryViewController<RemoteMessage>;
 
-const startsTurn = (row: RemoteMessage) => row.role === 'user';
+const NEAR_ROWS = 8;
+const LONG_TURN_SCAN_RADIUS = 200;
+const LONG_TURN_SCAN_HOPS = 5;
 
-function turnCursor(following: readonly RemoteMessage[]): RemoteMessage | undefined {
-  const near = following.slice(0, 8);
-  return near.findLast(startsTurn) ?? following.slice(8).find(startsTurn) ?? near.at(-1);
+const startsTurn = (row: RemoteMessage) => row.role === 'user' && !isSteerUserRow(row)
+  && !(row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid;
+
+async function nextTurnStart(
+  sessionId: string,
+  following: readonly RemoteMessage[],
+  around: MobileMakerTransport['aroundMessagesByClientId'],
+  isCurrent: () => boolean,
+): Promise<RemoteMessage | undefined> {
+  let found = following.slice(0, NEAR_ROWS).findLast(startsTurn) ?? following.slice(NEAR_ROWS).find(startsTurn);
+  let cursor = following.at(-1);
+  for (let hop = 0; !found && cursor && hop < LONG_TURN_SCAN_HOPS && isCurrent(); hop += 1) {
+    const rows = await around(sessionId, cursor.clientId, { radius: LONG_TURN_SCAN_RADIUS }).catch(() => []);
+    if (!Array.isArray(rows)) return undefined;
+    const sameSessionRows = rows.filter(row => row.sessionId === sessionId);
+    const index = sameSessionRows.findIndex(row => row.clientId === cursor?.clientId);
+    const after = index < 0 ? [] : sameSessionRows.slice(index + 1);
+    found = after.find(startsTurn);
+    cursor = after.at(-1);
+  }
+  return found;
 }
 
 export interface MobileQuestionReadingLocation {
@@ -67,7 +88,8 @@ export async function locateMobileQuestion({
   if (inTailSnapshot(latestSnapshot)) {
     return { kind: 'tail' };
   }
-  const successor = turnCursor(sameSessionRows.slice(index + 1));
+  const successor = await nextTurnStart(sessionId, sameSessionRows.slice(index + 1), around, isCurrent);
+  if (!isCurrent()) return null;
   if (successor) {
     const section = await tail.openReadingWindow(successor.id, visible, isCurrent);
     if (section && !isCurrent()) section.setActive(false);
@@ -113,7 +135,8 @@ export async function extendMobileQuestionLocation({
   const index = sameSessionRows.findIndex(row => row.clientId === last.clientId);
   if (index < 0) return null;
   const following = sameSessionRows.slice(index + 1);
-  const successor = turnCursor(following.slice(1)) ?? following[0];
+  const successor = await nextTurnStart(sessionId, following.slice(1), around, isCurrent) ?? following[0];
+  if (!isCurrent()) return null;
   if (successor && await section.appendFollowingPage(successor.id, isCurrent)) return 'extended';
   return isCurrent() ? connect() : null;
 }

@@ -354,3 +354,71 @@ it('ends reading windows on whole turns so following pages can be joined', async
   expect(await extend()).toBe('extended');
   expect(append.mock.settledResults.map(item => item.value)).toEqual([true, true]);
 });
+
+async function toolHeavyHistory(turns: number, calls: number) {
+  const all = Array.from({ length: turns }, (_, turn) => {
+    const at = turn * 1000 + 1;
+    const work = (id: string, seconds: number, role: RemoteMessage['role'], content: unknown,
+      extra: Partial<RemoteMessage> = {}) => ({ ...row(id, at + seconds, role), content, ...extra });
+    return [
+      row(`q${turn}`, at),
+      ...Array.from({ length: calls }, (_, call) => [
+        work(`tool${turn}-${call}`, call * 2 + 1, 'tool_use',
+          { toolName: 'Read', toolUseId: `tool${turn}-${call}`, input: {} }),
+        work(`done${turn}-${call}`, call * 2 + 2, 'tool_result', 'ok', { toolUseId: `tool${turn}-${call}` }),
+      ]).flat(),
+      work(`answer${turn}`, 900, 'assistant', 'Done',
+        { agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } }),
+    ];
+  }).flat();
+  const page = vi.fn(async (before?: string) => {
+    const end = before ? all.findIndex(item => item.id === before) : all.length;
+    let start = end;
+    while (start > 0 && projectHistoryView(all.slice(start, end), false).length < 20) {
+      do start -= 1; while (start > 0 && all[start].role !== 'user');
+    }
+    return historyPage(all.slice(start, end), start > 0 ? all[start].id : null);
+  });
+  const tail = new HistoryViewController({
+    page, details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => {},
+  });
+  await tail.refresh();
+  const around = vi.fn(async (_session: string, clientId: string, options?: { radius?: number }) => {
+    const index = all.findIndex(item => item.clientId === clientId);
+    const radius = options?.radius ?? 0;
+    return all.slice(Math.max(0, index - radius), index + radius + 1);
+  });
+  return { all, page, tail, around };
+}
+
+it.each([3, 9, 12, 30, 150])('keeps appending one page at a time when each turn has %i tool calls', async calls => {
+  const h = await toolHeavyHistory(60, calls);
+  const result = await locateMobileQuestion({
+    clientId: 'q5', deviceId: 'device', sessionId: 'session', detachedReading: false, inCurrentTimeline: false,
+    clearedAtMs: null, tail: h.tail, around: h.around, mergeRaw: vi.fn(), isCurrent: () => true,
+  });
+  if (result?.kind !== 'section') throw new Error('Expected a reading window');
+  const boundary = h.page.mock.calls.at(-1)?.[0];
+  expect(h.all.find(item => item.id === boundary)?.role).toBe('user');
+  const append = vi.spyOn(result.location.section, 'appendFollowingPage');
+  h.page.mockClear();
+  for (let round = 0; round < 3; round++) {
+    expect(await extendMobileQuestionLocation({ location: result.location, around: h.around, isCurrent: () => true }))
+      .toBe('extended');
+  }
+  expect(append.mock.settledResults.map(item => item.value)).toEqual([true, true, true]);
+  expect(h.page).toHaveBeenCalledTimes(3);
+});
+
+it('does not end a reading window at a mid-turn interjection', async () => {
+  const h = await toolHeavyHistory(60, 3);
+  const at = h.all.findIndex(item => item.clientId === 'done5-1');
+  const steer = { ...row('steer', 5005), agentMeta: { delivery: 'steer' } };
+  h.all.splice(at + 1, 0, steer);
+  await locateMobileQuestion({
+    clientId: 'q5', deviceId: 'device', sessionId: 'session', detachedReading: false, inCurrentTimeline: false,
+    clearedAtMs: null, tail: h.tail, around: h.around, mergeRaw: vi.fn(), isCurrent: () => true,
+  });
+  expect(h.page.mock.calls.at(-1)?.[0]).not.toBe(steer.id);
+});
