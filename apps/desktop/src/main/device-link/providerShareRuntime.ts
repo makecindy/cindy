@@ -1146,6 +1146,14 @@ export function registerProviderShareIpc(options: { hostClientMode?: boolean; le
       const access = providerShareGuestAccess(controller);
       return access?.providerId === providerId && remoteModelAccess.allows(providerId, model, access.memberId);
     },
+    hasExplicitModelSelection: (controller, providerId) => {
+      const access = providerShareGuestAccess(controller);
+      if (access?.providerId !== providerId) return false;
+      try {
+        const rule = remoteModelAccess.read(providerId, access.memberId);
+        return rule.models !== null || rule.providerModels !== null;
+      } catch { return false; }
+    },
     refreshPluginEngine: (providerId) => {
       if (!isPluginEngineOfferedToGuests(providerId)) return;
       const view = listPluginEngineViews().find((entry) => entry.providerId === providerId);
