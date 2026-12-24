@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AppState, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import type { DeviceView } from '@cindy/device-link';
 import type { DeviceListItem } from '@cindy/maker-shared/device-list';
+import {
+  getEffectiveAppState,
+  subscribeAppForegroundState,
+} from '@/platform/appForegroundState';
 import { useDeviceLink } from './DeviceLinkContext';
 import { probeDeviceListLive } from './deviceListLiveProbe';
 import { isDesktopDevicePlatform } from './machineStatusPresentation';
 import {
   machineStatusStore,
   probeMachineStatus,
+  probeMachineStatuses,
   type MachineStatusEntry,
 } from './machineStatusStore';
 import {
@@ -39,14 +44,21 @@ const selectPeerPolicies = () => peerAppUpdateStore.getSnapshot().policies;
 const selectWolSnapshot = () => mobileWolStore.getSnapshot();
 
 function useAppForeground(): boolean {
-  const [foreground, setForeground] = useState(() => AppState.currentState !== 'background');
+  const [foreground, setForeground] = useState(() => getEffectiveAppState() !== 'background');
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => {
+    const subscription = subscribeAppForegroundState((state) => {
       setForeground(state === 'active');
     });
     return () => subscription.remove();
   }, []);
   return foreground;
+}
+
+function trackStatusSweep(ref: { current: Promise<void> | null }, sweep: Promise<void>): Promise<void> {
+  ref.current = sweep;
+  return sweep.finally(() => {
+    if (ref.current === sweep) ref.current = null;
+  });
 }
 
 export function useMultiDeviceLiveMonitoring(
@@ -113,19 +125,40 @@ export function useMultiDeviceLiveMonitoring(
   const canProbeNow = focused && foreground && link.status === 'online';
   const canProbeNowRef = useRef(canProbeNow);
   canProbeNowRef.current = canProbeNow;
+  const statusSweepRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     if (!canProbeNow) return;
     let active = true;
-    void probeDeviceListLive(link.invoke, statusTargetsRef.current, updateTargetsRef.current, {
+    void trackStatusSweep(statusSweepRef, probeDeviceListLive(link.invoke, statusTargetsRef.current, updateTargetsRef.current, {
       shouldContinue: () => active,
       wolProxyTargets: wolProxyTargetsRef.current,
       readWolPeer: wolPeerReader(() => rowsRef.current),
-    });
+    }));
     return () => {
       active = false;
     };
   }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey, updateTargetKey, wolProxyTargetKey, wolPeerReader]);
+
+  useEffect(() => {
+    if (!canProbeNow || !statusTargetKey) return;
+    let active = true;
+    const timer = setInterval(() => {
+      if (statusSweepRef.current) return;
+      const entries = machineStatusStore.getSnapshot().entries;
+      const targets = statusTargetsRef.current.filter(
+        (deviceId) => entries.get(deviceId)?.kind !== 'update-required',
+      );
+      void trackStatusSweep(statusSweepRef, probeMachineStatuses(link.invoke, targets, {
+        force: true,
+        shouldContinue: () => active && canProbeNowRef.current,
+      }));
+    }, DETAIL_LIVE_STATUS_INTERVAL_MS);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey]);
 
   const refreshLive = useCallback(async (overrideRows?: readonly DeviceListItem<DeviceView>[]) => {
     if (!canProbeNowRef.current) return;
@@ -147,12 +180,12 @@ export function useMultiDeviceLiveMonitoring(
       for (const row of overrideRows) syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
       syncMobileWolOnlineDevices(overrideRows.map((row) => row.device), { loaded: true });
     }
-    await probeDeviceListLive(link.invoke, nextStatusTargets, nextUpdateTargets, {
+    await trackStatusSweep(statusSweepRef, probeDeviceListLive(link.invoke, nextStatusTargets, nextUpdateTargets, {
       force: true,
       shouldContinue: () => canProbeNowRef.current,
       wolProxyTargets: nextWolProxyTargets,
       readWolPeer: wolPeerReader(() => overrideRows ?? rowsRef.current),
-    });
+    }));
   }, [link.invoke, wolPeerReader]);
 
   const startUpdate = useCallback(
