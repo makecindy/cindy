@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { safeStorage } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ root: '', owner: 'fixture-a', available: true, pending: false }));
@@ -71,13 +72,45 @@ describe('MCP App revision key vault', () => {
   });
 
   it.each(['invalid-ciphertext', Buffer.from('sealed-test-only:invalid-key').toString('base64')])(
-    'preserves unreadable vault data instead of silently replacing it', (bytes) => {
+    'replaces an unreadable key and keeps the original bytes aside', (bytes) => {
       fs.mkdirSync(path.dirname(keyPath()));
       fs.writeFileSync(keyPath(), bytes);
-      expect(getMcpAppRevisionKey).toThrow('MCP_APP_REVISION_KEY_UNAVAILABLE');
-      expect(fs.readFileSync(keyPath(), 'utf8')).toBe(bytes);
+      const key = getMcpAppRevisionKey();
+      expect(key).toMatch(/^[a-f0-9]{64}$/);
+      expect(fs.readFileSync(`${keyPath()}.unreadable`, 'utf8')).toBe(bytes);
+      getProviderSecretStore().invalidateCaches();
+      expect(getMcpAppRevisionKey()).toBe(key);
     },
   );
+
+  it('keeps the unreadable key in place when secure storage cannot round-trip', () => {
+    fs.mkdirSync(path.dirname(keyPath()));
+    fs.writeFileSync(keyPath(), 'invalid-ciphertext');
+    vi.spyOn(safeStorage, 'decryptString').mockImplementation(() => { throw new Error('backend broken'); });
+    expect(getMcpAppRevisionKey).toThrow('MCP_APP_REVISION_KEY_UNAVAILABLE');
+    expect(fs.readFileSync(keyPath(), 'utf8')).toBe('invalid-ciphertext');
+    expect(fs.existsSync(`${keyPath()}.unreadable`)).toBe(false);
+  });
+
+  it('does not treat a file read failure as an unreadable key', () => {
+    const key = getMcpAppRevisionKey();
+    getProviderSecretStore().invalidateCaches();
+    vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    });
+    expect(getMcpAppRevisionKey).toThrow('MCP_APP_REVISION_KEY_UNAVAILABLE');
+    expect(fs.existsSync(`${keyPath()}.unreadable`)).toBe(false);
+    expect(getMcpAppRevisionKey()).toBe(key);
+  });
+
+  it('restores the set-aside key once it is readable again', () => {
+    const key = getMcpAppRevisionKey();
+    getProviderSecretStore().invalidateCaches();
+    fs.renameSync(keyPath(), `${keyPath()}.unreadable`);
+    fs.writeFileSync(keyPath(), 'invalid-ciphertext');
+    expect(getMcpAppRevisionKey()).toBe(key);
+    expect(fs.existsSync(`${keyPath()}.unreadable`)).toBe(false);
+  });
 
   it('adopts a concurrent creator instead of replacing the already persisted key', () => {
     const winner = 'b'.repeat(64);
@@ -93,8 +126,10 @@ describe('MCP App revision key vault', () => {
 
   it('clears the key and its cache with the existing explicit secret-clearing boundary', () => {
     const before = getMcpAppRevisionKey();
+    fs.writeFileSync(`${keyPath()}.unreadable`, 'invalid-ciphertext');
     getProviderSecretStore().clearAll();
     expect(fs.existsSync(keyPath())).toBe(false);
+    expect(fs.existsSync(`${keyPath()}.unreadable`)).toBe(false);
     expect(getMcpAppRevisionKey()).not.toBe(before);
   });
 });
