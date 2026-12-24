@@ -163,6 +163,14 @@ type HostCoordinatorDeps = Omit<AgentInputCoordinatorDeps, 'abortSession'> & {
 
 export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinatorDeps {
   const { deps, executor } = ctx;
+  const failWaitingScheduledRun = (id: string) => {
+    const coordinator = ctx.coordinator();
+    const { schedulerAutoResume } = ctx.autoResume;
+    const startupRetryInFlight = !coordinator.getProjection(id).recovery && !coordinator.hasActiveDispatchedTurn(id)
+      && coordinator.hasQueuedItemWhere(id, item => !item.autoResume && item.origin?.kind === 'scheduler'
+        && !!item.origin.runId && schedulerAutoResume.isPending(id, item.origin.runId));
+    if (!startupRetryInFlight) schedulerAutoResume.fail(id);
+  };
   const finalizeUndispatchedClaimedRetry = (id: string, item: AgentInputQueuedMessage, disposition: 'cancelled' | 'failed') =>
     disposition === 'failed'
       ? ctx.autoResume.autoResumeBookkeeping.surfaceSuppressedErrorForRetry(id, item.clientId)
@@ -407,11 +415,15 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         deps.getOrca?.()?.handleRejectedInput(id, item.clientId, error, location);
       }
     },
-    onDispatchedUserTurn: (id, item, preVendorDispatchAt) => {
+    onDispatchedUserTurn: (id, item, preVendorDispatchAt, queueHeadAttemptToken) => {
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id, preVendorDispatchAt);
       void settleTaskActionInput(item).catch(() => undefined);
       const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
       if (attemptToken !== null) ctx.autoResume.autoResumeBookkeeping.discardSuppressedError(id, attemptToken);
+      const runToken = item.autoResume ? attemptToken : queueHeadAttemptToken;
+      if (item.origin?.kind === 'scheduler' && item.origin.runId && runToken != null) {
+        ctx.autoResume.schedulerAutoResume.settleDispatched(id, item.origin.runId, runToken);
+      }
     },
     onSteerAccepted: (id, item) => {
       if (shouldTouchInputActivity(item, !!deps.touchUserSend)) void deps.touchSessionActivity?.(id);
@@ -425,6 +437,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (source === 'auto' && attemptToken !== undefined) bookkeeping.bindSuppressedErrorToClient(id, attemptToken, clientId);
       if (source === 'manual') {
         ctx.rollover()?.cancelRecovery(id);
+        ctx.autoResume.schedulerAutoResume.fail(id);
         ctx.autoResume.silentStopAutoResumeGuard.noteUserSend(id);
         ctx.autoResume.interruptedTurnAutoResumeGuard.noteUserSend(id);
       }
@@ -432,11 +445,13 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onUserEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+      failWaitingScheduledRun(id);
       publishUiSessionIntervention(id);
     },
     onAutomaticEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+      failWaitingScheduledRun(id);
       publishUiSessionIntervention(id);
     },
     getLastAssistantTranscriptUuid: id => executor.autoResumeHistory(id).getLastAssistantTranscriptUuid(id),
@@ -473,7 +488,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onScheduledStartupRejected: (id, item, message) => ctx.scheduleBridge().rejectStartup(id, item, message),
     scheduledModelFallbackAllowed: (id, item) => ctx.scheduleBridge().modelFallbackAllowed(id, item),
     onSchedulerQueueHeadRetryClaim: undefined,
-    bindSchedulerRetryDispatch: undefined,
+    bindSchedulerRetryDispatch: (id, runId, attemptToken, _clientId, _autoResume, turn) =>
+      ctx.autoResume.schedulerAutoResume.bindDispatch(id, runId, attemptToken, turn),
     onUserAction: (id) => {
       ctx.noteQuietArchiveUserAction(id);
       ctx.turnNotificationRegistry?.onUserAction(id);

@@ -67,6 +67,7 @@ import {
   type AgentSessionHandle,
   type AgentDeps,
   type ClaudeQueryCommandGateBinding,
+  type ModelCompactionPolicy,
   type StartSessionOptions,
   type OneShotOptions,
   type RefreshLocalModelsOptions,
@@ -1714,22 +1715,29 @@ export class ClaudeCodeAgent extends BaseAgent {
         sessionId: opts.sessionId, providerId, wireModel,
       })) return `${selector}=-mid_conv_system`;
     };
+    let mutableCompactionPolicy: ModelCompactionPolicy | undefined = opts.compactionPolicy;
     const getAutoCompactThresholdPct = (
       model = mutableModel,
       provider = mutableProviderId,
-    ): number | undefined =>
-      this.deps.resolveModelCompactionPct?.(contextProviderFor(provider), model)
+      policy: ModelCompactionPolicy | null | undefined = mutableCompactionPolicy,
+    ): number | undefined => {
+      if (policy?.mode === 'native') return undefined;
+      if (policy?.mode === 'pct') return policy.pct;
+      return this.deps.resolveModelCompactionPct?.(contextProviderFor(provider), model)
         ?? this.deps.runtimeConfig.autoCompactThresholdPct;
+    };
     const autoCompactController =
-      getAutoCompactThresholdPct() === undefined
-        ? null
-        : new AutoCompactController({
+      this.deps.resolveModelCompactionPct !== undefined
+      || this.deps.runtimeConfig.autoCompactThresholdPct !== undefined
+      || mutableCompactionPolicy !== undefined
+        ? new AutoCompactController({
             logger: log.child('auto-compact'),
             workdir: opts.workingDir,
             agentKind: 'claude-code',
             getThresholdPct: getAutoCompactThresholdPct,
             compactWhenFull: Boolean(opts.remoteHostId),
-          });
+          })
+        : null;
 
     const imQueryAllowedMcpNames = imQuery?.allowGroupHistory === false
       ? ['cindy_memory', 'cindy']
@@ -7371,9 +7379,14 @@ export class ClaudeCodeAgent extends BaseAgent {
 
       requiresModelSwitchRebuild: async (model, target) => {
         const provider = target?.providerId !== undefined ? target.providerId : mutableProviderId;
-        const window = resolveModelContextWindow(model, provider);
+        const policy = target?.compactionPolicy !== undefined
+          ? (target.compactionPolicy ?? undefined)
+          : mutableCompactionPolicy;
+        const window = target?.contextWindowBudget !== undefined
+          ? (target.contextWindowBudget ?? resolveModelContextWindow(model, provider))
+          : resolveModelContextWindow(model, provider);
         const expected: Record<string, string> = {};
-        applyClaudeContextWindow(expected, window, getAutoCompactThresholdPct(model, provider));
+        applyClaudeContextWindow(expected, window, getAutoCompactThresholdPct(model, provider, policy));
         const liveEnv = opts.remoteHostId ? remoteEnv : env;
         return expected.CLAUDE_CODE_AUTO_COMPACT_WINDOW !== liveEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW
           || expected.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE !== liveEnv?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
@@ -7390,12 +7403,16 @@ export class ClaudeCodeAgent extends BaseAgent {
           providerId?: string | null;
           effort?: Effort;
           contextWindowBudget?: number | null;
+          compactionPolicy?: ModelCompactionPolicy | null;
           [requireNativeModel]?: true;
         },
       ) {
         if (reviewMode) return;
         if (setModelOpts?.contextWindowBudget !== undefined) {
           mutableContextWindowBudget = setModelOpts.contextWindowBudget;
+        }
+        if (setModelOpts?.compactionPolicy !== undefined) {
+          mutableCompactionPolicy = setModelOpts.compactionPolicy ?? undefined;
         }
         const targetProviderId = setModelOpts?.providerId !== undefined
           ? setModelOpts.providerId

@@ -61,7 +61,6 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { isPluginInstanceKey } from '../../shared/pluginIdentity';
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion';
 import { isPluginEngineKind, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
@@ -1480,6 +1479,7 @@ function registerRemoteOptimisticSend(
   if (!skipOutboxPersist) {
     record.outboxPersistence = persistRemoteOutboxMessage({
       deviceId,
+      companionId: isScopedPeer(deviceId) ? undefined : remoteProjectsStore.getRemoteCompanionId(sessionId, deviceId),
       sessionId,
       clientId: queued.clientId,
       deliveryMode,
@@ -1670,6 +1670,7 @@ function markRemoteOptimisticSendAccepted(
   record.phase = 'accepted';
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
+  remoteProjectsStore.settleOutboxOrigin(sessionId, clientId);
   removeRemoteOutboxMessage(sessionId, clientId);
   const onAccepted = record.onRemoteAccepted;
   record.onRemoteAccepted = undefined;
@@ -1910,6 +1911,7 @@ function clearRemoteOptimisticSend(
     !opts?.keepPersisted &&
     (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxMessage(sessionId, clientId))
   ) {
+    remoteProjectsStore.settleOutboxOrigin(sessionId, clientId);
     removeRemoteOutboxMessage(
       sessionId,
       clientId,
@@ -1941,6 +1943,7 @@ function clearRemoteOptimisticSendsForSession(
     !opts?.keepPersisted &&
     (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxSession(sessionId))
   ) {
+    remoteProjectsStore.settleOutboxOrigin(sessionId, null);
     removeRemoteOutboxSession(
       sessionId,
       opts?.forceRemovePersisted ? { force: true } : undefined,
@@ -2353,7 +2356,7 @@ type HiddenFailure = Pick<AgentInputProjection,
 
 export interface SessionChatState {
   remoteQueueSnapshot?: AgentInputProjection['queueSnapshot'];
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   agentSwitchIntent: AgentSwitchIntentRecord | null;
   agentSwitchIntentRev: number;
   remoteHostId: string | null;
@@ -6004,7 +6007,7 @@ function normalizeAgentTaskUpdate(
     ...(typeof raw.description === 'string' && raw.description
       ? { description: raw.description }
       : {}),
-    ...(typeof raw.summary === 'string' && raw.summary ? { summary: raw.summary } : {}),
+    ...(typeof raw.summary === 'string' && (raw.summary || provider === 'acp') ? { summary: raw.summary } : {}),
     ...(typeof raw.outputFile === 'string' && raw.outputFile ? { outputFile: raw.outputFile } : {}),
     ...(usage && Object.keys(usage).length > 0 ? { usage } : {}),
     ...(typeof raw.lastToolName === 'string' && raw.lastToolName
@@ -7482,9 +7485,10 @@ export function handleStreamEvent(
       const data = event.data as {
         boundaryId?: string;
         trigger: 'manual' | 'auto';
-        preTokens: number;
-        postTokens: number;
-        durationMs: number;
+        preTokens?: number;
+        postTokens?: number;
+        contextWindow?: number;
+        durationMs?: number;
       };
       const boundaryId =
         typeof data.boundaryId === 'string' && data.boundaryId ? data.boundaryId : undefined;
@@ -7502,10 +7506,17 @@ export function handleStreamEvent(
         }
         clientId = `${fallbackPrefix}:${crypto.randomUUID()}`;
       }
-      const nextState =
-        event.turnScope === 'background'
-          ? state
-          : finalizeStreamingInState(state);
+      const { preTokens, postTokens, contextWindow } = data;
+      const background = event.turnScope === 'background';
+      let nextState = background ? state : finalizeStreamingInState(state);
+      if (
+        background && data.trigger === 'auto' && !state.agentStatus.isRunning && !state.isStreaming &&
+        preTokens === state.agentStatus.contextTokens && Number.isSafeInteger(preTokens) &&
+        typeof postTokens === 'number' && Number.isSafeInteger(postTokens) && postTokens > 0 && postTokens < preTokens &&
+        typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0
+      ) {
+        nextState = applyBackgroundStatus(state, { contextTokens: postTokens, contextWindow });
+      }
       return {
         ...nextState,
         messages: [
@@ -11385,8 +11396,7 @@ function syncActiveTurnsFromMain(): void {
       const active = items.filter(isActiveSessionSnapshot);
       for (const item of active) {
         setState(item.sessionId, (s) => {
-          const resolvedKind: SessionChatState['agentKind'] =
-            item.agentKind === 'acp' ? 'claude-code' : item.agentKind;
+          const resolvedKind: SessionChatState['agentKind'] = item.agentKind;
           const agentKindPatch = s.agentKind === resolvedKind ? null : resolvedKind;
           if (!item.isTurnRunning) {
             return agentKindPatch ? { ...s, agentKind: agentKindPatch } : s;
@@ -12345,10 +12355,13 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
 
 function discardRemotePendingMessage(
   sessionId: string, clientId: string, delivery: RemoteQueueDelivery,
+  blockedCompanionDeviceId?: string,
 ): void {
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   if (!record || record.localDelivery !== delivery || delivery.checking || record.dispatching
       || record.accepted || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
+  if (blockedCompanionDeviceId !== undefined && (blockedCompanionDeviceId !== record.deviceId
+    || !record.needsDeliveryProof || !remoteProjectsStore.hasUnverifiedOutboxOrigin(sessionId, record.deviceId, clientId))) return;
   clearRemoteOptimisticSend(sessionId, clientId);
   setState(sessionId, state => ({
     ...state,
@@ -12727,7 +12740,12 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   const sessionId = record.sessionId;
   if (remoteOptimisticSendRecords(sessionId)?.has(record.clientId)) return;
   trackPersistedRemoteOutboxMessage(record);
-  remoteProjectsStore.pinSessionOrigin(record.deviceId, sessionId);
+  const awaitingProof = record.deliveryMode === 'queue' && record.needsDeliveryProof;
+  if (awaitingProof && !isScopedPeer(record.deviceId)) {
+    remoteProjectsStore.restoreUnconfirmedOutboxOrigin(record.deviceId, sessionId, record.clientId, record.companionId);
+  } else {
+    remoteProjectsStore.pinSessionOrigin(record.deviceId, sessionId);
+  }
   const files = fromOutboxAttachments(record.queued.attachments);
   const queuedOpts = {
     ...(record.queued.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -12762,7 +12780,6 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     record.queued.content,
     files,
   );
-  const awaitingProof = record.deliveryMode === 'queue' && record.needsDeliveryProof;
   const knownBoundary = observedRemoteInputClearBoundary(sessionId);
   if (
     awaitingProof &&
@@ -12774,6 +12791,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
       (typeof record.expectedClearBoundaryMs === 'number' && record.expectedClearBoundaryMs < knownBoundary))
   ) {
     onRecoveredFailure(record.clientId);
+    remoteProjectsStore.settleOutboxOrigin(sessionId, record.clientId);
     removeRemoteOutboxMessage(sessionId, record.clientId);
     return;
   }
@@ -12926,11 +12944,12 @@ function retryInvalidatedInitialHistoryFetchIfNeeded(
 
 function dbAgentKindToMakerKind(
   dbKind: string | null | undefined,
-  fallback: 'claude-code' | 'codex' | 'pi' = 'claude-code',
-): 'claude-code' | 'codex' | 'pi' {
+  fallback: 'claude-code' | 'codex' | 'pi' | 'acp' = 'claude-code',
+): 'claude-code' | 'codex' | 'pi' | 'acp' {
   if (dbKind === 'codex') return 'codex';
   if (dbKind === 'cc') return 'claude-code';
   if (dbKind === 'pi') return 'pi';
+  if (dbKind === 'acp') return 'acp';
   return fallback;
 }
 
@@ -15700,7 +15719,7 @@ function autoTitleFallbackLabels(): AutoTitleFallbackLabels {
 function scheduleAutoName(
   sessionId: string,
   text: string,
-  agentKind: 'claude-code' | 'codex' | 'pi',
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp',
   isUserText = true,
 ): void {
   const fallbackTitle = normalizeAutoTitle(text);
@@ -15748,7 +15767,7 @@ function clearAutoTitlePreviewSafely(sessionId: string): void {
 function maybeAutoNameUnnamedSession(
   sessionId: string,
   seed: AutoTitleSeed | null,
-  agentKind: 'claude-code' | 'codex' | 'pi',
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp',
 ): void {
   if (!seed?.isUserText) return;
   if (sessions.get(sessionId)?.autoTitleDisabled === true) return;
@@ -18237,6 +18256,8 @@ function respondToPluginSetup(
     .catch((err) => {
       if (remoteOauth) { recordRemoteFailure(command, err); return; }
       log.error('Failed to respond to plugin setup:', err);
+      if (sessions.get(sessionId)?.pluginSetupCommandInFlight !== command) return;
+      toast.warning(i18n.t('newChat.pluginSetup.error.ACTION_FAILED'));
       setState(sessionId, (s) =>
         s.pluginSetupCommandInFlight === command ? { ...s, pluginSetupCommandInFlight: null } : s,
       );
@@ -19088,8 +19109,8 @@ function mirrorSessionFields(
   }
   const pluginEngineFlip = isPluginEngineKind(patch.agentKind);
   if (patch.agentKind === 'cc' || patch.agentKind === 'codex' || patch.agentKind === 'pi' || pluginEngineFlip) {
-    const nextKind = pluginEngineFlip ? 'claude-code' : dbToMakerAgentKind(patch.agentKind as string);
-    const intentTarget = pluginEngineFlip ? 'acp' : nextKind;
+    const nextKind = dbAgentKindToMakerKind(patch.agentKind as string);
+    const intentTarget = nextKind;
     setState(sessionId, (s) => {
       const intentApplied = !('runtimeEffective' in patch) &&
         !('agentSwitchIntent' in patch) && s.agentSwitchIntent?.target === intentTarget;
