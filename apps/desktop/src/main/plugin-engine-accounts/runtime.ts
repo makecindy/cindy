@@ -1211,13 +1211,16 @@ interface SelectionMember extends SchedulableMember {
 }
 
 function unpinnedSelectionError(candidates: SelectionMember[], now: number, replacingDisabledAccount = false): Error {
-  if (candidates.some(member => member.otherwiseEligibleButUnsupported)
-    && !candidates.some(member => member.signedInAndSupportsModel)) {
+  const hasModelMismatch = candidates.some(member => member.otherwiseEligibleButUnsupported);
+  if (hasModelMismatch && !candidates.some(member => member.signedInAndSupportsModel)) {
     return new PluginEngineAccountModelUnavailableError();
   }
   const reasons = [...new Set(candidates.flatMap(member => member.rejections))];
   if (replacingDisabledAccount) reasons.unshift('bound-disabled');
-  if (!reasons.length) return new Error('No subscription account is available');
+  // A quota-only reason would cool the computer even when the pool contains other models.
+  if (!reasons.length || (hasModelMismatch && reasons.length === 1 && reasons[0] === 'quota')) {
+    return new Error('No subscription account is available');
+  }
   const times = candidates.filter(member => member.rejections.includes('quota') || member.rejections.includes('cooling'))
     .map(member => member.retryAt);
   const retryAt = times.length && times.every((at): at is number => at !== null && Number.isSafeInteger(at) && at > now && at <= 8.64e15)

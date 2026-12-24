@@ -2293,14 +2293,14 @@ describe('plugin engine account pool', () => {
     });
 
     it.each(['cooling', 'quota', 'verification'] as const)(
-      'explains %s when a blocked signed-in account offers the model', async reason => {
+      'handles %s when a blocked signed-in account offers the model', async reason => {
         const { explained } = await arrange(['default', A, B], { [A]: reason });
         h.status.set(A, {
           ...h.status.get(A), state: 'signed-in', identity: { email: 'a@example.test' }, models: [model],
         });
         h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.test' }, models: ['other-model'] });
         const message = await startMessage();
-        expect(message).toBe(explained(reason));
+        expect(message).toBe(reason === 'quota' ? generic : explained(reason));
         if (reason === 'quota') {
           expect(decideProviderGroupFailure({ message }, 'start')).toMatchObject({ action: 'switch', cool: false });
         }
