@@ -2628,19 +2628,6 @@
       },
       "title": "儀容",
       "modeLabel": "顯示之式",
-      "limitedAppearance": {
-        "label": "界面之效",
-        "mascot": "節慶之貓",
-        "options": {
-          "off": "無",
-          "christmas": "聖誕白雪"
-        },
-        "menu": {
-          "hideMascot": "隱節慶之貓",
-          "closeAll": "悉關之效",
-          "openSettings": "往外觀之設"
-        }
-      },
       "appIcon": {
         "label": "Dock 之標",
         "description": "擇應用於 Dock 所用之標",

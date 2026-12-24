@@ -2628,19 +2628,6 @@
       },
       "title": "外観",
       "modeLabel": "表示モード",
-      "limitedAppearance": {
-        "label": "画面エフェクト",
-        "mascot": "ホリデーの猫",
-        "options": {
-          "off": "なし",
-          "christmas": "ホワイトクリスマス"
-        },
-        "menu": {
-          "hideMascot": "猫を非表示",
-          "closeAll": "すべてオフ",
-          "openSettings": "外観設定を開く"
-        }
-      },
       "appIcon": {
         "label": "Dock アイコン",
         "description": "Dock に表示するアプリのアイコンを選択します",

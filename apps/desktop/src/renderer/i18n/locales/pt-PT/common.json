@@ -2714,19 +2714,6 @@
       },
       "title": "Aspeto",
       "modeLabel": "Modo de aspeto",
-      "limitedAppearance": {
-        "label": "Efeitos da interface",
-        "mascot": "Gato festivo",
-        "options": {
-          "off": "Nenhum",
-          "christmas": "Natal branco"
-        },
-        "menu": {
-          "hideMascot": "Ocultar gato",
-          "closeAll": "Desativar tudo",
-          "openSettings": "Abrir definições de aspeto"
-        }
-      },
       "appIcon": {
         "label": "Ícone da Dock",
         "description": "Escolha o ícone que a app utiliza na Dock",

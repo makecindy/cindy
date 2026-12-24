@@ -1,12 +1,12 @@
 import type { EditorEvents } from '@tiptap/core';
 import type { Editor } from '@tiptap/react';
 
-export interface WinterTyping {
+export interface ComposerTyping {
   caretLeft(): number | null;
   listen(typed: () => void): () => void;
 }
 
-export function editorTyping(editor: Editor): WinterTyping {
+export function editorTyping(editor: Editor): ComposerTyping {
   return {
     caretLeft: () => {
       if (editor.isDestroyed || !editor.isFocused) return null;
@@ -36,7 +36,7 @@ export function editorTyping(editor: Editor): WinterTyping {
 const MIRRORED = ['boxSizing', 'width', 'paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth', 'fontFamily',
   'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'textTransform', 'wordSpacing', 'tabSize'] as const;
 
-export function fieldTyping(root: HTMLElement): WinterTyping {
+export function fieldTyping(root: HTMLElement): ComposerTyping {
   let mirror: HTMLDivElement | null = null;
   let mark: HTMLSpanElement | null = null;
   let textNode: Text | null = null;

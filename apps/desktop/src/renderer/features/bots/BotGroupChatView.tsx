@@ -46,8 +46,6 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { useAttachments } from '@/hooks/useAttachments';
-import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
-import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
 import { discardDraftTree, getDraftPresence } from '@/lib/composerDraftStore';
@@ -261,7 +259,6 @@ export function BotGroupChatView() {
 function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boolean }) {
   const pluginUi = usePluginUiMessageCandidates();
   const { t, i18n } = useTranslation();
-  const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const locale = i18n.language;
   const shareScope = `bot-group:${groupId}`;
   const focused = useSplitPaneFocus();
@@ -2164,7 +2161,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     <div ref={threadLayoutRef} className={cn('flex h-full min-w-0 overflow-hidden', threadResize.isDragging && 'select-none [&_*]:cursor-col-resize')}>
     <BotGroupChatMain
       data-pet-bounds=""
-      className={cn(christmasActive && 'winter-panel', 'relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface)]')}
+      className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface)]"
       onDragEnter={(event) => {
         if (!isAttachmentDrag(event)) return;
         event.preventDefault();
@@ -2189,7 +2186,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         dropAttachments(event);
       }}
     >
-      {christmasActive && <WinterSnow />}
       {contentActions && <BotChatContentActions>{contentActions}</BotChatContentActions>}
       <div
         ref={scrollRef}

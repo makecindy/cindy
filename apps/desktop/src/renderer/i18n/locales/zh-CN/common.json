@@ -2628,19 +2628,6 @@
       },
       "title": "外观",
       "modeLabel": "显示模式",
-      "limitedAppearance": {
-        "label": "界面特效",
-        "mascot": "节日猫咪",
-        "options": {
-          "off": "无",
-          "christmas": "圣诞白雪"
-        },
-        "menu": {
-          "hideMascot": "隐藏猫咪",
-          "closeAll": "关闭所有",
-          "openSettings": "前往外观设置"
-        }
-      },
       "appIcon": {
         "label": "Dock 图标",
         "description": "选择应用在 Dock 中使用的图标",

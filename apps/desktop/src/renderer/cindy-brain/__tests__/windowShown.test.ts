@@ -2,13 +2,13 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { watchWinterWindowShown } from '../winterWindowShown';
+import { watchWindowShown } from '../windowShown';
 
 afterEach(() => {
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
-describe('watchWinterWindowShown', () => {
+describe('watchWindowShown', () => {
   it('does not call the listener during synchronous native subscription', () => {
     let onHidden: ((hidden: boolean) => void) | undefined;
     Object.assign(window, {
@@ -21,7 +21,7 @@ describe('watchWinterWindowShown', () => {
       },
     });
     const onChange = vi.fn();
-    const view = watchWinterWindowShown(onChange);
+    const view = watchWindowShown(onChange);
 
     expect(onChange).not.toHaveBeenCalled();
     expect(view.shown()).toBe(false);

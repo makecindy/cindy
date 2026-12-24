@@ -26,7 +26,6 @@ function simulateArm64Startup() {
 const boundaries = {
   electron: { app, protocol: { registerSchemesAsPrivileged: simulateArm64Startup } },
   'fix-path': noop,
-  './gpuCompositingBroadcast.js': { registerGpuCompositingBroadcast: noop },
   './releaseHandoverCore.js': {
     coldStartVerifier(_io, pin, launch) {
       assert.strictEqual(launch.packaged, false);

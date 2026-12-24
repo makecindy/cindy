@@ -2,7 +2,7 @@
 
 import type { Editor } from '@tiptap/core';
 import { describe, expect, it, vi } from 'vitest';
-import { editorTyping } from '../winterTyping';
+import { editorTyping } from '../composerTyping';
 
 describe('editorTyping', () => {
   it('ignores caret layout errors when the editor has no DOM layout', () => {
