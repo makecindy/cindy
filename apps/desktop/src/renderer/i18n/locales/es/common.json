@@ -12873,6 +12873,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarea {{cost}}",
     "sessionEstimateLabel": "Coste estimado de la tarea {{cost}}",
+    "sessionValueEstimateLabel": "Valor est. {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19840,6 +19841,9 @@
       "attachmentSourceUnavailableNamed": "El archivo adjunto «{{name}}» ya no está disponible",
       "attachmentSourceUnavailable": "Hay un archivo adjunto que ya no está disponible",
       "attachmentSourceUnavailableRecovery": "Quita el archivo adjunto o vuelve a añadirlo antes de enviar el mensaje.",
+      "workdirMissing": "El directorio de trabajo de esta tarea ya no existe, así que tu mensaje no se envió.",
+      "workdirMissingQueuedRecovery": "Tu mensaje sigue guardado. Restaura el directorio y selecciona «Reintentar» para enviarlo tal cual, o inicia una nueva tarea para continuar.",
+      "workdirMissingRecovery": "Restaura el directorio antes de reintentar o inicia una nueva tarea para continuar.",
       "attachmentAccessDeniedRecovery": "Guarda una copia en Descargas o en otra carpeta accesible, quita el archivo adjunto original y agrega la copia con el botón de adjuntar antes de volver a enviar.",
       "providerSafetyRefusalWithProvider": "La política de seguridad de {{provider}} bloqueó esta respuesta. Ajusta tu solicitud o cambia de modelo y vuelve a intentarlo.",
       "overloadRetryingWithProvider": "{{provider}} está ocupado temporalmente. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
@@ -22009,6 +22013,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Añadir carpeta como proyecto",
         "menu": "Menú del proyecto {{name}}",
         "previewFailed": "No se pudieron cargar las tareas de este proyecto. Vuelve a intentarlo.",
         "remotePreviewFailed": "No se pudieron leer las tareas del proyecto remoto. Comprueba la conexión y actualiza Cindy en el equipo remoto.",
@@ -29123,6 +29128,7 @@
       "retiredStrategies": "Ya no se ofrece",
       "effort": "Intensidad de razonamiento",
       "effortHint": "Valor predeterminado para fuentes que siguen la ruta; si un modelo no admite un nivel, usa el más cercano compatible.",
+      "autoEffortFollow": "Seguir el modelo",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
       "invalidKey": "Clave API no válida",

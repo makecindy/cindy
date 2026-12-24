@@ -12753,6 +12753,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tugas {{cost}}",
     "sessionEstimateLabel": "Perkiraan biaya tugas {{cost}}",
+    "sessionValueEstimateLabel": "Perkiraan nilai {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19662,6 +19663,9 @@
       "attachmentSourceUnavailableNamed": "“{{name}}” tidak lagi tersedia",
       "attachmentSourceUnavailable": "Ada lampiran yang tidak lagi tersedia",
       "attachmentSourceUnavailableRecovery": "Hapus atau tambahkan kembali lampiran tersebut, lalu kirim pesan.",
+      "workdirMissing": "Direktori kerja tugas ini sudah tidak ada, sehingga pesanmu tidak terkirim.",
+      "workdirMissingQueuedRecovery": "Pesanmu masih tersimpan. Pulihkan direktori lalu pilih Coba lagi untuk mengirimnya apa adanya, atau mulai tugas baru untuk melanjutkan.",
+      "workdirMissingRecovery": "Pulihkan direktori sebelum mencoba lagi, atau mulai tugas baru untuk melanjutkan.",
       "attachmentAccessDeniedRecovery": "Simpan berkas ke “Unduhan” atau folder lain yang bisa diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran sebelum mengirim lagi.",
       "providerSafetyRefusalWithProvider": "Kebijakan keamanan {{provider}} memblokir balasan ini. Sesuaikan permintaanmu, atau ganti ke model lain lalu coba lagi.",
       "overloadRetryingWithProvider": "{{provider}} sedang sibuk sementara. Mencoba lagi otomatis ({{attempt}}/{{maxAttempts}})…",
@@ -21753,6 +21757,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Tambahkan folder sebagai proyek",
         "menu": "Menu proyek '{{name}}'",
         "previewFailed": "Tidak dapat membaca tugas proyek ini. Coba lagi.",
         "remotePreviewFailed": "Tidak dapat membaca tugas proyek jarak jauh. Periksa koneksi dan pastikan Cindy di komputer jarak jauh sudah diperbarui.",
@@ -28727,6 +28732,7 @@
       "retiredStrategies": "Tidak lagi ditawarkan",
       "effort": "Tingkat penalaran",
       "effortHint": "Bawaan untuk sumber yang mengikuti rute; jika model tidak mendukung tingkat ini, digunakan tingkat terdekat yang didukung.",
+      "autoEffortFollow": "Ikuti model",
       "weight": "Bobot",
       "weightAria": "Bobot untuk “{{name}}”",
       "invalidKey": "Kunci API tidak valid",

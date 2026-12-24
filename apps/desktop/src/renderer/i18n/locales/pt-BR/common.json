@@ -12873,6 +12873,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarefa {{cost}}",
     "sessionEstimateLabel": "Custo estimado da tarefa {{cost}}",
+    "sessionValueEstimateLabel": "Valor estimado {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19840,6 +19841,9 @@
       "attachmentSourceUnavailableNamed": "O anexo “{{name}}” não está mais disponível",
       "attachmentSourceUnavailable": "Um anexo não está mais disponível",
       "attachmentSourceUnavailableRecovery": "Remova o anexo ou adicione-o novamente antes de enviar a mensagem.",
+      "workdirMissing": "O diretório de trabalho desta tarefa não existe mais, então sua mensagem não foi enviada.",
+      "workdirMissingQueuedRecovery": "Sua mensagem continua salva. Restaure o diretório e selecione “Tentar novamente” para enviá-la sem alterações, ou inicie uma nova tarefa para continuar.",
+      "workdirMissingRecovery": "Restaure o diretório antes de tentar novamente ou inicie uma nova tarefa para continuar.",
       "attachmentAccessDeniedRecovery": "Salve uma cópia em Downloads ou em outra pasta acessível, remova o anexo original e adicione a cópia usando o botão de anexo antes de enviar novamente.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
       "overloadRetryingWithProvider": "{{provider}} está temporariamente sobrecarregado. Tentando novamente ({{attempt}}/{{maxAttempts}})…",
@@ -22009,6 +22013,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Adicionar pasta como projeto",
         "menu": "Menu do projeto {{name}}",
         "previewFailed": "Não foi possível carregar as tarefas deste projeto. Tente novamente.",
         "remotePreviewFailed": "Não foi possível ler as tarefas do projeto remoto. Verifique a conexão e a versão do Cindy no computador remoto.",
@@ -29124,6 +29129,7 @@
       "retiredStrategies": "Não é mais oferecido",
       "effort": "Esforço de raciocínio",
       "effortHint": "Padrão para fontes que seguem a rota; se o modelo não oferecer suporte ao nível, usa o nível compatível mais próximo.",
+      "autoEffortFollow": "Seguir o modelo",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
       "invalidKey": "Chave de API inválida",

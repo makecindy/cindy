@@ -12706,6 +12706,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "タスク {{cost}}",
     "sessionEstimateLabel": "タスクの推定費用 {{cost}}",
+    "sessionValueEstimateLabel": "タスク推定値 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19578,6 +19579,9 @@
       "attachmentSourceUnavailableNamed": "添付ファイル「{{name}}」は利用できなくなりました",
       "attachmentSourceUnavailable": "利用できなくなった添付ファイルがあります",
       "attachmentSourceUnavailableRecovery": "添付ファイルを削除するか追加し直してから、メッセージを送信してください。",
+      "workdirMissing": "このタスクの作業ディレクトリは存在しないため、メッセージは送信されませんでした。",
+      "workdirMissingQueuedRecovery": "元のメッセージは保持されています。ディレクトリを復元してから「再試行」を押すとそのまま送信できます。新しいタスクで続けることもできます。",
+      "workdirMissingRecovery": "ディレクトリを復元してから再試行するか、新しいタスクで続けてください。",
       "attachmentAccessDeniedRecovery": "「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。",
       "providerSafetyRefusalWithProvider": "{{provider}} の安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整するか、別のモデルに切り替えて再試行してください。",
       "overloadRetryingWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中（{{attempt}}/{{maxAttempts}}）…",
@@ -21660,6 +21664,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "このフォルダをプロジェクトとして追加",
         "menu": "「{{name}}」のプロジェクトメニュー",
         "previewFailed": "このプロジェクトのタスクを読み込めませんでした。もう一度お試しください。",
         "remotePreviewFailed": "リモートプロジェクトのタスクを読み込めません。接続を確認し、リモート側の Cindy を最新版にしてください。",
@@ -28608,6 +28613,7 @@
       "retiredStrategies": "提供終了",
       "effort": "推論強度",
       "effortHint": "個別設定のないソースの既定値です。モデルが非対応の場合は最も近い対応レベルを使用します。",
+      "autoEffortFollow": "モデルに従う",
       "weight": "重み",
       "weightAria": "「{{name}}」の重み",
       "invalidKey": "API キーが無効です",

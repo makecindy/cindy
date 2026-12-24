@@ -12706,6 +12706,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "此差事 {{cost}}",
     "sessionEstimateLabel": "此差事估算费用 {{cost}}",
+    "sessionValueEstimateLabel": "此差事估值 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19569,6 +19570,9 @@
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
       "attachmentSourceUnavailableRecovery": "移除此件或重加，而后遣讯。",
+      "workdirMissing": "此差事之工作目录已亡，此信未发。",
+      "workdirMissingQueuedRecovery": "原讯尚存。复原目录后点「再试」可依原样遣发，亦可另开新差事以续之。",
+      "workdirMissingRecovery": "复原目录后再试，或另开新差事以续之。",
       "attachmentAccessDeniedRecovery": "请将卷另存至「下载」或他可访问之卷匣，移除原附件，再以附件钮加入副本后遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。可修所请，或易他模型复试",
       "overloadRetryingWithProvider": "{{provider}} 暂繁，方自重试（{{attempt}}/{{maxAttempts}}）…",
@@ -21660,6 +21664,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "将此目录添为项目",
         "menu": "「{{name}}」项目之目",
         "previewFailed": "未能读取此项目诸务，请再试。",
         "remotePreviewFailed": "远机项目之差事未得读取。请察连线，并核远机 Cindy 是否为新版。",
@@ -28608,6 +28613,7 @@
       "retiredStrategies": "今已不设",
       "effort": "思之深浅",
       "effortHint": "未别设之源皆从此档；所择模型不支此档时，自动就近配档而行。",
+      "autoEffortFollow": "从模",
       "weight": "权",
       "weightAria": "「{{name}}」之权",
       "invalidKey": "密钥已失效",
