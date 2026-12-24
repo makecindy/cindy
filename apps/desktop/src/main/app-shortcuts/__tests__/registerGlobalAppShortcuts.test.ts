@@ -36,7 +36,8 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('../../voice-input/index.js', () => ({
-  onVoiceInputReady: vi.fn(),
+  canGlobalVoiceInputOverlayStartDictation: vi.fn().mockResolvedValue(false),
+  onVoiceInputReadinessChanged: vi.fn(() => () => {}),
   prewarmVoiceInputProvider: vi.fn(),
 }));
 vi.mock('../../linuxX11Session.js', () => ({ isLinuxX11Session: () => true }));
