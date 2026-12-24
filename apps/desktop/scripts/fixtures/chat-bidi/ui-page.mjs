@@ -32,6 +32,43 @@ async function aligned(locator, text, side) {
   assert.ok(measured < 2, `${text}: expected ${side} alignment, gap ${measured}px`);
 }
 
+async function clearDraft(editor) {
+  await editor.fill('');
+  for (let i = 0; i < 3 && await editor.locator('ol, ul').count(); i++) await editor.press('Backspace');
+  assert.equal(await editor.locator('ol, ul').count(), 0, 'draft must start without a list');
+}
+
+async function assertReadableDraft(editor, label) {
+  const problems = await editor.evaluate(root => {
+    const bounds = root.getBoundingClientRect();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const range = document.createRange(), glyphs = [], found = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      for (let i = 0; i < node.length; i++) {
+        if (!node.data[i].trim()) continue;
+        range.setStart(node, i); range.setEnd(node, i + 1);
+        const { left, right, top, bottom, width } = range.getBoundingClientRect();
+        if (width > 0) glyphs.push({ character: node.data[i], left, right, middle: (top + bottom) / 2 });
+      }
+    }
+    for (const { character, left, right } of glyphs) {
+      if (left < bounds.left - 0.5 || right > bounds.right + 0.5) found.push(`clipped ${character}`);
+    }
+    const maxGap = parseFloat(getComputedStyle(root).fontSize) * 2;
+    glyphs.sort((a, b) => Math.abs(a.middle - b.middle) > 6 ? a.middle - b.middle : a.left - b.left);
+    for (let i = 1; i < glyphs.length; i++) {
+      const before = glyphs[i - 1], after = glyphs[i];
+      if (Math.abs(before.middle - after.middle) > 6) continue;
+      const gap = after.left - before.right;
+      if (gap < -2) found.push(`overlap ${before.character}|${after.character} ${gap.toFixed(1)}`);
+      if (gap > maxGap) found.push(`detached ${before.character}|${after.character} ${gap.toFixed(1)}`);
+    }
+    return found;
+  });
+  assert.deepEqual(problems, [], `${label}: markers must be visible beside their text`);
+}
+
 export default {
   name: 'chat-bidi', entry: './fixture.tsx', viewport: { width: 760, height: 1200 },
   real: 'UserMessage, MarkdownRenderer, RichAnswer, streaming and ChatInput/Tiptap text layout',
@@ -48,6 +85,8 @@ export default {
     default: { about: '#10114: independent RTL/LTR paragraphs, code, stream and editable text' },
     sources: { about: '#10188: expanded teammate letters and long IM message bodies retain paragraph direction and selection' },
     lists: { about: '#10188: typed/restored composer lists keep each marker beside its mixed-direction item' },
+    'list-monospace': { about: 'ordered-list numbers stay fully visible in the composer with a monospace UI font' },
+    'plain-markers': { about: 'plain-text list prefixes stay visible in right-to-left and left-to-right drafts' },
     'slash-pill-wrap': { about: '#14314: fitting slash pills move together to the next line in the composer' },
     orca: { about: '#10188: expanded Lead/Worker messages retain per-paragraph direction and original text' },
     context: { about: '#10188: attached IM replies, thread messages and group background retain paragraph direction' },
@@ -367,7 +406,7 @@ export default {
       for (const [prefix, tag, marker, start] of [
         ['99. ', 'ol', '. ', 99], ['2. ', 'ol', '. ', 2], ['2、', 'ol', '、', 2], ['- ', 'ul', '- ', 0],
       ]) {
-        await editor.fill('');
+        await clearDraft(editor);
         await editor.pressSequentially(prefix);
         for (const [index, text] of texts.entries()) {
           if (index) await editor.press('Shift+Enter');
@@ -413,20 +452,73 @@ export default {
           const data = new DataTransfer(); data.setData('text/plain', text);
           e.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
         }, copied);
+        if (marker === '、') {
+          assert.equal(await editor.locator('ol').count(), 0);
+          assert.equal((await editor.locator('p').allTextContents()).join('\n'), copied);
+          await assertReadableDraft(editor, 'pasted CJK markers');
+          await ui.capture('cjk-pasted');
+          continue;
+        }
         assert.equal(await editor.locator(`${tag} > li`).count(), texts.length);
         await checkItems();
-        await editor.focus();
-        await items.first().locator('p').evaluate(async e => {
-          const range = document.createRange(), selection = window.getSelection();
-          range.setStart(e.firstChild, 0); range.collapse(true);
-          selection.removeAllRanges(); selection.addRange(range);
-          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        });
+        const firstLine = await items.first().locator('p').boundingBox();
+        await page.mouse.click(firstLine.x + firstLine.width - 1, firstLine.y + firstLine.height / 2);
         await page.keyboard.insertText('English ');
         assert.ok((await items.first().textContent()).startsWith('English '));
         assert.equal(await items.first().evaluate(e => getComputedStyle(e).direction), 'ltr');
       }
       await ui.capture('restored');
+      return;
+    }
+    if (ui.case === 'list-monospace') {
+      const editor = page.locator('.ProseMirror');
+      await editor.evaluate(e => { e.style.fontFamily = 'Menlo, Consolas, "DejaVu Sans Mono", monospace'; });
+      for (const start of [1, 10, 100000]) {
+        await clearDraft(editor);
+        await editor.pressSequentially(`${start}. `);
+        await page.keyboard.insertText(english);
+        const layout = await editor.locator('ol > li').evaluate((e, ordinal) => {
+          const style = getComputedStyle(e, '::marker');
+          const canvas = document.createElement('canvas').getContext('2d');
+          canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+          return { space: e.getBoundingClientRect().left - e.closest('.ProseMirror').getBoundingClientRect().left,
+            markerWidth: canvas.measureText(`${ordinal}. `).width };
+        }, start);
+        assert.ok(layout.space >= layout.markerWidth - 0.1,
+          `monospace marker must not be clipped: ${JSON.stringify({ start, ...layout })}`);
+      }
+      await ui.capture('monospace');
+      return;
+    }
+    if (ui.case === 'plain-markers') {
+      const editor = page.locator('.ProseMirror');
+      const failures = [];
+      for (const [name, className, lines] of [
+        ['rtl-block', 'composer-list-block-indent', [`2、${rtl}`]],
+        ['ltr-block', 'composer-list-block-indent', [`2、${english}`]],
+        ['rtl-lines', 'composer-list-line-indent', [`> ${rtl}`, `> ${rtl}`]],
+        ['ltr-lines', 'composer-list-line-indent', [`> ${english}`, `> ${english}`]],
+        ['rtl-long-run', 'composer-list-long-run-marker', [`> ${rtl}`, '> abcdefghijklmnop']],
+        ['ltr-long-run', 'composer-list-long-run-marker', ['2、abcdefghijklmnop']],
+        ['rtl-fallback', 'composer-list-fallback-prefix', [rtl, `2、${rtl}`, `13、${rtl}`]],
+        ['ltr-fallback', 'composer-list-fallback-prefix', [english, `2、${english}`, `13、${english}`]],
+        ['rtl-fallback-long-run', 'composer-list-fallback-long-run-body', [rtl, `2、${rtl}`, '3、abcdefghijklmnop']],
+        ['rtl-mixed', 'composer-list-fallback-prefix', [rtl, `2、${english}`]],
+        ['ltr-mixed', 'composer-list-fallback-prefix', [english, `2、${rtl}`]],
+      ]) {
+        await clearDraft(editor);
+        await editor.evaluate((e, lines) => {
+          const data = new DataTransfer();
+          data.setData('text/plain', lines.join('\n'));
+          data.setData('text/html', lines.map(line => `<div>${line.replaceAll('>', '&gt;')}</div>`).join(''));
+          e.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+        }, lines);
+        assert.ok(await editor.locator(`.${className}`).count() > 0, `${name}: expected ${className}`);
+        assert.equal(await editor.locator('p').first().evaluate(e => getComputedStyle(e).direction), name.slice(0, 3));
+        await ui.capture(name);
+        await assertReadableDraft(editor, name).catch(error => failures.push(error.message));
+      }
+      assert.deepEqual(failures, [], failures.join('\n'));
       return;
     }
     if (ui.case === 'sources') {
