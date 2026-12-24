@@ -1,0 +1,88 @@
+import { parse, postprocess, preprocess } from 'micromark';
+import { cjkFriendlyExtension } from 'micromark-extension-cjk-friendly';
+import { gfmAutolinkLiteral } from 'micromark-extension-gfm-autolink-literal';
+import { isGfmTableBodyLine, isGfmTableStart } from '../telegram/markdown.js';
+
+const extensions = [gfmAutolinkLiteral(), cjkFriendlyExtension()];
+
+export function markdownToBlueBubblesText(markdown: string): string {
+  const source = markdown.replace(/^\uFEFF/, '');
+  const events = postprocess(parse({ extensions }).document().write(preprocess()(source, undefined, true)));
+  const parts: string[] = [];
+  const omittedLines = new Set<number>();
+  const code = new Set<number>();
+  let resourceEnd = 0;
+  let cursor = 0;
+  for (const [kind, token] of events) {
+    if (kind !== 'enter') continue;
+    const start = token.start.offset;
+    const end = token.end.offset;
+    if (start < resourceEnd) {
+      if (token.type === 'resourceDestinationString') parts.push(source.slice(start, end));
+      continue;
+    }
+    if (start < cursor) continue;
+    const replace = (text = '') => {
+      parts.push(source.slice(cursor, start), text);
+      cursor = end;
+    };
+    switch (token.type) {
+      case 'codeFencedFence':
+      case 'setextHeadingLine':
+        omittedLines.add(token.start.line - 1);
+        replace();
+        break;
+      case 'codeFlowValue':
+        code.add(token.start.line - 1);
+        break;
+      case 'atxHeadingSequence':
+        replace();
+        if (source[cursor] === ' ') cursor++;
+        break;
+      case 'blockQuotePrefix':
+      case 'strongSequence':
+      case 'emphasisSequence':
+      case 'codeTextSequence':
+      case 'labelMarker':
+      case 'labelImageMarker':
+      case 'autolinkMarker':
+        replace();
+        break;
+      case 'escapeMarker':
+        // Keep escaped pipes until table cells have been separated.
+        if (source[end] !== '|') replace();
+        break;
+      case 'listItemMarker':
+        if (/[-+*]/.test(source[start]!)) replace('•');
+        break;
+      case 'resource':
+        resourceEnd = end;
+        replace(' ');
+        break;
+    }
+  }
+  parts.push(source.slice(cursor));
+  const lines = parts.join('').split(/\r?\n/);
+  const result: string[] = [];
+  let table = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (omittedLines.has(i)) {
+      table = false;
+      continue;
+    }
+    const line = lines[i]!;
+    if (code.has(i)) {
+      table = false;
+      result.push(line);
+      continue;
+    }
+    const header = isGfmTableStart(lines, i);
+    table = header || (table && isGfmTableBodyLine(line));
+    const row = table
+      ? line.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/).map(cell => cell.trim()).join(' · ')
+      : line;
+    result.push(row.replace(/\\\|/g, '|'));
+    if (header) i++;
+  }
+  return result.join('\n');
+}
