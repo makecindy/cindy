@@ -159,6 +159,11 @@ vi.mock('@/session/mobileSpeakerFilterStorage', () => ({
   retryPendingMobileSpeakerFilterCleanup: native.retrySpeaker,
 }));
 vi.mock('@/session/mobileVoiceDictionaryCache', () => ({ setMobileVoiceDictionaryAccountScope() {}, clearAllMobileVoiceDictionaryCaches: async () => {} }));
+vi.mock('@/session/mobileVoiceInteractionSoundStore', () => ({
+  setMobileVoiceInteractionSoundAccountScope() {},
+  hydrateMobileVoiceInteractionSounds: async () => {},
+  clearAllMobileVoiceInteractionSounds: async () => {},
+}));
 vi.mock('@/session/mobileVoiceHistoryStore', () => ({ clearAllMobileVoiceInputHistories: async () => {} }));
 vi.mock('@/debug/visualMock', () => ({}));
 vi.mock('@/update/canaryChannelStore', () => ({ clearCanaryChannel: async () => {} }));

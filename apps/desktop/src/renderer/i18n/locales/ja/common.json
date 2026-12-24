@@ -5126,6 +5126,7 @@
             "sliderAria": "自動圧縮のトリガー閾値を調整",
             "restoreAria": "自動圧縮の比率を既定値に戻す",
             "timing": "この提供元のモデルで利用可能なすべてのエンジンに適用します。以降の実行で有効になり、生成中の応答は中断しません。",
+            "codexCeiling": "Codex の自動圧縮のしきい値は、コンテキストウィンドウ全体の {{max}}% が上限です。",
             "nativeValue": "エンジン標準"
           },
           "antigravityHydrogenDescription": "日常のコーディングや素早い実行向け。",
@@ -9192,6 +9193,10 @@
         "searchPlaceholderChannels": "チャンネル名で検索",
         "emptyLocal": "まだ記録されたグループがありません。グループでボットを一度 @ すると、ここに表示されます。",
         "emptyChannels": "まだ開いているチャンネルがありません。先に「サーバーのチャンネル」でボットが働くチャンネルをオンにしてください。",
+        "topicVideos": {
+          "label": "スレッドで引用した動画を受け取る",
+          "hint": "このグループのスレッドで動画に返信してボットを @メンションすると、その動画を優先して添付します（最大 30 MB）。動画だけではタスクは開始されません。"
+        },
         "members": {
           "label": "メンバーも質問できる",
           "hint": "オンにすると、ほかのメンバーがボットを @ しても回答し、このグループのプロジェクトとモデルを使います。メンバーの質問は最大でも「自動レビュー」で実行され、操作には引き続きあなたの確認が必要です。あなた自身の質問はこのグループの権限に従います。",
@@ -15774,7 +15779,7 @@
       "learned": {
         "group": "覚えたスキル",
         "loadFailed": "覚えたスキルを読み込めませんでした。",
-        "empty": "まだ覚えたスキルはありません。夜間学習が繰り返し使うやり方をスキルにまとめます。チャットで覚えるよう頼むこともできます。",
+        "empty": "まだ覚えたスキルはありません。チャットでやり方をスキルとして覚えるよう頼むことができます。",
         "meta": "自分で覚えた · {{date}} 更新",
         "metaUndated": "自分で覚えた",
         "missing": "このスキルはもうありません。",
@@ -18293,6 +18298,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "読み取り専用スナップショット",
+      "readOnlySnapshotDescription": "ブラウザーで読み取れるのは指定のドキュメントサイトに限られ、デスクトップ操作ツールは利用できません。分離されたコピーをチェックアウトすると、選択した権限モードが有効になります。",
       "triggerAria": "権限モードを選択：{{label}}",
       "listAria": "権限モード",
       "autoFallback": "自動レビューは一時的に利用できないため、デフォルト権限に切り替えました。必要な操作は確認します。",
@@ -18683,7 +18690,20 @@
       "approve": "計画を承認してコーディングを開始",
       "feedbackPlaceholder": "Agent にどうすべきかを伝える",
       "cancel": "今回の計画をキャンセル",
-      "submitFeedbackAria": "フィードバックを送信"
+      "submitFeedbackAria": "フィードバックを送信",
+      "selectionCommentRegion": "選択したテキストにコメント",
+      "addComment": "コメントを追加",
+      "dismissSelection": "選択を解除",
+      "commentPlaceholder": "選択したテキストについてコメントを書く",
+      "commentInputAria": "選択したテキストにコメント",
+      "saveComment": "コメントを保存",
+      "cancelComment": "キャンセル",
+      "commentsLabel": "選択したテキストへのコメント",
+      "editComment": "コメントを編集",
+      "deleteComment": "コメントを削除",
+      "editCommentPlaceholder": "コメントを編集",
+      "feedbackQuoteLabel": "引用したテキスト",
+      "feedbackCommentLabel": "コメント"
     },
     "pastedText": {
       "pluginContextLabel": "補足資料",
@@ -21533,6 +21553,7 @@
       },
       "renameFailed": "名前の変更に失敗しました",
       "pinFailed": "操作に失敗しました",
+      "projectPinSaveFailed": "プロジェクトの固定状態を保存できませんでした。繰り返し発生する場合は、設定の「情報」からログをアップロードしてください。",
       "muteNotificationsFailed": "通知設定の変更に失敗しました",
       "deleteFailed": "削除に失敗しました。再試行してください",
       "deleteUnconfirmed": "削除はまだ確認できていません。しばらくしてからタスク一覧を更新して確認してください。",
@@ -27628,6 +27649,8 @@
     "reading": "「{{name}}」の設定を読み込んでいます…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "「{{name}}」の Cindy は古いため移行に対応していません。そのパソコンの Cindy を更新してから、もう一度お試しください",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "設定を読み取れませんでした。このコンピューターの接続を確認して、もう一度お試しください。",
+      "SETUP_READ_FAILED": "「{{name}}」の設定を読み取れませんでした。もう一度お試しください。",
       "SETUP_SOURCE_UNAVAILABLE": "「{{name}}」の設定を読み込めませんでした。移行にはそのパソコンがオンラインで、「同一アカウントのデバイスによる操作を許可」がオンである必要があります",
       "SETUP_SNAPSHOT_INVALID": "「{{name}}」から届いた設定を認識できませんでした。2 台の Cindy のバージョンが異なると起こります。同じバージョンに更新してから、もう一度お試しください",
       "SETUP_PLAN_EXPIRED": "移行リストの有効期限が切れました。「{{name}}」の設定をもう一度読み込んでください",

@@ -165,6 +165,19 @@ describe('makerChatStore agent task updates', () => {
     expect(done.taskUpdates?.get('child')?.summary).toBe('');
   });
 
+  it('clears the previous ACP reply when the resumed child omits its summary', () => {
+    const event = (status: string, summary?: string): CCAgentStreamEvent => ({
+      sessionId: 's1',
+      type: 'agent_task_update',
+      data: { provider: 'acp', taskId: 'child', status, summary },
+    });
+    const first = handleStreamEvent(EMPTY_SESSION_STATE, event('completed', 'first'));
+    const resumed = handleStreamEvent(first, event('running'));
+    const ended = handleStreamEvent(resumed, event('completed'));
+    expect(first.taskUpdates?.get('child')?.summary).toBe('first');
+    expect(ended.taskUpdates?.get('child')).toMatchObject({ status: 'completed', summary: undefined });
+  });
+
   it('restores an agent task terminal state from persisted tool_use metadata', () => {
     const [mapped] = makerChatStore.__mapServerMessagesForTest([{
       id: 'row-1',
