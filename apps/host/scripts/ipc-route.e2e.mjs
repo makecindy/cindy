@@ -336,6 +336,7 @@ try {
   }
   const upgradedV2Channels = new Set([
     'maker:model-price-override:get', 'maker:model-price-override:reset', 'maker:model-price-override:set',
+    'maker:get-context-usage', 'maker:usage:history',
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
   ]);

@@ -175,10 +175,12 @@ const SCHEDULE_V2_CHANNELS = new Set([
   'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
 ]);
 
-const PRICE_OVERRIDE_V2_CHANNELS = new Set([
+const OPTIONAL_V2_CHANNELS = new Set([
   'maker:model-price-override:get',
   'maker:model-price-override:reset',
   'maker:model-price-override:set',
+  'maker:get-context-usage',
+  'maker:usage:history',
 ]);
 
 const HOST_STOPPING = 'host_stopping';
@@ -803,7 +805,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
       if (offered.has(extended.channel)) entry = extended;
     }
-    if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
+    if (OPTIONAL_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;

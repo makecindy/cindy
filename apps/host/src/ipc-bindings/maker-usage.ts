@@ -425,6 +425,37 @@ const AGENT_TODAY_USAGE_FIELDS = {
   cacheCreationTokens: 'optional',
 } as const satisfies ResultFields<AgentTodayUsage>;
 
+function withoutUsageCacheFields<T extends { cacheUsageUnavailable?: unknown; cacheRateBasis?: unknown }>(
+  { cacheUsageUnavailable: _cacheUsageUnavailable, cacheRateBasis: _cacheRateBasis, ...legacy }: T,
+) {
+  return legacy;
+}
+
+const usageHistoryFields = {
+  result: USAGE_HISTORY_PAYLOAD_FIELDS,
+  'result.days[]': USAGE_HISTORY_DAY_FIELDS,
+  'result.days[].money': REGIONAL_MONEY_FIELDS,
+  'result.modelDaily[]': USAGE_HISTORY_MODEL_DAY_FIELDS,
+  'result.modelDaily[].money': REGIONAL_MONEY_FIELDS,
+  'result.modelDaily[].apiMoney': REGIONAL_MONEY_FIELDS,
+  'result.modelDaily[].subscriptionEstimateMoney': REGIONAL_MONEY_FIELDS,
+  'result.models[]': USAGE_HISTORY_MODEL_FIELDS,
+  'result.models[].money': REGIONAL_MONEY_FIELDS,
+  'result.models[].estimatedMoney': REGIONAL_MONEY_FIELDS,
+  'result.streak': USAGE_HISTORY_STREAK_FIELDS,
+  'result.totals': USAGE_HISTORY_TOTALS_FIELDS,
+  'result.totals.today': REGIONAL_MONEY_FIELDS,
+  'result.totals.last30Days': REGIONAL_MONEY_FIELDS,
+  'result.totals.last30DaysWithEstimatedValue': REGIONAL_MONEY_FIELDS,
+  'result.totals.last30DaysEstimatedValue': REGIONAL_MONEY_FIELDS,
+  'result.anomaly': USAGE_HISTORY_ANOMALY_FIELDS,
+  'result.anomaly.trailing7DayAvg': REGIONAL_MONEY_FIELDS,
+  'result.devices[]': USAGE_DEVICE_SUMMARY_FIELDS,
+  'result.providersByYear[*]': USAGE_PROVIDER_COUNT_FIELDS,
+  'result.taskDaily[]': USAGE_HISTORY_TASK_DAY_FIELDS,
+  'result.tasks[]': USAGE_HISTORY_TASK_FIELDS,
+} as const;
+
 export const MAKER_USAGE_RESULT_FIELDS: HostIpcResultFields = {
   'maker:usage:account': {
     'result|0': CODEX_ACCOUNT_SNAPSHOT_FIELDS,
@@ -453,30 +484,14 @@ export const MAKER_USAGE_RESULT_FIELDS: HostIpcResultFields = {
     'result|1': DEVICE_ROWS_OVERSIZE_FIELDS,
   },
   'maker:usage:history': {
-    result: USAGE_HISTORY_PAYLOAD_FIELDS,
-    'result.days[]': USAGE_HISTORY_DAY_FIELDS,
-    'result.days[].money': REGIONAL_MONEY_FIELDS,
-    'result.modelDaily[]': USAGE_HISTORY_MODEL_DAY_FIELDS,
+    ...usageHistoryFields,
+    'result.modelDaily[]': withoutUsageCacheFields(USAGE_HISTORY_MODEL_DAY_FIELDS),
+    'result.models[]': withoutUsageCacheFields(USAGE_HISTORY_MODEL_FIELDS),
+  },
+  'maker:usage:history:v2': {
+    ...usageHistoryFields,
     'result.modelDaily[].cacheRateBasis': CACHE_RATE_BASIS_FIELDS,
-    'result.modelDaily[].money': REGIONAL_MONEY_FIELDS,
-    'result.modelDaily[].apiMoney': REGIONAL_MONEY_FIELDS,
-    'result.modelDaily[].subscriptionEstimateMoney': REGIONAL_MONEY_FIELDS,
-    'result.models[]': USAGE_HISTORY_MODEL_FIELDS,
     'result.models[].cacheRateBasis': CACHE_RATE_BASIS_FIELDS,
-    'result.models[].money': REGIONAL_MONEY_FIELDS,
-    'result.models[].estimatedMoney': REGIONAL_MONEY_FIELDS,
-    'result.streak': USAGE_HISTORY_STREAK_FIELDS,
-    'result.totals': USAGE_HISTORY_TOTALS_FIELDS,
-    'result.totals.today': REGIONAL_MONEY_FIELDS,
-    'result.totals.last30Days': REGIONAL_MONEY_FIELDS,
-    'result.totals.last30DaysWithEstimatedValue': REGIONAL_MONEY_FIELDS,
-    'result.totals.last30DaysEstimatedValue': REGIONAL_MONEY_FIELDS,
-    'result.anomaly': USAGE_HISTORY_ANOMALY_FIELDS,
-    'result.anomaly.trailing7DayAvg': REGIONAL_MONEY_FIELDS,
-    'result.devices[]': USAGE_DEVICE_SUMMARY_FIELDS,
-    'result.providersByYear[*]': USAGE_PROVIDER_COUNT_FIELDS,
-    'result.taskDaily[]': USAGE_HISTORY_TASK_DAY_FIELDS,
-    'result.tasks[]': USAGE_HISTORY_TASK_FIELDS,
   },
   'maker:usage:subscription-capacity': {
     'result[]': SUBSCRIPTION_CAPACITY_FIELDS,
@@ -517,7 +532,15 @@ export function makerUsageIpcBindings(deps: MakerUsageDeps): Record<string, Host
     },
     'maker:usage:device-rows': async ([request]) =>
       requireUsageService(deps).readDeviceRows(request),
-    'maker:usage:history': async ([opts]) =>
+    'maker:usage:history': async ([opts]) => {
+      const history = await requireUsageService(deps).readUsageHistory(opts);
+      return {
+        ...history,
+        modelDaily: history.modelDaily.map(row => withoutUsageCacheFields(row)),
+        models: history.models.map(row => withoutUsageCacheFields(row)),
+      };
+    },
+    'maker:usage:history:v2': async ([opts]) =>
       requireUsageService(deps).readUsageHistory(opts),
     'maker:usage:subscription-capacity': ([query]) =>
       requireUsageService(deps).readSubscriptionCapacity(query).map(
