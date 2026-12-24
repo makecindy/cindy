@@ -71,6 +71,7 @@ const h = vi.hoisted(() => ({
   rowWindow: null as null | [number, number],
   retainListCells: false,
   listAtEnd: false,
+  listRowSizes: new Map<string, number>(),
   omitPinnedCells: false,
   scrollToItem: vi.fn(),
   scrolls: {} as Record<string, any>,
@@ -126,6 +127,8 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
   h.scroll = props; h.scrolls[props.testID] = props;
   const positions = useMemo(() => new Map<string, number>(), []);
   const state = useMemo(() => ({ data, get isAtEnd() { return h.listAtEnd; }, positionByKey: (key: string) => positions.get(key),
+    sizeAtIndex(index: number) { return h.listRowSizes.get(this.data[index].value?.id); },
+    get contentLength(): number { return this.data.reduce((total: number, item: any) => total + (h.listRowSizes.get(item.value?.id) ?? 180), 0); },
     listen: () => () => {}, listenToPosition: () => () => {}, }), [positions]);
   state.data = data;
   const style = Object.assign({}, ...[props.contentContainerStyle].flat(Infinity).filter(Boolean));
@@ -634,7 +637,7 @@ beforeEach(() => {
   h.holdInformationalAlert = false;
   h.translate = null; h.themeMode = 'light'; h.accountGeneration = 1;
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null;
-  h.retainListCells = false; h.listAtEnd = false;
+  h.retainListCells = false; h.listAtEnd = false; h.listRowSizes.clear();
   h.nativeMenus = true;
   shareSelectionStore.exit();
   clearChatServerMediaCache();
@@ -5496,6 +5499,132 @@ describe('mobile group threads', () => {
       await show();
       await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
       expect(h.chat.markRead).toHaveBeenCalledWith(replies(6).map(reply => reply.id));
+    });
+
+    describe('when a short thread keeps filling the same screen height', () => {
+      const ids = (count: number) => replies(count).map(reply => reply.id);
+      const cached = (count: number) => ({ ...data(count), messages: replies(count) });
+      const nextFrame = () => act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
+      const measureRows = (page: BotGroupRemoteChatData, rowHeight = 60) => page.messages.forEach(item => h.listRowSizes.set(item.id, rowHeight));
+      const reportRows = async (page: BotGroupRemoteChatData) => {
+        let y = 0;
+        await act(async () => page.messages.forEach(item => {
+          const height = h.listRowSizes.get(item.id)!;
+          (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y, height } } });
+          y += height;
+        }));
+        await nextFrame();
+      };
+      const show = async (page: BotGroupRemoteChatData) => {
+        await render(page, 'ready', rootId, '');
+        await nextFrame();
+      };
+      const openCached = async (page: BotGroupRemoteChatData, contentHeight = 600, rowHeight = 60) => {
+        startReceipts('3');
+        h.chat.verified = false;
+        measureRows(page, rowHeight);
+        await render(page, 'ready', rootId, '');
+        h.listAtEnd = contentHeight <= 600;
+        await reportRows(page);
+        await act(async () => {
+          h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } });
+          h.scroll.onContentSizeChange(390, contentHeight);
+          h.scroll.onLoad();
+        });
+        await nextFrame();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+      };
+
+      it('acknowledges the visible replies once verification adds the original message', async () => {
+        await openCached(cached(6));
+        h.chat.verified = true;
+        measureRows(data(6));
+        await show(data(6));
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(6));
+      });
+
+      it('acknowledges the visible replies when verification only refreshes the group details', async () => {
+        const page = data(6);
+        await openCached(page);
+        h.chat.verified = true;
+        await show({ ...page, members: page.members.map(member => ({ ...member })) });
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(6));
+      });
+
+      it.each(['original message', 'last reply'])('keeps the replies unread while a taller %s pushes the end below the screen', async grown => {
+        const before = grown === 'original message' ? cached(6) : data(6);
+        const page = data(6);
+        await openCached(before);
+        h.chat.verified = true;
+        measureRows(page);
+        h.listRowSizes.set(page.messages.at(grown === 'original message' ? 0 : -1)!.id, 540);
+        await show(grown === 'original message' ? page : { ...page, messages: page.messages.map((item, index) =>
+          index === page.messages.length - 1 ? { ...item, content: 'A longer answer' } : item) });
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        await reportRows(page);
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        await scrollToTail(900);
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(6));
+      });
+
+      it('stays open and unread when verification finds the replies are gone', async () => {
+        const page = cached(6);
+        await openCached(page);
+        h.chat.verified = true;
+        await show({ ...page, messages: [] });
+        expect(byId('botGroup.timeline')).not.toBeNull();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+      });
+
+      it('acknowledges a reply that arrives while reading only after its row is measured', async () => {
+        const page = data(6);
+        await openCached(page);
+        h.chat.verified = true;
+        await show(page);
+        h.chat.markRead.mockClear();
+        const live = liveUpdate(page);
+        await show(live);
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        measureRows(live);
+        await reportRows(live);
+        expect(h.chat.markRead).toHaveBeenLastCalledWith([...ids(6), 'reply-14']);
+      });
+
+      it('stays unread while verification fails and acknowledges after it recovers', async () => {
+        await openCached(cached(6));
+        h.chat.online = false;
+        await show(cached(6));
+        await reportRows(cached(6));
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        Object.assign(h.chat, { online: true, verified: true });
+        measureRows(data(6));
+        await show(data(6));
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(6));
+      });
+
+      it('waits for the app to return before acknowledging', async () => {
+        await openCached(cached(6));
+        h.appState = 'background';
+        h.chat.verified = true;
+        measureRows(data(6));
+        await show(data(6));
+        await reportRows(data(6));
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        h.appState = 'active';
+        await act(async () => h.appStateListeners.forEach(listener => listener('active')));
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(6));
+      });
+
+      it('leaves a long thread unread until the reader reaches its end', async () => {
+        const page = data();
+        await openCached(page, 2400, 180);
+        h.chat.verified = true;
+        await show({ ...page, members: page.members.map(member => ({ ...member })) });
+        await reportRows(page);
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        await scrollToTail(2400);
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(12));
+      });
     });
 
     it('skips stale backfill when the verified first unread is already in the cached page', async () => {

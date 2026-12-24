@@ -838,9 +838,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const acknowledge = useCallback(() => {
     if (separate || waitingForRead || !focused || AppState.currentState !== 'active' || !stickToBottom.current || pauseReadUntilInteraction.current || mainUnread.current.threadReadDeferred || !group) return;
     const measured = viewport.current;
-    if (measured.owner !== viewportOwner || measured.measuredGroup !== group
+    const list = threadRootId ? scrollRef.current?.getState() : undefined;
+    const contentHeight = measured.measuredGroup === group ? measured.contentHeight
+      : list?.data.length && list.sizeAtIndex(list.data.length - 1) !== undefined ? list.contentLength : Infinity;
+    if (measured.owner !== viewportOwner
       || measured.viewportHeight <= 0 || measured.contentHeight <= 0
-      || measured.contentHeight - measured.offsetY - measured.viewportHeight >= STICK_TO_BOTTOM_PX) return;
+      || contentHeight - measured.offsetY - measured.viewportHeight >= STICK_TO_BOTTOM_PX) return;
     setSeen(previous => previous?.owner === viewportOwner && previous.sequence === latestSequence
       ? previous : { owner: viewportOwner, sequence: latestSequence });
     const incoming = group.messages.filter(message => (!threadRootId || message.threadRootId === threadRootId)
@@ -853,15 +856,20 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (at > 0) void markRemoteResourceRead(user?.id ?? '', deviceId, groupId, at);
     if (chat.markRead) void chat.markRead(incoming.map(message => message.id));
   }, [focused, group, user?.id, deviceId, groupId, viewportOwner, latestSequence, chat.server, chat.markRead, threadRootId, waitingForRead, separate]);
+  const acknowledgeFrame = useRef(0);
+  const acknowledgeNextFrame = useCallback(() => {
+    cancelAnimationFrame(acknowledgeFrame.current);
+    acknowledgeFrame.current = requestAnimationFrame(acknowledge);
+  }, [acknowledge]);
   useEffect(() => {
-    const frame = requestAnimationFrame(acknowledge);
+    acknowledgeNextFrame();
     const subscription = AppState.addEventListener('change', state => {
       setForeground(state === 'active');
       if (state === 'active') acknowledge();
       else pauseMentionReading();
     });
-    return () => { cancelAnimationFrame(frame); subscription.remove(); };
-  }, [acknowledge, pauseMentionReading, verifyingThreadEntry]);
+    return () => { cancelAnimationFrame(acknowledgeFrame.current); subscription.remove(); };
+  }, [acknowledge, acknowledgeNextFrame, pauseMentionReading, verifyingThreadEntry]);
   const cachedRow = group ? null : readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, BOT_GROUP_REMOTE_COLLECTION_ID)
     .find((row) => row.host.deviceId === deviceId && row.item.ref.id === groupId) ?? null;
 
@@ -1308,7 +1316,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       activeScroll()?.scrollToOffset({ offset: Math.max(0, anchor.offset + y - anchor.y), animated: false });
     }
     if (jumpTarget === id && personalLocate.current !== id) positionAtMessage(id, y);
-  }, [previewVisibility, group?.messages, threadRootId, jumpTarget, positionAtMessage]);
+    if (threadRootId && id === group?.messages.at(-1)?.id) acknowledgeNextFrame();
+  }, [previewVisibility, group?.messages, threadRootId, jumpTarget, positionAtMessage, acknowledgeNextFrame]);
   const messageUnmount = useCallback((id: string) => {
     messagePositions.current.delete(id); messageHeights.current.delete(id);
     previewVisibility.setLayout(id, { y: 0, height: 0 });
