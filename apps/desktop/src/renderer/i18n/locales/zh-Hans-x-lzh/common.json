@@ -2689,6 +2689,11 @@
         "width": "内容之宽",
         "hint": "以对谈两旁留白之外为准。栏狭则自调。"
       },
+      "selectionMenuPlacement": {
+        "label": "选中文字时之菜单位置",
+        "auto": "自适",
+        "below": "下方为先"
+      },
       "title": "仪容",
       "modeLabel": "显示之式",
       "appIcon": {
@@ -6708,6 +6713,15 @@
       "choose": "择目录",
       "clear": "清常例目录",
       "failed": "存常例工作目录未成，请重试"
+    },
+    "taskEditor": {
+      "title": "外部編器",
+      "label": "所好編器",
+      "hint": "于本机差事目录名旁置钮，以所选编器启当前目录或 worktree。",
+      "off": "隐其钮",
+      "saveFailed": "编器偏好存之不成",
+      "open": "以 {{editor}} 启当前工作目录",
+      "openFailed": "不可用 {{editor}} 启此目录，须确认该应用已安装，且目录犹存。"
     },
     "linkOpen": {
       "title": "启链接",
@@ -13425,7 +13439,7 @@
       "filterRgUnavailable": "远方之机未装 ripgrep，不能筛文件名",
       "filterIndexFailed": "卷索引未成",
       "filterTruncated": "所得过多，仅示前 {{limit}} 条；请缩其关键词",
-      "deviceTooOld": "彼设备之 {{appName}} 版本过旧，不支持远程览卷，请升级后再试",
+      "channelNotAllowed": "彼设备未提供或未许远程览卷",
       "loadFailed": "卷树加载未成",
       "unsupportedDropFile": "此格式之卷，暂不能展示",
       "multipleDropFilesUnsupported": "一次仅可拖入一卷"

@@ -2727,6 +2727,11 @@
         "width": "Content width",
         "hint": "A share of the space between the chat margins. Narrow panes adjust automatically."
       },
+      "selectionMenuPlacement": {
+        "label": "Text selection menu position",
+        "auto": "Automatic",
+        "below": "Prefer below"
+      },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
       "appIcon": {
@@ -6804,6 +6809,15 @@
       "choose": "Choose directory",
       "clear": "Clear default",
       "failed": "Could not save the default working directory. Try again."
+    },
+    "taskEditor": {
+      "title": "External editor",
+      "label": "Preferred editor",
+      "hint": "Show a button next to the folder name in local sessions to open the current directory or worktree in this editor.",
+      "off": "Hide button",
+      "saveFailed": "Could not save editor preference",
+      "open": "Open current working directory with {{editor}}",
+      "openFailed": "Could not open this directory with {{editor}}. Make sure the app is installed and the directory still exists."
     },
     "linkOpen": {
       "title": "Open Links",
@@ -13488,7 +13502,7 @@
       "filterRgUnavailable": "ripgrep is not installed on the remote machine; file name filtering is unavailable",
       "filterIndexFailed": "File indexing failed",
       "filterTruncated": "Too many results. Showing the first {{limit}}; try a more specific keyword",
-      "deviceTooOld": "The remote device is running an older {{appName}} version that does not support remote file browsing. Update it and try again.",
+      "channelNotAllowed": "The remote device does not offer or allow remote file browsing",
       "loadFailed": "Failed to load the file tree",
       "unsupportedDropFile": "This file format cannot be previewed yet",
       "multipleDropFilesUnsupported": "Drop one file at a time"

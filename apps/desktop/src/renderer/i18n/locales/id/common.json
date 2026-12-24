@@ -2724,6 +2724,11 @@
         "width": "Lebar konten",
         "hint": "Bagian dari ruang di antara margin obrolan. Panel sempit menyesuaikan otomatis."
       },
+      "selectionMenuPlacement": {
+        "label": "Posisi menu pemilihan teks",
+        "auto": "Otomatis",
+        "below": "Utamakan di bawah"
+      },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
       "appIcon": {
@@ -6790,6 +6795,15 @@
       "choose": "Pilih direktori",
       "clear": "Hapus direktori bawaan",
       "failed": "Gagal menyimpan direktori kerja bawaan. Coba lagi."
+    },
+    "taskEditor": {
+      "title": "Editor eksternal",
+      "label": "Editor pilihan",
+      "hint": "Tampilkan tombol di samping nama folder tugas lokal untuk membuka direktori saat ini atau worktree di editor ini.",
+      "off": "Sembunyikan tombol",
+      "saveFailed": "Preferensi editor tidak dapat disimpan",
+      "open": "Buka direktori kerja saat ini dengan {{editor}}",
+      "openFailed": "Direktori ini tidak dapat dibuka dengan {{editor}}. Pastikan aplikasinya terpasang dan direktorinya masih ada."
     },
     "linkOpen": {
       "title": "Buka tautan",
@@ -13472,7 +13486,7 @@
       "filterRgUnavailable": "ripgrep tidak terpasang di komputer remote, filter nama berkas tidak tersedia",
       "filterIndexFailed": "Gagal mengindeks berkas",
       "filterTruncated": "Hasil terlalu banyak. Hanya {{limit}} hasil pertama ditampilkan; pakai kata kunci yang lebih spesifik",
-      "deviceTooOld": "Versi {{appName}} di perangkat lain terlalu lama dan tidak mendukung penjelajahan berkas jarak jauh. Perbarui lalu coba lagi.",
+      "channelNotAllowed": "Perangkat lain tidak menyediakan atau tidak mengizinkan penjelajahan berkas jarak jauh",
       "loadFailed": "Gagal memuat pohon berkas",
       "unsupportedDropFile": "Format berkas ini belum bisa ditampilkan",
       "multipleDropFilesUnsupported": "Seret satu berkas setiap kali"

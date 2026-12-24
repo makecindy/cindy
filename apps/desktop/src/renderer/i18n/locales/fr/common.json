@@ -2775,6 +2775,11 @@
         "width": "Largeur du contenu",
         "hint": "Proportion de l’espace entre les marges du chat. Les volets étroits s’ajustent automatiquement."
       },
+      "selectionMenuPlacement": {
+        "label": "Position du menu de sélection du texte",
+        "auto": "Automatique",
+        "below": "De préférence en dessous"
+      },
       "title": "Apparence",
       "modeLabel": "Mode d'apparence",
       "appIcon": {
@@ -6884,6 +6889,15 @@
       "choose": "Choisir un répertoire",
       "clear": "Effacer la valeur par défaut",
       "failed": "Impossible d’enregistrer le répertoire de travail par défaut. Réessayez."
+    },
+    "taskEditor": {
+      "title": "Éditeur externe",
+      "label": "Éditeur préféré",
+      "hint": "Afficher un bouton à côté du nom du dossier des tâches locales pour ouvrir le dossier actuel ou le worktree dans cet éditeur.",
+      "off": "Masquer le bouton",
+      "saveFailed": "Impossible d’enregistrer la préférence de l’éditeur",
+      "open": "Ouvrir le répertoire de travail actuel avec {{editor}}",
+      "openFailed": "Impossible d’ouvrir ce répertoire avec {{editor}}. Vérifiez que l’application est installée et que le répertoire existe toujours."
     },
     "linkOpen": {
       "title": "Ouverture des liens",
@@ -13598,7 +13612,7 @@
       "filterRgUnavailable": "ripgrep n'est pas installé sur la machine distante ; le filtrage par nom de fichier est indisponible",
       "filterIndexFailed": "Échec de l'indexation des fichiers",
       "filterTruncated": "Trop de résultats, affichage des {{limit}} premiers ; affinez le mot-clé",
-      "deviceTooOld": "L'appareil distant utilise une ancienne version de {{appName}} qui ne prend pas en charge la navigation de fichiers à distance. Mettez-la à jour et réessayez",
+      "channelNotAllowed": "L'appareil distant ne propose pas ou n'autorise pas la navigation de fichiers à distance",
       "loadFailed": "Impossible de charger l'arborescence des fichiers",
       "unsupportedDropFile": "Ce format de fichier ne peut pas encore être prévisualisé",
       "multipleDropFilesUnsupported": "Déposez un seul fichier à la fois"

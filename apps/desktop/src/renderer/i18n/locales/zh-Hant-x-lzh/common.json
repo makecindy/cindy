@@ -2689,6 +2689,11 @@
         "width": "內容之寬",
         "hint": "以對談兩旁留白之外為準。欄狹則自調。"
       },
+      "selectionMenuPlacement": {
+        "label": "選中文字時之選單位置",
+        "auto": "自適",
+        "below": "下方為先"
+      },
       "title": "儀容",
       "modeLabel": "顯示之式",
       "appIcon": {
@@ -6708,6 +6713,15 @@
       "choose": "擇目錄",
       "clear": "清常例目錄",
       "failed": "存常例工作目錄未成，請重試"
+    },
+    "taskEditor": {
+      "title": "外部編器",
+      "label": "所好編器",
+      "hint": "於本機差事目錄名旁置鈕，以所選編器啟目前目錄或 worktree。",
+      "off": "隱其鈕",
+      "saveFailed": "編器偏好存之不成",
+      "open": "以 {{editor}} 啟目前工作目錄",
+      "openFailed": "不可用 {{editor}} 啟此目錄，須確認該應用已安裝，且目錄猶存。"
     },
     "linkOpen": {
       "title": "啟連結",
@@ -13425,7 +13439,7 @@
       "filterRgUnavailable": "遠方之機未裝 ripgrep，不能篩檔名",
       "filterIndexFailed": "卷索引未成",
       "filterTruncated": "所得過多，僅示前 {{limit}} 條；請縮其關鍵詞",
-      "deviceTooOld": "彼裝置之 {{appName}} 版本過舊，不支援遠端覽卷，請升級後再試",
+      "channelNotAllowed": "彼裝置未提供或未許遠端覽卷",
       "loadFailed": "卷樹載入未成",
       "unsupportedDropFile": "此格式之卷，暫不能展示",
       "multipleDropFilesUnsupported": "一次僅可拖入一卷"
