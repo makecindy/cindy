@@ -23347,7 +23347,8 @@
         "finishSendToGroup": "Enviar al grupo de Cindy",
         "groupPickerPlaceholder": "Elegir grupo",
         "groupSenderAssistant": "@Cindy",
-        "device": "Equipo"
+        "device": "Equipo",
+        "timezone": "Zona horaria"
       },
       "runSession": {
         "label": "Tarea de ejecución",
@@ -23666,7 +23667,13 @@
       },
       "runSettings": "Ajustes de ejecución",
       "deviceOfflineWarning": "{{device}} está sin conexión. Tu borrador se conserva y podrás guardarlo al reconectarse.",
-      "remoteWorkingDirPlaceholder": "Introduce una ruta de carpeta en el equipo de destino"
+      "remoteWorkingDirPlaceholder": "Introduce una ruta de carpeta en el equipo de destino",
+      "timezone": {
+        "common": "Zonas horarias comunes",
+        "all": "Todas las zonas horarias",
+        "searchPlaceholder": "Buscar zonas horarias…",
+        "noResults": "No hay zonas horarias coincidentes"
+      }
     },
     "chips": {
       "selectProject": "Seleccionar proyecto",

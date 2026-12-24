@@ -23085,7 +23085,8 @@
         "finishSendToGroup": "An Cindy-Gruppe senden",
         "groupPickerPlaceholder": "Gruppe auswählen",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computer"
+        "device": "Computer",
+        "timezone": "Zeitzone"
       },
       "runSession": {
         "label": "Ausführungsaufgabe",
@@ -23404,7 +23405,13 @@
       },
       "runSettings": "Ausführungseinstellungen",
       "deviceOfflineWarning": "{{device}} ist offline. Der Entwurf bleibt erhalten und kann nach erneuter Verbindung gespeichert werden.",
-      "remoteWorkingDirPlaceholder": "Ordnerpfad auf dem Zielcomputer eingeben"
+      "remoteWorkingDirPlaceholder": "Ordnerpfad auf dem Zielcomputer eingeben",
+      "timezone": {
+        "common": "Häufige Zeitzonen",
+        "all": "Alle Zeitzonen",
+        "searchPlaceholder": "Zeitzone suchen…",
+        "noResults": "Keine passenden Zeitzonen"
+      }
     },
     "chips": {
       "selectProject": "Projekt auswählen",
