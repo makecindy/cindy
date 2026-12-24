@@ -1,3 +1,4 @@
+import { AsrRecoveryWindow } from './asrRecoveryWindow';
 import { BufferedAsrProvider } from './BufferedAsrProvider';
 import type { AsrEvent, AsrProvider, AudioTrace } from './types';
 
@@ -38,7 +39,6 @@ export type HybridAsrProviderOptions = {
 const DEFAULT_CLOUD_FLUSH_BUDGET_MS = 4_000;
 const DEFAULT_LOCAL_FLUSH_BUDGET_MS = 1_200;
 const DEFAULT_CLOUD_RECOVER_TIMEOUT_MS = 3_000;
-const CLOUD_RECOVER_WINDOW_MS = 60_000;
 
 export class HybridAsrProvider implements AsrProvider {
   private readonly cloud: BufferedAsrProvider;
@@ -71,7 +71,7 @@ export class HybridAsrProvider implements AsrProvider {
   private localStartPromise: Promise<void> | null = null;
   private interrupted = false;
   private delegatedRecovery = false;
-  private lastCloudRecoverAt = Number.NEGATIVE_INFINITY;
+  private readonly cloudRecoveryWindow = new AsrRecoveryWindow(1);
   private cloudRecovering: Promise<boolean> | null = null;
   private cloudTranscriptObservedForRun = false;
 
@@ -170,7 +170,7 @@ export class HybridAsrProvider implements AsrProvider {
     this.cloudLatest = null;
     this.localLatest = null;
     this.lastEmittedStable = '';
-    this.lastCloudRecoverAt = Number.NEGATIVE_INFINITY;
+    this.cloudRecoveryWindow.reset();
     this.cloudRecovering = null;
     this.cloudTranscriptObservedForRun = false;
 
@@ -452,13 +452,8 @@ export class HybridAsrProvider implements AsrProvider {
       return;
     }
 
-    const now = performance.now();
-    if (
-      !this.fallbackActivated
-      && now - this.lastCloudRecoverAt >= CLOUD_RECOVER_WINDOW_MS
-      && typeof this.cloud.recover === 'function'
-    ) {
-      this.lastCloudRecoverAt = now;
+    if (!this.fallbackActivated && this.cloudRecoveryWindow.available && typeof this.cloud.recover === 'function') {
+      this.cloudRecoveryWindow.recordAttempt();
       const recoverPromise = raceTimeout(
         this.cloud.recover().then(() => true, () => false),
         DEFAULT_CLOUD_RECOVER_TIMEOUT_MS,

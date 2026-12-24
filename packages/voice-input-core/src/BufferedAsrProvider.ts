@@ -1,3 +1,4 @@
+import { AsrRecoveryWindow } from './asrRecoveryWindow';
 import type { AsrEvent, AsrProvider, AudioTrace } from './types';
 
 type BufferedChunk = {
@@ -17,11 +18,13 @@ export class BufferedAsrProvider implements AsrProvider {
 
   private startup?: AbortController;
   private recovery?: Promise<void>;
-  private attempts = 0;
+  private readonly recoveryWindow: AsrRecoveryWindow;
+  private totalAttempts = 0;
   private interrupted = false;
 
-  constructor(inner: AsrProvider, private readonly maxAttempts = Infinity) {
+  constructor(inner: AsrProvider, maxAttempts = Infinity) {
     this.inner = inner;
+    this.recoveryWindow = new AsrRecoveryWindow(maxAttempts);
   }
 
   get activeProviderKind() {
@@ -29,7 +32,7 @@ export class BufferedAsrProvider implements AsrProvider {
   }
 
   get retryCount(): number {
-    return this.attempts;
+    return this.totalAttempts;
   }
 
   interrupt(): void {
@@ -45,10 +48,12 @@ export class BufferedAsrProvider implements AsrProvider {
 
   get recover(): (() => Promise<void>) | undefined {
     const innerRecover = this.inner.recover;
-    if (this.interrupted || this.aborted || typeof innerRecover !== 'function' || (!this.recovery && this.attempts >= this.maxAttempts)) return undefined;
+    if (this.interrupted || this.aborted || typeof innerRecover !== 'function') return undefined;
+    if (!this.recovery && !this.recoveryWindow.available) return undefined;
     return () => {
       if (this.recovery) return this.recovery;
-      this.attempts++;
+      this.recoveryWindow.recordAttempt();
+      this.totalAttempts++;
       const recovery = innerRecover.call(this.inner).finally(() => {
         if (this.recovery === recovery) this.recovery = undefined;
       });
@@ -70,7 +75,8 @@ export class BufferedAsrProvider implements AsrProvider {
     this.ready = false;
     this.aborted = false;
     this.interrupted = false;
-    this.attempts = 0;
+    this.recoveryWindow.reset();
+    this.totalAttempts = 0;
     this.recovery = undefined;
     const startup = new AbortController();
     this.startup = startup;

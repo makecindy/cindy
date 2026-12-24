@@ -1805,6 +1805,44 @@ describe('mobileVoiceController', () => {
       expect(JSON.stringify(sink.mock.calls)).not.toMatch(/private words|sk-mobile-voice|host-a/);
     }
 
+    it.each([false, true])('recovers five spaced-out disconnects and reports their total in one recording (hybrid=%s)', async hybrid => {
+      vi.useFakeTimers();
+      const cloud = Object.assign(new FakeAsrProvider(), { recover: vi.fn(async () => undefined) });
+      const onStateChanged = vi.fn();
+      const onHybridStatusChanged = vi.fn();
+      let failCapture: Parameters<StartAudio>[0]['onError'];
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr: cloud, onDeviceAsr: hybrid ? new FakeAsrProvider() : null,
+        refiner: null, onDraftChanged: vi.fn(), onStateChanged, onHybridStatusChanged,
+        startAudio: input => {
+          failCapture = input.onError;
+          return speech(input);
+        },
+      });
+      try {
+        await session.start();
+        for (let drop = 1; drop <= 5; drop++) {
+          await vi.advanceTimersByTimeAsync(180_000);
+          cloud.emit({ type: 'disconnected', at: Date.now() });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(onStateChanged, `drop ${drop}`).toHaveBeenLastCalledWith('listening');
+          if (hybrid) {
+            expect(onHybridStatusChanged, `drop ${drop}`).toHaveBeenLastCalledWith(
+              expect.objectContaining({ cloudReady: true, cloudFailed: false }),
+            );
+          }
+          expect(cloud.recover).toHaveBeenCalledTimes(drop);
+        }
+        expect(sink).not.toHaveBeenCalled();
+        failCapture?.(new Error('microphone interrupted'));
+        expect(sink).toHaveBeenCalledOnce();
+        expect(sink.mock.calls[0][0].meta.retryCount).toBe(5);
+      } finally {
+        await session.cancel();
+        vi.useRealTimers();
+      }
+    });
+
     it('keeps a longer stable local result at the interruption deadline while cloud flush hangs', async () => {
       vi.useFakeTimers();
       try {
