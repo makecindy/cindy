@@ -20083,6 +20083,7 @@
       "enablePlugin": "Ativar plugin",
       "dismissTitle": "Fechar aviso de falha anterior"
     },
+    "worktreeCheckoutPending": "Checkout pendente. O branch reservado {{branch}} será criado ao fazer checkout do espaço de trabalho da tarefa. Até lá, as chamadas de plugins e o acesso externo são limitados. A ausência de uma ferramenta nesse estado não permite diagnosticar a instalação do plugin, a autorização ou o estado do gateway.",
     "worktreeRestoreBanner": {
       "text": "O worktree “{{name}}” desta tarefa foi removido (diretório ausente).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",

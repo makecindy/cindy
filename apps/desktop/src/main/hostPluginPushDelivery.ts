@@ -40,7 +40,7 @@ export function isHostActiveOwnerPush(channel: string): boolean {
     || channel === MARKET_REMOVAL_NOTICE_PUSH_CHANNEL
     || channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL
     || channel === 'maker:cross-agent:step'
-    || channel === 'ghosts:card-pending';
+    || channel === 'worktree:changed';
 }
 
 export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
