@@ -284,20 +284,19 @@ function shouldUpdateProvisionalContext(
 
 function publishLiveStatus(queue: EventQueue, ctx: TranslateContext, notifyUsage: boolean): void {
   applySubagentLiveReliability(ctx);
-  const data = {
-    status: 'Generating...',
-    ...attachLiveGeneration(ctx.tracker.snapshot(), {
-      tokenSpeed: ctx.rt.generation.tokenSpeed.snapshot(),
-      outputTokens: mainTurnOutputTokens(ctx.tracker),
-      durationMs: ctx.rt.generation.outputDurationMs,
-      openStartedAt: ctx.rt.generation.startedAt,
-      reliable: ctx.rt.generation.reliable,
-    }),
-    requestUsage: ctx.tracker.getRequestMetering(),
-    isRunning: true,
-  };
+  const interrupted = ctx.turn.interruptRequested && ctx.turn.interruptGeneration === ctx.turn.generation;
+  const snapshot = attachLiveGeneration(ctx.tracker.snapshot(), {
+    tokenSpeed: ctx.rt.generation.tokenSpeed.snapshot(),
+    outputTokens: mainTurnOutputTokens(ctx.tracker),
+    durationMs: ctx.rt.generation.outputDurationMs,
+    openStartedAt: interrupted ? null : ctx.rt.generation.startedAt,
+    reliable: ctx.rt.generation.reliable,
+  });
+  const data = interrupted
+    ? claudeStoppedUsageStatus(ctx.tracker, ctx.preserveUnmeasuredContext, snapshot)
+    : { status: 'Generating...', ...snapshot, requestUsage: ctx.tracker.getRequestMetering(), isRunning: true };
   queue.push({ type: 'status', data, source: 'claude-code' });
-  if (notifyUsage) ctx.onUsageUpdate?.(data.contextTokens, data.contextWindow);
+  if (notifyUsage) ctx.onUsageUpdate?.(snapshot.contextTokens, snapshot.contextWindow);
 }
 
 function compatibleReceiptCounts(receipt: UsageSegment, sdk: UsageSegment): boolean {
@@ -803,6 +802,20 @@ export function claudeDoneUsageSnapshot(
   if (!preserveUnmeasuredContext || tracker.hasMeasuredContext) return snapshot;
   const { contextTokens, ...remainingUsage } = snapshot;
   return remainingUsage;
+}
+
+export function claudeStoppedUsageStatus(
+  tracker: UsageTracker,
+  preserveUnmeasuredContext?: boolean,
+  snapshot = tracker.snapshot(),
+) {
+  return {
+    status: 'Idle',
+    ...claudeDoneUsageSnapshot(tracker, preserveUnmeasuredContext, snapshot),
+    ...(tracker.hasMeasuredContext ? { contextSnapshotAuthoritative: true } : {}),
+    requestUsage: tracker.getRequestMetering(),
+    isRunning: false,
+  };
 }
 
 export function translateSdkMessage(

@@ -186,7 +186,7 @@ import {
 } from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
-import { claudeDoneUsageSnapshot, translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
+import { claudeDoneUsageSnapshot, claudeStoppedUsageStatus, translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
 import { resetClaudeGenerationTiming } from './generation-timing.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from './background-command-kind.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
@@ -4289,10 +4289,11 @@ export class ClaudeCodeAgent extends BaseAgent {
       bridgeSuppressedDoneData = { ...(data as Record<string, unknown>) };
     }
 
-    function settleSyntheticRequest(rollback?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'>): void {
+    function settleSyntheticRequest(rollback?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'>): UsageSnapshot | undefined {
       const settled = runtimeState.settleMainRequestContext(usageTracker);
       const snapshot = rollback ?? settled;
       if (snapshot) autoCompactController?.onUsageUpdate(snapshot.contextTokens, snapshot.contextWindow);
+      return settled;
     }
 
     function settleSyntheticTurn(
@@ -5009,8 +5010,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           );
         }
         if (e.type === 'status') {
-          const data = e.data as { isRunning?: unknown } | null | undefined;
-          if (data?.isRunning === false) {
+          const data = e.data as { status?: unknown; isRunning?: unknown } | null | undefined;
+          if (data?.isRunning === false && data.status === 'Done') {
             if (pendingTerminalStatusEvent) {
               pushForwardedEvent(pendingTerminalStatusEvent);
             }
@@ -6698,11 +6699,19 @@ export class ClaudeCodeAgent extends BaseAgent {
               retireContinuationTasks(cancelledContinuation);
               emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop', steerDoneData);
             } else {
-              if (foregroundWasInFlight && !sendInAcceptPhase && isCurrentQuery(abortingQuery) &&
-                  turnState.generation === abortingGeneration) {
-                settleSyntheticRequest();
+              const settled = foregroundWasInFlight && !sendInAcceptPhase && isCurrentQuery(abortingQuery) &&
+                turnState.generation === abortingGeneration
+                ? settleSyntheticRequest()
+                : undefined;
+              if (steerDoneData) {
+                emitDiscardedSteersStatusIfNeeded(steerDoneData);
+              } else if (settled) {
+                eventQueue.push({
+                  type: 'status',
+                  data: claudeStoppedUsageStatus(usageTracker, !!configuredResumeSessionId, settled),
+                  source: 'claude-code',
+                });
               }
-              emitDiscardedSteersStatusIfNeeded(steerDoneData);
             }
             continuationCancellationGeneration = turnState.generation;
             continuationCancellationRequiresQueryRebuild = true;

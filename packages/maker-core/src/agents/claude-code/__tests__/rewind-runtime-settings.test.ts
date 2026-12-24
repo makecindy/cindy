@@ -2123,6 +2123,69 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     }
   });
 
+  it.each([
+    { mode: 'ack', bufferedStop: true, input: 120_000 },
+    { mode: 'timeout', bufferedStop: false, input: 120_000 },
+    { mode: 'timeout', bufferedStop: true, input: 120_000 },
+    { mode: 'timeout', bufferedStop: false, input: 700_000 },
+  ])('publishes stopped usage for $mode (buffered stop=$bufferedStop, input=$input)', async ({ mode, bufferedStop, input }) => {
+    const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
+    const interrupt = Promise.withResolvers<void>();
+    const events: AgentEvent[] = [];
+    const drain = (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+    let stopping: Promise<void> | undefined;
+    try {
+      vi.useFakeTimers();
+      await handle.send({ type: 'user', content: 'start' });
+      const stream = (event: object) => firstQuery.stream.emit({ type: 'stream_event', event });
+      stream({ type: 'message_start', message: { id: 'first', usage: { input_tokens: 700_000 } } });
+      stream({ type: 'message_stop' });
+      stream({ type: 'message_start', message: { id: 'next', usage: { input_tokens: input } } });
+      stream({ type: 'message_delta', usage: { output_tokens: 2 } });
+      const tokenUsage = 700_000 + input + 2;
+      await vi.waitFor(() => expect(events.filter(e => e.type === 'status').at(-1)?.data).toMatchObject({
+        tokenUsage, contextTokens: 700_000, isRunning: true,
+      }));
+      const beforeStop = events.length;
+      firstQuery.interrupt.mockImplementationOnce(() => interrupt.promise);
+      stopping = handle.abort();
+      if (mode === 'ack') {
+        interrupt.resolve();
+        await stopping;
+      }
+      const stoppedStatus = { status: 'Idle', contextTokens: input, tokenUsage, isRunning: false };
+      const stoppedEvents = () => events.slice(beforeStop);
+      if (bufferedStop) {
+        stream({ type: 'message_stop' });
+        await vi.waitFor(() => expect(stoppedEvents().filter(e => e.type === 'status').map(e => e.data))
+          .toMatchObject([stoppedStatus]));
+      }
+      await vi.advanceTimersByTimeAsync(5_000);
+      await stopping;
+      expect(handle.getUsageSnapshot()).toMatchObject({ contextTokens: input, tokenUsage });
+      expect(stoppedEvents()).toMatchObject(input === 700_000 ? [] : [{ type: 'status', data: stoppedStatus }]);
+      expect(firstQuery.close).toHaveBeenCalledTimes(mode === 'timeout' ? 1 : 0);
+    } finally {
+      interrupt.resolve();
+      try {
+        await stopping;
+      } finally {
+        try {
+          await handle.close();
+        } finally {
+          firstQuery.stream.end();
+          try {
+            await drain;
+          } finally {
+            vi.useRealTimers();
+          }
+        }
+      }
+    }
+  });
+
   it('rebuild replays auto-compact when a large→small window switch crossed the threshold during rewind', async () => {
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const eventIterator = handle.events()[Symbol.asyncIterator]();
