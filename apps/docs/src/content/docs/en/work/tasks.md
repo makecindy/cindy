@@ -68,8 +68,10 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-22
-verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
+  - "apps/mobile/src/session/ComposerPalettePanel.tsx"
+  - "apps/mobile/src/session/useAtResourcePalette.ts"
+verified: 2026-12-23
+verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -134,7 +136,8 @@ To use another model, tap **Change Model**, choose an available model, then tap 
 On your phone, if a route switch fails, expand the error in the picker to see why each source was unavailable. If later messages are paused while the current session waits for an automatic retry, you can resume the queue separately.
 
 - If creating a session or sending a message fails, follow the prompt to retry, change models, or edit the message. You can delete a saved message from its More menu. After a brief disconnection, Cindy tries to recover automatically. If delivery is still unconfirmed, tap **Retry** once. Cindy checks the delivery status and resends the original message if needed.
-- When a `/` or `@` list loads only partly, you can still select available items or tap **Retry**. If an attachment preview fails, check the computer connection, file location, or access permissions and try fetching it again.
+- When a `/` or `@` list loads only partly, you can still select available items. For a temporary failure, tap **Retry**. If your phone says it can’t search the folder, open a session in a project folder you’ve already added and type `@` there.
+- If an attachment preview fails, check the computer connection, file location, or access permissions and try fetching it again.
 - Tap **View automation** on a failure notice to check recent runs. If you didn’t receive confirmation after tapping **Run now**, check whether the automation started before running it again.
 
 If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. If the message appeared after you moved the task to another computer, you can also choose **Switch back** on desktop to continue on the original one. To keep the current sign-in, choose **Continue in a copy with this account**. After you confirm, the copy sends the earlier conversation with the current account and the original task stays unchanged. You can also start a new task. Cindy won’t automatically forward the message to another account.
