@@ -312,7 +312,7 @@ function isUnverifiedAnthropicPool(
 
 export function buildAutoSourceRoutes(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts' | 'pluginEngines' | 'remotePluginEngines'>,
-  config: Pick<ModelGroupsConfig, 'hiddenAuto' | 'autoName' | 'autoStrategy' | 'autoSwitchOff' | 'autoReservePercent' | 'autoSources' | 'autoExceptions' | 'autoModelShown'>,
+  config: Pick<ModelGroupsConfig, 'hiddenAuto' | 'autoName' | 'autoStrategy' | 'autoSwitchOff' | 'autoReservePercent' | 'autoEffort' | 'autoSources' | 'autoExceptions' | 'autoModelShown'>,
   single = false,
 ): ModelGroupSourceRoute[] {
   const views = catalog.views.filter(view => !view.subscriptionPoolAlias);
@@ -459,6 +459,7 @@ export function buildAutoSourceRoutes(
       sources: ordered.slice(0, MODEL_GROUP_LIMITS.candidates),
       ...(switchOff.has(id) ? { autoSwitch: false as const } : {}),
       ...(config.autoReservePercent?.[id] !== undefined ? { reservePercent: config.autoReservePercent[id] } : {}),
+      ...(config.autoEffort?.[id] ? { effort: config.autoEffort[id] } : {}),
       ...(config.autoExceptions?.[id]?.length ? { exceptions: config.autoExceptions[id] } : {}),
       ...(Object.keys(config.autoModelShown?.[id] ?? {}).length > 0 ? { modelShown: config.autoModelShown![id] } : {}),
       auto: true,
