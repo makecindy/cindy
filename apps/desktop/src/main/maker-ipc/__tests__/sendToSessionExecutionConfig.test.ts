@@ -977,21 +977,26 @@ describe('resolveSendToSessionCreateRoute', () => {
     });
 
     it.each([
-      ['grok-4', 'openai-responses', false, true],
-      ['x-ai/grok-4', 'openai-responses', false, true],
-      ['xai~second/grok-4', 'openai-responses', false, true],
-      ['default', 'openai-responses', false, false],
-      [undefined, 'openai-responses', false, false],
-      ['grok-4', 'anthropic-messages', false, false],
-      ['grok-4', 'openai-responses', true, false],
-    ] as const)('validates host-routed model %s with %s (disabled: %s)', async (model, protocol, disabled, ok) => {
+      ['grok-4', 'openai-responses', false, 'high', undefined],
+      ['x-ai/grok-4', 'openai-responses', false, 'high', undefined],
+      ['xai~second/grok-4', 'openai-responses', false, 'high', undefined],
+      ['default', 'openai-responses', false, null, undefined],
+      [undefined, 'openai-responses', false, null, undefined],
+      ['grok-4', 'anthropic-messages', false, null, undefined],
+      ['grok-4', 'openai-responses', true, null, undefined],
+      [undefined, 'openai-responses', false, 'medium', {}],
+      [undefined, 'openai-responses', false, 'high', { effort: 'high' }],
+      [undefined, 'openai-responses', true, null, {}],
+    ] as const)('validates host-routed model %s with %s (disabled: %s)', async (model, protocol, disabled, expectedEffort, inheritedOverrides) => {
       const engine = agyEngine({ models: [], hostModelRouting: { protocols: [protocol] } });
       const providerId = `${engine.providerId}@xai~second`;
       const result = await resolveSendToSessionCreateRoute({
-        source: fableSource(),
+        source: inheritedOverrides
+          ? { ...fableSource(), agentKind: 'acp', providerId, model: 'xai~second/grok-4', effort: 'medium' }
+          : fableSource(),
         sourceAgentDeviceId: null,
         sourceIsSsh: false,
-        overrides: { agentKind: 'acp', providerId, model },
+        overrides: inheritedOverrides ?? { agentKind: 'acp', providerId, model },
       }, {
         ...pluginDeps({ local: [engine] }),
         readLocalPluginHostCatalog: async () => ({
@@ -1002,16 +1007,16 @@ describe('resolveSendToSessionCreateRoute', () => {
             routing: { pi: { upstream: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', authStrategy: 'oauth-passthrough' } },
             models: { pi: [{
               id: 'xai/grok-4', name: 'Grok 4', status: 'active',
-              mode: 'chat', contextWindow: 128000, defaultEnabled: true, efforts: ['high'], defaultEffort: 'high',
+              mode: 'chat', contextWindow: 128000, defaultEnabled: true, efforts: ['medium', 'high'], defaultEffort: 'high',
               piApi: 'openai-responses',
             }] },
           }],
           access: { disabledModels: { 'xai~second:grok-4': disabled } },
         }),
       });
-      expect(result).toMatchObject(ok
-        ? { ok, config: { agentKind: 'acp', providerId, model: 'xai/grok-4', effort: 'high' } }
-        : { ok });
+      expect(result).toMatchObject(expectedEffort
+        ? { ok: true, config: { agentKind: 'acp', providerId, model: 'xai/grok-4', effort: expectedEffort } }
+        : inheritedOverrides ? { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' } : { ok: false });
     });
 
     it('rejects empty/whitespace model in direct plugin-engine helper', () => {
