@@ -1,22 +1,26 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { LocalMergeRequest, LocalMergeResult } from '@/lib/gitReview.types';
+import type { LocalMergeRequest, LocalMergeResult, ReviewBranchBaseCandidate } from '@/lib/gitReview.types';
 
 interface Props {
   sessionId: string;
-  targets: string[];
+  sourceBranch: string;
+  candidates: ReviewBranchBaseCandidate[];
   disabled?: boolean;
   preview: (params: LocalMergeRequest) => Promise<LocalMergeResult>;
   merge: (params: LocalMergeRequest & { lease: string }) => Promise<LocalMergeResult>;
   refresh: () => void;
 }
 
-export function LocalMerge({ sessionId, targets, disabled, preview, merge, refresh }: Props) {
+export function LocalMerge({ sessionId, sourceBranch, candidates, disabled, preview, merge, refresh }: Props) {
   const { t } = useTranslation();
   const [target, setTarget] = useState('');
   const [result, setResult] = useState<LocalMergeResult>();
   const [pending, setPending] = useState(false);
   const ready = result?.kind === 'ready' ? result : null;
+  const targets = candidates
+    .filter(c => c.refName !== sourceBranch && (c.kind === 'local' || (c.kind === 'upstream' && c.isLocalUpstream)))
+    .map(c => c.refName);
   const valid = targets.includes(target);
   const run = async () => {
     if (pending || disabled || !valid) return;

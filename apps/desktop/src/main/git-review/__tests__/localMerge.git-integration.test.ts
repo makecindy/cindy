@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { listBranchBaseCandidates } from '../branchReader';
 import { runGit } from '../gitRunner';
 import { localMerge } from '../localMerge';
 import type { ReviewScope } from '../types';
@@ -52,6 +53,24 @@ it('fast-forwards only committed work without a remote', async () => {
   expect(await git(main, 'rev-parse', 'HEAD')).toBe(tip);
   expect(await readFile(join(main, 'file'), 'utf8')).toBe('tip');
   expect(await readFile(join(task, 'file'), 'utf8')).toBe('draft');
+});
+
+it('keeps a tracked local branch eligible without offering a remote upstream', async () => {
+  await git(main, 'config', 'init.defaultBranch', 'main');
+  await git(main, 'branch', 'develop');
+  await git(task, 'branch', '--set-upstream-to=develop');
+  const candidates = () => deps.resolveScope().then(listBranchBaseCandidates);
+  expect(await candidates()).toContainEqual(expect.objectContaining({
+    refName: 'develop', kind: 'upstream', isLocalUpstream: true,
+  }));
+  expect(await preview('develop')).toMatchObject({ sourceOid: tip, targetOid: base });
+
+  await git(main, 'remote', 'add', 'origin', main);
+  await git(main, 'update-ref', 'refs/remotes/origin/develop', base);
+  await git(task, 'branch', '--set-upstream-to=origin/develop');
+  const remote = (await candidates()).find(c => c.refName === 'origin/develop');
+  expect(remote?.kind).toBe('upstream');
+  expect(remote?.isLocalUpstream).toBeUndefined();
 });
 
 it('updates an unchecked branch without changing main', async () => {

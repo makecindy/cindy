@@ -250,6 +250,7 @@ export interface ReviewBranchBaseCandidate {
   refName: string;
   shortName: string;
   kind: ReviewBranchBaseCandidateKind;
+  isLocalUpstream?: boolean;
   remote: string | null;
   oid: string;
   isStaleRisk?: boolean;

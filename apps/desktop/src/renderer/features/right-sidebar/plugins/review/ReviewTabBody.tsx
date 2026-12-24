@@ -1612,7 +1612,8 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
             <LocalMerge
               key={JSON.stringify([sessionId, data.scope.repoRoot, data.scope.branch])}
               sessionId={sessionId}
-              targets={branchCandidates.filter(c => c.kind === 'local' && c.refName !== data.scope.branch).map(c => c.refName)}
+              sourceBranch={data.scope.branch}
+              candidates={branchCandidates}
               disabled={!canWrite}
               preview={window.electronAPI.gitReview.previewLocalMerge}
               merge={window.electronAPI.gitReview.localMerge}
