@@ -1,5 +1,7 @@
+import { useComposerKeyboardVoice } from '@/session/useComposerKeyboardVoice';
 import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
 import { startSlashPaletteLoad } from '@/session/loadSlashPalette';
+import { useAtResourcePalette } from '@/session/useAtResourcePalette';
 import { getColdStartRevision, getColdStartValue, subscribeColdStart } from '@/session/mobileColdStartCache';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
@@ -266,12 +268,7 @@ import { useMobileLocalAttachments } from '@/session/useMobileLocalAttachments';
 import {
   useIncomingShareBatchForDestination,
 } from '@/session/incomingShare';
-import {
-  AT_RESOURCE_QUERY_DEBOUNCE_MS,
-  buildComposerPaletteCacheKey,
-  readAtResourceScanCache,
-  writeAtResourceScanCache,
-} from '@/session/composerPaletteCache';
+import { buildComposerPaletteCacheKey } from '@/session/composerPaletteCache';
 import {
   buildAgentCapabilitiesCacheKey,
   commitAgentCapabilities,
@@ -612,6 +609,8 @@ import { fontWeight, iconSize, iconStroke, lineHeight, navigationChrome, radius,
 const COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD = 34;
 const COMPOSER_RESIZE_CHROME_HEIGHT = 34;
 const COMPOSER_CARD_CHROME_HEIGHT = 78;
+const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;
+const COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT = lineHeight.caption * COMPOSER_ATTACHMENT_ERROR_MAX_LINES + 6;
 const NEW_SESSION_SCREEN_TOP_PADDING = Platform.OS === 'android' ? 0 : spacing.xl;
 const cachedAvailableAgentKindsByDevice = new Map<string, ReadonlySet<NewSessionAgentKind>>();
 subscribeMobileAuthOwner(() => {
@@ -4547,6 +4546,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
   }, []);
 
+  const onKeyboardVoice = useComposerKeyboardVoice({
+    active: () => voiceRecordingActiveRef.current,
+    start: startVoiceRecording,
+    stop: () => { void finishVoiceRecording(); },
+    cancel: cancelVoiceForDeviceSwitch,
+  });
+
   const toggleVoiceRecording = useCallback(() => {
     if (voiceRecordingActiveRef.current || voiceState === 'listening') {
       void finishVoiceRecording();
@@ -7554,7 +7560,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 selectAtResource={selectAtResource}
               />
               {attachmentError ? (
-                <Text style={styles.errorText} testID="newSession.attachmentStatus">
+                <Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.errorText} testID="newSession.attachmentStatus">
                   {attachmentError}
                 </Text>
               ) : null}
@@ -7571,11 +7577,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 worktreeControlCaptionKey={worktreeControlCaptionKey}
                 mainCheckoutBusy={mainCheckoutBusy}
                 attachmentsCount={attachments.length}
+                hasAttachmentError={attachmentError !== null}
                 pendingUploadsCount={pendingUploads.length}
                 voiceStartPending={voiceStartPending}
                 voiceState={voiceState}
                 voiceError={voiceError}
                 voiceSpeakerFiltered={voiceSpeakerFiltered}
+                onKeyboardVoice={onKeyboardVoice}
+                keyboardVoiceEnabled={pluginScreenFocused && !!selectedDeviceId && !creating && voiceUiAvailable}
                 voiceUiAvailable={voiceUiAvailable}
                 voiceIsListening={voiceIsListening}
                 voiceIsProcessing={voiceIsProcessing}
@@ -8271,32 +8280,32 @@ function NewSessionComposerPalette({
   const [slashPaletteLoading, setSlashPaletteLoading] = useState(false);
   const [slashFailed, setSlashFailed] = useState(false);
   const [slashRetry, setSlashRetry] = useState(0);
-  const [atRetry, setAtRetry] = useState(0);
   const partialSlash = useRef<{ key: string; items: MobileSlashCommand[] } | null>(null);
-  const [atResources, setAtResources] = useState<MobileAtResourceItem[]>([]);
-  const [atPaletteLoading, setAtPaletteLoading] = useState(false);
-  const [atFailed, setAtFailed] = useState(false);
-  const [atResourcesTruncated, setAtResourcesTruncated] = useState(false);
-  const atLoadSeqRef = useRef(0);
-
   const setSlashCommands = useCallback((next: MobileSlashCommand[]) => {
     setLocalSlashCommands((current) => (current.length === 0 && next.length === 0 ? current : next));
     onSlashCommandsChange(next);
   }, [onSlashCommandsChange]);
 
   const composerTrigger = useMemo(() => detectComposerTrigger(firstMessage), [firstMessage]);
-  const composerAtQuery = composerTrigger.kind === 'at' ? composerTrigger.query : '';
   const visibleSlashCommands = useMemo(
     () => composerTrigger.kind === 'slash'
       ? filterSlashCommands(mergeMobileGoalCommand(slashCommands, t('session.common.goalMode')), composerTrigger.query, 'all')
       : [],
     [composerTrigger, slashCommands, t],
   );
+  const atPalette = useAtResourcePalette({
+    deviceId: selectedDeviceId,
+    agentKind: draftAgentKind,
+    workingDir: workspaceKind === 'project' ? workingDir.trim() : undefined,
+    query: composerTrigger.kind === 'at' ? composerTrigger.query : undefined,
+    maker,
+    openLink,
+  });
   const visibleAtResources = useMemo(
     () => composerTrigger.kind === 'at'
-      ? filterAtResources(atResources, composerTrigger.query, 5)
+      ? filterAtResources(atPalette.items, composerTrigger.query, 5)
       : [],
-    [atResources, composerTrigger],
+    [atPalette.items, composerTrigger],
   );
 
   useEffect(() => {
@@ -8334,98 +8343,6 @@ function NewSessionComposerPalette({
     });
   }, [slashRetry, composerTrigger.kind, selectedDeviceId, activePluginEngine, draftAgentKind, workingDir, workspaceKind, maker, openLink, pendingGoalSkillRef, setSlashCommands]);
 
-  useEffect(() => {
-    const trimmedWorkingDir = workspaceKind === 'project' ? workingDir.trim() : '';
-    if (!selectedDeviceId || composerTrigger.kind !== 'at' || !trimmedWorkingDir) {
-      atLoadSeqRef.current += 1;
-      setAtResources([]);
-      setAtPaletteLoading(false);
-      setAtFailed(false);
-      setAtResourcesTruncated(false);
-      return;
-    }
-    const agentKind = draftAgentKind;
-    const paletteCacheKey = buildComposerPaletteCacheKey(selectedDeviceId, agentKind, trimmedWorkingDir);
-    const query = composerAtQuery.trim();
-    const cachedScan = readAtResourceScanCache(paletteCacheKey);
-    if (cachedScan) {
-      setAtResources([...cachedScan.result.items]);
-      setAtResourcesTruncated(cachedScan.result.truncated);
-      setAtFailed(false);
-      if (cachedScan.fresh && !cachedScan.result.truncated) {
-        atLoadSeqRef.current += 1;
-        setAtPaletteLoading(false);
-        return;
-      }
-    }
-    const remoteQuery = cachedScan?.result.truncated ? query || undefined : undefined;
-    const seq = ++atLoadSeqRef.current;
-    if (!cachedScan) {
-      setAtResources([]);
-      setAtResourcesTruncated(false);
-    }
-    setAtPaletteLoading(!cachedScan);
-    setAtFailed(false);
-    const timer = setTimeout(() => {
-      void withTransientRemoteRetry(async () => {
-        await openLink(selectedDeviceId);
-        return maker.scanAtResources(agentKind, {
-          workingDir: trimmedWorkingDir,
-          cap: 2000,
-          query: remoteQuery,
-        });
-      })
-        .then((result) => {
-          if (atLoadSeqRef.current !== seq) return;
-          if (!result.success) {
-            if (!cachedScan) {
-              setAtResources([]);
-              setAtResourcesTruncated(false);
-            }
-            setAtFailed(true);
-            return;
-          }
-          const items = Array.isArray(result.items) ? result.items : [];
-          const truncated = result.truncated === true;
-          setAtResources(items);
-          setAtResourcesTruncated(truncated);
-          setAtFailed(false);
-          if (!remoteQuery) {
-            writeAtResourceScanCache(paletteCacheKey, { items, truncated });
-            if (truncated && query) {
-              void withTransientRemoteRetry(async () => {
-                await openLink(selectedDeviceId);
-                return maker.scanAtResources(agentKind, {
-                  workingDir: trimmedWorkingDir,
-                  cap: 2000,
-                  query,
-                });
-              })
-                .then((followup) => {
-                  if (atLoadSeqRef.current !== seq) return;
-                  if (!followup.success) { setAtFailed(true); return; }
-                  setAtResources(Array.isArray(followup.items) ? followup.items : []);
-                  setAtResourcesTruncated(followup.truncated === true);
-                })
-                .catch(() => { if (atLoadSeqRef.current === seq) setAtFailed(true); });
-            }
-          }
-        })
-        .catch(() => {
-          if (atLoadSeqRef.current !== seq) return;
-          if (!cachedScan) {
-            setAtResources([]);
-            setAtResourcesTruncated(false);
-          }
-          setAtFailed(true);
-        })
-        .finally(() => {
-          if (atLoadSeqRef.current === seq) setAtPaletteLoading(false);
-        });
-    }, query === '' ? 0 : AT_RESOURCE_QUERY_DEBOUNCE_MS);
-    return () => { clearTimeout(timer); atLoadSeqRef.current += 1; };
-  }, [atRetry, composerTrigger.kind, composerAtQuery, selectedDeviceId, draftAgentKind, workingDir, workspaceKind, maker, openLink]);
-
   return (
     <>
       <ComposerPluginPalette
@@ -8439,7 +8356,7 @@ function NewSessionComposerPalette({
       {composerTrigger.kind === 'slash' ? (
         <ComposerPalettePanel
           emptyText={t('session.common.noMatchingCommands')}
-          failed={slashFailed}
+          failure={slashFailed ? 'retryable' : null}
           onRetry={() => setSlashRetry(value => value + 1)}
           loading={slashPaletteLoading}
           testID="newSession.slashPalette"
@@ -8458,10 +8375,10 @@ function NewSessionComposerPalette({
       ) : null}
       {composerTrigger.kind === 'at' ? (
         <ComposerPalettePanel
-          emptyText={atResourcesTruncated ? t('session.common.keepTypingToNarrow') : t('session.common.noMatchingResources')}
-          failed={atFailed}
-          onRetry={() => setAtRetry(value => value + 1)}
-          loading={atPaletteLoading}
+          emptyText={atPalette.truncated ? t('session.common.keepTypingToNarrow') : t('session.common.noMatchingResources')}
+          failure={atPalette.failure}
+          onRetry={atPalette.retry}
+          loading={atPalette.loading}
           testID="newSession.atPalette"
         >
           {visibleAtResources.map((item) => (
@@ -8497,11 +8414,14 @@ interface NewSessionComposerInputProps {
   worktreeControlCaptionKey: string | null;
   mainCheckoutBusy: boolean;
   attachmentsCount: number;
+  hasAttachmentError: boolean;
   pendingUploadsCount: number;
   voiceStartPending: boolean;
   voiceState: MobileVoiceState;
   voiceError: string | null;
   voiceSpeakerFiltered: boolean;
+  onKeyboardVoice: ReturnType<typeof useComposerKeyboardVoice>;
+  keyboardVoiceEnabled: boolean;
   voiceUiAvailable: boolean;
   voiceIsListening: boolean;
   voiceIsProcessing: boolean;
@@ -8563,11 +8483,14 @@ function NewSessionComposerInput({
   worktreeControlCaptionKey,
   mainCheckoutBusy,
   attachmentsCount,
+  hasAttachmentError,
   pendingUploadsCount,
   voiceStartPending,
   voiceState,
   voiceError,
   voiceSpeakerFiltered,
+  onKeyboardVoice,
+  keyboardVoiceEnabled,
   voiceUiAvailable,
   voiceIsListening,
   voiceIsProcessing,
@@ -8713,7 +8636,8 @@ function NewSessionComposerInput({
     firstMessageInputRef.current?.blur();
   }, [collapseComposerImages, firstMessageInputRef, holdToTalk.closeCard, setComposerVoiceHoldArmed]);
   const composerChromeHeight = (composerCardActive ? COMPOSER_CARD_CHROME_HEIGHT : COMPOSER_RESIZE_CHROME_HEIGHT)
-    + composerAttachmentTrayHeight;
+    + composerAttachmentTrayHeight
+    + (hasAttachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0);
   const composerResize = useComposerResize({
     bodyDragEnabled: holdToTalk.minimized === null && !creating && (!composerCardActive || composerAttachmentTrayHeight === 0),
     onDragOpenChange: handleComposerDragOpenChange,
@@ -8987,6 +8911,8 @@ function NewSessionComposerInput({
         minHeight: COMPOSER_CARD_CHROME_HEIGHT + MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT,
       }]}>
         <ResizableComposerInputRow resize={composerResize}
+          onKeyboardVoice={onKeyboardVoice}
+          keyboardVoiceEnabled={keyboardVoiceEnabled}
           accessibilityLabel={t('session.new.firstMessagePlaceholder')}
           bodyScrollGesture={composerResize.scrollGesture}
           bodyScrollEnabled={!composerResize.dragging}

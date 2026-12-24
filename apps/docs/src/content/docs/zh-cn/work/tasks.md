@@ -64,11 +64,14 @@ sources:
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
+  - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-22
-verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
+  - "apps/mobile/src/session/ComposerPalettePanel.tsx"
+  - "apps/mobile/src/session/useAtResourcePalette.ts"
+verified: 2026-12-23
+verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -133,7 +136,8 @@ verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
 在手机上，切换智能路由失败时，可以留在选择器里展开错误详情，查看各个来源不可用的原因。自动继续期间，如果后续消息已暂停，点 **继续发送队列** 可以恢复排队消息的发送。
 
 - 新建任务或发送失败时，按提示重试、换模型或返回编辑。已保留的消息可以从更多菜单删除。短暂断线后，Cindy 会尝试自动恢复发送。如果仍显示「发送结果未确认」，点一次 **重试**。Cindy 会核对送达状态，必要时补发原消息。
-- 输入 `/` 或 `@` 时，列表只加载了一部分也可以选择已有选项。点 **重试** 可重新加载。附件预览失败时，先按提示检查电脑连接、文件位置或访问权限，再重试取回。
+- 输入 `/` 或 `@` 时，即使列表只加载了一部分，也可以选择已有选项。遇到临时故障，点 **重试** 重新加载。如果手机提示无法搜索此文件夹，请在已添加的项目文件夹中打开任务，再输入 `@`。
+- 附件预览失败时，先按提示检查电脑连接、文件位置或访问权限，再重试取回。
 - 自动化报错时，点 **查看自动化** 核对最近的运行记录。如果上一次点 **立即运行** 后没有收到回执，确认任务没有启动后再试，以免重复执行。
 
 如果 Claude Code 提示当前登录无法继续任务，请在运行任务的电脑上切回创建任务时用的账号或 API 密钥，再重试。如果任务是换过电脑后才出现提示，也可以在桌面端点**换回**按钮，回到原来的电脑继续。要保留当前登录，请点**用当前账号在副本里继续**，确认后副本会用当前账号发送此前的对话，原任务不变；也可以新建任务。Cindy 不会把这条消息自动转发给其他账号。
@@ -180,6 +184,12 @@ verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
 - 如果自建中转设置阻止了附件传输，请检查中转配置，确认使用的连接支持附件后再试。Cindy 不会自动改走其他线路。
 - 如果无法确认是否送达，请等目标电脑上线，先在那台电脑上查看任务，再回到原电脑点 **重试**。Cindy 会先核对接收记录。确认之前，原任务可能暂时锁定。
 - 取消移动后，可以继续在原电脑使用任务。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
+
+## 用键盘听写消息
+
+在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
+
+桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
 
 ## 置顶伙伴
 

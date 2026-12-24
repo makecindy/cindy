@@ -6,15 +6,14 @@
     "loading": "載入中…",
     "conflict": "群聊顯隱有變，請重試。"
   },
-  "assistant": {
-    "actingFor": "{{name}} · 代 {{person}}"
-  },
   "progress": {
     "stop": "止",
     "stopMine": "止我所發",
     "stopAll": "盡止",
     "stopAllHint": "兼及他人所發",
-    "step": "第 {{step}}/{{total}} 步"
+    "step": "第 {{step}}/{{total}} 步",
+    "replyTo": "答 {{person}}",
+    "replyingTo": "方答 {{person}}"
   },
   "newMessagesBoundary": "NEW",
   "title": "群議",

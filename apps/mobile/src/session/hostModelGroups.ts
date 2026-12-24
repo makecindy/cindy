@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
+import { sameModelKey } from '@cindy/model-providers/model-identity';
 
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import { knownMobileDeviceName } from '@/device-link/deviceName';
@@ -704,9 +705,6 @@ export function parseHostModelGroupSwitchOffer(raw: unknown): HostModelGroupSwit
   };
 }
 
-const SAFETY_VENDOR_ID_PREFIX =
-  /^(?:chatgpt|codex|openai-codex|x-ai|x-ai-grok|xai|anthropic-claude|anthropic|openai|google|deepseek-ai|deepseek|z-ai|zhipu|zai-org|moonshotai|moonshot|minimax|qwen|alibaba|bytedance-seed|bytedance|tencent|xiaomimimo|xiaomi|meta-llama|meta|nvidia|mistralai|mistral|cohere|amazon|stepfun|baichuan|01-ai|perplexity|microsoft|ibm|poolside|iflytek)\//i;
-
 export function canonicalSafetyModelId(raw: string | null | undefined): string | null {
   const cleaned = (raw ?? '')
     .trim()
@@ -714,16 +712,7 @@ export function canonicalSafetyModelId(raw: string | null | undefined): string |
     .replace(/^byok-[^/]+\//i, '')
     .toLowerCase();
   if (!cleaned) return null;
-  let id = stripCodexGatewayWirePrefix(cleaned).replace(/\[\d+[km]\]$/i, '');
-  id = id
-    .replace(/^x-ai\//i, 'xai/')
-    .replace(/^(?:global|us|eu|jp|au|ap)\./i, '')
-    .replace(/^(?:anthropic|meta|amazon|cohere|mistral|deepseek|ai21|twelvelabs|writer)\./i, '')
-    .replace(/^(?:@cf\/|workers-ai\/(?:@cf\/)?|accounts\/fireworks\/(?:models|routers)\/)/i, '')
-    .replace(SAFETY_VENDOR_ID_PREFIX, '')
-    .replace(/(claude-(?:opus|sonnet|haiku|fable|mythos)-\d+)\.(\d+)/i, '$1-$2')
-    .replace(/v(\d+)p(\d+)/i, 'v$1.$2');
-  return id || cleaned;
+  return sameModelKey(stripCodexGatewayWirePrefix(cleaned)) || cleaned;
 }
 
 export function useHostModelGroupSwitchOffer(

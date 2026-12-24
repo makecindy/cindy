@@ -584,6 +584,7 @@ export function createDefaultPlatformAdapter(
               expected,
               beforeChange,
             );
+            windowsModes.clearSaved(displayId);
           },
         }
       : {}),

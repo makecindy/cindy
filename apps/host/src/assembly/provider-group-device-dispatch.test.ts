@@ -27,6 +27,7 @@ import {
   createProviderExecutionCore, type ExecutionTurn, type ProviderExecutionPorts,
 } from '../agent/wave4/providerGroup/executionCore.js';
 import { PROVIDER_GROUP_DEVICE_DISPATCH_NOTES } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
+import type { ProviderGroupRebalancePlan } from '../agent/wave4/providerGroup/rebalanceCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { LOCAL, MINI, MINI_KEY, claude, claudeUsage, minicomputer } from '../test-support/provider-group-fixture.js';
 import { createHostProviderGroupDeviceDispatch } from './provider-group-device-dispatch.js';
@@ -34,6 +35,8 @@ import { createHostProviderGroupDeviceDispatch } from './provider-group-device-d
 const CONTROLLER = 'group-controller';
 const DESK = { ...MINI, key: 'device:desk:anthropic-9f8e7d6c', agentDeviceId: 'desk', providerId: 'anthropic-9f8e7d6c' };
 const limited = { kind: 'not-started' as const, error: Object.assign(new Error('quota'), { sdkError: 'rate_limit' }) };
+const week = (used: number) => ({ updatedAt: Date.now(), fiveHour: null, sevenDay: { utilization: used, resetsAt: (Date.now() + 86_400_000) / 1000 },
+  scoped: [], rateLimitStatus: 'allowed', representativeClaim: null });
 
 async function openProfile() {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(tmpdir()), 'pg-device-dispatch-'));
@@ -118,13 +121,16 @@ function hostedAgent(input: HostedStartInput, record: { sends: string[]; closed:
   } as AgentSessionHandle;
 }
 
-async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof MINI)[] = [LOCAL, MINI]) {
+async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof MINI)[] = [LOCAL, MINI], options: { moves?: boolean } = {}) {
   const id = 'turn-' + crypto.randomUUID(), ownerId = 'owner-' + id;
   configureHostOwner({ userDataDir: host.profile, ownerId, mode: 'cloud' });
   setCurrentDbClient(host.db, ownerId);
   const db = host.db.drizzle;
   const state = { held: false, generation: 0, authorized: true, epoch: 0, linkReplaced: false,
-    duringStart: (() => {}) as () => void | Promise<void> };
+    duringStart: (() => {}) as () => void | Promise<void>, onCapture: (_peer: string) => {},
+    localUsage: claudeUsage(10, 15) as object, miniUsage: null as object | null, plan: null as ProviderGroupRebalancePlan | null,
+    relocations: [] as string[], relocateFails: false,
+    onWorker: (_peer: string, _name: string): void | Promise<void> => {} };
   host.watch(() => state.held);
   const workDir = path.join(host.dir, id);
   fs.mkdirSync(workDir);
@@ -157,6 +163,7 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
   const invokes: string[] = [];
   const link = {
     captureRemoteAgentAccess(peer: string) {
+      state.onCapture(peer);
       const check = () => {
         if (!state.authorized || !['mini', 'desk'].includes(peer)) throw new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked');
       };
@@ -175,6 +182,10 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
   const worker = {
     async invokeRemoteWorker(peer: string, name: string, args: unknown[], check?: () => void) {
       check?.();
+      await state.onWorker(peer, name);
+      if (peer === 'mini' && name === 'maker:usage:claude-subscription' && state.miniUsage) {
+        return { ok: true as const, result: { providerId: MINI.providerId, ...state.miniUsage } };
+      }
       if (peer === 'mini') return minicomputer(name, args) as InvokeResultPayload;
       assert.equal(peer, 'desk');
       if (name === 'maker:provider:list') {
@@ -209,22 +220,36 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
     return realStarter(input);
   });
 
+  const scheduling: ProviderExecutionPorts['scheduling'] = {
+    onSubscriptionAccountsChanged: () => () => {},
+    readSubscriptionPoolScheduling: async () => null,
+    readSubscriptionPoolModelAvailability: async () => null,
+    prepareGroup: async () => {},
+    writeCooling() {},
+  };
   const ports: ProviderExecutionPorts = {
     profileDir: host.profile, admission: () => host.lease, held: () => state.held,
-    holdGeneration: () => state.generation, assertExclusiveWriter() {},
+    holdGeneration: () => state.generation, assertExclusiveWriter() {}, live: () => true,
     assertDeviceAuthorized() { assert.fail('local task has no controller'); },
-    subscriptions: {
-      onSubscriptionAccountsChanged: () => () => {},
-      readSubscriptionPoolScheduling: async () => null,
-      readSubscriptionPoolModelAvailability: async () => null,
-    },
-    prepareGroup: async (_, check) => check(), isRunning: () => false, storage,
-    createRuntime: input => createHostProviderGroupRuntime({
-      ...input, pluginGroups: null, ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
+    isMakerTurnRunning: () => false, storage, scheduling,
+    locator: { resolveImplicitProvider: async () => null },
+    rebalance: { plan: async () => state.plan, failed() {} },
+    ...(options.moves ? {
+      async relocate(sessionId: string, route: { providerId: string; agentDeviceId: string | null }, check: () => void) {
+        check();
+        state.relocations.push(`${route.providerId} ${route.agentDeviceId}`);
+        if (state.relocateFails) throw new Error('relocation failed');
+        db.update(sessions).set({ providerId: route.providerId, agentDeviceId: route.agentDeviceId }).where(eq(sessions.id, sessionId)).run();
+        check();
+      },
+    } : {}),
+    runtime: createHostProviderGroupRuntime({
+      groups: storage.groups, listBindings: storage.bindings.listProviderGroupBindings, scheduling,
+      pluginGroups: null, ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending,
       deviceLink: () => worker, listLocalProviders: async () => [claude('anthropic')],
       localDeviceName: () => 'fixture', localAppVersion: () => '9.9.9', deviceLinkEndpoint: () => 'https://link.invalid',
       readSubscriptionPoolUsage: async () => undefined,
-      usage: { localLoad: async () => new Map(), claude: async () => claudeUsage(10, 15), codex: async () => null, codexRateLimits: async () => null },
+      usage: { localLoad: async () => new Map(), claude: async () => state.localUsage as ReturnType<typeof claudeUsage>, codex: async () => null, codexRateLimits: async () => null },
     }),
     reserveTarget: dispatch.reserveTarget,
     async acquireAccount() { return assert.fail('no mixed pool'); },
@@ -265,9 +290,10 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
 const MINI_ROUTE = { providerId: MINI.providerId, agentDeviceId: 'mini', memberKey: MINI_KEY };
 const noop = () => {};
 type Fixture = Awaited<ReturnType<typeof fixture>>;
+const at = (f: Fixture) => ({ providerId: f.turn.row.providerId, agentDeviceId: f.turn.row.agentDeviceId });
 
 async function reserved(f: Fixture, route = MINI_ROUTE) {
-  const target = (await f.dispatch.reserveTarget(f.turn, route, noop))!;
+  const target = (await f.dispatch.reserveTarget(f.turn, route, noop, at(f)))!;
   await target.persistRoute(noop);
   return target;
 }
@@ -332,13 +358,13 @@ test('only a device member of this group can be reserved; arbitrary computers st
     { providerId: MINI.providerId, agentDeviceId: null, memberKey: 'local' },
   ];
   for (const route of cases) {
-    await assert.rejects(f.dispatch.reserveTarget(f.turn, route, noop), /PERMISSION_DENIED/, JSON.stringify(route));
+    await assert.rejects(f.dispatch.reserveTarget(f.turn, route, noop, at(f)), /PERMISSION_DENIED/, JSON.stringify(route));
     assert.equal(f.dispatch.reserved(f.id), null);
   }
   const ungrouped = { ...f.turn, row: { ...f.turn.row, providerId: 'openai' } };
-  await assert.rejects(f.dispatch.reserveTarget(ungrouped, MINI_ROUTE, noop), /PERMISSION_DENIED/);
+  await assert.rejects(f.dispatch.reserveTarget(ungrouped, MINI_ROUTE, noop, at(f)), /PERMISSION_DENIED/);
   f.state.held = true;
-  assert.equal(await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop), null);
+  assert.equal(await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop, at(f)), null);
   f.state.held = false;
   assert.equal(f.dispatch.reserved(f.id), null);
   assert.deepEqual(f.changes, []);
@@ -378,8 +404,8 @@ test('outside the reserving turn nobody is admitted and the single start cannot 
 
 test('one live reservation per task; duplicate reserve, second start and late start are refused', async t => {
   const f = await fixture(t);
-  const target = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop))!;
-  assert.equal(await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop), null);
+  const target = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop, at(f)))!;
+  assert.equal(await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop, at(f)), null);
   assert.throws(() => f.dispatch.runReserved(f.id, noop), /no route ready/);
   await target.persistRoute(noop);
   assert.deepEqual(await f.run(MINI_ROUTE, noop), ['ran:hello']);
@@ -391,7 +417,7 @@ test('one live reservation per task; duplicate reserve, second start and late st
   await assert.rejects(target.persistRoute(noop), /released/);
   await assert.rejects(f.start(MINI_ROUTE, noop), /different computer/);
   assert.deepEqual(f.starterCalls, ['mini']);
-  const next = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop))!;
+  const next = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop, at(f)))!;
   target.release();
   assert.deepEqual(f.dispatch.reserved(f.id), MINI_ROUTE);
   next.release();
@@ -440,7 +466,7 @@ for (const [name, lose] of Object.entries(LOSSES)) {
 
   test(`losing authority (${name}) before the route write leaves the task row untouched`, async t => {
     const f = await fixture(t);
-    const target = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop))!;
+    const target = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop, at(f)))!;
     lose(f.state);
     await assert.rejects(target.persistRoute(noop));
     configureHostOwner({ userDataDir: host.profile, ownerId: 'owner-' + f.id, mode: 'cloud' });
@@ -495,19 +521,19 @@ for (const [name, lose] of Object.entries(TURN_LOSSES)) {
 
 test('a cancelled turn can neither write its route nor keep its reservation current', async t => {
   const f = await fixture(t);
-  const target = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop))!;
+  const target = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop, at(f)))!;
   f.abort.abort();
   assert.throws(() => target.assertCurrent(), { name: 'AbortError' });
   await assert.rejects(target.persistRoute(noop), { name: 'AbortError' });
   assert.equal(f.rawRow().agentDeviceId, null);
   target.release();
-  await assert.rejects(f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop), { name: 'AbortError' });
+  await assert.rejects(f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop, at(f)), { name: 'AbortError' });
 });
 
 test('route write is compare-and-swap: a concurrent change to the task wins and nothing is overwritten', async t => {
   const f = await fixture(t);
   for (const change of [{ providerId: 'openai', updatedAt: 7 }, { remoteHostId: 'ssh-box', updatedAt: 8 }]) {
-    const target = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop))!;
+    const target = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop, at(f)))!;
     f.db.update(sessions).set(change).where(eq(sessions.id, f.id)).run();
     await assert.rejects(target.persistRoute(noop), /route changed/);
     assert.equal(f.rawRow().agentDeviceId, null);
@@ -521,7 +547,7 @@ test('route write is compare-and-swap: a concurrent change to the task wins and 
 
 test('the caller guard runs immediately before the write and can still stop it', async t => {
   const f = await fixture(t);
-  const target = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop))!;
+  const target = (await f.dispatch.reserveTarget(f.turn, MINI_ROUTE, noop, at(f)))!;
   let calls = 0;
   await assert.rejects(target.persistRoute(() => { if (++calls === 2) throw new Error('caller moved'); }), /caller moved/);
   assert.equal(calls, 2);
@@ -558,7 +584,7 @@ test('local routes of a group need no computer and never touch the device link',
   const route = { providerId: 'anthropic', agentDeviceId: null, memberKey: 'local' };
   f.state.linkReplaced = true;
   f.state.authorized = false;
-  const target = (await f.dispatch.reserveTarget(f.turn, route, noop))!;
+  const target = (await f.dispatch.reserveTarget(f.turn, route, noop, at(f)))!;
   await target.persistRoute(noop);
   assert.deepEqual(f.changes, []);
   assert.throws(() => f.dispatch.runReserved(f.id, noop), /no route ready/);
@@ -567,7 +593,7 @@ test('local routes of a group need no computer and never touch the device link',
   assert.throws(() => target.assertCurrent(), /owner/);
   target.release();
   f.state.held = false;
-  const pool = (await f.dispatch.reserveTarget(f.turn, { providerId: 'anthropic', agentDeviceId: null }, noop))!;
+  const pool = (await f.dispatch.reserveTarget(f.turn, { providerId: 'anthropic', agentDeviceId: null }, noop, at(f)))!;
   await pool.persistRoute(noop);
   assert.deepEqual(f.changes, []);
   pool.release();
@@ -577,4 +603,125 @@ test('local routes of a group need no computer and never touch the device link',
     options: { sessionId: f.id, workingDir: f.workDir, model: 'claude-fable-5-2' } });
   await handle.close({ reason: 'navigation' });
   assert.deepEqual(f.starterCalls, ['mini']);
+});
+
+async function rebalanced(t: TestContext, members: readonly (typeof LOCAL | typeof MINI)[] = [LOCAL, MINI]) {
+  const f = await fixture(t, members, { moves: true });
+  await f.storage.groups.writeProviderGroup('anthropic', { strategy: 'expiring', members: [...members], autoSwitch: true });
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: 'local' }, Date.now() - 60_000, host.lease.assertCurrent);
+  f.state.localUsage = week(70);
+  f.state.miniUsage = week(10);
+  const config = f.storage.groups.readProviderGroup('anthropic')!;
+  f.state.plan = { providerId: 'anthropic', config, current: config.members[0]!, target: MINI_KEY, row: { ...await f.row(), model: 'claude-fable-5-2' },
+    locate: async () => 'local' };
+  return { ...f, turnFor: async () => ({ ...f.turn, clientId: 'c1', row: await f.row() }) };
+}
+
+test('after an accepted rebalance moves the task to another computer the moved route is the confirmed one, so the message runs there', async t => {
+  const f = await rebalanced(t);
+  const result = await f.core.execute(await f.turnFor(), async (route, send) => {
+    assert.equal(route.memberKey, MINI_KEY);
+    return { kind: 'completed' as const, result: await f.run(route, send) };
+  });
+  assert.deepEqual(result, ['ran:hello']);
+  assert.deepEqual([f.state.relocations, f.changes, f.starterCalls, f.hosted.sends], [[`${MINI.providerId} mini`], [], ['mini'], ['hello']]);
+  const stored = await f.row();
+  assert.deepEqual([stored.providerId, stored.agentDeviceId, f.storage.bindings.readProviderGroupBinding(f.id)?.memberKey], [MINI.providerId, 'mini', MINI_KEY]);
+});
+
+test('a task row changed by someone else after the move and before its route is written is refused, and nothing is started or sent', async t => {
+  const f = await rebalanced(t);
+  f.state.onCapture = peer => {
+    if (peer !== 'mini') return;
+    f.state.onCapture = () => {};
+    f.db.update(sessions).set({ providerId: 'anthropic', agentDeviceId: null, updatedAt: 9 }).where(eq(sessions.id, f.id)).run();
+  };
+  let sends = 0;
+  await assert.rejects(f.core.execute(await f.turnFor(), async (route, send) => {
+    sends++;
+    return { kind: 'completed' as const, result: await f.run(route, send) };
+  }));
+  assert.deepEqual([sends, f.starterCalls, f.hosted.starts, f.hosted.sends, f.changes], [0, [], [], [], []]);
+  assert.deepEqual([f.rawRow().providerId, f.rawRow().agentDeviceId, f.rawRow().updatedAt], ['anthropic', null, 9]);
+});
+
+test('after the first computer of a new task fails before starting, a row changed before the second route write is not overwritten and nothing is sent', async t => {
+  const f = await fixture(t, [MINI, DESK]);
+  let first: string | null = null;
+  f.state.onCapture = peer => {
+    if (first === null) { first = peer; return; }
+    if (peer === first) return;
+    f.state.onCapture = () => {};
+    f.db.update(sessions).set({ providerId: 'anthropic', agentDeviceId: null, updatedAt: 9 }).where(eq(sessions.id, f.id)).run();
+  };
+  const attempts: string[] = [];
+  await assert.rejects(f.core.execute(f.turn, async (route, send) => {
+    attempts.push(route.agentDeviceId!);
+    if (attempts.length === 1) return limited;
+    return { kind: 'completed' as const, result: await f.run(route, send) };
+  }), /route changed/);
+  assert.deepEqual([attempts.length, f.changes, f.starterCalls, f.hosted.sends], [1, [f.id + '>' + first], [], []]);
+  assert.deepEqual([f.rawRow().providerId, f.rawRow().agentDeviceId, f.rawRow().updatedAt], ['anthropic', null, 9]);
+});
+
+const stayed = async (route: { memberKey?: string }, send: () => void) => {
+  send();
+  return { kind: 'completed' as const, result: route.memberKey };
+};
+
+test('a rebalance that does not move keeps the confirmed route: a task someone else moved meanwhile is refused before any computer is reserved, and nothing is sent', async t => {
+  const f = await rebalanced(t, [LOCAL, MINI, DESK]);
+  f.state.miniUsage = week(100);
+  const reserved: string[] = [];
+  f.state.onWorker = async (peer, name) => {
+    if (peer !== 'mini' || name !== 'maker:usage:claude-subscription') return;
+    f.state.onWorker = () => {};
+    await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: DESK.key }, Date.now(), host.lease.assertCurrent);
+    f.db.update(sessions).set({ providerId: DESK.providerId, agentDeviceId: 'desk', updatedAt: 9 }).where(eq(sessions.id, f.id)).run();
+    f.state.onCapture = peer => reserved.push(peer);
+  };
+  let sends = 0;
+  await assert.rejects(f.core.execute(await f.turnFor(), async (route, send) => {
+    sends++;
+    return { kind: 'completed' as const, result: await f.run(route, send) };
+  }), /UNSUPPORTED_CAPABILITY/);
+  assert.deepEqual([sends, reserved, f.state.relocations, f.starterCalls, f.hosted.sends, f.changes], [0, [], [], [], [], []]);
+  const raw = f.rawRow();
+  assert.deepEqual([raw.providerId, raw.agentDeviceId, raw.updatedAt, f.storage.bindings.readProviderGroupBinding(f.id)?.memberKey], [DESK.providerId, 'desk', 9, DESK.key]);
+});
+
+test('a rebalance that does not move refuses a task whose group binding someone else cleared meanwhile, and nothing is sent or rebound', async t => {
+  const f = await rebalanced(t);
+  f.state.miniUsage = week(100);
+  f.state.onWorker = async (peer, name) => {
+    if (peer !== 'mini' || name !== 'maker:usage:claude-subscription') return;
+    f.state.onWorker = () => {};
+    await f.storage.bindings.writeProviderGroupBinding(f.id, null, Date.now(), host.lease.assertCurrent);
+  };
+  let sends = 0;
+  await assert.rejects(f.core.execute(await f.turnFor(), async (route, send) => {
+    sends++;
+    return stayed(route, send);
+  }), /UNSUPPORTED_CAPABILITY/);
+  assert.deepEqual([sends, f.state.relocations, f.changes, f.storage.bindings.readProviderGroupBinding(f.id)], [0, [], [], null]);
+  const stored = await f.row();
+  assert.deepEqual([stored.providerId, stored.agentDeviceId], ['anthropic', null]);
+});
+
+test('a rebalance that does not move and that nobody touched sends on the member the task was already on', async t => {
+  const f = await rebalanced(t);
+  f.state.miniUsage = week(100);
+  assert.equal(await f.core.execute(await f.turnFor(), stayed), 'local');
+  assert.deepEqual([f.state.relocations, f.changes, f.starterCalls, f.hosted.starts], [[], [], [], []]);
+  const stored = await f.row();
+  assert.deepEqual([stored.providerId, stored.agentDeviceId, f.storage.bindings.readProviderGroupBinding(f.id)?.memberKey], ['anthropic', null, 'local']);
+});
+
+test('a rebalance whose relocation fails puts the binding back on the original member, and the untouched task still sends there', async t => {
+  const f = await rebalanced(t);
+  f.state.relocateFails = true;
+  assert.equal(await f.core.execute(await f.turnFor(), stayed), 'local');
+  assert.deepEqual([f.state.relocations, f.changes, f.starterCalls, f.hosted.starts], [[`${MINI.providerId} mini`], [], [], []]);
+  const stored = await f.row();
+  assert.deepEqual([stored.providerId, stored.agentDeviceId, f.storage.bindings.readProviderGroupBinding(f.id)?.memberKey], ['anthropic', null, 'local']);
 });

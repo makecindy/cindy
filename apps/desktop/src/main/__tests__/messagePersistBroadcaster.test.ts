@@ -1,3 +1,4 @@
+import { resolve as resolvePath } from 'node:path';
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
 import { taskMediaFromBytes } from '../cindy-media/taskMediaProvenance.js';
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
@@ -5462,6 +5463,107 @@ it.each(['summary-first', 'media-first'] as const)('retains background process m
   const updates = vi.mocked(updateMessageContent).mock.calls;
   expect(updates.at(-1)?.slice(0, 2)).toEqual([SESSION, result.persistId]);
   expect(JSON.parse(updates.at(-1)![2] as string)).toEqual({ text: 'Image read', cindy_process_media: refs });
+});
+
+it('reports the images a finished command names, once and only for a successful foreground command', () => {
+  const start = (toolUseId: string, toolName: string, input: Record<string, unknown>) =>
+    onToolUseEvent(SESSION, { toolUseId, toolName, input }, null);
+  const finish = (toolUseId: string, fullText: string, isError = false) =>
+    onToolResultFullEvent(SESSION, { toolUseId, fullText, isError }, null);
+
+  const before = Date.now();
+  start('shot', 'Bash', { command: 'shoot /tmp/a.png' });
+  const images = finish('shot', 'saved /tmp/b.png')!.commandImages!;
+  expect(images.paths).toEqual(['/tmp/a.png', '/tmp/b.png']);
+  expect(images.startedAt).toBeGreaterThanOrEqual(before);
+  expect(finish('shot', 'saved /tmp/b.png again')?.commandImages).toBeUndefined();
+
+  start('failed-shot', 'Bash', { command: 'shoot /tmp/a.png' });
+  expect(finish('failed-shot', 'boom', true)).not.toHaveProperty('commandImages');
+  start('background-shot', 'Bash', { command: 'shoot /tmp/a.png', run_in_background: true });
+  expect(finish('background-shot', 'Command running in background with ID: 1')).not.toHaveProperty('commandImages');
+  start('read-image', 'Read', { file_path: '/tmp/a.png' });
+  expect(finish('read-image', '/tmp/a.png')).not.toHaveProperty('commandImages');
+});
+
+it.each([
+  ['call, full result, summary', ['use', 'full', 'summary'], ['/tmp/a.png']],
+  ['call, summary, full result', ['use', 'summary', 'full'], ['/tmp/a.png']],
+  ['full result before the call, then summary', ['full', 'use', 'summary'], undefined],
+  ['full result and summary before the call', ['full', 'summary', 'use'], undefined],
+] as const)('reports command images once, and only when the call was seen first: %s', (name, order, expected) => {
+  const id = `ordered-${name}`;
+  const text = 'saved /tmp/a.png';
+  const reported: string[][] = [];
+  for (const step of order) {
+    const result = step === 'use'
+      ? onToolUseEvent(SESSION, { toolUseId: id, toolName: 'Bash', input: { command: 'shoot /tmp/a.png' } }, null)
+      : step === 'summary'
+        ? onToolResultEvent(SESSION, { toolUseIds: [id], summary: text }, null)
+        : onToolResultFullEvent(SESSION, { toolUseId: id, fullText: text }, null);
+    const paths = (result as { commandImages?: { paths: string[] } } | null | undefined)?.commandImages?.paths;
+    if (paths) reported.push(paths);
+  }
+  expect(reported).toEqual(expected ? [expected] : []);
+});
+
+it('still reports command images when the summary already stored the same text', () => {
+  onToolUseEvent(SESSION, { toolUseId: 'summary-first-shot', toolName: 'Bash', input: { command: 'shoot /tmp/a.png' } }, null);
+  onToolResultEvent(SESSION, { toolUseIds: ['summary-first-shot'], summary: 'saved /tmp/a.png' }, null);
+  const result = onToolResultFullEvent(SESSION, { toolUseId: 'summary-first-shot', fullText: 'saved /tmp/a.png' }, null);
+  expect(result?.commandImages?.paths).toEqual(['/tmp/a.png']);
+  expect(onToolResultFullEvent(SESSION, { toolUseId: 'summary-first-shot', fullText: 'saved /tmp/a.png' }, null)).toBeNull();
+});
+
+it.each(['preserved from the turn', 'started in the background'] as const)('reports the command a plugin tool filled in later, when its step is %s', (origin) => {
+  const id = `acp-patched-${origin}`;
+  const start = (scope: 'turn' | 'background', input: unknown, patch = false) => onToolUseEvent(
+    SESSION, { toolUseId: id, toolName: 'Bash', input, ...(patch ? { acpInputPatch: true } : {}) }, null, scope, undefined, undefined, true,
+  );
+  noteSessionAgentKind(SESSION, 'acp');
+  try {
+    if (origin === 'started in the background') {
+      start('background', {});
+      start('background', { command: 'shoot /tmp/a.png' }, true);
+    } else {
+      start('turn', {});
+      preserveTurnPersistStateForBackground(SESSION);
+      start('turn', { command: 'shoot /tmp/a.png' }, true);
+    }
+    const result = onToolResultFullEvent(SESSION, { toolUseId: id, fullText: 'saved' }, null, 'background');
+    expect(result?.commandImages?.paths).toEqual(['/tmp/a.png']);
+  } finally {
+    noteSessionAgentKind(SESSION, 'cc');
+  }
+});
+
+it.each([[null, true], ['ssh-host', false]] as const)('attaches new command images to their step for local files only (SSH host: %s)', async (remoteHostId, attached) => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'claude-code', workDir: '/work', remoteHostId } as Args[1];
+  const emit = (type: 'tool_use' | 'tool_result_full', data: Record<string, unknown>) => persistSessionStreamEventCore({
+    persistence, orcaTeamServiceForEvents: null, log: { warn: vi.fn() }, broadcastSubagentRunsChanged: vi.fn(),
+  }, session, { event: { type, source: 'claude-code', data }, eventAgentMeta: null });
+  vi.mocked(materializeToolProcessMedia).mockClear();
+
+  emit('tool_use', { toolUseId: 'shoot', toolName: 'Bash', input: { command: 'cd web && shoot home.png' } });
+  emit('tool_result_full', { toolUseId: 'shoot', fullText: 'saved' });
+  await vi.waitFor(() => expect(createMessage).toHaveBeenCalledWith(SESSION, expect.objectContaining({ role: 'tool_result' }), expect.anything()));
+  await drainPersistQueue();
+
+  if (!attached) {
+    expect(materializeToolProcessMedia).not.toHaveBeenCalled();
+    return;
+  }
+  expect(vi.mocked(materializeToolProcessMedia).mock.calls[0]![0]).toEqual([
+    { kind: 'image', path: resolvePath('/work', 'home.png'), createdAfter: expect.any(Number) },
+    { kind: 'image', path: resolvePath('/work/web', 'home.png'), createdAfter: expect.any(Number) },
+  ]);
+  await vi.waitFor(() => expect(updateMessageContent).toHaveBeenCalled());
+  expect(JSON.parse(vi.mocked(updateMessageContent).mock.calls.at(-1)![2] as string)).toMatchObject({
+    text: 'saved', cindy_process_media: [expect.objectContaining({ kind: 'image' })],
+  });
 });
 
 it('does not publish a pending media import after its owner is superseded', async () => {
