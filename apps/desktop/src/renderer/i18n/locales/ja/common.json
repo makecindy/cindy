@@ -4401,6 +4401,8 @@
         "modelFilterAll": "すべてのモデル",
         "modelFilterTotal": "{{shown}} / {{total}} 件",
         "nextTurnTarget": "次のターン → {{target}}",
+        "nextTurnDisabledSource": "ソースが無効です · 次のターンで自動的に切り替わります",
+        "nextTurnDisabledModel": "モデルが無効です · 次のターンで自動的にソースが切り替わります",
         "count": {
           "running_other": "{{count}} 件実行中",
           "awaiting_other": "{{count}} 件対応待ち",
@@ -5044,6 +5046,8 @@
           "close": "閉じる",
           "saved": "API 料金見積もりを保存しました",
           "invalid": "0 以上の有効な入力・出力料金を入力してください",
+          "invalidFields": "{{fields}}：0 以上の有効な料金を入力してください",
+          "invalidSeparator": "{{fields}}：料金は小数点（.）で入力してください（例：0.8）",
           "loadFailed": "料金見積もりを読み込めませんでした。もう一度お試しください。",
           "saveFailed": "料金見積もりを保存できませんでした。もう一度お試しください。",
           "timeOfUse": "時間帯別料金（ピーク／オフピーク）",
@@ -6724,6 +6728,15 @@
       "options": {
         "sidebar": "内蔵ブラウザー",
         "external": "システムの既定ブラウザー"
+      },
+      "preview": {
+        "label": "メディアとファイル",
+        "description": "画像、動画、音声、ドキュメント、表計算、PDF、図、3D モデルの既定の表示方法。",
+        "ariaLabel": "メディアとファイルの既定の表示方法を選択",
+        "options": {
+          "modal": "ポップアップ",
+          "sidebar": "サイドバー"
+        }
       }
     },
     "streamFade": {
@@ -11427,7 +11440,19 @@
         "stars_other": "星{{count}}つ",
         "textOptional": "レビュー本文（任意）",
         "howWasIt": "使い心地はいかがでしたか？",
-        "experiencePrompt": "何に使いましたか？ 便利だった点や困った点を教えてください（任意）",
+        "addExperience": "使ってみた感想をひとこと…",
+        "experiencePrompt": "最初の設定でちょっと迷ったけど、慣れると使いやすい",
+        "sharePrompt": "前は何度もウィンドウを切り替えてたんだよね",
+        "uninstallPrompt": "まとめてやりたかったけど、ひとつずつしかできなかった",
+        "quick": "評価する",
+        "writeOne": "ひとこと書く",
+        "pickStars": "先に星を選んでください",
+        "publicNote": "コメントは審査後に公開",
+        "uninstallNote": "アンインストール時に送信。公開プラグインのコメントは審査対象です。",
+        "submitFailed": "評価を送信できませんでした。",
+        "sent": "送信済み",
+        "tabWithCount": "レビュー（{{count}}）",
+        "textOnly": "コメント付きのみ（{{count}}）",
         "submit": "レビューを投稿",
         "update": "レビューを更新",
         "cancel": "キャンセル",
@@ -12681,6 +12706,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "タスク {{cost}}",
     "sessionEstimateLabel": "タスクの推定費用 {{cost}}",
+    "sessionValueEstimateLabel": "タスク推定値 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -18334,6 +18360,7 @@
       "waitingForDevice": "未送信 · もう一方のコンピュータが再接続したら送信します",
       "stopping": "停止処理中",
       "queued": "順番待ち",
+      "workdirMissing": "作業フォルダが見つからないため未送信",
       "editingInComposer": "下の入力欄で編集中…",
       "moveUp": "1つ前へ",
       "moveDown": "1つ後ろへ",
@@ -19313,6 +19340,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "ツール呼び出し {{count}} 回",
       "toolUses_other": "ツール呼び出し {{count}} 回",
+      "requestedCount": "要求: {{count}} 件",
       "lastTool": "最後のツール：{{tool}}",
       "outputFile": "出力: {{path}}",
       "runningFor": "実行時間 {{duration}}",
@@ -19549,6 +19577,9 @@
       "attachmentSourceUnavailableNamed": "添付ファイル「{{name}}」は利用できなくなりました",
       "attachmentSourceUnavailable": "利用できなくなった添付ファイルがあります",
       "attachmentSourceUnavailableRecovery": "添付ファイルを削除するか追加し直してから、メッセージを送信してください。",
+      "workdirMissing": "このタスクの作業ディレクトリは存在しないため、メッセージは送信されませんでした。",
+      "workdirMissingQueuedRecovery": "元のメッセージは保持されています。ディレクトリを復元してから「再試行」を押すとそのまま送信できます。新しいタスクで続けることもできます。",
+      "workdirMissingRecovery": "ディレクトリを復元してから再試行するか、新しいタスクで続けてください。",
       "attachmentAccessDeniedRecovery": "「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。",
       "providerSafetyRefusalWithProvider": "{{provider}} の安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整するか、別のモデルに切り替えて再試行してください。",
       "overloadRetryingWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中（{{attempt}}/{{maxAttempts}}）…",
@@ -20230,6 +20261,10 @@
       "openLink": "リンクを開く",
       "anchorNotFound": "対応する見出しが見つかりません",
       "openInSidebarBrowser": "サイドバーで開く",
+      "openInPopupPreview": "ポップアップで表示",
+      "openInSidebarBrowserTip": "サイドバーで開く（設定で既定を変更可能）",
+      "sidebarPreviewSettingHint": "設定でメディアとファイルの既定をサイドバー表示に変更できます",
+      "openPreviewSettings": "設定を開く",
       "openInSidebarFileBrowser": "ファイル一覧で表示",
       "openInSidebarFileBrowserFailed": "サイドバーのファイルブラウザで開けませんでした",
       "openInSidebarFileBrowserOutsideWorkdir": "このファイルは現在のタスク作業ディレクトリ外にあるため、サイドバーのファイルブラウザで特定できません",
@@ -21627,6 +21662,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "このフォルダをプロジェクトとして追加",
         "menu": "「{{name}}」のプロジェクトメニュー",
         "previewFailed": "このプロジェクトのタスクを読み込めませんでした。もう一度お試しください。",
         "remotePreviewFailed": "リモートプロジェクトのタスクを読み込めません。接続を確認し、リモート側の Cindy を最新版にしてください。",
@@ -22915,7 +22951,8 @@
         "finishSendToGroup": "グループに送信",
         "groupPickerPlaceholder": "グループを選択",
         "groupSenderAssistant": "@Cindy",
-        "device": "実行デバイス"
+        "device": "実行デバイス",
+        "timezone": "タイムゾーン"
       },
       "runSession": {
         "label": "実行タスク",
@@ -23234,7 +23271,13 @@
       },
       "runSettings": "実行設定",
       "deviceOfflineWarning": "{{device}} はオフラインです。下書きは保持されており、再接続後に保存できます。",
-      "remoteWorkingDirPlaceholder": "対象コンピューターのフォルダーパスを入力"
+      "remoteWorkingDirPlaceholder": "対象コンピューターのフォルダーパスを入力",
+      "timezone": {
+        "common": "よく使うタイムゾーン",
+        "all": "すべてのタイムゾーン",
+        "searchPlaceholder": "タイムゾーンを検索…",
+        "noResults": "一致するタイムゾーンがありません"
+      }
     },
     "chips": {
       "selectProject": "プロジェクトを選択",
@@ -25273,6 +25316,7 @@
       "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または Worker を選んで参加させます。",
       "companionLeadDefaultTitle": "{{name}} · 共同作業",
       "companionGoalLabel": "今回の共同作業の内容",
+      "companionGoalRequired": "今回の共同作業の内容を入力してください。",
       "carrySourceContext": "{{name}} との直近の会話を引き継ぐ（{{count}} 件）",
       "companionGoalPlaceholderWithContext": "目標や担当内容を記入（空欄の場合は {{name}} との直近の会話を引き継ぎます）",
       "companionGoalPlaceholderNoContext": "一緒に取り組みたい内容や依頼したいことを記入…",
@@ -28567,6 +28611,7 @@
       "retiredStrategies": "提供終了",
       "effort": "推論強度",
       "effortHint": "個別設定のないソースの既定値です。モデルが非対応の場合は最も近い対応レベルを使用します。",
+      "autoEffortFollow": "モデルに従う",
       "weight": "重み",
       "weightAria": "「{{name}}」の重み",
       "invalidKey": "API キーが無効です",
@@ -28743,8 +28788,10 @@
     "turnSwitch": {
       "alignment": "ルートの比率に合わせて {{from}} から {{to}} に切り替えました",
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
-      "sourceDisabled": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました",
-      "sourceDisabledCredits": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました。今回は credits を使っています",
+      "sourceDisabled": "{{source}} が無効なため、別のソースに自動で切り替えました",
+      "sourceDisabledCredits": "{{source}} が無効なため、別のソースに自動で切り替えました。今回は credits を使っています",
+      "modelDisabled": "モデル {{source}} が無効なため、別のソースに自動で切り替えました",
+      "modelDisabledCredits": "モデル {{source}} が無効なため、別のソースに自動で切り替えました。今回は credits を使っています",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
     },

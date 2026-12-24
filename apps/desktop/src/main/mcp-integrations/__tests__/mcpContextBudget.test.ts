@@ -70,7 +70,7 @@ function makeGhostDeps(rosterItems: ReturnType<typeof makeRealisticRoster>): Cin
   };
 }
 
-const ORDINARY_TASK_CORE_MCP_TOOLS_MAX_BYTES = 120_000;
+const ORDINARY_TASK_CORE_MCP_TOOLS_MAX_BYTES = 70_000;
 
 describe('MCP context budget & capability matrix guard', () => {
   it('keeps ordinary-task core built-in MCP tools/list bytes within CI budget and excludes worker/unbound-slack servers', async () => {
@@ -148,10 +148,15 @@ describe('MCP context budget & capability matrix guard', () => {
     const breakdown: Record<string, { toolCount: number; totalBytes: number }> = {};
     let totalBytes = 0;
 
-    const cindyServer = createCindyGhostsMcpServer(makeGhostDeps(makeRealisticRoster(15)));
+    const cindyServer = createCindyGhostsMcpServer({
+      ...makeGhostDeps(makeRealisticRoster(15)),
+      progressiveDisclosure: ordinaryCtx.agentKind === 'codex',
+    });
     const cindyTools = await listServerTools(cindyServer);
     const cindyFootprint = measureMcpToolListBytes(cindyTools);
     breakdown.cindy = { toolCount: cindyFootprint.toolCount, totalBytes: cindyFootprint.totalBytes };
+    expect(breakdown.cindy.toolCount).toBe(2);
+    expect(breakdown.cindy.totalBytes).toBeLessThanOrEqual(1_500);
     totalBytes += cindyFootprint.totalBytes;
 
     for (const provider of providers) {

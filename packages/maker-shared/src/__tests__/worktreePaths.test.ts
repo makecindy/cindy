@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   collapseWorktreeDirForGrouping,
@@ -7,6 +7,7 @@ import {
   groupingWorktreeBaseRepo,
   isManagedWorktreeDirectoryName,
   managedWorktreeBaseRepo,
+  rememberByPath,
 } from '../worktreePaths.js';
 
 describe('worktreePaths', () => {
@@ -113,5 +114,23 @@ describe('inbox project icon identity', () => {
     [{ workingDir: null }, null],
   ])('resolves displayed membership for %j', (session, directory) => {
     expect(sessionTaskProjectIconDirectory(session)).toBe(directory);
+  });
+});
+
+describe('remembering resolved paths', () => {
+  it('resolves a path once, including one that is not a worktree', () => {
+    const resolve = vi.fn((path: string) => path === '/plain' ? null : `${path}!`);
+    const remembered = rememberByPath(resolve);
+    expect(['/plain', '/a', '/plain', '/a'].map(remembered)).toEqual([null, '/a!', null, '/a!']);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('stays bounded and correct when far more paths are seen than it keeps', () => {
+    const resolve = vi.fn((path: string) => `${path}!`);
+    const remembered = rememberByPath(resolve);
+    for (let i = 0; i < 5_000; i += 1) expect(remembered(`/p${i}`)).toBe(`/p${i}!`);
+    resolve.mockClear();
+    expect(remembered('/p0')).toBe('/p0!');
+    expect(resolve).toHaveBeenCalledTimes(1);
   });
 });

@@ -207,6 +207,7 @@ import {
 } from './lib/sidebarProjectRestore';
 import { PinnedSection, type PinnedSidebarEntry } from './sidebar/sections/PinnedSection';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
+import { AddFolderAsProjectDialog } from './sidebar/AddFolderAsProject';
 import { HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT } from '@cindy/maker-shared/project-alias-sync';
 import {
   pruneRemoteDeviceProjectImports,
@@ -810,7 +811,7 @@ export function CCAgentSidebarUpper() {
   const taskPublisherRef = useRef<SidebarTaskPublisher | null>(null);
   const sidebarRootRef = useRef<HTMLDivElement>(null);
   const publishSidebarTasks = useStableCallback(() => {
-    if (isSecondaryWindow()) return;
+    if (isSecondaryWindow() || !window.electronAPI?.workLouderCodex?.publishTasks) return;
     const renderedIds = getVisibleSidebarSessionIds();
     const sidebarOrder = new Map(renderedIds.map((id, index) => [id, index] as const));
     const catalogSessionIds = new Set<string>();
@@ -857,12 +858,21 @@ export function CCAgentSidebarUpper() {
     taskPublisherRef.current.publish(tasks);
   });
   useEffect(() => {
-    publishSidebarTasks();
+    if (isSecondaryWindow() || !window.electronAPI?.workLouderCodex?.publishTasks) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      publishSidebarTasks();
+      return;
+    }
+    const frame = requestAnimationFrame(() => publishSidebarTasks());
+    return () => cancelAnimationFrame(frame);
+  }, [publishSidebarTasks, sessionsWithRemote, visibleSessionsWithRemote]);
+  useEffect(() => {
+    if (isSecondaryWindow() || !window.electronAPI?.workLouderCodex?.publishTasks) return;
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
     const sidebarRoot = sidebarRootRef.current;
     if (!sidebarRoot) return;
     return observeSidebarTaskChanges(sidebarRoot, publishSidebarTasks);
-  }, [publishSidebarTasks, sessionsWithRemote, visibleSessionsWithRemote]);
+  }, [publishSidebarTasks]);
 
   const railNotifications = useMemo(() => {
     const unread = new Set<string>();
@@ -4094,6 +4104,7 @@ function ExpandedView({
           onClose={() => setSettingsProject(null)}
         />
       )}
+      <AddFolderAsProjectDialog navigate={navigate} />
       {headerMenu && headerProject && (
         <HeaderProjectDropdown
           project={headerProject}

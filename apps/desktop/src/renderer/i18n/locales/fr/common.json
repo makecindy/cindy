@@ -4509,6 +4509,8 @@
         "modelFilterAll": "Tous les modèles",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Prochain tour → {{target}}",
+        "nextTurnDisabledSource": "Source désactivée · Changement automatique au prochain tour",
+        "nextTurnDisabledModel": "Modèle désactivé · Changement automatique au prochain tour",
         "count": {
           "running_many": "{{count}} en cours",
           "running_one": "{{count}} en cours",
@@ -5180,6 +5182,8 @@
           "close": "Fermer",
           "saved": "Estimation du prix API enregistrée",
           "invalid": "Saisissez des prix d'entrée et de sortie valides et non négatifs",
+          "invalidFields": "{{fields}} : saisissez un prix valide et non négatif",
+          "invalidSeparator": "{{fields}} : utilisez un point décimal pour le prix, par exemple 0.8",
           "loadFailed": "Impossible de charger l'estimation de prix. Veuillez réessayer.",
           "saveFailed": "Impossible d'enregistrer l'estimation de prix. Veuillez réessayer.",
           "timeOfUse": "Tarification horaire (heures pleines/creuses)",
@@ -6865,6 +6869,15 @@
       "options": {
         "sidebar": "Navigateur intégré",
         "external": "Navigateur par défaut du système"
+      },
+      "preview": {
+        "label": "Médias et fichiers",
+        "description": "Mode d’ouverture par défaut pour images, vidéos, audio, documents, tableurs, PDF, diagrammes et modèles 3D.",
+        "ariaLabel": "Choisir le mode d’ouverture par défaut des médias et fichiers",
+        "options": {
+          "modal": "Fenêtre d’aperçu",
+          "sidebar": "Barre latérale"
+        }
       }
     },
     "streamFade": {
@@ -11594,7 +11607,19 @@
         "stars_many": "{{count}} étoiles",
         "textOptional": "Texte de l’avis (facultatif)",
         "howWasIt": "Comment ça s’est passé ?",
-        "experiencePrompt": "Quel usage en avez-vous fait ? Qu’est-ce qui vous a aidé ou gêné ? (facultatif)",
+        "addExperience": "Ajoutez un mot sur votre expérience…",
+        "experiencePrompt": "J’ai un peu tâtonné au début, mais maintenant ça roule.",
+        "sharePrompt": "Avant, je passais mon temps à changer de fenêtre.",
+        "uninstallPrompt": "Je voulais tout faire d’un coup, mais il faut y aller un par un.",
+        "quick": "Donner une note",
+        "writeOne": "Écrire un mot",
+        "pickStars": "Choisissez une note",
+        "publicNote": "Texte public après validation",
+        "uninstallNote": "Envoi à la désinstallation. Les avis écrits sur les plugins publics sont modérés.",
+        "submitFailed": "Impossible d’envoyer votre avis.",
+        "sent": "Envoyé",
+        "tabWithCount": "Avis ({{count}})",
+        "textOnly": "Avis avec texte uniquement ({{count}})",
         "submit": "Publier l’avis",
         "update": "Mettre à jour l’avis",
         "cancel": "Annuler",
@@ -12848,6 +12873,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tâche {{cost}}",
     "sessionEstimateLabel": "Coût estimé de la tâche {{cost}}",
+    "sessionValueEstimateLabel": "Valeur estimée {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -18593,6 +18619,7 @@
       "waitingForDevice": "Non envoyé · Envoi à la reconnexion de l’autre ordinateur",
       "stopping": "Arrêt en cours",
       "queued": "En file d'attente",
+      "workdirMissing": "Envoi impossible, dossier de travail introuvable",
       "editingInComposer": "Modification dans la zone de saisie ci-dessous…",
       "moveUp": "Avancer",
       "moveDown": "Reculer",
@@ -19564,6 +19591,7 @@
       "tokens": "{{count}} jetons",
       "toolUses_one": "{{count}} utilisation d'outil",
       "toolUses_other": "{{count}} utilisations d'outils",
+      "requestedCount": "Demandées : {{count}}",
       "lastTool": "Dernier outil : {{tool}}",
       "outputFile": "Sortie : {{path}}",
       "runningFor": "En cours depuis {{duration}}",
@@ -19811,6 +19839,9 @@
       "attachmentSourceUnavailableNamed": "La pièce jointe « {{name}} » est indisponible",
       "attachmentSourceUnavailable": "Une pièce jointe est indisponible",
       "attachmentSourceUnavailableRecovery": "Retirez ou ajoutez de nouveau la pièce jointe, puis envoyez le message.",
+      "workdirMissing": "Le répertoire de travail de cette tâche n’existe plus, ton message n’a donc pas été envoyé.",
+      "workdirMissingQueuedRecovery": "Ton message est conservé. Restaure le répertoire puis sélectionne « Réessayer » pour le renvoyer tel quel, ou démarre une nouvelle tâche pour continuer.",
+      "workdirMissingRecovery": "Restaure le répertoire avant de réessayer, ou démarre une nouvelle tâche pour continuer.",
       "attachmentAccessDeniedRecovery": "Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer.",
       "providerSafetyRefusalWithProvider": "La politique de sécurité de {{provider}} a bloqué cette réponse. Modifiez votre demande ou changez de modèle pour réessayer.",
       "overloadRetryingWithProvider": "{{provider}} est temporairement saturé. Nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})…",
@@ -20508,6 +20539,10 @@
       "openLink": "Ouvrir le lien",
       "anchorNotFound": "Titre introuvable",
       "openInSidebarBrowser": "Ouvrir dans la barre latérale",
+      "openInPopupPreview": "Ouvrir en aperçu",
+      "openInSidebarBrowserTip": "Ouvrir dans la barre latérale (modifiable dans les paramètres)",
+      "sidebarPreviewSettingHint": "Vous pouvez définir la barre latérale par défaut pour les médias et fichiers dans les paramètres",
+      "openPreviewSettings": "Ouvrir les paramètres",
       "openInSidebarFileBrowser": "Localiser dans la liste des fichiers",
       "openInSidebarFileBrowserFailed": "Impossible d'ouvrir dans le navigateur de fichiers de la barre latérale",
       "openInSidebarFileBrowserOutsideWorkdir": "Ce fichier se trouve en dehors du répertoire de travail de la tâche actuelle et ne peut pas être localisé dans le navigateur de fichiers de la barre latérale",
@@ -21976,6 +22011,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Ajouter ce dossier comme projet",
         "menu": "Menu du projet {{name}}",
         "previewFailed": "Impossible de charger les tâches de ce projet. Réessayez.",
         "remotePreviewFailed": "Impossible de lire les tâches du projet distant. Vérifiez la connexion et la version de Cindy sur l’ordinateur distant.",
@@ -23318,7 +23354,8 @@
         "finishSendToGroup": "Envoyer au groupe Cindy",
         "groupPickerPlaceholder": "Choisir un groupe",
         "groupSenderAssistant": "@Cindy",
-        "device": "Ordinateur"
+        "device": "Ordinateur",
+        "timezone": "Fuseau horaire"
       },
       "runSession": {
         "label": "Tâche d'exécution",
@@ -23637,7 +23674,13 @@
       },
       "runSettings": "Paramètres d’exécution",
       "deviceOfflineWarning": "{{device}} est hors ligne. Votre brouillon est conservé et pourra être enregistré dès sa reconnexion.",
-      "remoteWorkingDirPlaceholder": "Saisir un chemin de dossier sur l’ordinateur cible"
+      "remoteWorkingDirPlaceholder": "Saisir un chemin de dossier sur l’ordinateur cible",
+      "timezone": {
+        "common": "Fuseaux horaires courants",
+        "all": "Tous les fuseaux horaires",
+        "searchPlaceholder": "Rechercher un fuseau horaire…",
+        "noResults": "Aucun fuseau horaire correspondant"
+      }
     },
     "chips": {
       "selectProject": "Sélectionner un projet",
@@ -25708,6 +25751,7 @@
       "enableBotCollabDescription": "Crée une tâche de collaboration dirigée par {{name}} avec un ami ou un Worker.",
       "companionLeadDefaultTitle": "{{name}} · Collaboration",
       "companionGoalLabel": "Sur quoi travailler ensemble ?",
+      "companionGoalRequired": "Précisez ce que vous souhaitez faire ensemble.",
       "carrySourceContext": "Inclure les derniers échanges avec {{name}} ({{count}})",
       "companionGoalPlaceholderWithContext": "Décrivez l'objectif ou la tâche (laissez vide pour poursuivre la discussion avec {{name}})",
       "companionGoalPlaceholderNoContext": "Décrivez ce que vous souhaitez accomplir ensemble…",
@@ -29082,6 +29126,7 @@
       "retiredStrategies": "N’est plus proposé",
       "effort": "Effort de raisonnement",
       "effortHint": "Valeur par défaut pour les sources suivant la route ; si un modèle ne prend pas en charge un niveau, il utilise le plus proche compatible.",
+      "autoEffortFollow": "Suivre le modèle",
       "weight": "Poids",
       "weightAria": "Poids de « {{name}} »",
       "invalidKey": "Clé API invalide",
@@ -29266,8 +29311,10 @@
     "turnSwitch": {
       "alignment": "Passage de {{from}} à {{to}} pour ajuster la répartition de la route",
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
-      "sourceDisabled": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source",
-      "sourceDisabledCredits": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source. Cette fois, des crédits sont utilisés",
+      "sourceDisabled": "{{source}} est désactivée. Passage automatique à une autre source",
+      "sourceDisabledCredits": "{{source}} est désactivée. Passage automatique à une autre source. Cette fois, des crédits sont utilisés",
+      "modelDisabled": "Le modèle {{source}} est désactivé. Passage automatique à une autre source",
+      "modelDisabledCredits": "Le modèle {{source}} est désactivé. Passage automatique à une autre source. Cette fois, des crédits sont utilisés",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
       "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
     },

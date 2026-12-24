@@ -526,6 +526,17 @@ expect(settings).toContain("t('settings.version.googlePlayUpdateManaged')");
 });
 
 describe('persistent native history ownership', () => {
+  const hostParent = (node: ts.Node, source: ts.SourceFile): ts.Node | undefined => {
+    let parent: ts.Node | undefined = node.parent;
+    while (
+      parent
+      && ts.isJsxElement(parent)
+      && parent.openingElement.tagName.getText(source) === 'RenderDiagnosticBoundary'
+    ) {
+      parent = parent.parent;
+    }
+    return parent;
+  };
   it('hosts transient route notices above the resident message surface', () => {
     const source = ts.createSourceFile('session.tsx', readFileSync(
       resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -537,9 +548,9 @@ describe('persistent native history ownership', () => {
     };
     visit(source);
     expect(notices).toHaveLength(1);
-    const parent = notices[0]!.parent;
-    expect(ts.isJsxElement(parent)).toBe(true);
-    if (!ts.isJsxElement(parent)) return;
+    const parent = hostParent(notices[0]!, source);
+    expect(parent && ts.isJsxElement(parent)).toBe(true);
+    if (!parent || !ts.isJsxElement(parent)) return;
     expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
     expect(parent.openingElement.attributes.properties).toHaveLength(0);
   });
@@ -553,9 +564,9 @@ describe('persistent native history ownership', () => {
     };
     visit(source);
     expect(overlays).toHaveLength(1);
-    const parent = overlays[0]!.parent;
-    expect(ts.isJsxElement(parent)).toBe(true);
-    if (!ts.isJsxElement(parent)) return;
+    const parent = hostParent(overlays[0]!, source);
+    expect(parent && ts.isJsxElement(parent)).toBe(true);
+    if (!parent || !ts.isJsxElement(parent)) return;
     expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
     expect(parent.openingElement.attributes.properties).toHaveLength(0);
     expect(overlays[0]!.getStart(source)).toBeGreaterThan(raw.indexOf('testID="session.mainLayer"'));
@@ -610,6 +621,71 @@ describe('android on-device speech pipe lifecycle', () => {
     expect(source).toContain('readFd = pipe[0]');
     expect(source).toContain('private fun closeReadEnd()');
     expect(source).toContain('override fun onReadyForSpeech(params: Bundle?) {\n      closeReadEnd()');
+  });
+});
+
+describe('mobile file open-with native boundary contracts', () => {
+  it('declares Android ACTION_VIEW only for content/file schemes and whitelisted MIME types', () => {
+    const manifest = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/android/src/main/AndroidManifest.xml'),
+      'utf8',
+    );
+    const viewFilter = manifest
+      .match(/<intent-filter>[\s\S]*?<\/intent-filter>/g)
+      ?.find((block) => block.includes('android.intent.action.VIEW'));
+    expect(viewFilter).toBeDefined();
+    const filter = viewFilter!;
+    expect(filter).toContain('android.intent.category.DEFAULT');
+    expect(filter).toContain('android.intent.category.BROWSABLE');
+    expect(filter).toContain('android:scheme="content"');
+    expect(filter).toContain('android:scheme="file"');
+    expect(filter).not.toContain('android:scheme="http"');
+    expect(filter).not.toContain('android:scheme="https"');
+    expect(filter).toContain('android:mimeType="application/pdf"');
+    expect(filter).toContain('android:mimeType="text/*"');
+    expect(filter).toContain('android:mimeType="image/*"');
+    expect(filter).toContain('android:mimeType="application/json"');
+    expect(filter).toContain('android:mimeType="application/zip"');
+    expect(filter).toContain(
+      'android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"',
+    );
+    expect(filter).not.toContain('android:mimeType="*/*"');
+    expect(filter).not.toContain('android:mimeType="application/octet-stream"');
+    expect(filter).not.toContain('android:mimeType="audio/*"');
+    expect(filter).not.toContain('android:mimeType="video/*"');
+    expect(filter).not.toContain('android:mimeType="application/vnd.android.package-archive"');
+  });
+
+  it('registers the iOS AppDelegate subscriber and gates file:// open handling cleanly', () => {
+    const moduleConfig = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'modules/cindy-incoming-share/expo-module.config.json'), 'utf8'),
+    );
+    expect(moduleConfig.apple?.appDelegateSubscribers).toContain('CindyIncomingShareAppDelegateSubscriber');
+
+    const swift = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),
+      'utf8',
+    );
+    expect(swift).toContain('Events("onIncomingShareUpdated")');
+    expect(swift).toContain('class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubscriber');
+    expect(swift).toContain('guard url.isFileURL else { return false }');
+    expect(swift).toContain('url.startAccessingSecurityScopedResource()');
+    expect(swift).toContain('beginBackgroundTask(withName: "CindyIncomingShareOpenFile")');
+    expect(swift).toContain('lifetime.expire(on: app)');
+    expect(swift).toContain('activeCoordinator?.cancel()');
+    expect(swift).toContain('app.endBackgroundTask(activeTaskId)');
+    expect(swift).toContain('CindyIncomingShareUpdateBridge.shared.notifyUpdated()');
+    expect(swift).toContain('IncomingShareOpenFileIntake.importFile(');
+
+    const activity = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-incoming-share/android/src/main/java/app/cindy/incomingshare/IncomingShareActivity.kt',
+      ),
+      'utf8',
+    );
+    expect(activity).toContain('IncomingShareIntake.isOwnContentAuthority(');
+    expect(activity).toContain('!fileTarget.isFile');
   });
 });
 
