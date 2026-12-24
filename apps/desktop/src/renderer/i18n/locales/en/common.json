@@ -4450,6 +4450,8 @@
         "modelFilterAll": "All models",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Next turn → {{target}}",
+        "nextTurnDisabledSource": "Source disabled · Switches automatically on next turn",
+        "nextTurnDisabledModel": "Model disabled · Switches automatically on next turn",
         "count": {
           "running_one": "{{count}} running",
           "running_other": "{{count}} running",
@@ -5105,6 +5107,8 @@
           "close": "Close",
           "saved": "API price estimate saved",
           "invalid": "Enter valid non-negative input and output prices",
+          "invalidFields": "{{fields}}: enter a valid non-negative price",
+          "invalidSeparator": "{{fields}}: use a decimal point for the price, for example 0.8",
           "loadFailed": "Couldn’t load the price estimate. Try again.",
           "saveFailed": "Couldn’t save the price estimate. Try again.",
           "timeOfUse": "Time-of-use pricing",
@@ -6785,6 +6789,15 @@
       "options": {
         "sidebar": "Built-In Browser",
         "external": "System Default Browser"
+      },
+      "preview": {
+        "label": "Media and files",
+        "description": "Default view for images, videos, audio, documents, spreadsheets, PDFs, diagrams, and 3D models.",
+        "ariaLabel": "Choose default view for media and files",
+        "options": {
+          "modal": "Popup preview",
+          "sidebar": "Sidebar"
+        }
       }
     },
     "streamFade": {
@@ -18435,6 +18448,7 @@
       "waitingForDevice": "Not sent · Will send when the other computer reconnects",
       "stopping": "Stopping…",
       "queued": "Queued",
+      "workdirMissing": "Not sent – working directory missing",
       "editingInComposer": "Editing in the input box below…",
       "moveUp": "Move earlier",
       "moveDown": "Move later",
@@ -20348,6 +20362,10 @@
       "openLink": "Open link",
       "anchorNotFound": "Heading not found",
       "openInSidebarBrowser": "Open in sidebar",
+      "openInPopupPreview": "Open in popup",
+      "openInSidebarBrowserTip": "Open in sidebar (default changeable in Settings)",
+      "sidebarPreviewSettingHint": "Set sidebar as the default for media and files in Settings",
+      "openPreviewSettings": "Open Settings",
       "openInSidebarFileBrowser": "Locate in file list",
       "openInSidebarFileBrowserFailed": "Failed to open in sidebar file browser",
       "openInSidebarFileBrowserOutsideWorkdir": "This file is outside the current session working directory and cannot be located in the sidebar file browser",
@@ -23067,7 +23085,8 @@
         "finishSendToGroup": "Post to Cindy group",
         "groupPickerPlaceholder": "Select group",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computer"
+        "device": "Computer",
+        "timezone": "Time zone"
       },
       "runSession": {
         "label": "Run session",
@@ -23386,7 +23405,13 @@
       },
       "runSettings": "Run settings",
       "deviceOfflineWarning": "{{device}} is offline. Your draft is kept and can be saved once it reconnects.",
-      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)"
+      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)",
+      "timezone": {
+        "common": "Common time zones",
+        "all": "All time zones",
+        "searchPlaceholder": "Search time zones…",
+        "noResults": "No matching time zones"
+      }
     },
     "chips": {
       "selectProject": "Select project",
@@ -25431,6 +25456,7 @@
       "enableBotCollabDescription": "Create a dedicated collaboration session led by {{name}}, and pick a buddy or Worker to join.",
       "companionLeadDefaultTitle": "{{name}} · Collaboration",
       "companionGoalLabel": "What should we work on together?",
+      "companionGoalRequired": "Enter what you want to work on together.",
       "carrySourceContext": "Include recent chat with {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Describe the goal or assignment (leave blank to continue from recent chat with {{name}})",
       "companionGoalPlaceholderNoContext": "Describe what you want to work on together or assign…",
@@ -28930,8 +28956,10 @@
     "turnSwitch": {
       "alignment": "Switched from {{from}} to {{to}} to match the route ratio",
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
-      "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
-      "sourceDisabledCredits": "You turned off {{source}} in Smart routing; switched to another source automatically. This session is using credits",
+      "sourceDisabled": "{{source}} is disabled. Switched to another source automatically",
+      "sourceDisabledCredits": "{{source}} is disabled. Switched to another source automatically. This session is using credits",
+      "modelDisabled": "The model {{source}} is disabled. Switched to another source automatically",
+      "modelDisabledCredits": "The model {{source}} is disabled. Switched to another source automatically. This session is using credits",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Session resumed after a long break; re-selected source by route"
     },
