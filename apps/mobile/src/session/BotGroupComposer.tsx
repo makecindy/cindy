@@ -8,6 +8,8 @@ import { useMobileKeyboardState } from './useMobileKeyboardState';
 import { buildSessionNativeShellLayout } from './mobileNativeShellLayout';
 import { composerGeometry, composerRowChrome } from './composerGeometry';
 import { ResizableComposerInputRow } from './ResizableComposerInputRow';
+import { ComposerImageDropZone } from './ComposerImageDropZone';
+import type { DroppedImageBatchEvent } from './droppedImageAttachment';
 import { MOBILE_COMPOSER_INPUT_MAX_HEIGHT, MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT } from './MobileComposerInputRow';
 import type { ComposerPullThroughBridge } from './composerPullThrough';
 import type { TextInputInstance } from 'react-native';
@@ -98,6 +100,9 @@ export interface BotGroupComposerHandle {
   mentionMember(botId: string): void;
   replyToAuthor(authorId: string | null): void;
   addSelectionQuote(quote: BotGroupSelectionQuote): void;
+  beginDropPlaceholders(count: number): void;
+  cancelDropPlaceholders(): void;
+  addDroppedImages(batch: DroppedImageBatchEvent): void;
 }
 
 function focusFromTimeline(input: TextInputInstance | null) {
@@ -107,12 +112,13 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  resolveRemoteMedia, resolveServerMedia, ref, screenFocused = true, pullThrough, groupId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate, onDraftEditing,
+  resolveRemoteMedia, resolveServerMedia, ref, screenFocused = true, managedDropZone = false, pullThrough, groupId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate, onDraftEditing,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   resolveRemoteMedia?: import('./remoteMedia').ResolveRemoteMediaFn;
   resolveServerMedia?: import('@/chat/chatServerClient').ResolveChatServerMedia;
   screenFocused?: boolean;
+  managedDropZone?: boolean;
   pullThrough?: ComposerPullThroughBridge;
   groupId?: string;
   maskIndicator?: import('react').ReactNode;
@@ -326,11 +332,41 @@ export function BotGroupComposer({
     inputRef.current?.focus();
   };
 
+  const handleDropStart = (count: number) => {
+    if (!pasteAllowedRef.current || sendingRef.current || count <= 0) return;
+    if (showTopicTitleControls) setTopicComposerOpen(true);
+    setSheetOpen(false);
+    draftEditAction(tray.beginDropPlaceholders)(count);
+  };
+  const handleDropCancelled = () => {
+    tray.cancelDropPlaceholders();
+  };
+  const handleDropImages = (batch: DroppedImageBatchEvent) => {
+    if (!pasteAllowedRef.current || sendingRef.current) {
+      tray.dropDroppedImages(batch);
+      tray.cancelDropPlaceholders();
+      return;
+    }
+    if (showTopicTitleControls) setTopicComposerOpen(true);
+    setSheetOpen(false);
+    onDraftEditing?.();
+    void tray.addDroppedImages(batch);
+  };
+
   useImperativeHandle(ref, () => ({
     addSelectionQuote(quote) {
       onDraftEditing?.();
       if (showTopicTitleControls) setTopicComposerOpen(true);
       setSelectionQuotes(current => [...current, quote]);
+    },
+    beginDropPlaceholders(count) {
+      handleDropStart(count);
+    },
+    cancelDropPlaceholders() {
+      handleDropCancelled();
+    },
+    addDroppedImages(batch) {
+      handleDropImages(batch);
     },
     replyToAuthor(authorId) {
       if (showTopicTitleControls) setTopicComposerOpen(true);
@@ -553,10 +589,26 @@ export function BotGroupComposer({
       : <PaperPlaneIcon color={actionDisabled ? colors.textSecondary : colors.ctaText} size={iconSize.lg} />}
   </Pressable>;
 
+  const standaloneDropEnabled = !managedDropZone && attachmentsEnabled && hasMembers && !sending && screenFocused;
+  const wrapContent = (content: import('react').ReactNode) => (managedDropZone ? (
+    <View style={styles.wrap} testID="botGroup.composer">{content}</View>
+  ) : (
+    <ComposerImageDropZone
+      enabled={standaloneDropEnabled}
+      maxCount={Math.max(0, tray.getRemainingSlots())}
+      onDropStart={handleDropStart}
+      onDropCancelled={handleDropCancelled}
+      onDropImages={handleDropImages}
+      overlayTestID="botGroup.composer.imageDropOverlay"
+      style={styles.wrap}
+      testID="botGroup.composer"
+    >{content}</ComposerImageDropZone>
+  ));
+
   if (postingNotice) return postingNotice;
   const topicComposerExpanded = !showTopicTitleControls || topicComposerOpen;
   if (!topicComposerExpanded) {
-    return <View style={styles.wrap} testID="botGroup.composer">
+    return wrapContent(
       <View style={styles.newTopicDock}>
         <Pressable
           accessibilityRole="button"
@@ -573,11 +625,11 @@ export function BotGroupComposer({
           <Text style={styles.newTopicButtonText}>{t('groupChat.composer.newTopic')}</Text>
         </Pressable>
         {slowmodeHint ? <Text accessibilityLiveRegion="polite" style={styles.slowmodeHint} testID="botGroup.composer.slowmode">{slowmodeHint}</Text> : null}
-      </View>
-    </View>;
+      </View>,
+    );
   }
 
-  return <View style={styles.wrap} testID="botGroup.composer">
+  return wrapContent(<>
     {pickerOpen && query ? <View style={styles.picker} accessibilityLabel={t('groupChat.mention.label')} testID="botGroup.mentionPicker">
       <ScrollView keyboardShouldPersistTaps="always" style={styles.pickerScroll}>
         {options.map((option, index) => {
@@ -755,7 +807,7 @@ export function BotGroupComposer({
     {pendingImagePreview.host}
     {previewId ? <ComposerAttachmentPreview attachments={tray.attachments} images={tray.galleryImages} temporary={pendingImagePreview.temporary} selectedId={previewId}
       resolveRemoteMedia={resolveRemoteMedia} resolveServerMedia={resolveServerMedia} onClose={() => setPreviewId(null)} /> : null}
-  </View>;
+  </>);
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({

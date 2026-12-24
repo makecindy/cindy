@@ -101,6 +101,8 @@ export interface ThemeColors {
   sharedTaskConfirmBackground: string;
   sharedTaskConfirmForeground: string;
   errorBorder: string;
+  dropOverlayBg: string;
+  dropOverlayBorder: string;
   overlay: string;
   mediaPlayBackground: string;
   mediaPlayForeground: string;
@@ -357,6 +359,8 @@ export const lightColors: ThemeColors = {
   sharedTaskConfirmBackground: '#ac3535',
   sharedTaskConfirmForeground: '#FFFFFF',
   errorBorder: '#858581',
+  dropOverlayBg: 'rgba(104, 104, 100, 0.08)',
+  dropOverlayBorder: '#686864',
   overlay: 'rgba(38, 38, 38, 0.35)',
   mediaPlayBackground: 'rgba(0, 0, 0, 0.55)',
   mediaPlayForeground: '#ffffff',
@@ -473,6 +477,8 @@ export const darkColors: ThemeColors = {
   sharedTaskConfirmBackground: '#ec9898',
   sharedTaskConfirmForeground: '#121212',
   errorBorder: '#8A8A8A',
+  dropOverlayBg: 'rgba(153, 153, 153, 0.10)',
+  dropOverlayBorder: '#999999',
   overlay: 'rgba(0, 0, 0, 0.45)',
   mediaPlayBackground: 'rgba(0, 0, 0, 0.55)',
   mediaPlayForeground: '#ffffff',

@@ -19,6 +19,7 @@ import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
+import { ComposerImageDropZone } from '@/session/ComposerImageDropZone';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { Alert, type ViewInstance, type TextInputInstance, type ScrollViewInstance } from 'react-native';
 import { useBotGroupRemoteMedia } from "@/session/useBotGroupRemoteMedia";
@@ -1394,9 +1395,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     imageSelectionRevision,
     beginPastePlaceholders,
     failPastePlaceholders,
+    beginDropPlaceholders,
+    cancelDropPlaceholders,
     addImages: addLocalImageAttachments,
     addDocument: addLocalFileAttachment,
     addPastedImages: addPastedImageAttachments,
+    addDroppedImages: addDroppedImageAttachments,
     enqueueUploads,
     removePendingUpload,
     retryPendingUpload,
@@ -1413,6 +1417,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     deviceId: selectedDeviceId || undefined,
     getAccessToken: () => auth.getAccessToken(),
     getAttachmentCount: () => attachmentsRef.current.length,
+    getExistingAttachmentSha256s: () => attachmentsRef.current.flatMap((item) => (item.sha256 ? [item.sha256] : [])),
     onUploaded: (rawAttachment, candidate) => {
       const attachment = composerAnnotationsRef.current
         ?.decorateUploadedAttachment(rawAttachment, candidate) ?? rawAttachment;
@@ -7069,7 +7074,22 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         )}
         style={[styles.keyboard, wallpaperUnderHeader && { marginTop: headerHeight }]}
       >
-        <View style={[styles.screen, paneHeader && styles.paneScreen, composerDock.enabled && { paddingHorizontal: composerGeometry.horizontalInset }]}>
+        <ComposerImageDropZone
+          enabled={!creating && isShareTargetFocused}
+          maxCount={Math.max(0, MOBILE_MAX_ATTACHMENTS - attachments.length - pendingUploads.length - pastePlaceholderCount)}
+          onDropStart={(count) => {
+            setContextSheetOpen(false);
+            beginDropPlaceholders(count);
+          }}
+          onDropCancelled={cancelDropPlaceholders}
+          onDropImages={(batch) => {
+            setContextSheetOpen(false);
+            void addDroppedImageAttachments(batch);
+          }}
+          overlayTestID="newSession.imageDropOverlay"
+          style={[styles.screen, paneHeader && styles.paneScreen, composerDock.enabled && { paddingHorizontal: composerGeometry.horizontalInset }]}
+          testID="newSession.imageDropZone"
+        >
           {Platform.OS !== 'ios' || paneHeader || buildLabel ? (
             <View style={[styles.topBar, paneHeader && styles.paneTopBar]}>
             <View style={styles.topBarLeading}>
@@ -7710,7 +7730,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             </View>
           ) : null}
           </View>
-        </View>
+        </ComposerImageDropZone>
       </ComposerKeyboardAvoidingView>
       <ContextSheet
         media={contextSheetView === 'main' && contextSheetMediaLibraryEnabled ? (

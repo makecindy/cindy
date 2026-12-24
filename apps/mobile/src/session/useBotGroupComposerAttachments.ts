@@ -8,6 +8,7 @@ import type { MobileMessageGalleryImage } from './messageGallery';
 import { buildMediaPayload } from './messagePayload';
 import { discardMobileUploadedAttachment } from './mobileAttachmentUpload';
 import { isComposerPastedImageUri } from './pastedImageAttachment';
+import { isComposerDroppedImageUri, type DroppedImageBatchEvent } from './droppedImageAttachment';
 import type { RemoteSerializedAttachment } from './types';
 import type { ContextSheetMediaAsset } from './useContextSheetMediaAssets';
 import { useMobileLocalAttachments, type UseMobileLocalAttachmentsOptions } from './useMobileLocalAttachments';
@@ -36,6 +37,7 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
     upload,
     getAccessToken: () => getAccessTokenRef.current(),
     getAttachmentCount: () => attachmentsRef.current.length,
+    getExistingAttachmentSha256s: () => attachmentsRef.current.flatMap((item) => (item.sha256 ? [item.sha256] : [])),
     onUploaded: (attachment, candidate) => {
       attachmentsRef.current = local.insertUploadedAttachment(attachmentsRef.current, attachment);
       if (candidate.kind === 'image') setPreviews((current) => ({ ...current, [attachment.id]: candidate.uri }));
@@ -132,6 +134,14 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
     }
   }, []);
 
+  const dropDroppedImages = useCallback((batch: DroppedImageBatchEvent) => {
+    for (const item of batch.items) {
+      if (item.uri && isComposerDroppedImageUri(item.uri)) {
+        void FileSystem.deleteAsync(item.uri, { idempotent: true }).catch(() => undefined);
+      }
+    }
+  }, []);
+
   const galleryImages = useMemo<MobileMessageGalleryImage[]>(() => attachments.flatMap((attachment) => {
     const uri = attachment.category === 'image' ? previews[attachment.id] : undefined;
     if (!uri) return [];
@@ -152,11 +162,15 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
     addImages: local.addImages,
     addDocument: local.addDocument,
     addPastedImages: local.addPastedImages,
+    addDroppedImages: local.addDroppedImages,
     enqueueUploads,
     getPendingUploadCount,
     beginPastePlaceholders: local.beginPastePlaceholders,
     failPastePlaceholders: local.failPastePlaceholders,
+    beginDropPlaceholders: local.beginDropPlaceholders,
+    cancelDropPlaceholders: local.cancelDropPlaceholders,
     dropPastedImages,
+    dropDroppedImages,
     removeAttachment,
     removePendingUpload: local.removePendingUpload,
     retryPendingUpload: local.retryPendingUpload,

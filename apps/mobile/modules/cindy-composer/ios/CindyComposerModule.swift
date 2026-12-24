@@ -10,6 +10,7 @@ public class CindyComposerModule: Module {
     Constant("hardwareSubmit") { true }
     Constant("detachDraftForSend") { true }
     Constant("detachDraftAfterEdits") { true }
+    Constant("imageDropZone") { true }
     View(CindyComposerView.self) {
       Events("onDocumentChange", "onSelectionChange", "onFocusChange", "onContentHeight", "onScrollEdge", "onPasteText", "onPasteImages")
       Prop("document") { (view: CindyComposerView, value: [String: Any]) in view.apply(value) }
@@ -56,6 +57,12 @@ public class CindyComposerModule: Module {
     View(ComposerKeyboardScope.self) {
       ViewName("KeyboardScope")
       Events("onHardwareSubmit")
+    }
+    View(ComposerImageDropZoneView.self) {
+      ViewName("ImageDropZone")
+      Events("onDropActiveChange", "onDropStart", "onDropImages")
+      Prop("enabled") { (view: ComposerImageDropZoneView, value: Bool) in view.setDropEnabled(value) }
+      Prop("maxCount") { (view: ComposerImageDropZoneView, value: Int) in view.maxCount = value }
     }
   }
 }
@@ -177,7 +184,7 @@ final class ComposerTextView: UITextView {
   }
 }
 
-final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelegate, UIGestureRecognizerDelegate {
+final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelegate, UIGestureRecognizerDelegate, UITextDropDelegate {
   let onDocumentChange = EventDispatcher()
   let onSelectionChange = EventDispatcher()
   let onFocusChange = EventDispatcher()
@@ -231,6 +238,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     editor.attributedText = NSAttributedString(string: "")
     editor.owner = self
     editor.delegate = self
+    editor.textDropDelegate = self
     editor.textStorage.delegate = self
     editor.backgroundColor = .clear
     editor.textContainerInset = UIEdgeInsets(top: 3, left: 0, bottom: 3, right: 0)
@@ -654,6 +662,41 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     focusHeldForPresentation = false
     keyboardHiddenWhileFocused = false
     onFocusChange(["focused": false])
+  }
+  func textDroppableView(_ textDroppableView: UIView & UITextDroppable, willBecomeEditableForDrop drop: UITextDropRequest) -> UITextDropEditability {
+    if let zone = enclosingComposerImageDropZone(), zone.isDropEnabled, ComposerImageDropHelper.containsImage(drop.dropSession) {
+      return .no
+    }
+    return .temporary
+  }
+  func textDroppableView(_ textDroppableView: UIView & UITextDroppable, proposalForDrop drop: UITextDropRequest) -> UITextDropProposal {
+    if let zone = enclosingComposerImageDropZone(), zone.isDropEnabled, ComposerImageDropHelper.containsImage(drop.dropSession) {
+      zone.childDropDidEnter(for: textDroppableView)
+      let proposal = UITextDropProposal(operation: .copy)
+      proposal.dropPerformer = .delegate
+      proposal.dropProgressMode = .custom
+      return proposal
+    }
+    let operation: UIDropOperation = drop.dropSession.localDragSession != nil ? .move : .copy
+    return UITextDropProposal(operation: operation)
+  }
+  func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidEnter session: UIDropSession) {
+    if let zone = enclosingComposerImageDropZone(), zone.isDropEnabled, ComposerImageDropHelper.containsImage(session) {
+      zone.childDropDidEnter(for: textDroppableView)
+    }
+  }
+  func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidExit session: UIDropSession) {
+    enclosingComposerImageDropZone()?.childDropDidExit(for: textDroppableView)
+  }
+  func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidEnd session: UIDropSession) {
+    enclosingComposerImageDropZone()?.childDropDidExit(for: textDroppableView)
+  }
+  func textDroppableView(_ textDroppableView: UIView & UITextDroppable, willPerformDrop drop: UITextDropRequest) {
+    guard let zone = enclosingComposerImageDropZone(), zone.isDropEnabled, ComposerImageDropHelper.containsImage(drop.dropSession) else {
+      return
+    }
+    zone.childDropDidExit(for: textDroppableView)
+    zone.performImageDrop(drop.dropSession)
   }
   private func measure() {
     placeholder.isHidden = editor.attributedText.length > 0

@@ -33,6 +33,7 @@ import {
   useMobileVoiceFloatingTopInset,
 } from '@/voice-call/mobileVoiceCallStore';
 import { composerRowChrome } from '@/session/composerGeometry';
+import { ComposerImageDropZone } from '@/session/ComposerImageDropZone';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
 import type { ViewInstance, ScrollViewInstance } from 'react-native';
@@ -1719,9 +1720,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     pastePlaceholderCount,
     beginPastePlaceholders,
     failPastePlaceholders,
+    beginDropPlaceholders,
+    cancelDropPlaceholders,
     addImages: addLocalImageAttachments,
     addDocument: addLocalFileAttachment,
     addPastedImages: addPastedImageAttachments,
+    addDroppedImages: addDroppedImageAttachments,
     enqueueUploads,
     removePendingUpload,
     retryPendingUpload,
@@ -1742,6 +1746,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     deviceId,
     getAccessToken: () => auth.getAccessToken(),
     getAttachmentCount: () => attachmentsRef.current.length,
+    getExistingAttachmentSha256s: () => attachmentsRef.current.flatMap((item) => (item.sha256 ? [item.sha256] : [])),
     onUploaded: (rawAttachment, candidate) => {
       const attachment = composerAnnotationsRef.current
         ?.decorateUploadedAttachment(rawAttachment, candidate) ?? rawAttachment;
@@ -13875,6 +13880,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         keyboardVerticalOffset={nativeShellLayout.keyboardVerticalOffset}
         style={[styles.keyboard, { marginLeft: paneLayout.detail.x, marginRight: Math.max(0, windowDimensions.width - paneLayout.detail.x - paneLayout.detail.width) }]}
       >
+        <ComposerImageDropZone
+          enabled={canUseComposer && !sending && !messageEditSubmitting && !shareSelectionActive && !sessionResourceCards.blocked && !sessionListDrawerOverlayMounted}
+          maxCount={Math.max(0, MOBILE_MAX_ATTACHMENTS - attachments.length - pendingUploads.length - pastePlaceholderCount)}
+          onDropStart={(count) => {
+            prewarmAgentOnTyping();
+            setContextSheetOpen(false);
+            beginDropPlaceholders(count);
+          }}
+          onDropCancelled={cancelDropPlaceholders}
+          onDropImages={(batch) => {
+            prewarmAgentOnTyping();
+            setContextSheetOpen(false);
+            void addDroppedImageAttachments(batch);
+          }}
+          overlayTestID="session.imageDropOverlay"
+          style={styles.keyboard}
+          testID="session.imageDropZone"
+        >
         {Platform.OS === 'ios' ? (
           <SessionHeaderNativeBlur height={topChromeHeight} horizontalOutsets={blurOutsets}
             fadeInside={companionHeaderShown ? CHAT_HEADER_BLUR_FADE_INSIDE : undefined} />
@@ -15793,6 +15816,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           restingBottom={pendingInteractionDock ? 0 : composerDock.restingBottom}
           keyboardGap={pendingInteractionDock ? 0 : composerDock.keyboardGap}
         />
+        </ComposerImageDropZone>
       </ComposerKeyboardAvoidingView>
       </PaneViewportProvider>
 

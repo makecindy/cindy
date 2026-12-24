@@ -724,3 +724,113 @@ it('releases deferred candidate.cleanupLocalUris when preview is dropped or on u
   expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/dropped.png', expect.anything());
   expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/original.png', expect.anything());
 });
+
+describe('dropped images in useMobileLocalAttachments', () => {
+  it('replaces drop placeholders, deduplicates against in-flight and existing sha256, and cleans up rejected files', async () => {
+    const harness = mount('session-a');
+    harness.options.getExistingAttachmentSha256s = () => ['existing-hash'];
+    harness.rerender('session-a');
+
+    act(() => harness.latest().beginDropPlaceholders(2));
+    expect(harness.latest().pastePlaceholderCount).toBe(2);
+
+    await act(async () => {
+      await harness.latest().addDroppedImages({
+        items: [
+          {
+            uri: 'file:///cache/cindy-composer-drop-1.png',
+            fileName: 'shot-1.png',
+            mimeType: 'image/png',
+            fileSize: 2048,
+            sha256: 'hash-1',
+          },
+          {
+            uri: 'file:///cache/cindy-composer-drop-existing.png',
+            fileName: 'dup.png',
+            mimeType: 'image/png',
+            fileSize: 2048,
+            sha256: 'existing-hash',
+          },
+        ],
+        totalCount: 2,
+        failedCount: 0,
+      });
+    });
+
+    expect(harness.latest().pastePlaceholderCount).toBe(0);
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['shot-1.png']);
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///cache/cindy-composer-drop-existing.png', { idempotent: true });
+
+    await act(async () => {
+      await harness.latest().addDroppedImages({
+        items: [
+          {
+            uri: 'file:///cache/cindy-composer-drop-inflight-dup.png',
+            fileName: 'shot-1-again.png',
+            mimeType: 'image/png',
+            fileSize: 2048,
+            sha256: 'hash-1',
+          },
+        ],
+        totalCount: 1,
+        failedCount: 0,
+      });
+    });
+
+    expect(harness.latest().pendingUploads).toHaveLength(1);
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///cache/cindy-composer-drop-inflight-dup.png', { idempotent: true });
+  });
+
+  it('reports maxAttachments on overflow, noImageRead on failure, and clears placeholder on cancel', async () => {
+    const harness = mount('session-a');
+    harness.options.getAttachmentCount = () => 19;
+    harness.rerender('session-a');
+
+    act(() => harness.latest().beginDropPlaceholders(2));
+    act(() => harness.latest().cancelDropPlaceholders());
+    expect(harness.latest().pastePlaceholderCount).toBe(0);
+
+    await act(async () => {
+      await harness.latest().addDroppedImages({
+        items: [
+          { uri: 'file:///cache/cindy-composer-drop-keep.png', fileName: 'keep.png', mimeType: 'image/png', sha256: 'k1' },
+          { uri: 'file:///cache/cindy-composer-drop-over.png', fileName: 'over.png', mimeType: 'image/png', sha256: 'k2' },
+        ],
+        totalCount: 2,
+        failedCount: 0,
+      });
+    });
+
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['keep.png']);
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///cache/cindy-composer-drop-over.png', { idempotent: true });
+    expect(harness.options.onError).toHaveBeenCalledWith('composer.upload.maxAttachments');
+
+    vi.mocked(harness.options.onError).mockClear();
+    await act(async () => {
+      await harness.latest().addDroppedImages({
+        items: [],
+        totalCount: 1,
+        failedCount: 1,
+      });
+    });
+    expect(harness.options.onError).toHaveBeenCalledWith('composer.upload.noImageRead');
+  });
+
+  it('drops and deletes owned files when arriving after a session scope change', async () => {
+    const harness = mount('session-a');
+    harness.rerender('session-b');
+
+    await act(async () => {
+      await harness.first.addDroppedImages({
+        items: [
+          { uri: 'file:///cache/cindy-composer-drop-stale.png', fileName: 'stale.png', mimeType: 'image/png', sha256: 's1' },
+        ],
+        totalCount: 1,
+        failedCount: 0,
+      });
+    });
+
+    expect(harness.latest().pendingUploads).toHaveLength(0);
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///cache/cindy-composer-drop-stale.png', { idempotent: true });
+  });
+});
