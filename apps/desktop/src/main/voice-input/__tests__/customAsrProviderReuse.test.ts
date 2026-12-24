@@ -92,8 +92,8 @@ describe('customAsrProviderReuse', () => {
   } as unknown as Catalog;
 
   const keys: Record<string, string> = {
-    'openai-api:codex': 'sk-openai-reused',
-    'xd:codex': 'sk-gateway-must-never-be-used',
+    'openai-api:codex': 'mock-openai-key',
+    'xd:codex': 'mock-gateway-key',
   };
   const readKey = (providerId: string, agent: string) => keys[`${providerId}:${agent}`] ?? null;
 
@@ -166,7 +166,7 @@ describe('customAsrProviderReuse', () => {
       credentialConfigured: false,
       supported: true,
     });
-    expect(JSON.stringify(list)).not.toContain('sk-openai-reused');
+    expect(JSON.stringify(list)).not.toContain('mock-openai-key');
   });
 
   it('reuses baseUrl and credential from a configured OpenAI-compatible provider without touching standalone key', () => {
@@ -174,14 +174,14 @@ describe('customAsrProviderReuse', () => {
       { protocol: 'openai-http-batch', websocketUrl: '', model: 'whisper-1', providerId: 'openai-api' },
       catalog,
       readKey,
-      () => 'sk-standalone-unused',
+      () => 'mock-standalone-key',
     );
     expect(result).toEqual({
       ok: true,
       source: 'provider',
       providerId: 'openai-api',
       endpointUrl: 'https://api.openai.com/v1/audio/transcriptions',
-      apiKey: 'sk-openai-reused',
+      apiKey: 'mock-openai-key',
       allowUnauthenticated: false,
     });
   });
@@ -229,7 +229,7 @@ describe('customAsrProviderReuse', () => {
       { protocol: 'openai-http-batch', websocketUrl: '', model: 'whisper-1', providerId: 'missing-key-relay' },
       catalog,
       readKey,
-      () => 'sk-standalone-must-not-be-used',
+      () => 'mock-standalone-key',
     )).toMatchObject({ ok: false, failureReason: 'custom-asr-key-missing' });
   });
 });
