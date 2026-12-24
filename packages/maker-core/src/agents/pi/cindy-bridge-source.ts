@@ -1,5 +1,6 @@
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { isPiPlan } from './plan.js';
+import { PI_REQUEST_BODY_LIMIT_400 } from './upstream-status.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
@@ -5376,6 +5377,7 @@ export default async function cindyBridge(piApi: any) {
           const reply = await ctx.ui.input('cindy:project-query:' + imWorktreeToken, JSON.stringify(params));
           const result = JSON.parse(reply || '{}');
           if (signal?.aborted || !result?.text) throw new Error('Project query unavailable');
+          if (result.isError === true) throw new Error(result.text);
           return { content: [{ type: 'text', text: result.text }], details: {} };
         },
       });
@@ -5848,6 +5850,10 @@ export default async function cindyBridge(piApi: any) {
   pi.on('message_end', (event: any) => {
     const message = event?.message;
     if (message?.role !== 'assistant' || message.stopReason !== 'error' || typeof message.errorMessage !== 'string') return;
+    if (${PI_REQUEST_BODY_LIMIT_400}.test(message.errorMessage)) {
+      return { message: { ...message, cindyCacheRecoveryHandled: true,
+        errorMessage: message.errorMessage.replace(/\bUpstream request failed:\s*/i, '') } };
+    }
     const terminal = normalizePiBalanceRejection(message.errorMessage);
     if (terminal) return { message: { ...message, errorMessage: terminal } };
   });
@@ -6158,7 +6164,7 @@ export default async function cindyBridge(piApi: any) {
       let result;
       try {
         const branch = entryId === undefined ? null
-          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit);
+          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit, ${PI_REQUEST_BODY_LIMIT_400});
         const entries = manager.getBranch();
         const lastAssistantIndex = entries.findLastIndex((entry: any) =>
           entry.type === 'message' && entry.message?.role === 'assistant');
