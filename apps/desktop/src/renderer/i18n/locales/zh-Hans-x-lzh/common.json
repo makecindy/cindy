@@ -2159,6 +2159,8 @@
       "tasks": "差事",
       "tokenUnit": "token",
       "noTasksToday": "今日尚无差事",
+      "pinPanel": "固此卡",
+      "unpinPanel": "解固",
       "tabUnread": "未阅",
       "tabOngoing": "进行",
       "tabUsage": "今日耗",

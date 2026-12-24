@@ -2191,6 +2191,8 @@
       "tasks": "Aufgaben",
       "tokenUnit": "Token",
       "noTasksToday": "Heute noch keine Aufgaben",
+      "pinPanel": "Karte anheften",
+      "unpinPanel": "Karte lösen",
       "tabUnread": "Ungelesen",
       "tabOngoing": "In Bearbeitung",
       "tabUsage": "Heutige Nutzung",

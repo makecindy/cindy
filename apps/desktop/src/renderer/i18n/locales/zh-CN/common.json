@@ -2159,6 +2159,8 @@
       "tasks": "任务",
       "tokenUnit": "token",
       "noTasksToday": "今天还没有任务",
+      "pinPanel": "固定卡片",
+      "unpinPanel": "取消固定",
       "tabUnread": "未读",
       "tabOngoing": "进行中",
       "tabUsage": "今日用量",

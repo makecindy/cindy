@@ -2229,6 +2229,8 @@
       "tasks": "Tarefas",
       "tokenUnit": "tokens",
       "noTasksToday": "Ainda sem tarefas hoje",
+      "pinPanel": "Fixar cartão",
+      "unpinPanel": "Desafixar cartão",
       "tabUnread": "Não lida",
       "tabOngoing": "Em curso",
       "tabUsage": "Utilização de hoje",

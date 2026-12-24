@@ -2191,6 +2191,8 @@
       "tasks": "Tugas",
       "tokenUnit": "token",
       "noTasksToday": "Belum ada tugas hari ini",
+      "pinPanel": "Sematkan kartu",
+      "unpinPanel": "Lepas sematan kartu",
       "tabUnread": "Belum dibaca",
       "tabOngoing": "Sedang berjalan",
       "tabUsage": "Penggunaan hari ini",
