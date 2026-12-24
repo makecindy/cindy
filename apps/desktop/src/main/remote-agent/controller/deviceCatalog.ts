@@ -50,13 +50,14 @@ export interface DeviceProviderCatalogRead {
   views: ProviderView[];
   stale: boolean;
   remainingMs?: number;
+  sourceStatusViews?: readonly ProviderView[];
 }
 
 export async function readDeviceProviderCatalog(
   invoke: RemoteInvoke,
   deviceId: string,
   options: {
-    visibleOnly?: boolean; groupMember?: boolean; live?: boolean; ownFreshness?: boolean; waitForRefresh?: true; preSend?: () => void;
+    sourceStatus?: boolean; visibleOnly?: boolean; groupMember?: boolean; live?: boolean; ownFreshness?: boolean; waitForRefresh?: true; preSend?: () => void;
     readDisableOverrides?: () => ModelDisableOverrides;
   } = {},
 ): Promise<DeviceProviderCatalogRead> {
@@ -77,14 +78,17 @@ export async function readDeviceProviderCatalog(
   const continuity = readProviderMetadataContinuity(result.result);
   const stale = continuity?.stale === true;
   const remainingMs = continuity?.remainingMs;
-  const offered = parseDeviceProviderViews(result.result).filter((view) => view.remoteInvocationEnabled === true).map(remoteInvocationModels);
+  const rawViews = parseDeviceProviderViews(result.result);
+  const offered = rawViews.filter((view) => view.remoteInvocationEnabled === true).map(remoteInvocationModels);
   const access = isProviderShareAgentDeviceId(deviceId) ? undefined
     : (options.readDisableOverrides ?? readModelDisableOverrides)();
   const providers = isProviderShareAgentDeviceId(deviceId) && !options.groupMember
     ? offered.map(scrubSharedProvider)
     : offered.map(provider => isProviderDisabled(access, remoteProviderDisableKey(deviceId, provider.id))
       ? { ...provider, suspended: true } : provider);
-  if (!options.visibleOnly) return { views: providers, stale, ...(remainingMs !== undefined ? { remainingMs } : {}) };
+  if (!options.visibleOnly) return { views: providers, stale,
+    ...(options.sourceStatus && !stale && !isProviderShareAgentDeviceId(deviceId) ? { sourceStatusViews: rawViews } : {}),
+    ...(remainingMs !== undefined ? { remainingMs } : {}) };
   const visibility = isRecord(result.result) && isRecord(result.result.modelVisibilityOverrides)
     ? result.result.modelVisibilityOverrides : {};
   return { views: providers.map((provider) => ({ ...provider, models: {

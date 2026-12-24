@@ -57,6 +57,16 @@ describe('message normalize shared model', () => {
     } })).toMatchObject({ toolName: 'mcp:custom:status', input: {} });
   });
 
+  it.each(['mcp:cindy:call_tool', 'mcp__cindy__call_tool'])('unwraps Codex Cindy multiplexed calls for %s', toolName => {
+    const args = { ghost_id: 'demo', tool: 'show', args: { value: 1 } };
+    expect(parseMessageToolUse(message({ id: 'codex', role: 'tool_use', content: {
+      toolName, input: { name: 'ghost_call', args },
+    } }))).toMatchObject({ toolName: 'mcp:cindy:ghost_call', input: args });
+    expect(parseMessageToolUse(message({ id: 'bad', role: 'tool_use', content: {
+      toolName, input: { name: 'ghost_call', args, extra: true },
+    } }))).toMatchObject({ toolName, input: { name: 'ghost_call', args, extra: true } });
+  });
+
   it.each([null, [], {}, { server: 'cindy' }, { server: 'cindy', tool: 'ghost_call', args: [] }])(
     'preserves malformed gateway inputs for diagnostics: %j', (input) => {
       expect(parseMessageToolUse({ role: 'tool_use', content: { toolName: 'cindy_mcp_call_tool', input } }))

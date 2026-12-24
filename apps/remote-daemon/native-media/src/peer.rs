@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,6 +58,71 @@ async fn send_h264_child_cmd(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>, cmd: &
         if stdin.write_all(cmd).await.is_ok() {
             let _ = stdin.flush().await;
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum H264VideoQueueStatus {
+    Sent,
+    Full,
+    Closed,
+}
+
+fn h264_video_queue_status<T>(
+    result: Result<(), mpsc::error::TrySendError<T>>,
+) -> H264VideoQueueStatus {
+    match result {
+        Ok(()) => H264VideoQueueStatus::Sent,
+        Err(mpsc::error::TrySendError::Full(_)) => H264VideoQueueStatus::Full,
+        Err(mpsc::error::TrySendError::Closed(_)) => H264VideoQueueStatus::Closed,
+    }
+}
+
+#[derive(Default)]
+struct H264VideoQueueRecovery {
+    pending_keyframe: bool,
+    last_request: Option<std::time::Instant>,
+}
+
+impl H264VideoQueueRecovery {
+    fn request_if_allowed(&mut self, now: std::time::Instant) -> bool {
+        if self
+            .last_request
+            .is_some_and(|last| now.saturating_duration_since(last) < RTCP_KEYFRAME_MIN_INTERVAL)
+        {
+            return false;
+        }
+        self.last_request = Some(now);
+        true
+    }
+
+    fn on_queue_result(
+        &mut self,
+        status: H264VideoQueueStatus,
+        keyframe: bool,
+        now: std::time::Instant,
+    ) -> bool {
+        match status {
+            H264VideoQueueStatus::Closed => false,
+            H264VideoQueueStatus::Sent if keyframe => {
+                self.pending_keyframe = false;
+                self.last_request = None;
+                false
+            }
+            H264VideoQueueStatus::Sent => false,
+            H264VideoQueueStatus::Full => {
+                self.pending_keyframe = true;
+                self.request_if_allowed(now)
+            }
+        }
+    }
+
+    fn request_when_capacity_available(
+        &mut self,
+        capacity: usize,
+        now: std::time::Instant,
+    ) -> bool {
+        self.pending_keyframe && capacity > 0 && self.request_if_allowed(now)
     }
 }
 
@@ -836,11 +901,13 @@ fn validate_loopback_sdp(description: &RTCSessionDescription) -> Result<()> {
     Ok(())
 }
 
+const MAX_MEDIA_SESSIONS: usize = 8;
+
 pub struct MediaHost {
     ice_mode: IceMode,
     events_tx: mpsc::UnboundedSender<HostEvent>,
     failure_tx: mpsc::UnboundedSender<MediaFailure>,
-    active: Option<ActiveSession>,
+    sessions: HashMap<String, ActiveSession>,
 }
 
 pub struct MediaFailure {
@@ -870,26 +937,26 @@ impl MediaHost {
             ice_mode: IceMode::current(),
             events_tx,
             failure_tx,
-            active: None,
+            sessions: HashMap::new(),
         }
     }
 
     pub async fn handle_failure(&mut self, failure: MediaFailure) {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(&active.stopped, &failure.session))
-        {
-            self.stop(None, failure.reason).await;
+        let failed_lease = self
+            .sessions
+            .iter()
+            .find(|(_, active)| Arc::ptr_eq(&active.stopped, &failure.session))
+            .map(|(lease, _)| lease.clone());
+        if let Some(lease) = failed_lease {
+            self.stop(Some(&lease), failure.reason).await;
         }
     }
 
     pub async fn video_stats(&self, lease: &str) -> Value {
-        let Some(session) = &self.active else {
+        let Some(session) = self.sessions.get(lease) else {
             return Value::Null;
         };
-        if session.lease != lease
-            || session.stopped.load(Ordering::SeqCst)
+        if session.stopped.load(Ordering::SeqCst)
             || session.pc.connection_state() != RTCPeerConnectionState::Connected
         {
             return Value::Null;
@@ -909,14 +976,19 @@ impl MediaHost {
     }
 
     pub async fn stop(&mut self, lease: Option<&str>, reason: &str) {
-        if let Some(current) = &self.active {
-            if let Some(target) = lease {
-                if current.lease != target {
-                    return;
-                }
+        if let Some(target) = lease {
+            if let Some(session) = self.sessions.remove(target) {
+                let ended_lease = session.lease.clone();
+                session.shutdown().await;
+                let _ = self.events_tx.send(HostEvent::Stopped {
+                    lease: ended_lease,
+                    reason: reason.to_string(),
+                });
             }
+            return;
         }
-        if let Some(session) = self.active.take() {
+        let drained: Vec<ActiveSession> = self.sessions.drain().map(|(_, s)| s).collect();
+        for session in drained {
             let ended_lease = session.lease.clone();
             session.shutdown().await;
             let _ = self.events_tx.send(HostEvent::Stopped {
@@ -939,8 +1011,11 @@ impl MediaHost {
         background: bool,
         video_source: Option<VideoSourceConfig>,
     ) -> Result<String> {
-        if let Some(previous) = self.active.take() {
+        if let Some(previous) = self.sessions.remove(&lease) {
             previous.shutdown().await;
+        }
+        if self.sessions.len() >= MAX_MEDIA_SESSIONS {
+            return Err(anyhow!("DESKTOP_VIDEO_BUSY"));
         }
 
         let offer = self.ice_mode.offer(sdp, &ice_servers, relay_only)?;
@@ -1887,6 +1962,7 @@ impl MediaHost {
                         mac_h264_profile_for_fmtp(high_h264_fmtp),
                     );
                     tasks.lock().await.push(tokio::spawn(async move {
+                        let mut failure_reason = "capture-helper-exited";
                         for retry in [false, true] {
                             if stopped_ref.load(Ordering::SeqCst) {
                                 return;
@@ -1924,11 +2000,12 @@ impl MediaHost {
                             );
                             let mut timed_out = false;
                             let mut framer = H264StreamFramer::new();
+                            let mut video_queue_recovery = H264VideoQueueRecovery::default();
                             let mut buf = vec![0u8; 64 * 1024];
                             let interaction_started = input_order.lock().await.interaction_started.clone();
                             let mut tick = tokio::time::interval(Duration::from_millis(16));
                             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                            while !stopped_ref.load(Ordering::SeqCst) {
+                            'capture: while !stopped_ref.load(Ordering::SeqCst) {
                                 let read = tokio::select! {
                                     _ = async {
                                         tokio::select! {
@@ -1941,6 +2018,15 @@ impl MediaHost {
                                         if startup.timed_out(now, hidden) {
                                             timed_out = true;
                                             break;
+                                        }
+                                        if !hidden
+                                            && video_queue_recovery
+                                                .request_when_capacity_available(
+                                                    video_tx.capacity(),
+                                                    now,
+                                                )
+                                        {
+                                            send_h264_child_cmd(&stdin_slot, b"k").await;
                                         }
                                         let bg = background.load(Ordering::Relaxed);
                                         let CaptureActivity { interacting, draining, refresh } =
@@ -1992,10 +2078,20 @@ impl MediaHost {
                                                 }
                                             }
                                             let duration = Duration::from_millis(u64::from(pkt.duration_ms));
-                                            if video_tx
-                                                .try_send((pkt.payload, duration, pkt.hardware_uhd))
-                                                .is_err()
-                                            {
+                                            let keyframe = pkt.keyframe;
+                                            let queue_status = h264_video_queue_status(video_tx.try_send((
+                                                pkt.payload,
+                                                duration,
+                                                pkt.hardware_uhd,
+                                            )));
+                                            if queue_status == H264VideoQueueStatus::Closed {
+                                                break 'capture;
+                                            }
+                                            if video_queue_recovery.on_queue_result(
+                                                queue_status,
+                                                keyframe,
+                                                std::time::Instant::now(),
+                                            ) {
                                                 send_h264_child_cmd(&stdin_slot, b"k").await;
                                             }
                                         }
@@ -2003,13 +2099,31 @@ impl MediaHost {
                                 }
                             }
                             let _ = stdin_slot.lock().await.take();
-                            let killed = child.kill().await.is_ok();
+                            let killed = if !timed_out && !stopped_ref.load(Ordering::SeqCst) {
+                                match tokio::time::timeout(
+                                    Duration::from_millis(500),
+                                    child.wait(),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(status)) => {
+                                        failure_reason =
+                                            crate::mac_capture::capture_exit_failure_reason(
+                                                status.code(),
+                                            );
+                                        false
+                                    }
+                                    _ => child.kill().await.is_ok(),
+                                }
+                            } else {
+                                child.kill().await.is_ok()
+                            };
                             if !timed_out || !killed || retry {
                                 break;
                             }
                             *cursor_ref.lock().await = None;
                         }
-                        fail_session(&failure_tx, &stopped_ref, "capture-helper-exited");
+                        fail_session(&failure_tx, &stopped_ref, failure_reason);
                     }));
                 }
                 VideoSourceConfig::WindowsDisplay {
@@ -2257,7 +2371,8 @@ impl MediaHost {
             }
         }
 
-        self.active = Some(ActiveSession {
+        let lease_key = lease.clone();
+        self.sessions.insert(lease_key, ActiveSession {
             stream_id: Uuid::new_v4(),
             writes,
             audio_packets_sent,
@@ -2298,10 +2413,10 @@ impl MediaHost {
         after: usize,
     ) -> Result<IceReplyPayload> {
         let session = self
-            .active
-            .as_ref()
+            .sessions
+            .get(lease)
             .ok_or_else(|| anyhow!("DESKTOP_VIDEO_STOPPED"))?;
-        if session.lease != lease || session.attempt_id.as_deref() != Some(attempt_id) {
+        if session.attempt_id.as_deref() != Some(attempt_id) {
             return Err(anyhow!("DESKTOP_VIDEO_STOPPED"));
         }
 
@@ -2354,10 +2469,10 @@ impl MediaHost {
         duration_ms: u64,
         cursor: Option<Value>,
     ) -> Result<()> {
-        let Some(session) = self.active.as_ref() else {
+        let Some(session) = self.sessions.get(lease) else {
             return Ok(());
         };
-        if session.lease != lease || session.stopped.load(Ordering::SeqCst) {
+        if session.stopped.load(Ordering::SeqCst) {
             return Ok(());
         }
         if let Some(c) = cursor {
@@ -2390,10 +2505,10 @@ impl MediaHost {
         duration_ms: u64,
         cursor: Option<Value>,
     ) -> Result<()> {
-        let Some(session) = self.active.as_ref() else {
+        let Some(session) = self.sessions.get(lease) else {
             return Ok(());
         };
-        if session.lease != lease || session.stopped.load(Ordering::SeqCst) {
+        if session.stopped.load(Ordering::SeqCst) {
             return Ok(());
         }
         if let Some(c) = cursor {
@@ -2426,20 +2541,15 @@ impl MediaHost {
     }
 
     pub async fn update_cursor(&mut self, lease: &str, cursor: Value) {
-        if let Some(session) = self.active.as_ref() {
-            if session.lease == lease {
-                *session.latest_cursor.lock().await = Some(cursor);
-            }
+        if let Some(session) = self.sessions.get(lease) {
+            *session.latest_cursor.lock().await = Some(cursor);
         }
     }
 
     pub async fn set_viewer_hidden(&mut self, lease: &str, hidden: bool) -> bool {
-        let Some(session) = self.active.as_ref() else {
+        let Some(session) = self.sessions.get(lease) else {
             return false;
         };
-        if session.lease != lease {
-            return false;
-        }
         session.viewer_hidden.store(hidden, Ordering::SeqCst);
         if hidden {
             send_h264_child_cmd(&session.h264_stdin, b"p").await;
@@ -2454,12 +2564,9 @@ impl MediaHost {
     }
 
     pub async fn set_background_viewing(&mut self, lease: &str, background: bool) -> bool {
-        let Some(session) = self.active.as_ref() else {
+        let Some(session) = self.sessions.get(lease) else {
             return false;
         };
-        if session.lease != lease {
-            return false;
-        }
         let was_background = session.background.swap(background, Ordering::SeqCst);
         let settings = session.settings.lock().await.clone();
         session.encoder.lock().await.reconfigure(
@@ -2477,12 +2584,9 @@ impl MediaHost {
     }
 
     pub async fn send_channel_reply(&mut self, lease: &str, reply: Value) {
-        let Some(session) = self.active.as_ref() else {
+        let Some(session) = self.sessions.get(lease) else {
             return;
         };
-        if session.lease != lease {
-            return;
-        }
         session
             .pending_channel_requests
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
@@ -2636,6 +2740,78 @@ mod tests {
         writes.record(&FrameOutcome::Sent, false);
         assert_eq!(writes.direct_uhd.load(Ordering::Relaxed), 2);
         assert_eq!(writes.other.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn h264_video_queue_distinguishes_full_from_closed() {
+        let (tx, rx) = mpsc::channel(1);
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(vec![1u8])),
+            H264VideoQueueStatus::Sent
+        );
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(vec![2u8])),
+            H264VideoQueueStatus::Full
+        );
+        drop(rx);
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(vec![3u8])),
+            H264VideoQueueStatus::Closed
+        );
+    }
+
+    #[test]
+    fn h264_video_queue_retries_after_a_dropped_idr() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let start = std::time::Instant::now();
+        let mut recovery = H264VideoQueueRecovery::default();
+        let frame = || (vec![1u8], Duration::from_millis(16), false);
+
+        assert_eq!(
+            h264_video_queue_status(tx.try_send(frame())),
+            H264VideoQueueStatus::Sent
+        );
+        assert!(recovery.on_queue_result(H264VideoQueueStatus::Full, false, start));
+        assert!(!recovery.on_queue_result(
+            H264VideoQueueStatus::Full,
+            true,
+            start + Duration::from_millis(1)
+        ));
+        assert!(!recovery.request_when_capacity_available(
+            tx.capacity(),
+            start + Duration::from_millis(599)
+        ));
+
+        rx.try_recv().unwrap();
+        assert!(recovery.request_when_capacity_available(
+            tx.capacity(),
+            start + RTCP_KEYFRAME_MIN_INTERVAL
+        ));
+        assert!(!recovery.on_queue_result(
+            H264VideoQueueStatus::Sent,
+            true,
+            start + RTCP_KEYFRAME_MIN_INTERVAL
+        ));
+        assert!(!recovery.request_when_capacity_available(
+            tx.capacity(),
+            start + RTCP_KEYFRAME_MIN_INTERVAL + Duration::from_secs(1)
+        ));
+    }
+
+    #[test]
+    fn h264_video_queue_keeps_recovery_pending_after_a_p_frame() {
+        let mut recovery = H264VideoQueueRecovery::default();
+        let start = std::time::Instant::now();
+        assert!(recovery.on_queue_result(H264VideoQueueStatus::Full, false, start));
+        assert!(!recovery.on_queue_result(
+            H264VideoQueueStatus::Sent,
+            false,
+            start + Duration::from_millis(1)
+        ));
+        assert!(recovery.request_when_capacity_available(
+            1,
+            start + RTCP_KEYFRAME_MIN_INTERVAL
+        ));
     }
 
     #[tokio::test]
@@ -3064,9 +3240,9 @@ mod tests {
             "requested but unsupported audio must be answered as a=inactive"
         );
 
-        let capture_keyframe = Arc::clone(&host.active.as_ref().unwrap().keyframe_needed);
+        let capture_keyframe = Arc::clone(&host.sessions.get("lease-test").unwrap().keyframe_needed);
         capture_keyframe.store(false, Ordering::SeqCst);
-        assert_loopback_gathering(&host.active.as_ref().unwrap().pc).await;
+        assert_loopback_gathering(&host.sessions.get("lease-test").unwrap().pc).await;
         let answer = RTCSessionDescription::answer(answer_sdp).unwrap();
         validate_loopback_sdp(&answer).unwrap();
         viewer_pc.set_remote_description(answer).await.unwrap();
@@ -3217,16 +3393,16 @@ mod tests {
         let stale = Arc::new(AtomicBool::new(false));
         fail_session(&failure_tx, &stale, "stale-session");
         host.handle_failure(failures.try_recv().unwrap()).await;
-        assert!(host.active.is_some());
+        assert!(host.sessions.contains_key("lease-test"));
         assert!(host.video_stats("different-lease").await.is_null());
         let stats = host.video_stats("lease-test").await;
         assert_eq!(stats["directUhdFrames"], 0);
         assert_eq!(stats["hd60"], false);
         assert_eq!(stats["pid"], std::process::id());
-        let session = Arc::clone(&host.active.as_ref().unwrap().stopped);
+        let session = Arc::clone(&host.sessions.get("lease-test").unwrap().stopped);
         let (task_started_tx, task_started_rx) = tokio::sync::oneshot::channel();
         let (task_ended_tx, task_ended_rx) = tokio::sync::oneshot::channel::<()>();
-        host.active.as_ref().unwrap().tasks.lock().await.push(tokio::spawn(async move {
+        host.sessions.get("lease-test").unwrap().tasks.lock().await.push(tokio::spawn(async move {
             let _ = task_started_tx.send(());
             std::future::pending::<()>().await;
             let _ = task_ended_tx.send(());
@@ -3236,7 +3412,7 @@ mod tests {
         fail_session(&failure_tx, &session, "duplicate");
         host.handle_failure(failures.try_recv().unwrap()).await;
         assert!(failures.try_recv().is_err());
-        assert!(host.active.is_none());
+        assert!(host.sessions.is_empty());
         assert!(host.video_stats("lease-test").await.is_null());
         assert!(task_ended_rx.await.is_err());
         assert!(matches!(
@@ -3244,6 +3420,144 @@ mod tests {
             Some(HostEvent::Stopped { lease, reason }) if lease == "lease-test" && reason == "failed"
         ));
         let _ = viewer_pc.close().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_multi_display_leases_stream_and_stop_independently() {
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let (failure_tx, mut _failures) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx);
+
+        let make_viewer_offer = || async {
+            let mut m = MediaEngine::default();
+            m.register_default_codecs().unwrap();
+            let api = APIBuilder::new()
+                .with_media_engine(m)
+                .with_setting_engine(IceMode::current().settings())
+                .build();
+            let pc = Arc::new(
+                api.new_peer_connection(RTCConfiguration {
+                    bundle_policy: RTCBundlePolicy::MaxBundle,
+                    ..Default::default()
+                })
+                .await
+                .unwrap(),
+            );
+            pc.add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+            let dc = pc.create_data_channel("input-v1", None).await.unwrap();
+            let (open_tx, open_rx) = tokio::sync::oneshot::channel();
+            let open_tx = Arc::new(tokio::sync::Mutex::new(Some(open_tx)));
+            dc.on_open(Box::new(move || {
+                let open_tx = Arc::clone(&open_tx);
+                Box::pin(async move {
+                    if let Some(tx) = open_tx.lock().await.take() {
+                        let _ = tx.send(());
+                    }
+                })
+            }));
+            let offer = pc.create_offer(None).await.unwrap();
+            let mut gather = pc.gathering_complete_promise().await;
+            pc.set_local_description(offer).await.unwrap();
+            let _ = gather.recv().await;
+            let sdp = pc.local_description().await.unwrap().sdp;
+            (pc, sdp, open_rx)
+        };
+
+        let (viewer_a, sdp_a, open_a) = make_viewer_offer().await;
+        let (viewer_b, sdp_b, open_b) = make_viewer_offer().await;
+
+        let answer_a = host
+            .handle_offer(
+                "lease-display-1".to_string(),
+                Some("attempt-a".to_string()),
+                sdp_a,
+                vec![],
+                false,
+                VideoSettings {
+                    fps: 15,
+                    quality: "saver".to_string(),
+                    audio: false,
+                },
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: false,
+                }),
+            )
+            .await
+            .expect("first display offer succeeds");
+        let answer_b = host
+            .handle_offer(
+                "lease-display-2".to_string(),
+                Some("attempt-b".to_string()),
+                sdp_b,
+                vec![],
+                false,
+                VideoSettings {
+                    fps: 15,
+                    quality: "saver".to_string(),
+                    audio: false,
+                },
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: false,
+                }),
+            )
+            .await
+            .expect("second display offer succeeds");
+
+        assert!(answer_a.contains("m=video"));
+        assert!(answer_b.contains("m=video"));
+        viewer_a
+            .set_remote_description(RTCSessionDescription::answer(answer_a).unwrap())
+            .await
+            .unwrap();
+        viewer_b
+            .set_remote_description(RTCSessionDescription::answer(answer_b).unwrap())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(8), open_a)
+            .await
+            .expect("first display DataChannel opens")
+            .expect("open signal");
+        tokio::time::timeout(Duration::from_secs(8), open_b)
+            .await
+            .expect("second display DataChannel opens")
+            .expect("open signal");
+
+        assert_eq!(host.sessions.len(), 2);
+        assert!(host.sessions.contains_key("lease-display-1"));
+        assert!(host.sessions.contains_key("lease-display-2"));
+        assert!(!host.video_stats("lease-display-1").await.is_null());
+        assert!(!host.video_stats("lease-display-2").await.is_null());
+
+        host.stop(Some("lease-display-1"), "stopped").await;
+        assert_eq!(host.sessions.len(), 1);
+        assert!(!host.sessions.contains_key("lease-display-1"));
+        assert!(host.sessions.contains_key("lease-display-2"));
+        assert!(host.video_stats("lease-display-1").await.is_null());
+        assert!(!host.video_stats("lease-display-2").await.is_null());
+
+        host.stop(Some("lease-display-2"), "stopped").await;
+        assert!(host.sessions.is_empty());
+
+        let _ = viewer_a.close().await;
+        let _ = viewer_b.close().await;
     }
 
     #[test]
@@ -3873,6 +4187,134 @@ mod tests {
         assert!(custom_audio.contains("a=sendonly"), "{custom_audio}");
         assert!(custom_audio.contains("opus/48000/2"), "{custom_audio}");
 
+        host.stop(None, "test-done").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn h264_command_user_stop_exit_reports_capture_user_stopped_and_allows_new_session() {
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+        let (failure_tx, mut failure_rx) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx);
+
+        let make_offer = || async {
+            let mut me = MediaEngine::default();
+            me.register_default_codecs().unwrap();
+            let mut reg = Registry::new();
+            reg = register_default_interceptors(reg, &mut me).unwrap();
+            let api = APIBuilder::new()
+                .with_media_engine(me)
+                .with_interceptor_registry(reg)
+                .with_setting_engine(IceMode::current().settings())
+                .build();
+            let pc = api
+                .new_peer_connection(RTCConfiguration {
+                    bundle_policy: RTCBundlePolicy::MaxBundle,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let _dc = pc.create_data_channel("input-v1", None).await.unwrap();
+            pc.add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+            let offer = pc.create_offer(None).await.unwrap();
+            let mut gather = pc.gathering_complete_promise().await;
+            pc.set_local_description(offer).await.unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(3), gather.recv()).await;
+            let sdp = pc.local_description().await.unwrap().sdp;
+            let _ = pc.close().await;
+            sdp
+        };
+
+        let offer_sdp = make_offer().await;
+        host.handle_offer(
+            "lease-user-stop".to_string(),
+            None,
+            offer_sdp.clone(),
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "/bin/sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    format!("exit {}", crate::mac_capture::CAPTURE_USER_STOPPED_EXIT_CODE),
+                ],
+            }),
+        )
+        .await
+        .expect("offer with exiting helper succeeds");
+
+        let failure = tokio::time::timeout(Duration::from_secs(3), failure_rx.recv())
+            .await
+            .expect("failure arrives promptly")
+            .expect("failure channel open");
+        assert_eq!(failure.reason, "capture-user-stopped");
+        host.handle_failure(failure).await;
+
+        let mut saw_user_stopped = false;
+        while let Ok(event) = events_rx.try_recv() {
+            if let HostEvent::Stopped { lease, reason } = event {
+                if lease == "lease-user-stop" && reason == "capture-user-stopped" {
+                    saw_user_stopped = true;
+                }
+            }
+        }
+        assert!(saw_user_stopped);
+
+        host.handle_offer(
+            "lease-regular-exit".to_string(),
+            None,
+            offer_sdp.clone(),
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "/bin/sh".to_string(),
+                args: vec!["-c".to_string(), "exit 5".to_string()],
+            }),
+        )
+        .await
+        .expect("new offer succeeds after user stop");
+
+        let regular = tokio::time::timeout(Duration::from_secs(3), failure_rx.recv())
+            .await
+            .expect("regular failure arrives promptly")
+            .expect("failure channel open");
+        assert_eq!(regular.reason, "capture-helper-exited");
+        host.handle_failure(regular).await;
+
+        let restarted_answer = host
+            .handle_offer(
+                "lease-restarted".to_string(),
+                None,
+                offer_sdp,
+                vec![],
+                false,
+                VideoSettings::default(),
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: false,
+                }),
+            )
+            .await
+            .expect("new sharing session starts cleanly after user stop");
+        assert!(restarted_answer.contains("m=video"));
         host.stop(None, "test-done").await;
     }
 

@@ -12,6 +12,7 @@ export default {
   cases: {
     'group-quote': { about: 'Quote a consecutive reply and redirect it to another member' },
     'group-quote-topic': { about: 'Quote a consecutive reply in topic mode' },
+    'group-quote-selected-text': { about: 'Selected topic text goes into the topic composer and is sent as a topic reply' },
     'group-actions': { about: 'Bare topic rows keep message menus reachable for every author' },
     'group-member-mention': { about: 'Left-click avatar/name directly mentions; right-click opens member menu without hover card' },
     group: { about: 'Group topic with a long source message and working follow switch, with and without wallpaper' },
@@ -49,6 +50,25 @@ export default {
       return;
     }
     const panel = page.locator('aside');
+    if (ui.case === 'group-quote-selected-text') {
+      const text = panel.locator('[data-bot-group-message-id="second"]').getByText('手机版也已准备好，周五开放试用。');
+      const box = await text.boundingBox();
+      await page.mouse.move(box.x + 1, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 12 });
+      await page.mouse.up();
+      await page.getByRole('button', { name: await ui.t('chat.quote.addToChat'), exact: true }).click();
+      const chip = panel.getByTestId('bot-group-selection-quote-chip');
+      await chip.waitFor();
+      await panel.locator('textarea').fill('那就周五');
+      await ui.capture('topic-fragment');
+      await panel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true }).click();
+      await chip.waitFor({ state: 'detached' });
+      const [sent] = await page.evaluate(() => window.__threadSends);
+      assert.equal(sent.rootId, 'root');
+      assert.equal(sent.text.replaceAll('\uFEFF', ''), '> Aster: 手机版也已准备好，周五开放试用。\n\n那就周五');
+      return;
+    }
     if (ui.case.startsWith('group-quote')) {
       const quote = async id => {
         const row = panel.locator(`[data-bot-group-message-id="${id}"]`);

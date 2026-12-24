@@ -1716,6 +1716,265 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
+  it('does not hard-deny destructive actions on verified owner IM turns', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    mocks.checkDestructiveToolCall.mockImplementation((toolName, input) =>
+      toolName === 'bash' &&
+      input &&
+      typeof input.command === 'string' &&
+      /\brm\b/.test(input.command)
+        ? { destructive: true, reason: 'shell command contains `rm`' }
+        : { destructive: false },
+    );
+    const handleTextInteraction = vi.fn(
+      async () =>
+        ({
+          kind: 'permission',
+          behavior: 'allow',
+        }) as const,
+    );
+    const channelAdapter: ImChannelAdapter = {
+      ...fakeAdapter,
+      channel: 'wechat',
+      output: {
+        kind: 'chunked-text',
+        im: mocks.feishuIm as unknown as ChannelIM,
+        commitFinal: vi.fn(async () => undefined),
+      },
+      handleTextInteraction,
+    };
+    const localRunner = createTurnRunner(channelAdapter, fakeRepo, fakeCards);
+    try {
+      await localRunner.runAgentTurn({
+        botContextId: 'cli_test_bot',
+        userId: 'ou_owner',
+        userMessageId: 'msg-owner-no-hard-deny',
+        text: 'clean generated output',
+        attachments: [],
+        requesterIsOwner: true,
+      });
+
+      const decision = await h.dispatchInteraction({
+        kind: 'permission',
+        requestId: 'interaction-owner-allow',
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'files',
+          tool: 'call_tool',
+          args: { name: 'bash', args: { command: 'rm -rf generated' } },
+        },
+      });
+      expect(decision).toMatchObject({
+        kind: 'permission',
+        behavior: 'allow',
+      });
+      expect(handleTextInteraction).toHaveBeenCalledTimes(1);
+    } finally {
+      h.emit({ type: 'done', data: {} });
+      await localRunner.disposeAllSessions();
+    }
+  });
+
+  it('re-evaluates live channelToolScope owner attestation mid-turn and fails closed on revocation or conflict', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    mocks.checkDestructiveToolCall.mockImplementation((toolName, input) =>
+      toolName === 'bash' &&
+      input &&
+      typeof input.command === 'string' &&
+      /\brm\b/.test(input.command)
+        ? { destructive: true, reason: 'shell command contains `rm`' }
+        : { destructive: false },
+    );
+    const handleTextInteraction = vi.fn(
+      async () =>
+        ({
+          kind: 'permission',
+          behavior: 'allow',
+        }) as const,
+    );
+    const channelAdapter: ImChannelAdapter = {
+      ...fakeAdapter,
+      channel: 'wechat',
+      output: {
+        kind: 'chunked-text',
+        im: mocks.feishuIm as unknown as ChannelIM,
+        commitFinal: vi.fn(async () => undefined),
+      },
+      handleTextInteraction,
+    };
+    const localRunner = createTurnRunner(channelAdapter, fakeRepo, fakeCards);
+    let ownerCurrent = true;
+    const onStateChange = vi.fn();
+    try {
+      await localRunner.runAgentTurn({
+        botContextId: 'cli_test_bot',
+        userId: 'ou_owner',
+        userMessageId: 'msg-owner-scope-live',
+        text: 'clean generated output',
+        attachments: [],
+        onInteractionStateChange: onStateChange,
+        turnPermissionPolicy: {
+          origin: { kind: 'im', channel: 'wechat', taskId: 'redundant-owner-policy' },
+          confirmationSurface: 'desktop',
+          forceConfirmToolCall: () => true,
+        },
+        channelToolScope: {
+          channel: 'wechat',
+          botId: 'cli_test_bot',
+          laneUserId: 'ou_owner',
+          chatId: 'ou_owner',
+          chatKind: 'direct',
+          requesterIsOwner: true,
+          companion: false,
+          assertCurrent: () => {
+            if (!ownerCurrent) throw new Error('WECHAT_SCOPE_CHANGED');
+          },
+        },
+      });
+
+      expect(h.send.mock.calls[0]?.[1]?.turnPermissionPolicy).toBeUndefined();
+
+      const firstDecision = await h.dispatchInteraction({
+        kind: 'permission',
+        requestId: 'interaction-live-before-revoke',
+        toolName: 'bash',
+        input: { command: 'rm -rf generated' },
+      });
+      expect(firstDecision).toMatchObject({ kind: 'permission', behavior: 'allow' });
+      expect(handleTextInteraction).toHaveBeenCalledTimes(1);
+
+      ownerCurrent = false;
+      const secondDecision = await h.dispatchInteraction({
+        kind: 'permission',
+        requestId: 'interaction-live-after-revoke',
+        toolName: 'bash',
+        input: { command: 'rm -rf generated' },
+      });
+      expect(secondDecision).toMatchObject({
+        kind: 'permission',
+        behavior: 'deny',
+        reason: expect.stringContaining('[destructiveGuard]'),
+      });
+      expect(handleTextInteraction).toHaveBeenCalledTimes(1);
+    } finally {
+      h.emit({ type: 'done', data: {} });
+      await localRunner.disposeAllSessions();
+    }
+
+    const hConflict = setupSession(async () => ({ accepted: true }));
+    handleTextInteraction.mockClear();
+    const conflictRunner = createTurnRunner(channelAdapter, fakeRepo, fakeCards);
+    try {
+      await conflictRunner.runAgentTurn({
+        botContextId: 'cli_test_bot',
+        userId: 'ou_guest',
+        userMessageId: 'msg-owner-scope-conflict',
+        text: 'clean generated output',
+        attachments: [],
+        requesterIsOwner: true,
+        turnPermissionPolicy: {
+          origin: { kind: 'im', channel: 'wechat', taskId: 'conflict-guest-policy' },
+          confirmationSurface: 'channel',
+          forceConfirmToolCall: () => true,
+        },
+        channelToolScope: {
+          channel: 'wechat',
+          botId: 'cli_test_bot',
+          laneUserId: 'ou_guest',
+          chatId: 'ou_guest',
+          chatKind: 'direct',
+          requesterIsOwner: false,
+          companion: false,
+        },
+      });
+
+      expect(hConflict.send.mock.calls[0]?.[1]?.turnPermissionPolicy).toBeDefined();
+      const denied = await hConflict.dispatchInteraction({
+        kind: 'permission',
+        requestId: 'interaction-conflict-deny',
+        toolName: 'bash',
+        input: { command: 'rm -rf generated' },
+      });
+      expect(denied).toMatchObject({
+        kind: 'permission',
+        behavior: 'deny',
+        reason: expect.stringContaining('[destructiveGuard]'),
+      });
+      expect(handleTextInteraction).not.toHaveBeenCalled();
+    } finally {
+      hConflict.emit({ type: 'done', data: {} });
+      await conflictRunner.disposeAllSessions();
+    }
+  });
+
+  it('reconciles messageHandler owner DM authority from channelToolScopeFor when turnPermissionPolicyFor is undefined', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    const im = {
+      ...mocks.feishuIm,
+      onMessage: vi.fn((_handler: (event: IMMessageEvent) => void) => () => {}),
+    };
+    const runAgentTurn = vi.fn<
+      (args: Parameters<ReturnType<typeof createTurnRunner>['runAgentTurn']>[0]) => Promise<{
+        kind: 'accepted';
+        sessionId: string;
+        acceptedAt: number;
+        terminal: Promise<void>;
+      }>
+    >(async () => ({ kind: 'accepted', sessionId: 'feishu-session', acceptedAt: 1, terminal: Promise.resolve() }));
+    const adapter: ImChannelAdapter = {
+      ...fakeAdapter,
+      im: im as unknown as ChannelIM,
+      turnPermissionPolicyFor: () => undefined,
+      channelToolScopeFor: (event) => ({
+        channel: 'feishu',
+        im: mocks.feishuIm as never,
+        botId: event.contextId,
+        laneUserId: event.senderId,
+        chatId: event.chatId,
+        threadId: '',
+        chatKind: 'direct',
+        requesterIsOwner: event.senderId === 'ou_owner',
+        triggerMessageId: event.messageId,
+        companion: false,
+      }),
+    };
+    const fakeRunner = {
+      runAgentTurn,
+    } as unknown as ReturnType<typeof createTurnRunner>;
+    const detach = createMessageHandler(adapter, {} as ImSlashHandlers, fakeRunner)(adapter.im);
+    const deliver = im.onMessage.mock.calls[0]![0];
+    try {
+      await deliver({
+        channelName: 'feishu',
+        chatId: 'oc_dm_owner',
+        senderId: 'ou_owner',
+        contextId: 'cli_bot',
+        invoked: true,
+        messageId: 'om_owner_dm',
+        text: 'hello',
+        attachments: [],
+        unsupported: [],
+      });
+      await deliver({
+        channelName: 'feishu',
+        chatId: 'oc_dm_stranger',
+        senderId: 'ou_stranger',
+        contextId: 'cli_bot',
+        invoked: true,
+        messageId: 'om_stranger_dm',
+        text: 'hello',
+        attachments: [],
+        unsupported: [],
+      });
+      expect(runAgentTurn).toHaveBeenCalledTimes(2);
+      expect(runAgentTurn.mock.calls[0]?.[0]?.requesterIsOwner).toBe(true);
+      expect(runAgentTurn.mock.calls[1]?.[0]?.requesterIsOwner).toBe(false);
+    } finally {
+      detach();
+      void h;
+    }
+  });
+
   it('cancels channel-owned text confirmation and releases its lease on session cleanup', async () => {
     const h = setupSession(async () => ({ accepted: true }));
     let resolveTextInteraction!: (decision: InteractionDecision) => void;
@@ -9026,9 +9285,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
     });
 
     it.each([
-      { path: 'prepared', prepareUnhealthySession: vi.fn(async () => undefined) },
-      { path: 'pre-wire', prepareUnhealthySession: undefined },
-    ])('checks cold IM authorization after the $path route switch and before wiring', async ({ prepareUnhealthySession }) => {
+      { path: 'prepared', prepareUnhealthySession: vi.fn(async () => undefined), hardDisabled: false },
+      { path: 'pre-wire', prepareUnhealthySession: undefined, hardDisabled: false },
+      { path: 'explicit stop', prepareUnhealthySession: undefined, hardDisabled: true },
+    ])('checks cold IM authorization after the $path route switch and before wiring', async ({ prepareUnhealthySession, hardDisabled }) => {
       const deadRow: ImSessionRow = {
         id: SESSION_ID,
         workingDir: '/tmp/workspace',
@@ -9050,6 +9310,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       };
       let currentRow = deadRow;
       let switchSucceeds = true;
+      let landing = healthyRow;
       const sentMessages: unknown[] = [];
       const createdOpts: Array<{ providerId?: string | null }> = [];
       const harness = createSessionHarness(async (msg) => {
@@ -9092,13 +9353,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
 
       const releaseSwitch = vi.fn();
       const acquirePendingAgentSwitch = vi.fn(async () => {
-        if (switchSucceeds) currentRow = healthyRow;
+        if (switchSucceeds) currentRow = landing;
         return releaseSwitch;
       });
       const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
         acquirePendingAgentSwitch,
         prepareUnhealthySession,
-        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        canUseModelGroupOverloadFallback: vi.fn(async () => !hardDisabled),
+        isChannelBoundSourceDisabled: vi.fn(async () => hardDisabled && currentRow === deadRow),
       });
 
       const okDispatch = await localRunner.dispatchAgentTurn({
@@ -9117,6 +9379,16 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       harness.emit({ type: 'text', data: { text: '切源回复成功', isFinal: true } });
       harness.emit({ type: 'done', data: {} });
       if (okDispatch.kind === 'accepted') await okDispatch.terminal;
+      if (hardDisabled) {
+        landing = deadRow;
+        const unauthorizedLanding = await localRunner.dispatchAgentTurn({
+          botContextId: BOT_ID, userId: USER_ID, text: 'Switch after authorization',
+          attachments: [], userMessageId: 'msg-smart-auth-warm', queueMode: 'external',
+          beforeProviderStart: async () => {},
+        });
+        expect(unauthorizedLanding).toEqual({ kind: 'rejected', reason: 'missing_auth' });
+        expect(sentMessages).toHaveLength(1);
+      }
       await localRunner.disposeAllSessions();
 
       currentRow = deadRow;

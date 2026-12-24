@@ -1,6 +1,8 @@
 import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
+import { DeviceLinkError, providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/cindy-scheduler-test' } }));
 vi.mock('electron-store', () => ({ default: class {
@@ -200,6 +202,7 @@ interface RunnerHarness {
   logger: Logger;
   createSession: ReturnType<typeof vi.fn>;
   closeSession: ReturnType<typeof vi.fn>;
+  notifier: Notifier;
 }
 
 const schedulerImageGenerationRoutes: readonly CodexCustomProviderRoute[] = [
@@ -280,6 +283,8 @@ function createRunnerHarness(
     commitBoundModelGroupDecision?: ConstructorParameters<typeof MakerScheduleRunner>[0]['commitBoundModelGroupDecision'];
     recoverBoundModelGroup?: ConstructorParameters<typeof MakerScheduleRunner>[0]['recoverBoundModelGroup'];
     schedulerQueue?: ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue'];
+    resolvePluginSkillProjection?: ConstructorParameters<typeof MakerScheduleRunner>[0]['resolvePluginSkillProjection'];
+    hookEnv?: ConstructorParameters<typeof MakerScheduleRunner>[0]['hookEnv'];
   } = {},
 ): RunnerHarness {
   const createSession = vi.fn(async () => h.session);
@@ -325,8 +330,10 @@ function createRunnerHarness(
     ...(opts.commitBoundModelGroupDecision ? { commitBoundModelGroupDecision: opts.commitBoundModelGroupDecision } : {}),
     ...(opts.recoverBoundModelGroup ? { recoverBoundModelGroup: opts.recoverBoundModelGroup } : {}),
     ...(opts.schedulerQueue ? { schedulerQueue: opts.schedulerQueue } : {}),
+    resolvePluginSkillProjection: opts.resolvePluginSkillProjection,
+    hookEnv: opts.hookEnv,
   });
-  return { runner, logger, createSession, closeSession };
+  return { runner, logger, createSession, closeSession, notifier };
 }
 
 async function fireToCompletion(
@@ -1240,6 +1247,60 @@ describe('MakerScheduleRunner model selection', () => {
       ];
       for (const [target, nextKind, nextDevice] of refusedCases) {
         expect(() => assertScheduledHarnessSupported(target, nextKind, nextDevice)).toThrow();
+      }
+    });
+
+    it.each([
+      ['admission', new DeviceLinkError('BACKPRESSURE', 'remote invoke expired before dispatch'), true],
+      ['socket write', new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 10000ms'), true],
+      ['offline', new DeviceLinkError('DEVICE_OFFLINE', 'DEVICE_OFFLINE'), false],
+      ['written', new DeviceLinkError('INVOKE_TIMEOUT', 'no invoke-result within 30000ms after first socket write'), false],
+      ['unrelated busy', new DeviceLinkError('BACKPRESSURE', 'request limit'), false],
+      ['same text', new Error('remote invoke expired before dispatch'), false],
+      ['uninstalled gate', new DeviceLinkError('BACKPRESSURE', 'remote invoke expired before dispatch'), false],
+    ] as const)('only offers a quiet notification before dispatch for %s', async (scenario, error, eligible) => {
+      const h = createSessionHarness();
+      const fixture = await mkdtemp(path.join(tmpdir(), 'cindy-pr-dispatch-'));
+      try {
+        const skillsRoot = path.join(fixture, 'owners', 'test-owner', 'ghost-install-state', 'agent-skills', 'skills');
+        const scripts = scenario === 'uninstalled gate' ? fixture
+          : path.join(skillsRoot, '_root__cindy-github--pr', 'scripts');
+        await mkdir(scripts, { recursive: true });
+        const script = path.join(scripts, 'pr-heartbeat-gate.mjs');
+        await writeFile(script, "console.log('CINDY_PRECHECK_OK');");
+        mocks.getSessionRowSnapshot.mockResolvedValue({
+          status: 'active', source: 'desktop', agentKind: 'acp',
+          providerId: ENGINE, userSendAt: null, agentDeviceId: 'remote-test-device', remoteHostId: null,
+        });
+        const recover = vi.fn(async () => false);
+        const quiet = vi.fn(async () => {
+          expect(recover).toHaveBeenCalledTimes(1);
+          return true;
+        });
+        const harness = createRunnerHarness(h, { agentKind: 'acp', model: 'default', workDir: fixture }, {
+          admitPluginEngine: async () => { throw error; },
+          schedulerQueue: {
+            getLastUserActionAt: () => 0,
+            isSessionBusy: () => false,
+            hasQueuedPrompt: () => false,
+            enqueuePrompt: vi.fn(),
+            isPromptTracked: () => false,
+            removeQueuedPrompt: vi.fn(),
+          } as never,
+          recoverBoundModelGroup: recover,
+          resolvePluginSkillProjection: () => ({ skillsRoot, resolveStoragePart: () => '_root__cindy-github' }),
+          hookEnv: () => ({ ...process.env, NODE_OPTIONS: undefined, PR_SNAPSHOT_SCRIPT: undefined, CINDY_PR_STATE_DIR: undefined }),
+        });
+        const fire = harness.runner.fire(baseSchedule({
+          targetSessionId: h.session.id, modelGroup: 'route-group', workingDir: fixture,
+          preRunHook: { command: `node "${script}" https://github.com/o/r/pull/1` },
+        }), { ...createFireContext(), tryQuietPrGateDispatchFailure: quiet });
+        await expect(fire).rejects.toThrow(`schedule route unavailable: ${error.message}`);
+        expect(quiet).toHaveBeenCalledTimes(eligible ? 1 : 0);
+        expect(harness.notifier.notify).toHaveBeenCalledTimes(eligible ? 0 : 1);
+        expect(h.send).not.toHaveBeenCalled();
+      } finally {
+        await rm(fixture, { recursive: true, force: true });
       }
     });
 

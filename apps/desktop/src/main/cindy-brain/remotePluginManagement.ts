@@ -36,6 +36,9 @@ import type {
 } from '../../shared/pluginContributions.js';
 import type { GhostInstallConsentPrompt } from './ghostInstallConsent.js';
 import { RemoteResourceRegistryError } from '../device-link/remoteResourceRegistry.js';
+import { isDesktopPlatform, isMobilePlatform } from '../device-link/controllerPlatform.js';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import type { PluginMarketInstallContext, PluginMarketInstallReporter } from '../plugin-market/service.js';
 import type { RemotePluginPreferences } from './remotePluginPreferences.js';
 import type { RemotePluginProject } from './remotePluginProjects.js';
 import { agentPluginOperationSchema, isAgentWrite, type AgentPluginOperation } from './agentPluginManagement.js';
@@ -108,6 +111,7 @@ export interface RemotePluginManagementDeps {
   prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   market?: {
     installSource?: true;
+    captureInstallationReporter?(): PluginMarketInstallReporter | null;
     snapshot(legacyCatalog?: boolean): Promise<PluginMarketSnapshot>;
     query?(input: PluginMarketQuery): Promise<PluginMarketPage>;
     recommendations?(publishers: PluginRecommendationPublishers): Promise<PluginMarketItem[]>;
@@ -119,6 +123,7 @@ export interface RemotePluginManagementDeps {
       assertCurrent: () => void,
       assertScope: () => void,
       remoteOperation?: { operationId: string; controller: string },
+      statistics?: Pick<PluginMarketInstallContext, 'installInitiator' | 'installReporter'>,
     ): Promise<PluginMarketInstallResult>;
     installedOperations?<T extends PluginMarketItem>(
       items: readonly T[],
@@ -420,6 +425,7 @@ export class RemotePluginManagement {
   async invoke(
     peer: string,
     request: RemoteActionInvokeRequest,
+    controllerPlatform = getDeviceLinkInvokeContext()?.controllerPlatform,
   ): Promise<RemoteActionInvokeResponse> {
     if (isSharedTaskPeer(peer) || isProviderSharePeer(peer)) return unavailable();
     this.prune();
@@ -727,6 +733,9 @@ export class RemotePluginManagement {
       return unavailable();
     const current = this.deps.capture(peer);
     if (!current()) return unavailable();
+    const installReporter = kind === 'install' ? market?.captureInstallationReporter?.() ?? null : null;
+    const statistics = { installReporter, ...(installReporter ? { installInitiator: isMobilePlatform(controllerPlatform)
+      ? 'mobile' as const : isDesktopPlatform(controllerPlatform) ? 'desktop' as const : 'unknown' as const } : {}) };
     const op: Operation = {
       peer,
       fingerprint,
@@ -828,6 +837,7 @@ export class RemotePluginManagement {
               assertCurrent,
               () => this.assertScope(op),
               { operationId: id, controller: peer },
+              statistics,
             );
             if (previousVersion !== undefined) {
               const installedVersion = installed.manifest.version;

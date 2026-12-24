@@ -36,9 +36,11 @@ import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from 
 import { TaskDrawerPresentationProvider } from '@/session/TaskDrawerPresentation';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { NewSessionLayout } from '@/session/NewSessionLayout';
-const native = vi.hoisted(() => ({ uiQueue: null as null | (() => void)[], segments: ['sessions', '[sessionId]'], platform: 'ios', isPad: false, presentationEnabled: false, window: { width: 669, height: 951 }, home: null as MobileHomeProps | null, widths: [] as number[], mounts: 0, unmounts: 0, instances: 0, modalMounts: 0, modalUnmounts: 0, modalVisible: null as boolean | null, modalOnShow: null as (() => void) | null, modalOnDismiss: null as (() => void) | null, residentAvailable: true, sharedAvailable: true, handoffAvailable: false, dock: null as (() => void) | null, activeEffects: 0, reduceMotion: true,
+import { useHomePopupState } from '@/session/homePopupState';
+import { collectGarbage, treesThatReplaceAClosedPage } from './fixtures/collectGarbage';
+const native = vi.hoisted(() => ({ popup: null as null | readonly [string | null, (value: string | null) => void], uiQueue: null as null | (() => void)[], segments: ['sessions', '[sessionId]'], platform: 'ios', isPad: false, presentationEnabled: false, window: { width: 669, height: 951 }, home: null as MobileHomeProps | null, widths: [] as number[], mounts: 0, unmounts: 0, instances: 0, modalMounts: 0, modalUnmounts: 0, modalVisible: null as boolean | null, modalOnShow: null as (() => void) | null, modalOnDismiss: null as (() => void) | null, residentAvailable: true, sharedAvailable: true, handoffAvailable: false, dock: null as (() => void) | null, activeEffects: 0, reduceMotion: true,
   attachedGestures: new Set<unknown>(), routeFocused: true, routeListeners: {} as Record<string, Set<() => void>>,
-  timings: [] as { to: number; config: { duration: number }; done?: (finished: boolean) => void }[], values: [] as { value: any }[], divider: null as any, pans: {} as Record<string, Record<string, (...args: any[]) => void>>, gesture: {} as Record<string, (event?: any) => void>, cancel: vi.fn() }));
+  timings: [] as { to: number; config: { duration: number }; done?: (finished: boolean) => void }[], values: [] as { value: any }[], divider: null as any, pans: {} as Record<string, Record<string, (...args: any[]) => void>>, gesture: {} as Record<string, (event?: any) => void>, cancel: vi.fn(), keptByNative: [] as unknown[] }));
 vi.mock('@/session/HomeSurface', async () => {
   const { useCallback, useContext, useEffect, useState, useSyncExternalStore } = await import('react');
   const { NavigationContext } = await import('expo-router/react-navigation');
@@ -54,6 +56,7 @@ vi.mock('@/session/HomeSurface', async () => {
     useEffect(() => { if (!focused) return; native.activeEffects++; return () => { native.activeEffects--; }; }, [focused]);
     useState(() => ++native.instances);
     native.home = props; native.widths.push(props.width!);
+    native.popup = useHomePopupState<string | null>(null);
     useEffect(() => { native.mounts++; return () => { native.unmounts++; }; }, []);
     const list = <><input data-testid="home.retainedSearch" defaultValue="" />
       <button onClick={() => props.onSelectSession?.({ session: { id: 's9' } } as Parameters<NonNullable<MobileHomeProps['onSelectSession']>>[0])}>Task nine</button></>;
@@ -180,7 +183,7 @@ vi.mock("react-native-reanimated", async () => {
     useAnimatedReaction: () => undefined,
     Easing: { bezier: () => undefined },
     cancelAnimation: native.cancel,
-    runOnJS: (fn: unknown) => fn,
+    runOnJS: (fn: unknown) => { native.keptByNative.push(fn); return fn; },
     runOnUI: (fn: () => void) => () => {
       if (native.uiQueue) native.uiQueue.push(fn);
       else fn();
@@ -337,6 +340,119 @@ describe('shared Home drawer host', () => {
       expect(content()?.getAttribute('data-accessibility-importance')).toBe('auto');
     }
     expect(native.mounts).toBe(1);
+  });
+  it.each([
+    { platform: 'ios', shared: true },
+    { platform: 'ios', shared: false },
+    { platform: 'android', shared: false },
+  ])('closes popups with the floating drawer and ignores late opens on $platform (shared=$shared)', async ({ platform, shared }) => {
+    native.platform = platform;
+    native.residentAvailable = native.sharedAvailable = platform === 'ios';
+    native.presentationEnabled = shared;
+    const render = (open: boolean) => {
+      const drawer = <SessionListDrawer {...props} open={open} aboveSystemBar={platform === 'ios'} retainedHeight={900} />;
+      return root.render(<ResidentHomeListProvider>
+        {shared ? <SharedTaskListProvider>{drawer}</SharedTaskListProvider> : drawer}
+      </ResidentHomeListProvider>);
+    };
+    const show = async () => {
+      await act(async () => render(true));
+      await act(async () => native.modalOnShow?.());
+    };
+    await show();
+    await act(async () => native.popup![1]('rename'));
+    expect(native.popup![0]).toBe('rename');
+    await act(async () => { render(false); });
+    if (platform === 'ios') {
+      expect(native.popup![0]).toBeNull();
+      await act(async () => native.popup![1]('late rename'));
+      expect(native.popup![0]).toBeNull();
+      await act(async () => native.modalOnDismiss?.());
+    }
+    await show();
+    expect(native.popup![0]).toBeNull();
+    await act(async () => native.popup![1]('next rename'));
+    expect(native.popup![0]).toBe('next rename');
+  });
+  it.each([false, true])('keeps popups usable while the iOS drawer is presenting and after a reopen (shared=%s)', async shared => {
+    native.residentAvailable = native.sharedAvailable = true;
+    native.presentationEnabled = shared;
+    const render = (open: boolean) => {
+      const drawer = <SessionListDrawer {...props} open={open} aboveSystemBar retainedHeight={900} />;
+      return root.render(<ResidentHomeListProvider>
+        {shared ? <SharedTaskListProvider>{drawer}</SharedTaskListProvider> : drawer}
+      </ResidentHomeListProvider>);
+    };
+    await act(async () => render(true));
+    if (!shared) {
+      await act(async () => native.popup![1]('early'));
+      expect(native.popup![0]).toBe('early');
+    }
+    await act(async () => native.modalOnShow?.());
+    await act(async () => native.popup![1]('shown'));
+    expect(native.popup![0]).toBe('shown');
+    await act(async () => render(false));
+    await act(async () => native.modalOnDismiss?.());
+    expect(native.popup![0]).toBeNull();
+    await act(async () => render(true));
+    if (!shared) {
+      await act(async () => native.popup![1]('early again'));
+      expect(native.popup![0]).toBe('early again');
+    } else {
+      await act(async () => native.popup![1]('too early'));
+      expect(native.popup![0]).toBeNull();
+    }
+    await act(async () => native.modalOnShow?.());
+    await act(async () => native.popup![1]('shown again'));
+    expect(native.popup![0]).toBe('shown again');
+  });
+  it.each([false, true])('drops a late popup after a first open is cancelled before it finishes presenting (shared=%s)', async shared => {
+    native.residentAvailable = native.sharedAvailable = true;
+    native.presentationEnabled = shared;
+    const render = (open: boolean) => {
+      const drawer = <SessionListDrawer {...props} open={open} aboveSystemBar retainedHeight={900} />;
+      return root.render(<ResidentHomeListProvider>
+        {shared ? <SharedTaskListProvider>{drawer}</SharedTaskListProvider> : drawer}
+      </ResidentHomeListProvider>);
+    };
+    await act(async () => render(true));
+    await act(async () => render(false));
+    await act(async () => native.modalOnDismiss?.());
+    await act(async () => native.popup![1]('late'));
+    expect(native.popup![0]).toBeNull();
+  });
+  it('drops a popup requested in the same frame that closes the drawer', async () => {
+    native.reduceMotion = false;
+    const render = (open: boolean) => root.render(<ResidentHomeListProvider>
+      <SessionListDrawer {...props} open={open} aboveSystemBar retainedHeight={900} />
+    </ResidentHomeListProvider>);
+    await act(async () => render(true));
+    await act(async () => native.modalOnShow?.());
+    await act(async () => { native.popup![1]('rename'); render(false); });
+    expect(container.querySelector('[data-testid="native.modal"]')).not.toBeNull();
+    expect(native.popup![0]).toBeNull();
+  });
+  it('keeps a sidebar popup across rotation until the floating drawer is used', async () => {
+    const render = (persistent: boolean, open = persistent) => root.render(<ResidentHomeListProvider>
+      <SessionListDrawer {...props} persistent={persistent} open={open} aboveSystemBar={!persistent} retainedHeight={900} />
+    </ResidentHomeListProvider>);
+    await act(async () => render(true));
+    await act(async () => native.popup![1]('draft'));
+    await act(async () => render(false));
+    expect(native.popup![0]).toBe('draft');
+    await act(async () => render(true));
+    expect(native.popup![0]).toBe('draft');
+    await act(async () => render(false));
+    await act(async () => render(false, true));
+    await act(async () => native.modalOnShow?.());
+    expect(native.popup![0]).toBe('draft');
+    await act(async () => render(true));
+    await act(async () => native.modalOnDismiss?.());
+    expect(native.popup![0]).toBe('draft');
+    await act(async () => render(false, true));
+    await act(async () => native.modalOnShow?.());
+    await act(async () => render(false));
+    expect(native.popup![0]).toBeNull();
   });
   it('keeps the same native sidebar and its search when opening a task from the new task pane', async () => {
     native.window = { width: 951, height: 669 };
@@ -968,6 +1084,30 @@ describe('shared Home drawer host', () => {
     scrim.update!({ translationX: -150 });
     scrim.end!({ translationX: -150, velocityX: 0 });
     expect(props.onClose).toHaveBeenCalledOnce();
+  });
+  it('leaves nothing of a closed task page behind in the callbacks native code still keeps', async () => {
+    const usePage = async () => {
+      const page = { events: [] as string[] };
+      const resize = { bounds: { min: 300, max: 529 }, onResize: () => undefined,
+        home: { width: 669, open: () => { page.events.push('home'); } } };
+      await act(async () => root.render(<SessionListDrawer {...props} resize={resize} onClose={() => { page.events.push('close'); }} />));
+      const scrim = native.pans.scrim!;
+      scrim.start!({ absoluteX: 600, translationX: 0 });
+      scrim.update!({ translationX: -150 });
+      scrim.end!({ translationX: -150, velocityX: 0 });
+      scrim.start!({ absoluteX: 400, translationX: 0 });
+      await act(async () => scrim.update!({ translationX: 100 }));
+      expect(page.events).toEqual(['close', 'home']);
+      return new WeakRef(page);
+    };
+    native.keptByNative = [];
+    const page = await usePage();
+    for (const tree of treesThatReplaceAClosedPage) await act(async () => root.render(tree));
+    native.values = []; native.timings = []; native.gesture = {}; native.pans = {}; native.divider = null; native.home = null; native.popup = null;
+    native.modalOnShow = null; native.modalOnDismiss = null; native.dock = null; native.attachedGestures = new Set();
+    await collectGarbage();
+    expect(native.keptByNative.length).toBeGreaterThan(0);
+    expect(page.deref()).toBeUndefined();
   });
   it('keeps a selected-task exit visible until the slide finishes, then releases navigation once', async () => {
     native.reduceMotion = false;

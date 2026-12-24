@@ -211,6 +211,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let audio: Awaited<ReturnType<typeof nativeAudioStream>> | null = null;
   let recoverCapture: ((reset?: boolean) => void) | null = null;
   let restoreDisplayCapture: (() => void) | null = null;
+  let swapDisplayTrack: ((sourceId: string) => Promise<boolean>) | null = null;
   let displayRestore: { sourceId?: string } | undefined;
   let captureResetPending = false;
   let resetAudio: ((resume: boolean) => void) | null = null;
@@ -237,6 +238,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let cancelDeferredMove: (() => void) | undefined;
   let interactiveBoostTimer: ReturnType<typeof setTimeout> | undefined;
   let applyEncoder: (() => Promise<boolean>) | null = null;
+  let boostForDisplaySwitch: (() => void) | null = null;
   const clearInteractiveBoost = (resetInput = true) => {
     if (resetInput) {
       primaryDown = false;
@@ -286,6 +288,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     macPressure = undefined;
     cancelDeferredMove = undefined;
     applyEncoder = null;
+    boostForDisplaySwitch = null;
     exchanging = false;
     clearTimeout(firstFrameTimer);
     clearTimeout(disconnectedTimer);
@@ -318,6 +321,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     audio = null;
     recoverCapture = null;
     restoreDisplayCapture = null;
+    swapDisplayTrack = null;
     displayRestore = undefined;
     captureResetPending = false;
     resetAudio = null;
@@ -432,11 +436,42 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       return;
     }
     if (command.op === 'display-hold') {
-      if (command.lease === activeLease) native?.hold();
+      if (command.lease === activeLease) {
+        native?.hold();
+        gpu?.hold();
+      }
       return;
     }
     if (command.op === 'display-swap') {
-      const kept = command.lease === activeLease && native?.resume() === true;
+      if (command.lease !== activeLease) {
+        void api.reply(command.id, false).catch(() => {});
+        return;
+      }
+      if (command.gpuCapture && gpu) {
+        const current = generation;
+        const owner = gpu;
+        void owner
+          .resume(120)
+          .then((kept) => {
+            if (current !== generation || owner !== gpu) return false;
+            if (kept) {
+              owner.refresh();
+              if (boostForDisplaySwitch) boostForDisplaySwitch();
+              else void applyEncoder?.();
+            }
+            return kept;
+          })
+          .catch(() => false)
+          .then((kept) => api.reply(command.id, kept).catch(() => {}));
+        return;
+      }
+      if (!native && command.sourceId && swapDisplayTrack) {
+        void swapDisplayTrack(command.sourceId)
+          .catch(() => false)
+          .then((kept) => api.reply(command.id, kept).catch(() => {}));
+        return;
+      }
+      const kept = native?.resume() === true;
       void api.reply(command.id, kept).catch(() => {});
       return;
     }
@@ -545,20 +580,24 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           if (current === generation) void applyEncoder?.();
         };
         const captureFps = Math.max(60, fps);
-        const capture = () =>
+        const capture = (withAudio = command.settings?.audio === true && !command.nativeAudio) =>
           navigator.mediaDevices.getDisplayMedia({
-            audio: command.settings?.audio === true && !command.nativeAudio,
+            audio: withAudio,
             video: {
               frameRate: { ideal: captureFps, max: captureFps },
             },
           });
         let currentSourceId = command.sourceId;
-        const boundedCapture = async (sourceId = currentSourceId, audioOnly = false) => {
+        const boundedCapture = async (
+          sourceId = currentSourceId,
+          audioOnly = false,
+          withAudio = command.settings?.audio === true && !command.nativeAudio,
+        ) => {
           if (!sourceId && !(audioOnly && command.gpuCapture && command.settings?.audio)) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
           let abandoned = false;
           let timeout: ReturnType<typeof setTimeout> | undefined;
           try {
-            const request = capture().then((value) => {
+            const request = capture(withAudio).then((value) => {
               if (abandoned || current !== generation) {
                 value.getTracks().forEach((track) => track.stop());
                 throw new Error('DESKTOP_VIDEO_STOPPED');
@@ -1177,6 +1216,44 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             }
           })();
         };
+        swapDisplayTrack = async (nextSourceId: string) => {
+          if (current !== generation || restoringDisplay || recovering || native || gpu) return false;
+          restoringDisplay = true;
+          let replacement: MediaStream | undefined;
+          try {
+            replacement = await boundedCapture(nextSourceId, false, false);
+            if (current !== generation || native || gpu) return false;
+            const video = replacement.getVideoTracks()[0];
+            const videoSender = rtc.getSenders().find((item) => item.track?.kind === 'video');
+            if (!video || !videoSender) return false;
+            video.contentHint = profile.contentHint;
+            await videoSender.replaceTrack(video);
+            if (current !== generation) return false;
+            currentSourceId = nextSourceId;
+            captured.getVideoTracks().forEach((track) => {
+              track.onended = null;
+              track.onmute = null;
+              captured.removeTrack?.(track);
+              track.stop();
+            });
+            captured.addTrack?.(video);
+            video.onended = () => recoverCapture?.();
+            video.onmute = () => recoverCapture?.();
+            moving = true;
+            if (viewerHidden) void applyViewerHidden();
+            void applyEncoder?.();
+            return true;
+          } catch {
+            return false;
+          } finally {
+            releaseUnused(replacement);
+            if (current === generation) {
+              restoringDisplay = false;
+              if (displayRestore) restoreDisplayCapture?.();
+              else if (captureResetPending) recoverCapture?.();
+            }
+          }
+        };
         if (!gpu)
           captured.getVideoTracks().forEach((track) => {
             track.onended = () => recoverCapture?.();
@@ -1312,6 +1389,21 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             clearInteractiveBoost(false);
             if (active) void tune();
           }, DESKTOP_INTERACTIVE_BOOST_MS);
+        };
+        boostForDisplaySwitch = () => {
+          if (current !== generation) return;
+          pressure?.release();
+          if (command.settings && !native && !background && !viewerHidden) {
+            interactiveBoost = true;
+            clearTimeout(interactiveBoostTimer);
+            interactiveBoostTimer = setTimeout(() => {
+              if (current !== generation) return;
+              const active = interactiveBoost || dragBitrateActive;
+              clearInteractiveBoost(false);
+              if (active) void applyEncoder?.();
+            }, DESKTOP_INTERACTIVE_BOOST_MS);
+          }
+          void applyEncoder?.();
         };
         let lastReliableSequence = -1;
         let lastMoveSequence = -1;
@@ -1494,7 +1586,20 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                       error: 'DESKTOP_REQUEST_FAILED',
                     }),
                   )
-                  .then(send)
+                  .then((reply) => {
+                    send(reply);
+                    if (
+                      request.request.op === 'switchDisplay' &&
+                      reply.ok &&
+                      reply.result &&
+                      typeof reply.result === 'object' &&
+                      (reply.result as { videoKept?: unknown }).videoKept === false
+                    ) {
+                      setTimeout(() => {
+                        if (current === generation && activeLease === lease) stop();
+                      }, 250);
+                    }
+                  })
                   .finally(() => {
                     requests--;
                   });

@@ -154,6 +154,11 @@ vi.mock('@/platform/OutsideTap', () => ({
 vi.mock('@/hooks/useReduceMotion', () => ({
   useReduceMotionEnabled: () => h.reduceMotion,
 }));
+vi.mock('@/components/LoopMotion', async () => {
+  const { View } = await import('react-native');
+  return { LoopMotion: ({ playing: _playing, duration: _duration, tracks: _tracks, restStyle: _restStyle, ...view }: Record<string, unknown>) =>
+    el(View as never, view) };
+});
 vi.mock('react-native', () => {
   const flatten = (style: unknown): Record<string, unknown> => {
     if (!style) return {};

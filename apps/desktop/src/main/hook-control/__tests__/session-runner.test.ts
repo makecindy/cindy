@@ -4447,7 +4447,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     expect(multiHopOutcome.finalText).toContain('来源 C 接管成功');
   });
 
-  it('官方 Hook 零产出命中 acp-agent-exited 等已受理中断时强制发送续跑指令而不重放原文', async () => {
+  it.each(['remote_agent_lost', 'remote_agent_restarted'])('官方 Hook 零产出命中 %s 等已受理中断时强制发送续跑指令而不重放原文', async (reason) => {
     setMainLocale('zh-CN');
     const sentMessages: unknown[] = [];
     const firstSession = makeManualSession('sess-new');
@@ -4482,7 +4482,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
 
     h.eventCbs.get('sess-new')!({
       type: 'error',
-      data: { reason: 'remote_agent_lost', message: 'remote agent disconnected mid-turn', isTerminal: true },
+      data: { reason, message: 'remote agent disconnected mid-turn', isTerminal: true },
     });
     await vi.waitFor(() => expect(secondSession.send).toHaveBeenCalledTimes(1));
 

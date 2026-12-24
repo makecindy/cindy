@@ -678,6 +678,7 @@ export function useConversationSearch({
     matchAll,
     setMatchAll,
     trimmed,
+    requestQuery,
     sortBy,
     setSortBy,
     statusFilter,
@@ -707,6 +708,7 @@ export type { SearchResultTaskMenuActions };
 
 export function SearchResultsBody({
   trimmed,
+  highlightQuery,
   status,
   results,
   onSelect,
@@ -721,6 +723,7 @@ export function SearchResultsBody({
 }: {
   poolCapped?: boolean;
   trimmed: string;
+  highlightQuery?: string;
   status: 'idle' | 'searching' | 'done' | 'error';
   results: ConversationSearchResultItem[];
   onSelect: (
@@ -895,7 +898,7 @@ export function SearchResultsBody({
             <SearchResultRow
               key={conversationSearchResultKey(item)}
               item={item}
-              query={trimmed}
+              query={highlightQuery ?? trimmed}
               onSelect={onSelect}
               taskMenu={taskMenu}
               sessionPatch={patchForItem(item)}
@@ -941,7 +944,7 @@ export function SearchResultsBody({
         <SearchResultRow
           key={conversationSearchResultKey(item)}
           item={item}
-          query={trimmed}
+          query={highlightQuery ?? trimmed}
           onSelect={onSelect}
           taskMenu={taskMenu}
           sessionPatch={patchForItem(item)}
@@ -1243,6 +1246,7 @@ export function ConversationSearchBox({
         <SearchResultsBody
           poolCapped={search.poolCapped}
           trimmed={search.trimmed}
+          highlightQuery={search.requestQuery}
           status={search.status}
           results={search.results}
           onSelect={search.handleSelect}
