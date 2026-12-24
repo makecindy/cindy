@@ -16,6 +16,7 @@ import type { HostReceivedShareAccess } from '../agent/wave4/providerShareAccess
 import {
   createProviderShareGuestLocal,
   type ProviderShareGuestLocalAgentNet,
+  type ProviderShareGuestLocalCrossRegion,
   type ProviderShareGuestLocalNetwork,
   type ProviderShareGuestLocalPrefs,
 } from '../agent/wave4/providerShareGuestLocalCore.js';
@@ -37,6 +38,7 @@ export interface HostProviderShareGuestLocalDeps {
   receivedShares(): HostReceivedShareAccess | null;
   serverApi?: ReturnType<typeof createHostServerApi>;
   agentNet?(): HostProviderShareGuestAgentNetContext | null;
+  crossRegion?(): ProviderShareGuestLocalCrossRegion | null;
   forgetMember?(memberId: string, route: AgentNetSharingRoute | null): void;
   endpoint(): string;
   authApiBaseUrl(): string;
@@ -134,6 +136,7 @@ export function createHostProviderShareGuestLocal(deps: HostProviderShareGuestLo
   return createProviderShareGuestLocal({
     receivedShares: () => deps.receivedShares(),
     network,
+    ...(deps.crossRegion ? { crossRegion: deps.crossRegion } : {}),
     agentNet,
     prefs,
     sha256Hex: value => createHash('sha256').update(value).digest('hex'),

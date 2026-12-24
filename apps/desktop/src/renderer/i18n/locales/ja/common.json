@@ -4401,6 +4401,8 @@
         "modelFilterAll": "すべてのモデル",
         "modelFilterTotal": "{{shown}} / {{total}} 件",
         "nextTurnTarget": "次のターン → {{target}}",
+        "nextTurnDisabledSource": "ソースが無効です · 次のターンで自動的に切り替わります",
+        "nextTurnDisabledModel": "モデルが無効です · 次のターンで自動的にソースが切り替わります",
         "count": {
           "running_other": "{{count}} 件実行中",
           "awaiting_other": "{{count}} 件対応待ち",
@@ -6724,6 +6726,15 @@
       "options": {
         "sidebar": "内蔵ブラウザー",
         "external": "システムの既定ブラウザー"
+      },
+      "preview": {
+        "label": "メディアとファイル",
+        "description": "画像、動画、音声、ドキュメント、表計算、PDF、図、3D モデルの既定の表示方法。",
+        "ariaLabel": "メディアとファイルの既定の表示方法を選択",
+        "options": {
+          "modal": "ポップアップ",
+          "sidebar": "サイドバー"
+        }
       }
     },
     "streamFade": {
@@ -18346,6 +18357,7 @@
       "waitingForDevice": "未送信 · もう一方のコンピュータが再接続したら送信します",
       "stopping": "停止処理中",
       "queued": "順番待ち",
+      "workdirMissing": "作業フォルダが見つからないため未送信",
       "editingInComposer": "下の入力欄で編集中…",
       "moveUp": "1つ前へ",
       "moveDown": "1つ後ろへ",
@@ -20243,6 +20255,10 @@
       "openLink": "リンクを開く",
       "anchorNotFound": "対応する見出しが見つかりません",
       "openInSidebarBrowser": "サイドバーで開く",
+      "openInPopupPreview": "ポップアップで表示",
+      "openInSidebarBrowserTip": "サイドバーで開く（設定で既定を変更可能）",
+      "sidebarPreviewSettingHint": "設定でメディアとファイルの既定をサイドバー表示に変更できます",
+      "openPreviewSettings": "設定を開く",
       "openInSidebarFileBrowser": "ファイル一覧で表示",
       "openInSidebarFileBrowserFailed": "サイドバーのファイルブラウザで開けませんでした",
       "openInSidebarFileBrowserOutsideWorkdir": "このファイルは現在のタスク作業ディレクトリ外にあるため、サイドバーのファイルブラウザで特定できません",
@@ -25286,6 +25302,7 @@
       "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または Worker を選んで参加させます。",
       "companionLeadDefaultTitle": "{{name}} · 共同作業",
       "companionGoalLabel": "今回の共同作業の内容",
+      "companionGoalRequired": "今回の共同作業の内容を入力してください。",
       "carrySourceContext": "{{name}} との直近の会話を引き継ぐ（{{count}} 件）",
       "companionGoalPlaceholderWithContext": "目標や担当内容を記入（空欄の場合は {{name}} との直近の会話を引き継ぎます）",
       "companionGoalPlaceholderNoContext": "一緒に取り組みたい内容や依頼したいことを記入…",
@@ -28756,8 +28773,10 @@
     "turnSwitch": {
       "alignment": "ルートの比率に合わせて {{from}} から {{to}} に切り替えました",
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
-      "sourceDisabled": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました",
-      "sourceDisabledCredits": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました。今回は credits を使っています",
+      "sourceDisabled": "{{source}} が無効なため、別のソースに自動で切り替えました",
+      "sourceDisabledCredits": "{{source}} が無効なため、別のソースに自動で切り替えました。今回は credits を使っています",
+      "modelDisabled": "モデル {{source}} が無効なため、別のソースに自動で切り替えました",
+      "modelDisabledCredits": "モデル {{source}} が無効なため、別のソースに自動で切り替えました。今回は credits を使っています",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
     },
