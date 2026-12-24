@@ -18282,6 +18282,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Read-only snapshot",
+      "readOnlySnapshotDescription": "The browser can only read approved documentation sites, and desktop tools are unavailable. The selected permission mode takes effect after an isolated copy is checked out.",
       "triggerAria": "Select permission mode: {{label}}",
       "listAria": "Permission modes",
       "autoFallback": "Auto-review is temporarily unavailable. Switched to Default permissions and will ask when needed.",

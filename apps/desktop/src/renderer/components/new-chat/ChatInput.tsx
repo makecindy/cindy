@@ -642,6 +642,7 @@ interface ChatInputProps {
   allowManagedSourceSwitch?: boolean;
   silentSwitchTarget?: AgentKind;
   sessionOrcaRole?: string | null;
+  readOnlySnapshot?: boolean;
   sessionOrcaRemoteWorker?: boolean;
   initialWorkingDir?: string | null;
   remoteHostId?: string | null;
@@ -972,6 +973,7 @@ export function ChatInput({
   allowManagedSourceSwitch = false,
   silentSwitchTarget,
   sessionOrcaRole,
+  readOnlySnapshot,
   sessionOrcaRemoteWorker,
   initialWorkingDir,
   remoteHostId,
@@ -9455,7 +9457,7 @@ export function ChatInput({
                   dense={effectiveDenseToolbar}
                   visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
                 />
-                <div className={cn('min-w-0 shrink', sessionId && '-ml-1')}>
+                <div className={cn('min-w-0 shrink', sessionId && '-ml-1', readOnlySnapshot && 'flex items-center gap-1')}>
                   {localAppToolPolicy ? (
                     <span className="text-xs text-[var(--text-secondary)]">
                       {t(localAppToolPolicy === 'native' ? 'localAgent.nativePermissions' : 'localAgent.clientPermissions')}
@@ -9463,6 +9465,7 @@ export function ChatInput({
                   ) : <PermissionSelector
                     footer={sessionId && !getSessionDeviceId(sessionId) && !deviceLinkDeviceId && !sharedGuest ? <PluginWriteAccessRecovery key={sessionId} sessionId={sessionId} onGranted={onPermissionModeDidChange} /> : undefined}
                     permissionMode={activePermissionMode}
+                    readOnlySnapshot={readOnlySnapshot}
                     onPermissionModeChange={handlePermissionSelectorChange}
                     vendorKey={vendorKey}
                     {...(pluginEnginePermissionModes ? { pluginEngineModes: pluginEnginePermissionModes } : {})}

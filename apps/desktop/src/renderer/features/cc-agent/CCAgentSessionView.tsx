@@ -1332,6 +1332,13 @@ function CCAgentSessionContent({
     worktreeCreation,
   });
   const officialWorktree = useWorktreeForSession(sessionId);
+  const registeredWorktree = useWorktreeForSession(sessionId, { includeInvalid: true });
+  const readOnlySnapshot = Boolean(
+    registeredWorktree?.pendingCommit && session && session.workingDir === registeredWorktree.path &&
+    !session.deviceLinkDeviceId && !session.remoteHostId && !session.agentDeviceId && !session.orcaRole &&
+    session.source !== 'bot' && session.source !== 'review' &&
+    ['cc', 'codex', 'pi'].includes(session.agentKind ?? ''),
+  );
   const liveWorktree = useTaskInfoWorktree(
     session ?? {
       id: sessionId ?? '',
@@ -7899,6 +7906,7 @@ function CCAgentSessionContent({
                   initialProviderId={session?.providerId ?? null}
                   initialEffort={session?.effort}
                   initialPermissionMode={session?.permissionMode}
+                  readOnlySnapshot={readOnlySnapshot && !pluginEngineTask}
                   localAppToolPolicy={session?.localAppToolPolicy}
                   planModeEnabled={planModeEnabled}
                   onPlanModeChange={

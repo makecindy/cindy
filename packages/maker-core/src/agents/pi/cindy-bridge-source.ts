@@ -5376,6 +5376,7 @@ export default async function cindyBridge(piApi: any) {
           const reply = await ctx.ui.input('cindy:project-query:' + imWorktreeToken, JSON.stringify(params));
           const result = JSON.parse(reply || '{}');
           if (signal?.aborted || !result?.text) throw new Error('Project query unavailable');
+          if (result.isError === true) throw new Error(result.text);
           return { content: [{ type: 'text', text: result.text }], details: {} };
         },
       });

@@ -18261,6 +18261,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Snapshot hanya baca",
+      "readOnlySnapshotDescription": "Browser hanya dapat membaca situs dokumentasi yang diizinkan, dan alat desktop tidak tersedia. Mode izin yang dipilih berlaku setelah salinan terisolasi disiapkan.",
       "triggerAria": "Pilih mode izin: {{label}}",
       "listAria": "Mode izin",
       "autoFallback": "Peninjauan otomatis sementara tidak tersedia. Cindy beralih ke izin bawaan dan akan bertanya saat diperlukan.",

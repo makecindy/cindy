@@ -77,6 +77,11 @@ it('only exposes a signal to request an isolated worktree in the IM project quer
     content: [{ type: 'text', text: 'history' }],
   });
   expect(input).toHaveBeenCalledWith('cindy:project-query:instance', JSON.stringify(args));
+  const blockedUrl = 'This read-only snapshot does not support reading that URL. The request was not sent to the website.';
+  input.mockResolvedValueOnce(JSON.stringify({ text: blockedUrl, isError: true }));
+  await expect(query.execute('id', {
+    operation: 'browser_read', arguments_json: '{"url":"https://example.org/"}',
+  }, undefined, undefined, { ui: { input } })).rejects.toThrow(blockedUrl);
   expect(context.registerCindyPlanTool).not.toHaveBeenCalled();
   expect(context.registerCindyQuestionTool).not.toHaveBeenCalled();
   registerTool.mockClear();

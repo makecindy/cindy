@@ -18193,6 +18193,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "唯读快照",
+      "readOnlySnapshotDescription": "浏览器惟可阅指定文档网站，桌面操作之具暂不可用。检出隔离副本后，所择权限始生效。",
       "triggerAria": "择权柄模式：{{label}}",
       "listAria": "权柄模式",
       "autoFallback": "自动审批暂不可用，已切换为预设权柄；需时将询问君。",
