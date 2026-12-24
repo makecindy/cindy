@@ -398,6 +398,8 @@ export class RemoteHost {
   private statusChangedAt = Date.now();
   private client: Client | null = null;
   private reconnectAttempts = 0;
+  private reconnectFailure: Error | undefined;
+  private reconnectRound?: { promise: Promise<Error | undefined>; finish: (error?: Error) => void };
   private reconnectTimer: NodeJS.Timeout | null = null;
   private connectionEpoch = 0;
   private inFlightConnect: Promise<void> | null = null;
@@ -479,8 +481,52 @@ export class RemoteHost {
     return () => this.events.off('status', listener);
   }
 
+  waitForReconnect(previousReadyAt: number, signal: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const settle = (error?: unknown) => {
+        offStatus();
+        this.events.off('reconnect-failed', failed);
+        signal.removeEventListener('abort', abort);
+        if (error === undefined) resolve();
+        else reject(error);
+      };
+      const failed = (error: Error) => settle(error);
+      const abort = () => settle(signal.reason);
+      const check = ({ status, statusChangedAt }: HostSnapshot) => {
+        if (status === 'ready' && statusChangedAt > previousReadyAt) settle();
+        else if (status === 'disconnected') settle(new Error('SSH host was disconnected'));
+        else if (this.reconnectFailure) settle(this.reconnectFailure);
+      };
+      const offStatus = this.onStatus(check);
+      this.events.on('reconnect-failed', failed);
+      signal.addEventListener('abort', abort, { once: true });
+      if (signal.aborted) abort();
+      else check(this.snapshot());
+    });
+  }
+
   async connect(options: ConnectOpts = {}): Promise<void> {
     if (this.disposed) throw cancelledError();
+    if (this.reconnectRound) {
+      const { promise } = this.reconnectRound;
+      const { signal } = options;
+      signal?.throwIfAborted();
+      let onAbort: (() => void) | undefined;
+      const error = await (signal ? Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          onAbort = () => reject(signal.reason);
+          signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]).finally(() => {
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+      }) : promise);
+      signal?.throwIfAborted();
+      if (error) throw error;
+      if (this.getStatus() !== 'ready') throw new Error(this.lastError ?? 'SSH host was disconnected');
+      if (options.allowFirstTrust === false && this.connectionTrust.trustedOnFirstUse) throw unverifiedHostError();
+      return;
+    }
     if (this.getStatus() === 'ready') {
       return this.ensureReadyTrustCurrent(options);
     }
@@ -512,6 +558,7 @@ export class RemoteHost {
     this.networkRecoveryArmed = false;
     this.readySinceConnect = false;
     this.reconnectAttempts = 0;
+    this.reconnectFailure = undefined;
     await this.startConnectAttempt(options);
   }
 
@@ -555,6 +602,7 @@ export class RemoteHost {
     this.attemptAbort?.abort(cancelledError());
     this.verifiedHostKey = null;
     this.clearReconnectTimer();
+    this.finishReconnectRound(new Error('SSH host was disconnected'));
     this.markForwardsDisarmed();
     if (this.client) {
       try {
@@ -1425,9 +1473,11 @@ export class RemoteHost {
         this.lastError = undefined;
         this.lastAuthFailure = undefined;
         this.lastAuthLabel = auth.label;
+        this.reconnectFailure = undefined;
         this.reconnectAttempts = 0;
         this.networkRecoveryArmed = false;
         this.readySinceConnect = true;
+        this.finishReconnectRound();
         this.setStatus('ready');
         this.log.info('ssh ready', { id: this.id, auth: auth.label });
         void this.rearmForwards();
@@ -1580,19 +1630,19 @@ export class RemoteHost {
     }
     if (this.hostKeyError) {
       this.clearReconnectTimer();
-      this.setStatus('failed');
+      this.finishReconnectFailure(this.hostKeyRejection() ?? new Error(this.hostKeyError));
       return;
     }
     if (this.lastError && isAuthFailure(this.lastError)) {
       this.log.info('ssh skipping reconnect (auth failure is deterministic)', {
         id: this.id,
       });
-      this.setStatus('failed');
+      this.finishReconnectFailure(new Error('SSH reauthentication failed'));
       return;
     }
     if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
       this.networkRecoveryArmed = this.readySinceConnect;
-      this.setStatus('failed');
+      this.finishReconnectFailure(new Error('SSH automatic reconnect attempts exhausted'));
       return;
     }
     this.scheduleReconnect();
@@ -1600,6 +1650,12 @@ export class RemoteHost {
 
   private scheduleReconnect(): void {
     this.clearReconnectTimer();
+    this.reconnectFailure = undefined;
+    if (!this.reconnectRound) {
+      let finish!: (error?: Error) => void;
+      const promise = new Promise<Error | undefined>((resolve) => { finish = resolve; });
+      this.reconnectRound = { promise, finish };
+    }
     this.reconnectAttempts += 1;
     const delay = Math.min(
       RECONNECT_BASE_DELAY_MS * 2 ** (this.reconnectAttempts - 1),
@@ -1614,38 +1670,54 @@ export class RemoteHost {
     });
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
+      const round = this.reconnectRound;
       const attempt = this.startConnectAttempt();
       const attemptEpoch = this.connectionEpoch;
       void attempt.catch((err) => {
-        if (this.disposed || this.connectionEpoch !== attemptEpoch || this.userDisconnected || this.hostKeyError) {
+        if (this.disposed || this.userDisconnected || this.reconnectRound !== round || this.connectionEpoch !== attemptEpoch) {
+          return;
+        }
+        if (this.hostKeyError) {
+          this.finishReconnectFailure(this.hostKeyRejection() ?? new Error(this.hostKeyError));
           return;
         }
         const code = (err as { code?: unknown } | null)?.code;
         if (this.captureDialAdmission && (code === 'PRECONDITION_FAILED' || code === 'OWNER_CHANGED'
           || code === 'SSH_PASSPHRASE_REQUIRED')) {
-          this.setStatus('failed');
+          this.finishReconnectFailure(err instanceof Error ? err : new Error(String(err)));
           return;
         }
         if (this.lastError && isAuthFailure(this.lastError)) {
           this.log.info('ssh skipping reconnect (auth failure is deterministic)', {
             id: this.id,
           });
-          this.setStatus('failed');
+          this.finishReconnectFailure(err instanceof Error ? err : new Error(String(err)));
           return;
         }
         if (this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
           this.scheduleReconnect();
-        } else {
-          this.networkRecoveryArmed = this.readySinceConnect;
-          this.setStatus('failed');
-          this.log.warn('ssh reconnect exhausted', {
-            id: this.id,
-            error: (err as Error).message,
-            ...connectFailureHint(err),
-          });
+          return;
         }
+        this.networkRecoveryArmed = this.readySinceConnect;
+        this.log.warn('ssh reconnect exhausted', {
+          id: this.id, error: (err as Error).message, ...connectFailureHint(err),
+        });
+        this.finishReconnectFailure(err instanceof Error ? err : new Error(String(err)));
       });
     }, delay);
+  }
+
+  private finishReconnectRound(error?: Error): void {
+    const round = this.reconnectRound;
+    this.reconnectRound = undefined;
+    round?.finish(error);
+  }
+
+  private finishReconnectFailure(error: Error): void {
+    this.reconnectFailure = error;
+    this.finishReconnectRound(error);
+    this.setStatus('failed');
+    this.events.emit('reconnect-failed', error);
   }
 
   private clearReconnectTimer(): void {

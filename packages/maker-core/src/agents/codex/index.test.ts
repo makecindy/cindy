@@ -28776,8 +28776,11 @@ describe('CodexAgent rewind', () => {
       const server = new AppServerHost({ logger: createNoopLogger(), clientInfo: { name: 'test', version: '1' },
         createTransport() { throw Error('unexpected process launch'); } });
       let ready = false;
-      const send = vi.fn(async (_method: string) => ({ thread: { id: 'next' } }));
-      Object.assign(server, { client: { request: send }, async ensureStarted() { await Promise.resolve(); ready = true; } });
+      const { AppServerClient } = await import('./app-server/client.js');
+      const transport = new MockCodexTransport();
+      const client = new AppServerClient({ logger: createNoopLogger(), createTransport: () => transport });
+      client.start();
+      Object.assign(server, { client, async ensureStarted() { await Promise.resolve(); ready = true; } });
       const original = host.request.getMockImplementation()!;
       host.request.mockImplementation((name, params, options) => name === method
         ? server.request(name, params, options) : original(name, params, options));
@@ -28788,13 +28791,16 @@ describe('CodexAgent rewind', () => {
           expect(ready).toBe(true);
           throw Error('writer changed');
         })).rejects.toThrow('writer changed');
-        expect(send).not.toHaveBeenCalled();
+        expect(transport.lines).toHaveLength(0);
         const guard = vi.fn();
         await handle.commitRewindFiles!('', '', options, guard);
         expect(guard).toHaveBeenCalledTimes(1);
-        expect(send).toHaveBeenCalledTimes(1);
-        expect(send.mock.calls[0]?.[0]).toBe(method);
-      } finally { await handle.close(); }
+        expect(transport.lines).toHaveLength(1);
+        expect(JSON.parse(transport.lines[0]!).method).toBe(method);
+      } finally {
+        await client.close();
+        await handle.close();
+      }
     });
 
   it('previews as conversation-only and commits via thread/rollback', async () => {

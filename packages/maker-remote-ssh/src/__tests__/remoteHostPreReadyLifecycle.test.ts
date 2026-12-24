@@ -416,7 +416,10 @@ describe('RemoteHost pre-ready vs post-ready lifecycle isolation', () => {
       firstClient.emit('ready');
       await initial;
 
+      const readyAt = host.snapshot().statusChangedAt;
       firstClient.emit('close');
+      const waiting = expect(host.waitForReconnect(readyAt, new AbortController().signal)).rejects.toThrow();
+      const joining = expect(host.connect()).rejects.toThrow();
       await vi.advanceTimersByTimeAsync(1_000);
       const retryClient = await waitForClient(1);
 
@@ -426,6 +429,7 @@ describe('RemoteHost pre-ready vs post-ready lifecycle isolation', () => {
       retryClient.emit('error', handshakeLostError());
       retryClient.emit('close');
       await flushMicrotasks();
+      await Promise.all([waiting, joining]);
 
       await vi.advanceTimersByTimeAsync(60_000);
       expect(h.clients).toHaveLength(2);
