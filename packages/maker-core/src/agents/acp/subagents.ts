@@ -178,6 +178,12 @@ export class AcpSubagents {
       ]);
     const state = asRecord(update.state);
     if ('state' in update) {
+      if ((state.state === 'running' || state.state === 'requires_action') && child.status !== 'running') {
+        child.messages.clear();
+        child.dirty.clear();
+        child.segment = undefined;
+        child.summary = undefined;
+      }
       child.confirmedRunning = state.state === 'running' || state.state === 'requires_action';
       if (state.state === 'requires_action') child.reportedActivity = 'requires_action';
       else if (state.state === 'idle' && !state.stopReason) child.reportedActivity = 'idle';
