@@ -10,6 +10,7 @@ import type { ProviderView } from '@cindy/model-providers/registry';
 import type { DeviceProvidersPayload } from '../device-link/deviceProvidersCache';
 import type { ProviderShareCatalogEntry } from '../device-link/providerShareCatalogCache';
 import type { MobileAgentCapabilities } from './agentCapabilities';
+import { MAX_EXPANDED_ROUTE_CANDIDATES } from './coldStartProjectionTypes';
 import type {
   CompanionModelGroup,
   CompanionModelGroupCandidateEffort,
@@ -309,7 +310,7 @@ function modelGroups(value: unknown): HostModelGroupsPayload | null {
     if (!safeKey(r.id, 128) || !name || !safeKey(parent.id, 64) || !parentName || !Array.isArray(r.candidates)) {
       return [];
     }
-    const candidates: HostExpandedCandidate[] = r.candidates.slice(0, 16).flatMap((cItem) => {
+    const candidates: HostExpandedCandidate[] = r.candidates.slice(0, MAX_EXPANDED_ROUTE_CANDIDATES).flatMap((cItem) => {
       const c = record(cItem);
       const kind = c.agentKind === 'cc' || c.agentKind === 'codex' || c.agentKind === 'pi' || c.agentKind === 'acp'
         ? c.agentKind

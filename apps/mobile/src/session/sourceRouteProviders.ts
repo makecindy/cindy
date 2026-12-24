@@ -2,6 +2,7 @@ import { scrubProviderShareLabel } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind, CatalogModel } from '@cindy/model-providers/types';
 import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
+import { MAX_EXPANDED_ROUTE_CANDIDATES } from './coldStartProjectionTypes';
 import { parseCompanionModelGroups, type CompanionModelGroup } from './companionProfileData';
 import {
   isPluginEngineProviderId,
@@ -98,7 +99,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
         const parentName = str(parent?.name, 40);
         const parentModel = str(parent?.model, 128);
         if (!id || !name || !parentId || !parentName || !Array.isArray(entry?.candidates)) return [];
-        const candidates = entry.candidates.slice(0, 16).flatMap((c): HostExpandedCandidate[] => {
+        const candidates = entry.candidates.slice(0, MAX_EXPANDED_ROUTE_CANDIDATES).flatMap((c): HostExpandedCandidate[] => {
           const cand = rec(c);
           const agentKind = cand?.agentKind;
           const providerId = str(cand?.providerId, 256);

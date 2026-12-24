@@ -11,6 +11,8 @@ import {
   DEFAULT_MODEL_GROUP_TIER,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
+  modelGroupChannelSourceKey,
+  modelGroupSourceKey,
   modelGroupWeight,
 } from '../../shared/modelGroups.js';
 import { fiveHourTightFor, pickRouteMember, type RouteWeightStep } from '../provider-group/scheduler.js';
@@ -96,6 +98,7 @@ export interface ModelGroupPick {
   creditsExcludedIndices?: number[];
   image?: 'applied' | 'fallback';
   weightStep?: RouteWeightStep;
+  innerWeightStep?: RouteWeightStep;
 }
 
 export function modelGroupHeadroom(
@@ -334,6 +337,8 @@ export function pickModelGroupCandidate(
     now: number;
     lastPickedKey?: string | null;
     lastPickedRowKey?: string | null;
+    lastPickedSources?: ReadonlyMap<string, string>;
+    lastPickedChannels?: ReadonlyMap<string, string>;
     preservesContext?: (candidate: ModelGroupRoute['candidates'][number]) => boolean;
     needsImage?: boolean;
     context?: ModelGroupResolveRequest['context'];
@@ -399,9 +404,12 @@ export function pickModelGroupCandidate(
         + (options.context?.fastMode && fact?.fastMode === options.context.fastMode ? 0.10 : 0),
     };
   });
+  const anyVision = !!options.needsImage && rows.some(row =>
+    row.usable && !row.belowReserve && (!row.limited || row.credits) && facts[row.index]?.acceptsImage === true);
   const healthyLocalKeys = new Set(
     rows
-      .filter((row) => row.usable && !row.cooling && !row.limited && !row.belowReserve && !row.sameAccountFailoverFor?.length)
+      .filter((row) => row.usable && !row.cooling && !row.limited && !row.belowReserve
+        && !row.sameAccountFailoverFor?.length && (!anyVision || facts[row.index]?.acceptsImage === true))
       .map((row) => row.key),
   );
   for (const row of rows) {
@@ -411,8 +419,6 @@ export function pickModelGroupCandidate(
       row.usable = false;
     }
   }
-  const anyVision = !!options.needsImage && rows.some(row =>
-    row.usable && !row.belowReserve && (!row.limited || row.credits) && facts[row.index]?.acceptsImage === true);
   if (anyVision) {
     for (const row of rows) {
       if (facts[row.index]?.acceptsImage === true) continue;
@@ -421,13 +427,45 @@ export function pickModelGroupCandidate(
     }
   }
   const benched = new Set<number>();
+  const channels = new Map<string, (typeof rows)[number][]>();
+  for (const row of rows) {
+    if (!route.parent && !row.candidate.via) continue;
+    const key = modelGroupChannelSourceKey(row.candidate);
+    channels.set(key, [...(channels.get(key) ?? []), row]);
+  }
+  for (const members of channels.values()) {
+    if (members.length < 2) continue;
+    const strategy = members[0].candidate.via?.strategy ?? route.strategy;
+    const sourceFirst = strategy === 'weighted' || strategy === 'rotate' || strategy === 'drain';
+    const channelStrategy = sourceFirst ? 'drain' : strategy;
+    const channelRoute: ModelGroupRoute = {
+      id: route.id, name: route.name, strategy: channelStrategy,
+      candidates: members.map(({ candidate: { via, ...candidate }, reservePercent, sameAccountFailoverInactive }) => {
+        void via;
+        return { ...candidate, reservePercent, ...(sameAccountFailoverInactive ? { off: true } : {}) };
+      }),
+    };
+    const picked = pickModelGroupCandidate(channelRoute, members.map(({ index }) => facts[index]), {
+      ...options,
+      lastPickedRowKey: undefined,
+      lastPickedKey: sourceFirst ? undefined : options.lastPickedChannels
+        ? options.lastPickedChannels.get(modelGroupChannelSourceKey(members[0].candidate))
+        : options.lastPickedKey,
+    });
+    const fallback = members.findIndex((row) => !row.candidate.off);
+    const kept = picked.index ?? picked.creditsExcludedIndices?.[0] ?? (fallback >= 0 ? fallback : 0);
+    for (const [index, row] of members.entries()) if (index !== kept) benched.add(row.index);
+  }
+  const channelBenched = new Set(benched);
   const innerWhy = new Map<string, ModelGroupTraceWhy>();
+  const innerWeightSteps = new Map<string, RouteWeightStep>();
   const groupRep = new Map<string, (typeof rows)[number]>();
   const groupSize = new Map<string, number>();
   const groups = new Map<string, (typeof rows)[number][]>();
   for (const row of rows) if (row.group) groups.set(row.group, [...(groups.get(row.group) ?? []), row]);
   for (const [group, members] of groups) {
-    const inUsable = members.filter((row) => row.usable);
+    const representatives = members.filter((row) => !channelBenched.has(row.index));
+    const inUsable = representatives.filter((row) => row.usable);
     const inReady = inUsable.filter((row) => !row.limited && !row.belowReserve);
     const inHealthyReady = inReady.filter((row) => !row.cooling);
     const inCredited = inUsable.filter((row) => row.limited && !row.belowReserve && row.credits);
@@ -442,38 +480,44 @@ export function pickModelGroupCandidate(
           : inCredited;
     if (available.length === 0) continue;
     const strategy = members[0].candidate.via!.strategy;
+    const previous = members.find((row) => row.key === options.lastPickedKey);
+    const previousSource = options.lastPickedSources ? options.lastPickedSources.get(group)
+      : previous ? modelGroupSourceKey(previous.candidate) : undefined;
     const inPool = strategy === 'expiring' ? available : preferRecoveryPeers(available, options.recoveryPriority);
     let winner = inPool[0];
     let reason: ModelGroupTraceWhy = strategy;
     if (strategy === 'expiring') {
       const innerPool = inPool.map((row) => ({ ...row, tier: row.innerTier }));
-      const innerEnabled = members.filter((row) => !row.candidate.off).map((row) => ({ ...row, tier: row.innerTier }));
-      const auto = pickAutoCandidate(innerPool, innerEnabled, options);
+      const innerEnabled = representatives.filter((row) => !row.candidate.off).map((row) => ({ ...row, tier: row.innerTier }));
+      const lastRepresentative = inPool.find((row) => modelGroupSourceKey(row.candidate) === previousSource);
+      const auto = pickAutoCandidate(innerPool, innerEnabled, { ...options, lastPickedKey: lastRepresentative?.key });
       winner = inPool.find((row) => row.index === auto.picked.index) ?? inPool[0];
       reason = auto.why;
     } else {
-      const result = pickRouteMember(members.map((row) => {
+      const innerKey = (row: (typeof rows)[number]) => modelGroupChannelSourceKey(row.candidate);
+      const result = pickRouteMember(representatives.map((row) => {
         const cost = costOf(facts[row.index]);
         return {
-          key: row.key, usable: inPool.includes(row), paused: false, running: row.running,
+          key: innerKey(row), usable: inPool.includes(row), paused: false, running: row.running,
           limit: Number.POSITIVE_INFINITY, weight: modelGroupWeight(row.candidate.weight),
           urgency: row.urgency, fiveHourTight: row.tight, headroom: row.innerHeadroom,
           cost: Number.isFinite(cost) ? cost : null,
         };
-      }), strategy, { lastPicked: options.lastPickedKey ?? null });
-      winner = inPool.find((row) => row.key === result.key) ?? inPool[0];
+      }), strategy, { lastPicked: previousSource ? JSON.stringify([group, previousSource]) : null, weightCounters: options.weightCounters });
+      winner = inPool.find((row) => innerKey(row) === result.key) ?? inPool[0];
       const keep = options.keepKey ? inPool.find((row) => row.key === options.keepKey) : undefined;
       if (keep && keep !== winner && keepsCurrent(
         strategy, { index: keep.index, headroom: keep.innerHeadroom },
         { index: winner.index, headroom: winner.innerHeadroom }, facts,
       )) winner = keep;
+      if (result.weightStep && innerKey(winner) === result.key) innerWeightSteps.set(group, result.weightStep);
       if (result.plain) reason = 'order';
     }
     innerWhy.set(group, reason);
     groupRep.set(group, winner);
     for (const row of members) if (row !== winner) benched.add(row.index);
   }
-  const entryKey = (row: (typeof rows)[number]) => modelGroupCandidateRowKey(row.candidate);
+  const entryKey = (row: (typeof rows)[number]) => modelGroupCandidateRowKey(row.candidate, route);
   const lastRow = options.lastPickedKey ? rows.find((row) => row.key === options.lastPickedKey) : undefined;
   const outerLast = options.lastPickedRowKey ?? (lastRow ? entryKey(lastRow) : options.lastPickedKey ?? null);
   const enabledOuter = rows.filter((row) => !row.candidate.off && !benched.has(row.index));
@@ -496,7 +540,7 @@ export function pickModelGroupCandidate(
     const keep = current ? pool.find((row) => entryKey(row) === entryKey(current)) : undefined;
     const entries = rows.filter((row) => !benched.has(row.index)
       && (!row.group || innerWhy.has(row.group)
-        || row === (pool.find((member) => member.group === row.group) ?? groups.get(row.group)![0])));
+        || row === (pool.find((member) => member.group === row.group) ?? groups.get(row.group)!.find((member) => !benched.has(member.index)))));
     const result = pickRouteMember(entries.map((row) => {
       const cost = costOf(facts[row.index]);
       return {
@@ -638,5 +682,6 @@ export function pickModelGroupCandidate(
     ...(creditsExcludedIndices ? { creditsExcludedIndices } : {}),
     ...(options.needsImage ? { image: anyVision ? 'applied' as const : 'fallback' as const } : {}),
     ...(weightStep ? { weightStep } : {}),
+    ...(picked?.group && innerWeightSteps.has(picked.group) ? { innerWeightStep: innerWeightSteps.get(picked.group) } : {}),
   };
 }

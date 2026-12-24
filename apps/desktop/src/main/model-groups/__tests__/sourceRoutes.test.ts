@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
+  expandMergedSources,
   modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   modelGroupsConfigForRemote,
+  modelGroupsConfigFromRemote,
   normalizeModelGroupsConfig,
   resolveModelGroupCandidateEffort,
   type ModelGroupCandidate,
+  type ModelGroupRoute,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate } from '../pick.js';
@@ -37,6 +40,452 @@ const childrenOf = (config: ModelGroupsConfig, parentId: string) => config.route
 const sources = (candidates: readonly ModelGroupCandidate[]) => candidates.map((item) => `${item.providerId}:${item.model}`);
 
 describe('provider routes', () => {
+  it('reads same-account visual standbys only when the local channels cannot serve an image', async () => {
+    const account = { subscriptionAccountKeys: ['shared'] };
+    const local = view('relay', 'Local', 'codex', ['vision/gpt', 'text/gpt'], account);
+    const remote = view('relay', 'Remote', 'codex', ['vision/gpt'], { ...account, remoteInvocationEnabled: true });
+    for (const model of [...local.models.codex!, ...remote.models.codex!]) {
+      model.supportsImageInput = model.id === 'vision/gpt';
+    }
+    const catalog = { views: [local], agents: AGENTS, remote: new Map([['desk', [remote]]]), available: () => true };
+    const config = effectiveModelGroupsConfig({
+      sourceRoutes: [{ id: 'many', name: 'Many', strategy: 'expiring', sources: [{ providerId: 'relay' }] }],
+      routes: [],
+    }, catalog);
+    const child = childrenOf(config, 'many')[0];
+    const selection = { type: 'route' as const, id: child.id };
+    const context = { hasImages: true };
+    let localVision = true;
+    let reads = 0;
+    const resolver = createModelGroupResolver({
+      config: () => config, views: async () => [local], agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'test', now: () => 0,
+      localCandidateAvailable: (_view, _agent, model) => localVision || model === 'text/gpt',
+      locations: async () => ({ locations: [{ agentDeviceId: 'desk' }] }),
+      remoteViews: async () => {
+        reads++;
+        return { views: [remote], stale: false };
+      },
+      augmentFailoverRoute: (route, cfg) => augmentRouteWithSameAccountRemoteFailovers(route, catalog, cfg),
+    });
+    await expect(resolver.resolve({ selection, context })).resolves.toMatchObject({
+      outcome: 'routed', route: { model: 'vision/gpt' }, exceptions: [{ type: 'image' }],
+    });
+    localVision = false;
+    await expect(resolver.resolve({ selection })).resolves.toMatchObject({ outcome: 'routed', route: { model: 'text/gpt' } });
+    expect(reads).toBe(0);
+    await expect(resolver.resolve({ selection, context })).resolves.toMatchObject({
+      outcome: 'routed', route: { model: 'vision/gpt', agentDeviceId: 'desk' }, exceptions: [{ type: 'image' }],
+    });
+    expect(reads).toBe(1);
+    const { route, failoverCovers } = augmentRouteWithSameAccountRemoteFailovers({ ...child, strategy: 'order' }, catalog, config);
+    const facts = await resolver.candidateFacts(route, context, { failoverCovers });
+    expect(facts[route.candidates.findIndex(candidate => candidate.agentDeviceId === 'desk')]).toMatchObject({
+      available: true, acceptsImage: true,
+    });
+  });
+
+  it.each([false, true])('can switch to the second same-account remote channel when the first is unavailable (nested: %s)', async nested => {
+    const attrs = { subscriptionAccountKeys: ['account'] };
+    const local = view('relay', 'Local', 'codex', ['local/gpt'], attrs);
+    const remote = view('relay', 'Remote', 'codex', ['first/gpt', 'second/gpt'], attrs);
+    const catalog = { views: [local], agents: AGENTS, remote: new Map([['desk', [remote]]]), available: () => true };
+    const config = effectiveModelGroupsConfig({
+      sourceRoutes: [{ id: 'many', name: 'Many', strategy: 'order', reservePercent: 20, sources: [{ providerId: 'relay' }] }],
+      routes: [{ id: 'outer', name: 'Outer', strategy: 'order', candidates: [
+        { agentKind: 'codex', providerId: 'sroute:many', model: 'gpt', merged: { id: 'many', model: 'gpt' } },
+      ] }],
+    }, catalog);
+    const child = childrenOf(config, 'many')[0];
+    const current = child.candidates[0];
+    const selection = { type: 'route' as const, id: nested ? 'outer' : child.id };
+    const deps = {
+      readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey(current), at: 0 }),
+      readSession: async () => ({ source: 'desktop', ...current }), isShared: () => false, hasGoal: async () => false,
+      config: () => config, now: () => 0,
+      augmentFailoverRoute: (route: ModelGroupRoute) => augmentRouteWithSameAccountRemoteFailovers(route, catalog, config),
+      candidateFacts: async (route: ModelGroupRoute) => route.candidates.map(candidate => ({
+        available: candidate.model !== 'first/gpt', windows: null, modelName: candidate.model, sourceName: candidate.providerId,
+      })),
+    };
+    const recovery = {
+      current, visited: new Set<string>(), accountUnavailable: false, connectionUnreachable: true as const,
+      recordUnavailable: () => {},
+    };
+    expect(await computeModelGroupSwitchOffer(deps, 's', recovery)).toMatchObject({
+      providerId: 'relay', agentDeviceId: 'desk', model: 'second/gpt',
+    });
+    expect(await computeModelGroupSwitchOffer(deps, 's', { ...recovery, unavailableDeviceId: 'desk' })).toBeNull();
+    expect(await computeModelGroupSwitchOffer(deps, 's', { ...recovery, excludeCurrentModel: true })).toBeNull();
+    const route = nested ? expandMergedSources(config.routes.find(item => item.id === 'outer')!, config) : child;
+    const expanded = deps.augmentFailoverRoute(route);
+    const backups = expanded.route.candidates.filter(candidate => candidate.agentDeviceId === 'desk');
+    expect(backups.map(candidate => candidate.model)).toEqual(['first/gpt', 'second/gpt']);
+    for (const backup of backups) {
+      expect(expanded.failoverCovers.get(modelGroupCandidateKey(backup))).toEqual([modelGroupCandidateKey(current)]);
+      if (nested) expect(backup.reservePercent).toBe(20);
+    }
+    const off = { autoSources: { many: [{ providerId: 'relay', agentDeviceId: 'desk', off: true as const }] } };
+    expect(augmentRouteWithSameAccountRemoteFailovers(route, catalog, off).failoverCovers.size).toBe(0);
+    expect(augmentRouteWithSameAccountRemoteFailovers({ ...child, parent: undefined }, catalog).failoverCovers.size).toBe(1);
+  });
+
+  it('preserves all channels from nine providers through the remote config round trip', () => {
+    const providers = Array.from({ length: 9 }, (_, i) => view(`p${i}`, `P${i}`, 'codex', ['first/gpt', 'second/gpt']));
+    const config = effective({ routes: [], sourceRoutes: [{ id: 'many', name: 'Many', strategy: 'order',
+      sources: providers.map(({ id }) => ({ providerId: id })),
+    }] }, providers);
+    const child = childrenOf(config, 'many')[0];
+    expect(child.candidates).toHaveLength(18);
+    const restored = modelGroupsConfigFromRemote(JSON.parse(JSON.stringify(modelGroupsConfigForRemote(config, { includeSourceRoutes: true }))));
+    expect(restored.routes.find(({ id }) => id === child.id)?.candidates).toEqual(child.candidates);
+    const custom = normalizeModelGroupsConfig({ routes: [{ ...child, id: 'custom', parent: undefined }] });
+    expect(custom.routes[0].candidates).toHaveLength(16);
+    const oversized = { ...child, candidates: Array.from({ length: 513 }, (_, i) => ({ ...child.candidates[0], model: `channel-${i}/gpt` })) };
+    expect(normalizeModelGroupsConfig({ routes: [oversized] }).routes[0].candidates).toHaveLength(512);
+  });
+
+  it.each([[1, 'none'], [3, 'none'], [1, 'channel'], [1, 'source']] as const)('keeps provider weight %s independent of its channel count on committed picks (failure: %s)', async (weight, failure) => {
+    const providers = [view('a', 'A', 'codex', ['first/gpt', 'second/gpt']), view('b', 'B', 'codex', ['only/gpt'])];
+    const config = effective({ routes: [], sourceRoutes: [{ id: 'weighted', name: 'Weighted', strategy: 'weighted',
+      sources: [{ providerId: 'a', weight }, { providerId: 'b', weight: 1 }],
+    }] }, providers);
+    const child = childrenOf(config, 'weighted')[0];
+    const resolver = createModelGroupResolver({ config: () => config, views: async () => providers, agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'test', now: () => 0,
+      localCandidateAvailable: (provider, _agent, model) => failure === 'none' || provider.id !== 'a' || (failure === 'channel' && model !== 'first/gpt') });
+    const picks: string[] = [];
+    for (let i = 0; i < 60; i += 1) {
+      const selection = { type: 'route', id: child.id } as const;
+      await resolver.resolve({ selection, dryRun: true });
+      await resolver.resolve({ selection });
+      const result = await resolver.resolve({ selection });
+      expect(resolver.commit(result.decisionId!)).toBe(true);
+      if (failure === 'channel' && result.outcome === 'routed' && result.route.providerId === 'a') expect(result.route.model).toBe('second/gpt');
+      if (result.outcome === 'routed') picks.push(result.route.providerId);
+    }
+    expect(picks.filter((id) => id === 'a')).toHaveLength(failure === 'source' ? 0 : 60 * weight / (weight + 1));
+    expect(picks.filter((id) => id === 'b')).toHaveLength(failure === 'source' ? 60 : 60 / (weight + 1));
+  });
+
+  it.each([false, true])('rotates equally ranked channels on committed automatic picks (nested: %s)', async nested => {
+    const providers = [view('relay', 'Relay', 'codex', ['first/gpt', 'second/gpt'])];
+    const config = effective({
+      sourceRoutes: [{ id: 'channels', name: 'Channels', strategy: 'expiring', sources: [{ providerId: 'relay' }] }],
+      routes: nested ? [{ id: 'outer', name: 'Outer', strategy: 'order', candidates: [{
+        agentKind: 'codex', providerId: 'sroute:channels', model: 'gpt', merged: { id: 'channels', model: 'gpt' },
+      }] }] : [],
+    }, providers);
+    const selection = { type: 'route', id: nested ? 'outer' : childrenOf(config, 'channels')[0].id } as const;
+    const resolver = createModelGroupResolver({ config: () => config, views: async () => providers, agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'test', now: () => 0 });
+    const picks: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      await resolver.resolve({ selection, dryRun: true });
+      const preview = await resolver.resolve({ selection });
+      const result = await resolver.resolve({ selection });
+      expect(result.outcome).toBe('routed');
+      if (result.outcome !== 'routed' || preview.outcome !== 'routed') throw new Error('expected a channel');
+      expect(result.route).toEqual(preview.route);
+      expect(resolver.commit(result.decisionId!)).toBe(true);
+      picks.push(result.route.model);
+    }
+    expect(picks).toEqual(['first/gpt', 'second/gpt', 'first/gpt', 'second/gpt', 'first/gpt', 'second/gpt']);
+  });
+
+  it.each([
+    [false, false], [false, true], [true, false], [true, true],
+  ] as const)('remembers each provider channel across committed picks (stateful: %s, nested: %s)', async (stateful, nested) => {
+    const providers = [...['a', 'b'].map(id => view(id, id, 'codex', ['first/gpt', 'second/gpt'])),
+      view('api', 'API', 'codex', ['gpt'])];
+    const config = effective({
+      sourceRoutes: [{ id: 'channels', name: 'Channels', strategy: 'expiring', sources: [{ providerId: 'a' }, { providerId: 'b' }] }],
+      routes: nested ? [{ id: 'outer', name: 'Outer', strategy: 'rotate', candidates: [
+        { agentKind: 'codex', providerId: 'sroute:channels', model: 'gpt', merged: { id: 'channels', model: 'gpt' } },
+        { agentKind: 'codex', providerId: 'api', model: 'gpt' },
+      ] }] : [],
+    }, providers);
+    const selection = { type: 'route', id: nested ? 'outer' : childrenOf(config, 'channels')[0].id } as const;
+    const resolver = createModelGroupResolver({ config: () => config, views: async () => providers, agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'test', now: () => 0 });
+    const expanded = expandMergedSources(config.routes.find(route => route.id === selection.id)!, config);
+    const next = async () => {
+      if (stateful) {
+        const { pick, decisionId } = await resolver.pickWithRouteState({
+          selection, groupName: expanded.name, route: expanded, via: [], needsImage: false,
+          facts: expanded.candidates.map(candidate => ({ available: true, windows: null, modelName: candidate.model, sourceName: candidate.providerId })),
+        });
+        if (pick.index === null) throw new Error('expected a channel');
+        const candidate = expanded.candidates[pick.index];
+        return { decisionId, key: `${candidate.providerId}:${candidate.model}` };
+      }
+      await resolver.resolve({ selection, dryRun: true });
+      const result = await resolver.resolve({ selection });
+      if (result.outcome !== 'routed') throw new Error('expected a channel');
+      return { decisionId: result.decisionId, key: `${result.route.providerId}:${result.route.model}` };
+    };
+    const cycle = ['a:first/gpt', 'b:first/gpt', 'a:second/gpt', 'b:second/gpt'];
+    const expected = [...cycle, ...cycle].flatMap(key => nested ? [key, 'api:gpt'] : [key]);
+    const picks: string[] = [];
+    for (let i = 0; i < expected.length; i += 1) {
+      const preview = await next();
+      const result = await next();
+      expect(result.key).toBe(preview.key);
+      expect(resolver.commit(result.decisionId!)).toBe(true);
+      picks.push(result.key);
+    }
+    expect(picks).toEqual(expected);
+  });
+
+  it('isolates adopted channel cursors across nested rows, accounts and computers', async () => {
+    const route: ModelGroupRoute = { id: 'isolated', name: 'Isolated', strategy: 'rotate', candidates:
+      ['one', 'two'].flatMap(key => [
+        { accountId: 'one' }, { accountId: 'two' }, { agentDeviceId: 'mini' },
+      ].flatMap(location => ['first/gpt', 'second/gpt'].map(model => ({
+        agentKind: 'codex' as const, providerId: 'relay', model, ...location,
+        via: { key, name: key, strategy: 'expiring' as const },
+      })))),
+    };
+    const resolver = createModelGroupResolver({ config: () => ({ routes: [route] }), views: async () => [], agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'test', now: () => 0 });
+    const cycle = ['one:one:first/gpt', 'two:one:first/gpt', 'one:two:first/gpt', 'two:two:first/gpt',
+      'one:mini:first/gpt', 'two:mini:first/gpt', 'one:one:second/gpt', 'two:one:second/gpt',
+      'one:two:second/gpt', 'two:two:second/gpt', 'one:mini:second/gpt', 'two:mini:second/gpt'];
+    const expected = [...cycle, ...cycle];
+    const picks: string[] = [];
+    for (let i = 0; i < expected.length; i += 1) {
+      const { pick, decisionId } = await resolver.pickWithRouteState({
+        selection: { type: 'route', id: route.id }, groupName: route.name, route, via: [], needsImage: false,
+        facts: route.candidates.map(() => ({ available: true, windows: null, modelName: 'GPT', sourceName: 'Relay' })),
+      });
+      expect(resolver.commit(decisionId!)).toBe(true);
+      const candidate = route.candidates[pick.index!];
+      picks.push(`${candidate.via!.key}:${candidate.accountId ?? candidate.agentDeviceId}:${candidate.model}`);
+    }
+    expect(picks).toEqual(expected);
+  });
+
+  it.each([
+    ['merged', false], ['merged', true], ['direct', false], ['direct', true],
+  ] as const)('excludes same-model wire aliases across mixed rows (current: %s, hint: %s)', async (origin, hint) => {
+    const model = 'gpt-6.1-sol';
+    const providers = [view('relay', 'Relay', 'codex', [`codex-only/${model}`, `coding/${model}`, 'gpt-6-astra']),
+      view('direct', 'Direct', 'codex', [`coding/${model}`])];
+    const config = effective({
+      sourceRoutes: [{ id: 'channels', name: 'Channels', strategy: 'order', sources: [{ providerId: 'relay' }] }],
+      routes: [{ id: 'mixed', name: 'Mixed', strategy: 'order', candidates: [
+        { agentKind: 'codex', providerId: 'sroute:channels', model, merged: { id: 'channels', model } },
+        { agentKind: 'codex', providerId: 'direct', model: `coding/${model}` },
+      ] }],
+    }, providers);
+    let current: ModelGroupCandidate = { agentKind: 'codex', providerId: origin === 'merged' ? 'relay' : 'direct', model: `coding/${model}` };
+    const refusedKey = modelGroupCandidateKey(current);
+    const deps = {
+      readBinding: () => ({ selection: { type: 'route' as const, id: 'mixed' }, pickedKey: modelGroupCandidateKey(current), at: 0 }),
+      readSession: async () => ({ source: 'desktop', ...current }), isShared: () => false, hasGoal: async () => false,
+      config: () => config, now: () => 0,
+      candidateFacts: async (route: ModelGroupRoute) => route.candidates.map(candidate => ({
+        available: true, windows: null, modelName: candidate.model, sourceName: candidate.providerId,
+      })),
+    };
+    const recovery = { visited: new Set<string>(), accountUnavailable: false, recordUnavailable: () => {} };
+    expect(await computeModelGroupSwitchOffer(deps, 's', { ...recovery, current })).not.toBeNull();
+    const refusal = { ...recovery, ...(hint ? {} : { excludeCurrentModel: true as const }) };
+    const refusalHint = hint ? { excludeCurrentModel: true } : undefined;
+    expect(await computeModelGroupSwitchOffer(deps, 's', { ...refusal, current }, refusalHint)).toBeNull();
+    config.routes.find(route => route.id === 'mixed')!.candidates.push({ agentKind: 'codex', providerId: 'relay', model: 'gpt-6-astra' });
+    expect(await computeModelGroupSwitchOffer(deps, 's', { ...refusal, current }, refusalHint)).toMatchObject({ model: 'gpt-6-astra' });
+    current = { agentKind: 'codex', providerId: 'relay', model: 'gpt-6-astra' };
+    expect(await computeModelGroupSwitchOffer(deps, 's', {
+      ...refusal, current, visited: new Set([refusedKey]),
+    }, refusalHint)).toBeNull();
+  });
+
+  it.each(['order', 'rotate', 'weighted', 'expiring'] as const)('recovers by full channel identity and respects account-wide failures with %s', async (strategy) => {
+    const providers = ['a', 'b'].map((id) => view(id, id.toUpperCase(), 'codex', ['first/gpt', 'second/gpt']));
+    const config = effective({ routes: [], sourceRoutes: [{ id: 'recovery', name: 'Recovery', strategy,
+      sources: [{ providerId: 'a' }, { providerId: 'b' }],
+    }] }, providers);
+    const child = childrenOf(config, 'recovery')[0];
+    const current = child.candidates[0];
+    let otherAvailable = true;
+    const deps = {
+      readBinding: () => ({ selection: { type: 'route' as const, id: child.id }, pickedKey: modelGroupCandidateKey(current), at: 0 }),
+      readSession: async () => ({ source: 'desktop', ...current }), isShared: () => false, hasGoal: async () => false,
+      config: () => config, now: () => 0,
+      candidateFacts: async () => child.candidates.map((candidate) => ({ available: candidate.providerId === 'a' || otherAvailable, windows: null, modelName: candidate.model, sourceName: candidate.providerId })),
+    };
+    const recovery = { current, visited: new Set<string>(), accountUnavailable: false, recordUnavailable: () => {} };
+    expect(await computeModelGroupSwitchOffer(deps, 's', recovery)).toMatchObject(
+      strategy === 'rotate' || strategy === 'expiring' ? { providerId: 'b', model: 'first/gpt' } : { providerId: 'a', model: 'second/gpt' },
+    );
+    expect(await computeModelGroupSwitchOffer(deps, 's', { ...recovery, accountUnavailable: true })).toMatchObject({ providerId: 'b', model: 'first/gpt' });
+    otherAvailable = false;
+    expect(await computeModelGroupSwitchOffer(deps, 's', recovery)).toMatchObject({ providerId: 'a', model: 'second/gpt' });
+    expect(await computeModelGroupSwitchOffer(deps, 's', { ...recovery, accountUnavailable: true })).toBeNull();
+    expect(await computeModelGroupSwitchOffer(deps, 's', { ...recovery, visited: new Set(child.candidates.slice(1).map(modelGroupCandidateKey)) })).toBeNull();
+  });
+
+  it.each([false, true])('merges all channels of matching models without duplicating engines (automatic: %s)', (automatic) => {
+    const relay = view('relay', 'Relay', 'codex', [
+      'codex-only/gpt-6.1-sol', 'coding/gpt-6.1-sol',
+      'codex-only/gpt-6-astra', 'coding/gpt-6-astra',
+    ], { source: 'user', logoKind: 'openai', subscriptionAccountKeys: ['relay-account'] });
+    relay.models.pi = relay.models.codex;
+    relay.agents.push('pi');
+    relay.routing.pi = {} as ProviderView['routing']['pi'];
+    const backup = view('backup', 'Backup', 'codex', [
+      'primary/gpt-6.1-sol', 'reserve/gpt-6.1-sol',
+      'primary/gpt-6-astra', 'reserve/gpt-6-astra',
+    ], { source: 'user', logoKind: 'openai', subscriptionAccountKeys: ['backup-account'] });
+    for (const provider of [relay, backup]) {
+      for (const model of provider.models.codex ?? []) model.name = model.id;
+    }
+    const stored: ModelGroupsConfig = automatic ? { routes: [] } : {
+      routes: [], sourceRoutes: [{ id: 'relay-coding', name: 'Relay Coding', strategy: 'order',
+        sources: [{ providerId: relay.id }, { providerId: backup.id }] }],
+    };
+    const config = effective(stored, [relay, backup]);
+    const children = childrenOf(config, automatic ? 'auto:openai' : 'relay-coding');
+    expect(children).toHaveLength(2);
+    for (const model of ['gpt-6.1-sol', 'gpt-6-astra']) {
+      const child = children.find((route) => route.parent?.model === model)!;
+      expect(sources(child.candidates)).toEqual([
+        `relay:codex-only/${model}`, `relay:coding/${model}`,
+        `backup:primary/${model}`, `backup:reserve/${model}`,
+      ]);
+      expect(child.name).toBe(model);
+      expect(child.candidates.every((candidate) => candidate.agentKind === 'codex')).toBe(true);
+      expect(new Set(child.candidates.map(modelGroupCandidateKey)).size).toBe(4);
+    }
+  });
+
+  it('resolves an available channel on the same provider without changing the merged model identity', async () => {
+    const relay = view('relay', 'Relay', 'codex', ['codex-only/gpt-6.1-sol', 'coding/gpt-6.1-sol'], { source: 'user' });
+    const stored: ModelGroupsConfig = { routes: [], sourceRoutes: [{
+      id: 'relay-coding', name: 'Relay Coding', strategy: 'order', sources: [{ providerId: relay.id }],
+    }] };
+    const config = effective(stored, [relay]);
+    const child = childrenOf(config, 'relay-coding')[0];
+    const withoutUnsupported = effectiveModelGroupsConfig(stored, {
+      views: [relay], agents: AGENTS, available: (candidate) => candidate.model.startsWith('coding/'),
+    });
+    expect(childrenOf(withoutUnsupported, 'relay-coding')[0].id).toBe(child.id);
+    expect(sources(childrenOf(withoutUnsupported, 'relay-coding')[0].candidates)).toEqual(['relay:coding/gpt-6.1-sol']);
+    const resolver = createModelGroupResolver({
+      config: () => config, views: async () => [relay], agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(),
+      localCandidateAvailable: (_provider, _agent, model) => model.startsWith('coding/'),
+      scope: () => 'test', now: () => 0,
+    });
+    await expect(resolver.resolve({ selection: { type: 'route', id: child.id }, dryRun: true })).resolves.toMatchObject({
+      outcome: 'routed', route: { providerId: 'relay', model: 'coding/gpt-6.1-sol', agentKind: 'codex' },
+      trace: [
+        { model: 'codex-only/gpt-6.1-sol', state: 'skipped', why: 'unavailable' },
+        { model: 'coding/gpt-6.1-sol', state: 'picked' },
+      ],
+    });
+  });
+
+  it('keeps an additional remote channel while deduplicating the same account and exact wire model', () => {
+    const local = view('openai', 'OpenAI', 'codex', ['coding/gpt-6.1-sol'], { subscriptionAccountKeys: ['same-account'] });
+    const remote = view('openai', 'OpenAI', 'codex', ['codex-only/gpt-6.1-sol', 'coding/gpt-6.1-sol'], { subscriptionAccountKeys: ['same-account'] });
+    const config = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [local], agents: AGENTS, available: () => true, remote: new Map([['laptop', [remote]]]),
+    });
+    const children = childrenOf(config, 'auto:openai');
+    expect(children).toHaveLength(1);
+    expect(children[0].candidates.map((candidate) => [candidate.model, candidate.agentDeviceId ?? null])).toEqual([
+      ['coding/gpt-6.1-sol', null], ['codex-only/gpt-6.1-sol', 'laptop'],
+    ]);
+  });
+
+  it.each([false, true])('preserves the remote source weight when a shared standby takes over (nested: %s)', async nested => {
+    const account = { subscriptionAccountKeys: ['shared'] };
+    const shared = 'coding/gpt-6-luna';
+    const distinct = 'codex-only/gpt-6-luna';
+    const local = view('openai', 'Local', 'codex', [shared], account);
+    const remote = (models: string[]) => view('openai', 'Remote', 'codex', models, { ...account, remoteInvocationEnabled: true });
+    const catalog = { views: [local, ORGANIZATION], agents: AGENTS, available: () => true,
+      remote: new Map([['laptop', [remote([distinct, shared])]]]) };
+    const config = effectiveModelGroupsConfig({
+      autoStrategy: { 'auto:openai': 'weighted' },
+      autoSources: { 'auto:openai': [
+        { providerId: 'openai', weight: 5 }, { providerId: 'openai', agentDeviceId: 'laptop', weight: 3 },
+        { providerId: 'byok-1', weight: 1 },
+      ] },
+      routes: nested ? [{ id: 'outer', name: 'Outer', strategy: 'order', candidates: [{
+        agentKind: 'codex', providerId: 'sroute:auto:openai', model: 'gpt-6-luna', weight: 7,
+        merged: { id: 'auto:openai', model: 'gpt-6-luna' },
+      }] }] : [],
+    }, catalog);
+    const child = childrenOf(config, 'auto:openai')[0];
+    expect(child.candidates.filter(candidate => candidate.agentDeviceId)).toEqual([
+      expect.objectContaining({ agentDeviceId: 'laptop', model: distinct, weight: 3 }),
+    ]);
+    const selection = { type: 'route', id: nested ? 'outer' : child.id } as const;
+    const resolver = createModelGroupResolver({
+      config: () => config, views: async () => catalog.views, agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'test', now: () => 0,
+      localCandidateAvailable: provider => provider.id !== 'openai',
+      locations: async () => ({ locations: [{ agentDeviceId: 'laptop' }] }),
+      remoteViews: async () => ({ views: [remote([shared])], stale: false }),
+      augmentFailoverRoute: (route, cfg) => augmentRouteWithSameAccountRemoteFailovers(route, catalog, cfg),
+    });
+    const picks = { standby: 0, other: 0 };
+    for (let i = 0; i < 60; i += 1) {
+      const result = await resolver.resolve({ selection });
+      if (result.outcome !== 'routed') throw new Error('expected a routed pick');
+      expect(resolver.commit(result.decisionId!)).toBe(true);
+      if (result.route.providerId === 'byok-1') picks.other++;
+      else {
+        expect(result.route).toMatchObject({ agentDeviceId: 'laptop', model: shared });
+        picks.standby++;
+      }
+    }
+    expect(picks).toEqual({ standby: 45, other: 15 });
+  });
+
+  it.each(['direct', 'other group', 'other device'] as const)('does not borrow a standby weight from a separate row (%s)', scope => {
+    const account = { subscriptionAccountKeys: ['shared'] };
+    const local = view('openai', 'Local', 'codex', ['coding/gpt-6-luna'], account);
+    const remote = view('openai', 'Remote', 'codex', ['coding/gpt-6-luna'], account);
+    const via = scope === 'direct' ? undefined : { key: 'one', strategy: 'weighted' as const, name: 'One' };
+    const route: ModelGroupRoute = {
+      id: 'outer', name: 'Outer', strategy: 'weighted', candidates: [
+        { agentKind: 'codex', providerId: 'openai', model: 'coding/gpt-6-luna', via },
+        { agentKind: 'codex', providerId: 'openai', model: 'other/gpt-6-luna', weight: 3,
+          agentDeviceId: scope === 'other device' ? 'desk' : 'laptop',
+          via: scope === 'other group' ? { key: 'two', strategy: 'weighted', name: 'Two' } : via },
+      ],
+    };
+    const expanded = augmentRouteWithSameAccountRemoteFailovers(route, {
+      views: [local], agents: AGENTS, available: () => true, remote: new Map([['laptop', [remote]]]),
+    });
+    expect(expanded.route.candidates[2]).toMatchObject({ agentDeviceId: 'laptop', model: 'coding/gpt-6-luna', tier: 'fallback' });
+    expect(expanded.route.candidates[2].weight).toBeUndefined();
+  });
+
+  it('keeps distinct plugin channels in the same model group as API sources', () => {
+    const providerId = 'acp-plugin:relay:cli';
+    const config = effectiveModelGroupsConfig({ routes: [], sourceRoutes: [{
+      id: 'mixed', name: 'Mixed', strategy: 'order', sources: [{ providerId }, { providerId: 'api' }],
+    }] }, {
+      views: [view('api', 'API', 'codex', ['gpt-6.1-sol'])], agents: AGENTS, available: () => true,
+      pluginEngines: [{
+        key: 'relay:cli', providerId, ghostId: 'relay', harnessId: 'cli', name: 'Relay',
+        availability: { state: 'available' }, permissionModes: [], defaultPermissionMode: 'ask',
+        models: ['first/gpt-6.1-sol', 'second/gpt-6.1-sol'].map((id) => ({ id, displayName: id })),
+      }],
+    });
+    const children = childrenOf(config, 'mixed');
+    expect(children).toHaveLength(1);
+    expect(children[0].name).toBe('gpt-6.1-sol');
+    expect(children[0].candidates.map((candidate) => [candidate.agentKind, candidate.model])).toEqual([
+      ['acp', 'first/gpt-6.1-sol'], ['acp', 'second/gpt-6.1-sol'], ['codex', 'gpt-6.1-sol'],
+    ]);
+  });
+
   it('keeps the order, weight and pause the user set on an automatic route, and still adds new members', () => {
     const config = effective({ routes: [], autoStrategy: { 'auto:openai': 'weighted' },
       autoSources: { 'auto:openai': [{ providerId: 'byok-1', weight: 5 }, { providerId: 'gone' }] } },

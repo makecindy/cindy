@@ -108,6 +108,8 @@ export interface HostSourceRoute {
   sources: HostSourceRouteMember[];
 }
 
+export const MAX_EXPANDED_ROUTE_CANDIDATES = 512;
+
 export interface HostExpandedCandidate {
   agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   providerId: string;

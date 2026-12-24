@@ -23,6 +23,7 @@ import {
   type ModelGroupSource,
   type ModelGroupSourceRoute,
   modelGroupCandidateKey,
+  modelGroupChannelSourceKey,
   modelGroupMergedSourceId,
   modelGroupSourceKey,
 } from '../../shared/modelGroups.js';
@@ -193,9 +194,9 @@ function runnableProviderModels(
   for (const agent of allowed) {
     for (const model of view.models?.[agent] ?? []) {
       const key = sourceModelKey(view, agent, model.id);
-      if (model.disabled || seen.has(key)) continue;
-      if (account?.supportedModelIds && !account.supportedModelIds.has(model.id.replace(/^chatgpt\//, ''))) continue;
       const own = unifiedModelKeyId(model.id);
+      if (model.disabled || seen.has(own)) continue;
+      if (account?.supportedModelIds && !account.supportedModelIds.has(model.id.replace(/^chatgpt\//, ''))) continue;
       const recommended = recommendedAgentForModel(views as ProviderView[], view.id, own, { agents: allowed });
       const agentKind = recommended ? GROUP_KIND[recommended] : undefined;
       const wire = recommended ? resolveWireModelId(view, own, recommended) : null;
@@ -210,10 +211,11 @@ function runnableProviderModels(
         ...(source.allowCredits === true ? { allowCredits: true } : {}),
       };
       if (!catalog.available(candidate, views, agents)) continue;
-      seen.add(key);
+      seen.add(own);
+      const name = view.models?.[recommended]?.find((item) => item.id === wire)?.name ?? model.name ?? key;
       out.push({
         key,
-        name: view.models?.[recommended]?.find((item) => item.id === wire)?.name ?? model.name ?? key,
+        name: name === wire ? key : name,
         candidate,
       });
     }
@@ -236,7 +238,7 @@ function withoutRepeatedAccounts(
             ...(member.accountId ? { accountId: member.accountId } : {}),
           },
           member.account,
-        ).map((item) => item.key))
+        ).map((item) => unifiedModelKeyId(item.candidate.model)))
       : null
   ));
   const keysOf = members.map((member) => accountKeysFor(member.view, member.accountId, member.account));
@@ -585,7 +587,7 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
           continue;
         }
         const key = pluginEngineSourceModelKey(model.id);
-        if (seen.has(key)) continue;
+        if (seen.has(model.id)) continue;
         const candidate: ModelGroupCandidate = {
           agentKind: 'acp', providerId: engine.providerId, model: model.id,
           ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
@@ -595,8 +597,9 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
           ...(source.tier ? { tier: source.tier } : {}),
         };
         if (catalog.pluginEngineAvailable && !catalog.pluginEngineAvailable(candidate, engine)) continue;
-        seen.add(key);
-        push(key, model.displayName || model.id, { candidate, account, off: source.off }, whole);
+        seen.add(model.id);
+        const name = model.displayName && model.displayName !== model.id ? model.displayName : key;
+        push(key, name, { candidate, account, off: source.off }, whole);
       }
       continue;
     }
@@ -625,6 +628,7 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
       const outer = items[outerIndex];
       const inner = items[innerIndex];
       if (outer.off) return false;
+      if (unifiedModelKeyId(outer.candidate.model) !== unifiedModelKeyId(inner.candidate.model)) return false;
       if (!isOwnProviderView(outer.view, outer.candidate.agentDeviceId) || !isOwnProviderView(inner.view, inner.candidate.agentDeviceId)) return false;
       if (!inner.candidate.agentDeviceId && outer.candidate.agentDeviceId) return false;
       const innerKeys = keysOf[innerIndex];
@@ -639,6 +643,7 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
       return innerKeys.every((key) => items.some((outer, outerIndex) =>
         outerIndex !== innerIndex
         && !outer.off
+        && unifiedModelKeyId(outer.candidate.model) === unifiedModelKeyId(inner.candidate.model)
         && !outer.candidate.agentDeviceId
         && isOwnProviderView(outer.view, outer.candidate.agentDeviceId)
         && keysOf[outerIndex].includes(key)));
@@ -731,7 +736,6 @@ export function augmentRouteWithSameAccountRemoteFailovers(
   if (!catalog?.remote || catalog.remote.size === 0) {
     return { route, failoverCovers: emptyCovers };
   }
-  const existingKeys = new Set(route.candidates.map((candidate) => modelGroupCandidateKey(candidate)));
   const disabledRemotesByOwner = new Map<string, ReadonlySet<string>>();
   const sourceRoutesById = new Map((config?.sourceRoutes ?? []).map((item) => [item.id, item]));
   const disabledRemotesForOwner = (ownerId: string | undefined): ReadonlySet<string> | undefined => {
@@ -774,6 +778,14 @@ export function augmentRouteWithSameAccountRemoteFailovers(
   if (remoteEntries.length === 0) {
     return { route, failoverCovers: emptyCovers };
   }
+  const existingKeys = new Set<string>();
+  const sourceWeights = new Map<string, number>();
+  for (const member of route.candidates) {
+    existingKeys.add(modelGroupCandidateKey(member));
+    if ((route.parent || member.via) && member.agentDeviceId && member.weight !== undefined) {
+      sourceWeights.set(modelGroupChannelSourceKey(member), member.weight);
+    }
+  }
   const added: ModelGroupCandidate[] = [];
   const addedIndexByKey = new Map<string, number>();
   const coversByKey = new Map<string, Set<string>>();
@@ -798,37 +810,39 @@ export function augmentRouteWithSameAccountRemoteFailovers(
     for (const remoteEntry of remoteEntries) {
       if (disabledForCandidate?.has(remoteEntry.sourceKey)) continue;
       if (!remoteEntry.keys.some((key) => localKeys.includes(key))) continue;
-      const matched = remoteEntry.runnable.find((item) => item.key === targetModelKey);
-      if (!matched) continue;
-      const failover: ModelGroupCandidate = {
-        ...matched.candidate,
-        tier: 'fallback',
-        ...(candidate.via ? { via: candidate.via } : {}),
-        ...(candidateReserve > 0 ? { reservePercent: candidateReserve } : {}),
-        ...(candidate.allowCredits === true ? { allowCredits: true } : {}),
-      };
-      const failoverKey = modelGroupCandidateKey(failover);
-      if (existingKeys.has(failoverKey)) continue;
-      let covered = coversByKey.get(failoverKey);
-      if (!covered) {
-        covered = new Set<string>();
-        coversByKey.set(failoverKey, covered);
-        addedIndexByKey.set(failoverKey, added.length);
-        added.push(failover);
-      } else {
-        const idx = addedIndexByKey.get(failoverKey)!;
-        const existing = added[idx];
-        const nextAllowCredits = existing.allowCredits || candidate.allowCredits === true;
-        const nextReserve = Math.max(existing.reservePercent ?? 0, existing.via?.reservePercent ?? 0, candidateReserve);
-        if (nextAllowCredits !== Boolean(existing.allowCredits) || nextReserve !== (existing.reservePercent ?? 0)) {
-          added[idx] = {
-            ...existing,
-            ...(nextAllowCredits ? { allowCredits: true } : {}),
-            ...(nextReserve > 0 ? { reservePercent: nextReserve } : {}),
-          };
+      const matches = remoteEntry.runnable.filter((item) => item.key === targetModelKey);
+      for (const matched of route.parent || candidate.via ? matches : matches.slice(0, 1)) {
+        const failover: ModelGroupCandidate = {
+          ...matched.candidate,
+          tier: 'fallback',
+          ...(candidate.via ? { via: candidate.via } : {}),
+          ...(candidateReserve > 0 ? { reservePercent: candidateReserve } : {}),
+          ...(candidate.allowCredits === true ? { allowCredits: true } : {}),
+        };
+        const failoverKey = modelGroupCandidateKey(failover);
+        if (existingKeys.has(failoverKey)) continue;
+        let covered = coversByKey.get(failoverKey);
+        if (!covered) {
+          covered = new Set<string>();
+          coversByKey.set(failoverKey, covered);
+          addedIndexByKey.set(failoverKey, added.length);
+          const weight = sourceWeights.get(modelGroupChannelSourceKey(failover));
+          added.push(weight === undefined ? failover : { ...failover, weight });
+        } else {
+          const idx = addedIndexByKey.get(failoverKey)!;
+          const existing = added[idx];
+          const nextAllowCredits = existing.allowCredits || candidate.allowCredits === true;
+          const nextReserve = Math.max(existing.reservePercent ?? 0, existing.via?.reservePercent ?? 0, candidateReserve);
+          if (nextAllowCredits !== Boolean(existing.allowCredits) || nextReserve !== (existing.reservePercent ?? 0)) {
+            added[idx] = {
+              ...existing,
+              ...(nextAllowCredits ? { allowCredits: true } : {}),
+              ...(nextReserve > 0 ? { reservePercent: nextReserve } : {}),
+            };
+          }
         }
+        covered.add(localCandidateKey);
       }
-      covered.add(localCandidateKey);
     }
   }
   if (added.length === 0) {
