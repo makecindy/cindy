@@ -46,6 +46,7 @@ export interface MixedApiKeyFacts {
 
 export interface MixedAccountPorts {
   subscription?(accountId: string, check: Check): Promise<MixedSubscriptionFacts | null>;
+  knownSubscription?(accountId: string): MixedSubscriptionFacts | null;
   apiKeys: MixedApiKeyFacts;
   routeAllows(providerId: string, model: string, access: Access): boolean;
   assertWritable(): void;
@@ -117,6 +118,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   const authCooling = new Map<string, number>();
   const legacyCooling = new Map<string, { owner: string; raw: number; scopes: Record<string, number> }>();
   const known = new Map<string, MixedSubscriptionFacts>();
+  const pausedReads = new Set<string>();
   let closed = false;
   const now = () => ports.now?.() ?? Date.now();
   const live = () => { if (closed || activeOwnerScopeKey() !== owner) refused(); };
@@ -215,6 +217,29 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return peers(id).some(peer => (authCooling.get(peer) ?? 0) > at);
   }
 
+  function memoryCooled(id: string, at: number) {
+    return Object.keys(localCooling(id, at)).length > 0 || (authCooling.get(id) ?? 0) > at;
+  }
+
+  function clearCooling(provider: SubscriptionProvider, accountId: string | null) {
+    if (provider !== 'openai' || closed || activeOwnerScopeKey() !== owner) return;
+    const at = now();
+    const persisted = persistedCooling();
+    const ids = accountId !== null ? [accountId]
+      : [...new Set([...cooling.keys(), ...authCooling.keys(), ...legacyCooling.keys(), ...Object.keys(persisted)])];
+    const providers = new Set<string>();
+    for (const id of ids) {
+      const raw = persisted[id];
+      const active = memoryCooled(id, at) || (typeof raw === 'number' && Object.keys(storedCooling(id, raw, at)).length > 0);
+      cooling.delete(id);
+      authCooling.delete(id);
+      if (typeof raw === 'number') legacyCooling.set(id, { owner: activeOwnerScopeKey(), raw, scopes: {} });
+      else legacyCooling.delete(id);
+      if (active) providers.add(accountProviderId('openai', id));
+    }
+    for (const providerId of providers) changed(providerId);
+  }
+
   function blockReason(request: Request, account: SubscriptionAccountConfig, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
     const api = apiKeyPoolMember(account.id);
     if (api) return ports.apiKeys.unavailable(api.connectionId, request.agent) ? 'unusable' : null;
@@ -269,23 +294,45 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   async function readFacts(request: Request, check: Check) {
     const pool = readPool('openai') ?? refused();
     const target = request.accountId ?? request.binding?.accountId;
-    const ids = scopedAccounts(pool.accounts, request.selectionProvider, request.ref)
-      .filter(account => !apiKeyPoolMember(account.id) && (!account.paused || account.id === target))
-      .map(account => account.id);
+    const scoped = scopedAccounts(pool.accounts, request.selectionProvider, request.ref).filter(account => !apiKeyPoolMember(account.id));
+    const ids = scoped.filter(account => !account.paused || account.id === target).map(account => account.id);
+    const paused = scoped.filter(account => account.paused && account.id !== target).map(account => account.id);
     const facts = new Map<string, MixedSubscriptionFacts>();
     const read = ports.subscription;
+    const cached = ports.knownSubscription;
     if (read) {
-      const settled = await Promise.allSettled(ids.map(async id => id === 'default' && !defaultAccountBound(pool)
+      if (cached && paused.length) {
+        const at = now();
+        const persisted = persistedCooling();
+        for (const id of paused) {
+          if (!cached(id) && (memoryCooled(id, at) || Object.keys(storedCooling(id, persisted[id], at)).length > 0)) pausedRead(id, read, check);
+        }
+      }
+      const results = await Promise.allSettled(ids.map(async id => id === 'default' && !defaultAccountBound(pool)
         ? { authenticated: false } : await read(id, check)));
       check();
       live();
       const latest = readPool('openai');
-      settled.forEach((entry, index) => {
+      results.forEach((entry, index) => {
         const value = remember(ids[index]!, entry.status === 'fulfilled' ? entry.value : null, latest);
         if (value) facts.set(ids[index]!, value);
       });
+      if (cached) {
+        for (const id of paused) {
+          const info = cached(id);
+          if (info) remember(id, info, latest);
+        }
+      }
     }
     return facts;
+  }
+
+  function pausedRead(id: string, read: NonNullable<MixedAccountPorts['subscription']>, check: Check) {
+    if (pausedReads.has(id)) return;
+    pausedReads.add(id);
+    void (async () => {
+      try { await read(id, check); } catch { } finally { pausedReads.delete(id); }
+    })();
   }
 
   function plan(request: Request, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
@@ -552,6 +599,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       const facts = await readFacts(request, live);
       return plan(request, facts).schedule();
     }) satisfies ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'],
+    clearCooling,
     memoryCooling(provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined {
       if (provider !== 'openai' || closed || activeOwnerScopeKey() !== owner) return undefined;
       const scopes = currentCooling(cooling.get(accountId), now());
@@ -563,6 +611,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     close() {
       closed = true;
       running.clear();
+      pausedReads.clear();
     },
   };
 }
