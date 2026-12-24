@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from "expo-file-system";
+import { MediaDownloadAuthorizationError } from '@/session/attachmentFailure';
 import { peerDownloadResumes } from "./peerFileResume";
 import { lookupVideoStart, openVideoRangeCache } from "./videoRangeCache";
 import { sniffImageMimeFromBase64 } from "@/session/imageAnnotationModel";
@@ -18,6 +19,7 @@ import { createExpoRemoteMediaDiskCacheIO, downloadRemoteMediaShareTemp, withDow
 import {
   PEER_FILE_DISK_RESERVE_BYTES,
   recordPeerMedia,
+  peerFileDownloadResumeKey,
   peerMediaUri,
   releasePeerMedia,
   type LocalPeerMedia,
@@ -110,7 +112,17 @@ async function openPeerFileCache(owner: string) {
     async download(device: string, url: string, metadata: Metadata, downloadUrl: string,
       active: () => boolean, signal?: AbortSignal): Promise<LocalPeerMedia | null> {
       if (!active() || !validFileVersion(metadata.version) || !(await api.prune(device, url, metadata.size))) return null;
-      const uri = await downloadRemoteMediaShareTemp(downloadUrl, metadata.mimeType, undefined, signal);
+      const uri = await downloadRemoteMediaShareTemp(downloadUrl, metadata.mimeType, undefined, signal, undefined, {
+        resumeKey: peerFileDownloadResumeKey(owner, device, url, metadata),
+        expectedSize: metadata.size,
+        reportAuthorizationFailure: true,
+      }).catch(async (error: unknown) => {
+        if (error instanceof MediaDownloadAuthorizationError) {
+          if (active()) await api.invalidate(device, url).catch(() => undefined);
+          if (signal?.aborted) await error.discardCheckpoint();
+        }
+        throw error;
+      });
       if (!uri) return null;
       const file = new File(uri);
       const dispose = () => { if (file.exists) file.delete(); };

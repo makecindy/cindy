@@ -1,5 +1,6 @@
 import type { MessageImageOpen } from './messageImageOpen';
 import type { FilePeerVideoCompat } from '@cindy/device-link';
+import { MediaDownloadAuthorizationError } from './attachmentFailure';
 import { i18n } from '@/i18n';
 import {
   isResolvedRemoteMediaFresh,
@@ -8,16 +9,18 @@ import {
 
 export interface RemoteMediaRequest {
   adaptivePlayback?: boolean | 'stalled';
+  fileExport?: boolean;
   kind: 'image' | 'video' | 'audio' | 'file';
   url: string;
   thumbnail?: boolean;
   videoCompat?: FilePeerVideoCompat;
+  stream?: boolean;
 }
 
 function requestKeyOf(media: RemoteMediaRequest, source: string): string {
-  const prefix = `${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}`;
+  const prefix = `${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}${media.stream === false ? 'file\u0000' : ''}`;
   const playback = media.adaptivePlayback ? media.adaptivePlayback === 'stalled' ? 'stalled\u0000' : 'adaptive\u0000' : '';
-  return playback + prefix + source;
+  return (media.fileExport ? 'export\u0000' : '') + playback + prefix + source;
 }
 
 export interface RemoteMediaResolveHooks {
@@ -29,7 +32,7 @@ export interface RemoteMediaResolveHooks {
 export interface RemoteMediaResolveQueueDeps {
   resolve(
     media: RemoteMediaRequest,
-    opts?: { skipCache?: boolean },
+    opts?: { skipCache?: boolean; signal?: AbortSignal; onOssKey?: (key: string) => void },
     hooks?: RemoteMediaResolveHooks,
   ): Promise<MobileResolvedRemoteMedia>;
   sourceKey?(url: string): string;
@@ -79,6 +82,7 @@ interface QueueEntry {
     imageOpen?: MessageImageOpen;
   }>;
   inFlight: boolean;
+  controller?: AbortController;
   diskPending?: boolean;
   diskChecked?: boolean;
   prefetch?: boolean;
@@ -100,6 +104,7 @@ export function createRemoteMediaResolveQueue(
   const retired = new Map<string, MobileResolvedRemoteMedia>();
   let cacheBytes = 0;
   const errorCache = new Map<string, { message: string; until: number }>();
+  const deniedDownloads = new Map<string, MediaDownloadAuthorizationError>();
   const entries = new Map<string, QueueEntry>();
   const pendingOrder: string[] = [];
   let inFlightCount = 0;
@@ -127,14 +132,20 @@ export function createRemoteMediaResolveQueue(
 
   function retire(media: MobileResolvedRemoteMedia | null | undefined): void {
     if (!media?.ossKey) return;
-    retired.set(media.ossKey, {
+    trackObject(media.ossKey);
+  }
+
+  function trackObject(ossKey: string): void {
+    const media = {
       url: '',
-      ossKey: media.ossKey,
+      ossKey,
       mimeType: '',
       size: 0,
       expiresAt: '',
       previewable: false,
-    });
+    };
+    if (released) deps.onOrphanResolved?.(media);
+    else retired.set(ossKey, media);
   }
 
   function setCacheEntry(key: string, media: MobileResolvedRemoteMedia): void {
@@ -149,6 +160,12 @@ export function createRemoteMediaResolveQueue(
     }
   }
 
+  function denyDownload(key: string, error: MediaDownloadAuthorizationError): void {
+    deniedDownloads.set(key, error);
+    errorCache.delete(key);
+    retire(deleteCacheEntry(key));
+  }
+
   function touchCacheEntry(key: string, media: MobileResolvedRemoteMedia): void {
     cache.delete(key);
     cache.set(key, media);
@@ -161,7 +178,7 @@ export function createRemoteMediaResolveQueue(
   }
 
   function settleEntry(key: string, entry: QueueEntry, result: MobileResolvedRemoteMedia | null, err?: unknown): void {
-    entries.delete(key);
+    if (entries.get(key) === entry) entries.delete(key);
     for (const waiter of entry.waiters) {
       detachWaiter(entry, waiter);
       if (result) waiter.resolve(!waiter.signal?.aborted && result.takeStream ? result.takeStream() : result);
@@ -220,9 +237,17 @@ export function createRemoteMediaResolveQueue(
       inFlightCount += 1;
       const imageOpen = entry.waiters.find(waiter => waiter.imageOpen)?.imageOpen;
       imageOpen?.dequeued();
+      if (entry.media.fileExport) entry.controller = new AbortController();
+      let issuedOssKey: string | undefined;
       void deps.resolve(
         entry.media,
-        entry.skipCache ? { skipCache: true } : undefined,
+        entry.controller
+          ? {
+              ...(entry.skipCache ? { skipCache: true } : {}),
+              signal: entry.controller.signal,
+              onOssKey: (key) => { issuedOssKey = key; },
+            }
+          : entry.skipCache ? { skipCache: true } : undefined,
         { imageOpen, diskChecked: entry.diskChecked, onLocalCopy: (local) => upgradeToLocalCopy(key, local) },
       )
         .then((resolved) => {
@@ -236,14 +261,22 @@ export function createRemoteMediaResolveQueue(
             entry.waiters.push(...entry.forcedFollowUp);
             entry.forcedFollowUp = undefined;
           }
-          const abandoned = resolved.closeUnusedStream && entry.waiters.every(waiter => waiter.signal?.aborted);
+          const abandoned = entry.controller?.signal.aborted ||
+            (resolved.closeUnusedStream && entry.waiters.every(waiter => waiter.signal?.aborted));
           if (abandoned) resolved.closeUnusedStream?.();
-          if (released) {
+          if (released || entry.controller?.signal.aborted) {
             deps.onOrphanResolved?.(resolved);
             settleEntry(key, entry, resolved);
             return;
           }
           if (!abandoned) {
+            deniedDownloads.delete(key);
+            if (entry.media.fileExport) {
+              resolved.onDownloadDenied = (error) => {
+                const current = cache.get(key);
+                if (!released && keyOf(entry.media) === key && (!current || current === resolved)) denyDownload(key, error);
+              };
+            }
             const prev = cache.get(key);
             if (prev?.ossKey && prev.ossKey !== resolved.ossKey) retire(prev);
             setCacheEntry(key, resolved);
@@ -259,12 +292,14 @@ export function createRemoteMediaResolveQueue(
           }
         })
         .catch((err) => {
+          if (issuedOssKey && keyOf(entry.media) === key) trackObject(issuedOssKey);
           if (entry.forcedFollowUp?.length) {
             entry.waiters.push(...entry.forcedFollowUp);
             entry.forcedFollowUp = undefined;
           }
-          if (!released && keyOf(entry.media) === key) {
-            errorCache.set(key, {
+          if (!released && keyOf(entry.media) === key && !entry.controller?.signal.aborted) {
+            if (entry.media.fileExport && err instanceof MediaDownloadAuthorizationError) denyDownload(key, err);
+            else errorCache.set(key, {
               message: err instanceof Error ? err.message : String(err),
               until: now() + errorTtlMs,
             });
@@ -303,8 +338,9 @@ export function createRemoteMediaResolveQueue(
     if (released || opts.signal?.aborted) return Promise.reject(abortError());
     const key = keyOf(media);
     const { imageOpen } = opts;
+    const refresh = opts.forceRefresh || deniedDownloads.has(key);
     const cached = cache.get(key);
-    if (cached && !opts.forceRefresh && isFresh(cached, now()) &&
+    if (cached && !refresh && isFresh(cached, now()) &&
       (opts.cachedOnly || !deps.shouldRevalidate?.(media))) {
       touchCacheEntry(key, cached);
       if (imageOpen) imageOpen.details.cache = 'memory';
@@ -322,7 +358,7 @@ export function createRemoteMediaResolveQueue(
     }
 
     const negative = errorCache.get(key);
-    if (negative && (opts.forceRefresh || negative.until <= now())) {
+    if (negative && (refresh || negative.until <= now())) {
       errorCache.delete(key);
     } else if (negative) {
       return Promise.reject(new Error(negative.message));
@@ -331,7 +367,7 @@ export function createRemoteMediaResolveQueue(
     return new Promise<MobileResolvedRemoteMedia>((resolve, reject) => {
       let entry = entries.get(key);
       if (!entry) {
-        entry = { media, waiters: [], inFlight: false, skipCache: !!opts.forceRefresh, prefetch: opts.prefetch };
+        entry = { media, waiters: [], inFlight: false, skipCache: !!refresh, prefetch: opts.prefetch };
         entries.set(key, entry);
         if (opts.front) pendingOrder.unshift(key);
         else pendingOrder.push(key);
@@ -354,15 +390,22 @@ export function createRemoteMediaResolveQueue(
               waiter.reject(abortError());
               return;
             }
-            if (media.kind !== 'image' || !media.thumbnail) return;
+            if (!media.fileExport && (media.kind !== 'image' || !media.thumbnail)) return;
           }
           const idx = current.waiters.indexOf(waiter);
-          if (idx >= 0) current.waiters.splice(idx, 1);
+          if (idx < 0) return;
+          current.waiters.splice(idx, 1);
           waiter.reject(abortError());
-          if (!current.inFlight && current.waiters.length === 0) {
-            entries.delete(key);
-            const orderIdx = pendingOrder.indexOf(key);
-            if (orderIdx >= 0) pendingOrder.splice(orderIdx, 1);
+          if (current.waiters.length === 0 && !current.forcedFollowUp?.length) {
+            if (media.fileExport) {
+              current.controller?.abort();
+              void deniedDownloads.get(key)?.discardCheckpoint();
+            }
+            if (!current.inFlight || current.controller) {
+              entries.delete(key);
+              const orderIdx = pendingOrder.indexOf(key);
+              if (orderIdx >= 0) pendingOrder.splice(orderIdx, 1);
+            }
           }
         };
         opts.signal.addEventListener('abort', waiter.onAbort, { once: true });
@@ -404,6 +447,11 @@ export function createRemoteMediaResolveQueue(
     },
     releaseAll() {
       released = true;
+      for (const [key, entry] of entries) {
+        if (!entry.media.fileExport) continue;
+        entry.controller?.abort();
+        void deniedDownloads.get(key)?.discardCheckpoint();
+      }
       for (const key of pendingOrder.splice(0)) {
         const entry = entries.get(key);
         if (!entry || entry.inFlight) continue;
@@ -424,6 +472,7 @@ export function createRemoteMediaResolveQueue(
       retired.clear();
       cacheBytes = 0;
       errorCache.clear();
+      deniedDownloads.clear();
       return all;
     },
     stats() {
