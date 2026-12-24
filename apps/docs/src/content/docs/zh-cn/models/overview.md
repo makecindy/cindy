@@ -10,6 +10,8 @@ sources:
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
   - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/OwnRemoteProviders.tsx"
+  - "apps/desktop/src/renderer/components/settings/ReadOnlyProviderModels.tsx"
   - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
@@ -45,6 +47,8 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 - **本机或自托管服务**：先启动模型服务并加载模型。在向导里选择检测到的服务，或点 **没找到？添加自定义**，填写服务实际提供的接口地址和模型 ID。
 
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
+
+要查看同账号另一台电脑上的最新模型，在 **设置 → 模型供应商** 中选择那台电脑的供应商，再到 **可用的模型** 区域点 **刷新模型列表**。如果刷新失败，点提示里的 **重试**。
 
 ## 为什么没看到年度回顾卡片？
 
