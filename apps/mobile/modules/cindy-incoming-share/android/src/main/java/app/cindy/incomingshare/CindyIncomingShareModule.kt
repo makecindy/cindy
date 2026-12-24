@@ -8,12 +8,22 @@ import java.io.File
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.exception.CodedException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 class CindyIncomingShareModule : Module() {
   private fun slot(): IncomingShareSlot =
     IncomingShareSlot.forContext(requireNotNull(appContext.reactContext))
+
+  private fun clearFailure(error: IOException): CodedException {
+    val code = when (error.message) {
+      "Incoming share slot is busy", "Incoming share slot is locked" -> "INCOMING_SHARE_BUSY"
+      else -> "INCOMING_SHARE_ACK_FAILED"
+    }
+    return CodedException(code, "Incoming share operation failed", null)
+  }
 
   override fun definition() = ModuleDefinition {
     Name("CindyIncomingShare")
@@ -56,12 +66,20 @@ class CindyIncomingShareModule : Module() {
     }
 
     Function("clearSnapshot") { expected: String ->
-      slot().clear(expected, wait = false, retryTimeoutMs = 150L)
+      try {
+        slot().clear(expected, wait = false, retryTimeoutMs = 150L)
+      } catch (error: IOException) {
+        throw clearFailure(error)
+      }
     }
 
     AsyncFunction("clearSnapshotAsync") Coroutine { expected: String ->
       withContext(Dispatchers.IO) {
-        slot().clear(expected, wait = true)
+        try {
+          slot().clear(expected, wait = true)
+        } catch (error: IOException) {
+          throw clearFailure(error)
+        }
       }
     }
 

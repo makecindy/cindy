@@ -52,6 +52,8 @@ const fs = vi.hoisted(() => {
 });
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => native }));
 vi.mock('expo-file-system', () => ({ Directory: fs.Directory }));
+const debugLog = vi.hoisted(() => vi.fn());
+vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: debugLog }));
 import {
   getShareContainerUri,
   subscribeIncomingShareUpdates,
@@ -199,6 +201,48 @@ it.each(['throw', 'false'])('preserves all mixed payloads after acknowledgement 
   expect(directory.list()).toEqual(entries);
   slot = snapshot;
   expect(restarted.getSharedPayloads()).toHaveLength(1);
+});
+
+it.each<[{ code?: string }, string]>([
+  [{ code: 'EWOULDBLOCK' }, 'INCOMING_SHARE_BUSY'],
+  [{ code: 'EAGAIN' }, 'INCOMING_SHARE_BUSY'],
+  [{ code: 'INCOMING_SHARE_BUSY' }, 'INCOMING_SHARE_BUSY'],
+  [{ code: 'ENOENT' }, 'INCOMING_SHARE_DATA_LOST'],
+  [{ code: 'EINVAL' }, 'INCOMING_SHARE_DATA_LOST'],
+  [{ code: 'INCOMING_SHARE_DATA_LOST' }, 'INCOMING_SHARE_DATA_LOST'],
+  [{ code: 'ECANCELED' }, 'INCOMING_SHARE_SYSTEM_CANCELLED'],
+  [{ code: 'INCOMING_SHARE_SYSTEM_CANCELLED' }, 'INCOMING_SHARE_SYSTEM_CANCELLED'],
+  [{ code: 'ERR_UNEXPECTED' }, 'INCOMING_SHARE_ACK_FAILED'],
+  [{}, 'INCOMING_SHARE_ACK_FAILED'],
+])('classifies native acknowledgement failure %j as %s without exposing raw details', async (props, expected) => {
+  const sensitive = 'https://example.invalid/private/share?token=secret';
+  const raw = JSON.stringify([{ type: 'text', value: sensitive }]);
+  native.readSnapshot.mockReturnValue(raw);
+  const payloads = getSharedPayloads();
+  const nativeError = Object.assign(
+    new Error(`failed for ${sensitive} at /private/var/mobile/share.json`),
+    { name: 'IncomingShareBridgeError', ...props },
+  );
+  native.clearSnapshot.mockImplementation(() => { throw nativeError; });
+  let caught: unknown;
+  try { clearSharedPayloads(payloads); } catch (error) { caught = error; }
+  expect(caught).toBeInstanceOf(Error);
+  expect((caught as Error).message).toBe(expected);
+  const loggedCode = typeof props.code === 'string' ? props.code : '';
+  expect(debugLog).toHaveBeenCalledWith(
+    'warn',
+    'files',
+    `Incoming share acknowledgement failed (IncomingShareBridgeError${loggedCode ? `:${loggedCode}` : ''})`,
+  );
+  expect(JSON.stringify(debugLog.mock.calls)).not.toContain(sensitive);
+  expect(JSON.stringify(debugLog.mock.calls)).not.toContain('/private/var/mobile/share.json');
+
+  debugLog.mockClear();
+  native.readSnapshot.mockReturnValue(raw);
+  const asyncPayloads = getSharedPayloads();
+  native.clearSnapshotAsync.mockRejectedValue(nativeError);
+  await expect(clearSharedPayloadsAsync(asyncPayloads)).rejects.toThrow(expected);
+  expect(JSON.stringify(debugLog.mock.calls)).not.toContain(sensitive);
 });
 
 it('preserves literal file-URL text without consulting or deleting the filesystem', () => {
