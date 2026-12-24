@@ -3,6 +3,10 @@ import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
 import type { ChatCacheTransaction, ChatCacheResult } from '../../worker/opHandlers/chatCacheTx.js';
+import type {
+  PruneCompanionHotWindowArgs,
+  PruneCompanionHotWindowResult,
+} from '../../worker/opHandlers/companionHotWindowPruneTx.js';
 
 export type DbTxName =
   | 'mcpApps.viewState.save'
@@ -44,6 +48,7 @@ export type DbTxName =
   | 'projectAliases.replaceIdentity'
   | 'toolResults.compactSession'
   | 'session.agentSwitchFallback'
+  | 'session.agentSwitchWithBoundary'
   | 'context.rebuild'
   | 'goal.edit'
   | 'message.insert'
@@ -54,6 +59,7 @@ export type DbTxName =
   | 'message.purgeRewoundSchedulerPrompts'
   | 'message.deleteTarget'
   | 'message.delete'
+  | 'messages.pruneCompanionHotWindow'
   | 'im.deleteBindings'
   | 'im.replaceBinding'
   | 'bots.createProfile'
@@ -61,6 +67,7 @@ export type DbTxName =
   | 'bots.updateAttention'
   | 'bots.reconcileCanonicalLink'
   | 'bots.replaceCanonicalSession'
+  | 'bots.restoreRotatedCanonicalSession'
   | 'bots.prepareRuntime'
   | 'bots.finishRuntime'
   | 'bots.pauseLifecycle'
@@ -343,6 +350,7 @@ export interface SessionsSetTerminalStatusArgs {
   deleteTarget?: 'side-chat' | 'task';
   sideChatCloseParentId?: string;
   idleArchiveCutoff?: number;
+  botGroupIdleCutoff?: number;
   archivedAt?: number | null;
   unusedOnly?: boolean;
 }
@@ -357,6 +365,12 @@ export interface SessionAgentSwitchFallbackArgs {
   boundaryClientId: string;
   boundaryContent: string;
   updatedAt: number;
+}
+
+export interface SessionAgentSwitchWithBoundaryArgs {
+  sessionId: string;
+  row: { sql: string; params: unknown[] };
+  boundary: { id: string; clientId: string; content: string; createdAt: number };
 }
 
 export interface ContextRebuildArgs {
@@ -490,11 +504,25 @@ export interface ProjectAliasesReplaceIdentityArgs {
 export interface CompactSessionToolResultsArgs {
   sessionId: string;
   now: number;
+  allowActive?: boolean;
+  beforeCreatedAt?: number;
+  afterCreatedAt?: number;
+  afterRowid?: number;
+  maxScanRows?: number;
+  maxCompactRows?: number;
+  minBytes?: number;
+  skipMessageScan?: boolean;
+  pruneSubagentTranscripts?: boolean;
+  maxDeleteTranscriptRows?: number;
 }
 
 export interface CompactSessionToolResultsResult {
   compactedRows: number;
   originalBytes: number;
+  deletedSubagentTranscriptRows?: number;
+  hasMore?: boolean;
+  nextAfterCreatedAt?: number;
+  nextAfterRowid?: number;
 }
 
 export interface SessionImportShareSessionRow {
@@ -508,6 +536,7 @@ export interface SessionImportShareSessionRow {
   permissionMode: string;
   providerId: string | null;
   status: string;
+  shareOriginId?: string;
   sdkSessionId: string | null;
   totalTokenUsage: number;
   totalCostUsd: number;
@@ -539,6 +568,7 @@ export interface SessionImportShareMessageRow {
 }
 
 export interface SessionImportShareArgs {
+  taskImages?: import('../../worker/opHandlers/taskImageRefsCore.js').TaskImageRef[];
   session: SessionImportShareSessionRow;
   messages: SessionImportShareMessageRow[];
   replaceSessions?: Array<{ id: string; status: 'active' | 'archived' }>;
@@ -640,12 +670,6 @@ export interface BotsReplaceCanonicalSessionArgs {
   expectedCanonicalSessionId: string | null;
   compatibilityMissingCanonicalSessionId?: string | null;
   expectedProfileVersion: number;
-  allowRotateActive?: boolean;
-  handoffMarker?: {
-    id: string;
-    clientId: string;
-    content: string;
-  };
   session: {
     id: string;
     title: string;
@@ -689,6 +713,75 @@ export interface BotsReplaceCanonicalSessionResult {
   created: boolean;
   canonicalSessionId: string | null;
   archivedCanonicalSessionId: string | null;
+}
+
+export interface CanonicalScheduleOrigin {
+  scheduleId: string;
+  previousSessionId: string;
+  digest: string;
+  clientId: string | null;
+}
+
+export interface BotsRestoreRotatedCanonicalSessionArgs {
+  scheduleOrigins?: CanonicalScheduleOrigin[];
+  botId: string;
+  currentCanonicalSessionId: string;
+  targetCanonicalSessionId: string;
+  transientSessionIds: string[];
+  handoffMarker?: {
+    id: string;
+    clientId: string;
+    content: string;
+    expectedClearedAt?: number | null;
+  } | null;
+  now: number;
+}
+
+export type BotsRestoreRotatedCanonicalSessionPatch = {
+  title?: string;
+  workingDir?: string | null;
+  projectDir?: string | null;
+  workspaceKind?: 'project' | 'dialogue';
+  model?: string;
+  providerId?: string | null;
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
+  permissionMode?: string;
+  planModeEnabled?: boolean;
+  agentKind?: string;
+  agentDeviceId?: string | null;
+  remoteHostId?: string | null;
+  extraDirs?: string[];
+  writableDirs?: string[];
+  notificationsMuted?: boolean;
+  pinnedAt?: string | null;
+  summary?: string | null;
+  snoozedUntil?: string | null;
+  snoozedAt?: string | null;
+  usedProjectContext?: boolean;
+  inboxHandledAt?: string | null;
+  hiddenAt?: string | null;
+  archivedAt?: string | null;
+  clearedAt?: string | null;
+  userSendAt?: string | null;
+  lastActivityAt?: string | null;
+  lastTurnEndedAt?: number | null;
+  activeTurnStartedAt?: number | null;
+  contextWindow?: number;
+  preview?: string | null;
+};
+
+export interface BotsRestoreRotatedCanonicalSessionResult {
+  restored: boolean;
+  canonicalSessionId: string | null;
+  restoredMessageCount: number;
+  updatedAt?: number;
+  clearedAt?: number | null;
+  restoredPatch?: BotsRestoreRotatedCanonicalSessionPatch;
+  restoredRuntimeInputs?: {
+    scheduledModelBaseline?: string | null;
+    pendingModelChoice?: string | null;
+  };
   retargetedScheduleIds?: string[];
   retargetedImBindings?: number;
   retargetedDelegations?: number;
@@ -749,6 +842,8 @@ export interface BotsCreateThreadLaneArgs {
   routeKey: string;
   rootSessionId: string;
   rootClientId: string;
+  caller?: { sessionId: string; clearedAt: number | null };
+  anchor?: { id: string; summary: string };
   session: BotsReplaceCanonicalSessionArgs['session'];
 }
 
@@ -1130,12 +1225,14 @@ export interface WechatRecordOutboxFailureArgs {
   nextRetryAt: number;
   terminal: boolean;
   errorCode: string;
+  terminalIfBlocking?: { now: number; contextNonce?: string };
 }
 
 export interface WechatRecordOutboxFailureResult {
   changed: boolean;
   taskId: string | null;
   taskFailed: boolean;
+  retryWithFreshContext?: boolean;
 }
 
 export interface WechatStopAllArgs {
@@ -1308,6 +1405,7 @@ export type DbTxArgsByName = {
   'projectAliases.replaceIdentity': ProjectAliasesReplaceIdentityArgs;
   'toolResults.compactSession': CompactSessionToolResultsArgs;
   'session.agentSwitchFallback': SessionAgentSwitchFallbackArgs;
+  'session.agentSwitchWithBoundary': SessionAgentSwitchWithBoundaryArgs;
   'context.rebuild': ContextRebuildArgs;
   'goal.edit': import('../../worker/opHandlers/goalEditTx.js').GoalEditArgs;
   'message.insert': MessageInsertArgs;
@@ -1318,6 +1416,7 @@ export type DbTxArgsByName = {
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsArgs;
   'message.deleteTarget': { sessionId: string; clientId: string };
   'message.delete': MessageDeleteArgs;
+  'messages.pruneCompanionHotWindow': PruneCompanionHotWindowArgs;
   'im.deleteBindings': ImDeleteBindingsArgs;
   'im.replaceBinding': ImReplaceBindingArgs;
   'bots.createProfile': BotsCreateProfileArgs;
@@ -1325,6 +1424,7 @@ export type DbTxArgsByName = {
   'bots.updateAttention': BotsUpdateAttentionArgs;
   'bots.reconcileCanonicalLink': BotsReconcileCanonicalLinkArgs;
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionArgs;
+  'bots.restoreRotatedCanonicalSession': BotsRestoreRotatedCanonicalSessionArgs;
   'bots.prepareRuntime': BotsPrepareRuntimeArgs;
   'bots.finishRuntime': BotsFinishRuntimeArgs;
   'bots.pauseLifecycle': BotsLifecycleTransitionArgs;
@@ -1433,6 +1533,7 @@ export type DbTxResultByName = {
   } | null;
   'toolResults.compactSession': CompactSessionToolResultsResult;
   'session.agentSwitchFallback': undefined;
+  'session.agentSwitchWithBoundary': undefined;
   'context.rebuild': { updatedAt: number; reused?: true } | undefined;
   'goal.edit': import('../../../goal-host/goalEditCore.js').CommittedGoalEdit;
   'message.insert': { changes: number };
@@ -1443,6 +1544,7 @@ export type DbTxResultByName = {
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsResult;
   'message.deleteTarget': { role: 'user' | 'assistant'; deletedClientIds: string[] } | null;
   'message.delete': MessageDeleteResult;
+  'messages.pruneCompanionHotWindow': PruneCompanionHotWindowResult;
   'im.deleteBindings': undefined;
   'im.replaceBinding': undefined;
   'bots.createProfile': undefined;
@@ -1450,6 +1552,7 @@ export type DbTxResultByName = {
   'bots.updateAttention': { changed: boolean };
   'bots.reconcileCanonicalLink': BotsReconcileCanonicalLinkResult;
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionResult;
+  'bots.restoreRotatedCanonicalSession': BotsRestoreRotatedCanonicalSessionResult;
   'bots.prepareRuntime': undefined;
   'bots.finishRuntime': boolean;
   'bots.pauseLifecycle': undefined;
@@ -1462,7 +1565,7 @@ export type DbTxResultByName = {
   'bots.persistSessionPermission': { updated: boolean };
   'bots.createGroupLane': BotGroupsCreateLaneResult;
   'bots.createChannelLane': BotGroupsCreateLaneResult;
-  'bots.createThreadLane': BotGroupsCreateLaneResult;
+  'bots.createThreadLane': BotGroupsCreateLaneResult & { anchorCreated?: boolean };
   'bots.archiveChannelLanes': { archivedSessionIds: string[] };
   'bots.pruneEmptyLegacyRoutineHistory': { removed: number; botIds: string[] };
   'botGroups.create': undefined;

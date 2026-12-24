@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "El equipo remoto no responde en este momento, por lo que no se detuvo la tarea en segundo plano. Inténtalo más tarde"
   },
   "renderer": {
+    "sourcePeer": "Del Cindy de {{name}}",
+    "sourcePeerUnnamed": "Un mensaje de Cindy",
     "sourceLocalApp": "Enviado por la aplicación local “{{name}}”",
     "sourceLocalAppId": "ID de la aplicación: {{id}}",
     "failedSamplingAttempt": "Esta respuesta no se completó. Su contenido es sólo de referencia.",
@@ -235,6 +237,9 @@
     "statusStopped": "Detenido",
     "toolUseCount": "{{n}} llamadas a herramientas",
     "subagentTaskTitle": "Tarea Subagent",
+    "subagentRequestedCount_one": "{{count}} elemento solicitado",
+    "subagentRequestedCount_other": "{{count}} elementos solicitados",
+    "subagentRequestedCount_many": "{{count}} elementos solicitados",
     "subagentStarted": "Subagent {{name}} iniciado",
     "recentTool": "Última herramienta: {{name}}",
     "outputFile": "Salida: {{file}}",
@@ -376,6 +381,8 @@
     "loadingOriginal": "Cargando imagen original…",
     "sourceMissing": "La imagen de origen ya no está en esta computadora. Vuelve a importar el archivo original.",
     "deviceOffline": "La computadora está desconectada. Vuelve a conectarte y vuelve a intentarlo.",
+    "agentNetUnavailable": "Comprueba que Agent-Net esté activado en el teléfono y en la computadora. Vuelve a conectarlos e inténtalo de nuevo.",
+    "checkAgentNet": "Revisa Agent-Net",
     "cancelAnnotation": "Cancelar anotación",
     "cancel": "Cancelar",
     "undoLastStroke": "Deshacer el último trazo",
@@ -398,12 +405,13 @@
     "annotateImageUnavailable": "Anotar imagen (no disponible)"
   },
   "queue": {
+    "savingLocally": "Guardando…",
     "continueSystemInstruction": "Continuar la tarea inconclusa (instrucción del sistema)",
     "systemInstruction": "Instrucción del sistema",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Reintentar enviar",
     "clearError": "Borrar error",
-    "usageLimitAutoContinueAt": "Continúa automáticamente a las {{time}}",
+    "usageLimitAutoContinueAt": "Reanudación automática · {{time}}",
     "usageLimitAutoContinueCancel": "Cancelar continuación automática",
     "networkRecoveryAutoContinue": "Continúa automáticamente al volver la red",
     "networkRecoveryRemoteDeviceAutoContinue": "Continúa automáticamente al reconectar el dispositivo",
@@ -412,6 +420,9 @@
     "piImageInputUnsupported": "La entrada de imágenes no está habilitada para el modelo Pi actual. Cambia a un modelo que admita imágenes. Para un modelo personalizado, habilita “Admite entrada de imágenes” en la configuración del proveedor y luego inicia una nueva tarea Pi.",
     "modelImageInputUnsupported": "La entrada de imágenes no está habilitada para el modelo actual. Cambia a un modelo que admita imágenes o activa “Admite entrada de imágenes” en la configuración del modelo y vuelve a intentarlo.",
     "codexResumeNotReady": "Codex no puede reanudar esta tarea en este momento. Vuelve a intentarlo dentro de un rato.",
+    "targetModelWindowUnverified": "Ahora no se puede verificar la ventana de contexto del modelo de destino, así que no se cambió el modelo. Elige un modelo disponible en la lista de modelos y luego reanuda el envío de la cola.",
+    "acpModelNotOffered": "El motor del complemento no ofreció el modelo seleccionado. El propietario de la tarea puede probar a elegir otro modelo junto al cuadro de mensaje y volver a intentarlo. Si no hay modelos disponibles, comprueba la conexión del motor.",
+    "workdirMissing": "El directorio de trabajo de esta tarea ya no existe, así que tu mensaje no se envió. Restaura el directorio y vuelve a intentarlo, o inicia una nueva tarea.",
     "credentialSwitchWait": "Esperando a que finalice otra tarea Codex; se enviará automáticamente una vez hecho",
     "aborting": "Deteniendo; los mensajes en cola permanecerán aquí",
     "paused": "Cola en pausa; los mensajes en cola no se enviarán automáticamente",
@@ -430,6 +441,10 @@
     "moveUp": "Mover antes",
     "moveDown": "Mover después",
     "cancelSend": "Cancelar envío",
+    "hold": "Pausar envío",
+    "releaseHold": "Reanudar envío",
+    "held": "En pausa",
+    "heldCount": "{{n}} en pausa · toca «En pausa» debajo del mensaje para reanudar",
     "collapseQueued": "Contraer mensajes en cola",
     "expandRemainingQueued": "Expandir {{n}} más mensajes en cola",
     "collapse": "Contraer",
@@ -501,6 +516,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} alcanzó su límite de uso; continúa en {{to}}",
         "auth": "{{from}} no está autenticado; continúa en {{to}}",
+        "source-unavailable": "{{from}} no está disponible; continúa en {{to}}",
         "unavailable": "No se pudo alcanzar {{from}}; continúa en {{to}}",
         "overload": "{{from}} estaba sobrecargado; continúa en {{to}}",
         "failed": "{{from}} tuvo un problema; continúa en {{to}}"
@@ -565,7 +581,8 @@
       "syntheticHint": "Esta instrucción fue generada por el sistema. Puedes cancelarla, pero no editarla ni enviarla como interjección.",
       "steeringHint": "La interjección se envía al turno actual, por lo que aún no se puede editar ni mover.",
       "editHint": "Este mensaje se está editando y el envío automático desde el escritorio está en pausa.",
-      "interactionHint": "Otra operación está reordenando o utilizando la cola, por lo que este mensaje aún no se puede editar."
+      "interactionHint": "Otra operación está reordenando o utilizando la cola, por lo que este mensaje aún no se puede editar.",
+      "heldSteerDisabled": "Este mensaje está en pausa. Reanúdalo antes de incorporarlo."
     }
   },
   "payloadPresentation": {
@@ -648,6 +665,7 @@
     "sendTextUnavailable": "No se pudo preparar el mensaje para enviarlo.",
     "sendFailed": "El mensaje no fue enviado. Tus entradas todavía están aquí.",
     "playVideo": "Reproducir vídeo",
+    "switchToOriginalVideo": "Vista previa · Reproducir original",
     "downloadVideo": "Descargar vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "No se puede calcular este valor.",
@@ -736,6 +754,8 @@
     "redo": "Rehacer",
     "wrap": "Ajustar líneas",
     "lineNumbers": "Números de línea",
+    "copyCurrentPage": "Copiar página actual",
+    "copyCurrentPageDone": "Página actual copiada ({{page}} de {{count}})",
     "rendered": "Ver documento"
   },
   "modelMismatch": {

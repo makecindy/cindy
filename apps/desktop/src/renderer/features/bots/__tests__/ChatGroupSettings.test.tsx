@@ -4,6 +4,8 @@ import type { ReactNode } from 'react';
 import { MemoryRouter, RouterProvider, createMemoryRouter, useLocation } from 'react-router-dom';
 import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
+import { BOT_SETTINGS_ACTION_ID } from '../../../../shared/botRemoteSettings';
 import { ChatGroupSettings } from '../ChatGroupSettings';
 import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
 import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
@@ -70,9 +72,16 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
-  deviceList: null as Array<{ deviceId: string; name: string; online?: boolean; isSelf?: boolean }> | null,
+  deviceList: null as Array<{ deviceId: string; name: string; online?: boolean; remoteControlEnabled?: boolean; isSelf?: boolean }> | null,
+  remoteBots: [] as Array<{ id: string; deviceId: string; deviceName: string; name: string; avatar: string; avatarColor: string; description: string; preview: string; activityAt: number; sessionId: string | null; online: boolean; connectionKnown: boolean }>,
+  cloudActors: [] as Array<{ id: string; externalId: string; homeDeviceId?: string | null; online?: boolean; name?: string }>,
   registeredDeviceIds: null as ReadonlySet<string> | null,
   directoryAuthoritative: false,
+  lastModelSelectorProps: null as Record<string, unknown> | null,
+  hostLocations: undefined as Array<{ agentDeviceId: string; name: string; favoriteSource?: { shareId: string; memberId: string; providerId: string; owner: { region: 'global' | 'cn' } } }> | undefined,
+  remotePluginEngines: [] as Array<{ key: string; providerId: string; ghostId: string; harnessId: string; name: string; availability: { state: 'available' }; remoteUse: { supported: boolean; enabled: boolean; shareSupported: boolean }; models: Array<{ id: string; displayName: string }>; permissionModes: string[]; defaultPermissionMode: string }>,
+  devicePluginEngines: new Map<string, Array<{ key: string; providerId: string; ghostId: string; harnessId: string; name: string; availability: { state: 'available' }; remoteUse: { supported: boolean; enabled: boolean; shareSupported: boolean }; models: Array<{ id: string; displayName: string }>; permissionModes: string[]; defaultPermissionMode: string }>>(),
+  previewModelGroup: vi.fn(async (..._args: unknown[]) => null as unknown),
   ownerGeneration: 1,
   demotedBotIds: [] as string[],
 }));
@@ -86,38 +95,84 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ modelId, deviceId, onModelChange, onUnifiedSelect }: Pick<
-    React.ComponentProps<typeof import('@/components/new-chat/ModelSelector').ModelSelector>,
-    'modelId' | 'deviceId' | 'onModelChange' | 'onUnifiedSelect'
-  >) => (
-    <>
-      <button type="button" onClick={() => onUnifiedSelect?.({
-        engine: 'cc', providerId: 'remote-sub', modelId: 'remote-opus', fast: false,
-        favoriteUid: null, agentDevice: { deviceId: 'linux', name: 'Linux' },
-      })}>Select remote model</button>
-      <button type="button" data-device={deviceId} data-testid="mock-model-selector" onClick={() => onModelChange?.('gpt-5')}>
-        {modelId || 'default-model'}
-      </button>
-    </>
-  ),
+  ModelSelector: (props: React.ComponentProps<typeof import('@/components/new-chat/ModelSelector').ModelSelector>) => {
+    mocks.lastModelSelectorProps = props as unknown as Record<string, unknown>;
+    const { modelId, deviceId, onModelChange, onUnifiedSelect, pluginEngines, modelGroups } = props;
+    return (
+      <>
+        <button type="button" onClick={() => onUnifiedSelect?.({
+          engine: 'cc', providerId: 'remote-sub', modelId: 'remote-opus', fast: false,
+          favoriteUid: null, agentDevice: { deviceId: 'linux', name: 'Linux' },
+        })}>Select remote model</button>
+        {pluginEngines && (
+          <button type="button" onClick={() => pluginEngines.onSelect({
+            providerId: 'acp-plugin:antigravity:agy',
+            deviceId: 'share:agy',
+            modelId: 'gemini-4-neon',
+            effort: 'high',
+          })}>Select plugin engine</button>
+        )}
+        {modelGroups && modelGroups.config.routes[0] && (
+          <button type="button" onClick={() => modelGroups.onSelect({
+            type: 'route',
+            id: modelGroups.config.routes[0]!.id,
+          })}>Select model group</button>
+        )}
+        <button type="button" data-device={deviceId} data-testid="mock-model-selector" onClick={() => onModelChange?.('gpt-5')}>
+          {modelId || 'default-model'}
+        </button>
+      </>
+    );
+  },
 }));
-vi.mock('@/hooks/useModelPickerAgents', () => ({
+vi.mock('@/hooks/useAvailableAgents', () => ({
+  useAvailableAgents: () => ({ availableVendors: new Set(['cc', 'codex', 'pi']), loaded: true, loading: false }),
   useModelPickerAgents: () => ['claude-code', 'codex', 'pi'],
+}));
+vi.mock('@/hooks/useControlledModelLocations', () => ({
+  useControlledModelLocations: () => mocks.hostLocations,
+}));
+vi.mock('@/hooks/usePluginEngines', () => ({
+  findPluginEngine: (engines: readonly { providerId: string }[], providerId: string) =>
+    engines.find((engine) => engine.providerId === providerId),
+  requestPluginEnginesRefresh: vi.fn(),
+  usePluginEngines: () => [],
+  useRemotePluginEngines: () => ({ engines: mocks.remotePluginEngines, refresh: vi.fn() }),
+  useDevicesPluginEngines: () => ({ catalogues: mocks.devicePluginEngines, read: vi.fn() }),
+}));
+vi.mock('@/features/model-groups/modelGroupsClient', () => ({
+  useModelGroups: () => ({ config: { routes: [{ id: 'smart-1', name: 'Smart', strategy: 'order', candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }] }] } }),
+  previewModelGroup: (...args: unknown[]) => mocks.previewModelGroup(...args),
+}));
+vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
+  useProviderShareAgentDevices: () => ({ devices: [], pluginEngineDevices: [], nameFor: () => null, isReceived: () => false }),
 }));
 vi.mock('../botPronounContext', () => ({
   useBotTranslation: () => ({ t: translate }),
   BotPronounProvider: ({ children }: { children: ReactNode }) => children,
 }));
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
-  useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
+  useModelRouteDevices: ({ controlledDeviceId, leadAgentDeviceId }: { controlledDeviceId?: string | null; leadAgentDeviceId?: string | null }) => ({
+    devices: [],
+    leadAgentDeviceId: leadAgentDeviceId ?? null,
+    ...(controlledDeviceId ? { catalogHostDeviceId: controlledDeviceId } : {}),
+  }),
 }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.deviceList,
+  useDeviceLinkDeviceListRequestState: () => ({ status: 'ready', error: null }),
+  useDeviceLinkDeviceListAuthoritative: () => mocks.directoryAuthoritative,
+  useDeviceLinkDeviceListSettled: () => true,
   useAccountRegisteredDeviceIds: () => mocks.directoryAuthoritative ? mocks.registeredDeviceIds : null,
 }));
 vi.mock('../RemoteBotSettings', () => ({ RemoteBotSettings: () => null }));
-vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ demotedBotIds: mocks.demotedBotIds, selfDeviceId: 'win-a', actors: [] }) }));
+vi.mock('../RemoteTeammateSettings', () => ({
+  RemoteTeammateSettings: ({ bot, initialPage }: { bot: { id: string; deviceId: string; name: string }; initialPage?: string }) => (
+    <div data-testid="remote-bot-settings" data-bot-id={bot.id} data-device-id={bot.deviceId} data-initial-page={initialPage}>{bot.name}</div>
+  ),
+}));
+vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ enabled: mocks.cloudActors.length > 0, demotedBotIds: mocks.demotedBotIds, selfDeviceId: 'win-a', actors: mocks.cloudActors }) }));
 vi.mock('../BotsHomeView', () => ({
   BotSettings: ({ bot, initialPage }: { bot: { id: string; name: string }; initialPage?: string }) => (
     <div data-testid="bot-settings" data-bot-id={bot.id} data-initial-page={initialPage}>{bot.name}</div>
@@ -212,7 +267,7 @@ it('uses the latest group revision when saving again after a successful save', a
   fireEvent.submit(field('name').closest('form')!);
   await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
   view.update({ ...initial, name: 'Renamed', revision: 2 });
-  fireEvent.click(await screen.findByRole('button', { name: key('add') }));
+  fireEvent.click(await screen.findByRole('button', { name: key('edit') }));
   fireEvent.submit(field('name').closest('form')!);
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledTimes(2));
   expect(mocks.manage.mock.calls[1]![0].action.expectedRevision).toBe(2);
@@ -241,6 +296,39 @@ function group(owned = false): BotGroupSummary {
     { actorId: 'bot', botId: 'bot', actorKind: 'bot', name: 'Partner', role: 'owner', isOwned: owned, guestAccess: 'chat', accessRevision: 1 },
   ] } as BotGroupSummary;
 }
+
+it.each([
+  { role: 'owner', filled: false },
+  { role: 'admin', filled: true },
+  { role: 'member', filled: true },
+  { role: 'member', filled: false },
+] as const)('shows the available group info for a $role when filled=$filled', ({ role, filled }) => {
+  const data = group();
+  data.members[0] = { ...data.members[0]!, role };
+  if (filled) {
+    data.topic = 'Release topic';
+    data.description = 'Release description';
+  }
+  renderAt(data);
+
+  const title = screen.queryByRole('heading', { name: key('about') });
+  const editable = role !== 'member';
+  expect(!!title).toBe(editable || filled);
+  expect(!!screen.queryByText(key('aboutEmpty'))).toBe(editable && !filled);
+  if (filled) {
+    expect(screen.getByText('Release topic')).toBeTruthy();
+    expect(screen.getByText('Release description')).toBeTruthy();
+  }
+
+  const edit = screen.queryByRole('button', { name: key('edit') });
+  expect(!!edit).toBe(editable);
+  if (!edit) return;
+  expect(edit.parentElement!.contains(title!)).toBe(true);
+  fireEvent.click(edit);
+  expect(field('name').value).toBe('Team');
+  expect(field('topic').value).toBe(filled ? 'Release topic' : '');
+  expect(field('description').value).toBe(filled ? 'Release description' : '');
+});
 
 it('appends original-name pinyin matches after existing matches and restores the roster on clear', () => {
   const data = group();
@@ -525,6 +613,9 @@ beforeEach(() => {
   mocks.confirm.mockResolvedValue(true);
   mocks.ownerGeneration = 1;
   mocks.demotedBotIds = [];
+  mocks.deviceList = null;
+  mocks.remoteBots = [];
+  mocks.cloudActors = [];
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
@@ -1046,4 +1137,368 @@ it('drops a guest permission confirmed after the account changed', async () => {
   await act(async () => { answer(true); });
   expect(mocks.groupBotSettingsSet).not.toHaveBeenCalled();
   expect(mocks.manage).not.toHaveBeenCalled();
+});
+
+it('renders aligned per-group controls for an online remote companion, persists edits on its home device, and opens remote capabilities', async () => {
+  const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
+  let remoteState = {
+    settings: {
+      projectMode: 'follow' as const,
+      projectDir: null as string | null,
+      modelRoute: null,
+      systemPrompt: '',
+      allowGuestMemory: false,
+      whoCanAsk: 'all' as const,
+      trustedMemberIds: [] as string[],
+      guestPermission: 'chat' as const,
+      idleGuestLimitEnabled: true,
+      idleGuestLimitMax: 3,
+    },
+    runtime: { consecutiveGuestReplies: 3, guestPaused: true, lastOwnerSeq: '10' as string | null },
+    effectiveProjectDir: '/repos/remote-game',
+    availableProjects: [{ path: '/repos/remote-game', name: 'remote-game' }],
+    botProfile: { agentKind: 'codex' as const, model: 'gpt-5', providerId: null, agentDeviceId: null, effort: 'high' },
+  };
+  const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL) {
+      return { collections: [{ id: 'teammates', actions: [{ id: BOT_SETTINGS_ACTION_ID }] }] };
+    }
+    if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL) {
+      const req = args[0] as { input?: { op?: string; args?: Record<string, unknown> } };
+      const op = req.input?.op;
+      if (op === 'caps') {
+        return {
+          result: {
+            ok: true,
+            value: { version: 1, ops: ['caps', 'groupSettings.list', 'groupSettings.get', 'groupSettings.set', 'groupSettings.resumeGuests'] },
+          },
+        };
+      }
+      if (op === 'groupSettings.list') {
+        return { result: { ok: true, value: { bot: { settings: remoteState.settings, runtime: remoteState.runtime } } } };
+      }
+      if (op === 'groupSettings.get') {
+        return { result: { ok: true, value: remoteState } };
+      }
+      if (op === 'groupSettings.set') {
+        const patch = (req.input?.args?.patch ?? {}) as Record<string, unknown>;
+        remoteState = { ...remoteState, settings: { ...remoteState.settings, ...patch } };
+        return { result: { ok: true, value: remoteState } };
+      }
+      if (op === 'groupSettings.resumeGuests') {
+        remoteState = { ...remoteState, runtime: { ...remoteState.runtime, consecutiveGuestReplies: 0, guestPaused: false } };
+        return { result: { ok: true, value: remoteState } };
+      }
+    }
+    throw new Error(`unexpected invoke ${channel}`);
+  });
+  window.electronAPI.deviceLink = { invoke } as unknown as typeof window.electronAPI.deviceLink;
+  mocks.deviceList = [{ deviceId: 'win-b', name: 'Studio Win', online: true, remoteControlEnabled: true, isSelf: false }];
+  mocks.cloudActors = [{ id: 'bot-actor', externalId: 'bot', homeDeviceId: 'win-b', online: true, name: 'XD Game' }];
+  mocks.remoteBots = [{
+    id: 'bot', deviceId: 'win-b', deviceName: 'Studio Win', name: 'XD Game', avatar: '', avatarColor: 'violet',
+    description: '', preview: '', activityAt: 0, sessionId: null, online: true, connectionKnown: true,
+  }];
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'lin', botId: 'lin', actorKind: 'human', isSelf: false, name: 'Lin', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'bot-actor', botId: 'bot-actor', actorKind: 'bot', isOwned: true, homeDeviceId: 'win-b', name: 'XD Game', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
+    ],
+  };
+
+  renderGroupEntry(data, 'companion:bot-actor');
+  expect(await screen.findByTestId('chat-group-bot-controls')).toBeTruthy();
+  expect(screen.getByText(bc('scopeCaptionRemote'))).toBeTruthy();
+  expect(mocks.groupBotSettingsGet).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalledWith(
+    'win-b',
+    REMOTE_RESOURCE_INVOKE_CHANNEL,
+    [expect.objectContaining({ input: expect.objectContaining({ op: 'groupSettings.list' }) })],
+  );
+
+  const resumeBtn = await screen.findByRole('button', { name: bc('idleLimit.resume') }) as HTMLButtonElement;
+  await waitFor(() => expect(resumeBtn.disabled).toBe(false));
+  fireEvent.click(resumeBtn);
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith(
+    'win-b',
+    REMOTE_RESOURCE_INVOKE_CHANNEL,
+    [expect.objectContaining({
+      collectionId: 'teammates',
+      actionId: BOT_SETTINGS_ACTION_ID,
+      resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'bot' },
+      input: { v: 1, op: 'groupSettings.resumeGuests', args: { groupId: data.id } },
+    })],
+  ));
+
+  fireEvent.click(screen.getByRole('radio', { name: new RegExp(bc('guestPerm.readOnlyTitle')) }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith(
+    'win-b',
+    REMOTE_RESOURCE_INVOKE_CHANNEL,
+    [expect.objectContaining({
+      input: { v: 1, op: 'groupSettings.set', args: { groupId: data.id, patch: { guestPermission: 'read-only-project' } } },
+    })],
+  ));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: data.id,
+    action: { type: 'botAccess', actorId: 'bot-actor', access: 'tools', expectedRevision: 2 },
+  }));
+  expect(mocks.groupBotSettingsSet).not.toHaveBeenCalled();
+
+  fireEvent.click(row(key('capabilitiesRow')));
+  const remoteDrawer = await screen.findByTestId('remote-bot-settings');
+  expect(remoteDrawer.getAttribute('data-device-id')).toBe('win-b');
+  expect(remoteDrawer.getAttribute('data-bot-id')).toBe('bot');
+  expect(remoteDrawer.getAttribute('data-initial-page')).toBe('capabilities');
+});
+
+it.each(['offline', 'control-off', 'unsupported', 'failed-then-retry', 'get-failed-then-retry'] as const)(
+  'falls back cleanly with an explanatory notice when a remote companion host is %s',
+  async (scenario) => {
+    const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
+    let failCapsOnce = scenario === 'failed-then-retry';
+    let failGetOnce = scenario === 'get-failed-then-retry';
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (failCapsOnce) {
+        failCapsOnce = false;
+        throw new Error('temporary network drop');
+      }
+      if (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL) {
+        return { collections: [{ id: 'teammates', actions: [{ id: BOT_SETTINGS_ACTION_ID }] }] };
+      }
+      if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL) {
+        const req = args[0] as { input?: { op?: string } };
+        if (req.input?.op === 'caps') {
+          return {
+            result: {
+              ok: true,
+              value: {
+                version: 1,
+                ops: scenario === 'unsupported'
+                  ? ['caps', 'profile.get']
+                  : ['caps', 'groupSettings.get', 'groupSettings.set', 'groupSettings.resumeGuests'],
+              },
+            },
+          };
+        }
+        if (req.input?.op === 'groupSettings.get') {
+          if (failGetOnce) {
+            failGetOnce = false;
+            throw new Error('temporary read failure');
+          }
+          return {
+            result: {
+              ok: true,
+              value: {
+                settings: {
+                  projectMode: 'follow', projectDir: null, modelRoute: null, systemPrompt: '',
+                  allowGuestMemory: false, whoCanAsk: 'all', trustedMemberIds: [],
+                  guestPermission: 'chat', idleGuestLimitEnabled: false, idleGuestLimitMax: 5,
+                },
+                runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null },
+                effectiveProjectDir: null,
+                availableProjects: [],
+              },
+            },
+          };
+        }
+      }
+      throw new Error(`unexpected ${channel}`);
+    });
+    window.electronAPI.deviceLink = { invoke } as unknown as typeof window.electronAPI.deviceLink;
+    mocks.deviceList = [{
+      deviceId: 'win-b',
+      name: 'Studio Win',
+      online: scenario !== 'offline',
+      remoteControlEnabled: scenario !== 'control-off',
+      isSelf: false,
+    }];
+    const data = group(true);
+    data.members[1]!.homeDeviceId = 'win-b';
+
+    renderAt(data, 'companion:bot');
+    const expectedNotice = scenario === 'offline'
+      ? bc('remoteOfflineNotice')
+      : scenario === 'control-off'
+        ? bc('remoteControlOffNotice')
+        : scenario === 'unsupported'
+          ? bc('remoteUnsupportedNotice')
+          : bc('remoteLoadFailedNotice');
+    expect(await screen.findByText(expectedNotice)).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: `${key('accessQuestion')}:Partner` })).toBeTruthy();
+
+    if (scenario === 'failed-then-retry' || scenario === 'get-failed-then-retry') {
+      fireEvent.click(screen.getByRole('button', { name: bc('remoteRetry') }));
+      expect(await screen.findByTestId('chat-group-bot-controls')).toBeTruthy();
+    }
+  },
+);
+
+it('confirms tightening org group joinScope to org_only and disables public address when active', async () => {
+  mocks.confirm.mockResolvedValueOnce(true);
+  const data = group(true);
+  data.orgName = 'Acme Corp';
+  data.supportsJoinControl = true;
+  data.joinScope = 'any';
+  data.joinVerification = 'open';
+  data.memberInvitePermission = 'all_members';
+  data.botInvitePermission = 'org_members';
+  data.publicAddress = 'acme-public';
+  data.members.push({ actorId: 'ext-1', botId: 'ext-1', name: 'Guest', avatar: '', avatarColor: '#000', status: 'active', actorKind: 'human', role: 'member', external: true });
+
+  renderAt(data, 'manage');
+  const scopeSelect = screen.getByRole('combobox', { name: key('joinScope') });
+  fireEvent.click(scopeSelect);
+  await act(async () => fireEvent.click(screen.getByRole('option', { name: key('joinScopeOrgOnly') })));
+  expect(mocks.confirm).toHaveBeenCalledOnce();
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: 'room',
+    action: expect.objectContaining({
+      type: 'update',
+      joinScope: 'org_only',
+      disablePublicAddress: true,
+    }),
+  }));
+});
+
+it('wires remote plugin engines and modelGroups in ChatGroupBotControls and avoids binding ACP share as provider catalog', async () => {
+  const agyProviderId = 'acp-plugin:antigravity:agy';
+  let remoteState = {
+    settings: {
+      projectMode: 'follow' as const,
+      projectDir: null as string | null,
+      modelRoute: null as Record<string, unknown> | null,
+      systemPrompt: '',
+      allowGuestMemory: false,
+      whoCanAsk: 'all' as const,
+      trustedMemberIds: [] as string[],
+      guestPermission: 'chat' as const,
+      idleGuestLimitEnabled: false,
+      idleGuestLimitMax: 5,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null as string | null },
+    effectiveProjectDir: '/repos/filo',
+    availableProjects: [{ path: '/repos/filo', name: 'filo' }],
+    botProfile: {
+      agentKind: 'acp' as const,
+      model: 'gemini-4-neon',
+      providerId: agyProviderId,
+      agentDeviceId: 'share:agy',
+      effort: 'high',
+    },
+    modelGroups: {
+      routes: [{
+        id: 'remote-smart',
+        name: 'Studio Auto',
+        strategy: 'order' as const,
+        candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.4' }],
+      }],
+    },
+  };
+  const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL) {
+      return { collections: [{ id: 'teammates', actions: [{ id: BOT_SETTINGS_ACTION_ID }] }] };
+    }
+    const req = args[0] as { input?: { op?: string; args?: Record<string, unknown> } };
+    if (req.input?.op === 'caps') {
+      return { result: { ok: true, value: { version: 1, ops: ['caps', 'groupSettings.get', 'groupSettings.set', 'groupSettings.resumeGuests'] } } };
+    }
+    if (req.input?.op === 'groupSettings.get') {
+      return { result: { ok: true, value: remoteState } };
+    }
+    if (req.input?.op === 'groupSettings.set') {
+      const patch = (req.input?.args?.patch ?? {}) as Record<string, unknown>;
+      remoteState = { ...remoteState, settings: { ...remoteState.settings, ...patch } };
+      return { result: { ok: true, value: remoteState } };
+    }
+    throw new Error(`unexpected ${channel}`);
+  });
+  window.electronAPI.deviceLink = { invoke } as unknown as typeof window.electronAPI.deviceLink;
+  mocks.deviceList = [{ deviceId: 'mac-studio', name: 'Mac Studio', online: true, remoteControlEnabled: true, isSelf: false }];
+  mocks.cloudActors = [{ id: 'filo-actor', externalId: 'filo', homeDeviceId: 'mac-studio', online: true, name: 'Filo' }];
+  mocks.hostLocations = [{
+    agentDeviceId: 'share:agy',
+    name: 'Shared Antigravity',
+    favoriteSource: { shareId: 'agy', memberId: 'm1', providerId: agyProviderId, owner: { region: 'global' } },
+  }];
+  mocks.devicePluginEngines = new Map([[
+    'model-catalog:["mac-studio","share:agy"]',
+    [{
+      key: 'antigravity:agy',
+      providerId: agyProviderId,
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+    }],
+  ]]);
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'filo-actor', botId: 'filo-actor', actorKind: 'bot', isOwned: true, homeDeviceId: 'mac-studio', name: 'Filo', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
+    ],
+  };
+
+  renderAt(data, 'companion:filo-actor');
+  expect(await screen.findByTestId('chat-group-bot-controls')).toBeTruthy();
+  expect(screen.getByTestId('mock-model-selector').getAttribute('data-device')).toBe('mac-studio');
+  expect(mocks.lastModelSelectorProps?.currentProviderId).toBeNull();
+  expect(mocks.lastModelSelectorProps?.pluginEngines).toMatchObject({
+    active: { providerId: agyProviderId, deviceId: 'share:agy', modelId: 'gemini-4-neon', effort: 'high' },
+  });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Select model group' }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith(
+    'mac-studio',
+    REMOTE_RESOURCE_INVOKE_CHANNEL,
+    [expect.objectContaining({
+      input: {
+        v: 1,
+        op: 'groupSettings.set',
+        args: {
+          groupId: data.id,
+          patch: {
+            modelRoute: expect.objectContaining({
+              agentKind: 'codex',
+              model: 'gpt-5.4',
+              providerId: 'openai',
+              modelGroup: 'remote-smart',
+            }),
+          },
+        },
+      },
+    })],
+  ));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Select plugin engine' }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith(
+    'mac-studio',
+    REMOTE_RESOURCE_INVOKE_CHANNEL,
+    [expect.objectContaining({
+      input: {
+        v: 1,
+        op: 'groupSettings.set',
+        args: {
+          groupId: data.id,
+          patch: {
+            modelRoute: expect.objectContaining({
+              agentKind: 'acp',
+              model: 'gemini-4-neon',
+              providerId: agyProviderId,
+              agentDeviceId: 'share:agy',
+              modelGroup: null,
+            }),
+          },
+        },
+      },
+    })],
+  ));
+  mocks.hostLocations = undefined;
+  mocks.devicePluginEngines = new Map();
 });

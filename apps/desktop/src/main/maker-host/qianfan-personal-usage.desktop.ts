@@ -75,7 +75,7 @@ async function fetchQuota(binding: Binding): Promise<Result> {
   }
 }
 
-export function createQianfanPersonalUsageAdapter(currentOwner: () => string, isEligible: (providerId: string) => boolean) {
+export function createQianfanPersonalUsageAdapter(currentOwner: () => string, isEligible: (providerId: string) => boolean, quit: typeof onQuit | null = onQuit) {
   let active: Binding | undefined;
   let clearing: Promise<void> | undefined;
   const current = (binding: Binding) => active === binding && binding.owner === currentOwner() && isEligible(binding.providerId);
@@ -94,7 +94,7 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string, is
     return operation;
   }
 
-  onQuit('qianfan-personal-usage', clear, 'async');
+  quit?.('qianfan-personal-usage', clear, 'async');
 
   async function read(owner: string, providerId: string, force: boolean): Promise<Result> {
     const binding = active;
@@ -110,10 +110,16 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string, is
         return result;
       }
       const fetchedAt = Date.now();
+      const previousReady = binding.cache?.result.status === 'ready' ? binding.cache.result : null;
+      const effective: Result = result.status === 'ready'
+        ? result
+        : previousReady
+          ? { ...previousReady, stale: true, error: result.status === 'unavailable' ? result.error : 'unknown' }
+          : result;
       const until = result.status === 'ready' && result.snapshot.kind === 'qianfan-personal-quota'
         ? Math.min(fetchedAt + TTL, result.snapshot.expiresAt) : fetchedAt + MIN_RETRY;
-      binding.cache = { result, fetchedAt, until };
-      return result;
+      binding.cache = { result: effective, fetchedAt, until };
+      return effective;
     }).finally(() => { binding.pending = undefined; });
     return binding.pending;
   }

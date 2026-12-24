@@ -2,9 +2,9 @@ import { normalizeCollaborationSettings as normalize, collaborationSettingsDefau
 export type { CollaborationSettings } from './collaborationSettingsCore.js';
 import { createCollaborationSettingsStore } from './collaborationSettingsStoreCore.js';
 
-import { app } from 'electron';
 import path from 'node:path';
 
+import { getUserDataDir } from '../userDataPath.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
   portableOverrideSettings,
@@ -24,7 +24,7 @@ export function inspectCollaborationSettings() {
 }
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'collaboration-settings.json');
+  return path.join(getUserDataDir(), 'collaboration-settings.json');
 }
 
 const store = createCollaborationSettingsStore(settingsFilePath, log);

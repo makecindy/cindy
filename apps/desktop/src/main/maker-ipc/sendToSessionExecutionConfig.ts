@@ -5,6 +5,8 @@ import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
+  isPureHostRoutedPluginEngine,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   type PluginEnginePermissionModeId,
   type PluginEngineView,
@@ -16,6 +18,8 @@ import {
   type OrcaWorkerProviderRoutingContext,
   type OrcaWorkerProviderSnapshot,
 } from './orcaWorkerCreationService.js';
+
+import { resolveHostRoutedEngineModel, type PluginEngineHostCatalog } from './pluginEngineHostCatalog.js';
 
 interface ModelCapabilities {
   id: string;
@@ -295,6 +299,16 @@ export type SendToSessionCreateRouteResult =
   | { ok: true; agentDeviceId: string | null; config: SendToSessionCreateConfig }
   | Extract<SendToSessionExecutionConfigResult, { ok: false }>;
 
+function resolvePluginEngineModel(
+  source: Pick<SendToSessionCreateConfig, 'agentKind' | 'providerId' | 'model'>,
+  providerId: string | undefined,
+  modelOverride: string | undefined,
+) {
+  const samePluginEngine = source.agentKind === 'acp' && source.providerId?.trim() === providerId;
+  const model = modelOverride ?? (samePluginEngine && source.model.trim() ? source.model : PLUGIN_ENGINE_DEFAULT_MODEL);
+  return { samePluginEngine, model };
+}
+
 export function resolveSendToSessionPluginEngineConfig(params: {
   source: {
     agentKind: EngineKind;
@@ -307,6 +321,8 @@ export function resolveSendToSessionPluginEngineConfig(params: {
   engines: readonly PluginEngineView[];
   agentDeviceId: string | null;
   locationChanged: boolean;
+  hostCatalog?: PluginEngineHostCatalog;
+  validateLocalHostRoutes?: boolean;
 }): SendToSessionCreateConfigResult {
   const { source, overrides, engines, agentDeviceId, locationChanged } = params;
   if (overrides.fastMode) {
@@ -368,20 +384,31 @@ export function resolveSendToSessionPluginEngineConfig(params: {
     };
   }
 
-  const samePluginEngine = source.agentKind === 'acp' && source.providerId?.trim() === providerId;
-  let model: string;
-  if (overrides.model !== undefined) {
-    if (!overrides.model.trim()) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_ARGS',
-        message: 'model must not be empty',
-      };
-    }
-    model = overrides.model;
-  } else {
-    model = samePluginEngine && source.model.trim() ? source.model : PLUGIN_ENGINE_DEFAULT_MODEL;
+  const validateHostRoute = agentDeviceId === null && params.validateLocalHostRoutes;
+  const hostProviderId = validateHostRoute ? pluginEngineHostProviderIdFromProviderId(providerId) : null;
+  if (validateHostRoute && isPureHostRoutedPluginEngine(engine) && !hostProviderId) {
+    return { ok: false, errorCode: 'INVALID_ARGS', message: '请从 list_available_models 选择带宿主供应商的插件引擎 provider_id。' };
   }
+  const { samePluginEngine, model: requestedModel } = resolvePluginEngineModel(source, providerId, overrides.model);
+  const hostModel = requestedModel.trim();
+  if (hostProviderId && (!hostModel || hostModel === PLUGIN_ENGINE_DEFAULT_MODEL)) {
+    return { ok: false, errorCode: 'INVALID_ARGS', message: `${engine.name} 需要指定具体的宿主模型。` };
+  }
+  const routedModel = hostProviderId && params.hostCatalog
+    ? resolveHostRoutedEngineModel(engine, params.hostCatalog, hostProviderId, hostModel)
+    : undefined;
+  if (hostProviderId && !routedModel) {
+    return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: '所选宿主模型当前不可用，请从 list_available_models 重新选择。' };
+  }
+
+  if (!hostModel) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      message: 'model must not be empty',
+    };
+  }
+  const model = routedModel?.id ?? requestedModel;
 
   if (engine.disabledModels?.some((item) => item.id === model)) {
     return {
@@ -403,7 +430,7 @@ export function resolveSendToSessionPluginEngineConfig(params: {
         + `valid: ${validModels.join(', ') || 'none'}`,
     };
   }
-  const listedModel = engine.models.find((item) => item.id === model);
+  const listedModel = routedModel ?? engine.models.find((item) => item.id === model);
   if (model !== PLUGIN_ENGINE_DEFAULT_MODEL && !listedModel) {
     if (engine.defaultModelAllowed === false) {
       return {
@@ -439,11 +466,13 @@ export function resolveSendToSessionPluginEngineConfig(params: {
     }
     effort = overrides.effort;
   } else {
-    const sameModel = samePluginEngine && model === source.model;
+    const sameModel = samePluginEngine && (model === source.model || (routedModel && overrides.model === undefined));
     if (sameModel && isPluginEngineEffort(source.effort) && offered.includes(source.effort)) {
       effort = source.effort;
     } else if (saved && offered.includes(saved)) {
       effort = saved;
+    } else if (routedModel?.defaultEffort) {
+      effort = routedModel.defaultEffort;
     }
   }
 
@@ -483,7 +512,8 @@ export async function resolveSendToSessionCreateRoute(
     isSelfDeviceId: (deviceId: string) => boolean;
     readLocalRouting: (agentKind: AgentKind) => Promise<SendToSessionRoutingSnapshot>;
     readDeviceRouting: (deviceId: string, agentKind: AgentKind) => Promise<SendToSessionRoutingSnapshot>;
-    readLocalPluginEngines?: () => readonly PluginEngineView[];
+    readLocalPluginHostCatalog?: () => Promise<PluginEngineHostCatalog>;
+    readLocalPluginEngines?: (providerId?: string | null) => readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
     readDevicePluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
   },
 ): Promise<SendToSessionCreateRouteResult> {
@@ -549,7 +579,7 @@ export async function resolveSendToSessionCreateRoute(
           message: 'plugin engines are unavailable in this host',
         };
       }
-      engines = deps.readLocalPluginEngines();
+      engines = await deps.readLocalPluginEngines((overrides.providerId ?? params.source.providerId)?.trim());
     } else {
       if (!deps.readDevicePluginEngines) {
         return {
@@ -571,7 +601,14 @@ export async function resolveSendToSessionCreateRoute(
         };
       }
     }
+    const providerId = (overrides.providerId ?? params.source.providerId)?.trim();
+    const model = resolvePluginEngineModel(params.source, providerId, overrides.model).model.trim();
+    const hostCatalog = agentDeviceId === null && pluginEngineHostProviderIdFromProviderId(providerId)
+      && model && model !== PLUGIN_ENGINE_DEFAULT_MODEL
+      ? await deps.readLocalPluginHostCatalog?.() : undefined;
     const resolved = resolveSendToSessionPluginEngineConfig({
+      hostCatalog,
+      validateLocalHostRoutes: true,
       source: params.source,
       overrides,
       engines,

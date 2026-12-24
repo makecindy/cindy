@@ -10,9 +10,68 @@ import {
 } from '../modelMetadataLayers.js';
 import type { ProviderRuntimeModelConfig } from '../types.js';
 import { buildUserProvider } from '../user-provider.js';
+import { isAgentSelectableModel } from '../classification.js';
+import { projectProviderMediaModels } from '../providerMediaModels.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
+  it('projects OpenRouter text and image outputs into both pickers and respects explicit model settings', () => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const discovered = parseModelsListResponse({ data: [
+      { id: 'pure', architecture: { input_modalities: ['text'], output_modalities: ['image'] } },
+      { id: 'mixed', architecture: { input_modalities: ['text'], output_modalities: ['text', 'image'] } },
+      { id: 'reader', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] } },
+    ] }, baseUrl + '/models')!;
+    const models = mergeDiscoveredRuntimeModels([{ id: 'mixed', name: 'Mixed', defaultEnabled: false }], discovered);
+    const project = (url: string, rows: ProviderRuntimeModelConfig[]) => buildUserProvider({
+      id: 'connection', name: 'Connection', runtimes: { pi: { baseUrl: url, wireProtocol: 'openai-chat', models: rows } },
+    });
+    const provider = project(baseUrl, models);
+    const chatIds = (rows: NonNullable<typeof provider.models.pi>) =>
+      rows.filter(model => isAgentSelectableModel(model, { userProvider: true })).map(model => model.id).sort();
+    expect(chatIds(provider.models.pi!)).toEqual(['mixed', 'reader']);
+    expect(chatIds(project('https://OpenRouter.AI:443/api/v1/', models).models.pi!)).toEqual(['mixed', 'reader']);
+    expect(projectProviderMediaModels(provider, BUNDLED_CATALOG.modelRegistry).imageModels?.map(model => model.id).sort())
+      .toEqual(['mixed', 'pure']);
+    expect(provider.models.pi?.find(model => model.id === 'mixed')).toMatchObject({ defaultEnabled: false });
+    const override = models.map(model => model.id === 'mixed' ? { ...model, mode: 'image_generation' as const } : model);
+    expect(chatIds(project(baseUrl, override).models.pi!)).toEqual(['reader']);
+    expect(chatIds(project('https://proxy.example/v1', models).models.pi!)).toEqual(['reader']);
+  });
+
+  it('drops a stale discovered image mode when OpenRouter reports text output only', () => {
+    const endpoint = 'https://openrouter.ai/api/v1/models';
+    const previous = [{ id: 'reader', name: 'Reader', defaultEnabled: false,
+      discoveredMetadata: { mode: 'image_generation', modalities: { input: ['image'], output: ['image'] } } }];
+    const page = { data: [{ id: 'reader', architecture: { input_modalities: ['image'], output_modalities: ['text'] } }] };
+    const refreshed = parseModelsListResponse(page, endpoint)!;
+    const [reader] = mergeDiscoveredRuntimeModels(previous, refreshed);
+    expect(reader?.discoveredMetadata?.mode).toBeUndefined();
+    expect(reader?.defaultEnabled).toBe(false);
+    expect(mergeDiscoveredRuntimeModels([{ ...previous[0], mode: 'image_generation' }], refreshed)[0].mode)
+      .toBe('image_generation');
+    expect(mergeDiscoveredRuntimeModels(previous, parseModelsListResponse(page, 'https://mirror.example/v1/models')!)[0]
+      .discoveredMetadata?.mode).toBe('image_generation');
+  });
+
+  it('excludes OpenRouter batch-only models from interactive discovery', () => {
+    const discovered = parseModelsListResponse({ data: [
+      { id: 'deepseek/deepseek-v4.1-flash-1214', endpoints: ['/api/v1/chat/completions', '/api/v1/responses'] },
+      { id: 'deepseek/deepseek-v4.1-flash-1214:batch', endpoints: ['/api/v1/batches'] },
+      { id: 'legacy-model' },
+    ] }, 'https://openrouter.ai/api/v1/models')!;
+    expect(discovered.map(model => model.id)).toEqual([
+      'deepseek/deepseek-v4.1-flash-1214', 'legacy-model',
+    ]);
+    const models = mergeDiscoveredRuntimeModels([], discovered);
+    const provider = buildUserProvider({ id: 'openrouter', name: 'OpenRouter', runtimes: {
+      pi: { baseUrl: 'https://openrouter.ai/api/v1', models },
+    } });
+    expect(provider.models.pi?.map(model => model.id)).toEqual([
+      'deepseek/deepseek-v4.1-flash-1214', 'legacy-model',
+    ]);
+  });
+
   it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
@@ -21,8 +80,10 @@ describe('shared provider discovery', () => {
   ])('restores OpenCode MIME image input on refresh without changing user denials: %s', (sourceUrl, id, context) => {
     const discovered = parseModelsListResponse({ data: [
       { id, limit: { context, output: 32_000 },
+        capabilities: { tools: { supported: true } },
         modalities: { input: ['text', 'image/jpeg', 'image/png', 'image/gif', 'image/webp'], output: ['text'] } },
-      { id: 'deepseek-v4-pro', modalities: { input: ['text'], output: ['text'] } },
+      { id: 'deepseek-v4-pro', capabilities: { tools: { supported: false } },
+        modalities: { input: ['text'], output: ['text'] } },
     ] }, sourceUrl)!;
     expect(discovered[0].discoveredMetadata).toMatchObject({ supportsImageInput: true,
       modalities: { input: ['text', 'image'], output: ['text'] } });
@@ -32,15 +93,62 @@ describe('shared provider discovery', () => {
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
       const provider = buildUserProvider({ id: 'opencode', name: 'OpenCode', runtimes: { [agent]: runtime } });
       expect(provider.models[agent]?.find(model => model.id === id)).toMatchObject({
-        supportsImageInput: true, contextWindow: context, maxOutput: 32_000,
+        supportsImageInput: true, supportsToolCalls: true,
+        contextWindow: context, contextWindowMax: context, maxOutput: 32_000,
       });
-      expect(provider.models[agent]?.find(model => model.id === 'deepseek-v4-pro')?.supportsImageInput).toBe(false);
+      expect(provider.models[agent]?.find(model => model.id === 'deepseek-v4-pro'))
+        .toMatchObject({ supportsImageInput: false, supportsToolCalls: false });
       const disabled = buildUserProvider({ id: 'opencode', name: 'OpenCode', runtimes: { [agent]: {
         ...runtime, models: models.map((model: typeof previous[number]) => ({ ...model, supportsImageInput: false })),
       } } });
       expect(disabled.models[agent]?.find(model => model.id === id)?.supportsImageInput).toBe(false);
     }
     expect(previous[0].discoveredMetadata.supportsImageInput).toBe(false);
+  });
+
+  it.each([
+    ['https://opencode.ai/zen/v1/models', false],
+    ['https://opencode.ai/inference/v1/models', false],
+    ['https://opencode.ai/zen/go/v1/models', false],
+    ['https://opencode.ai/inference/go/v1/models', false],
+    ['https://proxy.example/zen/go/v1/models', true],
+  ])('classifies OpenCode discovery without replacing model capabilities: %s', (sourceUrl, nonChatSelectable) => {
+    const specialized = [
+      { id: 'jev-1.16', type: 'decision' },
+      { id: 'minimax-h3-video', type: 'video' },
+      { id: 'minimax-h3-image', type: 'image' },
+    ];
+    const embedding = { id: 'text-embedding-3-small', type: 'embedding' };
+    const discovered = parseModelsListResponse({ data: [
+      ...specialized,
+      embedding,
+      { id: 'project-image', type: 'image', mode: 'image_generation' },
+      { id: 'glm-5.3-fast', type: 'chat' },
+      { id: 'legacy-model' },
+    ] }, sourceUrl)!;
+    const models = mergeDiscoveredRuntimeModels([], discovered);
+    const runtime = { baseUrl: sourceUrl.replace(/\/models$/, ''), wireProtocol: 'openai-chat' as const, models };
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const provider = buildUserProvider({ id: 'opencode-probe', name: 'OpenCode', runtimes: { [agent]: runtime } });
+      const chatIds = provider.models[agent]!
+        .filter(model => isAgentSelectableModel(model, { userProvider: true }))
+        .map(model => model.id);
+      expect(chatIds).toEqual([
+        ...(nonChatSelectable ? specialized.map(model => model.id) : []),
+        'glm-5.3-fast',
+        'legacy-model',
+      ]);
+      expect(provider.embeddingModels?.map(model => model.id)).toContain(embedding.id);
+      expect(provider.imageModels?.map(model => model.id)).toContain('project-image');
+    }
+    const refreshed = mergeDiscoveredRuntimeModels(models, parseModelsListResponse({
+      data: [{ id: 'jev-1.16', type: 'chat' }],
+    }, sourceUrl)!);
+    const provider = buildUserProvider({ id: 'opencode-probe', name: 'OpenCode', runtimes: {
+      pi: { ...runtime, models: refreshed },
+    } });
+    expect(provider.models.pi?.some(model => model.id === 'jev-1.16' &&
+      isAgentSelectableModel(model, { userProvider: true }))).toBe(true);
   });
 
   it('keeps coarse OpenCode media types while excluding document MIME from vision', () => {
@@ -51,6 +159,27 @@ describe('shared provider discovery', () => {
       expect(model.discoveredMetadata).toMatchObject({ supportsImageInput: false,
         modalities: { input: ['text', 'audio', 'video'], output: ['image'] } });
     }
+  });
+
+  it('uses the documented Anthropic model-list fields only on the official API', () => {
+    const payload = { data: [{ id: 'claude-opus-5-5', max_input_tokens: 1_000_000, max_tokens: 131_072,
+      capabilities: { image_input: { supported: true }, server_tools: { supported: true } } }] };
+    const [official] = parseModelsListResponse(payload, 'https://api.anthropic.com/v1/models?limit=100')!;
+    expect(official.discoveredMetadata).toMatchObject({
+      contextWindow: 1_000_000, contextWindowMax: 1_000_000, maxOutputTokens: 131_072, supportsImageInput: true,
+    });
+    expect(official.discoveredMetadata?.supportsToolCalls).toBeUndefined();
+    const [proxy] = parseModelsListResponse(payload, 'https://proxy.example/v1/models')!;
+    expect(proxy.discoveredMetadata).toEqual({ contextWindow: 1_000_000 });
+  });
+
+  it('keeps missing or malformed tool and speed declarations unknown', () => {
+    const payload = { data: [{ id: 'private-model', capabilities: { tools: { supported: 'false' } },
+      service_tiers: [{}], additional_speed_tiers: [42] }] };
+    const [model] = parseModelsListResponse(payload, 'https://opencode.ai/zen/go/v1/models')!;
+    expect(model.discoveredMetadata?.supportsToolCalls).toBeUndefined();
+    expect(model.discoveredMetadata?.supportsFastMode).toBeUndefined();
+    expect(model.supportsUltrafastMode).toBeUndefined();
   });
 
   it.each([
@@ -535,6 +664,83 @@ describe('Sub2API Codex manifest reasoning', () => {
       { id: 'go-disabled', capabilities: { reasoning: { supported: false, effort: levels } } },
     ] }, 'https://opencode.ai/zen/go/v1/models')!;
     expect(models.map(model => model.discoveredMetadata?.efforts)).toEqual([['high', 'low'], ['high', 'low'], []]);
+  });
+});
+
+describe('string-array reasoning effort declarations', () => {
+  const vercelUrl = 'https://ai-gateway.vercel.sh/v1/models';
+  const entries = [
+    ['reasoning.supportedEfforts', (values: unknown) => ({
+      record: { reasoning: { supportedEfforts: values } }, sourceUrl: undefined as string | undefined,
+    })],
+    ['reasoning.supported_efforts', (values: unknown) => ({
+      record: { reasoning: { supported_efforts: values } }, sourceUrl: undefined as string | undefined,
+    })],
+    ['record.supported_efforts', (values: unknown) => ({
+      record: { supported_efforts: values }, sourceUrl: undefined as string | undefined,
+    })],
+    ['Vercel reasoning_options', (values: unknown) => ({
+      record: { type: 'language', reasoning_options: [{ type: 'effort', values }] }, sourceUrl: vercelUrl,
+    })],
+  ] as const;
+  const discover = (entry: (typeof entries)[number][1], values: unknown, extra: Record<string, unknown> = {}) => {
+    const { record, sourceUrl } = entry(values);
+    return parseModelsListResponse({ data: [{ id: 'x', ...record, ...extra }] }, sourceUrl)![0].discoveredMetadata;
+  };
+
+  it.each(entries)('keeps known levels in supplier order and drops unknown duplicates for %s', (_name, entry) => {
+    expect(discover(entry, ['low', 'high', 'future', 'low'])?.efforts).toEqual(['low', 'high']);
+  });
+
+  it.each(entries)('returns undefined for all-unknown levels for %s', (_name, entry) => {
+    expect(discover(entry, ['future'])?.efforts).toBeUndefined();
+  });
+
+  it.each(entries)('returns [] for none-only and none plus unknown levels for %s', (_name, entry) => {
+    expect(discover(entry, ['none'])?.efforts).toEqual([]);
+    expect(discover(entry, ['none', 'future'])?.efforts).toEqual([]);
+  });
+
+  it.each(entries)('returns [] for an explicit empty declaration for %s', (_name, entry) => {
+    expect(discover(entry, [])?.efforts).toEqual([]);
+  });
+
+  it.each(entries)('returns undefined for malformed levels for %s', (_name, entry) => {
+    expect(discover(entry, ['low', 42])?.efforts).toBeUndefined();
+    expect(discover(entry, [{ value: 'low' }])?.efforts).toBeUndefined();
+    expect(discover(entry, 'low')?.efforts).toBeUndefined();
+  });
+
+  it('returns undefined when a Vercel effort option has no values', () => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', type: 'language',
+      reasoning_options: [{ type: 'effort' }] }] }, vercelUrl)!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it.each([
+    ['reasoning.supportedEfforts', (values: unknown) => ({ reasoning: { supportedEfforts: values } })],
+    ['reasoning.supported_efforts', (values: unknown) => ({ reasoning: { supported_efforts: values } })],
+    ['record.supported_efforts', (values: unknown) => ({ supported_efforts: values })],
+  ])('does not let a lower field overwrite an invalid higher field for %s', (_name, build) => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', ...build(['future']),
+      supported_reasoning_levels: [{ effort: 'high' }] }] })!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it('does not let an explicit reasoning denial overwrite invalid Vercel values', () => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', type: 'language', reasoning: false,
+      reasoning_options: [{ type: 'effort', values: ['future'] }] }] }, vercelUrl)!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it('keeps a known defaultEffort and drops an unknown one alongside normalized levels', () => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x',
+      reasoning: { supportedEfforts: ['low', 'future'], defaultEffort: 'future' } }] })!;
+    expect(model.discoveredMetadata?.efforts).toEqual(['low']);
+    expect(model.discoveredMetadata?.defaultEffort).toBeUndefined();
+    const [known] = parseModelsListResponse({ data: [{ id: 'x',
+      reasoning: { supportedEfforts: ['low', 'future'], defaultEffort: 'low' } }] })!;
+    expect(known.discoveredMetadata?.defaultEffort).toBe('low');
   });
 });
 

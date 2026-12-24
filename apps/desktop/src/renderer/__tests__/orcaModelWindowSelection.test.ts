@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isAgentSwitchEchoConfigConsistent, resolveAgentSwitchAckAction } from '../components/new-chat/agentSwitchConfirmation';
+import { callbacksFromSessionModule } from '../features/cc-agent/__tests__/loadSidebarCallback';
 import { assessModelSwitchContext, MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
   shouldBlockLegacyRemotePiModelWindowSwitch } from '../../shared/modelSwitchAssessment';
 
@@ -17,14 +19,33 @@ function visit(node: ts.Node) {
 }
 visit(source);
 
+const originalWindow = (globalThis as { window?: unknown }).window;
+afterEach(() => {
+  const global = globalThis as { window?: unknown };
+  if (originalWindow === undefined) delete global.window;
+  else global.window = originalWindow;
+});
+
 function setup(options: { agent?: string; role?: string; used?: number; current?: number;
   target?: number; remote?: boolean; hostGuard?: boolean; displayedAgent?: string;
-  agentLocationAware?: boolean; ownerRebuild?: boolean } = {}) {
+  agentLocationAware?: boolean; ownerRebuild?: boolean; agentDeviceId?: string } = {}) {
   const agent = options.agent ?? 'codex';
+  let writeSeq = 0;
   const switchSessionAgent = vi.fn(async () => ({ deferred: true, switched: false }));
   const release = vi.fn();
   const finish = vi.fn();
   const context = { contextTokens: options.used ?? 240000, contextWindow: options.current ?? 1000000, isRunning: false };
+  (globalThis as { window?: unknown }).window = {
+    electronAPI: {
+      maker: {
+        getSessionContextWindowBounds: vi.fn(async () => ({
+          providerId: 'provider', defaultWindow: 200000, maxWindow: 200000, modelLimit: null,
+          budget: null, budgetCustomized: false, defaultEffectiveWindow: 200000,
+          maxEffectiveWindow: 200000, effectiveWindowsReported: true,
+        })),
+      },
+    },
+  };
   const bindings = {
     hostSupportsRemoteModelWindowRebuild: options.ownerRebuild === true,
     sessionId: 's1', sessionOrcaRole: options.role ?? 'worker', settingsLocked: false,
@@ -32,14 +53,15 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
     activeModel: 'old-model', effectiveSourceId: 'old-provider', activeEffort: 'high',
     deviceLinkDeviceId: options.remote ? 'remote' : undefined, remoteHostId: null,
     currentSessionIdRef: { current: 's1' },
-    agentLocationAware: options.agentLocationAware ?? false, agentDeviceId: null, effectiveAgentDeviceId: null,
+    agentLocationAware: options.agentLocationAware ?? false, agentDeviceId: options.agentDeviceId ?? null,
+    effectiveAgentDeviceId: options.agentDeviceId ?? null,
     providers: [], remoteProviders: { providers: [] }, modelMemory: null,
     ccCaps: { capabilities: {} }, codexCaps: { capabilities: {} },
     piCaps: { capabilities: { supportsModelWindowSwitchGuard: options.hostGuard !== false } },
-    makerChatStore: { getSnapshot: () => ({ agentStatus: context }), getAgentSwitchIntent: () => null,
+    makerChatStore: { getSnapshot: () => ({ agentStatus: context }), getAgentSwitchIntent: (): unknown => null,
       getAgentSwitchIntentRev: () => 0, noteAgentSwitchIntent: vi.fn() },
     getSessionDeviceId: () => options.remote ? 'remote' : undefined,
-    hasPendingAgentSendDispatch: () => false, nextAgentSwitchWriteSeq: () => 1, getAgentSwitchWriteSeq: () => 1,
+    hasPendingAgentSendDispatch: () => false, nextAgentSwitchWriteSeq: () => ++writeSeq, getAgentSwitchWriteSeq: () => writeSeq,
     beginAgentSwitchOperation: () => finish, reserveAgentSwitchExclusive: () => ({ ready: Promise.resolve(), release }),
     isSessionScopeCurrent: (a: string, b: string) => a === b,
     effectiveSourceIdForModel: (_providers: unknown, id: string) => id,
@@ -49,7 +71,7 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
     resolveModelEfforts: () => ({ efforts: ['high'], defaultEffort: 'high' }),
     resolveRequestedEffort: () => 'high', getRememberedEffort: () => undefined, resolveFastSupported: () => false,
     makerApiFor: () => ({ switchSessionAgent }), makerApiForDevice: () => ({ switchSessionAgent }),
-    resolveAgentSwitchAckAction: () => 'apply-intent', isAgentSwitchEchoConfigConsistent: () => true,
+    resolveAgentSwitchAckAction, isAgentSwitchEchoConfigConsistent,
     syncSessionDraftModelPrefs: vi.fn(), syncRelocatedModelPrefs: vi.fn(), rememberCatalogModelPrefs: vi.fn(), taskComputerModelMemory: null, mapIpcErrorToI18nKey: (error: unknown) => { throw error; },
   };
   const compiled = ts.transpileModule(`const confirmModelSwitchContextGuard = ${callbacks.get('confirmModelSwitchContextGuard')};
@@ -57,6 +79,100 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
   const pick = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings));
   return { pick, switchSessionAgent, bindings, release, finish };
 }
+
+describe('Agent switch push and deferred acknowledgement ordering', () => {
+  function setupSwitch(agentDeviceId?: string, remote = false) {
+    const { pick, switchSessionAgent, bindings } = setup({ role: '', agentLocationAware: true, agentDeviceId, remote });
+    let revision = 0;
+    bindings.makerChatStore.getAgentSwitchIntentRev = () => revision;
+    function echo(model: string, device: string | null | undefined, effort = 'high') {
+      switchSessionAgent.mockImplementationOnce(async () => {
+        bindings.makerChatStore.getAgentSwitchIntent = () => ({
+          target: 'pi', model, providerId: 'provider', agentDeviceId: device, effort,
+        });
+        revision++;
+        return { deferred: true, switched: false };
+      });
+    }
+    return { pick, echo, bindings };
+  }
+
+  it('accepts the local echo without writing a second intent', async () => {
+    const { pick, echo, bindings } = setupSwitch();
+    echo('next', null);
+    expect(await pick('pi', 'next', 'provider')).toBe(true);
+    expect(bindings.makerChatStore.noteAgentSwitchIntent).not.toHaveBeenCalled();
+    expect(bindings.syncSessionDraftModelPrefs).toHaveBeenCalledOnce();
+  });
+
+  it('registers the new effort when the ACK arrives before the local echo', async () => {
+    const { pick, bindings } = setupSwitch();
+    bindings.makerChatStore.getAgentSwitchIntentRev = () => 1;
+    bindings.makerChatStore.getAgentSwitchIntent = () => ({
+      target: 'pi', model: 'next', providerId: 'provider', agentDeviceId: null, effort: 'low',
+    });
+    expect(await pick('pi', 'next', 'provider', { effort: 'high', axesOnly: true })).toBe(true);
+    expect(bindings.makerChatStore.noteAgentSwitchIntent).toHaveBeenCalledExactlyOnceWith(
+      's1', 'pi', expect.objectContaining({ model: 'next', providerId: 'provider', effort: 'high' }),
+    );
+    expect(bindings.syncSessionDraftModelPrefs).toHaveBeenCalledExactlyOnceWith(
+      'next', expect.objectContaining({ effort: 'high' }), expect.anything(),
+    );
+  });
+
+  it('only confirms C when A, B and C are requested before the first ACK', async () => {
+    const { pick, echo, bindings } = setupSwitch();
+    const choices = ['A', 'B', 'C'].map(model => {
+      echo(model, null);
+      return pick('pi', model, 'provider');
+    });
+    expect(await Promise.all(choices)).toEqual([false, false, true]);
+    expect(bindings.syncSessionDraftModelPrefs.mock.calls.map(([model]) => model)).toEqual(['C']);
+  });
+
+  it('continues to bind the local model group after its route is confirmed', async () => {
+    const { pick, echo, bindings } = setupSwitch();
+    const bindModelGroupSession = vi.fn(async () => true);
+    const selection = { type: 'route', id: 'group' };
+    const result = { outcome: 'routed', route: { agentKind: 'pi', model: 'next', providerId: 'provider' } };
+    const switchGroup = callbacksFromSessionModule('CCAgentSessionView.tsx')('switchTaskByModelGroup', {
+      ...bindings, hasPendingAgentSwitchOperation: () => false, sessionNavigationVersionRef: { current: 1 },
+      getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true, session: {},
+      modelGroupsConfig: null, modelGroupsTaskDeviceId: null, resolveModelGroup: async () => result,
+      dbToMakerAgentKind: (kind: string) => kind, bindModelGroupSession, setDetachedBindingKey: vi.fn(),
+      sessionModelPickRef: { current: (route: { agent: string; modelId: string; providerId: string; agentDeviceId: null }) =>
+        pick(route.agent, route.modelId, route.providerId, { agentDeviceId: route.agentDeviceId }) },
+    });
+    echo('next', null);
+    expect(await switchGroup(selection)).toBe(true);
+    expect(bindModelGroupSession).toHaveBeenCalledExactlyOnceWith('s1', selection, result, { taskEffort: false });
+  });
+
+  it.each([
+    ['remote', undefined, null, false],
+    ['remote', null, undefined, false],
+    ['remote', null, null, true],
+    [undefined, 'remote', null, false],
+    ['remote', 'other', 'remote', false],
+    ['remote', 'other', 'other', true],
+  ] as const)('current %s, requested %s, echoed %s => %s', async (current, requested, echoed, expected) => {
+    const { pick, echo } = setupSwitch(current);
+    echo('next', echoed);
+    expect(await pick('pi', 'next', 'provider', { agentDeviceId: requested })).toBe(expected);
+  });
+
+  it('does not treat a Device Link session as local', async () => {
+    const { pick, echo } = setupSwitch(undefined, true);
+    echo('next', null);
+    expect(await pick('pi', 'next', 'provider')).toBe(false);
+  });
+
+  it('rejects a local echo with mismatched effort', async () => {
+    const { pick, echo } = setupSwitch();
+    echo('next', null, 'low');
+    expect(await pick('pi', 'next', 'provider')).toBe(false);
+  });
+});
 
 describe('Orca same-Agent window preflight', () => {
   it.each(['claude-code', 'pi'])('%s overflow warns and stages with the target window for either role', async agent => {
@@ -95,6 +211,7 @@ describe('Orca same-Agent window preflight', () => {
     expect(await h.pick('claude-code', 'old-model', 'small-provider')).toBe(true);
     expect(h.bindings.resolveProviderModelContextWindow).toHaveBeenCalledWith({
       providers: [], providerId: 'small-provider', modelId: 'old-model', agentKind: 'claude-code',
+      sessionBudget: null, modelLimit: null,
     });
     expect(h.switchSessionAgent).toHaveBeenCalledWith('s1', 'claude-code', 'old-model', 'small-provider', 'high', false,
       { confirmedContextWindow: 200000 }, undefined);

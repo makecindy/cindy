@@ -9,6 +9,7 @@ import {
   EllipsisVertical,
   Folder,
   FolderOpen,
+  GitBranch,
   Link2,
   PanelLeft,
   Search,
@@ -34,6 +35,7 @@ import { SectionCollapse } from '../SectionCollapse';
 import { SessionEntryList } from '../SessionEntryList';
 import type { SessionClickHandler } from '../SessionItem';
 import type { ProjectNode as ProjectNodeData } from '../../lib/projectGrouping';
+import type { ProjectWorktreeGroup } from '../../lib/mainListModel';
 import type {
   AutomationScheduleAction,
   AutomationScheduleSessionInfo,
@@ -44,6 +46,7 @@ import type { SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from '../sessionMoveTarget';
 import type { FilterStatus } from '../../hooks/useSidebarFilter';
+import { AddFolderAsProjectMenuItem } from '../AddFolderAsProject';
 import { HideProjectMenuItem } from '../HideProjectMenuItem';
 import { MENU_ITEM_CLASS } from '../menuStyles';
 import { RemoteProjectIcon } from '../RemoteProjectIcon';
@@ -65,6 +68,10 @@ const PROJECT_MENU_ICON_CLASS = 'size-4 shrink-0 text-muted-foreground';
 export interface ProjectNodeProps {
   project: ProjectNodeData;
   displaySessions?: ProjectNodeData['sessions'];
+  worktreeGroups?: readonly ProjectWorktreeGroup[];
+  directSessions?: ProjectNodeData['sessions'];
+  collapsedWorktrees?: ReadonlySet<string>;
+  onToggleWorktree?: (key: string) => void;
   inboxMode?: boolean;
   hideInboxActions?: boolean;
   sessionVariant?: 'text' | 'list';
@@ -102,6 +109,10 @@ export interface ProjectNodeProps {
 export const ProjectNode = memo(function ProjectNode({
   project,
   displaySessions,
+  worktreeGroups,
+  directSessions,
+  collapsedWorktrees,
+  onToggleWorktree,
   inboxMode = false,
   hideInboxActions = false,
   sessionVariant = 'text',
@@ -161,8 +172,161 @@ export const ProjectNode = memo(function ProjectNode({
 
       <SectionCollapse collapsed={isCollapsed} data-no-drag>
         <div className="flex flex-col gap-0.5 pt-0.5">
+          {(!worktreeGroups || (directSessions?.length ?? 0) > 0) && (
+            <SessionEntryList
+              sessions={worktreeGroups ? (directSessions ?? []) : (displaySessions ?? project.sessions)}
+              inboxMode={inboxMode}
+              hideInboxActions={hideInboxActions}
+              activeSessionId={activeSessionId}
+              runningSessionIds={runningSessionIds}
+              attachedSessionIds={attachedSessionIds}
+              notifications={notifications}
+              scheduleSessionIndex={scheduleSessionIndex}
+              selectedSessionIds={selectedSessionIds}
+              collapsible
+              collapseLimit={getProjectSessionCollapseLimit()}
+              disableCollapse={disableSessionCollapse}
+              foldExemptSessionIds={foldExemptSessionIds}
+              sectionCollapsed={isCollapsed || parentSectionCollapsed}
+              hideRemoteIcon={hideRemoteMachineLabel}
+              onSessionClick={onSessionClick}
+              onAction={onAction}
+              onRename={onRename}
+              onTogglePin={onTogglePin}
+              onMoveSession={onMoveSession}
+              projectOptions={projectOptions}
+              onScheduleAction={onScheduleAction}
+              sessionVariant={sessionVariant}
+            />
+          )}
+          {worktreeGroups?.map((group) => (
+            <WorktreeGroupNode
+              key={group.key}
+              group={group}
+              collapsed={collapsedWorktrees?.has(group.key) === true}
+              onToggle={() => onToggleWorktree?.(group.key)}
+              parentSectionCollapsed={isCollapsed || parentSectionCollapsed}
+              inboxMode={inboxMode}
+              hideInboxActions={hideInboxActions}
+              activeSessionId={activeSessionId}
+              runningSessionIds={runningSessionIds}
+              attachedSessionIds={attachedSessionIds}
+              notifications={notifications}
+              scheduleSessionIndex={scheduleSessionIndex}
+              selectedSessionIds={selectedSessionIds}
+              disableSessionCollapse={disableSessionCollapse}
+              foldExemptSessionIds={foldExemptSessionIds}
+              onSessionClick={onSessionClick}
+              onAction={onAction}
+              onRename={onRename}
+              onTogglePin={onTogglePin}
+              onMoveSession={onMoveSession}
+              projectOptions={projectOptions}
+              onScheduleAction={onScheduleAction}
+              hideRemoteIcon={hideRemoteMachineLabel}
+              sessionVariant={sessionVariant}
+            />
+          ))}
+        </div>
+      </SectionCollapse>
+    </div>
+  );
+});
+
+function WorktreeGroupNode({
+  group,
+  collapsed,
+  onToggle,
+  parentSectionCollapsed,
+  inboxMode,
+  hideInboxActions,
+  activeSessionId,
+  runningSessionIds,
+  attachedSessionIds,
+  notifications,
+  scheduleSessionIndex,
+  selectedSessionIds,
+  disableSessionCollapse,
+  foldExemptSessionIds,
+  onSessionClick,
+  onAction,
+  onRename,
+  onTogglePin,
+  onMoveSession,
+  projectOptions,
+  onScheduleAction,
+  hideRemoteIcon,
+  sessionVariant,
+}: {
+  group: ProjectWorktreeGroup;
+  collapsed: boolean;
+  onToggle: () => void;
+  parentSectionCollapsed: boolean;
+  inboxMode: boolean;
+  hideInboxActions: boolean;
+  activeSessionId?: string;
+  runningSessionIds: ReadonlySet<string>;
+  attachedSessionIds: ReadonlySet<string>;
+  notifications: ReadonlySet<string>;
+  scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
+  selectedSessionIds?: ReadonlySet<string>;
+  disableSessionCollapse: boolean;
+  foldExemptSessionIds?: ReadonlySet<string>;
+  onSessionClick: SessionClickHandler;
+  onAction: ProjectNodeProps['onAction'];
+  onRename: ProjectNodeProps['onRename'];
+  onTogglePin: ProjectNodeProps['onTogglePin'];
+  onMoveSession?: ProjectNodeProps['onMoveSession'];
+  projectOptions?: ProjectNodeProps['projectOptions'];
+  onScheduleAction: ProjectNodeProps['onScheduleAction'];
+  hideRemoteIcon: boolean;
+  sessionVariant: 'text' | 'list';
+}) {
+  const Chevron = collapsed ? ChevronRight : ChevronDown;
+  return (
+    <div
+      data-worktree-group={group.key}
+      data-worktree-path={group.path}
+      className="relative flex w-full select-none flex-col"
+    >
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={!collapsed}
+        title={group.path}
+        data-native-title="truncated-text"
+        onClick={onToggle}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            onToggle();
+          }
+        }}
+        className={cn(
+          'group flex h-7 w-full cursor-pointer items-center gap-2 rounded-full pl-3 pr-2',
+          'text-xs font-medium text-[var(--sidebar-list-muted)]',
+          'transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]',
+          'focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]',
+        )}
+      >
+        <GitBranch
+          size={13}
+          strokeWidth={1.8}
+          className="shrink-0 text-[var(--cmd-palette-item-meta)]"
+          aria-hidden
+        />
+        <span className="min-w-0 flex-1 truncate">{group.name}</span>
+        <Chevron
+          size={13}
+          strokeWidth={2}
+          aria-hidden
+          className="shrink-0 text-[var(--cmd-palette-item-meta)]"
+        />
+      </div>
+      <SectionCollapse collapsed={collapsed} data-no-drag>
+        <div className="flex flex-col gap-0.5 pt-0.5 pl-2">
           <SessionEntryList
-            sessions={displaySessions ?? project.sessions}
+            sessions={group.sessions}
             inboxMode={inboxMode}
             hideInboxActions={hideInboxActions}
             activeSessionId={activeSessionId}
@@ -175,8 +339,8 @@ export const ProjectNode = memo(function ProjectNode({
             collapseLimit={getProjectSessionCollapseLimit()}
             disableCollapse={disableSessionCollapse}
             foldExemptSessionIds={foldExemptSessionIds}
-            sectionCollapsed={isCollapsed || parentSectionCollapsed}
-            hideRemoteIcon={hideRemoteMachineLabel}
+            sectionCollapsed={parentSectionCollapsed || collapsed}
+            hideRemoteIcon={hideRemoteIcon}
             onSessionClick={onSessionClick}
             onAction={onAction}
             onRename={onRename}
@@ -190,7 +354,7 @@ export const ProjectNode = memo(function ProjectNode({
       </SectionCollapse>
     </div>
   );
-});
+}
 
 type ProjectHeaderProps = Pick<
   ProjectNodeProps,
@@ -210,6 +374,8 @@ type ProjectHeaderProps = Pick<
   | 'onBrowseFiles'
   | 'onArchiveAll'
 >;
+
+type ProjectRenamePhase = 'idle' | 'editing' | 'saving';
 
 const ProjectHeader = memo(function ProjectHeader({
   lamp,
@@ -247,31 +413,40 @@ const ProjectHeader = memo(function ProjectHeader({
           ? null
           : collapsedAttentionTone;
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
-  const [isEditingName, setIsEditingName] = useState(false);
+  const [renamePhase, setRenamePhase] = useState<ProjectRenamePhase>('idle');
+  const renamePhaseRef = useRef<ProjectRenamePhase>('idle');
+  const isEditingName = renamePhase !== 'idle';
+  const isSavingName = renamePhase === 'saving';
   const [editValue, setEditValue] = useState(project.displayName);
   const inputRef = useRef<HTMLInputElement>(null);
-  const committedRef = useRef(false);
+
+  const updateRenamePhase = useCallback((phase: ProjectRenamePhase) => {
+    renamePhaseRef.current = phase;
+    setRenamePhase(phase);
+  }, []);
 
   const beginRename = useCallback(() => {
+    if (renamePhaseRef.current !== 'idle') return;
     setMenuPos(null);
     setEditValue(project.displayName);
-    committedRef.current = false;
-    setIsEditingName(true);
-  }, [project.displayName]);
+    updateRenamePhase('editing');
+  }, [project.displayName, updateRenamePhase]);
 
   const commitRename = useCallback(async () => {
-    if (committedRef.current) return;
-    committedRef.current = true;
+    if (renamePhaseRef.current !== 'editing') return;
     const trimmed = editValue.trim();
-    setIsEditingName(false);
-    if (trimmed !== project.displayName) {
-      try {
-        await onRenameProject(project, trimmed);
-      } catch {
-        committedRef.current = false;
-      }
+    if (trimmed === project.displayName) {
+      updateRenamePhase('idle');
+      return;
     }
-  }, [editValue, onRenameProject, project]);
+    updateRenamePhase('saving');
+    try {
+      await onRenameProject(project, trimmed);
+      updateRenamePhase('idle');
+    } catch {
+      updateRenamePhase('editing');
+    }
+  }, [editValue, onRenameProject, project, updateRenamePhase]);
 
   useEffect(() => {
     if (isEditingName && inputRef.current) {
@@ -346,7 +521,11 @@ const ProjectHeader = memo(function ProjectHeader({
               ref={inputRef}
               value={editValue}
               aria-label={t('ccAgent.sidebar.projectAlias.inputLabel')}
-              onChange={(e) => setEditValue(e.target.value)}
+              readOnly={isSavingName}
+              aria-busy={isSavingName || undefined}
+              onChange={(e) => {
+                if (renamePhaseRef.current === 'editing') setEditValue(e.target.value);
+              }}
               onBlur={() => void commitRename()}
               onKeyDown={(e) => {
                 e.stopPropagation();
@@ -356,10 +535,11 @@ const ProjectHeader = memo(function ProjectHeader({
                 }
                 if (e.key === 'Escape') {
                   e.preventDefault();
-                  setIsEditingName(false);
+                  if (renamePhaseRef.current === 'editing') updateRenamePhase('idle');
                 }
               }}
               onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
               className={cn(
                 'min-w-0 flex-1 h-6 px-1.5 rounded-full',
                 'text-sm font-normal text-foreground',
@@ -634,6 +814,7 @@ export function ProjectMenuItems({
           {t(openProjectFolderLabel)}
         </DropdownMenuItem>
       )}
+      <AddFolderAsProjectMenuItem project={project} />
       <HideProjectMenuItem project={project} />
       <DropdownMenuItem onSelect={handleCopyDeepLink} className={MENU_ITEM_CLASS}>
         <Link2 aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />

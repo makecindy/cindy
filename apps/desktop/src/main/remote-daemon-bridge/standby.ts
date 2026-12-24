@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import {
-  forgetGrant, grantPath, readGrant, removedScopePath, stopRequestPath, turnAuthorizationId, type RecoveryGrant,
+  forgetGrant, grantPath, markDeviceRemoved, readGrant, removedScopePath, stopRequestPath, turnAuthorizationId, type RecoveryGrant,
 } from '../../../../remote-daemon/src/credentials/recovery.js';
-import { uninstallPlatformService } from '../../../../remote-daemon/src/service/serviceManager.js';
+import { rememberWindowsStandby, windowsStandbyRemoved } from '../../../../remote-daemon/src/service/windowsStandby.js';
+import { MacStandbyRecovery, migrateMacStandby } from '../../../../remote-daemon/src/service/macStandby.js';
+import { runServiceCommand, uninstallPlatformService } from '../../../../remote-daemon/src/service/serviceManager.js';
 import type { RemoteDaemonEdgeConfig, RemoteDaemonSettings } from '../../../../remote-daemon/src/protocol.js';
 import {
   ensureAndAttachIndependentRemoteDaemon, getActiveRemoteDaemonBridge,
@@ -33,6 +36,7 @@ export function startDesktopStandby(options: {
   provisionTurn?: (config: RemoteDaemonEdgeConfig, id: string, authorized: () => boolean) => Promise<RemoteDaemonEdgeConfig>;
   loadIce: NonNullable<Parameters<typeof ensureAndAttachIndependentRemoteDaemon>[0]['loadDesktopVideoIce']>;
   onActivity: () => void;
+  onMacStandbyReady?: () => void;
   onChange: (changed: () => void) => () => void;
 }) {
   const rootDir = path.join(options.profile, 'remote-desktop-service');
@@ -52,7 +56,10 @@ export function startDesktopStandby(options: {
   let revision = 0;
   let queue = Promise.resolve();
   let lastRefresh = 0;
+  let macRecovery: MacStandbyRecovery | undefined;
   let lastGrant = readGrant(rootDir);
+  let checkMacPermissions = !lastGrant;
+  let checkedMacClient: ReturnType<typeof getActiveRemoteDaemonBridge> = null;
   let revokedPeers = new Set(options.settings().revokedControllers);
   const disable = async () => {
     const client = getActiveRemoteDaemonBridge();
@@ -63,6 +70,7 @@ export function startDesktopStandby(options: {
     }
     await uninstallPlatformService({ daemonRoot: rootDir, brandSlug: options.serviceName });
     lastRefresh = 0;
+    macRecovery = undefined;
   };
   const reconcile = (changed = false) => {
     if (stopped) return;
@@ -94,21 +102,53 @@ export function startDesktopStandby(options: {
     queue = queue.then(async () => {
       if (revoked) await disable();
       if (!current || !authorized()) return;
+      const attached = getActiveRemoteDaemonBridge()?.isDesktopStandby;
+      if (!attached && lastGrant) {
+        const removed = await windowsStandbyRemoved(rootDir, lastGrant);
+        if (!authorized()) return;
+        if (removed) {
+          markDeviceRemoved(rootDir, lastGrant);
+          lastGrant = null;
+          revision++;
+          void options.revokeTurn?.();
+          return;
+        }
+      }
       if (!lastGrant) {
         const grant: RecoveryGrant = { id: randomUUID(), scope: current, installDir: options.installDir, serviceName: options.serviceName };
         fs.mkdirSync(state, { recursive: true, mode: 0o700 });
         fs.writeFileSync(grantPath(rootDir), JSON.stringify(grant), { flag: 'wx', mode: 0o600 });
         lastGrant = grant;
       }
-      const attached = getActiveRemoteDaemonBridge()?.isDesktopStandby;
       if (!attached && !await ensureAndAttachIndependentRemoteDaemon({
         rootDir, desktopStandby: true, registerService: true, serviceName: options.serviceName,
+        macStandby: process.platform === 'darwin' ? { recovery: macRecovery ??= new MacStandbyRecovery(), authorized } : undefined,
         authorized, getSettings: options.settings, loadDesktopVideoIce: options.loadIce,
         onRemoteDesktopChanged: options.onActivity,
         onInvoke: async () => { throw new Error('DESKTOP_ONLY'); },
       })) return;
+      macRecovery = undefined;
+      if (!attached && authorized()) rememberWindowsStandby(rootDir, lastGrant);
       if (attached && !changed && Date.now() - lastRefresh < 60000) return;
       const client = getActiveRemoteDaemonBridge();
+      if (process.platform === 'darwin' && client?.isDesktopStandby && client.matchesDesktopVersion &&
+          !client.currentRemoteDesktop && client !== checkedMacClient && authorized()) {
+        const result = await migrateMacStandby({
+          daemonRoot: rootDir, homeDir: os.homedir(), uid: process.getuid!(), brandSlug: options.serviceName,
+          authorized, runCommand: runServiceCommand,
+          reserve: async pid => client === getActiveRemoteDaemonBridge() && authorized() && client.prepareMacStandby(pid),
+        }).catch(() => log.warn('could not update the macOS remote desktop startup item'));
+        if (!authorized()) return;
+        if (result === 'restarted') {
+          checkMacPermissions = true;
+          return;
+        }
+        if (result === 'current' && client === getActiveRemoteDaemonBridge() && client.isDesktopStandby) {
+          checkedMacClient = client;
+          if (checkMacPermissions) options.onMacStandbyReady?.();
+          checkMacPermissions = false;
+        }
+      }
       const config = await options.config();
       if (!authorized() || !client?.isDesktopStandby || client !== getActiveRemoteDaemonBridge()) return;
       if (config) {
@@ -126,6 +166,7 @@ export function startDesktopStandby(options: {
   const off = options.onChange(() => {
     const enabled = options.settings().remoteDesktopEnabled;
     if (!wasEnabled && enabled) {
+      checkMacPermissions = true;
       const owner = options.scope();
       if (owner) fs.rmSync(removedScopePath(rootDir, createHash('sha256').update(owner).digest('hex')), { force: true });
     }

@@ -9,6 +9,7 @@ import { RemoteResourceRegistryError, type RemoteResourceProvider } from '../../
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE, findInstalledGhostForDeliveryTarget } from '../../../desktop/src/shared/pluginIdentity.js';
 import { installApprovedGhostPackage } from '../../../desktop/src/main/cindy-brain/ghostPackageInstallCore.js';
+import { recordGhostAdded, recordGhostUpdated } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
 import { ghostInstallTargetContext } from '../../../desktop/src/main/cindy-brain/ghostInstallTarget.js';
 import { obtainGhostInstallConsent, type GhostInstallConsentPrompt } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { isReservedConnectionPluginSlug } from '../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
@@ -18,8 +19,20 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { throwHostPluginInstallError } from './remote-mutation-errors.js';
 import type { createHostPluginRuntime } from './runtime.js';
+import type { ContributionDevicePublication } from '../agent/wave4/plugin43/contributionExecutionCore.js';
 
 type Runtime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
+
+function hostPublication(current: () => ContributionDevicePublication | null): ContributionDevicePublication {
+  const executor = () => current() ?? throwIpcError('PRECONDITION_FAILED', 'Original contribution executor unavailable');
+  return {
+    offered: () => current()?.offered() === true,
+    prepare: async (...args) => executor().prepare(...args),
+    submit: async (...args) => executor().submit(...args),
+    status: async (...args) => executor().status(...args),
+    discard: async (...args) => executor().discard(...args),
+  };
+}
 
 export function createHostRemotePluginManagement(options: {
   runtime: Runtime;
@@ -27,6 +40,7 @@ export function createHostRemotePluginManagement(options: {
   captureLink(peer: string): () => boolean;
   captureReceipt(peer: string): () => boolean;
   takePackage?: (peer: string, ref: PeerAttachment, destination: string, assertCurrent: () => void) => Promise<void>;
+  publication?: () => ContributionDevicePublication | null;
 }) {
   const { runtime, takePackage } = options;
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
@@ -96,7 +110,18 @@ export function createHostRemotePluginManagement(options: {
           ghostId: inspected.manifest.id, namespace: LOCAL_PLUGIN_NAMESPACE, enable: true,
           expectedPackageSha256: inspected.packageSha256, consent: { decision: consent, manifest: inspected.manifest },
           beforePackagePlacement: check,
-        }, { reject: throwHostPluginInstallError, committed: () => {} });
+        }, {
+          reject: throwHostPluginInstallError,
+          committed: (ghost, prior) => {
+            const instanceKey = installedGhostStoragePart(ghost);
+            try {
+              if (prior) recordGhostUpdated(instanceKey);
+              else recordGhostAdded(instanceKey);
+              runtime.refreshRoster(check);
+            } catch {
+            }
+          },
+        });
       } finally { release(); }
     } finally {
       await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
@@ -112,6 +137,10 @@ export function createHostRemotePluginManagement(options: {
     uninstall: (id, approval, check, fingerprint) => runtime.uninstall(id, approval, check, fingerprint),
     prepareAgentPluginUninstall: (...args) => runtime.prepareAgentPluginUninstall(...args),
     ...(takePackage ? { installFile } : {}),
+    ...(options.publication ? {
+      publication: hostPublication(options.publication),
+      publicationOffered: () => options.publication?.()?.offered() === true,
+    } : {}),
   });
   async function onLink<T>(peer: string, run: () => Promise<T>): Promise<T> {
     const current = options.captureLink(peer);
@@ -148,6 +177,7 @@ export function createHostRemotePluginManagement(options: {
       }),
     } satisfies RemoteResourceProvider,
     invalidate: () => management.invalidate(),
+    activeCount: () => management.activeCount(),
     drain: () => management.drain(),
   };
 }

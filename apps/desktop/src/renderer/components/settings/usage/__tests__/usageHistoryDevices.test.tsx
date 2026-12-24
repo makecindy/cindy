@@ -2,7 +2,7 @@
 import React from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UsageHistoryDevice, UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import { UsageHistorySection } from '../UsageHistorySection';
@@ -30,6 +30,7 @@ vi.mock('@/hooks/useUsageHistory', () => ({
     return { history: state.history, refreshing: false };
   },
 }));
+vi.mock('../recapMovie', () => ({ createRecapMovie: async () => ({ draw: vi.fn() }) }));
 vi.mock('../UsageTaskTable', () => ({
   buildUsageTaskRows: () => state.taskRows,
   usageTaskCoverageStart: () => null,
@@ -115,6 +116,28 @@ describe('usage device options', () => {
 });
 
 describe('Usage history device scope', () => {
+  it('reopens the festive year from history in early January, falling back to the newest available year', async () => {
+    await import('../RecapStudio');
+    state.history = {
+      ...history(),
+      todayKey: '2027-01-03',
+      days: [...history().days, { day: '2027-01-03', money, tokens: 555 }],
+    };
+    const view = render(<UsageHistorySection />);
+    const openRecap = () => act(async () => {
+      fireEvent.click(view.getByText('usageHistory.recap.watch'));
+    });
+    await openRecap();
+    fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
+    expect(view.getByRole('dialog').textContent).toContain('100 tokens');
+    fireEvent.click(view.getByRole('button', { name: 'titleBar.close' }));
+    state.history = { ...state.history, days: [{ day: '2027-01-03', money, tokens: 555 }] };
+    view.rerender(<UsageHistorySection />);
+    await openRecap();
+    fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
+    expect(view.getByRole('dialog').textContent).toContain('555 tokens');
+  });
+
   it('requests the merged all-devices scope by default and hides the picker without other computers', () => {
     state.history = history([device({ deviceId: 'self', isSelf: true })]);
     const view = render(<UsageHistorySection />);
@@ -147,6 +170,25 @@ describe('usage device select panel', () => {
 });
 
 describe('usage device scope across accounts', () => {
+  it('keeps an open recap stable while refreshing and closes it when switching accounts', async () => {
+    state.userId = 'account-a';
+    state.history = history();
+    const view = render(<UsageHistorySection />);
+    fireEvent.click(view.getByText('usageHistory.recap.watch'));
+    fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
+    expect(view.getByRole('dialog').textContent).toContain('100 tokens');
+    expect(view.getByText('chat.shareImage.copy')).toBeTruthy();
+
+    state.history = { ...history(), days: [{ day: '2026-09-26', money, tokens: 555 }] };
+    view.rerender(<UsageHistorySection />);
+    expect(view.getByRole('dialog').textContent).toContain('100 tokens');
+
+    state.userId = 'account-b';
+    view.rerender(<UsageHistorySection />);
+    expect(view.queryByRole('dialog')).toBeNull();
+    expect(view.queryByText('chat.shareImage.copy')).toBeNull();
+  });
+
   it('drops the previous account devices and selection when the account changes', () => {
     state.userId = 'account-a';
     state.history = history([

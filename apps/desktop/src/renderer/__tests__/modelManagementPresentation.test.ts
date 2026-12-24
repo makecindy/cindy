@@ -7,6 +7,17 @@ import {
 } from '../components/settings/modelManagementPresentation';
 
 describe('model management presentation', () => {
+  it('groups MiniMax IDs by whole-word name while respecting private namespaces and partial words', () => {
+    const ids = ['minimax-m4', 'MiniMax-M3.1-Flash', 'minimax/minimax-m4', 'custom/minimax-m4', 'my-minimax-m4', 'minimaximum-m4'];
+    const models = ids.map((id, sortOrder) => ({ id, name: id, sortOrder }));
+    const groups = groupModelsForManagement(models, 'brand', () => 'chat');
+    const members = (key: string) => groups.find((group) => group.key === key)?.models.map((model) => model.id);
+
+    expect(members('chat:minimax')).toEqual(['minimax-m4', 'MiniMax-M3.1-Flash', 'minimax/minimax-m4', 'my-minimax-m4']);
+    expect(members('chat:namespace:custom')).toEqual(['custom/minimax-m4']);
+    expect(members('chat')).toEqual(['minimaximum-m4']);
+  });
+
   it('keeps new models and variants with their manufacturer without registry groups', () => {
     const models = [
       { id: 'deepseek/deepseek-v4-flash', name: 'DeepSeek V4 Flash' },

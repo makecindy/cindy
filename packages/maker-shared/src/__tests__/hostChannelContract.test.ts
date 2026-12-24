@@ -188,3 +188,21 @@ it('maps session runtime-control and around-client-id routes with trustedRendere
     sessionId: 's1', clientId: 'c1', opts: { before: 10, after: 10 },
   });
 });
+
+describe('local-db:sessions:update', () => {
+  const body = (patch?: unknown) =>
+    HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'local-db:sessions:update')!.body?.(['s', patch]);
+
+  it.each(['side-chat', 'task'])('sends the %s delete target beside the patch', deleteTarget => {
+    const patch = { status: 'deleted', deleteTarget };
+    expect(body(patch)).toEqual({ sessionId: 's', patch: { status: 'deleted' }, deleteTarget });
+    expect(patch).toEqual({ status: 'deleted', deleteTarget });
+  });
+
+  it('leaves a request without a delete target unchanged', () => {
+    const patch = { title: 'Renamed' };
+    expect(body(patch)).toEqual({ sessionId: 's', patch });
+    expect(body(patch)).not.toHaveProperty('deleteTarget');
+    expect(body()).toEqual({ sessionId: 's', patch: {} });
+  });
+});

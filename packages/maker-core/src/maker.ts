@@ -54,7 +54,7 @@ import type { MemoryStatus, MemorySetResult, MemoryResetResult } from './types/m
 import type { ConsumeAccountRateLimitResetCreditParams } from './types/account-rate-limits.js';
 import type { NativeSessionOwner, SessionStorage, SessionMeta } from './interfaces/session-storage.js';
 import type { Logger } from './interfaces/logger.js';
-import type { AuthLoginOptions } from './interfaces/auth-adapter.js';
+import type { AuthAdapterOptions, AuthLoginOptions } from './interfaces/auth-adapter.js';
 import type { MakerMemoryManager } from './memory/manager.js';
 
 export interface SessionBeforeStartContext {
@@ -123,6 +123,7 @@ export class SessionCreationCleanupPendingError extends Error {
 
 interface SessionCreationObserver {
   assertStartCurrent(): void;
+  onMetadataCreated?(session: Session): void;
   onCreated?(session: Session): void;
 }
 
@@ -776,8 +777,9 @@ export class Maker {
         startOpts[LOCAL_AGENT_CLIENT])) {
         throw new AgentStartupStoppedError(new Error('Project queries require an isolated read-only runtime'));
       }
-      if (startOpts.readOnlyTools && (startOpts.agentDeviceId || startOpts.remoteHostId || startOpts.deviceHosted
-        || opts.agentKind === 'acp')) {
+      if (startOpts.readOnlyTools && (startOpts.remoteHostId || startOpts.deviceHosted
+        || opts.agentKind === 'acp' || (startOpts.agentDeviceId
+          && (!startOpts.imProjectQuery || startOpts.imProjectQuery.snapshot)))) {
         throw new AgentStartupStoppedError(new Error('Read-only project access requires a supported local engine'));
       }
       if (opts.agentKind === 'codex' && isClaimableCodexThreadId(startOpts.resumeSessionId)) {
@@ -856,6 +858,7 @@ export class Maker {
             activationSignal.throwIfAborted();
             return engine.startSession({
               ...launch, model: previous.model || launch.model, ...changes, readOnlyTools: undefined, imProjectQuery: undefined,
+              restoreWorktreeTools: opts.agentKind === 'pi' ? true : undefined,
               resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : undefined,
               isNewMakerTask: undefined,
             });
@@ -1246,6 +1249,7 @@ export class Maker {
 
     this.activeSessions.set(meta.id, session);
     this.emit({ type: 'session:created', session });
+    if (createdMetadata) observer?.onMetadataCreated?.(session);
     observer?.onCreated?.(session);
     return session;
   }
@@ -1800,8 +1804,8 @@ export class Maker {
     return this.requireAgent('codex').requiresCodexThreadHostTransfer(opts);
   }
 
-  async getAgentAuthState(agentKind: AgentKind) {
-    return this.requireAgent(agentKind).getAuthState();
+  async getAgentAuthState(agentKind: AgentKind, options?: AuthAdapterOptions) {
+    return this.requireAgent(agentKind).getAuthState(options);
   }
 
   async triggerAgentLogin(agentKind: AgentKind, opts?: AuthLoginOptions) {

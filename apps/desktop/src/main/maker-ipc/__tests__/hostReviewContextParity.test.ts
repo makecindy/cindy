@@ -39,12 +39,12 @@ function leadReviewFixture(launcher: 'desktop' | 'host' = 'desktop') {
   const owner: CurrentDbClientSnapshot = {
     client: createDbClientForHandle({ db, drizzle: drizzle(db) }), userId: 'fixture-owner', clientEpoch: 1,
   };
-  const runtime = { owner, turn: 1, permission: 1, plan: 1, mode: 'auto' as 'auto' | 'default' };
+  const runtime = { owner, turn: 1, permission: 1, plan: 1, planEnabled: false, mode: 'auto' as 'auto' | 'default' };
   const session = {
     instanceId: 'fixture-worker', remoteHostId: null, agentDeviceId: null,
     isTurnRunning: () => true, getTurnGeneration: () => runtime.turn,
     get stablePermissionModeState() { return { mode: runtime.mode, generation: runtime.permission }; },
-    get stablePlanModeState() { return { enabled: false, generation: runtime.plan }; },
+    get stablePlanModeState() { return { enabled: runtime.planEnabled, generation: runtime.plan }; },
   };
   const drain = vi.fn(async (_leadId: string) => {});
   const reviewOrcaLead = createOrcaLeadReviewContext({
@@ -114,6 +114,21 @@ describe('local Orca Lead authorization', () => {
       expect(fixture.reviewer).toHaveBeenCalledTimes(1);
       expect(fixture.drain).toHaveBeenLastCalledWith('lead');
     }
+  });
+
+  it.each(['desktop', 'host'] as const)('keeps delegated auto-review active for a plan-mode %s Worker and rechecks plan changes', async launcher => {
+    const fixture = leadReviewFixture(launcher);
+    fixture.runtime.planEnabled = true;
+    expect((await fixture.review(fixture.request)).verdict).toBe('allow');
+    expect(fixture.reviewer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userIntent: fixture.intent }));
+    const initial = await fixture.prepare(fixture.request);
+    expect(initial.orcaLeadAuthorization).toBeDefined();
+    fixture.runtime.plan = 2;
+    const nextGeneration = await fixture.prepare(fixture.request);
+    expect(nextGeneration.orcaLeadAuthorization?.revision).not.toBe(initial.orcaLeadAuthorization?.revision);
+    fixture.runtime.planEnabled = false;
+    const planOff = await fixture.prepare(fixture.request);
+    expect(planOff.orcaLeadAuthorization?.revision).not.toBe(nextGeneration.orcaLeadAuthorization?.revision);
   });
 
   it('drains the Lead before the first verdict and does not revive a running Worker grant after rewind', async () => {
@@ -425,7 +440,7 @@ it('gives both Auto reviewers the verified catalog for the exact remote Worker r
     const f = catalogFixture(launcher);
     await f.queryThroughMcp();
     const review = createAutoPermissionReviewer({
-      logger: { debug() {}, warn() {} },
+      logger: { debug() {}, info() {}, warn() {} },
       async requestText(_request, prompt) {
         const [instructions, evidence] = prompt.split('\n<review_input>\n');
         instructionsWithEvidence.push(instructions!);
@@ -483,6 +498,79 @@ it.each([
     modelSourceConfirmed: true, revision: 'untrusted' } } as AutoReviewRequest;
   expect((await f.prepareRequest(forged)).verifiedOrcaWorkerRoute).toBeUndefined();
   expect(f.catalogReads()).toBe(2);
+});
+
+it('recognizes strict cindy_orca call_tool envelopes across Claude, Pi, and Codex and rejects malformed envelopes', async () => {
+  const f = catalogFixture();
+  await f.queryCatalogs();
+
+  const validRequests: AutoReviewRequest[] = [
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp:cindy_orca:call_tool', { name: 'create_worker', args: workerArgs }) },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs },
+        message: 'Allow create_worker',
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolParams: { name: 'create_worker', args: workerArgs },
+        message: 'Allow create_worker',
+      }),
+    },
+  ];
+
+  for (const request of validRequests) {
+    const prepared = await f.prepareRequest(request);
+    expect(prepared.verifiedOrcaWorkerRoute).toEqual({
+      executionDeviceConfirmed: true,
+      modelSourceConfirmed: true,
+      revision: expect.any(String),
+    });
+  }
+
+  const invalidRequests: AutoReviewRequest[] = [
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: ' create_worker', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: workerArgs, extra: true }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_workers', args: workerArgs }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker', args: [] }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_worker' }) },
+    { ...workerReview, action: toolAutoReviewAction('mcp__different_server__call_tool', { name: 'create_worker', args: workerArgs }) },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'list_workers',
+        toolParams: { name: 'create_worker', args: workerArgs },
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'other_server',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs },
+      }),
+    },
+    {
+      ...workerReview,
+      action: toolAutoReviewAction('mcp:cindy_orca', {
+        serverName: 'cindy_orca',
+        toolName: 'call_tool',
+        toolParams: { name: 'create_worker', args: workerArgs, extra: 1 },
+      }),
+    },
+  ];
+
+  for (const request of invalidRequests) {
+    expect((await f.prepareRequest(request)).verifiedOrcaWorkerRoute).toBeUndefined();
+  }
 });
 
 type CatalogFixture = ReturnType<typeof catalogFixture>;

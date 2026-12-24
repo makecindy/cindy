@@ -4824,7 +4824,7 @@ necessary.  Here is a sample; alter the names:
 That's all there is to it!
 
 ==============================================================================
-SECTION 2: npm packages (934 packages)
+SECTION 2: npm packages (937 packages)
 ==============================================================================
 
 - @antfu/install-pkg@1.1.0 — MIT — https://github.com/antfu/install-pkg
@@ -5064,6 +5064,8 @@ SECTION 2: npm packages (934 packages)
 - @types/d3-transition@3.0.9 — MIT — https://github.com/DefinitelyTyped/DefinitelyTyped
 - @types/d3-zoom@3.0.8 — MIT — https://github.com/DefinitelyTyped/DefinitelyTyped
 - @types/debug@4.1.13 — MIT — https://github.com/DefinitelyTyped/DefinitelyTyped
+- @types/dom-mediacapture-transform@0.1.12 — MIT — https://github.com/DefinitelyTyped/DefinitelyTyped
+- @types/dom-webcodecs@0.1.13 — MIT — https://github.com/DefinitelyTyped/DefinitelyTyped
 - @types/estree@1.0.9 — MIT — https://github.com/DefinitelyTyped/DefinitelyTyped
 - @types/estree-jsx@1.0.5 — MIT — https://github.com/DefinitelyTyped/DefinitelyTyped
 - @types/geojson@7946.0.16 — MIT — https://github.com/DefinitelyTyped/DefinitelyTyped
@@ -5258,7 +5260,7 @@ SECTION 2: npm packages (934 packages)
 - encodeurl@2.0.0 — MIT — https://github.com/pillarjs/encodeurl
 - end-of-stream@1.4.5 — MIT — https://github.com/mafintosh/end-of-stream
 - entities@6.0.1 — BSD-2-Clause — https://github.com/fb55/entities
-- entities@8.0.0 — BSD-2-Clause — https://github.com/fb55/entities
+- entities@9.0.0 — BSD-2-Clause — https://github.com/fb55/entities
 - env-paths@2.2.1 — MIT — https://github.com/sindresorhus/env-paths
 - es-define-property@1.0.1 — MIT — https://github.com/ljharb/es-define-property
 - es-errors@1.3.0 — MIT — https://github.com/ljharb/es-errors
@@ -5466,6 +5468,7 @@ SECTION 2: npm packages (934 packages)
 - mdast-util-to-markdown-cjk-friendly@1.0.0 — MIT — https://github.com/tats-u/markdown-cjk-friendly
 - mdast-util-to-string@4.0.0 — MIT — https://github.com/syntax-tree/mdast-util-to-string
 - media-typer@1.1.0 — MIT — https://github.com/jshttp/media-typer
+- mediabunny@1.66.8 — MPL-2.0 — https://github.com/Vanilagy/mediabunny
 - merge-descriptors@2.0.0 — MIT — https://github.com/sindresorhus/merge-descriptors
 - merge-stream@2.0.0 — MIT — https://github.com/grncdr/merge-stream
 - mermaid@11.17.2 — MIT — https://github.com/mermaid-js/mermaid
@@ -5551,8 +5554,7 @@ SECTION 2: npm packages (934 packages)
 - package-manager-detector@1.7.0 — MIT — https://github.com/antfu-collective/package-manager-detector
 - pako@1.0.11 — (MIT AND Zlib) — https://github.com/nodeca/pako
 - parse-entities@4.0.2 — MIT — https://github.com/wooorm/parse-entities
-- parse5@7.3.0 — MIT — https://github.com/inikulin/parse5
-- parse5@8.0.1 — MIT — https://github.com/inikulin/parse5
+- parse5@8.1.1 — MIT — https://github.com/inikulin/parse5
 - parseurl@1.3.3 — MIT — https://github.com/pillarjs/parseurl
 - partial-json@0.1.7 — MIT — https://github.com/promplate/partial-json-parser-js
 - path-data-parser@0.1.0 — MIT — https://github.com/pshihn/path-data-parser
@@ -5638,7 +5640,7 @@ SECTION 2: npm packages (934 packages)
 - saxes@5.0.1 — ISC — https://github.com/lddubeau/saxes
 - scheduler@0.27.0 — MIT — https://github.com/facebook/react
 - section-matter@1.0.0 — MIT — https://github.com/jonschlinkert/section-matter
-- semver@6.3.1 — ISC — https://github.com/npm/node-semver
+- semver@6.3.2 — ISC — https://github.com/npm/node-semver
 - semver@7.8.5 — ISC — https://github.com/npm/node-semver
 - semver@7.8.6 — ISC — https://github.com/npm/node-semver
 - send@1.2.1 — MIT — https://github.com/pillarjs/send
@@ -5690,6 +5692,7 @@ SECTION 2: npm packages (934 packages)
 - tar@7.5.24 — BlueOak-1.0.0 — https://github.com/isaacs/node-tar
 - tar-fs@2.1.5 — MIT — https://github.com/mafintosh/tar-fs
 - tar-stream@2.2.0 — MIT — https://github.com/mafintosh/tar-stream
+- three@0.183.2 — MIT — https://github.com/mrdoob/three.js
 - thunky@1.1.0 — MIT — https://github.com/mafintosh/thunky
 - tinyexec@1.2.4 — MIT — https://github.com/tinylibs/tinyexec
 - tldts@6.1.86 — MIT — https://github.com/remusao/tldts
@@ -5763,7 +5766,7 @@ SECTION 2: npm packages (934 packages)
 - zwitch@2.0.4 — MIT — https://github.com/wooorm/zwitch
 
 ==============================================================================
-SECTION 3: cargo packages (299 packages)
+SECTION 3: cargo packages (300 packages)
 ==============================================================================
 
 - adler2@2.0.1 — 0BSD OR MIT OR Apache-2.0 — https://github.com/oyvindln/adler2
@@ -5798,6 +5801,7 @@ SECTION 3: cargo packages (299 packages)
 - cargo-platform@0.1.9 — MIT OR Apache-2.0 — https://github.com/rust-lang/cargo
 - cfb@0.7.3 — MIT — https://github.com/mdsteele/rust-cfb
 - cfg-if@1.0.4 — MIT OR Apache-2.0 — https://github.com/rust-lang/cfg-if
+- cfg-if@1.0.5 — MIT OR Apache-2.0 — https://github.com/rust-lang/cfg-if
 - chrono@0.4.45 — MIT OR Apache-2.0 — https://github.com/chronotope/chrono
 - clap@4.6.1 — MIT OR Apache-2.0 — https://github.com/clap-rs/clap
 - clap_builder@4.6.0 — MIT OR Apache-2.0 — https://github.com/clap-rs/clap
@@ -8904,7 +8908,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[20] Applies to: cargo:cfg-if@1.0.4, cargo:socket2@0.6.5
+[20] Applies to: cargo:cfg-if@1.0.4, cargo:cfg-if@1.0.5, cargo:socket2@0.6.5
 ------------------------------------------------------------------------------
 Apache License
                         Version 2.0, January 2004
@@ -19766,7 +19770,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[78] Applies to: cargo:option-ext@0.2.0
+[78] Applies to: cargo:option-ext@0.2.0, npm:mediabunny@1.66.8
 ------------------------------------------------------------------------------
 Mozilla Public License Version 2.0
 ==================================
@@ -30148,7 +30152,7 @@ third-party archives.
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[154] Applies to: npm:@isaacs/fs-minipass@4.0.1, npm:chownr@1.1.4, npm:ini@1.3.8, npm:isexe@2.0.0, npm:minimatch@3.1.5, npm:once@1.4.0, npm:semver@6.3.1, npm:semver@7.8.5, npm:semver@7.8.6, npm:which@2.0.2, npm:wrappy@1.0.2
+[154] Applies to: npm:@isaacs/fs-minipass@4.0.1, npm:chownr@1.1.4, npm:ini@1.3.8, npm:isexe@2.0.0, npm:minimatch@3.1.5, npm:once@1.4.0, npm:semver@6.3.2, npm:semver@7.8.5, npm:semver@7.8.6, npm:which@2.0.2, npm:wrappy@1.0.2
 ------------------------------------------------------------------------------
 The ISC License
 
@@ -31128,7 +31132,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[183] Applies to: npm:@types/d3@7.4.3, npm:@types/d3-array@3.2.2, npm:@types/d3-axis@3.0.6, npm:@types/d3-brush@3.0.6, npm:@types/d3-chord@3.0.6, npm:@types/d3-color@3.1.3, npm:@types/d3-contour@3.0.6, npm:@types/d3-delaunay@6.0.4, npm:@types/d3-dispatch@3.0.7, npm:@types/d3-drag@3.0.7, npm:@types/d3-dsv@3.0.7, npm:@types/d3-ease@3.0.2, npm:@types/d3-fetch@3.0.7, npm:@types/d3-force@3.0.10, npm:@types/d3-format@3.0.4, npm:@types/d3-geo@3.1.0, npm:@types/d3-hierarchy@3.1.7, npm:@types/d3-interpolate@3.0.4, npm:@types/d3-path@3.1.1, npm:@types/d3-polygon@3.0.2, npm:@types/d3-quadtree@3.0.6, npm:@types/d3-random@3.0.4, npm:@types/d3-scale@4.0.9, npm:@types/d3-scale-chromatic@3.1.0, npm:@types/d3-selection@3.0.11, npm:@types/d3-shape@3.1.8, npm:@types/d3-time@3.0.4, npm:@types/d3-time-format@4.0.3, npm:@types/d3-timer@3.0.2, npm:@types/d3-transition@3.0.9, npm:@types/d3-zoom@3.0.8, npm:@types/debug@4.1.13, npm:@types/estree@1.0.9, npm:@types/estree-jsx@1.0.5, npm:@types/geojson@7946.0.16, npm:@types/hast@3.0.5, npm:@types/katex@0.16.8, npm:@types/mdast@4.0.4, npm:@types/ms@2.1.0, npm:@types/node@14.18.63, npm:@types/node@22.20.1, npm:@types/node@25.9.5, npm:@types/trusted-types@2.0.7, npm:@types/unist@2.0.11, npm:@types/unist@3.0.3, npm:@types/use-sync-external-store@0.0.6, npm:@types/ws@8.18.1
+[183] Applies to: npm:@types/d3@7.4.3, npm:@types/d3-array@3.2.2, npm:@types/d3-axis@3.0.6, npm:@types/d3-brush@3.0.6, npm:@types/d3-chord@3.0.6, npm:@types/d3-color@3.1.3, npm:@types/d3-contour@3.0.6, npm:@types/d3-delaunay@6.0.4, npm:@types/d3-dispatch@3.0.7, npm:@types/d3-drag@3.0.7, npm:@types/d3-dsv@3.0.7, npm:@types/d3-ease@3.0.2, npm:@types/d3-fetch@3.0.7, npm:@types/d3-force@3.0.10, npm:@types/d3-format@3.0.4, npm:@types/d3-geo@3.1.0, npm:@types/d3-hierarchy@3.1.7, npm:@types/d3-interpolate@3.0.4, npm:@types/d3-path@3.1.1, npm:@types/d3-polygon@3.0.2, npm:@types/d3-quadtree@3.0.6, npm:@types/d3-random@3.0.4, npm:@types/d3-scale@4.0.9, npm:@types/d3-scale-chromatic@3.1.0, npm:@types/d3-selection@3.0.11, npm:@types/d3-shape@3.1.8, npm:@types/d3-time@3.0.4, npm:@types/d3-time-format@4.0.3, npm:@types/d3-timer@3.0.2, npm:@types/d3-transition@3.0.9, npm:@types/d3-zoom@3.0.8, npm:@types/debug@4.1.13, npm:@types/dom-mediacapture-transform@0.1.12, npm:@types/dom-webcodecs@0.1.13, npm:@types/estree@1.0.9, npm:@types/estree-jsx@1.0.5, npm:@types/geojson@7946.0.16, npm:@types/hast@3.0.5, npm:@types/katex@0.16.8, npm:@types/mdast@4.0.4, npm:@types/ms@2.1.0, npm:@types/node@14.18.63, npm:@types/node@22.20.1, npm:@types/node@25.9.5, npm:@types/trusted-types@2.0.7, npm:@types/unist@2.0.11, npm:@types/unist@3.0.3, npm:@types/use-sync-external-store@0.0.6, npm:@types/ws@8.18.1
 ------------------------------------------------------------------------------
 MIT License
 
@@ -35744,7 +35748,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[307] Applies to: npm:entities@6.0.1, npm:entities@8.0.0
+[307] Applies to: npm:entities@6.0.1, npm:entities@9.0.0
 ------------------------------------------------------------------------------
 Copyright (c) Felix Böhm
 All rights reserved.
@@ -40453,7 +40457,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[449] Applies to: npm:parse5@7.3.0, npm:parse5@8.0.1
+[449] Applies to: npm:parse5@8.1.1
 ------------------------------------------------------------------------------
 Copyright (c) 2013-2019 Ivan Nikulin (ifaaan@gmail.com, https://github.com/inikulin)
 
@@ -42904,7 +42908,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[517] Applies to: npm:tinyexec@1.2.4
+[517] Applies to: npm:three@0.183.2
+------------------------------------------------------------------------------
+The MIT License
+
+Copyright © 2010-2026 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+------------------------------------------------------------------------------
+[518] Applies to: npm:tinyexec@1.2.4
 ------------------------------------------------------------------------------
 MIT License
 
@@ -42929,7 +42958,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[518] Applies to: npm:tldts@6.1.86, npm:tldts-core@6.1.86
+[519] Applies to: npm:tldts@6.1.86, npm:tldts-core@6.1.86
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Thomas Parisot, 2018 Rémi Berson
 
@@ -42946,7 +42975,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTH
  WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[519] Applies to: npm:tmp@0.2.7
+[520] Applies to: npm:tmp@0.2.7
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -42971,7 +43000,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[520] Applies to: npm:toidentifier@1.0.1
+[521] Applies to: npm:toidentifier@1.0.1
 ------------------------------------------------------------------------------
 MIT License
 
@@ -42996,7 +43025,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[521] Applies to: npm:trough@2.2.0
+[522] Applies to: npm:trough@2.2.0
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -43021,7 +43050,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[522] Applies to: npm:ts-dedent@2.3.0
+[523] Applies to: npm:ts-dedent@2.3.0
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43046,7 +43075,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[523] Applies to: npm:ts-mixer@6.0.4
+[524] Applies to: npm:ts-mixer@6.0.4
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43071,7 +43100,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[524] Applies to: npm:tslib@2.8.1
+[525] Applies to: npm:tslib@2.8.1
 ------------------------------------------------------------------------------
 Copyright (c) Microsoft Corporation.
 
@@ -43087,7 +43116,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[525] Applies to: npm:tslog@4.11.0
+[526] Applies to: npm:tslog@4.11.0
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43112,7 +43141,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[526] Applies to: npm:tunnel-agent@0.6.0
+[527] Applies to: npm:tunnel-agent@0.6.0
 ------------------------------------------------------------------------------
 Apache License
 
@@ -43171,7 +43200,7 @@ If the Work includes a "NOTICE" text file as part of its distribution, then any 
 END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------------------------
-[527] Applies to: npm:turndown@7.2.4, npm:turndown-plugin-gfm@1.0.2
+[528] Applies to: npm:turndown@7.2.4, npm:turndown-plugin-gfm@1.0.2
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43196,7 +43225,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[528] Applies to: npm:type-fest@0.20.2
+[529] Applies to: npm:type-fest@0.20.2
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43209,7 +43238,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[529] Applies to: npm:typebox@1.1.39, npm:typebox@1.3.7
+[530] Applies to: npm:typebox@1.1.39, npm:typebox@1.3.7
 ------------------------------------------------------------------------------
 TypeBox
 
@@ -43236,7 +43265,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[530] Applies to: npm:undici@6.29.2, npm:undici@7.30.5, npm:undici@8.14.1, npm:undici-types@6.21.0, npm:undici-types@7.24.6
+[531] Applies to: npm:undici@6.29.2, npm:undici@7.30.5, npm:undici@8.14.1, npm:undici-types@6.21.0, npm:undici-types@7.24.6
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43261,7 +43290,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[531] Applies to: npm:unified@11.0.5, npm:vfile@6.0.3
+[532] Applies to: npm:unified@11.0.5, npm:vfile@6.0.3
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -43286,7 +43315,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[532] Applies to: npm:unist-util-is@6.0.1
+[533] Applies to: npm:unist-util-is@6.0.1
 ------------------------------------------------------------------------------
 (The MIT license)
 
@@ -43312,7 +43341,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[533] Applies to: npm:universalify@2.0.1
+[534] Applies to: npm:universalify@2.0.1
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -43336,7 +43365,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[534] Applies to: npm:unpipe@1.0.0
+[535] Applies to: npm:unpipe@1.0.0
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -43362,7 +43391,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[535] Applies to: npm:unzipper@0.12.5
+[536] Applies to: npm:unzipper@0.12.5
 ------------------------------------------------------------------------------
 Copyright (c) 2012 - 2013 Near Infinity Corporation
 
@@ -43391,7 +43420,7 @@ Commits in this fork are (c) Ziggy Jonsson (ziggy.jonsson.nyc@gmail.com)
 and fall under same licence structure as the original repo (MIT)
 
 ------------------------------------------------------------------------------
-[536] Applies to: npm:uri-js@4.4.1
+[537] Applies to: npm:uri-js@4.4.1
 ------------------------------------------------------------------------------
 Copyright 2011 Gary Court. All rights reserved.
 
@@ -43406,7 +43435,7 @@ THIS SOFTWARE IS PROVIDED BY GARY COURT "AS IS" AND ANY EXPRESS OR IMPLIED WARRA
 The views and conclusions contained in the software and documentation are those of the authors and should not be interpreted as representing official policies, either expressed or implied, of Gary Court.
 
 ------------------------------------------------------------------------------
-[537] Applies to: npm:url-template@2.0.8
+[538] Applies to: npm:url-template@2.0.8
 ------------------------------------------------------------------------------
 Copyright (c) 2012-2014, Bram Stein
 All rights reserved.
@@ -43435,7 +43464,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[538] Applies to: npm:util-deprecate@1.0.2
+[539] Applies to: npm:util-deprecate@1.0.2
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -43463,7 +43492,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[539] Applies to: npm:uuid@11.1.1, npm:uuid@14.0.1
+[540] Applies to: npm:uuid@11.1.1, npm:uuid@14.0.1
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -43476,7 +43505,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[540] Applies to: npm:void-elements@3.1.0
+[541] Applies to: npm:void-elements@3.1.0
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -43502,7 +43531,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[541] Applies to: npm:vscode-languageserver-types@3.18.5
+[542] Applies to: npm:vscode-languageserver-types@3.18.5
 ------------------------------------------------------------------------------
 Copyright (c) Microsoft Corporation
 
@@ -43517,7 +43546,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[542] Applies to: npm:web-streams-polyfill@3.3.3
+[543] Applies to: npm:web-streams-polyfill@3.3.3
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -43543,7 +43572,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[543] Applies to: npm:which-module@2.0.1
+[544] Applies to: npm:which-module@2.0.1
 ------------------------------------------------------------------------------
 Copyright (c) 2016, Contributors
 
@@ -43560,7 +43589,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[544] Applies to: npm:workerpool@9.1.1
+[545] Applies to: npm:workerpool@9.1.1
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -43765,7 +43794,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[545] Applies to: npm:ws@8.23.2
+[546] Applies to: npm:ws@8.23.2
 ------------------------------------------------------------------------------
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors
@@ -43789,7 +43818,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[546] Applies to: npm:xml@1.0.1
+[547] Applies to: npm:xml@1.0.1
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -43815,7 +43844,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[547] Applies to: npm:xml-js@1.6.11
+[548] Applies to: npm:xml-js@1.6.11
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -43840,7 +43869,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[548] Applies to: npm:xmlchars@2.2.0
+[549] Applies to: npm:xmlchars@2.2.0
 ------------------------------------------------------------------------------
 Copyright Louis-Dominique Dubeau and contributors to xmlchars
 
@@ -43862,7 +43891,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[549] Applies to: npm:y18n@4.0.3
+[550] Applies to: npm:y18n@4.0.3
 ------------------------------------------------------------------------------
 Copyright (c) 2015, Contributors
 
@@ -43879,7 +43908,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[550] Applies to: npm:yargs@15.4.1
+[551] Applies to: npm:yargs@15.4.1
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43904,7 +43933,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[551] Applies to: npm:zod@4.6.7
+[552] Applies to: npm:zod@4.6.7
 ------------------------------------------------------------------------------
 MIT License
 
@@ -43929,7 +43958,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[552] Applies to: npm:zod-to-json-schema@3.25.2
+[553] Applies to: npm:zod-to-json-schema@3.25.2
 ------------------------------------------------------------------------------
 ISC License
 

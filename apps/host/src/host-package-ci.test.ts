@@ -1,39 +1,73 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 import {
   assertWindowsPeBinary,
   isSupportedHostPackageTarget,
+  resolvePnpmInvocation,
   sqliteVecLipoArgs,
   stageWindowsAtomicRenameHelper,
   unpackVerifiedHostPackages,
+  writeHostPackageCiOutputs,
 } from '../scripts/host-package-ci.ts';
 import { tarExecutable } from '../../../scripts/shared/packaged-env.mts';
+import { stageHostTreeObserver } from '../scripts/host-package-tree-observer.ts';
+import { treeObserverTargetSupported } from './agent/wave4/maintenanceTreeObserverExecutableCore.ts';
 
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const target = `${process.platform}-${process.arch}`;
 const commit = '0123456789abcdef'.repeat(2) + '01234567';
 const name = (region: string) => `cindy-host-unversioned-${target}-${region}`;
 
-async function fixture(t: TestContext, strayRegion = false) {
+const observerTarget = treeObserverTargetSupported({ platform: process.platform, arch: process.arch });
+const observerRel = 'resources/native/cindy-tree-observer';
+const observerBuilds = new Map<string, Promise<{ file: string; sha256: string }>>();
+let observerBuildRoot: Promise<string> | undefined;
+after(async () => {
+  if (observerBuildRoot) await rm(await observerBuildRoot, { recursive: true, force: true });
+});
+
+function builtObserver(arch: string) {
+  let build = observerBuilds.get(arch);
+  if (!build) {
+    build = (async () => {
+      observerBuildRoot ??= mkdtemp(path.join(os.tmpdir(), 'host observer build '));
+      const file = path.join(await observerBuildRoot, arch, 'cindy-tree-observer');
+      const staged = await stageHostTreeObserver({ destination: file, platform: process.platform, arch });
+      assert.ok(staged.staged);
+      return { file, sha256: staged.sha256 };
+    })();
+    observerBuilds.set(arch, build);
+  }
+  return build;
+}
+
+async function fixture(t: TestContext, strayRegion = false, observerArch: string | null = process.arch) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'host archive fixture '));
   t.after(() => rm(root, { recursive: true, force: true }));
   const output = path.join(root, 'input');
   const temporary = path.join(root, 'archive staging space');
   const build = path.join(root, 'build');
   await Promise.all([mkdir(output), mkdir(temporary), mkdir(build)]);
+  const observer = observerArch && observerTarget ? await builtObserver(observerArch) : null;
   const archives = [];
   for (const region of ['cn', 'global'] as const) {
     const dir = path.join(build, name(region));
     await mkdir(dir);
     const version = '1.2.3';
     const release = JSON.stringify({ region, version, platform: process.platform, arch: process.arch });
-    const inventory = JSON.stringify({ 'release.json': digest(release) });
+    const sums: Record<string, string> = { 'release.json': digest(release) };
+    if (observer) {
+      await mkdir(path.join(dir, 'resources', 'native'), { recursive: true });
+      await copyFile(observer.file, path.join(dir, ...observerRel.split('/')));
+      sums[observerRel] = observer.sha256;
+    }
+    const inventory = JSON.stringify(sums);
     await writeFile(path.join(dir, 'release.json'), release);
     await writeFile(path.join(dir, 'SHA256SUMS.json'), inventory);
     const file = `${name(region)}.tar.gz`;
@@ -65,6 +99,21 @@ test('the CI consumer returns separate archive roots for CN and Global', async t
   for (const [region, dir] of dirs) {
     assert.deepEqual(await readdir(path.dirname(dir)), [name(region)]);
     assert.equal(JSON.parse(await readFile(path.join(dir, 'release.json'), 'utf8')).region, region);
+  }
+});
+
+test('the CI consumer accepts the natively built tree observer and rejects a missing or wrong-arch one', {
+  skip: !observerTarget && 'no packaged tree observer target on this platform',
+}, async t => {
+  const dirs = await (await fixture(t)).unpack();
+  for (const dir of dirs.values()) {
+    const mode = (await lstat(path.join(dir, ...observerRel.split('/')))).mode;
+    assert.equal(mode & 0o777, 0o755);
+  }
+  await assert.rejects((await fixture(t, false, null)).unpack(), { code: 'ENOENT' });
+  if (process.platform === 'darwin') {
+    const other = process.arch === 'arm64' ? 'x64' : 'arm64';
+    await assert.rejects((await fixture(t, false, other)).unpack(), /Packaged tree observer rejected: .*expected/);
   }
 });
 
@@ -154,4 +203,92 @@ test('Windows atomic rename helper compiles once and reuses cached binary across
   const afterToolchainChange = await runStage('after-rustc', 'arm64');
   assert.equal(afterToolchainChange.cached, false);
   assert.equal(compileCalls, 4);
+});
+
+test('resolvePnpmInvocation wraps JS pnpm entrypoints with node and runs native binaries directly', () => {
+  const args = ['--filter', 'desktop', 'exec', 'vite', 'build'];
+  const node = 'C:\\Program Files\\nodejs\\node.exe';
+
+  for (const scriptPath of [
+    '/opt/pnpm/pnpm.cjs',
+    '/opt/pnpm/pnpm.mjs',
+    '/opt/pnpm/pnpm.js',
+    'C:\\Users\\runner\\pnpm\\PNPM.CJS',
+  ]) {
+    assert.deepEqual(
+      resolvePnpmInvocation(scriptPath, args, node),
+      [node, [scriptPath, ...args]],
+      scriptPath,
+    );
+  }
+
+  for (const nativePath of [
+    'C:\\Users\\dev\\AppData\\Local\\pnpm\\@pnpm\\exe\\pnpm.exe',
+    'C:\\Users\\dev\\AppData\\Roaming\\npm\\pnpm.cmd',
+    '/usr/local/bin/pnpm',
+  ]) {
+    const [cmd, cmdArgs] = resolvePnpmInvocation(nativePath, args, node);
+    assert.equal(cmd, nativePath, nativePath);
+    assert.deepEqual(cmdArgs, args, nativePath);
+    assert.notEqual(cmdArgs, args);
+  }
+});
+
+test('writeHostPackageCiOutputs skips missing CI env vars and appends when configured', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'host-package-ci-outputs-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const archives = [
+    {
+      region: 'cn' as const,
+      version: '1.2.3',
+      file: 'cindy-host-unversioned-win32-arm64-cn.tar.gz',
+      sha256: 'a'.repeat(64),
+      inventorySha256: 'b'.repeat(64),
+    },
+    {
+      region: 'global' as const,
+      version: '1.2.3',
+      file: 'cindy-host-unversioned-win32-arm64-global.tar.gz',
+      sha256: 'c'.repeat(64),
+      inventorySha256: 'd'.repeat(64),
+    },
+  ];
+
+  await writeHostPackageCiOutputs({
+    label: 'unversioned',
+    target: 'win32-arm64',
+    commit,
+    archives,
+    env: {},
+  });
+  await writeHostPackageCiOutputs({
+    label: 'unversioned',
+    target: 'win32-arm64',
+    commit,
+    archives,
+    env: { GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '' },
+  });
+
+  const outputFile = path.join(root, 'github-output.txt');
+  const summaryFile = path.join(root, 'github-summary.md');
+  await writeFile(outputFile, 'existing=1\n');
+  await writeFile(summaryFile, 'prev\n');
+
+  await writeHostPackageCiOutputs({
+    label: '1.2.3',
+    target: 'win32-arm64',
+    commit,
+    archives,
+    env: { GITHUB_OUTPUT: outputFile, GITHUB_STEP_SUMMARY: summaryFile },
+  });
+
+  assert.equal(
+    await readFile(outputFile, 'utf8'),
+    'existing=1\nartifact=cindy-host-1.2.3-win32-arm64\n',
+  );
+  const summary = await readFile(summaryFile, 'utf8');
+  assert.ok(summary.startsWith('prev\n### Cindy Host 1.2.3 for win32-arm64\n'));
+  assert.match(summary, new RegExp(`Commit \`${commit}\``));
+  assert.match(summary, /cindy-host-unversioned-win32-arm64-cn\.tar\.gz/);
+  assert.match(summary, /cindy-host-unversioned-win32-arm64-global\.tar\.gz/);
 });

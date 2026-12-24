@@ -23,7 +23,7 @@ function ChatLayoutPreview({ width }: { width: number }) {
         style={{ width: `${messageWidth / paneWidth * 100}%` }}
         data-testid="chat-layout-preview-column"
       >
-        <ChatBubble speaker="user" className="ml-auto flex w-[30%] items-center justify-center px-1 py-0.5">
+        <ChatBubble speaker="user" own className="ml-auto flex w-[30%] items-center justify-center px-1 py-0.5">
           <span className="h-px w-full rounded-full bg-current opacity-25" />
         </ChatBubble>
         <ChatBubble bare className="flex flex-col gap-0.5">
@@ -44,9 +44,12 @@ function ChatLayoutPreview({ width }: { width: number }) {
 
 export function ChatLayoutSettings() {
   const { t } = useTranslation();
-  const { mode, width, savedWidth, setMode, setWidth, preview } = useChatLayoutPreference();
+  const {
+    mode, width, savedWidth, setMode, setWidth, preview, selectionMenuPlacement, setSelectionMenuPlacement,
+  } = useChatLayoutPreference();
   const layout = appearanceSettings.chatLayout;
   const contentWidth = appearanceSettings.chatWidth;
+  const selectionMenu = appearanceSettings.selectionMenuPlacement;
   const hintId = `${contentWidth.targetId}-hint`;
   const displayWidth = `${width}%`;
 
@@ -112,6 +115,27 @@ export function ChatLayoutSettings() {
           </div>
         </SettingsBlock>
       )}
+      <SettingsRow
+        id={appearanceSettings.selectionMenuPlacement.targetId}
+        className="cindy-segmented-row"
+        wrap
+        title={t(selectionMenu.titleKey)}
+        trailing={
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+            <DefaultOverrideControls
+              isCustomized={selectionMenuPlacement !== 'auto'}
+              onReset={() => setSelectionMenuPlacement('auto')}
+            />
+            <SegmentedControl
+              data-setting-id={selectionMenu.id}
+              aria-label={t(selectionMenu.titleKey)}
+              value={selectionMenuPlacement}
+              onValueChange={setSelectionMenuPlacement}
+              options={selectionMenu.options.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
+            />
+          </div>
+        }
+      />
     </>
   );
 }

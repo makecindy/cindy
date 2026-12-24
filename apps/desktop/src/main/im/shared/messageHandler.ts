@@ -105,7 +105,7 @@ export function createMessageHandler(
       return;
     }
 
-    if (options.guestGate && event.speaker && !turnRunner.companionBotIdFor?.(event.contextId)) {
+    if (options.guestGate && event.speaker) {
       if (event.speaker.isOwner === true) {
         options.guestGate.ownerSpoke(event);
       } else if (!(await options.guestGate.admit(event, async (text) => {
@@ -445,6 +445,10 @@ export function createMessageHandler(
         : '';
       const deliveredReply = prepared?.replyContext ??
         (!adapter.prepareAgentTurnText ? event.replyContext : undefined);
+      const resolvedRequesterIsOwner =
+        adapter.channelToolScopeFor && channelToolScope
+          ? channelToolScope.requesterIsOwner && requesterIsOwner
+          : requesterIsOwner;
       const turnArgs: ImRunAgentTurnArgs = {
         ...(event.assertCurrent ? { beforeProviderStart: async () => { event.assertCurrent?.(); } } : {}),
         isInputCurrent: () => {
@@ -467,7 +471,7 @@ export function createMessageHandler(
         userId: event.senderId,
         userMessageId: event.messageId,
         sourceDescription: describeInteractionSource(event),
-        requesterIsOwner,
+        requesterIsOwner: resolvedRequesterIsOwner,
         questionRespondentId: imQuestionRespondent(event),
         ...(channelNoteSource ? { channelNoteSource } : {}),
         ...(messageOrigin ? { messageOrigin } : {}),
@@ -601,7 +605,13 @@ export function createMessageHandler(
         log.info(`drop inbound message after account boundary closed channel=${channel}`);
         return;
       }
-      const answer = findImQuestionReply(im, event);
+      const answer = findImQuestionReply(im, event, () => {
+        const policyAuthority = adapter.turnPermissionPolicyFor?.(event)?.autoReviewContext?.requesterAuthority;
+        if (policyAuthority) return policyAuthority;
+        const scope = adapter.channelToolScopeFor?.(event);
+        if (scope) return scope.requesterIsOwner ? 'owner' : 'guest';
+        return undefined;
+      });
       if (answer) {
         event.delivery?.accept();
         return answer().catch(() => log.warn('IM question reply failed'));

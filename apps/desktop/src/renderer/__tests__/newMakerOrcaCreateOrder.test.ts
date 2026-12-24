@@ -2,6 +2,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import type { TFunction } from 'i18next';
+import { throwOrcaServiceFailure } from '../../main/maker-ipc/orcaServiceFailure';
+import { getCollaborationStartErrorMessage, getWorkerCreationErrorMessage } from '../features/cc-agent/collaborationErrors';
+import { deviceLinkDisplayName } from '../hooks/useControllableDevices';
 
 const source = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'NewMakerDraftRoute.tsx'),
@@ -24,6 +28,27 @@ const remoteCollabHandoffSource = readFileSync(
 );
 
 describe('NewMakerDraftRoute Orca worker create order', () => {
+  it.each([
+    ['REMOTE_WORKDIR_NOT_FOUND', 'dirRejected'],
+    ['REMOTE_WORKDIR_NOT_DIRECTORY', 'dirRejected'],
+    ['REMOTE_WORKDIR_INVALID', 'dirRejected'],
+    ['REMOTE_WORKDIR_UNAVAILABLE', 'dirUnavailable'],
+  ])('explains %s from the service and preserves draft continuation', (code, key) => {
+    const translate = ((name: string, options?: { device?: string }) =>
+      options?.device ? `${name}:${options.device}` : name) as unknown as TFunction;
+    let failure: unknown;
+    try {
+      throwOrcaServiceFailure({ ok: false, errorCode: code, message: 'unavailable' });
+    } catch (error) {
+      failure = error;
+    }
+    expect(getWorkerCreationErrorMessage(failure, translate, {
+      executionDeviceId: 'work-pc', executionDeviceName: 'Work PC', workingDir: '/gone',
+    }, false)).toBe(`orca.createWorker.errors.${key}:Work PC`);
+    expect(getCollaborationStartErrorMessage(failure, translate, {
+      executionDeviceName: 'Work PC', continueAsSingleSession: true,
+    })).toBe(`orca.createWorker.errors.${key}:Work PC` + 'newChat.collaboration.remoteContinueNotice');
+  });
   it('delegates worker creation to enableOrca and defers tab reveal until the new route is current', () => {
     const collabBranch = source.indexOf('if (shouldEnableCollab)');
     const enableOrca = source.indexOf(
@@ -54,9 +79,16 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
   it('uses the shared collaboration error i18n mapper for every draft enable path', () => {
     const mappedFallbacks =
       source.match(
-        /getCollaborationStartErrorMessage\(err, t, \{ continueAsSingleSession: true \}\)/g,
+        /getCollaborationStartErrorMessage\(err, t, \{\s*continueAsSingleSession: true,\s*executionDeviceName:/g,
       ) ?? [];
     expect(mappedFallbacks).toHaveLength(4);
+
+    expect(source).not.toContain(
+      'selectableDevices.find((device) => device.deviceId === effectiveCollab.workerConfig?.executionDeviceId)',
+    );
+    expect(source.match(/deviceLinkDisplayName\(\s*deviceDirectory,/g) ?? []).toHaveLength(4);
+    expect(sessionViewSource).not.toContain('.find((device) => device.deviceId === pending');
+    expect(sessionViewSource.match(/deviceLinkDisplayName\(\s*deviceDirectoryRef\.current/g) ?? []).toHaveLength(2);
 
     expect(source).not.toContain('remoteDevice: true');
     expect(source).not.toContain("toast.error(t('newChat.collaboration.startFailed'");
@@ -76,10 +108,14 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
     expect(sendNavigate).toBeGreaterThan(sendCollab);
 
     const goalHandler = source.slice(source.indexOf('const handleCreateGoal = useCallback('));
-    const goalPending = goalHandler.indexOf('setPendingGoal(remoteSessionId, {');
-    const goalCollab = goalHandler.indexOf('remoteCollab: {', goalPending);
-    expect(goalPending).toBeGreaterThan(-1);
-    expect(goalCollab).toBeGreaterThan(goalPending);
+    const goalPayload = goalHandler.indexOf('const remoteGoal:');
+    const goalCollab = goalHandler.indexOf('remoteCollab: {', goalPayload);
+    const goalPending = goalHandler.indexOf('setPendingGoal(remoteSessionId, remoteGoal);');
+    const goalNavigate = goalHandler.indexOf('navigate(`/cc-agent/${remoteSessionId}`', goalPending);
+    expect(goalPayload).toBeGreaterThan(-1);
+    expect(goalCollab).toBeGreaterThan(goalPayload);
+    expect(goalPending).toBeGreaterThan(goalCollab);
+    expect(goalNavigate).toBeGreaterThan(goalPending);
   });
 
   it('keeps both device-link enable paths on the shared remote collab helper', () => {
@@ -271,9 +307,10 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
       expect(sendCommit).toBeGreaterThan(-1);
       expect(sendCommit).toBeLessThan(sendRemember);
       expect(sendRemember).toBeLessThan(rehome);
-      expect(source.lastIndexOf('setPendingGoal(remoteSessionId, {', goalRemember)).toBeGreaterThan(
-        -1,
-      );
+      const goalPending = source.lastIndexOf('setPendingGoal(remoteSessionId, remoteGoal);', goalRemember);
+      expect(goalPending).toBeGreaterThan(-1);
+      expect(source.slice(goalPending, goalRemember)).not.toContain('await ');
+      expect(source.indexOf('await deliverRecoverableHandoff(remoteSessionId', goalRemember)).toBeGreaterThan(goalRemember);
       expect(source.match(/rememberRecoverableHandoff\(remoteSessionId, 'message'/g)).toHaveLength(
         2,
       );
@@ -340,5 +377,31 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
         body.indexOf('takeRecoverableHandoffPayload(sessionId, kind)'),
       );
     });
+  });
+});
+
+describe('deviceLinkDisplayName resolves names from the self-inclusive device directory', () => {
+  const directory = [
+    { deviceId: 'work-pc', name: 'Work PC', selfName: null, isSelf: false },
+    { deviceId: 'studio', name: 'Studio Mac', selfName: 'Michael 的电脑', isSelf: true },
+    { deviceId: 'laptop', name: 'Old Laptop', selfName: undefined, isSelf: true },
+  ] as unknown as Parameters<typeof deviceLinkDisplayName>[0];
+
+  it('uses the device name for remote devices', () => {
+    expect(deviceLinkDisplayName(directory, 'work-pc')).toBe('Work PC');
+  });
+
+  it('prefers selfName for the current computer', () => {
+    expect(deviceLinkDisplayName(directory, 'studio')).toBe('Michael 的电脑');
+  });
+
+  it('falls back to the device name when selfName is missing', () => {
+    expect(deviceLinkDisplayName(directory, 'laptop')).toBe('Old Laptop');
+  });
+
+  it('returns undefined for unknown, missing id or unloaded directory', () => {
+    expect(deviceLinkDisplayName(directory, 'nope')).toBeUndefined();
+    expect(deviceLinkDisplayName(directory, undefined)).toBeUndefined();
+    expect(deviceLinkDisplayName(null, 'work-pc')).toBeUndefined();
   });
 });

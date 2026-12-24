@@ -40,6 +40,9 @@ import {
   matchesPluginEngineFavoriteQuery,
   setCachedPluginEngines,
   type MobilePluginEngine,
+  boundByokPickerEngines,
+  pluginEngineModelRows,
+  isBoundByokSelectionAvailable,
 } from '@/session/pluginEngines';
 import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 
@@ -959,7 +962,7 @@ describe('a task running on a plugin engine', () => {
   });
 
   it('backs off transient maker:model-catalog:read failures per peer/route with force bypass and reset on success, reconnect and invalidation', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
     setMobileAuthOwner('acct-catalog-backoff');
     try {
@@ -1090,6 +1093,83 @@ describe('a task running on a plugin engine', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    ['locations', false],
+    ['catalog', false],
+    ['locations', true],
+    ['catalog', true],
+  ] as const)('retries %s after suspension with cached data: %s', async (kind, cached) => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+    vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+    setMobileAuthOwner('acct-suspended-catalog');
+    try {
+      const reply = kind === 'locations'
+        ? { locations: [{ agentDeviceId: 'studio', name: 'Studio' }] }
+        : [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const invoke = vi.fn();
+      if (cached) invoke.mockResolvedValueOnce(reply);
+      invoke.mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'DEVICE_LINK_TIMEOUT' }))
+        .mockResolvedValueOnce(reply);
+      const read = async (force = false) => {
+        if (kind === 'locations') return loadControlledPluginEngineLocations('suspended-host', invoke as RemoteInvoke, force);
+        await loadControlledPluginEngines('suspended-host', 'studio', invoke as RemoteInvoke, { force });
+        return getCachedControlledPluginEngines('suspended-host', 'studio');
+      };
+
+      if (cached) expect(await read()).toHaveLength(1);
+      expect(await read(cached)).toHaveLength(cached ? 1 : 0);
+      const callsBeforeRetry = cached ? 2 : 1;
+      expect(invoke).toHaveBeenCalledTimes(callsBeforeRetry);
+
+      const wallAtFailure = Date.now();
+      const monoAtFailure = performance.now();
+      const retryAfterMs = cached ? 15_000 : CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0];
+      vi.setSystemTime(wallAtFailure + retryAfterMs - 1);
+      expect(await read()).toHaveLength(cached ? 1 : 0);
+      expect(invoke).toHaveBeenCalledTimes(callsBeforeRetry);
+
+      vi.setSystemTime(wallAtFailure + retryAfterMs);
+      expect(performance.now()).toBe(monoAtFailure);
+      expect(await read()).toHaveLength(1);
+      expect(invoke).toHaveBeenCalledTimes(callsBeforeRetry + 1);
+    } finally {
+      setMobileAuthOwner(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['locations', 'catalog'] as const)('expires %s backoff on elapsed time after the wall clock moves backwards', async (kind) => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+    setMobileAuthOwner('acct-clock-backoff');
+    try {
+      const reply = kind === 'locations'
+        ? { locations: [{ agentDeviceId: 'studio', name: 'Studio' }] }
+        : [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const invoke = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'DEVICE_LINK_TIMEOUT' }))
+        .mockResolvedValueOnce(reply);
+      const read = async () => {
+        if (kind === 'locations') return loadControlledPluginEngineLocations('clock-host', invoke as RemoteInvoke);
+        await loadControlledPluginEngines('clock-host', 'studio', invoke as RemoteInvoke);
+        return getCachedControlledPluginEngines('clock-host', 'studio');
+      };
+
+      expect(await read()).toEqual([]);
+      vi.setSystemTime(Date.now() - 300_000);
+      await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0] - 1);
+      expect(await read()).toEqual([]);
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await read()).toHaveLength(1);
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      setMobileAuthOwner(null);
+      vi.useRealTimers();
+    }
+  });
 });
 
 it('preserves google-generative-ai hostModelRouting on hybrid Antigravity engines and matches Gemini API models', () => {
@@ -1126,4 +1206,47 @@ it('preserves google-generative-ai hostModelRouting on hybrid Antigravity engine
       { source: 'user', auth: { native: null } },
     ),
   ).toEqual([]);
+});
+
+
+describe('enterprise BYOK model choices from the task computer', () => {
+  const providerId = 'byok-fixture';
+  const routeProviderId = 'acp-plugin:mock-engine:droid@byok-fixture';
+  const catalog = {
+    version: 1 as const,
+    routes: ['plugin-only', 'mixed'].map(modelId => ({
+      providerId, routeProviderId, modelId, modelName: modelId, engineName: 'Fixture Engine',
+      efforts: ['low', 'high', 'max'], defaultEffort: 'high', permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+      defaultPermissionMode: 'ask', pluginOwnLogin: true,
+    })),
+  };
+
+  it('uses only models and efforts confirmed by the computer, with the routed provider kept on selection', () => {
+    expect(boundByokPickerEngines('computer', undefined)).toEqual([]);
+    const engines = boundByokPickerEngines('computer', catalog);
+    expect(engines).toHaveLength(1);
+    expect(pluginEngineModelRows(engines[0]!)).toMatchObject([
+      { id: 'plugin-only', efforts: ['low', 'high', 'max'], defaultEffort: 'high' },
+      { id: 'mixed', efforts: ['low', 'high', 'max'], defaultEffort: 'high' },
+    ]);
+    expect(resolveNewSessionPluginEngineSelection(engines, {
+      providerId: routeProviderId, modelId: 'plugin-only',
+    }, null)).toMatchObject({ providerId: routeProviderId, modelId: 'plugin-only', effort: 'high' });
+    expect(resolveNewSessionPluginEngineSelection(engines, {
+      providerId: routeProviderId, modelId: 'mixed', effort: 'max',
+    }, null)).toMatchObject({ providerId: routeProviderId, modelId: 'mixed', effort: 'max' });
+  });
+
+  it('keeps a revoked route or effort invalid without substituting an engine default', () => {
+    const selection = { providerId: routeProviderId, modelId: 'mixed', effort: 'max' as const };
+    expect(resolveNewSessionPluginEngineSelection([], selection, null)).toBeNull();
+    const engines = boundByokPickerEngines('computer', {
+      ...catalog, routes: catalog.routes.map(route => ({ ...route, efforts: ['high'] })),
+    });
+    expect(isBoundByokSelectionAvailable(engines[0], 'mixed', 'max')).toBe(false);
+    expect(resolveNewSessionPluginEngineSelection(engines, selection, null)).toBeNull();
+    expect(resolveNewSessionPluginEngineSelection(engines, {
+      ...selection, effort: 'high', deviceId: 'another-computer',
+    }, null)).toBeNull();
+  });
 });

@@ -97,6 +97,7 @@ export interface PluginManagementSnapshot {
   };
   settingsPage?: true;
   uiCapabilityApproval?: true;
+  installSource?: true;
 }
 export interface PluginUiConsentItem { instanceKey: string; name: string; approvalToken: string; }
 export interface PluginUiConsentSnapshot { version: 1; uiCapabilityApproval?: true; item?: PluginUiConsentItem; }
@@ -219,6 +220,7 @@ export function parsePluginManagementSnapshot(value: unknown): PluginManagementS
   const data = value as unknown as PluginManagementSnapshot;
   return { version: 1, ghosts: data.ghosts.map((g) => ({ ...g })), market: { ...data.market, items: data.market.items.map(safeMarketItem) },
     ...(data.uiCapabilityApproval ? { uiCapabilityApproval: true } : {}),
+    ...(data.installSource === true ? { installSource: true } : {}),
     ...(data.settingsPage ? { settingsPage: true } : {}) };
 }
 export function parsePluginUiConsent(value: unknown): PluginUiConsentSnapshot {

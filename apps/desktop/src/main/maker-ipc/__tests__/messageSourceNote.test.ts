@@ -1,7 +1,6 @@
-import { bindTaskActionInput } from '../taskActionAuthorization.js';
+import { createSessionControlInputBuilder } from './sessionControlInputHarness.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { HOST_ONLY_AGENT_PREFIX, buildMakerUserMessage, sanitizeQueuedMessageForPersistence } from '../../../shared/agentInputQueue';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn';
@@ -33,7 +32,8 @@ describe('buildWireMessageSourceNote', () => {
       .toContain('用户对本任务的请求');
     expect(verified).not.toContain('不是用户本人输入');
     const unverified = buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request } });
-    expect(unverified).toContain('未核实为用户本人');
+    expect(unverified).toContain('由发送方宿主原样保留');
+    expect(unverified).not.toContain('未核实为用户本人');
     expect(unverified).not.toContain('用户对本任务的请求');
     expect(buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request: { userText: null } } }))
       .toBe(buildWireMessageSourceNote({ origin }));
@@ -159,6 +159,19 @@ describe('buildWireMessageSourceNote', () => {
     expect(oneWay).not.toContain('send_to_session');
   });
 
+  it('keeps a cross-device group source in this task without blaming device control', () => {
+    const group = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'studio::group-1', senderSessionTitle: 'Group', groupReplyUnavailable: true,
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(group).toContain('把结果留在当前任务里');
+    expect(group).not.toContain('send_to_session');
+    expect(group).not.toContain('没有允许其他电脑控制它');
+    const ordinary = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'studio::s-1', senderSessionTitle: 'Remote',
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(ordinary).toContain('target_session_id="studio::s-1"');
+  });
+
   it('adds nothing for local input or sources that already carry their own notes', () => {
     expect(buildWireMessageSourceNote(undefined)).toBeNull();
     expect(buildWireMessageSourceNote({})).toBeNull();
@@ -282,22 +295,15 @@ describe('delivery-path wiring (source contract)', () => {
   });
 
   it.each(['receipt', 'group-peer', 'user'])('preserves %s queue visibility and final model content', async kind => {
-    const builder = between(
-      register,
-      'async function buildSessionControlInputItem',
-      'const orcaInterAgentDispatcher',
-    );
-    const js = ts.transpileModule(`${builder}\nreturn buildSessionControlInputItem;`, {
-      compilerOptions: { target: ts.ScriptTarget.ES2022 },
-    }).outputText;
-    const build = new Function('buildCreateOptsForQueuedSession', 'permissionModeOrAsk', 'UI_ACTION_TRIGGER_PREFIX', 'HOST_ONLY_AGENT_PREFIX', 'bindTaskActionInput', js)(
-      async () => ({ model: 'fixture', workingDir: '/fixture', permissionMode: 'ask' }),
-      (mode: string) => mode, UI_ACTION_TRIGGER_PREFIX, HOST_ONLY_AGENT_PREFIX, bindTaskActionInput);
+    const build = createSessionControlInputBuilder({
+      model: 'fixture', workingDir: '/fixture', permissionMode: 'ask',
+    });
     const body = 'Delivery body';
     const message = kind === 'group-peer' ? '[Group source: Design (group-1); lane: lane-1]\n\n' + body : body;
     const persistedContent = kind === 'user' ? body : UI_ACTION_TRIGGER_PREFIX + body;
     const queued = await build({ targetSessionId: 'target', meta: {}, message, persistedContent,
       clientId: kind === 'group-peer' ? 'bot-dm:fixture' : 'fixture' });
+    expect(queued).not.toHaveProperty('durableDelivery');
     expect(queued.text).toBe(persistedContent);
     expect(queued.agentOmitsTriggerPrefix).toBe(kind === 'user' ? undefined : true);
     expect(buildMakerUserMessage(queued)).toEqual({ type: 'user', content: message });

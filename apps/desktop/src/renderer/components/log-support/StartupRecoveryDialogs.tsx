@@ -12,6 +12,7 @@ import { createLogger } from '@/lib/logger';
 import type { CrashDiagnosisSummary } from '../../../shared/crashDiagnosis';
 
 const log = createLogger('crash-diagnosis');
+let notifiedServiceConnection = false;
 const _notifiedStartupAutoResumeOwners = new Set<string | null>();
 
 export const STARTUP_AUTO_RESUME_NOTICE_MS = 5_000;
@@ -37,6 +38,14 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
   const busy = useRef(false);
   const alive = useRef(true);
   const hidden = suspended || coverHeld || brandStageMounted || localDbGateStatus !== 'ready';
+
+  useEffect(() => {
+    if (hidden || notifiedServiceConnection || !window.electronAPI.firstServiceConnection) return;
+    notifiedServiceConnection = true;
+    toast.info(t('profileHandover.SERVICE_HISTORY'), {
+      title: t('profileHandover.SERVICE_CONNECTED'), duration: 12_000, pauseOnHover: true, placement: 'top-right',
+    });
+  }, [hidden, t]);
 
   useEffect(() => {
     alive.current = true;
@@ -119,6 +128,18 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
     setPendingAutoResumeToast(null);
   }, [dataOwnerId, hidden, pendingAutoResumeToast, t]);
 
+  const diagnosisCopy = (summary: CrashDiagnosisSummary | null) => (
+    summary?.cause === 'window-process-killed'
+      ? {
+          title: t('crashDiagnosis.windowProcessKilled.title'),
+          description: t('crashDiagnosis.windowProcessKilled.description'),
+        }
+      : {
+          title: t('crashDiagnosis.title'),
+          description: t('crashDiagnosis.description'),
+        }
+  );
+
   const dismiss = () => {
     setPending(null);
     void window.electronAPI.dismissCrashDiagnosis().catch(() => {
@@ -134,7 +155,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       if (!alive.current) return;
       if (!evidence) { dismiss(); return; }
       const state = prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, null, {
-        message: t('crashDiagnosis.title'),
+        message: diagnosisCopy(pending).title,
         details: `${evidence.details}\n\n${t('crashDiagnosis.logExcerpt')}\n${evidence.logsUnavailable ? t('crashDiagnosis.logsUnavailable') : evidence.logs}`,
       }));
       dismiss();
@@ -147,12 +168,13 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
     }
   };
 
+  const copy = diagnosisCopy(pending);
   return <>
     <ConfirmDialog
       open={Boolean(pending) && !hidden && !resumePending}
       onOpenChange={(open) => { if (!open && !busy.current) dismiss(); }}
-      title={t('crashDiagnosis.title')}
-      description={t('crashDiagnosis.description')}
+      title={copy.title}
+      description={copy.description}
       confirmText={t('crashDiagnosis.diagnose')}
       cancelText={t('crashDiagnosis.later')}
       loading={loading}

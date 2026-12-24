@@ -16,6 +16,7 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, Search } from 'lucide-re
 import hljs from 'highlight.js/lib/core';
 import typescript from 'highlight.js/lib/languages/typescript';
 
+import type { AppearanceFontResource } from '@/../shared/pluginAppearance';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SearchInput } from '@/components/ui/search-input';
@@ -59,6 +60,7 @@ interface FontFamilyPickerProps {
   'data-setting-id'?: string;
   ariaLabel: string;
   value: string;
+  resource?: AppearanceFontResource;
   presets: FontPreset[];
   previewSample: string;
   previewLanguage?: string;
@@ -453,6 +455,7 @@ export function FontFamilyPicker({
   'data-setting-id': settingId,
   ariaLabel,
   value,
+  resource,
   presets,
   previewSample,
   previewLanguage,
@@ -461,7 +464,10 @@ export function FontFamilyPicker({
 }: FontFamilyPickerProps) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [customValue, setCustomValue] = useState(value);
+  const assetName = resource && 'themeId' in resource.source && resource.family === unquoteFontFamily(value)
+    ? resource.reference.slice('asset:'.length)
+    : undefined;
+  const [customValue, setCustomValue] = useState(assetName ?? value);
   const [previewFamily, setPreviewFamily] = useState<string | null>(null);
   const [blockedFamily, setBlockedFamily] = useState<string | null>(null);
   const [unusableFamilies, setUnusableFamilies] = useState<ReadonlySet<string>>(() => new Set());
@@ -475,8 +481,8 @@ export function FontFamilyPicker({
   const rootBodyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setCustomValue(value);
-  }, [value]);
+    setCustomValue(assetName ?? value);
+  }, [assetName, value]);
 
   useEffect(() => {
     if (open) return;
@@ -484,7 +490,8 @@ export function FontFamilyPicker({
     setBlockedFamily(null);
     setLockedBrowseHeight(null);
     setPanelView('root');
-  }, [open]);
+    if (assetName) setCustomValue(assetName);
+  }, [assetName, open]);
 
   const presetOptions = useMemo<FontOption[]>(
     () =>
@@ -501,8 +508,8 @@ export function FontFamilyPicker({
     const preset = presetOptions.find((option) => option.family === normalized);
     if (preset) return preset.label;
     if (!normalized) return t('settings.appearance.font.defaultPreset');
-    return unquoteFontFamily(normalized);
-  }, [presetOptions, t, value]);
+    return assetName ?? unquoteFontFamily(normalized);
+  }, [assetName, presetOptions, t, value]);
 
   const markUnusable = useCallback((family: string) => {
     const key = unquoteFontFamily(family.trim()).toLowerCase();
@@ -565,7 +572,9 @@ export function FontFamilyPicker({
   };
 
   const activePreviewFamily = buildPreviewFamily(previewFamily ?? value);
-  const customPreview = customValue.trim() || value.trim();
+  const customPreview = assetName
+    ? (customValue.trim() === assetName ? '' : customValue.trim())
+    : customValue.trim() || value.trim();
   const isMultilinePreview = Boolean(previewLanguage) || previewSample.includes('\n');
 
   const installedFamilies = localFonts.status === 'ready' ? localFonts.families : null;
@@ -575,7 +584,7 @@ export function FontFamilyPicker({
 
   useEffect(() => {
     const isPreset = presetOptions.some((option) => option.family === trimmedValue);
-    if (!appliedFamily || isPreset || isCssFontExpression(trimmedValue)) {
+    if (!appliedFamily || isPreset || Boolean(assetName) || isCssFontExpression(trimmedValue)) {
       setGlyphWarning(false);
       return;
     }
@@ -583,15 +592,16 @@ export function FontFamilyPicker({
       setGlyphWarning(!canUseFontFamily(trimmedValue));
     }, 120);
     return () => clearTimeout(timer);
-  }, [appliedFamily, canUseFontFamily, presetOptions, trimmedValue]);
+  }, [appliedFamily, assetName, canUseFontFamily, presetOptions, trimmedValue]);
 
   const showMissingFontHint = useMemo(() => {
     if (!installedFamilies) return false;
     if (!appliedFamily) return false;
+    if (assetName) return false;
     if (isCssFontExpression(trimmedValue)) return false;
     if (presetOptions.some((option) => option.family === trimmedValue)) return false;
     return !isFontFamilyInstalled(installedFamilies, appliedFamily);
-  }, [appliedFamily, installedFamilies, presetOptions, trimmedValue]);
+  }, [appliedFamily, assetName, installedFamilies, presetOptions, trimmedValue]);
 
   const exitBrowseView = () => {
     setPreviewFamily(null);
@@ -626,7 +636,6 @@ export function FontFamilyPicker({
       setPanelView('browse');
     }
   };
-
   const highlightedPreviewHtml = useMemo(() => {
     if (!previewLanguage) return null;
     try {

@@ -3,6 +3,12 @@ import { and, eq } from 'drizzle-orm';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import {
+  evaluateTaskActionPolicy,
+  isSessionDispatchAction,
+  resolveHostExecutionSubject,
+  type ExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
+import {
   botProfiles,
   botSessionLinks,
   sessions,
@@ -11,6 +17,8 @@ import {
 } from '../localDb/schema.js';
 import { tryGetDbClient } from '../localDb/client/current.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { readChannelToolScope } from '../im/shared/channelToolScope.js';
+import { activeSharedGuestTurnToken } from '../maker-host/sharedGuestTurnRegistry.js';
 import { watchCredentialGrantRevocation } from '../remote-agent/executor/credentialGrants.js';
 import {
   admitTaskAction,
@@ -25,6 +33,11 @@ import {
   taskActionFingerprint,
   type TaskActionScope,
 } from './taskActionAuthorization.js';
+import {
+  isReceiptRouteEligibleArgs,
+  readDispatchReceiptStatus,
+  resolveSendToSessionDispatchReceipt,
+} from './dispatchReceipt.js';
 
 const log = createLogger('task-action');
 
@@ -175,6 +188,36 @@ export function createRestoredLocalTaskActionDeliveryGuard(
   return tagLocalTaskActionDeliveryGuard(guard, baseline);
 }
 
+export function describeTaskActionBlock(params: {
+  tool: string;
+  server?: string;
+  source: string | null | undefined;
+  permission: { permissionMode: string; planModeEnabled?: boolean; isCurrent?: () => boolean } | null | undefined;
+  dispatcherSessionId?: string;
+  subject?: ExecutionSubject;
+}): string {
+  const subject =
+    params.subject
+    ?? resolveHostExecutionSubject({
+      accountScopeActive: true,
+      outlet: params.source === 'scheduler' ? 'scheduler' : params.source === 'bot' ? 'companion' : 'session-handoff',
+      sharedTaskGuest: params.source === 'shared',
+    });
+  const verdict = evaluateTaskActionPolicy(subject, {
+    action: params.server ? { server: params.server, tool: params.tool } : undefined,
+    permission: params.permission,
+  });
+  const reasons: string[] = [
+    verdict.verdict === 'deny'
+      ? verdict.reason
+      : 'This automatic turn is not covered by the task permission.',
+  ];
+  if (subject.zone === 'self' && params.tool === 'send_to_session' && params.dispatcherSessionId) {
+    reasons.push(`Replies to the task whose message started this turn (target_session_id "${params.dispatcherSessionId}", with only message, delivery, silent and receipt_status) are admitted without this check.`);
+  }
+  return reasons.join(' ');
+}
+
 type TaskActionSession = Pick<Session,
   'stablePermissionModeState' | 'stablePlanModeState' |
   'getCurrentTurnOrigin' | 'reviewHostPermissionAction'> & { readonly instanceId?: string };
@@ -218,11 +261,14 @@ function captureScheduledRuntime(
 
 export function createDesktopTaskActionAuthorizer(deps: {
   getUiLocale?: TaskActionScope['getUiLocale'];
+  sharedTaskGuestsMayDelegate?(): boolean;
   input(sessionId: string, forSelfRewind?: boolean): {
     key: string;
     ownerInput: boolean;
+    accountScoped?: boolean;
     automatic?: boolean;
     orcaSenderSessionId?: string;
+    dispatcherSessionId?: string;
     permission?: {
       permissionMode: string;
       planModeEnabled?: boolean;
@@ -261,6 +307,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
             clearedAt: sessions.clearedAt,
             botId: botSessionLinks.botId,
             role: botSessionLinks.role,
+            routeKey: botSessionLinks.routeKey,
             botStatus: botProfiles.status,
             archivedAt: botSessionLinks.archivedAt,
             ...(selfRewind ? { permissionMode: sessions.permissionMode, planModeEnabled: sessions.planModeEnabled } : {}),
@@ -272,34 +319,95 @@ export function createDesktopTaskActionAuthorizer(deps: {
           .limit(1);
         if (!caller) throw new Error('TASK_UNAVAILABLE');
         const input = deps.input(sessionId, selfRewind);
+        const dispatchReceipt = resolveSendToSessionDispatchReceipt(call, input.dispatcherSessionId);
+        const requestedReceiptStatus = call.server === 'cindy_helper' && call.tool === 'send_to_session'
+          ? (call.args as Record<string, unknown> | null)?.receipt_status
+          : undefined;
+        if (requestedReceiptStatus !== undefined && (!dispatchReceipt || !readDispatchReceiptStatus(requestedReceiptStatus))) {
+          rejectedDecision = {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            message: input.dispatcherSessionId
+              ? `receipt_status only applies when replying to the task whose message started this turn (target_session_id "${input.dispatcherSessionId}"), and must be done, failed or blocked. Nothing was sent.`
+              : 'receipt_status only applies when replying to the task whose message started this turn, and this turn was not started by another task. Nothing was sent.',
+          };
+          return null;
+        }
+        const channelScope = readChannelToolScope({
+          sessionId,
+          sessionInstanceId: deps.getSession(sessionId)?.instanceId,
+        });
+        let channelOwnerCurrent = channelScope?.requesterIsOwner === true;
+        if (channelOwnerCurrent && channelScope?.assertCurrent) {
+          try {
+            channelScope.assertCurrent();
+          } catch {
+            channelOwnerCurrent = false;
+          }
+        }
+        const sharedGuestTurn = activeSharedGuestTurnToken(sessionId);
+        const sharedGuestActive = sharedGuestTurn !== undefined;
+        const channelGuestActive = channelScope !== null && !channelOwnerCurrent;
         const scheduled = !caller.botId && caller.source !== 'bot' &&
           deps.getSession(sessionId)?.getCurrentTurnOrigin()?.kind === 'scheduler';
         if (
           !caller.botId &&
           caller.source !== 'bot' &&
           caller.source !== 'scheduler' &&
-          !input.automatic && !scheduled
+          !sharedGuestActive &&
+          !channelGuestActive &&
+          !input.automatic && !scheduled && !dispatchReceipt
         )
           return null;
         if (caller.botId && (caller.botStatus !== 'active' || caller.archivedAt !== null))
           throw new Error('BOT_SESSION_INACTIVE');
-        const ownerInput = input.ownerInput;
         const permission = input.permission;
-        const runtimePermissionApplies = caller.source !== 'shared'
-          && ['bypassPermissions', 'auto', 'ask', 'default', 'acceptEdits'].includes(permission?.permissionMode ?? '')
-          && permission != null
-          && permission.planModeEnabled === false
-          && permission.isCurrent?.() === true;
+        const coordinatorGuestActive =
+          channelScope === null && !scheduled && !input.ownerInput && Boolean(input.automatic) && input.accountScoped === false;
+        const subject = resolveHostExecutionSubject({
+          accountScopeActive:
+            channelScope !== null ? channelOwnerCurrent : !coordinatorGuestActive,
+          outlet: caller.botId || caller.source === 'bot'
+            ? 'companion'
+            : channelScope !== null
+              ? 'im-owner'
+              : caller.source === 'scheduler'
+                ? 'scheduler'
+                : input.ownerInput
+                  ? 'desktop'
+                  : 'session-handoff',
+          sessionId,
+          botId: caller.botId,
+          botLinkRole: caller.role,
+          botRouteKey: caller.routeKey,
+          channelNonOwner: channelGuestActive,
+          sharedTaskGuest: caller.source === 'shared' || sharedGuestActive,
+          sharedTaskGuestDelegation: sharedGuestActive && caller.source !== 'shared' &&
+            isSessionDispatchAction(call) && deps.sharedTaskGuestsMayDelegate?.() === true,
+        });
+        const ownerInput = subject.zone === 'self' && input.ownerInput;
+        const receiptRoute = !!dispatchReceipt &&
+          subject.zone === 'self' && caller.role !== 'group' &&
+          isReceiptRouteEligibleArgs(call.args);
+        const policyVerdict = evaluateTaskActionPolicy(subject, {
+          action: call,
+          ownerDirectInput: ownerInput,
+          permission,
+          isReceiptReply: receiptRoute,
+        });
+        const runtimePermissionApplies =
+          evaluateTaskActionPolicy(subject, { action: call, permission }).verdict === 'allow-runtime-permissions';
         const assertPermissionCurrent = () => {
-          if (runtimePermissionApplies && permission?.isCurrent?.() !== true)
+          if (runtimePermissionApplies && !receiptRoute && permission?.isCurrent?.() !== true)
             throw expired('The task permission changed.');
         };
-        const useRuntimePermissions = ownerInput || runtimePermissionApplies;
-        const runtime = !useRuntimePermissions && scheduled
+        const useRuntimePermissions = policyVerdict.verdict === 'allow-runtime-permissions';
+        const runtime = !useRuntimePermissions && subject.zone === 'self' && scheduled
           ? captureScheduledRuntime(sessionId, deps.getSession, expired)
           : null;
         const readOrcaTeam = async () => {
           if (
+            subject.zone !== 'self' ||
             caller.botId ||
             caller.source === 'bot' ||
             caller.source === 'scheduler' ||
@@ -344,7 +452,11 @@ export function createDesktopTaskActionAuthorizer(deps: {
             ? { orcaTeam: { teamId: orcaTeam.id, workerSessionId: input.orcaSenderSessionId } }
             : {}),
         };
-        const assertDeliveryCurrent: TaskActionDeliveryGuard = () =>
+        const assertDelegationCurrent = () => {
+          if (sharedGuestActive && deps.sharedTaskGuestsMayDelegate?.() !== true)
+            throw expired('Guest delegation was revoked.');
+        };
+        const verifyDelivery: TaskActionDeliveryGuard = () =>
           verifyLocalTaskActionDelivery({
             db,
             baseline: deliveryBaseline,
@@ -359,7 +471,10 @@ export function createDesktopTaskActionAuthorizer(deps: {
                 }
               : {}),
           });
-        if (!canRewind && caller.role !== 'group') {
+        const assertDeliveryCurrent = sharedGuestActive
+          ? async () => { await verifyDelivery(); assertDelegationCurrent(); }
+          : verifyDelivery;
+        if (!canRewind && !sharedGuestActive && caller.role !== 'group') {
           tagLocalTaskActionDeliveryGuard(assertDeliveryCurrent, deliveryBaseline);
         }
         const assertCurrentSync = () => {
@@ -369,9 +484,23 @@ export function createDesktopTaskActionAuthorizer(deps: {
             assertPermissionCurrent();
           }
           const current = deps.input(sessionId, selfRewind);
-          if (
-            isAppSessionBoundaryPending() || db !== tryGetDbClient()
-          ) throw expired('The active account is changing.');
+          if (isAppSessionBoundaryPending() || db !== tryGetDbClient())
+            throw expired('The active account is changing.');
+          if (activeSharedGuestTurnToken(sessionId) !== sharedGuestTurn)
+            throw expired('The shared guest turn changed.');
+          assertDelegationCurrent();
+          if (channelScope !== null || sharedGuestActive) {
+            if (readChannelToolScope({ sessionId, sessionInstanceId: deps.getSession(sessionId)?.instanceId }) !== channelScope) {
+              throw expired('The active channel scope changed.');
+            }
+            if (channelScope?.assertCurrent) {
+              try {
+                channelScope.assertCurrent();
+              } catch {
+                throw expired('The active channel owner changed.');
+              }
+            }
+          }
           if (canRewind) {
             const boundary = current.rewind;
             if (fingerprint !== taskActionFingerprint(call) || call.sessionId !== sessionId || call.server !== 'cindy_helper' ||
@@ -401,14 +530,27 @@ export function createDesktopTaskActionAuthorizer(deps: {
           getUiLocale: deps.getUiLocale,
           key: input.key,
           ownerInput,
-          delegated: !!orcaTeam,
+          delegated: !!orcaTeam || receiptRoute,
+          ...(dispatchReceipt ? { dispatchReceipt: { ...dispatchReceipt, ...(receiptRoute ? { receiptRoute: true as const } : {}) } } : {}),
+          ...(!ownerInput && !orcaTeam && !receiptRoute
+            ? {
+                deniedReason: describeTaskActionBlock({
+                  tool: call.tool,
+                  server: call.server,
+                  source: caller.source,
+                  permission,
+                  dispatcherSessionId: input.dispatcherSessionId,
+                  subject,
+                }),
+              }
+            : {}),
           assertDeliveryCurrent,
           assertCurrentSync,
           assertCurrent: async () => {
             if (fingerprint !== taskActionFingerprint(call) ||
               (canRewind && (call.sessionId !== sessionId || call.server !== 'cindy_helper')))
               throw expired('The requested action changed.');
-            await assertDeliveryCurrent();
+            await verifyDelivery();
             assertCurrentSync();
           },
           ...(canRewind ? {

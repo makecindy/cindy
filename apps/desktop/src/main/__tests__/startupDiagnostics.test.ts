@@ -136,6 +136,51 @@ describe('RunMarkerStore state machine', () => {
     expect(readMarker(43).shutdownReason).toBe('before-quit');
   });
 
+  it('queues a heartbeat that arrives while an async marker write is in flight', async () => {
+    let t = new Date('2026-07-07T12:00:00.000Z');
+    let releaseSync!: () => void;
+    let resolveSyncEntered!: () => void;
+    let syncEntered = false;
+    const syncStarted = new Promise<void>((resolve) => {
+      resolveSyncEntered = resolve;
+    });
+    const syncReleased = new Promise<void>((resolve) => {
+      releaseSync = resolve;
+    });
+    const store = makeStore({ pid: 47, now: () => t, platform: 'win32' });
+    store.begin();
+
+    const originalOpen = fs.promises.open;
+    try {
+      vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+        const file = await originalOpen(...args);
+        const originalSync = file.sync.bind(file);
+        file.sync = async () => {
+          if (!syncEntered) {
+            syncEntered = true;
+            resolveSyncEntered();
+          }
+          await syncReleased;
+          return originalSync();
+        };
+        return file;
+      });
+
+      t = new Date('2026-07-07T12:00:30.000Z');
+      const first = store.heartbeatAsync();
+      await syncStarted;
+
+      t = new Date('2026-07-07T12:01:00.000Z');
+      await store.heartbeatAsync();
+      releaseSync();
+      await first;
+
+      expect(readMarker(47).heartbeatAt).toBe('2026-07-07T12:01:00.000Z');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('markShutdownBegin records first reason only; markDisposed + markExited finalize', () => {
     const store = makeStore({ pid: 42 });
     store.begin();

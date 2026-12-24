@@ -48,6 +48,7 @@ export interface WorktreeCreateIntentSnapshot {
 }
 
 export interface NewSessionWorktreeSyncInput {
+  canDeferWorktree?: boolean;
   worktreeModeByProject?: Readonly<Record<string, WorktreeMode>>;
   saveProjectWorktreeMode?: (key: string, mode: WorktreeMode) => void;
   selectedDeviceId: string;
@@ -85,6 +86,7 @@ export interface NewSessionWorktreeSyncInput {
 
 export function useNewSessionWorktreeSync({
   selectedDeviceId,
+  canDeferWorktree = false,
   worktreeModeByProject,
   saveProjectWorktreeMode,
   connectionEpoch,
@@ -519,7 +521,7 @@ export function useNewSessionWorktreeSync({
       return;
     const targetDeviceId = selectedDeviceId;
     const next = onDemand !== undefined || !worktreeEnabledRef.current;
-    const deferred = next && onDemand === true;
+    const deferred = next && (onDemand ?? canDeferWorktree);
     worktreeOnDemandRef.current = deferred;
     worktreeEnabledRef.current = next;
     if (projectKey && saveProjectWorktreeMode) {
@@ -648,6 +650,7 @@ export function useNewSessionWorktreeSync({
     maker,
     selectedDeviceId,
     projectKey,
+    canDeferWorktree,
     saveProjectWorktreeMode,
     worktreeEnabled,
     worktreePreferenceSaving,

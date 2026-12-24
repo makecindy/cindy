@@ -23,6 +23,11 @@ const state = vi.hoisted(() => ({
     isSelf: boolean;
     controlEnabled: boolean;
     remoteControlEnabled: boolean;
+    remoteDesktopEnabled?: boolean;
+    appVersion?: string | null;
+    lastSeenAt?: string | null;
+    platform?: string | null;
+    deviceInfo?: { modelLabel?: string } | null;
   }>,
   revoked: new Set<string>(),
   revokedListeners: new Set<() => void>(),
@@ -34,7 +39,13 @@ const state = vi.hoisted(() => ({
   invoke: vi.fn(),
   getState: vi.fn(),
   pushHandler: null as null | ((push: { deviceId: string; channel: string; payload: unknown }, stamp?: unknown) => void),
-  statusHandler: null as null | ((status: { status: string }) => void),
+  statusHandler: null as null | ((status: { status: string; dataPathChangedDeviceId?: string }) => void),
+  reopenHandler: null as null | ((event: { deviceId: string }) => void),
+  resetHandler: null as null | ((event: { deviceId: string; offline?: boolean }) => void),
+  accessRevokedHandler: null as null | ((event: { deviceId: string }) => void),
+  controlTargetHandler: null as null | ((event: { deviceId: string; enabled: boolean; disabledControlDeviceIds: string[] }) => void),
+  presenceHandler: null as null | ((snap: { deviceId: string; online: boolean; remoteControlEnabled?: boolean; appVersion?: string }) => void),
+  ownershipHandler: null as null | ((event: { standby: boolean }) => void),
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -106,7 +117,13 @@ vi.mock('@/hooks/useCCSessions', () => ({
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteProjectSessions: () => state.remoteSessions,
+  useRemoteInitialDiscoverySettled: () => true,
+  useRemoteBootstrapLoadingDeviceIds: () => new Set(),
 }));
+vi.mock('@/features/scheduler/lib/inboxAutoRuns', () => {
+  const readNone = () => undefined;
+  return { useInboxAutoRuns: () => readNone };
+});
 vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
   refreshRemoteDeviceSessions: vi.fn(),
 }));
@@ -120,6 +137,7 @@ vi.mock('@/features/cc-agent/hooks/useProjectInfo', () => ({
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => new Map(),
+  useAgentIslandActivitiesFor: () => new Map(),
   useLocalTurnInboxPolicies: () => state.localInboxPolicies,
 }));
 vi.mock('@/features/cc-agent/hooks/useSessionDisplayRunningState', () => ({
@@ -244,6 +262,12 @@ describe('remoteGroupAssistantSessions', () => {
     state.getState = vi.fn(async () => ({ linkStatus: 'online' }));
     state.pushHandler = null;
     state.statusHandler = null;
+    state.reopenHandler = null;
+    state.resetHandler = null;
+    state.accessRevokedHandler = null;
+    state.controlTargetHandler = null;
+    state.presenceHandler = null;
+    state.ownershipHandler = null;
     (window as unknown as { electronAPI?: unknown }).electronAPI = {
       deviceLink: {
         invoke: state.invoke,
@@ -255,6 +279,30 @@ describe('remoteGroupAssistantSessions', () => {
         onStatusChanged: (handler: typeof state.statusHandler) => {
           state.statusHandler = handler;
           return () => { state.statusHandler = null; };
+        },
+        onPeerLinkReopened: (handler: typeof state.reopenHandler) => {
+          state.reopenHandler = handler;
+          return () => { state.reopenHandler = null; };
+        },
+        onPeerLinkReset: (handler: typeof state.resetHandler) => {
+          state.resetHandler = handler;
+          return () => { state.resetHandler = null; };
+        },
+        onAccessRevoked: (handler: typeof state.accessRevokedHandler) => {
+          state.accessRevokedHandler = handler;
+          return () => { state.accessRevokedHandler = null; };
+        },
+        onControlTargetChanged: (handler: typeof state.controlTargetHandler) => {
+          state.controlTargetHandler = handler;
+          return () => { state.controlTargetHandler = null; };
+        },
+        onPresenceChanged: (handler: typeof state.presenceHandler) => {
+          state.presenceHandler = handler;
+          return () => { state.presenceHandler = null; };
+        },
+        onOwnershipChanged: (handler: typeof state.ownershipHandler) => {
+          state.ownershipHandler = handler;
+          return () => { state.ownershipHandler = null; };
         },
       },
     };
@@ -440,5 +488,336 @@ describe('remoteGroupAssistantSessions', () => {
         ]),
       );
     });
+  });
+
+  it('reconciles devices incrementally without fanning out to unchanged online hosts and recovers a single peer across data-path change', async () => {
+    vi.useFakeTimers();
+    try {
+      const hostACalls = () =>
+        state.invoke.mock.calls.filter(([deviceId, channel]) => deviceId === 'dev-a' && channel === REMOTE_RESOURCE_LIST_CHANNEL).length;
+      const hostBCalls = () =>
+        state.invoke.mock.calls.filter(([deviceId, channel]) => deviceId === 'dev-b' && channel === REMOTE_RESOURCE_LIST_CHANNEL).length;
+      state.devices = [
+        { deviceId: 'dev-self', name: 'This Mac', online: true, isSelf: true, controlEnabled: true, remoteControlEnabled: true, appVersion: '0.1.198' },
+        { deviceId: 'dev-a', name: 'Host A', online: true, isSelf: false, controlEnabled: true, remoteControlEnabled: true, appVersion: '0.1.197', remoteDesktopEnabled: false },
+        { deviceId: 'dev-b', name: 'Host B', online: true, isSelf: false, controlEnabled: true, remoteControlEnabled: true, appVersion: '0.1.197' },
+        { deviceId: 'dev-offline', name: 'Offline Mac', online: false, isSelf: false, controlEnabled: true, remoteControlEnabled: true, lastSeenAt: '2026-12-21T01:00:00Z' },
+      ];
+      state.invoke.mockImplementation(async (deviceId: string) =>
+        makeGroupResponse('group-1', [`${deviceId}-sess-1`]),
+      );
+
+      const { result, rerender } = renderHook(() => {
+        useRemoteGroupAssistantSessionSync();
+        return useRemoteGroupAssistantSessionKeys();
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(hostACalls()).toBe(1);
+      expect(hostBCalls()).toBe(1);
+
+      state.devices = [
+        ...state.devices,
+        { deviceId: 'dev-phone', name: 'iPhone', online: true, isSelf: false, controlEnabled: false, remoteControlEnabled: false, platform: 'ios' },
+      ];
+      rerender();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      state.devices = state.devices.map((device) =>
+        device.deviceId === 'dev-offline' ? { ...device, lastSeenAt: '2026-12-21T01:05:00Z' } : device,
+      );
+      rerender();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      state.devices = state.devices.map((device) =>
+        device.deviceId === 'dev-a'
+          ? { ...device, name: 'Host A Renamed', remoteDesktopEnabled: true, deviceInfo: { modelLabel: 'Mac Studio' } }
+          : device,
+      );
+      rerender();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      act(() => {
+        state.revoked = new Set(['dev-b']);
+        state.revokedListeners.forEach((fn) => fn());
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(hostACalls()).toBe(1);
+
+      state.invoke.mockResolvedValueOnce(makeGroupResponse('group-1', ['dev-a-pushed']));
+      act(() => {
+        state.pushHandler?.({
+          deviceId: 'dev-a',
+          channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+          payload: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID },
+        });
+      });
+      state.devices = state.devices.map((device) =>
+        device.deviceId === 'dev-phone' ? { ...device, online: false } : device,
+      );
+      rerender();
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(hostACalls()).toBe(2);
+      expect(result.current.get('group-1')?.has('dev-a:dev-a-pushed')).toBe(true);
+
+      act(() => {
+        state.revoked = new Set();
+        state.revokedListeners.forEach((fn) => fn());
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(hostACalls()).toBe(2);
+      expect(hostBCalls()).toBe(2);
+
+      state.devices = state.devices.map((device) =>
+        device.deviceId === 'dev-a' ? { ...device, appVersion: '0.1.198' } : device,
+      );
+      rerender();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(hostACalls()).toBe(3);
+      expect(hostBCalls()).toBe(2);
+
+      const held = Promise.withResolvers<unknown>();
+      state.invoke
+        .mockReturnValueOnce(held.promise)
+        .mockResolvedValueOnce(makeGroupResponse('group-1', ['dev-a-after-path-switch']));
+      act(() => {
+        state.pushHandler?.({
+          deviceId: 'dev-a',
+          channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+          payload: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID },
+        });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(hostACalls()).toBe(4);
+
+      act(() => {
+        state.statusHandler?.({ status: 'online', dataPathChangedDeviceId: 'dev-a' });
+      });
+      await act(async () => {
+        held.resolve(makeGroupResponse('group-1', ['dev-a-stale-before-path-switch']));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(hostACalls()).toBe(5);
+      expect(hostBCalls()).toBe(2);
+      expect(result.current.get('group-1')?.has('dev-a:dev-a-after-path-switch')).toBe(true);
+      expect(result.current.get('group-1')?.has('dev-a:dev-a-stale-before-path-switch')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cools down deterministic missing bot-groups NOT_FOUND across transient link/offline churn, wakes once at TTL, invalidates on semantic changes, ignores late refusal, and does not cache transient errors', async () => {
+    vi.useFakeTimers();
+    try {
+      const missingCollectionError = () =>
+        new Error(
+          `Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] remote resource collection '${BOT_GROUP_REMOTE_COLLECTION_ID}' does not exist`,
+        );
+      state.devices = [
+        { deviceId: 'dev-self', name: 'This Mac', online: true, isSelf: true, controlEnabled: true, remoteControlEnabled: true, appVersion: '0.1.198' },
+        { deviceId: 'dev-host', name: 'Older Host', online: true, isSelf: false, controlEnabled: true, remoteControlEnabled: true, appVersion: '0.1.190' },
+      ];
+      state.invoke.mockRejectedValue(missingCollectionError());
+
+      const { result, rerender } = renderHook(() => {
+        useRemoteGroupAssistantSessionSync();
+        return useRemoteGroupAssistantSessionKeys();
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+
+      for (let i = 0; i < 10; i += 1) {
+        act(() => { state.statusHandler?.({ status: 'connecting' }); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+        act(() => { state.statusHandler?.({ status: 'online' }); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      }
+      act(() => { state.statusHandler?.({ status: 'online', dataPathChangedDeviceId: 'dev-host' }); });
+      act(() => { state.resetHandler?.({ deviceId: 'dev-host' }); });
+      act(() => { state.resetHandler?.({ deviceId: 'dev-host', offline: true }); });
+      act(() => { state.presenceHandler?.({ deviceId: 'dev-host', online: false, remoteControlEnabled: false }); });
+      state.devices = state.devices.map((device) =>
+        device.deviceId === 'dev-host' ? { ...device, online: false, remoteControlEnabled: false } : device,
+      );
+      rerender();
+      act(() => { state.presenceHandler?.({ deviceId: 'dev-host', online: true, remoteControlEnabled: true }); });
+      act(() => { state.reopenHandler?.({ deviceId: 'dev-host' }); });
+      state.devices = state.devices.map((device) =>
+        device.deviceId === 'dev-host' ? { ...device, online: true, remoteControlEnabled: true } : device,
+      );
+      rerender();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000 - 220_000 - 1); });
+      act(() => { state.statusHandler?.({ status: 'online' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(state.invoke).toHaveBeenCalledTimes(2);
+
+      state.devices = state.devices.map((device) =>
+        device.deviceId === 'dev-host' ? { ...device, appVersion: '0.1.198' } : device,
+      );
+      rerender();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(3);
+
+      const stalePending = Promise.withResolvers<unknown>();
+      state.invoke
+        .mockReturnValueOnce(stalePending.promise)
+        .mockResolvedValueOnce(makeGroupResponse('group-1', ['fresh-after-upgrade']))
+        .mockResolvedValueOnce(makeGroupResponse('group-1', ['fresh-after-push']));
+      state.devices = state.devices.map((device) =>
+        device.deviceId === 'dev-host' ? { ...device, appVersion: '0.1.199' } : device,
+      );
+      rerender();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(4);
+
+      act(() => { state.reopenHandler?.({ deviceId: 'dev-host' }); });
+      await act(async () => {
+        stalePending.reject(missingCollectionError());
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(state.invoke).toHaveBeenCalledTimes(5);
+      expect(result.current.get('group-1')).toEqual(new Set(['dev-host:fresh-after-upgrade']));
+
+      act(() => {
+        state.pushHandler?.({
+          deviceId: 'dev-host',
+          channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+          payload: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID },
+        });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(state.invoke).toHaveBeenCalledTimes(6);
+      expect(result.current.get('group-1')).toEqual(new Set(['dev-host:fresh-after-push']));
+
+      state.invoke
+        .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timed out'))
+        .mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Transport disabled by current host policy'))
+        .mockRejectedValueOnce(missingCollectionError())
+        .mockResolvedValueOnce(makeGroupResponse('group-1', ['after-ownership']))
+        .mockRejectedValueOnce(missingCollectionError())
+        .mockResolvedValueOnce(makeGroupResponse('group-1', ['owner-b-sess']));
+
+      act(() => { state.statusHandler?.({ status: 'online' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      act(() => { state.statusHandler?.({ status: 'online' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      act(() => { state.statusHandler?.({ status: 'online' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(9);
+
+      act(() => { state.statusHandler?.({ status: 'connecting' }); });
+      act(() => { state.statusHandler?.({ status: 'online' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(9);
+
+      act(() => { state.ownershipHandler?.({ standby: false }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(10);
+      expect(result.current.get('group-1')).toEqual(new Set(['dev-host:after-ownership']));
+
+      act(() => { state.statusHandler?.({ status: 'online' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(11);
+      act(() => { state.statusHandler?.({ status: 'connecting' }); });
+      act(() => { state.statusHandler?.({ status: 'online' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(11);
+
+      state.auth = { dataOwnerId: 'owner-b', isAuthenticated: true };
+      state.ownerGen = { dataOwnerId: 'owner-b', generation: 2 };
+      rerender();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(12);
+      expect(result.current.get('group-1')).toEqual(new Set(['dev-host:owner-b-sess']));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('invalidates bot-groups cooldown when an initially null appVersion first reports a non-empty version', async () => {
+    vi.useFakeTimers();
+    try {
+      const missingCollectionError = () =>
+        new Error(
+          `Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] remote resource collection '${BOT_GROUP_REMOTE_COLLECTION_ID}' does not exist`,
+        );
+      state.devices = [
+        { deviceId: 'dev-self', name: 'This Mac', online: true, isSelf: true, controlEnabled: true, remoteControlEnabled: true, appVersion: '0.1.199' },
+        { deviceId: 'dev-host', name: 'Unknown Version Host', online: true, isSelf: false, controlEnabled: true, remoteControlEnabled: true, appVersion: null },
+      ];
+      state.invoke
+        .mockRejectedValueOnce(missingCollectionError())
+        .mockResolvedValue(makeGroupResponse('group-1', ['recovered-after-version']));
+
+      const { result, rerender } = renderHook(() => {
+        useRemoteGroupAssistantSessionSync();
+        return useRemoteGroupAssistantSessionKeys();
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+      expect(result.current.size).toBe(0);
+
+      act(() => { state.statusHandler?.({ status: 'connecting' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      act(() => { state.statusHandler?.({ status: 'online' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+
+      state.devices = state.devices.map((device) =>
+        device.deviceId === 'dev-host' ? { ...device, appVersion: '0.1.199' } : device,
+      );
+      rerender();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(2);
+      expect(result.current.get('group-1')).toEqual(new Set(['dev-host:recovered-after-version']));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('defers TTL cooldown wake to an already-queued notification debounce timer without duplicate list reads', async () => {
+    vi.useFakeTimers();
+    try {
+      const missingCollectionError = () =>
+        new Error(
+          `Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] remote resource collection '${BOT_GROUP_REMOTE_COLLECTION_ID}' does not exist`,
+        );
+      state.devices = [
+        { deviceId: 'dev-self', name: 'This Mac', online: true, isSelf: true, controlEnabled: true, remoteControlEnabled: true, appVersion: '0.1.199' },
+        { deviceId: 'dev-host', name: 'Older Host', online: true, isSelf: false, controlEnabled: true, remoteControlEnabled: true, appVersion: '0.1.190' },
+      ];
+      state.invoke
+        .mockRejectedValueOnce(missingCollectionError())
+        .mockResolvedValue(makeGroupResponse('group-1', ['debounced-once']));
+
+      const { result } = renderHook(() => {
+        useRemoteGroupAssistantSessionSync();
+        return useRemoteGroupAssistantSessionKeys();
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      act(() => { state.statusHandler?.({ status: 'connecting' }); });
+      act(() => { state.statusHandler?.({ status: 'online' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000 - 100); });
+      act(() => {
+        state.pushHandler?.({
+          deviceId: 'dev-host',
+          channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+          payload: null,
+        });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      expect(state.invoke).toHaveBeenCalledTimes(2);
+      expect(result.current.get('group-1')).toEqual(new Set(['dev-host:debounced-once']));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

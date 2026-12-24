@@ -16,6 +16,11 @@ import {
 } from '../../mcp-integrations/custom-mcp-registry.desktop.js';
 import type { CustomMcpConfig } from '../../../shared/customMcp.js';
 import { MAKER_INVOKE } from '../channels.js';
+import { createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
+import {
+  acceptSessionRuntimeMutation, clearSessionRuntimeControlState, getSessionRuntimeControlSnapshot,
+  settlePendingSessionRuntimeMutation,
+} from '../sessionRuntimeControl.js';
 import { createCustomMcpServerForSetup, createCustomMcpServerFromMain, registerMcpHandlers, type McpHandlerDeps } from '../mcpHandlers.js';
 import { refreshCodexMcpEnvironment } from '../codexMcpRefresh.js';
 import { DeferredCodexRestartService } from '../deferredCodexRestart.js';
@@ -36,7 +41,10 @@ vi.mock('electron', async (importOriginal) => {
   } };
 });
 
-vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomMcpToken: () => null }));
+vi.mock('../../secrets/providerSecretStore.js', () => ({
+  readCustomMcpToken: () => null,
+  customMcpOAuthStorage: () => ({ read: () => '', write: vi.fn() }),
+}));
 
 const CREATE_SQL = `
   CREATE TABLE custom_mcp_servers (
@@ -97,6 +105,21 @@ afterEach(() => {
 });
 
 describe('mcp:custom:* CRUD handlers', () => {
+  it('only authorizes from a trusted local renderer and refreshes tools on success', async () => {
+    const harness = new IpcHarness();
+    const authorizeMcp = vi.fn(async () => {});
+    const deps = makeDeps({ authorizeMcp });
+    registerMcpHandlers(harness, deps);
+    const { id, url, transport } = validConfig;
+    const input = { id, url, transport };
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('PERMISSION_DENIED'); });
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_AUTHORIZE, input)).rejects.toThrow('PERMISSION_DENIED');
+    expect(authorizeMcp).not.toHaveBeenCalled();
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_AUTHORIZE, input)).toBe(true);
+    expect(authorizeMcp).toHaveBeenCalledOnce();
+    expect(deps.refreshProviders).toHaveBeenCalledOnce();
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+  });
   it('rejects untrusted duplicate reads and writes before accessing preferences', async () => {
     const harness = new IpcHarness();
     const deps = makeDeps({ listDuplicates: vi.fn(), chooseDuplicate: vi.fn() });
@@ -216,6 +239,44 @@ describe('mcp:custom:* CRUD handlers', () => {
       agentKind: 'claude-code', botSessionId: 'other-task',
     })).rejects.toThrow(/NOT_FOUND/);
     expect(deps.listMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('keeps the local ACP catalog after a switch settles and the default chain becomes empty', async ({ onTestFinished }) => {
+    mountDb();
+    const harness = new IpcHarness();
+    const sessionId = 'canonical';
+    onTestFinished(() => clearSessionRuntimeControlState(sessionId));
+    const profile = { agentKind: 'acp', model: 'plugin-model', providerId: 'acp-plugin:example:engine', effort: null, fastMode: false } as const;
+    const generation = acceptSessionRuntimeMutation({ sessionId, source: 'agent', profile, deferred: true });
+    const apply = vi.fn();
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async (id) => {
+        if (id !== sessionId) return null;
+        const { pending, effectiveOverride } = getSessionRuntimeControlSnapshot(id);
+        return {
+          chain: [], followsCindyDefault: true,
+          current: pending ? { ...profile, agentKind: 'pi' } : profile,
+          hasRuntimeOverride: !!(pending || effectiveOverride),
+          next: pending?.profile ?? effectiveOverride ?? undefined,
+        };
+      },
+      apply,
+    });
+    const deps = makeDeps({ resolveBotContext: (id, chain) => reconcile.preview(id, chain, 'mcp-catalog') });
+    registerMcpHandlers(harness, deps);
+    const list = () => harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, { agentKind: 'codex', botSessionId: sessionId });
+    const catalog = { agentKind: 'pi', engineKind: 'acp', servers: [] };
+    await expect(list()).resolves.toEqual(catalog);
+    expect(settlePendingSessionRuntimeMutation(sessionId, generation)).toBe(true);
+    expect(getSessionRuntimeControlSnapshot(sessionId)).toMatchObject({ pending: null, effectiveOverride: null });
+    await expect(list()).resolves.toEqual(catalog);
+    await expect(list()).resolves.toEqual(catalog);
+    expect(deps.listMcpServers).toHaveBeenCalledTimes(3);
+    expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind: 'pi' });
+    await expect(reconcile.preview(sessionId)).resolves.toBeNull();
+    await expect(reconcile(sessionId)).rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(apply).not.toHaveBeenCalled();
   });
 
   it.each(['claude-code', 'codex', 'pi'] as const)('evaluates the trusted SSH target for %s capability settings', async (agentKind) => {

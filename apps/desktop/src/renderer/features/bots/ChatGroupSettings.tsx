@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowUpRight, Camera, Check, ChevronDown, Folder, Reply, SlidersHorizontal } from 'lucide-react';
+import { ArrowUpRight, Camera, Check, ChevronDown, Folder, Reply, SlidersHorizontal, UserCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -14,23 +14,27 @@ import { Switch } from '@/components/ui/switch';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { ProfileEditDialog } from '@/components/settings/ProfileEditDialog';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { cn } from '@/lib/utils';
 import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
-import type { BotGroupMemberView, BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
-import { groupRepositoryLabel, parseGroupRepository } from '../../../shared/botGroupChat';
+import type { BotGroupInvitePermission, BotGroupJoinScope, BotGroupJoinVerification, BotGroupMemberView, BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
+import { groupRepositoryLabel, parseGroupRepository, resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission } from '../../../shared/botGroupChat';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
+import { ChatGroupJoinRequestsView } from './ChatGroupJoinRequestsView';
 import { GroupMaskAvatar, useOpenGroupMask } from './GroupMaskControls';
 import { useGroupMaskControls } from './groupMaskPresentation';
 import { ChatBotAccessField } from './ChatBotAccessField';
-import { ChatGroupBotControls, type ChatGroupBotProfileFallback } from './ChatGroupBotControls';
-import type { GroupBotModelAgentKind, GroupBotSettingsEntry } from '../../../shared/groupBotSettings';
+import { ChatGroupBotControls, RemoteGroupBotControls } from './ChatGroupBotControls';
+import { extractGroupBotProfileFallback, type GroupBotSettingsEntry } from '../../../shared/groupBotSettings';
 import { ChatGroupNotificationSettings } from './ChatGroupNotificationSettings';
 import { ChatGroupInviteMenu } from './ChatGroupInviteMenu';
 import { ACCESS_LABELS, ChatGroupMembersTab, type MemberActions } from './ChatGroupMembersTab';
 import { SETTINGS_HINT, SettingsCard, SettingsNotice, SettingsRow, SettingsRowIcon, SettingsSection } from '@/components/ui/settings-rows';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useBotProfiles } from './botStore';
 import { withoutShadowedBots } from './companionCloudPresentation';
 import { useCompanionCloud } from './companionCloudStore';
+import { hostDeclaresBotSettings, invokeBotSettings, readBotSettingsCaps } from './remoteBotSettingsClient';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
@@ -52,13 +56,14 @@ const COMPANION_PAGE = 'companion:';
 type GroupSwitch = 'botReplyInThread' | 'allowMemberInvites' | 'allowMemberMentionAll' | 'assistantEnabled' | 'allowMentionAllBots';
 
 export type ChatGroupSettingsPage =
-  | { kind: 'manage' | 'edit' | 'profile' }
+  | { kind: 'manage' | 'edit' | 'profile' | 'joinRequests' }
   | { kind: 'companion'; member: BotGroupMemberView };
 
 export function resolveChatGroupSettingsPage(group: BotGroupSummary, value: string | null): ChatGroupSettingsPage | null {
   if (!value || !group.serverBacked || group.dissolvedAt) return null;
   const { self, manager } = chatGroupMembership(group);
   if (value === 'manage' || value === 'edit') return manager ? { kind: value } : null;
+  if (value === 'joinRequests') return manager && group.supportsJoinControl === true ? { kind: 'joinRequests' } : null;
   if (value === 'profile') return self?.actorId ? { kind: 'profile' } : null;
   if (!value.startsWith(COMPANION_PAGE)) return null;
   const actorId = value.slice(COMPANION_PAGE.length);
@@ -68,6 +73,7 @@ export function resolveChatGroupSettingsPage(group: BotGroupSummary, value: stri
 
 export function chatGroupSettingsPageTitle(page: ChatGroupSettingsPage, t: TFunction): string {
   if (page.kind === 'companion') return t(key('companionTitle'), { name: page.member.name });
+  if (page.kind === 'joinRequests') return t(key('joinRequestsTitle'));
   return t(key(page.kind === 'manage' ? 'manage' : page.kind === 'edit' ? 'editTitle' : 'myProfile'));
 }
 
@@ -79,10 +85,39 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   const { confirm } = useConfirmDialog();
   const profiles = useBotProfiles();
   const cloud = useCompanionCloud();
+  const devices = useDeviceLinkDeviceList();
   const localProfiles = useMemo(() => new Map(withoutShadowedBots(profiles, cloud).map(bot => [bot.id, bot])), [profiles, cloud]);
-  const selfDeviceId = cloud.selfDeviceId ?? group.assistantSelfDeviceId;
-  const profileForMember = (member: BotGroupMemberView) =>
-    !member.homeDeviceId || member.homeDeviceId === selfDeviceId ? localProfiles.get(member.botId) : undefined;
+  const authDeviceId = useCurrentAuthDeviceId();
+  const selfDeviceId = cloud.selfDeviceId ?? group.assistantSelfDeviceId ?? authDeviceId;
+  const profileForMember = useCallback((member: BotGroupMemberView) =>
+    !member.homeDeviceId || member.homeDeviceId === selfDeviceId ? localProfiles.get(member.botId) : undefined, [localProfiles, selfDeviceId]);
+  const cloudActorForMember = useCallback((member: BotGroupMemberView) => {
+    if (!cloud.enabled) return undefined;
+    return cloud.actors.find(candidate =>
+      (member.actorId && candidate.id === member.actorId) || candidate.externalId === member.botId,
+    );
+  }, [cloud.actors, cloud.enabled]);
+  const remoteBotIdForMember = useCallback((member: BotGroupMemberView): string =>
+    cloudActorForMember(member)?.externalId || member.botId, [cloudActorForMember]);
+  const remoteDeviceIdForMember = useCallback((member: BotGroupMemberView): string | null => {
+    if (profileForMember(member)) return null;
+    if (member.homeDeviceId && member.homeDeviceId !== selfDeviceId) return member.homeDeviceId;
+    const actor = cloudActorForMember(member);
+    if (actor?.homeDeviceId && actor.homeDeviceId !== selfDeviceId) return actor.homeDeviceId;
+    return null;
+  }, [cloudActorForMember, profileForMember, selfDeviceId]);
+  const remoteDeviceMeta = useCallback((member: BotGroupMemberView, deviceId: string) => {
+    const live = devices?.find(device => device.deviceId === deviceId);
+    const actor = cloudActorForMember(member);
+    const matchedActor = actor?.homeDeviceId === deviceId ? actor : undefined;
+    const deviceName = live?.name?.trim() || matchedActor?.homeDevice?.name?.trim() || '';
+    const online = live ? live.online : matchedActor?.homeDevice?.online === true;
+    const controlOff = live
+      ? (live.online && live.remoteControlEnabled === false)
+      : (matchedActor?.homeDevice?.online === true && matchedActor?.homeDevice?.remoteControlEnabled === false);
+    return { deviceName, online, controlOff };
+  }, [cloudActorForMember, devices]);
+  const settingsMapKey = (deviceId: string | null, botId: string) => (deviceId ? `remote:${deviceId}:${botId}` : `local:${botId}`);
   const mask = useGroupMaskControls(group.id);
   const openMask = useOpenGroupMask();
   const companions = group.members.filter(member => member.actorKind === 'bot' && member.assistant !== true);
@@ -112,16 +147,71 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     }
   }, [transferLeaveOpen, mustTransferToLeave, transferCandidates, transferTargetId]);
   const [botSettingsMap, setBotSettingsMap] = useState<Record<string, GroupBotSettingsEntry>>({});
+  const showOwnBotsOverview = pageKey === 'home' && tab === 'settings' && !dissolved && !group.archived && ownBots.length > 0;
+  useEffect(() => { setBotSettingsMap({}); }, [group.id]);
+  const onlineRemoteDeviceIdsKey = useMemo(() => {
+    const ids = new Set<string>();
+    for (const member of ownBots) {
+      const deviceId = remoteDeviceIdForMember(member);
+      if (!deviceId) continue;
+      const meta = remoteDeviceMeta(member, deviceId);
+      if (meta.online && !meta.controlOff) ids.add(deviceId);
+    }
+    return [...ids].sort().join('\0');
+  }, [ownBots, remoteDeviceIdForMember, remoteDeviceMeta]);
   useEffect(() => {
-    const readAll = window.electronAPI.maker?.groupBotSettingsList;
-    if (typeof readAll !== 'function') return;
+    if (!showOwnBotsOverview) return;
     const ownerGen = getDataOwnerGeneration();
-    void readAll(group.id)
-      .then((map) => {
-        if (mounted.current && isDataOwnerGenerationCurrent(ownerGen)) setBotSettingsMap(map ?? {});
-      })
-      .catch(() => {});
-  }, [group.id, pageKey]);
+    let cancelled = false;
+    const isActive = () => !cancelled && mounted.current && isDataOwnerGenerationCurrent(ownerGen);
+    const readAll = window.electronAPI.maker?.groupBotSettingsList;
+    if (typeof readAll === 'function') {
+      void readAll(group.id)
+        .then((map) => {
+          if (!isActive()) return;
+          setBotSettingsMap((current) => {
+            const next = { ...current };
+            for (const key of Object.keys(next)) {
+              if (key.startsWith('local:')) delete next[key];
+            }
+            for (const [botId, entry] of Object.entries(map ?? {})) {
+              next[settingsMapKey(null, botId)] = entry;
+            }
+            return next;
+          });
+        })
+        .catch(() => {});
+    }
+    const remoteDeviceIds = onlineRemoteDeviceIdsKey ? onlineRemoteDeviceIdsKey.split('\0') : [];
+    if (remoteDeviceIds.length > 0 && typeof window.electronAPI.deviceLink?.invoke === 'function') {
+      for (const deviceId of remoteDeviceIds) {
+        void (async () => {
+          if (!(await hostDeclaresBotSettings(deviceId)) || !isActive()) return;
+          const caps = await readBotSettingsCaps(deviceId);
+          if (!isActive() || !caps.ops.includes('groupSettings.list')) return;
+          const map = await invokeBotSettings<Record<string, GroupBotSettingsEntry>>(
+            deviceId,
+            'groupSettings.list',
+            null,
+            { groupId: group.id },
+          );
+          if (!isActive()) return;
+          setBotSettingsMap((current) => {
+            const next = { ...current };
+            const prefix = `remote:${deviceId}:`;
+            for (const key of Object.keys(next)) {
+              if (key.startsWith(prefix)) delete next[key];
+            }
+            for (const [botId, entry] of Object.entries(map ?? {})) {
+              next[settingsMapKey(deviceId, botId)] = entry;
+            }
+            return next;
+          });
+        })().catch(() => {});
+      }
+    }
+    return () => { cancelled = true; };
+  }, [group.id, showOwnBotsOverview, onlineRemoteDeviceIdsKey]);
   const groupValues = { name: group.name, topic: group.topic ?? '', description: group.description ?? '',
     replyMode: group.replyMode, speakingMode: group.speakingMode, expectedRevision: group.revision! };
   const [draft, setDraft] = useState<(typeof groupValues & { saved?: boolean }) | null>(null);
@@ -144,8 +234,13 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     topicPostPermission: NonNullable<BotGroupSummary['topicPostPermission']>;
     slowmodeSeconds: number;
     topicPostSlowmodeSeconds: number;
+    joinScope: BotGroupJoinScope;
+    joinVerification: BotGroupJoinVerification;
+    memberInvitePermission: BotGroupInvitePermission;
+    botInvitePermission: BotGroupInvitePermission;
     revision: number;
   } | null>(null);
+  const isOrgGroup = Boolean(group.orgName);
   const rulesPending = !!rules && group.revision! <= rules.revision;
   useEffect(() => { if (rules && group.revision! > rules.revision) setRules(current => current === rules ? null : current); }, [rules, group.revision]);
   const replyMode = rulesPending ? rules.replyMode : group.replyMode;
@@ -154,6 +249,14 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   const topicPostPermission = rulesPending ? rules.topicPostPermission : (group.topicPostPermission ?? 'all');
   const slowmodeSeconds = rulesPending ? rules.slowmodeSeconds : (group.slowmodeSeconds ?? 0);
   const topicPostSlowmodeSeconds = rulesPending ? rules.topicPostSlowmodeSeconds : (group.topicPostSlowmodeSeconds ?? 0);
+  const joinScope: BotGroupJoinScope = rulesPending ? rules.joinScope : (group.joinScope ?? 'any');
+  const joinVerification: BotGroupJoinVerification = rulesPending ? rules.joinVerification : (group.joinVerification ?? 'open');
+  const memberInvitePermission: BotGroupInvitePermission = rulesPending
+    ? rules.memberInvitePermission
+    : resolveBotGroupMemberInvitePermission({ memberInvitePermission: group.memberInvitePermission, allowMemberInvites: group.allowMemberInvites });
+  const botInvitePermission: BotGroupInvitePermission = rulesPending
+    ? rules.botInvitePermission
+    : resolveBotGroupBotInvitePermission({ botInvitePermission: group.botInvitePermission, isOrgGroup });
   const [switches, setSwitches] = useState<(Partial<Record<GroupSwitch, boolean>> & { revision: number }) | null>(null);
   const switchesPending = !!switches && group.revision! <= switches.revision;
   useEffect(() => { if (switches && group.revision! > switches.revision) setSwitches(current => current === switches ? null : current); }, [switches, group.revision]);
@@ -226,6 +329,11 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     topicPostPermission?: NonNullable<BotGroupSummary['topicPostPermission']>;
     slowmodeSeconds?: number;
     topicPostSlowmodeSeconds?: number;
+    joinScope?: BotGroupJoinScope;
+    joinVerification?: BotGroupJoinVerification;
+    memberInvitePermission?: BotGroupInvitePermission;
+    botInvitePermission?: BotGroupInvitePermission;
+    disablePublicAddress?: boolean;
   }) {
     if (busyRef.current || group.revision === undefined) return;
     const next = {
@@ -235,6 +343,10 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
       topicPostPermission: change.topicPostPermission ?? topicPostPermission,
       slowmodeSeconds: change.slowmodeSeconds ?? slowmodeSeconds,
       topicPostSlowmodeSeconds: change.topicPostSlowmodeSeconds ?? topicPostSlowmodeSeconds,
+      joinScope: change.joinScope ?? joinScope,
+      joinVerification: change.joinVerification ?? joinVerification,
+      memberInvitePermission: change.memberInvitePermission ?? memberInvitePermission,
+      botInvitePermission: change.botInvitePermission ?? botInvitePermission,
       revision: group.revision,
     };
     setRules(next);
@@ -245,9 +357,46 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
       ...(change.topicPostPermission !== undefined ? { topicPostPermission: next.topicPostPermission } : {}),
       ...(change.slowmodeSeconds !== undefined ? { slowmodeSeconds: next.slowmodeSeconds } : {}),
       ...(change.topicPostSlowmodeSeconds !== undefined ? { topicPostSlowmodeSeconds: next.topicPostSlowmodeSeconds } : {}),
+      ...(change.joinScope !== undefined ? { joinScope: next.joinScope } : {}),
+      ...(change.joinVerification !== undefined ? { joinVerification: next.joinVerification } : {}),
+      ...(change.memberInvitePermission !== undefined ? { memberInvitePermission: next.memberInvitePermission } : {}),
+      ...(change.botInvitePermission !== undefined ? { botInvitePermission: next.botInvitePermission } : {}),
+      ...(change.disablePublicAddress !== undefined ? { disablePublicAddress: change.disablePublicAddress } : {}),
       expectedRevision: group.revision,
     });
     if (!ok && mounted.current) setRules(current => current === next ? null : current);
+  }
+  async function changeJoinScope(nextScope: BotGroupJoinScope) {
+    if (busyRef.current || group.revision === undefined || nextScope === joinScope) return;
+    const nextVerification = nextScope === 'org_only' && joinVerification === 'external_approval' ? 'open' : undefined;
+    if (nextScope === 'org_only') {
+      const externalCount = group.members.filter(member => member.actorKind === 'human' && member.external === true).length;
+      const hasPublicAddress = Boolean(group.publicAddress);
+      if (externalCount > 0 || hasPublicAddress) {
+        const ownerGen = getDataOwnerGeneration();
+        const notes = [
+          externalCount > 0 ? t(key('joinScopeOrgOnlyExistingExternal'), { count: externalCount }) : '',
+          hasPublicAddress ? t(key('joinScopeOrgOnlyDisablePublicAddress')) : '',
+        ].filter(Boolean).join('\n\n');
+        const accepted = await confirm({
+          title: t(key('joinScopeOrgOnlyConfirmTitle')),
+          description: notes,
+          confirmText: t(key('confirm')),
+          cancelText: t('bots.cancel'),
+        });
+        if (!accepted || !mounted.current || !isDataOwnerGenerationCurrent(ownerGen)) return;
+        await saveRules({
+          joinScope: nextScope,
+          ...(nextVerification ? { joinVerification: nextVerification } : {}),
+          ...(hasPublicAddress ? { disablePublicAddress: true } : {}),
+        });
+        return;
+      }
+    }
+    await saveRules({
+      joinScope: nextScope,
+      ...(nextVerification ? { joinVerification: nextVerification } : {}),
+    });
   }
   async function toggleTopicMode(on: boolean) {
     if (busyRef.current || group.revision === undefined) return;
@@ -347,13 +496,15 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
       go(null);
     });
   }
-  function openCapabilities(member: BotGroupMemberView) {
+  function openCapabilities(member: BotGroupMemberView, remoteDeviceId?: string | null, remoteBotId?: string) {
     const next = new URLSearchParams(searchParams);
     next.delete(BOT_GROUP_SETTINGS_PARAM);
     next.delete(BOT_GROUP_SETTINGS_PAGE_PARAM);
     next.set('settings', '1');
     next.set('settingsPage', 'capabilities');
-    next.set('settingsBot', member.botId);
+    next.set('settingsBot', remoteDeviceId && remoteBotId ? remoteBotId : member.botId);
+    if (remoteDeviceId) next.set('settingsDevice', remoteDeviceId);
+    else next.delete('settingsDevice');
     setSearchParams(next);
   }
   const removing = useRef(false);
@@ -390,10 +541,80 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
 
   let body: ReactNode;
   let footer: ReactNode = null;
-  if (page?.kind === 'manage') {
+  if (page?.kind === 'joinRequests') {
+    body = <ChatGroupJoinRequestsView groupId={group.id} disabled={busy || group.archived} />;
+  } else if (page?.kind === 'manage') {
     const assistantAnswers = group.supportsGroupAssistant === true && switchOn('assistantEnabled');
+    const joinScopeLocked = group.orgPolicyLocks?.joinScope === 'org_only';
+    const minExternalVerification = group.orgPolicyLocks?.minExternalVerification;
+    const verificationOptions: Array<{ value: BotGroupJoinVerification; label: string }> = [
+      ...(!minExternalVerification || joinScope === 'org_only' ? [{ value: 'open' as const, label: t(key('joinVerificationOpen')) }] : []),
+      ...(isOrgGroup && joinScope === 'any' && minExternalVerification !== 'approval_required'
+        ? [{ value: 'external_approval' as const, label: t(key('joinVerificationExternalApproval')) }]
+        : []),
+      { value: 'approval_required' as const, label: t(key('joinVerificationApprovalRequired')) },
+      { value: 'closed' as const, label: t(key('joinVerificationClosed')) },
+    ];
+    const invitePermissionOptions: Array<{ value: BotGroupInvitePermission; label: string }> = [
+      { value: 'managers_only', label: t(key('invitePermissionManagers')) },
+      ...(isOrgGroup ? [{ value: 'org_members' as const, label: t(key('invitePermissionOrgMembers')) }] : []),
+      { value: 'all_members', label: t(key('invitePermissionAllMembers')) },
+    ];
+    const pendingCount = group.pendingJoinRequestCount ?? 0;
+    const selectContentClassName = 'w-max min-w-[var(--radix-select-trigger-width)] max-w-[min(18rem,var(--radix-select-content-available-width))] whitespace-nowrap';
     body = <>
       {group.archived && <SettingsNotice>{t(key('archived'))}</SettingsNotice>}
+      {group.supportsJoinControl && <SettingsSection title={t(key('joinControlSection'))}>
+        <SettingsCard>
+          <SettingsRow wrap title={t(key('joinRequestsTitle'))} hint={t(key('joinRequestsHint'))}
+            value={pendingCount > 0 ? String(pendingCount) : undefined}
+            chevron onClick={() => go('joinRequests')} />
+          {isOrgGroup && <SettingsRow wrap title={t(key('joinScope'))}
+            hint={joinScopeLocked ? t(key('orgPolicyLockedHint')) : t(key(joinScope === 'org_only' ? 'joinScopeOrgOnlyHint' : 'joinScopeAnyHint'))}
+            trailing={<Select data-testid="bot-group-join-scope" label={t(key('joinScope'))} value={joinScope}
+              disabled={busy || group.revision === undefined || group.archived || joinScopeLocked} size="compact"
+              contentClassName={selectContentClassName}
+              options={[
+                { value: 'any', label: t(key('joinScopeAny')) },
+                { value: 'org_only', label: t(key('joinScopeOrgOnly')) },
+              ]}
+              onValueChange={value => void changeJoinScope(value as BotGroupJoinScope)} />} />}
+          <SettingsRow wrap title={t(key('joinVerification'))}
+            hint={t(key(
+              joinVerification === 'closed' ? 'joinVerificationClosedHint'
+                : joinVerification === 'approval_required' ? 'joinVerificationApprovalRequiredHint'
+                : joinVerification === 'external_approval' ? 'joinVerificationExternalApprovalHint'
+                : 'joinVerificationOpenHint',
+            ))}
+            trailing={<Select data-testid="bot-group-join-verification" label={t(key('joinVerification'))} value={joinVerification}
+              disabled={busy || group.revision === undefined || group.archived} size="compact"
+              contentClassName={selectContentClassName}
+              options={verificationOptions}
+              onValueChange={value => void saveRules({ joinVerification: value as BotGroupJoinVerification })} />} />
+          <SettingsRow wrap title={t(key('memberInvitePermission'))}
+            hint={t(key(
+              memberInvitePermission === 'all_members' ? 'memberInvitePermissionAllHint'
+                : memberInvitePermission === 'org_members' ? 'memberInvitePermissionOrgHint'
+                : 'memberInvitePermissionManagersHint',
+            ))}
+            trailing={<Select data-testid="bot-group-member-invite-permission" label={t(key('memberInvitePermission'))} value={memberInvitePermission}
+              disabled={busy || group.revision === undefined || group.archived} size="compact"
+              contentClassName={selectContentClassName}
+              options={invitePermissionOptions}
+              onValueChange={value => void saveRules({ memberInvitePermission: value as BotGroupInvitePermission })} />} />
+          <SettingsRow wrap title={t(key('botInvitePermission'))}
+            hint={t(key(
+              botInvitePermission === 'all_members' ? 'botInvitePermissionAllHint'
+                : botInvitePermission === 'org_members' ? 'botInvitePermissionOrgHint'
+                : 'botInvitePermissionManagersHint',
+            ))}
+            trailing={<Select data-testid="bot-group-bot-invite-permission" label={t(key('botInvitePermission'))} value={botInvitePermission}
+              disabled={busy || group.revision === undefined || group.archived} size="compact"
+              contentClassName={selectContentClassName}
+              options={invitePermissionOptions}
+              onValueChange={value => void saveRules({ botInvitePermission: value as BotGroupInvitePermission })} />} />
+        </SettingsCard>
+      </SettingsSection>}
       {group.supportsTopicMode && <SettingsSection title={t(key('topicModeSection'))}>
         <SettingsCard>
           <SettingsRow wrap title={t(key('topicMode'))} hint={t(key('topicModeHint'))}
@@ -419,14 +640,14 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
               onValueChange={value => void saveRules({ slowmodeSeconds: Number(value) })} />} />}
         </SettingsCard>
       </SettingsSection>}
-      {(group.supportsMemberInvites || group.supportsMemberMentionAll || (group.supportsSlowmode && chatMode !== 'topic')) && <SettingsSection title={t(key('memberPermissions'))}>
+      {((group.supportsMemberInvites && !group.supportsJoinControl) || group.supportsMemberMentionAll || (group.supportsSlowmode && chatMode !== 'topic')) && <SettingsSection title={t(key('memberPermissions'))}>
         <SettingsCard>
           {group.supportsSlowmode && chatMode !== 'topic' && <SettingsRow wrap title={t(key('messageSlowmode'))}
             hint={t(key('messageSlowmodeHint'))}
             trailing={<Select data-testid="bot-group-message-slowmode" label={t(key('messageSlowmode'))} value={String(slowmodeSeconds)} disabled={busy || group.archived} size="compact"
               options={buildBotGroupSlowmodeOptions(slowmodeSeconds, t)}
               onValueChange={value => void saveRules({ slowmodeSeconds: Number(value) })} />} />}
-          {group.supportsMemberInvites && <SettingsRow wrap title={t(shared('allowMemberInvites'))} hint={t(shared('allowMemberInvitesHint'))}
+          {group.supportsMemberInvites && !group.supportsJoinControl && <SettingsRow wrap title={t(shared('allowMemberInvites'))} hint={t(shared('allowMemberInvitesHint'))}
             trailing={<Switch aria-label={t(shared('allowMemberInvites'))} checked={switchOn('allowMemberInvites')}
               disabled={busy || group.revision === undefined || group.archived} onCheckedChange={on => void saveSwitch('allowMemberInvites', on)} />} />}
           {group.supportsMemberMentionAll && <SettingsRow wrap title={t(shared('allowMemberMentionAll'))} hint={t(shared('allowMemberMentionAllHint'))}
@@ -515,18 +736,10 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   } else if (page?.kind === 'companion') {
     const member = page.member;
     const localProfile = profileForMember(member);
-    const botProfileFallback: ChatGroupBotProfileFallback | undefined = localProfile ? (() => {
-      const caps = localProfile.capabilities as unknown as Record<string, unknown>;
-      const harness = caps.harness;
-      const agentKind: GroupBotModelAgentKind = harness === 'codex' || harness === 'pi' || harness === 'acp' ? harness : 'claude-code';
-      return {
-        agentKind,
-        model: typeof caps.model === 'string' ? caps.model : '',
-        providerId: typeof caps.providerId === 'string' ? caps.providerId : null,
-        agentDeviceId: typeof caps.agentDeviceId === 'string' ? caps.agentDeviceId : null,
-        effort: typeof caps.effort === 'string' ? caps.effort : null,
-      };
-    })() : undefined;
+    const remoteDeviceId = remoteDeviceIdForMember(member);
+    const remoteBotId = remoteBotIdForMember(member);
+    const remoteMeta = remoteDeviceId ? remoteDeviceMeta(member, remoteDeviceId) : null;
+    const botProfileFallback = localProfile ? extractGroupBotProfileFallback(localProfile.capabilities) : undefined;
     body = <>
       <div className="flex items-center gap-3">
         <BotAvatar bot={member} size="md" />
@@ -541,15 +754,27 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
             member={member}
             botProfile={botProfileFallback}
             disabled={busy}
-            onSettingsChanged={(entry) => setBotSettingsMap(current => ({ ...current, [member.botId]: entry }))}
+            onSettingsChanged={(entry) => setBotSettingsMap(current => ({ ...current, [settingsMapKey(null, member.botId)]: entry }))}
           />
-        : <ChatBotAccessField groupId={group.id} member={member} disabled={busy} />}
+        : remoteDeviceId && remoteMeta
+          ? <RemoteGroupBotControls
+              group={group}
+              member={member}
+              deviceId={remoteDeviceId}
+              remoteBotId={remoteBotId}
+              deviceName={remoteMeta.deviceName}
+              online={remoteMeta.online}
+              controlOff={remoteMeta.controlOff}
+              disabled={busy}
+              onSettingsChanged={(entry) => setBotSettingsMap(current => ({ ...current, [settingsMapKey(remoteDeviceId, remoteBotId)]: entry }))}
+            />
+          : <ChatBotAccessField groupId={group.id} member={member} disabled={busy} />}
       <SettingsSection caption={t(key('removeOwnScope'))}><SettingsCard>
         <SettingsRow danger title={t(key('removeOwn'))} disabled={busy} onClick={() => void removeMember(member)} />
       </SettingsCard></SettingsSection>
-      {localProfile && <SettingsSection caption={t(key('capabilityScope'), { name: member.name })}>
+      {(localProfile || remoteDeviceId) && <SettingsSection caption={t(key('capabilityScope'), { name: member.name })}>
         <SettingsCard>
-          <SettingsRow title={t(key('capabilitiesRow'), { name: member.name })} onClick={() => openCapabilities(member)}
+          <SettingsRow title={t(key('capabilitiesRow'), { name: member.name })} onClick={() => openCapabilities(member, localProfile ? null : remoteDeviceId, remoteBotId)}
             trailing={<ArrowUpRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />} />
         </SettingsCard>
       </SettingsSection>}
@@ -593,7 +818,12 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
             {!dissolved && !group.archived && ownBots.length > 0 && <SettingsSection title={t(key('myTeammates'))} caption={t(key('myTeammatesCaption'))}>
               <SettingsCard>
                 {ownBots.map(member => {
-                  const localEntry = profileForMember(member) && botSettingsMap[member.botId];
+                  const localEntry = profileForMember(member)
+                    ? botSettingsMap[settingsMapKey(null, member.botId)]
+                    : (() => {
+                        const remoteDeviceId = remoteDeviceIdForMember(member);
+                        return remoteDeviceId ? botSettingsMap[settingsMapKey(remoteDeviceId, remoteBotIdForMember(member))] : undefined;
+                      })();
                   const guestAccess = member.guestAccess ?? 'chat';
                   const statusValue = localEntry?.runtime.guestPaused && guestAccess !== 'none'
                     ? t(key('botControls.statusPaused'))
@@ -625,6 +855,12 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
             {manager && <SettingsCard>
               <SettingsRow media lead={<SettingsRowIcon><SlidersHorizontal size={16} aria-hidden /></SettingsRowIcon>} title={t(key('manage'))}
                 hint={t(key('manageHintAdmin'))} chevron onClick={() => go('manage')} />
+              {group.supportsJoinControl && <SettingsRow media data-testid="chat-group-join-requests-entry"
+                lead={<SettingsRowIcon><UserCheck size={16} aria-hidden /></SettingsRowIcon>}
+                title={t(key('joinRequestsTitle'))}
+                hint={t(key('joinRequestsHint'))}
+                value={(group.pendingJoinRequestCount ?? 0) > 0 ? String(group.pendingJoinRequestCount) : undefined}
+                chevron onClick={() => go('joinRequests')} />}
             </SettingsCard>}
             {!dissolved && (canLeave || mustTransferToLeave || mustDissolveToLeave || owner) && (
               <SettingsSection caption={owner && group.supportsDissolve !== true ? t('bots.groupChat.lifecycle.unavailable') : undefined}>
@@ -793,18 +1029,12 @@ function About({ topic, description, canEdit, onEdit }: { topic: string; descrip
     if (!element || expanded) return;
     setOverflows(element.scrollHeight > element.clientHeight + 1);
   }, [description, expanded]);
-  if (!topic && !description) {
-    if (!canEdit) return null;
-    return <SettingsSection title={t(key('about'))}>
-      <SettingsCard className="flex items-center gap-3 px-4 py-3.5">
-        <p className="min-w-0 flex-1 text-13 leading-[1.54] text-[var(--text-secondary)] [text-wrap:pretty]">{t(key('aboutEmpty'))}</p>
-        <Button variant="secondary" size="sm" onClick={onEdit}>{t(key('add'))}</Button>
-      </SettingsCard>
-    </SettingsSection>;
-  }
+  const empty = !topic && !description;
+  if (empty && !canEdit) return null;
   return <SettingsSection title={t(key('about'))} action={canEdit
     ? <Button variant="secondary" tone="quiet" size="xs" compact className="-mr-2" onClick={onEdit}>{t(key('edit'))}</Button> : undefined}>
     <SettingsCard className="px-4 py-3.5">
+      {empty && <p className="text-13 leading-[1.54] text-[var(--text-secondary)] [text-wrap:pretty]">{t(key('aboutEmpty'))}</p>}
       {topic && <p className="text-14 font-medium leading-[1.43] text-[var(--text-primary)] [overflow-wrap:anywhere]">{topic}</p>}
       {description && <p ref={text} className={cn('whitespace-pre-wrap text-13 leading-[1.54] text-[var(--text-secondary)] [overflow-wrap:anywhere]', topic && 'mt-1', !expanded && 'line-clamp-4')}>{description}</p>}
       {description && (overflows || expanded) && <button type="button" onClick={() => setExpanded(value => !value)}

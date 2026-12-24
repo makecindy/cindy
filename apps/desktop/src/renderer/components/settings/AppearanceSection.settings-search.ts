@@ -53,6 +53,15 @@ export const appearanceSettings = defineSettings({
     sectionKey: 'settings.tabs.appearance',
     aliases: ['general.appearance', 'settings-search-target-general-appearance'],
   },
+  userBubble: {
+    id: 'appearance.userBubble',
+    tab: 'appearance',
+    targetId: 'settings-search-target-appearance-user-bubble',
+    titleKey: 'settings.appearance.userBubble.title',
+    sectionKey: 'settings.tabs.appearance',
+    descriptionKey: 'settings.appearance.userBubble.hint',
+    aliases: ['chat bubble', 'message color', '聊天气泡', '消息颜色'],
+  },
   fonts: {
     id: 'appearance.fonts',
     tab: 'appearance',
@@ -66,6 +75,16 @@ export const appearanceSettings = defineSettings({
     targetId: 'settings-search-target-appearance-sidebar',
     titleKey: 'settings.appearance.sidebarAndPanels',
     sectionKey: 'settings.appearance.sidebarAndPanels',
+  },
+  liveView: {
+    id: 'appearance.liveView',
+    tab: 'appearance',
+    targetId: 'settings-search-target-appearance-live-view',
+    fallbackTargetId: 'settings-search-target-appearance-sidebar',
+    titleKey: 'settings.appearance.liveView.label',
+    descriptionKey: 'settings.appearance.liveView.hint',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    aliases: ['Cindy Live', 'OBS'],
   },
   chatLayout: {
     id: 'appearance.chatLayout',
@@ -86,6 +105,17 @@ export const appearanceSettings = defineSettings({
     titleKey: 'settings.appearance.chatLayout.width',
     descriptionKey: 'settings.appearance.chatLayout.hint',
     sectionKey: 'settings.appearance.sidebarAndPanels',
+  },
+  selectionMenuPlacement: {
+    id: 'appearance.selectionMenuPlacement',
+    tab: 'appearance',
+    targetId: 'settings-selection-menu-placement',
+    titleKey: 'settings.appearance.selectionMenuPlacement.label',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    options: [
+      { value: 'auto', labelKey: 'settings.appearance.selectionMenuPlacement.auto' },
+      { value: 'below', labelKey: 'settings.appearance.selectionMenuPlacement.below' },
+    ],
   },
   playlist: {
     id: 'appearance.playlist',
@@ -167,15 +197,6 @@ export const appearanceSettings = defineSettings({
       { value: 'dark', labelKey: 'settings.appearance.theme.dark' },
       { value: 'system', labelKey: 'settings.appearance.theme.system' },
     ],
-  },
-  limitedAppearance: {
-    id: 'settings.appearance.limitedAppearance.label',
-    fallbackTargetId: 'settings-search-target-appearance-theme',
-    tab: 'appearance',
-    targetId: 'settings-search-settings-appearance-limitedAppearance-label',
-    titleKey: 'settings.appearance.limitedAppearance.label',
-    aliases: ['界面特效', '特效', '限定外观', '节日外观', '圣诞', '白雪', '下雪', '猫咪', '小猫', 'effects', 'snow', 'holiday', 'cat'],
-    sectionKey: 'settings.appearance.themeLabel',
   },
   appIcon: {
     id: 'settings.appearance.appIcon.label',

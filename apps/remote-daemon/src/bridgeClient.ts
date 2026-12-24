@@ -55,6 +55,7 @@ export interface RemoteDaemonBridgeClientOptions {
     channel: string;
     payload: unknown;
     ownerStamp?: PushOwnerStamp;
+    id?: string;
   }) => void;
   onRemoteLinkClose?: (event: { srcDeviceId: string; reason?: LinkClosePayload['reason'] }) => void;
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
@@ -155,12 +156,20 @@ export class RemoteDaemonBridgeClient {
     this.options = options;
   }
 
+  get supportsOutboundPreSendCheck(): boolean {
+    return this.daemonSupportsOutboundPreSendCheck;
+  }
+
   get isConnected(): boolean {
     return this.connected && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
   get connectedDaemonVersion(): string | null {
     return this.daemonVersion;
+  }
+
+  get matchesDesktopVersion(): boolean {
+    return this.daemonVersion === this.options.appVersion;
   }
 
   get currentRemoteDesktop(): ActiveRemoteDesktopSummary | null {
@@ -329,6 +338,7 @@ export class RemoteDaemonBridgeClient {
             channel: msg.channel,
             payload: msg.payload,
             ...(msg.ownerStamp ? { ownerStamp: msg.ownerStamp } : {}),
+            ...(typeof msg.id === 'string' && msg.id ? { id: msg.id } : {}),
           });
           return;
         }
@@ -750,7 +760,7 @@ export class RemoteDaemonBridgeClient {
     return this.isConnected && Boolean(this.desktopSession);
   }
 
-  private permissionProbe?: { time: number; result: Promise<{ capture: boolean; control: boolean }> };
+  private permissionProbe?: { time: number; result: Promise<{ capture: boolean; control: boolean; macSupervisor?: boolean }> };
 
   async desktopPermissions() {
     if (!this.endpoint || !this.isDesktopStandby) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
@@ -759,12 +769,28 @@ export class RemoteDaemonBridgeClient {
         headers: this.authHeaders(), redirect: 'error', signal: AbortSignal.timeout(6000),
       }).then(async res => {
         if (!res.ok) throw new Error('REMOTE_DAEMON_PERMISSION_CHECK_FAILED');
-        const body = await res.json() as { capture: boolean; control: boolean };
-        return { capture: body.capture === true, control: body.control === true };
+        const body = await res.json() as { capture: boolean; control: boolean; macSupervisor?: boolean };
+        return { capture: body.capture === true, control: body.control === true,
+          ...(body.macSupervisor === true ? { macSupervisor: true } : {}) };
       });
       this.permissionProbe = { time: Date.now(), result };
     }
     return this.permissionProbe.result;
+  }
+
+  async prepareMacStandby(supervisorPid: number): Promise<boolean> {
+    const endpoint = this.endpoint;
+    const session = this.desktopSession;
+    if (!endpoint || !session || !this.isDesktopStandby || this.activeRemoteDesktop) return false;
+    const response = await fetch(endpoint.url + '/api/remote-desktop/prepare-mac-standby', {
+      method: 'POST',
+      headers: { ...this.authHeaders(), 'content-type': 'application/json' },
+      body: JSON.stringify({ session, supervisorPid }),
+      redirect: 'error', signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) return false;
+    const body = await response.json() as { ready?: unknown };
+    return body.ready === true && this.endpoint === endpoint && session === this.desktopSession && this.isDesktopStandby;
   }
 
   async requestDesktop(peer: string, request: unknown): Promise<unknown> {

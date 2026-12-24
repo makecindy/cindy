@@ -18,6 +18,7 @@ import {
   type StructuredDiagnosticSendResult,
   type StructuredDiagnosticsStatus,
 } from '@cindy/maker-shared/diagnostic-events';
+import { safeCrashId } from './androidCrashEvidence';
 import {
   readAutoDiagnosticsPreference,
   resolveMobileAutoDiagnosticsDefault,
@@ -25,11 +26,19 @@ import {
   type AutoDiagnosticsPreferenceStorage,
   type MobileAutoDiagnosticsChannel,
 } from './autoDiagnosticsSettingsStore';
-import { buildJsStallDiagnostic } from './structuredDiagnosticEvents';
+import {
+  buildJsStallDiagnostic,
+  buildLaunchJsCrashDiagnostic,
+  buildNativeCrashDiagnostic,
+  resetMobileHealthThrottle,
+} from './structuredDiagnosticEvents';
+import type { StoredCrashDiagnosticsSnapshot } from './nativeCrashDiagnostics';
+import type { JsStallContext } from './runtimePressure';
 
 export const STRUCTURED_DIAGNOSTIC_FETCH_TIMEOUT_MS = 20_000;
 const MAX_REMEMBERED_UPLOAD_CODES = 8;
 const MAX_SNAPSHOT_FLUSH_ATTEMPTS = 4;
+const MAX_KNOWN_AUTO_REPORTED_KEYS = 128;
 
 export interface DiagnosticFetchResponse {
   status: number;
@@ -56,6 +65,7 @@ export interface SlsDiagnosticTransportDeps {
   fetch: DiagnosticFetch;
   randomBytes(size: number): Uint8Array;
   scheduleTimer(callback: () => void, delayMs: number): DiagnosticTimerCancel;
+  now?(): number;
   onUploaded?(batchId: string, uploadCode: string): void;
   inFlight?: Set<AbortController>;
 }
@@ -66,7 +76,17 @@ export function createSlsDiagnosticTransport(
   return async (batch) => {
     const uploadCode = generateDiagnosticUploadCode(deps.randomBytes, deps.target.region);
     if (!uploadCode) return { ok: false, error: 'upload-code' };
-    const encoded = encodeDiagnosticBatchForSls(batch, {
+    const reportMs = deps.now?.() ?? Date.now();
+    const events = batch.events.map(event => {
+      if (!event.code?.startsWith('NATIVE_')) return event;
+      const { route: _reportingRoute, ...exit } = event;
+      const { reportMs: _previousAttempt, repeatCount, sizeBucket, source, ...evidence } = exit.meta ?? {};
+      return sanitizeStructuredDiagnosticEvent({
+        ...exit,
+        meta: { reportMs, repeatCount, ...evidence, sizeBucket, source },
+      }) ?? exit;
+    });
+    const encoded = encodeDiagnosticBatchForSls({ ...batch, events }, {
       target: deps.target,
       uploadCode,
       region: deps.target.region,
@@ -159,7 +179,9 @@ export interface MobileStructuredDiagnosticsDeps {
   readUploadPermission(): Promise<DiagnosticUploadPermission>;
   getLocale(): string | null;
   readSnapshotCounters(): Record<string, StructuredDiagnosticMetaValue>;
-  startStallMonitor(report: (stalledMs: number) => void): () => void;
+  startStallMonitor(report: (stalledMs: number, context?: JsStallContext) => void): () => void;
+  readStoredCrashes?: () => Promise<StoredCrashDiagnosticsSnapshot>;
+  acknowledgeStoredCrashes?: (ids: { nativeIds?: string[]; jsIds?: string[] }) => Promise<void>;
 }
 
 function mapFlushResult(
@@ -224,8 +246,67 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   let defaultKnown = false;
   const inFlight = new Set<AbortController>();
   let starting: Promise<void> | null = null;
+  let crashEpoch = 0;
+  let crashAckEpoch = 0;
+  let crashAckSeq = 0;
+  let crashSyncInFlight: Promise<void> | null = null;
   let oneShotInFlight = false;
+  const pendingCrashAckByEventKey = new Map<string, { kind: 'native' | 'js'; id: string }>();
+  const knownAutoReportedKeys = new Map<string, number>();
+  const ackInFlightKeys = new Set<string>();
   let state: AutoDiagnosticsState = snapshotState();
+
+  function rememberAutoReportedKey(key: string, seq: number): void {
+    knownAutoReportedKeys.delete(key);
+    knownAutoReportedKeys.set(key, seq);
+    while (knownAutoReportedKeys.size > MAX_KNOWN_AUTO_REPORTED_KEYS) {
+      const oldest = knownAutoReportedKeys.keys().next().value;
+      if (oldest === undefined) break;
+      knownAutoReportedKeys.delete(oldest);
+    }
+  }
+
+  function crashEventKey({ code, ts, meta }: StructuredDiagnosticEventInput): string {
+    const id = (meta as { code?: unknown } | undefined)?.code;
+    if (typeof code === 'string' && code.startsWith('NATIVE_') && typeof id === 'string') return id;
+    return `${typeof code === 'string' ? code : ''}:${typeof ts === 'number' ? ts : ''}`;
+  }
+
+  function resetInSessionCrashTracking(clearKnown = false): void {
+    pendingCrashAckByEventKey.clear();
+    if (clearKnown) {
+      knownAutoReportedKeys.clear();
+      ackInFlightKeys.clear();
+    }
+  }
+
+  function invalidateCrashAcks(): void {
+    crashAckEpoch++;
+    resetInSessionCrashTracking(true);
+  }
+
+  async function acknowledgeCrashIds(
+    ackEpoch: number,
+    nativeIds: readonly string[],
+    jsIds: readonly string[],
+    keys: readonly string[],
+  ): Promise<void> {
+    if ((nativeIds.length === 0 && jsIds.length === 0) || !deps.acknowledgeStoredCrashes) return;
+    if (disposed || ackEpoch !== crashAckEpoch) return;
+    for (const key of keys) ackInFlightKeys.add(key);
+    try {
+      await deps.acknowledgeStoredCrashes({ nativeIds: [...nativeIds], jsIds: [...jsIds] });
+      if (!disposed && ackEpoch === crashAckEpoch) {
+        const completedSeq = ++crashAckSeq;
+        for (const key of keys) rememberAutoReportedKey(key, completedSeq);
+      }
+    } catch {
+    } finally {
+      if (ackEpoch === crashAckEpoch) {
+        for (const key of keys) ackInFlightKeys.delete(key);
+      }
+    }
+  }
 
   const rememberUploadCode = (batchId: string, uploadCode: string) => {
     uploadCodes.set(batchId, uploadCode);
@@ -236,7 +317,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     }
   };
 
-  const sendBatch = target
+  const baseSendBatch = target
     ? createSlsDiagnosticTransport({
       target,
       platform: deps.platform,
@@ -246,8 +327,50 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       randomBytes: deps.randomBytes,
       scheduleTimer: deps.scheduleTimer,
       onUploaded: rememberUploadCode,
+      now: deps.now,
       inFlight,
     })
+    : null;
+
+  const sendBatch = baseSendBatch
+    ? async (batch: StructuredDiagnosticBatch): Promise<StructuredDiagnosticSendResult> => {
+      const ackEpoch = crashAckEpoch;
+      const result = await baseSendBatch(batch);
+      if (result.ok && ackEpoch === crashAckEpoch && !disposed) {
+        const nativeIds = new Set<string>();
+        const jsIds = new Set<string>();
+        const ackedKeys = new Set<string>();
+        for (const event of batch.events) {
+          const key = crashEventKey(event);
+          const tracked = pendingCrashAckByEventKey.get(key);
+          if (tracked) {
+            pendingCrashAckByEventKey.delete(key);
+            rememberAutoReportedKey(key, 0);
+            if (!ackInFlightKeys.has(key)) {
+              if (tracked.kind === 'native') nativeIds.add(tracked.id);
+              else jsIds.add(tracked.id);
+              ackedKeys.add(key);
+            }
+            continue;
+          }
+          if (typeof event.code === 'string' && event.code.startsWith('NATIVE_')) {
+            const nativeId = safeCrashId((event.meta as { code?: unknown } | undefined)?.code);
+            const prevSeq = nativeId ? knownAutoReportedKeys.get(nativeId) : undefined;
+            if (nativeId && (prevSeq === undefined || prevSeq === 0)) {
+              rememberAutoReportedKey(nativeId, 0);
+              if (!ackInFlightKeys.has(nativeId)) {
+                nativeIds.add(nativeId);
+                ackedKeys.add(nativeId);
+              }
+            }
+          } else if (typeof event.code === 'string' && event.code.startsWith('JS_LAUNCH_')) {
+            if (!knownAutoReportedKeys.has(key)) rememberAutoReportedKey(key, 0);
+          }
+        }
+        await acknowledgeCrashIds(ackEpoch, [...nativeIds], [...jsIds], [...ackedKeys]);
+      }
+      return result;
+    }
     : null;
 
   function preferenceKnown(): boolean {
@@ -325,7 +448,11 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       getRoute: deps.getRoute,
       getLocale: deps.getLocale,
       getPlatformMeta: platformMeta,
-      canUpload: deps.readUploadPermission,
+      canUpload: async () => {
+        const epoch = crashEpoch;
+        const permission = await deps.readUploadPermission();
+        return epoch === crashEpoch ? permission : 'unknown';
+      },
       now: deps.now,
       randomId: deps.randomId,
       scheduleTimer: deps.scheduleTimer,
@@ -334,6 +461,9 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     reporter = created;
     unsubscribeReporter = created.subscribeStatus((status) => {
       reporterStatus = status;
+      if (status.pendingCount === 0 && !status.uploading && pendingCrashAckByEventKey.size > 0) {
+        resetInSessionCrashTracking();
+      }
       emit();
     });
     void created.start().catch(() => undefined);
@@ -343,8 +473,9 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   function syncStallMonitor(enabled: boolean): void {
     if (enabled && !stopStallMonitor && !disposed) {
       try {
-        stopStallMonitor = deps.startStallMonitor((stalledMs) => {
+        stopStallMonitor = deps.startStallMonitor((stalledMs, context) => {
           reporter?.record(buildJsStallDiagnostic(stalledMs, {
+            ...context,
             route: deps.getRoute(),
             foregroundElapsedMs: activeSinceAt === null ? undefined : Math.max(0, deps.now() - activeSinceAt),
           }));
@@ -362,13 +493,115 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     }
   }
 
+  async function safeReadStoredCrashes(): Promise<StoredCrashDiagnosticsSnapshot> {
+    if (!deps.readStoredCrashes) return { nativeCrashes: [], launchJsCrashes: [] };
+    try {
+      const result = await deps.readStoredCrashes();
+      return {
+        nativeCrashes: Array.isArray(result?.nativeCrashes) ? result.nativeCrashes : [],
+        launchJsCrashes: Array.isArray(result?.launchJsCrashes) ? result.launchJsCrashes : [],
+      };
+    } catch {
+      return { nativeCrashes: [], launchJsCrashes: [] };
+    }
+  }
+
+  function invalidateCrashReads(): void {
+    crashEpoch++;
+    crashSyncInFlight = null;
+  }
+
+  async function canCollectCrashes(epoch: number): Promise<boolean> {
+    try {
+      return await deps.readUploadPermission() === 'allowed' && epoch === crashEpoch && !disposed;
+    } catch {
+      return false;
+    }
+  }
+
+  function syncUnreportedCrashes(): Promise<void> {
+    if (disposed || !ready || !effectiveEnabled() || !reporter || !deps.readStoredCrashes) {
+      return Promise.resolve();
+    }
+    if (crashSyncInFlight) return crashSyncInFlight;
+    const epoch = crashEpoch;
+    const ackEpoch = crashAckEpoch;
+    const readStartSeq = crashAckSeq;
+    const current = reporter;
+    const task = (async () => {
+      if (!await canCollectCrashes(epoch)) return;
+      const [stored] = await Promise.all([safeReadStoredCrashes(), current.start()]);
+      if (!await canCollectCrashes(epoch)) return;
+      if (disposed || !ready || !effectiveEnabled() || !reporter || ackEpoch !== crashAckEpoch) return;
+      const now = deps.now();
+      const queuedKeys = new Set(
+        reporter.peekQueue().map((entry) => crashEventKey(entry.event)),
+      );
+      const backfillNativeIds = new Set<string>();
+      const backfillJsIds = new Set<string>();
+      const backfillKeys = new Set<string>();
+      for (const record of stored.nativeCrashes) {
+        const input = buildNativeCrashDiagnostic(record, now);
+        const key = crashEventKey(input);
+        if (record.autoReported) {
+          rememberAutoReportedKey(key, -1);
+          continue;
+        }
+        const knownSeq = knownAutoReportedKeys.get(key);
+        if (knownSeq !== undefined) {
+          if (!ackInFlightKeys.has(key) && (knownSeq <= 0 || readStartSeq >= knownSeq)) {
+            backfillNativeIds.add(record.id);
+            backfillKeys.add(key);
+          }
+          continue;
+        }
+        if (queuedKeys.has(key) || reporter.record(input)) {
+          pendingCrashAckByEventKey.set(key, { kind: 'native', id: record.id });
+          queuedKeys.add(key);
+        }
+      }
+      for (const record of stored.launchJsCrashes) {
+        const input = buildLaunchJsCrashDiagnostic(record, now);
+        const key = crashEventKey(input);
+        if (record.autoReported) {
+          rememberAutoReportedKey(key, -1);
+          continue;
+        }
+        const knownSeq = knownAutoReportedKeys.get(key);
+        if (knownSeq !== undefined) {
+          if (!ackInFlightKeys.has(key) && (knownSeq <= 0 || readStartSeq >= knownSeq)) {
+            backfillJsIds.add(record.id);
+            backfillKeys.add(key);
+          }
+          continue;
+        }
+        if (queuedKeys.has(key) || reporter.record(input)) {
+          pendingCrashAckByEventKey.set(key, { kind: 'js', id: record.id });
+          queuedKeys.add(key);
+        }
+      }
+      await acknowledgeCrashIds(ackEpoch, [...backfillNativeIds], [...backfillJsIds], [...backfillKeys]);
+    })();
+    const tracked: Promise<void> = task.finally(() => {
+      if (crashSyncInFlight === tracked) crashSyncInFlight = null;
+    });
+    crashSyncInFlight = tracked;
+    return tracked;
+  }
+
   function applyEffective(): void {
     if (!ready || disposed) return;
     const enabled = effectiveEnabled();
     const current = ensureReporter();
+    if (!enabled) {
+      invalidateCrashReads();
+      invalidateCrashAcks();
+      resetMobileHealthThrottle();
+    }
     if (current && !enabled) abortInFlight();
     current?.setEnabled(enabled);
     syncStallMonitor(enabled && current !== null);
+    if (enabled && current !== null) void syncUnreportedCrashes();
     emit();
   }
 
@@ -388,8 +621,9 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   }
 
   async function uploadOneShot(): Promise<DiagnosticActionResult> {
-    if (!target || !sendBatch) return { kind: 'unconfigured' };
+    if (!target || !baseSendBatch) return { kind: 'unconfigured' };
     if (oneShotInFlight) return { kind: 'busy' };
+    const epoch = crashEpoch;
     oneShotInFlight = true;
     try {
       let permission: DiagnosticUploadPermission;
@@ -402,15 +636,28 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       if (permission !== 'allowed') return { kind: 'consent-unknown' };
       if (!online) return { kind: 'offline' };
       const now = deps.now();
+      const stored = await safeReadStoredCrashes();
+      if (disposed || epoch !== crashEpoch) return { kind: 'failed' };
+      const crashEvents = [
+        ...stored.nativeCrashes.map((record) => buildNativeCrashDiagnostic(record, now)),
+        ...stored.launchJsCrashes.map((record) => buildLaunchJsCrashDiagnostic(record, now)),
+      ]
+        .map((input) => sanitizeStructuredDiagnosticEvent(input, { fallbackTs: now }))
+        .filter((item): item is NonNullable<typeof item> => item !== null);
       const event = sanitizeStructuredDiagnosticEvent({
         ts: now,
         level: 'info',
         category: 'manual-snapshot',
         code: 'MANUAL_SNAPSHOT',
         message: 'manual snapshot',
-        meta: { ...snapshotCounters(), kind: 'manual' },
+        meta: {
+          ...snapshotCounters(),
+          kind: 'manual',
+          ...(crashEvents.length > 0 ? { crashCount: crashEvents.length } : {}),
+        },
       });
       if (!event) return { kind: 'failed' };
+      const events = [...crashEvents, event];
       const batchId = String(deps.randomId()).slice(0, 64);
       const batch: StructuredDiagnosticBatch = {
         batchId,
@@ -418,12 +665,16 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
         buildVersion,
         clientSessionId: String(deps.randomId()).slice(0, 64),
         accountScope: ANONYMOUS_DIAGNOSTIC_SCOPE,
-        entryIds: [String(deps.randomId())],
-        events: [event],
-        byteLength: utf8ByteLength(JSON.stringify([event])),
+        entryIds: events.map(() => String(deps.randomId())),
+        events,
+        byteLength: utf8ByteLength(JSON.stringify(events)),
         context: { locale: deps.getLocale(), platform: null },
       };
-      const result = await sendBatch(batch);
+      const confirmed = await deps.readUploadPermission().catch(() => 'unknown');
+      if (confirmed === 'denied') return { kind: 'consent-required' };
+      if (confirmed !== 'allowed') return { kind: 'consent-unknown' };
+      if (disposed || epoch !== crashEpoch) return { kind: 'failed' };
+      const result = await baseSendBatch(batch);
       if (!result.ok) return { kind: 'failed' };
       return { kind: 'uploaded', uploadCode: uploadCodes.get(batchId) ?? null };
     } finally {
@@ -435,7 +686,42 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     return current.peekQueue().some((entry) => entry.event.category === 'manual-snapshot');
   }
 
-  async function sendSnapshotThroughQueue(current: StructuredDiagnosticsReporter): Promise<DiagnosticActionResult> {
+  async function sendSnapshotThroughQueue(
+    current: StructuredDiagnosticsReporter,
+    includeStoredCrashes: boolean,
+  ): Promise<DiagnosticActionResult> {
+    const epoch = crashEpoch;
+    await syncUnreportedCrashes();
+    if (disposed || epoch !== crashEpoch || !effectiveEnabled()) return { kind: 'disabled' };
+    if (includeStoredCrashes && await canCollectCrashes(epoch)) {
+      const stored = await safeReadStoredCrashes();
+      if (!await canCollectCrashes(epoch)) return { kind: 'consent-unknown' };
+      if (disposed || !effectiveEnabled()) return { kind: 'disabled' };
+      const now = deps.now();
+      const queuedKeys = new Set(
+        current.peekQueue().map((entry) => crashEventKey(entry.event)),
+      );
+      const inputs = [
+        ...stored.nativeCrashes.map((record) => {
+          const input = buildNativeCrashDiagnostic(record, now);
+          if (record.autoReported) rememberAutoReportedKey(crashEventKey(input), -1);
+          return input;
+        }),
+        ...stored.launchJsCrashes.map((record) => {
+          const input = buildLaunchJsCrashDiagnostic(record, now);
+          if (record.autoReported) rememberAutoReportedKey(crashEventKey(input), -1);
+          return input;
+        }),
+      ];
+      for (const input of inputs) {
+        const key = crashEventKey(input);
+        if (!queuedKeys.has(key)) {
+          current.record(input);
+          queuedKeys.add(key);
+        }
+      }
+    }
+    if (disposed || epoch !== crashEpoch || !effectiveEnabled()) return { kind: 'disabled' };
     if (!current.recordManualSnapshot({ ...snapshotCounters(), kind: 'auto' })) return { kind: 'failed' };
     let mapped: DiagnosticActionResult = { kind: 'failed' };
     for (let attempt = 0; attempt < MAX_SNAPSHOT_FLUSH_ATTEMPTS; attempt += 1) {
@@ -503,16 +789,36 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       }
     },
 
+    refreshCrashPermission(consent: boolean): void {
+      invalidateCrashReads();
+      if (!consent) {
+        invalidateCrashAcks();
+        abortInFlight();
+        return;
+      }
+      void syncUnreportedCrashes();
+    },
+
     setAuthScope(next: AutoDiagnosticsAuthScope): void {
       const previous = authScope;
       authScope = next;
       if (previous === next) return;
+      resetMobileHealthThrottle();
+      if (previous !== undefined && stopStallMonitor) {
+        syncStallMonitor(false);
+        syncStallMonitor(effectiveEnabled());
+      }
+      if (previous !== undefined) invalidateCrashReads();
       if (typeof previous === 'string') {
+        invalidateCrashAcks();
         abortInFlight();
         reporter?.clearOnSignOut();
         return;
       }
-      if (next !== undefined) reporter?.notifyAuthScopeChanged();
+      if (next !== undefined) {
+        reporter?.notifyAuthScopeChanged();
+        if (ready && effectiveEnabled()) void syncUnreportedCrashes();
+      }
     },
 
     setOnline(next: boolean): void {
@@ -535,19 +841,20 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       if (!target) return { kind: 'unconfigured' };
       const current = reporter;
       if (!ready || !current || !effectiveEnabled()) return { kind: 'disabled' };
-      return sendSnapshotThroughQueue(current);
+      return sendSnapshotThroughQueue(current, false);
     },
 
     async uploadRecord(): Promise<DiagnosticActionResult> {
       if (!target) return { kind: 'unconfigured' };
       const current = reporter;
-      if (ready && current && effectiveEnabled()) return sendSnapshotThroughQueue(current);
+      if (ready && current && effectiveEnabled()) return sendSnapshotThroughQueue(current, true);
       return uploadOneShot();
     },
 
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      invalidateCrashAcks();
       abortInFlight();
       syncStallMonitor(false);
       unsubscribeReporter?.();

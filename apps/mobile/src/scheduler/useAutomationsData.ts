@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   DELETE_PREVIEW_RUN_LIMIT,
@@ -29,16 +30,66 @@ import {
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
-import { formatRemoteError } from '@/device-link/remoteStatus';
+import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+} from '@/device-link/selfHostedRelayRouting';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
+import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
+import {
+  buildAgentCapabilitiesCacheKey,
+  commitAgentCapabilities,
+  getAgentCapabilitiesGeneration,
+  getCachedAgentCapabilities,
+  isAgentCapabilitiesFresh,
+} from '@/session/agentCapabilitiesCache';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import {
+  applyScheduleDesktopNotificationCapability,
   applyTimingPatchToSchedule,
   automationItemKey,
   type AutomationHostTarget,
   type HostedAutomationItem,
 } from './automationsModel';
+import {
+  activateAutomationsCacheScope,
+  clearAutomationsCacheAccount,
+  clearAutomationsMemoryCache,
+  clearPersistedAutomationsCache,
+  deleteDetailRunsCacheKey,
+  flushAutomationsCache,
+  getAutomationsCacheVersion,
+  installAutomationsCacheStorage,
+  readAutomationsMemoryCache,
+  readDetailRunsCache,
+  subscribeAutomationsCache,
+  syncAutomationsMemoryCache,
+  writeDetailRunsCache,
+  type AutomationDetailState,
+  type AutomationRunsState,
+  type AutomationsCacheStoragePort,
+  type AutomationsDetailAndRunsCache,
+  type AutomationsMemoryCache,
+  type DeviceAutomationsState,
+} from './automationsCacheStore';
 import { remoteScheduleEventStore, type RemoteScheduleTimingPatch } from './remoteScheduleEvents';
+
+export {
+  activateAutomationsCacheScope,
+  clearAutomationsCacheAccount,
+  clearAutomationsMemoryCache,
+  clearPersistedAutomationsCache,
+  deleteDetailRunsCacheKey,
+  flushAutomationsCache,
+  installAutomationsCacheStorage,
+  type AutomationDetailState,
+  type AutomationRunsState,
+  type AutomationsCacheStoragePort,
+  type DeviceAutomationsState,
+};
 
 export const INITIAL_RUNS_LIMIT = 15;
 export const RUNS_PAGE_STEP = 25;
@@ -50,28 +101,6 @@ const MAX_CACHED_RUN_HISTORIES = 16;
 const EVENT_LIST_REFRESH_DEBOUNCE_MS = 1_200;
 
 export const REFRESH_SPINNER_MAX_MS = 2_000;
-
-export interface DeviceAutomationsState {
-  schedules: RemoteSchedule[];
-  loading: boolean;
-  loadedOnce: boolean;
-  error: string | null;
-}
-
-export interface AutomationDetailState {
-  schedule: RemoteSchedule | null;
-  loading: boolean;
-  error: string | null;
-}
-
-export interface AutomationRunsState {
-  runs: RemoteScheduleRun[];
-  loading: boolean;
-  loadingMore: boolean;
-  error: string | null;
-  limit: number;
-  hasMore: boolean;
-}
 
 export interface AutomationDeletePreviewResult {
   target: ScheduleDeleteTarget;
@@ -88,32 +117,6 @@ interface CachedDeviceItemsEntry {
   schedules: RemoteSchedule[];
   timings: ReadonlyMap<string, RemoteScheduleTimingPatch>;
   items: HostedAutomationItem[];
-}
-
-interface AutomationsMemoryCache {
-  ownerAccountKey: string;
-  ownerGeneration: number;
-  targets: AutomationHostTarget[];
-  byDevice: Record<string, DeviceAutomationsState>;
-}
-
-let automationsMemoryCache: AutomationsMemoryCache | null = null;
-
-export function clearAutomationsMemoryCache(): void {
-  automationsMemoryCache = null;
-}
-
-function readAutomationsMemoryCache(
-  owner: MobileAuthOwnerGeneration,
-): AutomationsMemoryCache | null {
-  if (
-    !automationsMemoryCache ||
-    automationsMemoryCache.ownerAccountKey !== owner.accountKey ||
-    automationsMemoryCache.ownerGeneration !== owner.generation
-  ) {
-    return null;
-  }
-  return automationsMemoryCache;
 }
 
 function snapshotByDeviceForCache(
@@ -197,14 +200,25 @@ export function useAutomationsData(focused: boolean) {
     presenceVersion,
     connectionEpoch,
   } = useDeviceLink();
+  const cacheVersion = useSyncExternalStore(
+    subscribeAutomationsCache,
+    getAutomationsCacheVersion,
+    getAutomationsCacheVersion,
+  );
   const devicesState = useDeviceManagement(auth.apiFetch, focused);
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
   const initialOwnerRef = useRef<MobileAuthOwnerGeneration | null>(null);
   if (initialOwnerRef.current === null) {
     initialOwnerRef.current = getMobileAuthOwner();
   }
   const initialCacheRef = useRef<AutomationsMemoryCache | null | undefined>(undefined);
   if (initialCacheRef.current === undefined) {
-    initialCacheRef.current = readAutomationsMemoryCache(initialOwnerRef.current);
+    initialCacheRef.current = readAutomationsMemoryCache(initialOwnerRef.current, relayKey, relayGeneration);
+  }
+  const initialDetailRunsRef = useRef<AutomationsDetailAndRunsCache | null | undefined>(undefined);
+  if (initialDetailRunsRef.current === undefined) {
+    initialDetailRunsRef.current = readDetailRunsCache(initialOwnerRef.current, relayKey, relayGeneration);
   }
   const cachedTargetsRef = useRef<AutomationHostTarget[]>(
     initialCacheRef.current?.targets ?? [],
@@ -265,12 +279,18 @@ export function useAutomationsData(focused: boolean) {
   const [byDevice, setByDevice] = useState<Record<string, DeviceAutomationsState>>(() =>
     initialCacheRef.current ? snapshotByDeviceForCache(initialCacheRef.current.byDevice) : {},
   );
-  const [detailByKey, setDetailByKey] = useState<Record<string, AutomationDetailState>>({});
+  const [detailByKey, setDetailByKey] = useState<Record<string, AutomationDetailState>>(() =>
+    initialDetailRunsRef.current ? { ...initialDetailRunsRef.current.details } : {},
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [runsByKey, setRunsByKey] = useState<Record<string, AutomationRunsState>>({});
+  const [runsByKey, setRunsByKey] = useState<Record<string, AutomationRunsState>>(() =>
+    initialDetailRunsRef.current ? { ...initialDetailRunsRef.current.runs } : {},
+  );
 
   const ownerRef = useRef(getMobileAuthOwner());
+  const relayScopeRef = useRef({ relayKey, relayGeneration });
+  relayScopeRef.current = { relayKey, relayGeneration };
   const mountedRef = useRef(true);
   const deviceLoadGenRef = useRef(new Map<string, number>());
   const inFlightDeviceLoadsRef = useRef(new Set<string>());
@@ -322,35 +342,36 @@ export function useAutomationsData(focused: boolean) {
 
   useEffect(() => {
     const owner = ownerRef.current;
-    if (!isMobileAuthOwnerCurrent(owner)) {
-      if (
-        automationsMemoryCache &&
-        (automationsMemoryCache.ownerAccountKey !== owner.accountKey ||
-          automationsMemoryCache.ownerGeneration !== owner.generation)
-      ) {
-        automationsMemoryCache = null;
-      }
-      return;
+    const { relayKey: currentRelayKey, relayGeneration: currentRelayGen } = relayScopeRef.current;
+    const hydrated = readAutomationsMemoryCache(owner, currentRelayKey, currentRelayGen);
+    if (!hydrated) return;
+    if (cachedTargetsRef.current.length === 0 && hydrated.targets.length > 0) {
+      cachedTargetsRef.current = hydrated.targets;
     }
+    setByDevice((prev) => {
+      if (Object.keys(prev).length > 0) return prev;
+      const snap = snapshotByDeviceForCache(hydrated.byDevice);
+      return Object.keys(snap).length > 0 ? snap : prev;
+    });
+  }, [cacheVersion]);
+
+  useEffect(() => {
+    const owner = ownerRef.current;
+    const { relayKey: currentRelayKey, relayGeneration: currentRelayGen } = relayScopeRef.current;
     if ((devicesState.loading || Boolean(devicesState.error)) && targets.length === 0) return;
     const cachedByDevice = snapshotByDeviceForCache(byDevice);
-    if (targets.length === 0 && Object.keys(cachedByDevice).length === 0) {
-      if (
-        automationsMemoryCache &&
-        automationsMemoryCache.ownerAccountKey === owner.accountKey &&
-        automationsMemoryCache.ownerGeneration === owner.generation
-      ) {
-        automationsMemoryCache = null;
-      }
-      return;
-    }
-    automationsMemoryCache = {
-      ownerAccountKey: owner.accountKey,
-      ownerGeneration: owner.generation,
-      targets,
-      byDevice: cachedByDevice,
-    };
+    syncAutomationsMemoryCache(owner, currentRelayKey, currentRelayGen, targets, cachedByDevice);
   }, [byDevice, devicesState.error, devicesState.loading, targets]);
+
+  useEffect(() => {
+    const owner = ownerRef.current;
+    const { relayKey: currentRelayKey, relayGeneration: currentRelayGen } = relayScopeRef.current;
+    if (Object.keys(detailByKey).length === 0 && Object.keys(runsByKey).length === 0) return;
+    writeDetailRunsCache(owner, currentRelayKey, currentRelayGen, {
+      details: detailByKey,
+      runs: runsByKey,
+    });
+  }, [detailByKey, runsByKey]);
 
   const isCurrent = useCallback(
     () => mountedRef.current && isMobileAuthOwnerCurrent(ownerRef.current),
@@ -410,10 +431,14 @@ export function useAutomationsData(focused: boolean) {
       }
 
       try {
-        await openLink(deviceId);
-        if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
-        const maker = makeTransport(deviceId);
-        const raw = await maker.schedule.list(undefined, { summaryOnly: true });
+        const raw = await withTransientRemoteRetry(async () => {
+          await openLink(deviceId);
+          const maker = makeTransport(deviceId);
+          return maker.schedule.list(undefined, { summaryOnly: true });
+        }, {
+          maxAttempts: 3,
+          shouldRetry: () => isCurrent() && deviceLoadGenRef.current.get(deviceId) === nextGen,
+        });
         if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
         const schedules = normalizeScheduleList(raw);
         setByDevice((prev) => ({
@@ -427,6 +452,7 @@ export function useAutomationsData(focused: boolean) {
         }));
       } catch (err) {
         if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
+        fetchedEpochByDeviceRef.current.delete(deviceId);
         setByDevice((prev) => ({
           ...prev,
           [deviceId]: {
@@ -832,7 +858,7 @@ export function useAutomationsData(focused: boolean) {
               runs: prev[key]?.runs ?? [],
               loading: false,
               loadingMore: false,
-              error: formatRemoteError(err),
+              error: humanizeRemoteError(err),
               limit: resolvedLimit,
               hasMore: prev[key]?.hasMore ?? false,
             },
@@ -903,7 +929,7 @@ export function useAutomationsData(focused: boolean) {
   );
 
   const runNow = useCallback(
-    async (item: HostedAutomationItem): Promise<void> => {
+    async (item: HostedAutomationItem): Promise<'unconfirmed' | void> => {
       const { deviceId, schedule } = item;
       const key = item.key;
       setKeyBusy(key, true);
@@ -911,7 +937,17 @@ export function useAutomationsData(focused: boolean) {
         await openLink(deviceId);
         if (!isCurrent()) return;
         const maker = makeTransport(deviceId);
-        await maker.schedule.runNow(schedule.id);
+        try {
+          await maker.schedule.runNow(schedule.id);
+        } catch (error) {
+          if (!isCurrent()) return;
+          if (isTransientRemoteError(error) || /TIMEOUT|TIMED OUT|DEVICE_UNRESPONSIVE|PEER_RESET|NETWORK_ERROR/i.test(formatRemoteError(error))) {
+            void loadDeviceSchedules(deviceId, { silent: true });
+            void loadRuns(deviceId, schedule.id);
+            return 'unconfirmed';
+          }
+          throw error;
+        }
         if (isCurrent()) {
           await Promise.all([
             loadDeviceSchedules(deviceId, { silent: true }),
@@ -969,6 +1005,7 @@ export function useAutomationsData(focused: boolean) {
             if (!(key in prev)) return prev;
             const next = { ...prev };
             delete next[key];
+            deleteDetailRunsCacheKey(key);
             return next;
           });
           await loadDeviceSchedules(item.deviceId, { silent: true });
@@ -980,18 +1017,124 @@ export function useAutomationsData(focused: boolean) {
     [isCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy],
   );
 
+  const resolveScheduleDesktopNotificationSupport = useCallback(
+    async (
+      deviceId: string,
+      payload: RemoteScheduleWriteInput,
+    ): Promise<boolean | undefined> => {
+      const toBuiltinAgent = (kind?: string): 'claude-code' | 'codex' | 'pi' | null => {
+        if (kind === 'claude-code' || kind === 'cc') return 'claude-code';
+        if (kind === 'codex') return 'codex';
+        if (kind === 'pi') return 'pi';
+        return null;
+      };
+      const preferred = toBuiltinAgent(payload.modelAgentKind) ?? toBuiltinAgent(payload.agentKind);
+      const builtins = ['claude-code', 'codex', 'pi'] as const;
+      const candidates = preferred
+        ? [preferred, ...builtins.filter((kind) => kind !== preferred)]
+        : [...builtins];
+      for (const agentKind of candidates) {
+        const cacheKey = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
+        const cached = getCachedAgentCapabilities(cacheKey);
+        if (cached && isAgentCapabilitiesFresh(cacheKey)) {
+          return cached.supportsScheduleDesktopNotification;
+        }
+      }
+      const fatalCodes = new Set([
+        'DEVICE_OFFLINE',
+        'NOT_CONNECTED',
+        'TRANSPORT_CLOSED',
+        'SOCKET_CLOSED',
+        'PEER_RESET',
+        'ACCESS_REVOKED',
+        'REMOTE_DISABLED',
+        'LINK_NOT_OPEN',
+        'PERMISSION_DENIED',
+      ]);
+      const isFatalProbeError = (error: unknown): boolean => {
+        const directCode =
+          error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+            ? error.code
+            : null;
+        if (directCode && fatalCodes.has(directCode)) return true;
+        const message = error instanceof Error ? error.message : String(error ?? '');
+        const bracketed = /^\[([A-Z0-9_]+)\]/.exec(message.trim())?.[1];
+        return Boolean(bracketed && fatalCodes.has(bracketed));
+      };
+      const isNotRegisteredError = (error: unknown): boolean => {
+        const message = error instanceof Error ? error.message : String(error ?? '');
+        return /Agent '[^']+' is not registered/i.test(message);
+      };
+      const totalDeadline = Date.now() + 5_000;
+      const attemptGeneration = getAgentCapabilitiesGeneration(deviceId);
+      for (const agentKind of candidates) {
+        const remainingMs = totalDeadline - Date.now();
+        if (remainingMs <= 0) return undefined;
+        let expired = false;
+        let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<undefined>((resolve) => {
+          deadlineTimer = setTimeout(() => {
+            expired = true;
+            resolve(undefined);
+          }, remainingMs);
+        });
+        try {
+          const probe = invoke<unknown>(deviceId, 'maker:get-capabilities', [agentKind], {
+            background: false,
+            requestTimeoutMs: Math.min(4_000, remainingMs),
+            preSend: () => {
+              if (expired || !isCurrent()) throw new Error('Capability probe is no longer needed');
+            },
+          });
+          const raw = await Promise.race([probe, deadline]);
+          if (expired || !isCurrent() || getAgentCapabilitiesGeneration(deviceId) !== attemptGeneration) {
+            return undefined;
+          }
+          const normalized = normalizeMobileAgentCapabilities(raw);
+          if (normalized) {
+            commitAgentCapabilities(deviceId, agentKind, attemptGeneration, normalized, raw);
+            return normalized.supportsScheduleDesktopNotification;
+          }
+          return undefined;
+        } catch (error) {
+          if (!isCurrent()) return undefined;
+          if (isFatalProbeError(error)) throw error;
+          if (isNotRegisteredError(error)) continue;
+          return undefined;
+        } finally {
+          clearTimeout(deadlineTimer);
+        }
+      }
+      return undefined;
+    },
+    [invoke, isCurrent],
+  );
+
   const createAutomation = useCallback(
     async (deviceId: string, payload: RemoteScheduleWriteInput): Promise<void> => {
       await openLink(deviceId);
       if (!isCurrent()) return;
       const maker = makeTransport(deviceId);
-      const created = await maker.schedule.create(payload);
+      const supportsDesktopNotify = payload.notify?.desktop
+        ? await resolveScheduleDesktopNotificationSupport(deviceId, payload)
+        : undefined;
+      if (!isCurrent()) return;
+      const created = await maker.schedule.create(
+        applyScheduleDesktopNotificationCapability(payload, supportsDesktopNotify),
+      );
       if (isCurrent()) {
         cacheFullSchedule(deviceId, created);
         await loadDeviceSchedules(deviceId, { silent: true });
       }
     },
-    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink],
+    [
+      cacheFullSchedule,
+      isCurrent,
+      loadDeviceSchedules,
+      makeTransport,
+      openLink,
+      resolveScheduleDesktopNotificationSupport,
+    ],
   );
 
   const updateAutomation = useCallback(
@@ -999,13 +1142,27 @@ export function useAutomationsData(focused: boolean) {
       await openLink(deviceId);
       if (!isCurrent()) return;
       const maker = makeTransport(deviceId);
-      const updated = await maker.schedule.update(scheduleId, payload);
+      const supportsDesktopNotify = payload.notify?.desktop
+        ? await resolveScheduleDesktopNotificationSupport(deviceId, payload)
+        : undefined;
+      if (!isCurrent()) return;
+      const updated = await maker.schedule.update(
+        scheduleId,
+        applyScheduleDesktopNotificationCapability(payload, supportsDesktopNotify),
+      );
       if (isCurrent()) {
         cacheFullSchedule(deviceId, updated);
         await loadDeviceSchedules(deviceId, { silent: true });
       }
     },
-    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink],
+    [
+      cacheFullSchedule,
+      isCurrent,
+      loadDeviceSchedules,
+      makeTransport,
+      openLink,
+      resolveScheduleDesktopNotificationSupport,
+    ],
   );
 
   const markRunRead = useCallback(

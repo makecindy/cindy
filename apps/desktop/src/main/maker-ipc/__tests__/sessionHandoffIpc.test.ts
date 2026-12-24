@@ -127,6 +127,20 @@ describe('maker:session:handoff (receiving computer)', () => {
     expect(insert).toHaveBeenCalledOnce(); expect(send).toHaveBeenCalledOnce();
   });
 
+  it('keeps the sending buddy as owner and the group name as context when creating a remote task', async () => {
+    const { id, rows, deps } = creationFixture();
+    const handle = createSessionHandoffHandler({
+      create: createRemoteSessionOpener(deps), send: setup().send, validate: async () => true,
+    });
+    const sender = { ...request.sender, botId: 'buddy', botName: 'Ada', groupName: '  Design\nTeam  ' };
+    const wire = { ...request, sender, sessionId: id, action: 'create', create: { permissionMode: 'ask' } };
+    expect(await handle('source-device', wire)).toMatchObject({ ok: true, wakeKind: 'created' });
+    expect(rows.get(id)?.createdBySession).toEqual({
+      kind: 'session', sessionId: 'source-device::sender-1', title: 'PR 跟进', deviceId: 'source-device',
+      botId: 'buddy', botName: 'Ada', groupName: 'Design Team',
+    });
+  });
+
   it('keeps creation out of unsupported or revoked receivers', async () => {
     const create = vi.fn(); const send = vi.fn();
     const wire = { ...request, sessionId: '22222222-2222-4222-8222-222222222222', action: 'create', create: { permissionMode: 'ask' } };
@@ -456,6 +470,16 @@ describe('maker:session:handoff (receiving computer)', () => {
     }
   });
 
+  it('carries the group reply block into the queued origin and tolerates old payloads without it', async () => {
+    const { send, handle } = setup();
+    expect(await handle('device-A', { ...request,
+      sender: { ...request.sender, groupReplyUnavailable: true } })).toMatchObject({ ok: true });
+    expect(await handle('device-A', { ...request, taskActionReceipt: 'receipt-old' })).toMatchObject({ ok: true });
+    const [first, second] = send.mock.calls.map(call => (call as unknown as [import('../sessionHandoffIpc.js').SessionHandoffSendParams])[0]);
+    expect(first!.origin).toMatchObject({ senderSessionId: 'device-A::sender-1', groupReplyUnavailable: true });
+    expect(second!.origin).not.toHaveProperty('groupReplyUnavailable');
+  });
+
   it('returns the local delivery failure as data so the sender can tell it was not delivered', async () => {
     const s = setup({ ok: false, errorCode: 'ARCHIVED', message: 'session archived' });
     expect(await s.handle('device-A', request)).toEqual({
@@ -570,7 +594,7 @@ describe('maker:session:handoff (receiving computer)', () => {
       const { id, deps, rows } = creationFixture();
       deps.preflightWorktree = vi.fn(async () => ({ ok: true as const, baseRepo: '/destination/project' }));
       deps.beginAsyncWorktree = vi.fn(async () => ({ state: 'failed' as const, message: 'git worktree add failed' }));
-      deps.rollbackUnsentSession = vi.fn(async (sid) => { rows.delete(sid); });
+      deps.rollbackUnsentSession = vi.fn(async (sid) => rows.delete(sid));
       const send = vi.fn();
       const handle = createSessionHandoffHandler({ create: createRemoteSessionOpener(deps), send, validate: async () => true });
       const res = await handle('source-device', {
@@ -825,6 +849,27 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       expect(setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
         targetSessionId: 's1', expectedGeneration: 4,
         patch: { effort: 'low', permissionMode: 'auto', agentDeviceId: null },
+      }));
+      await expect(within({
+        action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
+        patch: { harness: 'acp', providerId: 'openai' },
+      })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      await expect(within({
+        action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
+        patch: { harness: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', fastMode: true },
+      })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      expect(await within({
+        action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
+        patch: { harness: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', agentDeviceId: 'local' },
+      })).toMatchObject({ ok: true, generation: 5 });
+      expect(setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
+        targetSessionId: 's1', expectedGeneration: 4,
+        patch: {
+          harness: 'acp',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          model: 'default',
+          agentDeviceId: null,
+        },
       }));
       expect(await within({ action: 'stop-turn', sessionId: 's1' })).toMatchObject({ ok: true, status: 'waiting-for-safe-point' });
       expect(await within({ action: 'control-session', sessionId: 's1', control: { action: 'pause' } })).toMatchObject({ ok: true, result: { executionPaused: true } });

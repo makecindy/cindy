@@ -30,6 +30,7 @@ import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-contin
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion';
+import { sliceByCodePoints } from '../../shared/codePointSlice.js';
 import { LIVE_TASK_PRIORITY, liveTaskPriorityRank } from '../../shared/liveTaskPriority';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 
@@ -79,6 +80,7 @@ export const AGENT_ISLAND_HOVER_EXPAND_DELAY_MS = 500;
 export const AGENT_ISLAND_MOUSE_LEAVE_COLLAPSE_DELAY_MS = 150;
 export const AGENT_ISLAND_HOVER_SHORT_COOLDOWN_MS = 300;
 export const AGENT_ISLAND_TOOL_DETAIL_LINGER_MS = 2_000;
+const AGENT_ISLAND_THINKING_PROGRESS_STEP_MS = 1_000;
 export const AGENT_ISLAND_MESSAGE_PREVIEW_MIN_DWELL_MS = 1_600;
 export const AGENT_ISLAND_FOCUS_VERIFY_TIMEOUT_MS = 1_500;
 const AGENT_ISLAND_FOCUS_NAVIGATION_TIMEOUT_MS = 60_000;
@@ -129,6 +131,7 @@ interface AgentIslandSessionMeta {
 interface ApplyAgentIslandEventOptions {
   suppressCompletionAttention?: boolean;
   preserveCompletionAttention?: boolean;
+  retainQuietCompletion?: boolean;
   allowCompletionAfterTerminalError?: boolean;
 }
 
@@ -596,6 +599,18 @@ export function createAgentIslandUserPromptRollbackToken(
   };
 }
 
+export function dismissAgentIslandRollbackInteraction(
+  state: AgentIslandState,
+  token: AgentIslandUserPromptRollbackToken,
+  requestId: string,
+  now: number,
+): void {
+  if (!token.session) return;
+  const sessions = new Map([[token.sessionId, token.session]]);
+  dismissPendingInteraction({ ...state, sessions }, token.session, requestId, now, { requirePending: true });
+  token.session = sessions.get(token.sessionId) ?? null;
+}
+
 export function rollbackAgentIslandUserPrompt(
   state: AgentIslandState,
   token: AgentIslandUserPromptRollbackToken,
@@ -675,9 +690,19 @@ export function applyAgentIslandEvent(
     return true;
   }
   if (event.type === 'thinking') {
-    if (!session.running || session.workingPhase?.startsWith('reviewing-')) return false;
-    const recovered = session.reconnectStatus !== null && Boolean(assistantTextFromEvent(event)?.trim());
-    if (session.workingPhase === 'thinking' && !recovered) return false;
+    if (!session.running) return false;
+    const hasContent = Boolean(assistantTextFromEvent(event)?.trim());
+    if (session.workingPhase?.startsWith('reviewing-')) {
+      if (!hasContent || now < session.lastActivityAt + AGENT_ISLAND_THINKING_PROGRESS_STEP_MS) return false;
+      touchSessionActivity(session, now);
+      return true;
+    }
+    const recovered = session.reconnectStatus !== null && hasContent;
+    if (session.workingPhase === 'thinking' && !recovered) {
+      if (!hasContent || now < session.lastActivityAt + AGENT_ISLAND_THINKING_PROGRESS_STEP_MS) return false;
+      touchSessionActivity(session, now);
+      return true;
+    }
     if (recovered) session.reconnectStatus = null;
     session.workingPhase = 'thinking';
     touchSessionActivity(session, now);
@@ -741,6 +766,7 @@ export function applyAgentIslandEvent(
         completeAgentIslandSession(state, session, now, {
           suppressAttention: options.suppressCompletionAttention === true,
           preserveAttention: options.preserveCompletionAttention === true,
+          retainQuietCompletion: options.retainQuietCompletion === true,
         });
       }
       return true;
@@ -830,6 +856,7 @@ export function applyAgentIslandEvent(
     completeAgentIslandSession(state, session, now, {
       suppressAttention: options.suppressCompletionAttention === true,
       preserveAttention: options.preserveCompletionAttention === true,
+      retainQuietCompletion: options.retainQuietCompletion === true,
     });
     if (session.sourceDeviceId === null && !session.groupChat && session.phase === 'completed') {
       const policy = event.agentMeta?.turnInboxPolicy;
@@ -1170,7 +1197,7 @@ export function completeAgentIslandSessionWithoutAttention(
   state: AgentIslandState,
   sessionId: string,
   now: number,
-  options: { preserveAttention: boolean },
+  options: { preserveAttention: boolean; retainQuietCompletion?: boolean },
 ): boolean {
   const session = state.sessions.get(sessionId);
   if (!session) return false;
@@ -1186,6 +1213,7 @@ export function completeAgentIslandSessionWithoutAttention(
   completeAgentIslandSession(state, session, now, {
     suppressAttention: true,
     preserveAttention: options.preserveAttention,
+    retainQuietCompletion: options.retainQuietCompletion,
   });
 
   if (canDropIdleSession(session, now)) {
@@ -1811,6 +1839,14 @@ export function buildLocalAgentIslandTaskOverview(
     .map(toSnapshot);
 }
 
+export function buildRestoredUnreadTaskOverview(state: AgentIslandState, now: number): AgentIslandSessionSnapshot[] {
+  return Array.from(state.remoteUnreadTerminals.values())
+    .filter((unread) => !state.sessions.has(unread.sessionId) && (unread.phase === 'completed'
+      ? unread.lastActivityAt + AGENT_ISLAND_COMPLETED_RETENTION_MS > now
+      : !isExpiredErrorUnreadTerminal(unread, now)))
+    .map(toRemoteUnreadSnapshot);
+}
+
 function visibleOverviewSessions(
   state: AgentIslandState,
   now: number,
@@ -2137,7 +2173,7 @@ function completeAgentIslandSession(
   state: AgentIslandState,
   session: AgentIslandSessionState,
   now: number,
-  options: { suppressAttention: boolean; preserveAttention: boolean },
+  options: { suppressAttention: boolean; preserveAttention: boolean; retainQuietCompletion?: boolean },
 ): void {
   if (session.phase === 'error' && !session.completionAllowedAfterTerminalError) return;
 
@@ -2158,7 +2194,7 @@ function completeAgentIslandSession(
   session.completionAllowedAfterTerminalError = false;
 
   if (options.suppressAttention) {
-    session.completedUntil = null;
+    session.completedUntil = options.retainQuietCompletion ? now + AGENT_ISLAND_COMPLETION_DWELL_MS : null;
     session.revealUntil = null;
     session.deferredReveal = false;
     session.deferredRevealReason = null;
@@ -2890,7 +2926,7 @@ function latestUserActivityTitle(session: AgentIslandSessionState): string | nul
   if (!latestUserLine) return null;
   const text = latestUserLine.text;
   if (!text) return null;
-  return text.slice(0, 72);
+  return sliceByCodePoints(text, 72);
 }
 
 function getOrCreateSession(

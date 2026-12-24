@@ -37,7 +37,7 @@ vi.mock('../useBotGroupVoiceInput', () => {
 }) }; });
 
 const mocks = vi.hoisted(() => ({
-  status: vi.fn(), react: vi.fn(), reactors: vi.fn(), readers: vi.fn(), thread: vi.fn(), followThread: vi.fn(), reply: vi.fn(), createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(), manage: vi.fn(),
+  status: vi.fn(), react: vi.fn(), reactorsPage: vi.fn(), readers: vi.fn(), thread: vi.fn(), followThread: vi.fn(), reply: vi.fn(), createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(), manage: vi.fn(),
   mask: vi.fn(), mentions: vi.fn(), refresh: vi.fn(), shareToMain: vi.fn(), ownerCurrent: true,
   owner: { dataOwnerId: 'account-a' as string | null, generation: 1 },
   materialize: vi.fn(async (files: readonly AttachedFile[]) => [...files]),
@@ -76,14 +76,14 @@ beforeEach(() => {
   mocks.mask.mockResolvedValue({ ok: false, errorCode: 'UNSUPPORTED_OPERATION' });
   mocks.mentions.mockResolvedValue({ ok: true, mentions: [{ messageId: 'question', sequence: '1' }], hasMore: false });
   mocks.react.mockResolvedValue({ ok: true });
-  mocks.reactors.mockResolvedValue({ ok: true, reactors: [] });
+  mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [] });
   mocks.readers.mockResolvedValue({ ok: true, readers: { messageId: 'm1', eligibleCount: 1, readCount: 0, listed: true, readers: [] } });
   mocks.thread.mockResolvedValue({ ok: true, root: message, replies: [], hasMore: false });
   mocks.createInvite.mockResolvedValue({ ok: true, link: 'cindy://chat-invite/test', expiresAt: '' });
   mocks.previewInvite.mockResolvedValue({ ok: true, groupId: 'room', name: 'Invited group', inviterName: 'Host' });
   mocks.acceptInvite.mockResolvedValue({ ok: true, groupId: 'room' });
   mocks.manage.mockResolvedValue({ ok: true });
-  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { onSelectionContextMenuAddToChat: () => () => {}, maker: {
     chatServer: mocks, onBotGroupChanged: () => () => {},
   } } });
 });
@@ -275,6 +275,7 @@ describe('chat interaction controls', () => {
       Object.defineProperty(window, 'electronAPI', {
         configurable: true,
         value: {
+          onSelectionContextMenuAddToChat: () => () => {},
           onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
             authChanged = cb;
             return () => { if (authChanged === cb) authChanged = undefined; };
@@ -336,6 +337,7 @@ describe('chat interaction controls', () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        onSelectionContextMenuAddToChat: () => () => {},
         onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
           authChanged = cb;
           return () => { if (authChanged === cb) authChanged = undefined; };
@@ -472,7 +474,7 @@ describe('chat interaction controls', () => {
   it.each([true, false])('joins directly while personal replies are paused, even with host capability %s', async supported => {
     mocks.status.mockResolvedValue({ enabled: true, connected: true, ...(supported ? { personalMask: true } : {}) });
     const joined = vi.fn();
-    render(<ChatInviteDialog initialLink="cindy://chat-invite/test" onClose={vi.fn()} onJoined={joined} />);
+    render(<ChatInviteDialog initialLink={`cindy://chat-invite/${'a'.repeat(43)}`} onClose={vi.fn()} onJoined={joined} />);
     await screen.findByText('Invited group');
     const toggle = screen.queryByRole('checkbox', { name: 'bots.groupChat.mask.joinSetup' });
     expect(toggle).toBeNull();
@@ -1050,12 +1052,13 @@ describe('chat interaction controls', () => {
     expect(fireEvent.mouseDown(sendButton)).toBe(true);
   });
 
-  it('closes from the square button surface outside the icon and retains the standard focus treatment', () => {
+  it('closes from the square hit area and uses the rounded chrome hover treatment', () => {
     const onClose = vi.fn();
     render(<ChatThreadPanel group={group} rootId="root" onClose={onClose} />);
     const close = screen.getByRole('button', { name: 'bots.close' });
     expect(close.className).toContain('w-8 rounded-none px-0');
-    expect(close.className).toContain('[&::before]:rounded-full');
+    expect(close.classList.contains('[&.cindy-button::before]:rounded-full')).toBe(true);
+    expect(close.classList.contains('enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)]')).toBe(true);
     expect(close.className).toContain('focus-visible:ring-2');
     expect(close.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     fireEvent.click(close, { clientX: 1, clientY: 1 });
@@ -1229,7 +1232,7 @@ describe('chat interaction controls', () => {
       ? new Promise(resolve => { olderReads.push(resolve); })
       : Promise.resolve({ ok: true, root: message, replies: [latest], hasMore: true }));
     let push!: (event: { groupId: string }, stamp: unknown) => void;
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { onSelectionContextMenuAddToChat: () => () => {}, maker: {
       chatServer: mocks, onBotGroupChanged: (listener: typeof push) => { push = listener; return () => {}; },
     } } });
 
@@ -1479,14 +1482,14 @@ describe('chat interaction controls', () => {
     const rerender = (revisions: Pick<BotGroupDetail, 'reactionRevision' | 'reactionRevisions'>) =>
       view.rerender(<Tooltip.Provider>{thread(revisions)}</Tooltip.Provider>);
     await screen.findByRole('button', { name: k('reactionCount') });
-    await waitFor(() => expect(mocks.reactors).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.reactorsPage).toHaveBeenCalledTimes(1));
     rerender({ reactionRevision: 0, reactionRevisions: { root: 1, other: 1 } });
     await act(async () => {});
-    expect(mocks.reactors).toHaveBeenCalledTimes(1);
+    expect(mocks.reactorsPage).toHaveBeenCalledTimes(1);
     rerender({ reactionRevision: 0, reactionRevisions: { root: 2, other: 1 } });
-    await waitFor(() => expect(mocks.reactors).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.reactorsPage).toHaveBeenCalledTimes(2));
     rerender({ reactionRevision: 1, reactionRevisions: {} });
-    await waitFor(() => expect(mocks.reactors).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(mocks.reactorsPage).toHaveBeenCalledTimes(3));
   });
 
   it('uses the refreshed Thread root reaction state while the main timeline remains stale', async () => {
@@ -1541,7 +1544,7 @@ describe('chat interaction controls', () => {
     const joined = vi.fn();
     render(<StrictMode><ChatInviteDialog onClose={vi.fn()} onJoined={joined} /></StrictMode>);
     expect(mocks.previewInvite).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('textbox', { name: k('inviteLink') }), { target: { value: 'cindy://chat-invite/test' } });
+    fireEvent.change(screen.getByRole('textbox', { name: k('inviteLink') }), { target: { value: `cindy://chat-invite/${'a'.repeat(43)}` } });
     fireEvent.click(screen.getByRole('button', { name: k('previewInvite') }));
     await screen.findByText('Invited group');
     expect(mocks.acceptInvite).not.toHaveBeenCalled();
@@ -1821,7 +1824,7 @@ describe('chat interaction controls', () => {
       const view = render(<ChatThreadPanel group={restricted('member')} rootId="root" onClose={vi.fn()} />);
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
       type(input, '@');
-      expect(labels()).toEqual(['Me', 'Ann', 'Ann', 'Bo']);
+      expect(labels()).toEqual(['Ann', 'Ann', 'Bo', 'Me']);
       for (const role of ['admin', 'owner'] as const) {
         view.rerender(<Tooltip.Provider><ChatThreadPanel group={restricted(role)} rootId="root" onClose={vi.fn()} /></Tooltip.Provider>);
         expect(labels()[0]).toBe('bots.groupChat.mention.allbots.groupChat.mention.allHint');
@@ -1965,7 +1968,7 @@ describe('chat interaction controls', () => {
       render(<ChatThreadPanel group={{ ...group, members } as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
       type(input, '@');
-      expect(labels()).toEqual(['bots.groupChat.mention.allbots.groupChat.mention.allHint', 'Dash', 'Bo']);
+      expect(labels()).toEqual(['bots.groupChat.mention.allbots.groupChat.mention.allHint', 'Bo', 'Dash']);
       type(input, '@Da');
       expect(labels()).toEqual(['Dash']);
       type(input, '@Dash @Bo 看下');
@@ -1974,7 +1977,7 @@ describe('chat interaction controls', () => {
       expect(mocks.reply.mock.calls[0]![0].mentions).toEqual({ all: false, botIds: ['me', 'bo'] });
     });
 
-    it('keeps thread mention order after sending and preserves role order in search', async () => {
+    it('surfaces thread participants and labels own buddy while ranking exact matches first in search', async () => {
       mocks.reply.mockResolvedValue({ ok: true, messageId: 'reply' });
       const roster = [
         { botId: 'h-kate', actorId: 'h-kate', name: 'Kate', actorKind: 'human' as const, role: 'member' as const, status: 'active' as const, avatar: '', avatarColor: '' },
@@ -1991,28 +1994,28 @@ describe('chat interaction controls', () => {
       type(input, '@');
       const expectedOrder = [
         'Kimibots.groupChat.mention.groupBuddyTag',
-        '小满bots.groupChat.server.settings.teammateTag',
+        '小满bots.groupChat.mention.myBuddyTag',
         'ss5 (whoissp)bots.groupChat.server.settings.teammateTag',
         'bots.groupChat.mention.allbots.groupChat.mention.allHint',
-        'Mebots.groupChat.server.settings.owner',
         'Kbots.groupChat.server.settings.owner',
         'Timonbots.groupChat.server.settings.admin',
         'Kate',
+        'Mebots.groupChat.server.settings.owner',
       ];
       expect(labels()).toEqual(expectedOrder);
       type(input, '@k');
       expect(labels()).toEqual([
-        'Kimibots.groupChat.mention.groupBuddyTag',
         'Kbots.groupChat.server.settings.owner',
+        'Kimibots.groupChat.mention.groupBuddyTag',
         'Kate',
       ]);
       const divider = () => screen.getByRole('listbox').querySelector('hr');
-      expect(divider()?.nextElementSibling?.textContent).toContain('Kbots.');
+      expect(divider()).toBeNull();
       expect(screen.getByRole('option', { selected: true }).textContent).toContain('Kbots.');
       fireEvent.keyDown(input, { key: 'Tab' });
       expect(input.value).toBe('@K ');
       type(input, '@Ｋ');
-      fireEvent.keyDown(input, { key: 'ArrowUp' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
       fireEvent.keyDown(input, { key: 'Enter' });
       expect(input.value).toBe('@Kimi ');
       type(input, '@小满');
@@ -2022,12 +2025,19 @@ describe('chat interaction controls', () => {
       expect(labels()).toEqual(['Kbots.groupChat.server.settings.owner', 'Kate']);
       expect(divider()).toBeNull();
       rerender(<Tooltip.Provider>{panel(true)}</Tooltip.Provider>);
+      mocks.thread.mockResolvedValue({
+        ok: true,
+        root: message,
+        replies: [{ ...message, id: 'reply', sequence: 2, isSelf: true, authorBotId: 'self-me', content: '@Kate 帮我看一下', mentions: { all: false, botIds: ['h-kate'] } }],
+        hasMore: false,
+      });
       type(input, '@Kate 帮我看一下');
       fireEvent.keyDown(input, { key: 'Enter' });
       await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
       await waitFor(() => expect(input.value).toBe(''));
+      await screen.findByText(/帮我看一下/);
       type(input, '@');
-      expect(labels()).toEqual(expectedOrder);
+      expect(labels()[0]).toBe('Katebots.groupChat.mention.inThreadHint');
     });
 
     const pickAt = (input: HTMLTextAreaElement, caret: number, option: number) => {
@@ -2041,7 +2051,7 @@ describe('chat interaction controls', () => {
         type(input, '@'); fireEvent.click(screen.getAllByRole('option')[1]!); type(input, '@Ann @', 6); fireEvent.click(screen.getAllByRole('option')[3]!);
       }, edit: (input: HTMLTextAreaElement) => pickAt(input, 4, 0), text: '@Ann @Bo ', first: ['ann-chris', 'bo'], second: ['ann-chris', 'bo'], reused: true },
       { row: 'pick the same teammate for a typed mention', draft: (input: HTMLTextAreaElement) => type(input, '@Bo '),
-        edit: (input: HTMLTextAreaElement) => pickAt(input, 3, 1), text: '@Bo ', first: ['bo'], second: ['bo'], reused: true },
+        edit: (input: HTMLTextAreaElement) => pickAt(input, 3, 0), text: '@Bo ', first: ['bo'], second: ['bo'], reused: true },
     ])('retries a failed reply after "$row" with reused clientId = $reused', async ({ draft, edit, text, first, second, reused }) => {
       const input = renderThread();
       mocks.reply.mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_TIMEOUT' });

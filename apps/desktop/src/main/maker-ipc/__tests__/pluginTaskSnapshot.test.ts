@@ -6,6 +6,7 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { PluginTaskError } from '../pluginTaskService.js';
+import { readPluginTaskMessages } from '../pluginTaskMessagesCore.js';
 import { getPluginTaskTeam, openPluginTask } from '../pluginTaskCore.js';
 import { getOrcaWorkspaceInfoReadOnly } from '../orcaDiagnostics.js';
 import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
@@ -84,7 +85,7 @@ it.each(['other-computer', 'share:provider'])('admits remote plugin-engine (acp)
     readPluginEngines: vi.fn(async () => [engine]),
   };
   expect(await resolveRemotePluginTaskRoute(route, deps)).toEqual(route);
-  expect(deps.readPluginEngines).toHaveBeenCalledWith(agentDeviceId);
+  expect(deps.readPluginEngines).toHaveBeenCalledWith(agentDeviceId, { forAdmission: true });
   expect(deps.readProviders).not.toHaveBeenCalled();
   for (const changed of [{ providerId: 'acp-plugin:other:x' }, { model: 'other' }, { effort: 'xhigh' }, { fastMode: true }]) {
     await expect(resolveRemotePluginTaskRoute({ ...route, ...changed }, deps)).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
@@ -120,6 +121,7 @@ function compile(text: string, deps: Record<string, unknown>) {
     savedPluginTaskRemoteRoute,
     applyPluginTaskModelRoute,
     resolvePluginTaskReadRoute,
+    readPluginTaskMessages,
     builtinAgentKindOrNull,
     agentSwitchPending: { get: () => undefined },
     snapshot: { client: { drizzle: { select: () => defaultQuery } } },
@@ -134,6 +136,14 @@ function compile(text: string, deps: Record<string, unknown>) {
 function handler(kind: string, next: string, deps: Record<string, unknown>) {
   const branch = source.slice(source.indexOf(`      case '${kind}':`), source.indexOf(`      case '${next}':`));
   return compile(`return async function(pluginId,request){switch(request.kind){${branch}}}`, deps);
+}
+
+function readSessionCallback(deps: Record<string, unknown>) {
+  const start = source.indexOf('      readSession: async (taskId, imLane) =>');
+  const end = source.indexOf('      scheduleAutoTitle:', start);
+  if (start < 0 || end <= start) throw new Error('Plugin task readSession callback fixture could not find its implementation');
+  const property = source.slice(start, end).trim().replace(/,$/, '');
+  return compile(`return ({${property}}).readSession;`, deps);
 }
 
 it.each(['other-computer', 'share:provider'])('uses the %s catalog in the production runtime controller', async agentDeviceId => {
@@ -351,14 +361,12 @@ it.each([
 });
 
 it.each(['other-computer', 'share:provider'])('keeps source %s in task configuration and revision across deferred relocation', async agentDeviceId => {
-  const start = source.indexOf('      readSession: async taskId =>');
-  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
   const local = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: 'high', fastMode: false };
   const remote = { ...local, agentDeviceId };
   const row = { id: 'task', source: 'plugin', status: 'active', permissionMode: 'ask', ...local };
   const query = { from: () => query, where: () => query, limit: async () => [row] };
   let profile = { effective: local, pendingMutation: null as { profile: typeof remote } | null };
-  const read = compile(`return ({${property}}).readSession;`, {
+  const read = readSessionCallback({
     assertCurrent: () => {}, snapshot: { client: { drizzle: { select: () => query } } },
     sessions: {}, eq: () => true, pluginTaskConfigHash: createHash, readSessionRuntimeProfiles: async () => profile,
   });
@@ -374,15 +382,13 @@ it.each(['other-computer', 'share:provider'])('keeps source %s in task configura
 });
 
 it('keeps a verified remote provider group as the source while rejecting an unrelated executor', async () => {
-  const start = source.indexOf('      readSession: async taskId =>');
-  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
   const configuration = { agentKind: 'codex', model: 'model', providerId: 'member-account', effort: 'high', fastMode: false, agentDeviceId: 'executor' };
   const row = { id: 'task', source: 'plugin', status: 'active', ...configuration };
   const query = { from: () => query, where: () => query, limit: async () => [row] };
   let group: { groupDeviceId: string; providerId: string } | null = { groupDeviceId: 'group-computer', providerId: 'group-account' };
   let pending = true;
   let unavailable = false;
-  const read = compile(`return ({${property}}).readSession;`, {
+  const read = readSessionCallback({
     assertCurrent: () => {}, snapshot: { client: { drizzle: { select: () => query } } },
     sessions: {}, eq: () => true, pluginTaskConfigHash: createHash,
     readSessionRuntimeProfiles: async () => ({ effective: configuration, pendingMutation: pending
@@ -443,11 +449,9 @@ it.each(['codex', 'cc'])('rechecks preferences after runtime admission waits for
 });
 
 it.each(['auto', 'acceptEdits'])('exposes independent Plan Mode alongside stored %s permission', async permissionMode => {
-  const start = source.indexOf('      readSession: async taskId =>');
-  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
   const row = {id:'task',source:'plugin',agentKind:'codex',status:'active',permissionMode,planModeEnabled:true};
   const query = {from:()=>query,where:()=>query,limit:async()=>[row]};
-  const read = compile(`return ({${property}}).readSession;`, {assertCurrent:()=>{},snapshot:{client:{drizzle:{select:()=>query}}},sessions:{},eq:()=>true,pluginTaskConfigHash:createHash,readSessionRuntimeProfiles:async()=>null});
+  const read = readSessionCallback({assertCurrent:()=>{},snapshot:{client:{drizzle:{select:()=>query}}},sessions:{},eq:()=>true,pluginTaskConfigHash:createHash,readSessionRuntimeProfiles:async()=>null});
   const plan = await read('task');
   expect(plan).toMatchObject({permissionMode,planModeEnabled:true});
   row.planModeEnabled=false;
@@ -457,14 +461,12 @@ it.each(['auto', 'acceptEdits'])('exposes independent Plan Mode alongside stored
 });
 
 it.each(['codex', 'claude-code'] as const)('keeps the accepted next-input route stable when a deferred %s switch settles', async agentKind => {
-  const start = source.indexOf('      readSession: async taskId =>');
-  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
   const old = {agentKind:'codex',providerId:'old-provider',model:'old',effort:'medium',fastMode:false};
   const next = {agentKind,providerId:'selected-provider',model:'selected',effort:'high',fastMode:false};
   const row = {id:'task',source:'plugin',status:'active',permissionMode:'ask',planModeEnabled:false,...old};
   let pending = true;
   const query = {from:()=>query,where:()=>query,limit:async()=>[row]};
-  const read = compile(`return ({${property}}).readSession;`, {
+  const read = readSessionCallback({
     assertCurrent:()=>{}, snapshot:{client:{drizzle:{select:()=>query}}}, sessions:{},eq:()=>true,pluginTaskConfigHash:createHash,
     readSessionRuntimeProfiles:async()=>({effective:pending ? old : next,pendingMutation:pending ? {profile:next} : null}),
   });
@@ -478,8 +480,6 @@ it.each(['codex', 'claude-code'] as const)('keeps the accepted next-input route 
 });
 
 it('keeps the accepted next-input route and revision stable when a deferred switch crosses an acp boundary', async () => {
-  const start = source.indexOf('      readSession: async taskId =>');
-  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
   const old = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', effort: 'medium', fastMode: false, agentDeviceId: null as string | null };
   const next = { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-pro', effort: 'high', fastMode: false, agentDeviceId: 'mac-mini' };
   const row = { id: 'task', source: 'plugin', status: 'active', permissionMode: 'ask', planModeEnabled: false, ...old };
@@ -493,7 +493,7 @@ it('keeps the accepted next-input route and revision stable when a deferred swit
     runtimeSource: 'agent',
   };
   const query = { from: () => query, where: () => query, limit: async () => [row] };
-  const read = compile(`return ({${property}}).readSession;`, {
+  const read = readSessionCallback({
     assertCurrent: () => {},
     snapshot: { client: { drizzle: { select: () => query } } },
     sessions: {},

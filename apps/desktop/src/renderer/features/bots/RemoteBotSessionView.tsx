@@ -19,7 +19,8 @@ import { cloudCompanionAt, homeControlOff, localCompanionNeedsRecovery } from '.
 import { retryDeviceLinkDeviceList, useDeviceLinkDeviceList, useDeviceLinkDeviceListRequestState } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
 import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
-import { useBotProfilesLoadState } from './botStore';
+import { ensureBotProfilesLoaded, useBotProfilesLoadState } from './botStore';
+import { PartnerTaskDoneVisitScope } from './partnerTaskDoneAckStore';
 const CloudCompanionOfflineView = lazy(() => import('./CloudCompanionOfflineView')
   .then((module) => ({ default: module.CloudCompanionOfflineView })));
 
@@ -62,7 +63,9 @@ export function RemoteBotSessionView() {
       }
     }
   }
-  return <RemoteBotSessionGate key={JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, botId, requestedSessionId])} />;
+  return <PartnerTaskDoneVisitScope key={JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, botId, requestedSessionId])}>
+    <RemoteBotSessionGate />
+  </PartnerTaskDoneVisitScope>;
 }
 
 function RemoteBotSessionGate() {
@@ -89,6 +92,14 @@ function RemoteBotSessionGate() {
   const recoveryHydrationPending = !requestedSessionId && recoveringHere.current
     && homeActor?.homeDeviceId === cloud.selfDeviceId
     && profileLoadState !== 'ready' && !cloud.demotedBotIds.includes(botId!);
+  const localHomePending = !requestedSessionId && !!homeActor?.homeDeviceId
+    && homeActor.homeDeviceId === cloud.selfDeviceId && deviceId !== cloud.selfDeviceId
+    && !recoveryHere && !recoveryHydrationPending && profileLoadState !== 'ready';
+  const localLoadFailed = useRef(false);
+  if (!localHomePending) localLoadFailed.current = false;
+  else if (profileLoadState === 'error') localLoadFailed.current = true;
+  const recoveringLocalLoad = localLoadFailed.current;
+  const localReloadInFlight = useRef(false);
   const [ready, setReady] = useState<(RemoteBot & { sessionId: string; canonicalChat: true }) | null>(() => {
     if (!bot?.sessionId || !deviceId || (requestedSessionId && requestedSessionId !== bot.sessionId)
       || remoteProjectsStore.getSessionDeviceId(bot.sessionId) !== deviceId) return null;
@@ -105,7 +116,7 @@ function RemoteBotSessionGate() {
     const owner = getDataOwnerGeneration();
     setFailed(false);
     setOriginalTask(false);
-    if (!deviceId || !bot?.online || (!requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId)) return;
+    if (recoveringLocalLoad || !deviceId || !bot?.online || (!requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId)) return;
     setValidatedSessionId(null);
     const request: RemoteResourceGetRequest = {
       client: { protocolVersion: 1, primitives: ['status', 'session-link'] },
@@ -181,11 +192,11 @@ function RemoteBotSessionGate() {
           deviceId,
           currentMirror?.deviceLinkDeviceName ?? bot.deviceName,
           readIsCurrent ? isSessionReadCurrent.mergeActivity(session) : session,
-          { merge: readIsCurrent },
+          { merge: readIsCurrent, companionId: resolved.id },
         );
         if (rebound !== true) { setReady(null); throw new Error('Conflicting remote session owner'); }
       } else {
-        remoteProjectsStore.markCompanionSessionOrigin(deviceId, canonicalId);
+        remoteProjectsStore.markCompanionSessionOrigin(deviceId, canonicalId, resolved.id);
         if (readIsCurrent) {
           remoteProjectsStore.mergeDeviceSessions(deviceId, currentMirror?.deviceLinkDeviceName ?? bot.deviceName, [
             isSessionReadCurrent.mergeActivity(session),
@@ -215,7 +226,7 @@ function RemoteBotSessionGate() {
     return () => {
       disposed = true;
     };
-  }, [deviceId, botId, sessionId, bot?.online, bot?.deviceName, retry, requestedSessionId, canonicalEntry, recoveryHere, homeActor?.id, homeActor?.homeDeviceId, cloud.enabled, cloud.humanActorId, cloud.selfDeviceId]);
+  }, [deviceId, botId, sessionId, bot?.online, bot?.deviceName, retry, requestedSessionId, canonicalEntry, recoveryHere, recoveringLocalLoad, homeActor?.id, homeActor?.homeDeviceId, cloud.enabled, cloud.humanActorId, cloud.selfDeviceId]);
 
   useEffect(() => {
     if (!failed || !bot?.online || !ready) return;
@@ -243,7 +254,7 @@ function RemoteBotSessionGate() {
     }
   }, [bot, failed, ready, validatedSessionId, requestedSessionId, originalTask]);
 
-  const liveChat = !originalTask && (!requestedSessionId || requestedSessionId === ready?.sessionId)
+  const liveChat = !recoveringLocalLoad && !originalTask && (!requestedSessionId || requestedSessionId === ready?.sessionId)
     && !!bot && !!ready?.sessionId && ready.id === botId && ready.deviceId === deviceId;
   const homeAway = !!cloudActor && !!deviceId && !!botId && cloudActor.homeDeviceId !== cloud.selfDeviceId
     && (!bot || (!bot.online && bot.connectionKnown !== false));
@@ -259,7 +270,7 @@ function RemoteBotSessionGate() {
   );
   const controlOff = !bot && homeControlOff(cloudActor ?? undefined, deviceList);
   const homeAwayLong = useDelayedFlag(homeAway && liveChat, CLOUD_HOME_GRACE_MS);
-  const waitingForRoster = !requestedSessionId && !liveChat && !bot?.online
+  const waitingForRoster = !recoveringLocalLoad && !requestedSessionId && !liveChat && !bot?.online
     && !recoveryHere && !recoveryHydrationPending && !controlOff && !homeOffline
     && (homeConfirmedOnline || (!connecting && (!bot || bot.connectionKnown === false)));
   const [rosterTimedOut, setRosterTimedOut] = useState(false);
@@ -269,7 +280,12 @@ function RemoteBotSessionGate() {
     const timer = window.setTimeout(() => setRosterTimedOut(true), ROSTER_WAIT_MS);
     return () => window.clearTimeout(timer);
   }, [waitingForRoster, retry]);
-  const showFailure = failed || (waitingForRoster && rosterTimedOut);
+  const showFailure = recoveringLocalLoad ? profileLoadState === 'error' : failed || (waitingForRoster && rosterTimedOut);
+  const reloadLocalProfiles = () => {
+    if (localReloadInFlight.current || !isDataOwnerGenerationCurrent(readOwner.current)) return;
+    localReloadInFlight.current = true;
+    void ensureBotProfilesLoaded(true).catch(() => undefined).finally(() => { localReloadInFlight.current = false; });
+  };
   const redirectToTask = requestedSessionId && deviceId
     && (originalTask || failed || !bot?.online || bot.sessionId !== requestedSessionId);
   const redirectToLocal = !requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId
@@ -324,6 +340,8 @@ function RemoteBotSessionGate() {
       <p className="text-14 text-[var(--text-secondary)]">
         {showFailure
           ? t('bots.sessionLoadFailedDescription')
+          : recoveringLocalLoad
+            ? t('ccAgent.common.loading')
           : connecting && !bot?.online && !homeConfirmedOnline
             ? t('ccAgent.sidebar.machineSwitcher.connecting')
             : bot && !bot.online && bot.connectionKnown !== false && !homeConfirmedOnline
@@ -332,7 +350,7 @@ function RemoteBotSessionGate() {
                 ? t('bots.remote.preparing')
                 : t('ccAgent.common.loading')}
       </p>
-      {!showFailure && (bot?.online ? sessionId : connecting && !homeConfirmedOnline) ? <Spinner size={18} /> : null}
+      {!showFailure && (recoveringLocalLoad || (bot?.online ? sessionId : connecting && !homeConfirmedOnline)) ? <Spinner size={18} /> : null}
       {showFailure ? (
         <Button
           variant="secondary"
@@ -340,6 +358,10 @@ function RemoteBotSessionGate() {
           compact
           type="button"
           onClick={() => {
+            if (recoveringLocalLoad) {
+              reloadLocalProfiles();
+              return;
+            }
             if (waitingForRoster && deviceId) {
               if (deviceList?.some(device => device.deviceId === deviceId && device.online && device.remoteControlEnabled && device.controlEnabled)) {
                 retryRemoteBotRoster(deviceId);

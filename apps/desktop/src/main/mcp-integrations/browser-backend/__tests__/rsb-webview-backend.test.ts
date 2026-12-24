@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import { writeFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
@@ -1303,20 +1304,14 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
   });
 
   it('screenshot and pdf abort immediately on webContents destroyed or backend dispose and unpin the tab', async () => {
-    const listeners = new Map<string, Array<() => void>>();
+    const events = new EventEmitter();
     const wc = fakeWc();
     wc.capturePageMock.mockImplementation(() => new Promise(() => {}));
     wc.printToPDFMock.mockImplementation(() => new Promise(() => {}));
     Object.assign(wc, {
-      once: (event: string, fn: () => void) => {
-        const list = listeners.get(event) ?? [];
-        list.push(fn);
-        listeners.set(event, list);
-      },
-      removeListener: (event: string, fn: () => void) => {
-        const list = listeners.get(event);
-        if (list) listeners.set(event, list.filter((f) => f !== fn));
-      },
+      on: events.on.bind(events),
+      once: events.once.bind(events),
+      removeListener: events.removeListener.bind(events),
     });
     const registry = fakeRegistry(
       [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
@@ -1333,10 +1328,12 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
 
     const screenshotPending = backend.call({ action: 'screenshot', targetId: 't1' } as never);
     await vi.waitFor(() => expect(registry.isPinned('t1')).toBe(true));
-    for (const fn of listeners.get('destroyed') ?? []) fn();
+    expect(events.emit('destroyed')).toBe(true);
     const screenshotRes = await screenshotPending;
     expect(screenshotRes.ok).toBe(false);
     expect(screenshotRes.message).toContain('destroyed');
+    expect(events.listenerCount('destroyed')).toBe(0);
+    expect(events.listenerCount('render-process-gone')).toBe(0);
     expect(registry.isPinned('t1')).toBe(false);
 
     const pdfPending = backend.call({ action: 'pdf', targetId: 't1' } as never);
@@ -2646,6 +2643,46 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
       expect(result.ok).toBe(true);
       expect(result.data).toMatchObject({
         kind: 'type',
+        downloads: [{ state: 'completed' }],
+      });
+      await env.backend.dispose();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('captures downloads triggered by evaluated page scripts', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-evaluate-download-'));
+    try {
+      const env = buildPageEnv({ uploadRoot: root });
+      const automation = (env.backend as unknown as {
+        automation: {
+          evaluate: (
+            tabId: string,
+            wc: WebContents,
+            request: Record<string, unknown>,
+          ) => Promise<unknown>;
+        };
+      }).automation;
+      vi.spyOn(automation, 'evaluate').mockImplementation(async () => {
+        env.downloadURL('https://example.test/evaluate-download');
+        return { started: true };
+      });
+
+      const result = await env.backend.call({
+        action: 'act',
+        targetId: 't1',
+        request: {
+          kind: 'evaluate',
+          targetId: 't1',
+          fn: 'startDownload()',
+        },
+      } as never);
+
+      expect(result.ok).toBe(true);
+      expect(result.data).toMatchObject({
+        kind: 'evaluate',
+        result: { started: true },
         downloads: [{ state: 'completed' }],
       });
       await env.backend.dispose();

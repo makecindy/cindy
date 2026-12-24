@@ -276,6 +276,10 @@ describe('desktop Claude read-only allowlist', () => {
       'mcp__cindy_telegram_bot__get_chat',
       'mcp__cindy_feishu_bot__get_chat',
       'mcp__cindy_feishu_bot__get_message',
+      'mcp__cindy_group_history__search',
+      'mcp__cindy_group_history__get_images',
+      'mcp__cindy__list_tools',
+      'mcp__cindy_orca__list_tools',
     ]);
   });
 
@@ -283,6 +287,41 @@ describe('desktop Claude read-only allowlist', () => {
     const first = getDesktopClaudeReadOnlyAllowedTools();
     first.push('Bash');
     expect(getDesktopClaudeReadOnlyAllowedTools()).not.toContain('Bash');
+  });
+
+  it('approves Cindy discovery and read-only progressive calls while failing closed for control envelopes', () => {
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'list_tools' })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_info', args: {} } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_forge_guide', args: {} } })).toBe('auto-approve');
+    for (const name of ['ghost_market_install', 'ghost_market_update', 'ghost_plugin_uninstall']) {
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name, args: {} } })).toBe('prompt-each-time');
+    }
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_plugin_settings', args: { operation: { action: 'list' } } } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_plugin_settings', args: { operation: { action: 'update' } } } })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_automation_host', args: { operation: { action: 'read' } } } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_automation_host', args: { operation: { action: 'select' } } } })).toBe('prompt-each-time');
+
+    setGhostToolApprovalResolver(({ ghostId, tool }) => ghostId === 'demo' && tool === 'read'
+      ? { declared: 'auto' }
+      : null);
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'demo', tool: 'read' } } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolParams: { ghost_id: 'demo', tool: 'read', args: {} } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolParams: { name: 'ghost_info', args: {} } })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolParams: { name: 'ghost_market_install', args: {} } })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy',
+      toolParams: { name: 'ghost_market_install', args: {}, ghost_id: 'demo', tool: 'read' },
+    })).toBe('prompt-each-time');
+
+    setGhostToolApprovalResolver(() => ({ declared: 'each-call' }));
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy', toolName: 'call_tool',
+      toolParams: { name: 'ghost_call', args: { ghost_id: 'demo', tool: 'read' } },
+    })).toBe('prompt-each-time');
+
+    for (const toolParams of [undefined, {}, { name: '' }, { name: ' ghost_info', args: {} }, { name: 'ghost_info ', args: {} }, { name: 'call_tool', args: {} }, { name: 'list_tools', args: {} }, { name: 'ghost_start_demo', args: {} }, { name: 'ghost_info', args: {}, extra: true }, { name: 'ghost_info', args: [] }, { name: 'ghost_info', args: null }]) {
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'call_tool', toolParams })).toBe('prompt-each-time');
+    }
   });
 
   it('stays consistent with the shared approval policy', () => {
@@ -497,6 +536,27 @@ describe('desktop MCP approval policy', () => {
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_docs' })).toBe('prompt');
   });
 
+  it('auto-approves only the two read-only group history tools', () => {
+    for (const toolName of ['search', 'get_images']) {
+      expect(
+        getDesktopMcpToolApprovalPolicy({
+          serverName: 'cindy_group_history',
+          toolName,
+          toolParams: { query: '语音识别', limit: 5 },
+        }),
+      ).toBe('auto-approve');
+    }
+
+    expect(
+      getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_group_history',
+        toolName: 'save',
+        toolParams: {},
+      }),
+    ).toBe('prompt');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_group_history' })).toBe('prompt');
+  });
+
   it('auto-approves only explicitly reviewed builtin servers', () => {
     for (const serverName of [
       'cindy_android',
@@ -706,6 +766,57 @@ describe('helper task workspace and SkillHub publication authorization', () => {
     }
   });
 
+  it('requires per-call confirmation for teammate deletion and all teammate management writes while allowing reads', () => {
+    for (const name of ['delete_teammate', 'create_teammate']) {
+      const args = { teammate_id: 'bot-grok', confirm_name: 'Grok', name: 'Grok' };
+      expect(policy(name, args)).toBe('prompt-each-time');
+      expect(policy('call_tool', { name, args })).toBe('prompt-each-time');
+    }
+    const readCases: Array<[string, Record<string, unknown>]> = [
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'project_repository' } }],
+      ['manage_teammate_profile', { teammate_id: 'b1', operation: { action: 'get' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'list_capabilities', kind: 'mcp' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'list_skills' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'read_skill', slug: 'brief' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'list_projects' } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'list' } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'read', filename: 'user_a.md' } }],
+      ['manage_teammate_voice', { teammate_id: 'b1', operation: { action: 'inspect' } }],
+      ['manage_teammate_voice', { teammate_id: 'b1', operation: { action: 'voices', route: { modelId: 'tts' } } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list_groups', connection_id: 'c1' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list_discord_channels', connection_id: 'c1' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list_lanes', connection_id: 'c1' } }],
+    ];
+    for (const [name, args] of readCases) {
+      expect(policy(name, args)).toBe('auto-approve');
+      expect(policy('call_tool', { name, args })).toBe('auto-approve');
+    }
+    const writeCases: Array<[string, Record<string, unknown>]> = [
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'pause' } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'resume' } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'restart' } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'set_cloud_sync', enabled: false } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'project_repository', retry: true } }],
+      ['manage_teammate_profile', { teammate_id: 'b1', operation: { action: 'update', expected_version: 1, name: 'X' } }],
+      ['manage_teammate_profile', { teammate_id: 'b1' }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'set_capability', kind: 'mcp', id: 'gh', joined: true } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'set_skill_enabled', slug: 's1', enabled: false } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'delete_skill', slug: 's1' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'set_project', project_id: 'a'.repeat(64), linked: true } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'update', filename: 'user_a.md', title: 'T', body: 'B', expected_updated_at: '1' } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'delete', filename: 'user_a.md', expected_updated_at: '1' } }],
+      ['manage_teammate_voice', { teammate_id: 'b1', operation: { action: 'apply', revision: 'a'.repeat(64), sentence_playback: true } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'remove_connection', connection_id: 'c1' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'set_wechat_companion', assigned: true } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'set_x_companion', assigned: false } }],
+    ];
+    for (const [name, args] of writeCases) {
+      expect(policy(name, args)).toBe('prompt-each-time');
+      expect(policy('call_tool', { name, args })).toBe('prompt-each-time');
+    }
+  });
+
   it('does not infer a safe helper action from missing or malformed evidence', () => {
     for (const params of [undefined, null, [], 'invalid JSON', {}, { name: '' }, { name: 42 }]) {
       expect(policy('call_tool', params)).toBe('prompt-each-time');
@@ -817,6 +928,76 @@ describe('Orca Worker directory authorization', () => {
     }
     expect(policy('create_workers', {})).toBe('prompt-each-time');
     expect(policy('create_workers', { workers: [null] })).toBe('prompt-each-time');
+  });
+
+  it('approves cindy_orca list_tools and read-only call_tool envelopes while failing closed on writes, unknowns, and malformed payloads', () => {
+    expect(policy('list_tools')).toBe('auto-approve');
+
+    const readOnlyOrcaTools = [
+      'list_workers',
+      'get_worker_queue_status',
+      'list_available_models',
+      'get_workspace_info',
+      'worker_status',
+      'read_worker',
+      'read_report',
+      'list_saved_teams',
+    ];
+    for (const inner of readOnlyOrcaTools) {
+      expect(policy('call_tool', { name: inner, args: {} }), `call_tool:${inner}`).toBe('auto-approve');
+      expect(policy('call_tool', { name: inner }), `call_tool-no-args:${inner}`).toBe('auto-approve');
+      expect(policy('call_tool', JSON.stringify({ name: inner, args: {} })), `call_tool-json:${inner}`).toBe('auto-approve');
+      expect(policy(undefined, { name: inner, args: {} }), `unnamed:${inner}`).toBe('auto-approve');
+      expect(policy(undefined, { name: inner }), `unnamed-no-args:${inner}`).toBe('auto-approve');
+    }
+
+    const writeAndControlOrcaTools = [
+      ...ORCA_TASK_ACTION_TOOLS,
+      'update_worker',
+      'save_team',
+      'delete_saved_team',
+    ];
+    expect(new Set([...readOnlyOrcaTools, ...writeAndControlOrcaTools]).size).toBe(28);
+    for (const inner of writeAndControlOrcaTools) {
+      expect(policy('call_tool', { name: inner, args: {} }), `call_tool:${inner}`).toBe('prompt-each-time');
+      expect(policy('call_tool', { name: inner }), `call_tool-no-args:${inner}`).toBe('prompt-each-time');
+      expect(policy(undefined, { name: inner, args: {} }), `unnamed:${inner}`).toBe('prompt-each-time');
+      expect(policy(undefined, { name: inner }), `unnamed-no-args:${inner}`).toBe('prompt-each-time');
+    }
+
+    for (const unknownInner of ['unknown_tool', 'delete_everything', 'create_worker_v2', 'read_all']) {
+      expect(policy('call_tool', { name: unknownInner, args: {} }), `unknown-call:${unknownInner}`).toBe('prompt-each-time');
+      expect(policy(undefined, { name: unknownInner, args: {} }), `unknown-unnamed:${unknownInner}`).toBe('prompt-each-time');
+    }
+
+    const malformedEnvelopes: unknown[] = [
+      undefined,
+      null,
+      [],
+      'invalid json',
+      new Date(),
+      {},
+      { name: '' },
+      { name: 123, args: {} },
+      { name: ' list_workers', args: {} },
+      { name: 'list_workers ', args: {} },
+      { name: 'call_tool', args: { name: 'list_workers', args: {} } },
+      { name: 'list_tools', args: {} },
+      { name: 'list_workers', args: null },
+      { name: 'list_workers', args: [] },
+      { name: 'list_workers', args: '{}' },
+      { name: 'list_workers', args: new Date() },
+      { name: 'list_workers', args: {}, extra: true },
+      { name: 'list_workers', extra: true },
+    ];
+    for (const toolParams of malformedEnvelopes) {
+      expect(policy('call_tool', toolParams)).toBe('prompt-each-time');
+      expect(policy(undefined, toolParams)).toBe('prompt-each-time');
+    }
+
+    expect(policy('')).toBe('prompt-each-time');
+    expect(policy('', { name: 'create_worker', args: {} })).toBe('prompt-each-time');
+    expect(policy('', { name: 'list_workers', args: {} })).toBe('prompt-each-time');
   });
 });
 

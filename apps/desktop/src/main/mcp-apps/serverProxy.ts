@@ -30,12 +30,28 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { McpProviderContext } from '@cindy/maker-core';
 import type { McpAppRecord } from '../../shared/mcpApps.js';
-import { AppConnection, type AppServerConfig } from './connection.js';
+import {
+  AppConnection,
+  mcpAppInitializeDiagnostic,
+  type AppServerConfig,
+  type McpAppInitializeDiagnostic,
+} from './connection.js';
 import { appServerRevision } from './host.js';
 import { toolVisibleTo, uiToolUri } from './protocol.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('mcp-apps');
+
+function initializeFailureData(error: unknown): McpAppInitializeDiagnostic | undefined {
+  if (error instanceof Error && error.message.startsWith('MCP_APP_')) return undefined;
+  const diagnostic = mcpAppInitializeDiagnostic(error);
+  if (!diagnostic) return undefined;
+  return {
+    ...(diagnostic.httpStatus !== undefined ? { httpStatus: diagnostic.httpStatus } : {}),
+    category: diagnostic.category,
+    hasAuthChallenge: diagnostic.hasAuthChallenge,
+  };
+}
 
 function modelToolResult<T extends { _meta?: unknown }>(result: T) {
   const modelResult = { ...result };
@@ -95,11 +111,16 @@ class AppProxyServer extends McpServer {
           try {
             const upstream = await this.readInitialize();
             message = { ...message, result: { ...message.result, ...upstream } };
-          } catch {
+          } catch (error) {
+            const data = initializeFailureData(error);
             message = {
               jsonrpc: '2.0',
               id: message.id,
-              error: { code: ErrorCode.InternalError, message: 'MCP_APP_INITIALIZE_FAILED' },
+              error: {
+                code: ErrorCode.InternalError,
+                message: 'MCP_APP_INITIALIZE_FAILED',
+                ...(data ? { data } : {}),
+              },
             };
           }
         } else if (isJSONRPCErrorResponse(message) && message.id !== undefined) {
@@ -263,7 +284,7 @@ function createAppServerProxy(
         } as McpAppRecord;
         await host.updateResult(sessionId, clientId, record, owner);
       } catch {
-        log.warn('MCP App card could not be stored');
+        log.warn('Interactive view card could not be stored');
         record = undefined;
       }
     }
@@ -289,13 +310,13 @@ function createAppServerProxy(
                   ...record,
                   result: {
                     isError: true,
-                    content: [{ type: 'text', text: 'MCP App tool execution failed' }],
+                    content: [{ type: 'text', text: 'Interactive view tool execution failed' }],
                   },
                 },
             owner,
           );
         } catch {
-          log.warn('MCP App failure card could not be stored');
+          log.warn('Interactive view failure card could not be stored');
         }
       }
       throw error;
@@ -304,7 +325,7 @@ function createAppServerProxy(
       try {
         await host.updateResult(sessionId, clientId, { ...record, result }, owner);
       } catch {
-        log.warn('MCP App result card could not be stored');
+        log.warn('Interactive view result card could not be stored');
       }
     }
     assertCurrent();

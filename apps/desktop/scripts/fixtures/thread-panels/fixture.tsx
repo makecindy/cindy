@@ -91,7 +91,7 @@ function Scenario({ kind }: { kind: string }) {
       rootId="root" onOpenBotChat={kind === 'group-member-mention' ? () => undefined : undefined} canOpenBotChat={member => member?.botId === bot.id} onClose={() => setClosed(true)} /> : <BotDmThreadPanel
       bot={bot} rootSessionId="fixture-main" rootClientId="root"
       state={kind === 'unavailable' ? { kind: 'unavailable' } : kind === 'failed' ? { kind: 'failed', message: '暂时无法打开话题 · Could not open topic' } : { kind: 'opening' }}
-      mentions={[]} lastAssistantAt={null} onRetry={() => undefined} onClose={() => setClosed(true)} />}
+      mentions={[]} onRetry={() => undefined} onClose={() => setClosed(true)} />}
   </div>;
 }
 
@@ -109,12 +109,21 @@ void mountPage({
         prewarm: async () => ({ ok: true }),
         start: forbid('voiceInput.start'),
       },
+      onSelectionContextMenuAddToChat: subscription('selection-context-menu'),
       getFilePath: (file: File) => `/fixture/${file.name}`,
+      localDb: {
+        sessionShare: {
+          classifyPath: async ({ path }: { path: string }) => ({
+            kind: path.endsWith('-dir') ? 'directory' : 'other',
+          }),
+        },
+      },
       cacheImageFromPath: async () => ctx.case === 'group-cache-pending'
         ? new Promise<{ url: string }>(resolve => { imageCacheControl.finish = () => resolve({ url: photoUrl }); })
         : { url: photoUrl },
       maker: { onBotGroupChanged: subscription('groupChanged'), chatServer: {
         reactors: async () => ({ ok: true, reactors: [] }),
+        reactorsPage: async () => ({ ok: true, reactors: [] }),
         readers: async ({ messageId }: { messageId: string }) => ({ ok: true, readers: {
           messageId, listed: true, eligibleCount: 1, readCount: 1,
           readers: [{ actorId: 'fixture-reader', name: 'Fixture reader', readAt: null, formerMember: true }],

@@ -9,9 +9,19 @@ import type {
 } from '../../types/palette.js';
 import { parseFrontmatter } from './customization-scanner.js';
 import { shouldPruneSkillScanDirectory } from './skill-scan-limits.js';
+import { WorkspaceDirectoryCache } from './workspace-directory-cache.js';
 
 import { assertProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
-export { assertProjectRoot, assertProjectRootSync, captureProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
+export {
+  assertProjectRoot,
+  assertProjectRootSync,
+  captureProjectRoot,
+  resolvePersistedProjectRoot,
+  resolvePersistedProjectRootSync,
+  sameProjectRootIdentity,
+  type ProjectRootAssertionOptions,
+  type ProjectRootIdentity,
+} from './project-root-identity.js';
 
 const MAX_SCAN_ITEMS = 2_000;
 const PROJECT_AGENT_DESCRIPTION_MAX_LENGTH = 500;
@@ -194,11 +204,77 @@ async function readMarkdownDescription(
   }
 }
 
+const projectDirectories = new WorkspaceDirectoryCache();
+
+interface WorkspaceFileOptions {
+  skipRelDirs?: Iterable<string>;
+  query?: string;
+  assertDirectory?: (dir: string) => Promise<void>;
+  signal?: AbortSignal;
+  current?: () => void;
+  cached?: { key: string; directories: WorkspaceDirectoryCache };
+}
+
+async function canListCachedDirectory(directory: string): Promise<boolean> {
+  if (await fs.realpath(directory) !== directory) return false;
+  const handle = await fs.opendir(directory, { bufferSize: 1 });
+  try {
+    await handle.read();
+    return true;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function matchesCachedType(file: string, type: 'file' | 'dir'): Promise<boolean> {
+  if (await fs.realpath(file) !== file) return false;
+  const stat = await fs.lstat(file, { bigint: true });
+  return type === 'dir' ? stat.isDirectory() : stat.isFile();
+}
+
+async function validateCachedMatches(
+  items: AtResourceItem[], reusedDirectories: Map<string, string>,
+  cached: NonNullable<WorkspaceFileOptions['cached']>, checkCurrent: () => void,
+): Promise<boolean> {
+  const checks: (() => Promise<boolean>)[] = [];
+  const ancestors = new Set<string>();
+  for (const { type, relPath, name } of items) {
+    if (type !== 'file' && type !== 'dir') continue;
+    const relativeParent = path.posix.dirname(relPath);
+    const parent = reusedDirectories.get(relativeParent);
+    if (parent) checks.push(async () => {
+      const file = path.join(parent, name);
+      if (await matchesCachedType(file, type).catch(() => false)) return true;
+      cached.directories.invalidate(cached.key, parent);
+      if (type === 'dir') cached.directories.invalidate(cached.key, file, true);
+      return false;
+    });
+    for (let ancestor = relativeParent; !ancestors.has(ancestor); ancestor = path.posix.dirname(ancestor)) {
+      ancestors.add(ancestor);
+      const directory = reusedDirectories.get(ancestor);
+      if (directory) checks.push(async () => {
+        if (await canListCachedDirectory(directory).catch(() => false)) return true;
+        cached.directories.invalidate(cached.key, directory, true);
+        return false;
+      });
+    }
+  }
+  let valid = true;
+  for (let start = 0; start < checks.length; start += 32) {
+    checkCurrent();
+    const batch = await Promise.all(checks.slice(start, start + 32).map(check => check()));
+    if (batch.includes(false)) valid = false;
+  }
+  return valid;
+}
+
 export async function scanWorkspaceFileResources(
   workingDir: string,
   cap?: number,
-  opts?: { skipRelDirs?: Iterable<string>; query?: string; assertDirectory?: (dir: string) => Promise<void> },
+  opts?: WorkspaceFileOptions,
 ): Promise<ScanAtResourcesResult> {
+  const signal = opts?.signal;
+  signal?.throwIfAborted();
   const max = clampCap(cap);
   const query = normalizeQuery(opts?.query);
   if (!workingDir || !path.isAbsolute(workingDir) || !(await isDirectory(workingDir))) {
@@ -209,19 +285,34 @@ export async function scanWorkspaceFileResources(
   const skipRelDirs = new Set(opts?.skipRelDirs ?? []);
   const items: AtResourceItem[] = [];
   const queue: string[] = [workingDir];
+  const reusedDirectories = new Map<string, string>();
   let truncated = false;
 
   while (queue.length > 0 && items.length < max) {
+    signal?.throwIfAborted();
+    opts?.current?.();
     const cur = queue.shift()!;
+    const relativeDirectory = cur === workingDir ? '.' : toPosixRel(workingDir, cur);
+    const prefix = relativeDirectory === '.' ? '' : relativeDirectory + '/';
     let entries: import('node:fs').Dirent[];
     try {
-      await opts?.assertDirectory?.(cur);
-      entries = await fs.readdir(cur, { withFileTypes: true });
-      await opts?.assertDirectory?.(cur);
+      const read = async () => {
+        await opts?.assertDirectory?.(cur);
+        if (!opts?.cached) signal?.throwIfAborted();
+        const found = await fs.readdir(cur, { withFileTypes: true });
+        await opts?.assertDirectory?.(cur);
+        if (!opts?.cached) signal?.throwIfAborted();
+        return found.sort((first, second) => first.name.localeCompare(second.name));
+      };
+      const page = opts?.cached?.directories.read(opts.cached.key, cur, read);
+      entries = await (page?.entries ?? read());
+      if (page?.reused) reusedDirectories.set(relativeDirectory, cur);
     } catch {
+      signal?.throwIfAborted();
       continue;
     }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
+    signal?.throwIfAborted();
+    opts?.current?.();
 
     for (const ent of entries) {
       if (items.length >= max) {
@@ -230,10 +321,10 @@ export async function scanWorkspaceFileResources(
       }
       if (ent.name.startsWith('.') && ent.name !== '.claude') continue;
 
-      const abs = path.join(cur, ent.name);
-      const rel = toPosixRel(workingDir, abs);
+      const rel = prefix + ent.name;
       if (ent.isDirectory()) {
         if (IGNORE_DIRS.has(ent.name) || skipRelDirs.has(rel)) continue;
+        const abs = path.join(cur, ent.name);
         if (matchesResourceQuery(ent.name, rel, query)) {
           items.push({ type: 'dir', name: ent.name, relPath: rel });
         }
@@ -247,6 +338,15 @@ export async function scanWorkspaceFileResources(
   }
 
   if (items.length >= max && queue.length > 0) truncated = true;
+  const cached = opts?.cached;
+  if (cached && reusedDirectories.size && items.length) {
+    const valid = await validateCachedMatches(items, reusedDirectories, cached, () => {
+      signal?.throwIfAborted();
+      opts?.current?.();
+    });
+    if (!valid) return scanWorkspaceFileResources(workingDir, cap, { ...opts, skipRelDirs, cached: undefined });
+  }
+  signal?.throwIfAborted();
   return { items, truncated };
 }
 
@@ -254,7 +354,9 @@ export async function scanClaudeAgentResources(
   workingDir: string,
   cap?: number,
   query?: string,
+  signal?: AbortSignal,
 ): Promise<ScanAtResourcesResult> {
+  signal?.throwIfAborted();
   const max = clampCap(cap);
   const normalizedQuery = normalizeQuery(query);
   if (!workingDir || !path.isAbsolute(workingDir) || !(await isDirectory(workingDir))) {
@@ -268,7 +370,9 @@ export async function scanClaudeAgentResources(
   const items: AtResourceItem[] = [];
   let truncated = false;
   try {
-    const entries = (await fs.readdir(agentsDir, { withFileTypes: true }))
+    const found = await fs.readdir(agentsDir, { withFileTypes: true });
+    signal?.throwIfAborted();
+    const entries = found
       .filter((ent) => ent.isFile() && ent.name.endsWith('.md'))
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
@@ -277,6 +381,7 @@ export async function scanClaudeAgentResources(
         break;
       }
       const name = ent.name.replace(/\.md$/, '');
+      signal?.throwIfAborted();
       const relPath = path.posix.join('.claude', 'agents', ent.name);
       if (!matchesResourceQuery(name, relPath, normalizedQuery)) continue;
       items.push({
@@ -287,8 +392,10 @@ export async function scanClaudeAgentResources(
       });
     }
   } catch {
+    signal?.throwIfAborted();
     return { items: [], truncated: false };
   }
+  signal?.throwIfAborted();
   return { items, truncated };
 }
 
@@ -296,15 +403,17 @@ export async function scanClaudeAtResources(
   workingDir: string,
   cap?: number,
   query?: string,
+  signal?: AbortSignal,
 ): Promise<ScanAtResourcesResult> {
   const max = clampCap(cap);
-  const agents = await scanClaudeAgentResources(workingDir, max, query);
+  const agents = await scanClaudeAgentResources(workingDir, max, query, signal);
   if (agents.items.length >= max) {
     return { items: agents.items, truncated: true };
   }
   const common = await scanWorkspaceFileResources(workingDir, max - agents.items.length, {
     skipRelDirs: ['.claude/agents'],
     query,
+    signal,
   });
   return {
     items: [...agents.items, ...common.items],
@@ -339,11 +448,14 @@ async function readProjectAgentDescription(file: string, checkDirectory: () => P
 
 export async function scanProjectAtResources(
   root: ProjectRootIdentity, includeAgents: boolean, cap: number, query: string | undefined, assertCurrent: () => void,
+  signal?: AbortSignal,
 ): Promise<ScanAtResourcesResult> {
   const physicalRoot = root.canonical;
   const checkRoot = async () => {
+    signal?.throwIfAborted();
     assertCurrent();
     await assertProjectRoot(root);
+    signal?.throwIfAborted();
     assertCurrent();
   };
   const checkDirectory = async (dir: string) => {
@@ -365,6 +477,7 @@ export async function scanProjectAtResources(
       await checkRoot();
     }
     for (const entry of entries) {
+      signal?.throwIfAborted();
       const file = path.join(dir, entry.name);
       const name = entry.name.slice(0, -3);
       const relPath = path.posix.join('.claude/agents', entry.name);
@@ -375,7 +488,12 @@ export async function scanProjectAtResources(
     }
   }
   const common = await scanWorkspaceFileResources(physicalRoot, cap - agents.length, {
-    skipRelDirs: ['.claude/agents'], query, assertDirectory: checkDirectory,
+    skipRelDirs: ['.claude/agents'], query, signal, current: assertCurrent,
+    cached: { key: JSON.stringify([root.path, root.canonical, root.ancestors]), directories: projectDirectories },
+    assertDirectory: async directory => {
+      await assertProjectRoot(root);
+      if (await fs.realpath(directory) !== directory) throw new Error('Project directory changed');
+    },
   });
   await checkRoot();
   return { items: [...agents, ...common.items], truncated: common.truncated };

@@ -29,6 +29,8 @@ import {
 } from 'lucide-react';
 import { LinkedDeviceIcon } from '@/features/remote-device/LinkedDeviceIcon';
 import { useTranslation } from 'react-i18next';
+import { toast } from '@/lib/toast';
+import { STORAGE_SETTINGS_PATH } from './environmentHealth';
 import {
   isProjectImage,
   isProjectImageDraft,
@@ -93,6 +95,10 @@ export function projectHostKey(project: ProjectNode): string {
     : `local:${project.workingDir}`;
 }
 
+type ProjectSettingsNavigation =
+  | { create?: false; navigate?: never }
+  | { create: boolean; navigate: (path: string) => void | Promise<void> };
+
 export function ProjectSettingsDialog({
   project,
   isPinned = false,
@@ -101,19 +107,21 @@ export function ProjectSettingsDialog({
   onRemove,
   onClose,
   create = false,
+  navigate,
   onCreated,
   onImportStarted,
+  projectGrantScope: initialProjectGrantScope,
 }: {
   project: ProjectNode;
+  projectGrantScope?: string;
   isPinned?: boolean;
   onTogglePin?: (project: ProjectNode, currentlyPinned: boolean) => void;
   onImport?: (project: ProjectNode) => void;
   onRemove?: (project: ProjectNode) => void;
-  create?: boolean;
   onCreated?(path: string): void;
   onImportStarted?(job: ProjectImportJob): void;
   onClose(): void;
-}) {
+} & ProjectSettingsNavigation) {
   const { t } = useTranslation();
   const label = (key: string) => t(`projectSettings.${key}`);
   const [intro, closeIntro] = useProjectIntro(create);
@@ -129,7 +137,7 @@ export function ProjectSettingsDialog({
     }
   };
   const snapshot = useProjectInfo(project.deviceLinkDeviceId);
-  const [projectGrantScope] = useState(() => crypto.randomUUID());
+  const [projectGrantScope] = useState(() => initialProjectGrantScope ?? crypto.randomUUID());
   const [remoteBrowse, setRemoteBrowse] = useState<'main' | 'additional' | null>(null);
   const [directory, setDirectory] = useState(project.workingDir);
   const key = create ? `local:${directory}` : projectHostKey(project);
@@ -223,7 +231,7 @@ export function ProjectSettingsDialog({
       setInitialNotificationsMuted(muted);
     }
   }, [snapshot, initial, key, project.displayName]);
-  const initializedCreationKey = useRef(key);
+  const initializedCreationKey = useRef(create ? 'local:' : key);
   useEffect(() => {
     if (!create || !snapshot || !initial || initializedCreationKey.current === key) return;
     initializedCreationKey.current = key;
@@ -303,6 +311,19 @@ export function ProjectSettingsDialog({
     };
     if (dirty) setDiscard(() => finish);
     else finish();
+  };
+  const openStorageSettings = async () => {
+    try {
+      if (window.electronAPI.openSettingsNavigation) {
+        await window.electronAPI.openSettingsNavigation('storage');
+      } else if (navigate) {
+        await navigate(STORAGE_SETTINGS_PATH);
+      } else {
+        toast.error(t('settings.navigation.unavailable'));
+      }
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('settings.navigation.unavailable'));
+    }
   };
   const close = () => {
     if (busy || imageBusy) return;
@@ -562,6 +583,9 @@ export function ProjectSettingsDialog({
           <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
           <Dialog.Content
             onInteractOutside={(event) => event.preventDefault()}
+            onEscapeKeyDown={(event) => {
+              if (event.isComposing || event.keyCode === 229) event.preventDefault();
+            }}
             onOpenAutoFocus={(event) => {
               event.preventDefault();
             }}
@@ -769,7 +793,7 @@ export function ProjectSettingsDialog({
                         source: importParent ? label('thisImport') :
                           t(snapshot?.creationRootSource === 'setting' ? 'settings.defaults.customizedBadge' :
                             snapshot?.creationRootSource === 'inferred' ? 'settings.about.storage.projectsRootInferred' : 'settings.about.storage.projectsRootDefault'),
-                        openSettings: () => leave(() => { void window.electronAPI.openSettingsNavigation?.('storage'); }),
+                        openSettings: () => leave(openStorageSettings),
                       } : undefined}
                       mainDirectory={directoryPreview}
                       automatic={automaticDirectory}

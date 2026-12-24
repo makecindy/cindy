@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { BrowserWindow, app, ipcMain, webContents, type WebContents } from 'electron';
 
 import {
@@ -8,7 +9,11 @@ import {
   type ProcessMonitorSample,
 } from '../../shared/processMonitor.js';
 import { registerUserDataMarkers } from '../agent-process-priority.js';
-import { killProcessTree } from '../claude-orphan-reaper.js';
+import {
+  killPinnedWindowsProcessTree,
+  killProcessTree,
+  type PinnedWindowsKillResult,
+} from '../claude-orphan-reaper.js';
 import { createLogger } from '../logger';
 import {
   assertTrustedAppRendererEvent,
@@ -26,6 +31,7 @@ import {
 import {
   resolveAgentProcessRegistration,
   type AgentProcessRegistration,
+  type RegisteredProcessIdentity,
 } from './codex-process-registry.js';
 import { createAgentProcessTermination } from './terminateAgentCore.js';
 import {
@@ -49,7 +55,11 @@ export interface ProcessMonitorIpcOptions {
   classify?: (cmdLineLower: string) => MonitoredAgentKind | null;
   isAcpHarnessCommandLine?: (cmdLineLower: string) => boolean;
   resolveAgentProcessRegistration?: (pid: number) => AgentProcessRegistration | null;
-  killProcessTree?: (pid: number, childrenByParent: Map<number, number[]>) => boolean;
+  killProcessTree?: (
+    pid: number,
+    childrenByParent: Map<number, number[]>,
+    original?: RegisteredProcessIdentity,
+  ) => boolean | PinnedWindowsKillResult;
   signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
   platform?: NodeJS.Platform;
   selfPid?: number;
@@ -71,13 +81,18 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     opts.resolveAgentProcessRegistration ?? resolveAgentProcessRegistration;
   const sampleScan = opts.scanOsProcesses ?? scanOsProcesses;
   const ownershipScanSync = opts.scanOsProcessesSync ?? scanOsProcessesSync;
-  const killTree = opts.killProcessTree ?? killProcessTree;
+  const platform = opts.platform ?? process.platform;
+  const killTree: NonNullable<ProcessMonitorIpcOptions['killProcessTree']> =
+    opts.killProcessTree ??
+    ((pid, childrenByParent, original) =>
+      platform === 'win32' && original
+        ? killPinnedWindowsProcessTree(pid, original)
+        : killProcessTree(pid, childrenByParent, original));
   const signalProcess =
     opts.signalProcess ??
     ((pid: number, signal: NodeJS.Signals) => {
       process.kill(pid, signal);
     });
-  const platform = opts.platform ?? process.platform;
   const sampleIntervalMs = opts.sampleIntervalMs ?? SAMPLE_INTERVAL_MS;
   let windowsScanSourceLogged = false;
   const sampleScanWithSource = (): Promise<OsProcessSnapshot> => {
@@ -118,7 +133,7 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     });
 
   const subscribers = new Set<WebContents>();
-  const destroyListeners = new WeakMap<WebContents, () => void>();
+  const destroyDisposers = new WeakMap<WebContents, () => void>();
   let timer: ReturnType<typeof setInterval> | null = null;
   let sampling = false;
 
@@ -158,11 +173,8 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
 
   function dropSubscriber(wc: WebContents): void {
     subscribers.delete(wc);
-    const destroyListener = destroyListeners.get(wc);
-    if (destroyListener) {
-      wc.removeListener('destroyed', destroyListener);
-      destroyListeners.delete(wc);
-    }
+    destroyDisposers.get(wc)?.();
+    destroyDisposers.delete(wc);
     if (subscribers.size === 0 && timer) {
       clearInterval(timer);
       timer = null;
@@ -193,10 +205,8 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
       });
     }
     if (!subscribers.has(wc)) {
-      const destroyListener = () => dropSubscriber(wc);
+      destroyDisposers.set(wc, onceWebContentsEvent(wc, 'destroyed', () => dropSubscriber(wc)));
       subscribers.add(wc);
-      destroyListeners.set(wc, destroyListener);
-      wc.once('destroyed', destroyListener);
     }
     if (!timer) {
       timer = setInterval(() => {

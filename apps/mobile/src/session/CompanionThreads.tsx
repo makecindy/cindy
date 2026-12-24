@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Alert, AppState, StyleSheet, View } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import type { BotDmThreadSummary } from '@cindy/maker-shared';
+import { BOT_DM_THREAD_ANCHOR_PREFIX, type BotDmThreadSummary } from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
@@ -12,6 +12,7 @@ import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { ChatThreadSummary } from './ChatThreadSummary';
 import { BotGroupMarkdownText } from './BotGroupMessageText';
 import { normalizeRemoteMessages, type NormalizedRemoteMessage } from './messageNormalize';
+import { companionThreadRoute } from './companionThreadRoute';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { RemoteMessage, RemoteSession } from './types';
 
@@ -61,14 +62,12 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
         if (!valid()) return;
         if (!task || task.id !== result.sessionId || task.source !== 'bot') throw new Error('Topic unavailable');
         remoteSessionStore.upsertDeviceSession(deviceId, deviceName, task);
-        router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: task.id, deviceId, deviceName,
-          resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: botId,
-          resourceThreadRootSessionId: sessionId, resourceThreadRootClientId: rootClientId } });
+        router.push(companionThreadRoute(deviceId, deviceName, botId, task.id, sessionId, rootClientId));
       } catch {
         if (valid()) Alert.alert(t('groupChat.thread.title'), t('groupChat.thread.openFailed'));
       } finally {
-        if (pending.current === scope) pending.current = null;
-        if (valid()) setBusyScope(null);
+        if (pending.current === scope && attempt.current === request) pending.current = null;
+        if (current.current === scope && attempt.current === request) setBusyScope(null);
       }
     })();
   }, [active, botId, controlsReady, deviceId, deviceName, focused, invoke, query.online, router, scope, sessionId, supported, t]);
@@ -97,7 +96,7 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
 export function CompanionThreadSummary({ message, topics }: { message: NormalizedRemoteMessage; topics: CompanionThreads }) {
   const thread = topics.threads.get(message.source.clientId || message.source.id);
   return thread ? <ChatThreadSummary avatars={topics.avatar ? [topics.avatar] : []} replyCount={thread.replyCount}
-    lastReplyAt={thread.lastReplyAt} onPress={() => topics.open(message)} testID={`companion.thread.${thread.rootClientId}`} /> : null;
+    lastReplyAt={thread.lastReplyAt} onPress={() => topics.open(message)} testID={`companion.thread.${thread.rootClientId}`} showEmpty={thread.rootClientId.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX)} /> : null;
 }
 
 export function CompanionThreadRoot({ deviceId, rootSessionId, rootClientId, companionName, enabled }: {

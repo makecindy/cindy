@@ -11,6 +11,7 @@ import { killProcessTree } from '../scheduler-host/proc-util';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { createLogger } from '../logger';
 import { DEFAULT_GIT_MAX_BUFFER } from './gitOutputLimits';
+import { MacGitProbeUncertainError, resolveMacGitProbe } from './macGitProbe.js';
 import { isLowPriorityGitScope } from './gitPriority';
 import {
   beginExecFileDiagnostic,
@@ -76,6 +77,7 @@ export class GitExecError extends Error {
   readonly timedOut: boolean;
   readonly aborted: boolean;
   readonly cleanupUnconfirmed: boolean;
+  readonly developerToolsUnavailable: boolean;
 
   constructor(opts: {
     args: readonly string[];
@@ -86,6 +88,7 @@ export class GitExecError extends Error {
     timedOut?: boolean;
     aborted?: boolean;
     cleanupUnconfirmed?: boolean;
+    developerToolsUnavailable?: boolean;
   }) {
     super(
       `git ${opts.args.join(' ')} failed${
@@ -101,14 +104,17 @@ export class GitExecError extends Error {
     this.timedOut = opts.timedOut ?? false;
     this.aborted = opts.aborted ?? false;
     this.cleanupUnconfirmed = opts.cleanupUnconfirmed ?? false;
+    this.developerToolsUnavailable = opts.developerToolsUnavailable ?? false;
   }
 }
 
 export interface GitExecOpts {
   disableAutoMaintenance?: boolean;
+  enableLongPaths?: boolean;
   disableFsMonitor?: boolean;
   reuseBuiltinFsMonitor?: boolean;
   repairSafeDirectory?: boolean;
+  avoidMacGitInstallPrompt?: boolean;
   extraEnv?: Record<string, string>;
   timeoutMs?: number;
   idleTimeoutMs?: number;
@@ -135,6 +141,37 @@ function remainingDeadlineMs(deadlineAtMs: number | undefined, args: readonly st
   return remaining;
 }
 
+async function discoverMacGit(
+  args: readonly string[],
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv,
+  opts: GitExecOpts,
+  offset: number,
+): ReturnType<typeof resolveMacGitProbe> {
+  const remaining = remainingDeadlineMs(opts.deadlineAtMs, args) ?? opts.timeoutMs;
+  const controller = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
+  signal.throwIfAborted();
+  const timer = remaining && remaining > 0 ? setTimeout(() => {
+    controller.abort(new GitExecError({
+      args, exitCode: null, stdout: '', stderr: 'Git discovery deadline exceeded', timedOut: true,
+    }));
+  }, remaining) : undefined;
+  let abort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try {
+    const selected = await Promise.race([cancelled, resolveMacGitProbe(cwd, env, signal, offset)]);
+    signal.throwIfAborted();
+    remainingDeadlineMs(opts.deadlineAtMs, args);
+    return selected;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+}
 const POSIX_KILL_GRACE_MS = 1_500;
 const POSIX_GROUP_POLL_INTERVAL_MS = 100;
 export const KILL_CLEANUP_BUDGET_MS = 3_000;
@@ -271,10 +308,50 @@ function execDetachedGit(
   return child;
 }
 
-function execFileOnce(
+async function execFileOnce(
   args: readonly string[],
   cwd?: string,
   opts?: GitExecOpts,
+): Promise<GitExecResult> {
+  const env = opts?.extraEnv ? { ...process.env, ...opts.extraEnv } : undefined;
+  if (process.platform !== 'darwin' || !opts?.avoidMacGitInstallPrompt) {
+    return execSelectedGit('git', args, cwd, env, opts);
+  }
+  let offset = 0;
+  let developerToolsUnavailable = false;
+  const probeEnv = env ?? { ...process.env };
+  const budget = opts.deadlineAtMs === undefined && opts.timeoutMs && opts.timeoutMs > 0
+    ? { ...opts, deadlineAtMs: performance.now() + opts.timeoutMs } : opts;
+  for (;;) {
+    const selected = await discoverMacGit(args, cwd, probeEnv, budget, offset);
+    if (!selected) {
+      throw new GitExecError({
+        args, exitCode: null, stdout: '', stderr: '', developerToolsUnavailable,
+        cause: Object.assign(new Error(developerToolsUnavailable
+          ? 'Apple Git requires macOS developer tools' : 'No executable Git on PATH'), { code: 'ENOENT' }),
+      });
+    }
+    offset = selected.next;
+    if (!selected.file) {
+      developerToolsUnavailable = true;
+      continue;
+    }
+    try {
+      return await execSelectedGit(selected.file, args, cwd, probeEnv, budget);
+    } catch (error) {
+      if (!(error instanceof MissingGitExecutable)) throw error;
+    }
+  }
+}
+
+class MissingGitExecutable extends GitExecError {}
+
+function execSelectedGit(
+  file: string,
+  args: readonly string[],
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+  opts: GitExecOpts | undefined,
 ): Promise<GitExecResult> {
   const pending = new Promise<GitExecResult>((resolve, reject) => {
     opts?.signal?.throwIfAborted();
@@ -282,7 +359,8 @@ function execFileOnce(
     const remaining = remainingDeadlineMs(opts?.deadlineAtMs, args);
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);
-    const lowPriority = opts?.lowPriority ?? isLowPriorityGitScope();
+    const directProbe = process.platform === 'darwin' && opts?.avoidMacGitInstallPrompt && isWorktreeProbe();
+    const lowPriority = directProbe || (opts?.lowPriority ?? isLowPriorityGitScope());
     const diagnostic = beginExecFileDiagnostic('worktree.git', { gitArgs: args, lowPriority });
     let settled = false;
     let timedOut = false;
@@ -309,7 +387,7 @@ function execFileOnce(
     const spawnOptions: ExecFileOptions & { detached: boolean } = {
       cwd,
       maxBuffer: opts?.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER,
-      env: opts?.extraEnv ? { ...process.env, ...opts.extraEnv } : undefined,
+      env,
       detached: process.platform !== 'win32',
       windowsHide: true,
     };
@@ -357,11 +435,11 @@ function execFileOnce(
         || !Number.isInteger(posixUmask) || posixUmask < 0 || posixUmask > 0o777)) {
         throw new Error('Invalid POSIX Git file creation mask');
       }
-      const program = posixUmask === undefined ? 'git' : '/bin/sh';
+      const program = posixUmask === undefined ? file : '/bin/sh';
       const gitArgs = posixUmask === undefined
         ? [...args]
         : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args];
-      const { command, prefix } = isWorktreeProbe()
+      const { command, prefix } = isWorktreeProbe() && !directProbe
         ? backgroundWorktreeCommand(program)
         : { command: program, prefix: [] };
       child = (process.platform === 'win32' ? execFile : execDetachedGit)(
@@ -400,8 +478,11 @@ function execFileOnce(
               })));
               return;
             }
+            const Failure = opts?.avoidMacGitInstallPrompt && command === file
+              && errno.code === 'ENOENT' && child?.pid === undefined
+              ? MissingGitExecutable : GitExecError;
             rejectWithGitError(
-              new GitExecError({
+              new Failure({
                 args,
                 exitCode,
                 stderr: stderrStr,
@@ -415,10 +496,9 @@ function execFileOnce(
         },
       );
       if (child.pid !== undefined) {
-        const finishMetric = startWorktreeProbeMetric(args.includes('rev-parse') ? 'rev-parse'
+        child.once('close', startWorktreeProbeMetric(args.includes('rev-parse') ? 'rev-parse'
           : args.includes('worktree') && args.includes('list') ? 'worktree list'
-            : args.includes('status') ? 'status' : 'git other');
-        if (finishMetric) child.once('close', finishMetric);
+            : args.includes('status') ? 'status' : 'git other'));
         if (lowPriority) {
           try {
             os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
@@ -695,7 +775,9 @@ export function safeDirectorySpellings(p: string): string[] {
   return normalized === p ? [p] : [normalized, p];
 }
 
-async function readGlobalSafeDirectories(opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal'>): Promise<string[]> {
+type SafeDirectoryGitOpts = Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'avoidMacGitInstallPrompt'>;
+
+async function readGlobalSafeDirectories(opts?: SafeDirectoryGitOpts): Promise<string[]> {
   try {
     const { stdout } = await execFileOnce(['config', '--global', '--get-all', 'safe.directory'], undefined, opts);
     return stdout
@@ -708,7 +790,7 @@ async function readGlobalSafeDirectories(opts?: Pick<GitExecOpts, 'timeoutMs' | 
   }
 }
 
-async function ensureGlobalSafeDirectory(targetPath: string, opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal'>): Promise<void> {
+async function ensureGlobalSafeDirectory(targetPath: string, opts?: SafeDirectoryGitOpts): Promise<void> {
   const configArgs = ['config', '--global', 'safe.directory'];
   const remaining = remainingDeadlineMs(opts?.deadlineAtMs, configArgs);
   await withCrossProcessLock(
@@ -763,6 +845,9 @@ export async function gitExec(
   if (opts?.disableAutoMaintenance) {
     prefixArgs.push('-c', 'gc.auto=0', '-c', 'maintenance.auto=false');
   }
+  if (opts?.enableLongPaths && process.platform === 'win32') {
+    prefixArgs.push('-c', 'core.longpaths=true');
+  }
   if (opts?.disableFsMonitor) {
     prefixArgs.push('-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false');
   } else if (opts?.reuseBuiltinFsMonitor) {
@@ -783,6 +868,7 @@ export async function gitExec(
         try {
           await ensureGlobalSafeDirectory(dubiousPath, {
             timeoutMs: opts?.timeoutMs, deadlineAtMs: opts?.deadlineAtMs, signal: opts?.signal,
+            avoidMacGitInstallPrompt: opts?.avoidMacGitInstallPrompt,
           });
           return await execute();
         } catch (cause) {
@@ -792,6 +878,7 @@ export async function gitExec(
             cause instanceof Error ? cause.message : String(cause),
           );
           opts?.signal?.throwIfAborted();
+          if (cause instanceof MacGitProbeUncertainError) throw cause;
           if (cause instanceof GitExecError && (cause.timedOut || cause.aborted)) throw cause;
           throw err;
         }

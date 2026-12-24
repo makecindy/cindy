@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { isScopedPeer, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { projectBotGroupProcess, readBotGroupProcessMessages, type BotGroupProcessRef, type BotGroupProcessMessage, type BotGroupMemberView } from '../../../shared/botGroupChat';
 import { WorkGroupBlock, TeammateWorkSegment, type WorkGroupChild } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
@@ -13,9 +14,12 @@ import { useBotProfiles } from './botStore';
 import { companionRunsHere } from './companionCloudPresentation';
 import { useCompanionCloud } from './companionCloudStore';
 
-export function BotGroupProcess({ process, member }: { process: BotGroupProcessRef; member?: BotGroupMemberView }) {
-  const cloud = useCompanionCloud();
-  const profiles = useBotProfiles();
+export function resolveOwnedBotGroupProcessOrigin(
+  process: BotGroupProcessRef,
+  member: BotGroupMemberView | undefined,
+  cloud: ReturnType<typeof useCompanionCloud>,
+  profiles: ReturnType<typeof useBotProfiles>,
+): { deviceId: string | undefined } | null {
   const actor = cloud.actors.find(actor => actor.id === member?.botId || actor.externalId === member?.botId);
   if (!member || member.isOwned === false || (!actor && member.isOwned !== true)) return null;
   const runsHere = companionRunsHere(cloud, profiles.map(bot => bot.id), actor?.externalId ?? member.botId);
@@ -23,7 +27,29 @@ export function BotGroupProcess({ process, member }: { process: BotGroupProcessR
     ? process.deviceId === cloud.selfDeviceId ? undefined : process.deviceId
     : runsHere ? undefined : actor?.homeDeviceId ?? member.homeDeviceId ?? undefined;
   if (!process.deviceId && !runsHere && !deviceId) return null;
-  return <BotGroupProcessHistory key={`${deviceId ?? 'local'}:${process.sessionId}:${process.clientId}:${process.executionId}`} process={process} deviceId={deviceId} />;
+  return { deviceId };
+}
+
+export function resolveOpenableBotGroupProcessOrigin(
+  process: BotGroupProcessRef,
+  member: BotGroupMemberView | undefined,
+  cloud: ReturnType<typeof useCompanionCloud>,
+  profiles: ReturnType<typeof useBotProfiles>,
+): { deviceId: string | undefined } | null {
+  const owned = resolveOwnedBotGroupProcessOrigin(process, member, cloud, profiles);
+  if (owned) return owned;
+  if (process.deviceId && cloud.selfDeviceId && process.deviceId === cloud.selfDeviceId) {
+    return { deviceId: undefined };
+  }
+  return null;
+}
+
+export function BotGroupProcess({ process, member }: { process: BotGroupProcessRef; member?: BotGroupMemberView }) {
+  const cloud = useCompanionCloud();
+  const profiles = useBotProfiles();
+  const origin = resolveOwnedBotGroupProcessOrigin(process, member, cloud, profiles);
+  if (!origin) return null;
+  return <BotGroupProcessHistory key={`${origin.deviceId ?? 'local'}:${process.sessionId}:${process.clientId}:${process.executionId}`} process={process} deviceId={origin.deviceId} />;
 }
 function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProcessRef; deviceId?: string }) {
   const { t } = useTranslation();
@@ -31,12 +57,20 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
   const [attempt, retry] = useState(0);
   const [subscriptionFailed, setSubscriptionFailed] = useState(false);
   const [loading, setLoading] = useState(true);
+  const revoked = useSyncExternalStore(revokedDevicesStore.subscribe,
+    () => !!deviceId && !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId));
   useEffect(() => {
+    if (revoked) {
+      setResult({ messages: [], failed: true });
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setSubscriptionFailed(false);
     const owner = getDataOwnerGeneration();
-    const current = () => !cancelled && isDataOwnerGenerationCurrent(owner);
+    const current = () => !cancelled && isDataOwnerGenerationCurrent(owner)
+      && (!deviceId || isScopedPeer(deviceId) || !revokedDevicesStore.has(deviceId));
     const read = (clientId: string) => deviceId
       ? window.electronAPI.deviceLink.invoke(deviceId, 'local-db:messages:around-client-id', [process.sessionId, clientId, { radius: 80 }], { background: true }) as Promise<BotGroupProcessMessage[]>
       : window.electronAPI.localDb.messages.aroundClientId(process.sessionId, clientId, { radius: 80 });
@@ -122,7 +156,7 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
       cancelled = true;
       stopUpdates();
     };
-  }, [process.sessionId, process.clientId, deviceId, attempt]);
+  }, [process.sessionId, process.clientId, deviceId, attempt, revoked]);
   const projection = projectBotGroupProcess(result?.messages ?? [], false);
   const failed = result?.failed || subscriptionFailed;
   if (!result) return null;

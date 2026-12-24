@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "Retrospectiva",
+    "poster": "Pôster",
+    "share": "Compartilhar vídeo",
+    "templates": "Modelos",
+    "done": "Concluir",
+    "saved": "Salvo em Fotos",
+    "connect": "Conecte um computador para sincronizar o histórico",
+    "partial": "Sincronização parcial",
+    "retry": "Tentar de novo",
+    "failed": "Verifique as permissões ou tente sem música.",
+    "hint": "Deslize para cima para ver modelos e para os lados para mudar de capítulo. Segure para pausar.",
+    "single": "Computador selecionado",
+    "invite": "Sua retrospectiva de {{year}}",
+    "daysTogether": "{{days}} dias com a Cindy",
+    "oneDay": "Um dia com a Cindy",
+    "save": "Salvar vídeo",
+    "empty": "Sem uso",
+    "watch": "Retrospectiva de {{year}}"
+  },
   "widgetGuideAction": "Adicionar widget",
   "widgetGuideIntro": "Widgets são pequenos cartões na tela inicial. Veja a cota restante e os tokens usados hoje sem abrir o Cindy.",
   "widgetGuideExample": "Um widget do Cindy ao lado dos ícones de apps na tela inicial.",
@@ -11,6 +31,8 @@
   "widgetGuideDismiss": "Entendi",
   "usageOther": "Outros",
   "usageTitle": "Resumo de uso",
+  "usageAutomatic": "Automático",
+  "usageAutomaticAway": "Não é possível acessar {{name}} no momento",
   "usageAllComputers": "Todos os computadores",
   "usageAllWaitingNotice": "Aguardando dados: {{names}}",
   "usageAllOutdatedNotice": "Atualize o Cindy em: {{names}}",
@@ -30,6 +52,7 @@
     "title": "Gerenciamento de dispositivos",
     "openDevice": "Ver detalhes de {{name}}",
     "details": "Detalhes do dispositivo",
+    "savedDetails": "Dados salvos",
     "retry": "Tentar novamente",
     "unknown": "Indisponível",
     "notFound": "Este dispositivo não está mais na sua conta.",
@@ -186,8 +209,36 @@
         "proxyUpdateRequired": "Atualize o Cindy em um computador online na mesma LAN para usar Wake-on-LAN.",
         "rateLimited": "Muitas solicitações de ativação. Aguarde um momento e tente novamente.",
         "noLanProxy": "Nenhum computador Cindy online na mesma LAN pode acordar este dispositivo agora.",
-        "failed": "Não foi possível acordar “{{name}}”."
-      }
+        "failed": "Não foi possível acordar “{{name}}”.",
+        "sent": "Pacote Wake-on-LAN enviado para “{{name}}”. Aguardando ficar online…",
+        "timeout": "Tempo esgotado aguardando “{{name}}” ficar online. O dispositivo pode estar desligado, o Wake-on-LAN desativado ou o {{appName}} pode não iniciar automaticamente.",
+        "powerDisabled": "Os controles remotos de energia estão desativados em “{{name}}”.",
+        "powerUpdateRequired": "Atualize o {{appName}} em “{{name}}” para usar suspensão, reinicialização e desligamento remotos.",
+        "sleepSent": "Comando de suspensão enviado para “{{name}}”.",
+        "sleepFailed": "Não foi possível colocar “{{name}}” em suspensão.",
+        "restartSent": "Comando de reinicialização enviado para “{{name}}”.",
+        "restartFailed": "Não foi possível reiniciar “{{name}}”.",
+        "shutdownSent": "Comando de desligamento enviado para “{{name}}”.",
+        "shutdownFailed": "Não foi possível desligar “{{name}}”."
+      },
+      "powerSectionTitle": "Energia e bloqueio",
+      "sleepButton": "Suspender",
+      "sleepConfirmTitle": "Colocar “{{name}}” em suspensão?",
+      "sleepConfirmDescription": "“{{name}}” entrará em suspensão e pausará conexões remotas atuais. Tarefas em execução podem ser interrompidas.",
+      "sleepConfirmAction": "Suspender",
+      "restartButton": "Reiniciar",
+      "restartConfirmTitle": "Reiniciar “{{name}}”?",
+      "restartConfirmDescription": "“{{name}}” será reiniciado imediatamente. Conexões remotas e tarefas em andamento serão interrompidas.",
+      "restartConfirmAction": "Reiniciar",
+      "shutdownButton": "Desligar",
+      "shutdownConfirmTitle": "Desligar “{{name}}”?",
+      "shutdownConfirmDescription": "“{{name}}” será desligado imediatamente e trabalho não salvo pode ser perdido. Após desligamento completo (S5), o Wake-on-LAN pode não acordá-lo se não estiver ativado no firmware.",
+      "shutdownConfirmAction": "Desligar",
+      "powerDisabledHint": "Suspender, reiniciar e desligar estão desativados. Ative-os nas configurações de «Este dispositivo» nesse computador.",
+      "powerUpdateHint": "Atualize o {{appName}} neste dispositivo para usar suspender, reiniciar e desligar.",
+      "sleepShort": "Suspender",
+      "restartShort": "Reiniciar",
+      "shutdownShort": "Desligar"
     },
     "iconEditor": {
       "title": "Editar ícone do dispositivo",
@@ -256,6 +307,28 @@
       "openedOnComputer": "Configurações de Conexão remota abertas em “{{name}}”.",
       "openFailed": "Não foi possível abrir as configurações. Abra Configurações → Conexão remota no computador.",
       "dismiss": "Dispensar"
+    },
+    "control": {
+      "beingControlledShort": "Em controle",
+      "controlledCount": "{{count}} ativas",
+      "controlledByPeer": "Controlado por “{{name}}”",
+      "viewedByPeer": "Visualizado por “{{name}}”",
+      "controlledByMultiple": "Conectado por {{count}} dispositivos",
+      "disconnectAll": "Desconectar",
+      "disconnectAndLockConfirmAction": "Desconectar e bloquear",
+      "disconnected": "Área de trabalho remota desconectada em “{{name}}”.",
+      "disconnectedAndLocked": "Conexão encerrada e tela de “{{name}}” bloqueada.",
+      "disconnectFailed": "Não foi possível desconectar “{{name}}”.",
+      "upgradeRequired": "Atualize o {{appName}} em “{{name}}” para gerenciar conexões remotas.",
+      "lockButton": "Bloquear tela",
+      "locked": "Tela de “{{name}}” bloqueada.",
+      "lockUnsupported": "O bloqueio remoto ainda não é suportado em “{{name}}”. Atualize o {{appName}} nesse dispositivo.",
+      "lockFailed": "Não foi possível bloquear a tela de “{{name}}”.",
+      "disconnectShort": "Desconectar",
+      "disconnectActionSheetTitle": "Desconectar o controle remoto em {{name}}?",
+      "disconnectActionSheetDescription": "A conexão de área de trabalho remota ativa será encerrada imediatamente. Você também pode bloquear a tela ao mesmo tempo.",
+      "disconnectOnlyAction": "Apenas desconectar",
+      "lockShort": "Bloquear"
     }
   },
   "common": {
@@ -734,7 +807,9 @@
         "pendingSync": "Sincronização pendente",
         "pendingArchiveSync": "Será arquivada quando o computador ficar online",
         "offlineCompleteRejectedDirty": "“{{title}}” voltou para Pendentes: há alterações não confirmadas no Worktree que exigem confirmação antes de arquivar.",
-        "offlineCompleteRejectedNewActivity": "“{{title}}” voltou para Pendentes: houve nova atividade no computador enquanto estava offline.",
+        "offlineCompleteRejectedNewActivity": "“{{title}}” continua aberta porque há novas atividades.",
+        "offlineNewActivityCount": "{{count}} tarefas continuam abertas porque há novas atividades.",
+        "offlineChangesSkipped": "As alterações em {{count}} tarefas não foram sincronizadas. Confira a caixa de entrada.",
         "offlineCompleteRejectedRunning": "“{{title}}” voltou para Pendentes: a tarefa está em execução.",
         "offlineCompleteRejectedAttached": "“{{title}}” voltou para Pendentes: a tarefa está vinculada ou compartilhada e não foi arquivada automaticamente.",
         "offlineCompleteRejectedPreflight": "“{{title}}” voltou para Pendentes: não foi possível verificar o Worktree antes de arquivar."
@@ -765,7 +840,9 @@
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
         "teammates": "Tarefas de amigos",
-        "im": "Tarefas de IM"
+        "im": "Tarefas de IM",
+        "taskSuggestions": "Sugestões de tarefas",
+        "inboxClearedHint": "Aviso de caixa de entrada vazia"
       },
       "taskInfoSection": {
         "identity": "Identificadores da tarefa",
@@ -838,6 +915,7 @@
     },
     "viewAllConversations": "Ver todas as {{count}} tarefas",
     "viewAllRuns": "Ver todas as {{count}} execuções",
+    "viewAllRunsEntry": "Ver todas as execuções",
     "preview": {
       "needAttention": "{{count}} precisam de atenção",
       "waiting": "{{count}} aguardando",
@@ -974,6 +1052,13 @@
     },
     "child": {
       "openA11y": "Abrir tarefa de automação {{title}}"
+    },
+    "earlierTasks": {
+      "load": "Carregar tarefas anteriores",
+      "loading": "Carregando tarefas anteriores…",
+      "retry": "Não foi possível carregar as tarefas. Toque para tentar novamente",
+      "update": "Se precisar carregar tarefas anteriores, atualize o Cindy no computador.",
+      "moreOnDevice": "Há tarefas anteriores neste computador"
     },
     "viewAllRuns": "Ver todas as {{count}} execuções"
   },
@@ -1136,6 +1221,7 @@
     "artifacts": "Artefatos",
     "direct": "Mensagens de amigos",
     "settings": "Modelos e permissões",
+    "confirmToggleOff": "Desativar",
     "search": "Buscar mensagens",
     "models": "Cadeia de modelos",
     "permissions": "Permissões de operação",

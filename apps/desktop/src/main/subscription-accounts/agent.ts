@@ -18,6 +18,9 @@ import {
 import { CHATGPT_MODEL_PREFIX } from '@cindy/model-providers/classification';
 import type { ProviderGroupBinding } from '../provider-group/bindings.js';
 import { readModelGroupReserveForDispatch } from '../model-groups/sessionBindings.js';
+import { assertOpenAiDefaultAvailable, watchOpenAiPause } from './openAiPause.js';
+import { codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged } from './accountServiceError.js';
+import { assertCodexSourceReselectionCurrent, finishCodexSourceReselection, readCodexSourceReselection } from './codexSourceReselection.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
 import { isSubscriptionProvider, type SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import {
@@ -25,11 +28,8 @@ import {
   codexSubscriptionAccountForHistoryHome,
   isOrphanedCodexAccount,
   observeSubscriptionAccountUsage,
-  refreshSubscriptionPool,
-  refreshSubscriptionPoolCodexModels,
+  rediscoverSubscriptionPoolCodexModels,
   refreshSubscriptionPoolClaudeModels,
-  hasConnectedSubscriptionPool,
-  hasUnavailableSubscriptionPoolAccount,
   isStandaloneApiKeyPoolConnection,
   type SubscriptionAccountLease,
 } from './runtime.js';
@@ -100,6 +100,7 @@ async function providerFor(
       if (source && source !== native) return null;
       const state = await auth.getState({ model: options.model });
       if (state.authenticated && state.authSource === 'oauth') ref = { kind: native, providerId: native };
+      else if (detectUnpooledDefault && agent.kind === 'codex' && state.authSource !== 'api-key') return 'openai';
     }
   }
   if (!ref) return null;
@@ -119,11 +120,13 @@ function isLegacyAliasOfBuiltInCodexPool(
 
 function engineProviderId(
   providerId: string | null | undefined, accountId: string, alignLocalCodexAlias = false,
+  keepSubscriptionProvider = false,
 ): string | null | undefined {
   const api = apiKeyPoolMember(accountId);
   if (api) return api.connectionId;
   const ref = resolveSubscriptionPoolProviderRef(providerId);
   if (!ref || ref.providerId === ref.kind) return providerId;
+  if (keepSubscriptionProvider && !ref.apiKey) return providerId;
   if (!ref.created && ref.ownAccount === accountId) {
     if (alignLocalCodexAlias && isLegacyAliasOfBuiltInCodexPool(ref, accountId)) return ref.kind;
     return providerId;
@@ -139,10 +142,13 @@ function engineOptions<T extends Pick<StartSessionOptions, 'providerId' | 'devic
   const guest = options.deviceHosted?.guest ? options.deviceHosted.guestProvider : undefined;
   if (guest && guest.providerId !== requested)
     throw new AgentStartupStoppedError(new Error('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer'));
-  const providerId = engineProviderId(requested, lease.accountId, alignLocalCodexAlias)!;
-  const account = lease.account && guest && kind === 'codex' && providerId === 'openai' && requested !== providerId
-    ? { ...lease.account, sharedProviderId: requested }
-    : lease.account;
+  const providerId = engineProviderId(requested, lease.accountId, alignLocalCodexAlias, kind === 'pi')!;
+  let account = lease.account;
+  if (account && kind === 'codex' && providerId === 'openai' && requested !== providerId) {
+    if (guest) account = { ...account, sharedProviderId: requested };
+    else if (!options.deviceHosted && resolveSubscriptionPoolProviderRef(requested)?.created)
+      account = { ...account, contextProviderId: requested };
+  }
   return { ...options, providerId,
     [NATIVE_SUBSCRIPTION_ACCOUNT]: account,
     ...(guest && (providerId !== requested || lease.apiConnectionId && kind === 'pi') ? { deviceHosted: { ...options.deviceHosted!,
@@ -253,10 +259,10 @@ function wrapHandle(
   const modelForEngine = (id: string) => lease.apiConnectionId && agent ? apiKeyEngineModel(id, agent) : id;
   return new Proxy(handle, {
     get(target, property) {
+      if (property === 'revalidateCodexAccountReadRetry') return lease.revalidateCodexAccountReadRetry;
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (cleanupPending) throw new Error('Subscription account runtime is closing');
-          if (lease.verifyLinkedLogin) await lease.verifyLinkedLogin();
           lease.assertDispatchable();
           turnFailed = false;
           if (poolTurn) poolTurn.current = { delivered: false };
@@ -382,9 +388,14 @@ function guardAccountSwitch(
   auth?: SubscriptionAccountRouting,
   engineId: string | null | undefined = initial.providerId,
   legacyDefaultProvider?: SubscriptionProvider,
+  openAiAccountId?: string,
+  verifyLinkedLogin?: SubscriptionAccountLease['verifyLinkedLogin'],
 ): AgentSessionHandle {
   const owner = activeOwnerScopeKey();
   let providerId = initial.providerId;
+  const pause = !initial.remoteHostId && (agent.kind === 'codex' || openAiAccountId || legacyDefaultProvider === 'openai')
+    ? watchOpenAiPause(() => openAiAccountId ?? (legacyDefaultProvider === 'openai' ? 'default' : undefined), handle)
+    : undefined;
   let currentModel = initial.model;
   const crossesPool = async (model: string, target?: { providerId?: string | null }) => {
     const next = target?.providerId !== undefined ? target.providerId : providerId;
@@ -402,6 +413,7 @@ function guardAccountSwitch(
     get(target, property) {
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
+          const admission = pause?.admit();
           if (legacyDefaultProvider) {
             assertOwnerCurrent(owner);
             const pool = readPool(legacyDefaultProvider);
@@ -412,8 +424,30 @@ function guardAccountSwitch(
               assertLegacyClaudeQuotaAvailable(auth, currentModel);
             }
           }
+          if (verifyLinkedLogin) {
+            await verifyLinkedLogin();
+            admission?.throwIfAborted();
+          }
           return target.send(...args);
         };
+      if (pause && property === 'steer' && target.steer)
+        return async (...args: Parameters<AgentSessionHandle['steer']>) => {
+          pause.admit();
+          return target.steer(...args);
+        };
+      if (pause && (property === 'close' || property === 'detach')) {
+        const finish = target[property];
+        return finish && (async (...args: Parameters<AgentSessionHandle['close']>) => {
+          let completed = false;
+          try {
+            const result = await finish.apply(target, args);
+            completed = true;
+            return result;
+          } finally {
+            pause.dispose(completed);
+          }
+        });
+      }
       if (property === 'requiresModelSwitchRebuild')
         return async (model: string, options?: { providerId?: string | null }) =>
           (await crossesPool(model, options)) ||
@@ -459,23 +493,28 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
           if (target.kind === 'pi') return target.refreshLocalModels(options);
           const provider = target.kind === 'claude-code' ? 'anthropic' : 'openai';
           const ref = options?.providerId ? resolveSubscriptionPoolProviderRef(options.providerId) : null;
+          const pool = readPool(provider);
           if (
-            !readPool(provider) ||
+            !pool ||
             (options?.providerId && ref?.kind !== provider) ||
             (ref && !ref.created && ref.providerId !== provider) ||
             options?.[NATIVE_SUBSCRIPTION_ACCOUNT] ||
-            options?.credentialMode === 'gateway-key'
+            options?.credentialMode === 'gateway-key' ||
+            (provider === 'openai' && options?.credentialMode === 'provider-oauth')
           )
             return target.refreshLocalModels(options);
           if (provider === 'anthropic')
             return refreshSubscriptionPoolClaudeModels(true, options?.providerId ?? undefined);
-          if (provider === 'openai' && readPool(provider)?.accounts.some(a => !readLegacyCodexProviderId(a.id))) {
+          if (options?.providerId || options?.credentialMode === 'oauth-bearer'
+            || pool.accounts.some(account => !account.paused || !readLegacyCodexProviderId(account.id))) {
             const providers = options?.providerId ? [options.providerId]
-              : [...new Set(readPool(provider)!.accounts.filter(account => !readLegacyCodexProviderId(account.id))
-                .map(account => accountProviderId(provider, account.id)))];
-            await Promise.all(providers.map(id => refreshSubscriptionPool(id)));
-            await refreshSubscriptionPoolCodexModels(true, options?.providerId ?? undefined);
-            return providers.some(id => hasConnectedSubscriptionPool(id) && !hasUnavailableSubscriptionPoolAccount(id));
+              : [...new Set(pool.accounts.map(account => accountProviderId(provider, account.id)))];
+            const refreshLegacy = (providerId: string, assertAccount: () => void) => target.refreshLocalModels({
+              ...options, credentialMode: 'oauth-bearer', providerId,
+              assertCurrent: () => { options?.assertCurrent?.(); assertAccount(); },
+            });
+            const applied = await Promise.all(providers.map(id => rediscoverSubscriptionPoolCodexModels(id, refreshLegacy)));
+            return applied.some(Boolean);
           }
           const lease = await acquireSubscriptionAccount(provider, undefined, [], true);
           try {
@@ -487,19 +526,32 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             lease?.release();
           }
         };
+      if (property === 'oneShot' && target.kind === 'codex')
+        return async (prompt: string, options?: Parameters<BaseAgent['oneShot']>[1]) => {
+          const pause = watchOpenAiPause(() => 'default');
+          try {
+            return await target.oneShot(prompt, { ...options, admitDefaultSubscription: pause.admit });
+          } finally {
+            pause.dispose(true);
+          }
+        };
       if (property === 'startSession')
         return async (options: StartSessionOptions) => {
+          const retryIdentity = codexAccountReadRetryAttempt.getStore()?.identity;
           const startLegacy = async () => {
+            if (retryIdentity) throw new AgentStartupStoppedError(codexAccountReadRetryIdentityChanged());
             const owner = activeOwnerScopeKey();
             const provider = await providerFor(target, options, auth, true);
             assertOwnerCurrent(owner);
-            const legacyDefaultProvider = provider && isSubscriptionProvider(provider) && !readPool(provider) ? provider : undefined;
-            if (legacyDefaultProvider === 'anthropic' && target.kind === 'claude-code') {
-              try {
+            const codexDefault = target.kind === 'codex' && provider === 'openai';
+            const legacyDefaultProvider = provider && isSubscriptionProvider(provider) && (codexDefault || !readPool(provider)) ? provider : undefined;
+            try {
+              if (codexDefault) assertOpenAiDefaultAvailable();
+              if (legacyDefaultProvider === 'anthropic' && target.kind === 'claude-code') {
                 assertLegacyClaudeQuotaAvailable(auth, options.model);
-              } catch (error) {
-                throw new AgentStartupStoppedError(error);
               }
+            } catch (error) {
+              throw new AgentStartupStoppedError(error);
             }
             return guardAccountSwitch(await target.startSession(options), target, options, auth, undefined, legacyDefaultProvider);
           };
@@ -507,17 +559,33 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             options.sessionId ? `task:${options.sessionId}` : '',
             options.resumeSessionId ? `native:${options.resumeSessionId}` : '',
           ].filter(Boolean);
+          const reselectionTask = target.kind === 'codex' && !options.deviceHosted && !options.remoteHostId
+            && options.providerId?.trim() === 'openai' ? options.sessionId : undefined;
+          const reselection = reselectionTask ? readCodexSourceReselection(reselectionTask) : undefined;
+          const assertReselection = reselection && reselectionTask ? () => {
+            if (readCodexSourceReselection(reselectionTask) !== reselection
+              || !reselection.prepared || reselection.model !== options.model || options.resumeSessionId) {
+              throw new Error('The task subscription account changed');
+            }
+          } : undefined;
           let provider: string | null = null;
           let imported: string | undefined;
-          let selectingFirstPiAccount = false;
+          let selectingFirstOpenAiAccount = false;
           try {
+            assertReselection?.();
             if (!options.remoteHostId && options.providerId) await auth?.preparePool?.(options.providerId);
             imported = await historicalCodexAccount(target, options, options.resumeSessionId, keys, auth,
               !options.deviceHosted && options.providerId?.trim() === 'openai' ? options.sessionId : undefined);
             provider = imported ? 'openai' : await resolveSubscriptionPoolProvider(target, options, auth);
-            if (!provider) return startLegacy();
+            if (reselection && provider !== 'openai') throw new Error('No subscription account is available');
+            const localCodexResume = target.kind === 'codex' && !!options.resumeSessionId && !options.deviceHosted && !options.remoteHostId;
+            const ref = resolveSubscriptionPoolProviderRef(provider ?? (localCodexResume ? options.providerId?.trim() : undefined));
+            const resumeCreatedPool = localCodexResume && ref?.kind === 'openai' && ref.created;
+            if (!provider) {
+              if (resumeCreatedPool) throw new Error('No subscription account is available');
+              return startLegacy();
+            }
             const kind = kindOf(provider);
-            const ref = resolveSubscriptionPoolProviderRef(provider);
             const legacyKey = ref?.apiKey ? legacyApiKeyPoolBinding(options.sessionId, provider) : undefined;
             const standaloneKey = ref?.apiKey && options.providerId === provider && !options.deviceHosted
               && isStandaloneApiKeyPoolConnection(provider) && (!legacyKey || legacyKey === ref.ownAccount)
@@ -537,7 +605,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               }
             }
             imported ??= legacyConnectionAccount(options.providerId?.trim(), keys, target.kind, !!options.resumeSessionId);
-            if (!imported && options.sessionId && !options.deviceHosted && auth?.routedAccount) {
+            if (!reselection && !imported && options.sessionId && !options.deviceHosted && auth?.routedAccount) {
               const owner = activeOwnerScopeKey();
               const routed = await auth.routedAccount(options.sessionId, options.providerId?.trim() || provider);
               assertOwnerCurrent(owner);
@@ -550,8 +618,8 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             }
             if (!imported && options.resumeSessionId && !keys.some(key => readAccountBinding(key, kind))) {
               if (kind === 'openai') {
-                if (target.kind !== 'pi' || options.deviceHosted) return startLegacy();
-                selectingFirstPiAccount = true;
+                if (!resumeCreatedPool && (target.kind !== 'pi' || options.deviceHosted)) return startLegacy();
+                selectingFirstOpenAiAccount = true;
               } else {
                 if (!readPool(kind)?.accounts.some(account => account.id === 'default'))
                   throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
@@ -581,9 +649,11 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             let mixedOpenAiPool = false;
             const poolTurn: { current?: { delivered: boolean; rejection?: OpenAiGroupProbeResult } } = {};
             try {
-              lease = await acquireSubscriptionAccount(poolProvider, options.model, keys, false, {
+              assertReselection?.();
+              lease = await acquireSubscriptionAccount(poolProvider, options.model, reselection ? [] : keys, false, {
                 remote: !!options.deviceHosted, ownComputer: !!options.deviceHosted && !options.deviceHosted.guest,
-                accountId: imported, resuming: !!options.resumeSessionId && !selectingFirstPiAccount, includeApiKeys: true,
+                accountId: reselection ? undefined : imported, resuming: !!options.resumeSessionId && !selectingFirstOpenAiAccount,
+                ...(reselection ? { planQuotaOnly: true } : { includeApiKeys: true as const }),
                 ...(reservePercent ? { reservePercent } : {}),
                 ...(target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? { agent: target.kind } : {}),
                 ...(tried.size ? { exclude: tried } : {}),
@@ -593,7 +663,13 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               });
               if (!lease) {
                 if (lastFailure !== undefined) throw lastFailure;
+                if (reselection || (target.kind === 'codex' && selectingFirstOpenAiAccount))
+                  throw new Error('No subscription account is available');
                 return startLegacy();
+              }
+              assertReselection?.();
+              if (reselection && accountProviderId('openai', lease.accountId) !== 'openai') {
+                throw new Error('The task subscription account changed');
               }
               const routed = engineOptions(options, lease, target.kind, target.kind === 'codex' && !options.deviceHosted);
               mixedOpenAiPool = kindOf(poolProvider) === 'openai'
@@ -641,16 +717,38 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             try {
               const sessionProvider = options.providerId?.trim() || poolProvider;
               const engineId = startOptions.providerId ?? engineProviderId(
-                sessionProvider, current.accountId, target.kind === 'codex' && !options.deviceHosted,
+                sessionProvider, current.accountId, target.kind === 'codex' && !options.deviceHosted, target.kind === 'pi',
               );
+              if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
+              assertReselection?.();
+              if (retryIdentity) {
+                try {
+                  if (!current.assertCodexAccountReadRetryStartup) throw codexAccountReadRetryIdentityChanged();
+                  current.assertCodexAccountReadRetryStartup();
+                } catch (error) {
+                  throw new AgentStartupStoppedError(error);
+                }
+              }
               handle = await target.startSession(startOptions);
-              await current.bind([...keys, `native:${handle.id}`]);
+              if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
+              const nativeKey = `native:${handle.id}`;
+              await current.bind([...keys, nativeKey], reselection ? () => {
+                assertReselection?.();
+                if (accountProviderId('openai', current.accountId) !== 'openai') {
+                  throw new Error('The task subscription account changed');
+                }
+                if (nativeKey === `native:${reselection.nativeSessionId}` || readAccountBinding(nativeKey, 'openai')) {
+                  throw new Error('The Codex thread is already bound');
+                }
+              } : undefined);
+              if (reselection && reselectionTask) await finishCodexSourceReselection(reselectionTask, reselection);
               return guardAccountSwitch(wrapHandle(handle, current, unregister, options.model,
                 target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? target.kind : undefined,
                 current.apiConnectionId || mixedOpenAiPool ? poolTurn : undefined), target, {
                 ...options,
                 providerId: sessionProvider,
-              }, auth, engineId);
+              }, auth, engineId, undefined, current.account && kindOf(poolProvider) === 'openai' ? current.accountId : undefined,
+              current.verifyLinkedLogin);
             } catch (error) {
               let failure: unknown = error;
               const switchable = current.observeFailure(error, options.model, 'start');

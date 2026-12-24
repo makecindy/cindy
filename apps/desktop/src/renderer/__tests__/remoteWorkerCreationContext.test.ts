@@ -16,7 +16,13 @@ describe('remote Orca Worker creation context', () => {
     expect(start).toBeGreaterThan(-1);
     const selection = draft.slice(start, end);
     expect(selection).toContain('providers: localProviders');
-    expect(selection).toContain('agentKind: capabilityAgentKind');
+    const preferenceStart = draft.indexOf('const sshPreference = workdirBuiltinSshModelPreference(');
+    expect(preferenceStart).toBeGreaterThan(-1);
+    expect(preferenceStart).toBeLessThan(start);
+    const preference = draft.slice(preferenceStart, start);
+    expect(preference).toContain('agentKind: capabilityAgentKind');
+    expect(preference).toContain('selectableWorkdirChoice');
+    expect(selection).toContain('...sshPreference,');
     expect(selection).toContain('if (!selection.ok)');
     expect(selection).toContain('target.hostId');
     expect(read('components/settings/RemoteHostDetail.tsx')).toContain('loadSshSessionModelSelection(hostId)');
@@ -79,7 +85,7 @@ describe('remote Orca Worker creation context', () => {
     expect(sessionView).toContain(
       "pluginEnginesEnabled={Boolean(remoteDeviceId || (session && !session.deviceLinkDeviceId)) && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')}",
     );
-    expect(sessionView).toContain('projectSelectionEnabled={!!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)}');
+    expect(sessionView).toContain('projectSelectionEnabled={!!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId) && !session.remoteHostId}');
     expect(workerPanel).toContain('deviceId={deviceId ?? undefined}');
     expect(workerPanel).toContain('projectSelectionEnabled={deviceId !== undefined}');
     expect(workerPanel).toContain(

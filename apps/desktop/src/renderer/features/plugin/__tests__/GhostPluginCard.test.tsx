@@ -157,14 +157,12 @@ describe('GhostPluginCard', () => {
     const view = render(card(toGhostPluginListItem({ ...ghost, byokManagedBy: [] })));
     expect(screen.getByText('newChat.pluginEngines.byokEnterpriseManaged').closest('.sr-only')).toBeNull();
     expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
-    expect(screen.queryByText('settings.ghosts.page.agentInvoked')).toBeNull();
 
     view.rerender(card(toGhostPluginListItem({ ...ghost, manifest: { ...manifest,
       tools: [{ name: 'lookup', description: 'Look up a record.' }],
     } })));
     expect(screen.queryByText('newChat.pluginEngines.byokEnterpriseManaged')).toBeNull();
     expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
-    expect(screen.getByText('settings.ghosts.page.agentInvoked')).toBeTruthy();
   });
 
   it('opens plugin details from the whole card for a command plugin', () => {
@@ -257,7 +255,7 @@ describe('GhostPluginCard', () => {
       />,
     );
 
-    expect(screen.getByText('settings.ghosts.page.agentInvoked')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.page.agentInvoked')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.page.openAria' })).toBeNull();
   });
 
@@ -451,23 +449,16 @@ describe('GhostPluginCard', () => {
     act(() => __resetPluginInstallProgressForTest());
   });
 
-  it('sends a tool-only plugin to manage and renders no primary button', () => {
+  it('sends a tool-only plugin to manage without an agent-invoked label or primary button', () => {
     const onPrimary = vi.fn();
     const onManage = vi.fn();
-    render(<GhostPluginCard item={toolPlugin} onPrimary={onPrimary} onManage={onManage} />);
+    const { container } = render(<GhostPluginCard item={toolPlugin} onPrimary={onPrimary} onManage={onManage} />);
 
-    expect(screen.getByText('settings.ghosts.page.agentInvoked')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.page.agentInvoked')).toBeNull();
+    expect(screen.queryByRole('button', { name: /chatAria|useAria/ })).toBeNull();
+    expect(container.querySelector('.plugin-installed-name-group')?.className).not.toContain('flex-wrap');
+    expect(container.querySelector('.plugin-installed-row-badges')?.className).toContain('shrink-0');
     fireEvent.click(screen.getByRole('button', { name: 'Pure Tool' }));
-    expect(onManage).toHaveBeenCalledTimes(1);
-    expect(onPrimary).not.toHaveBeenCalled();
-  });
-
-  it('opens details from the non-interactive agent-invoked hint', () => {
-    const onPrimary = vi.fn();
-    const onManage = vi.fn();
-    render(<GhostPluginCard item={toolPlugin} onPrimary={onPrimary} onManage={onManage} />);
-
-    fireEvent.click(screen.getByText('settings.ghosts.page.agentInvoked'));
     expect(onManage).toHaveBeenCalledTimes(1);
     expect(onPrimary).not.toHaveBeenCalled();
   });
@@ -536,6 +527,41 @@ describe('GhostPluginCard', () => {
 
     expect(container.querySelector('.lucide-image')).toBeTruthy();
     expect(screen.queryByText('M')).toBeNull();
+  });
+
+  it('clears the retained local icon when an installed plugin updates to a version without an icon', () => {
+    const localDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+    const { container, rerender } = render(
+      <GhostPluginCard
+        item={{
+          ...commandPlugin,
+          id: 'e2e-icon-removal',
+          name: 'E2E 图标移除验收',
+          version: '1.0.0',
+          iconDataUrl: localDataUrl,
+          localIconDataUrl: localDataUrl,
+        }}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(localDataUrl);
+
+    rerender(
+      <GhostPluginCard
+        item={{
+          ...commandPlugin,
+          id: 'e2e-icon-removal',
+          name: 'E2E 图标移除验收',
+          version: '1.1.0',
+        }}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('svg')).not.toBeNull();
   });
 
   it('renders the Mermaid fallback symbol on the theme elevated surface', () => {

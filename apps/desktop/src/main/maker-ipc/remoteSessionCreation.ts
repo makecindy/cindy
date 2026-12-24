@@ -26,7 +26,7 @@ export function createRemoteSessionExecutionResolver(deps: {
   resolveLocal(input: RemoteSessionCreation): Promise<Execution>;
   readDefault(): SessionExecutionSelection | undefined;
   readRemoteRouting(deviceId: string, agent: AgentKind): Promise<Parameters<typeof resolveSessionExecutionSelection>[0]['providerRouting']>;
-  readLocalPluginEngines?: () => readonly PluginEngineView[];
+  readLocalPluginEngines?: (providerId?: string | null) => readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
   readRemotePluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
 }) {
   return async (input: RemoteSessionCreation): Promise<Execution> => {
@@ -40,7 +40,7 @@ export function createRemoteSessionExecutionResolver(deps: {
         if (!deps.readLocalPluginEngines) {
           throw Object.assign(new Error('Plugin engines are not supported on this computer'), { code: 'UNSUPPORTED_CAPABILITY' });
         }
-        engines = deps.readLocalPluginEngines();
+        engines = await deps.readLocalPluginEngines(input.providerId?.trim());
       } else {
         if (!deps.readRemotePluginEngines) {
           throw Object.assign(new Error(`Cannot read plugin engines of provider_device_id "${deviceId}"`), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
@@ -128,14 +128,15 @@ export function createRemoteSessionOpener(deps: {
     | { state: 'failed'; message: string; cancelled?: true }
     | { state: 'provisioning' }
   >;
-  rollbackUnsentSession?: (id: string) => Promise<void>;
+  rollbackUnsentSession?: (id: string) => Promise<boolean>;
   broadcastCreated(id: string, options?: { silentPendingArchive?: boolean }): void;
 }) {
   return async (
     id: string,
     input: RemoteSessionCreation,
     guard: TaskActionDeliveryGuard,
-    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean; signal?: AbortSignal },
+    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean; signal?: AbortSignal;
+      onLocalSessionAllocationChanged?: (sessionId: string | null) => void },
   ): Promise<({ ok: true } & RemoteSessionCreated) | Failure> => {
     const signal = options?.signal;
     const cancelledFailure = (): Failure => ({
@@ -282,6 +283,7 @@ export function createRemoteSessionOpener(deps: {
           if (signal?.aborted) throw Object.assign(new Error('Task creation cancelled by caller.'), { code: 'REQUEST_CANCELLED' });
           persistenceStarted = true;
           await deps.openSessionCommit({ ...row, worktreePath }, assertCurrent);
+          options?.onLocalSessionAllocationChanged?.(row.id);
           if (preparedModelGroup) {
             deps.modelGroupStart?.attach(row.id, preparedModelGroup.token);
           }
@@ -289,8 +291,12 @@ export function createRemoteSessionOpener(deps: {
         assertOwner();
         let finalWorkingDir = row.workingDir ?? '';
         if (useAsyncWorktree && asyncBaseRepo) {
+          const rollback = async () => {
+            assertOwner();
+            if (await deps.rollbackUnsentSession?.(id)) options?.onLocalSessionAllocationChanged?.(null);
+          };
           if (signal?.aborted) {
-            await deps.rollbackUnsentSession?.(id).catch(() => undefined);
+            await rollback().catch(() => undefined);
             return cancelledFailure();
           }
           const outcome = await deps.beginAsyncWorktree!({
@@ -301,9 +307,7 @@ export function createRemoteSessionOpener(deps: {
             ...(signal ? { signal } : {}),
           });
           if (outcome.state === 'failed') {
-            if (deps.rollbackUnsentSession) {
-              await deps.rollbackUnsentSession(id);
-            }
+            await rollback();
             if (outcome.cancelled) return cancelledFailure();
             return {
               ok: false,

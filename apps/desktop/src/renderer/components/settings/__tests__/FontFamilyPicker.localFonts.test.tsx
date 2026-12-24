@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppearanceFontResource } from '@/../shared/pluginAppearance';
 import zhCN from '@/i18n/locales/zh-CN/common.json';
 import { FontFamilyPicker } from '../FontFamilyPicker';
 import { resetLocalFontFamiliesCache } from '../localFonts';
@@ -56,6 +57,7 @@ const INSTALLED_FONTS = [
 function renderPicker(
   props: {
     value?: string;
+    resource?: AppearanceFontResource;
     previewSample?: string;
     previewLanguage?: string;
     onChange?: (family: string) => void;
@@ -66,6 +68,7 @@ function renderPicker(
     <FontFamilyPicker
       ariaLabel="选择界面字体"
       value={props.value ?? ''}
+      resource={props.resource}
       presets={[]}
       previewSample={props.previewSample ?? '预览样例 Sample'}
       previewLanguage={props.previewLanguage}
@@ -552,5 +555,31 @@ describe('FontFamilyPicker 本机字体浏览', () => {
     stubLocalFonts(async () => INSTALLED_FONTS);
     renderPicker({ value: '苹方' });
     expect(screen.queryByText('未在本机列表中找到该字体，可能使用后备字体')).toBeNull();
+  });
+
+  it('主题内嵌字体资源不会误报未在本机列表找到或缺字形提示', async () => {
+    stubLocalFonts(async () => INSTALLED_FONTS);
+    glyphProbe.usable = false;
+    const hash = 'b'.repeat(64);
+    const family = `CindyTheme_${hash}`;
+    const resource: AppearanceFontResource = {
+      family,
+      hash,
+      reference: 'asset:Reader',
+      source: { themeId: 'theme', packageSha256: 'a'.repeat(64) },
+    };
+
+    renderPicker({ value: family, resource });
+    expect(screen.getByRole('button', { name: '选择界面字体' }).textContent).toBe('Reader');
+
+    openPicker();
+    fireEvent.click(screen.getByRole('button', { name: '浏览本机字体' }));
+    await screen.findByRole('option', { name: 'PingFang SC' });
+    await waitFor(() =>
+      expect(screen.queryByText('未在本机列表中找到该字体，可能使用后备字体')).toBeNull(),
+    );
+    expect(
+      screen.queryByText('该字体缺少可用的基础字形（会显示为方块或符号），无法选用'),
+    ).toBeNull();
   });
 });

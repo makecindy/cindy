@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createOwnedWorkerLedger, type LeadOwnedWorker } from '../../maker-ipc/orcaRemoteWorkerWorktreeCore.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -989,6 +993,36 @@ describe('orcaTeamStore', () => {
     await expect(isOrphanedTeamInit('team-orphan')).resolves.toBe(false);
   });
 
+  it('hydrates local and remote Worker identities for activity replay from a cold database', async () => {
+    const { ensureSessionFlagRegistryLoaded, isPersistedOrcaWorkerSessionSync } = await import('../sessionFlagRegistry.js');
+    const { SessionActivityRelay } = await import('../../agent-island/sessionActivityRelay.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner-worker-activity');
+    await seedOrcaWorkers(client);
+    await client.exec(
+      'UPDATE sessions SET orca_role = NULL, orca_remote_lead = ? WHERE id = ?',
+      [JSON.stringify({ leadDeviceId: 'lead-device', leadSessionId: 'remote-lead' }), 'worker-session-2'],
+    );
+    await ensureSessionFlagRegistryLoaded();
+    const emit = vi.fn();
+    const relay = new SessionActivityRelay(emit, { isOrcaWorker: isPersistedOrcaWorkerSessionSync });
+    try {
+      for (const sessionId of ['worker-session-1', 'worker-session-2', 'lead-session-1']) {
+        relay.replay([{
+          sessionId, phase: 'completed', compactDetail: '', attention: true,
+          startedAtMs: 1, lastActivityAtMs: 2, recordStatus: 'active',
+          currentActionSummary: '', workflow: null, turnGeneration: null,
+          gracefulStopState: 'none', source: 'live',
+        }], emit);
+      }
+      expect(emit.mock.calls.map(([payload]) => [payload.sessionId, payload.attention])).toEqual([
+        ['worker-session-1', false], ['worker-session-2', false], ['lead-session-1', true],
+      ]);
+    } finally {
+      relay.dispose();
+    }
+  });
+
   it('persists hidden_at and marks hidden flag registry for hidden local and remote proxy Workers', async () => {
     const { addRemoteWorker } = await import('../orcaTeamStore.js');
     const { OwnerSessionStorage } = await import('../sessionStorageAdapter.js');
@@ -1040,6 +1074,41 @@ describe('orcaTeamStore', () => {
     expect(proxyRow).toEqual({ hidden_at: hiddenAt });
     expect(isSessionHiddenSync('proxy-hidden-worker')).toBe(true);
     resetSessionFlagRegistryForTesting();
+  });
+
+  it('finds a committed owned Worker using the original IDs after reopening a stale intent ledger', async () => {
+    const { addRemoteWorker, reserveWorkerCreation, readOwnedRemoteWorkerRegistration } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner-a');
+    await seedOrcaWorkers(client);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-committed-'));
+    try {
+      const file = path.join(root, 'ledger.json');
+      const entry: LeadOwnedWorker = {
+        sessionId: 'remote-owned', workerId: 'owned-worker', teamId: 'team-1', leadSessionId: 'lead-session-1',
+        proxySessionId: 'owned-proxy', deviceId: 'desktop-target', label: 'dev', phase: 'opening', signature: 'request',
+        ready: { sessionId: 'remote-owned', workerId: 'owned-worker', teamId: 'team-1', leadSessionId: 'lead-session-1',
+          state: 'ready', branch: 'cindy/a', generation: 'generation',
+          worker: { sessionId: 'remote-owned', workingDir: '/repo/checkout', agentKind: 'codex', model: 'model' } },
+      };
+      const ledger = createOwnedWorkerLedger(file, () => {});
+      ledger.update(draft => { draft.lead[entry.sessionId] = entry; }, () => {});
+      await reserveWorkerCreation({ reservationId: entry.workerId, teamId: entry.teamId, label: entry.label, hardLimit: 10, leaseMs: 60_000 });
+      await addRemoteWorker({
+        workerId: entry.workerId, teamId: entry.teamId, proxySessionId: entry.proxySessionId, deviceId: entry.deviceId,
+        remoteSessionId: entry.sessionId, label: entry.label, role: 'developer',
+        proxySession: { title: 'Worker', agentKind: 'codex', permissionMode: 'auto', model: 'model', effort: null, fastMode: false },
+        ownedWorktree: { branch: 'cindy/a', leadSessionId: entry.leadSessionId, assertCurrent: () => {} },
+      });
+      await client.exec('UPDATE orca_workers SET label=? WHERE id=?', ['renamed', entry.workerId]);
+      const recovered = createOwnedWorkerLedger(file, () => {}).read().lead[entry.sessionId]!;
+      expect(recovered.phase).toBe('opening');
+      await expect(readOwnedRemoteWorkerRegistration(recovered)).resolves.toBe('attached');
+      await expect(readOwnedRemoteWorkerRegistration({ ...recovered, sessionId: 'other-target' })).resolves.toBe('changed');
+      expect(await client.query('SELECT id FROM sessions WHERE id=?', [entry.proxySessionId])).toEqual([{ id: entry.proxySessionId }]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   function createTestDbClient(): DbClient {
@@ -1105,6 +1174,7 @@ describe('orcaTeamStore', () => {
         active_turn_started_at INTEGER,
         active_turn_pid INTEGER,
         last_turn_ended_at INTEGER,
+        last_turn_inbox_policy TEXT,
         list_preview TEXT,
         list_preview_role TEXT,
         list_message_count INTEGER,
@@ -1164,6 +1234,7 @@ describe('orcaTeamStore', () => {
     `);
     const db = drizzle(dbHandle, { schema });
     const client: DbClient = {
+      withMemberDatabase: task => task(dbHandle),
       query: async <T = unknown>(sql: string, params: unknown[] = []) =>
         dbHandle.prepare(sql).all(...params) as T[],
       queryOne: async <T = unknown>(sql: string, params: unknown[] = []) =>

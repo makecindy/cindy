@@ -1,8 +1,8 @@
+import { isAgentTaskToolCall } from '@cindy/maker-shared/message-normalize';
 import {
+  backgroundBashResultIndicatesRunning,
   deriveAgentTaskStatus,
-  isAgentTaskToolName,
-
-  isClaudeSubagentToolName,
+  isClaudeSubagentResult,
   isSubagentResultError,
 
   lookupSubagentRunStatus,
@@ -183,6 +183,50 @@ function findUpdate(
   return taskUpdates.get(clientId);
 }
 
+const LOCAL_BASH_RECEIPT_RE =
+  /^Command running in background with ID: (bash_[0-9a-f]{8})\. Output is being written to: /;
+
+function indexLocalBashUpdatesByReceipt(
+  messages: readonly Message[],
+  taskUpdates: ReadonlyMap<string, AgentTaskUpdate> | undefined,
+): ReadonlyMap<string, AgentTaskUpdate> {
+  const updateByToolUseId = new Map<string, AgentTaskUpdate>();
+  if (!taskUpdates || taskUpdates.size === 0) return updateByToolUseId;
+  const callCounts = new Map<string, number>();
+  const taskIdsByToolUseId = new Map<string, Set<string>>();
+  const ownersByTaskId = new Map<string, Set<string | null>>();
+  for (const m of messages) {
+    if (m.role === 'tool_use') {
+      const { toolUseId } = readToolCall(m);
+      if (toolUseId) callCounts.set(toolUseId, (callCounts.get(toolUseId) ?? 0) + 1);
+      continue;
+    }
+    if (m.role !== 'tool_result' || typeof m.content !== 'string') continue;
+    const taskId = LOCAL_BASH_RECEIPT_RE.exec(m.content)?.[1];
+    if (!taskId) continue;
+    const toolUseId = m.toolUseId || null;
+    ownersByTaskId.set(taskId, (ownersByTaskId.get(taskId) ?? new Set<string | null>()).add(toolUseId));
+    if (toolUseId) {
+      taskIdsByToolUseId.set(toolUseId, (taskIdsByToolUseId.get(toolUseId) ?? new Set<string>()).add(taskId));
+    }
+  }
+  for (const [toolUseId, taskIds] of taskIdsByToolUseId) {
+    if (taskIds.size !== 1 || callCounts.get(toolUseId) !== 1) continue;
+    const [taskId] = taskIds;
+    const update = taskUpdates.get(taskId);
+    if (
+      ownersByTaskId.get(taskId)?.size === 1 &&
+      update?.taskId === taskId &&
+      update.taskType === 'local_bash' &&
+      update.provider === 'claude-code' &&
+      !update.parentToolUseId
+    ) {
+      updateByToolUseId.set(toolUseId, update);
+    }
+  }
+  return updateByToolUseId;
+}
+
 function completedTimestamp(item: SessionTaskItem): number | undefined {
   const iso = item.update?.updatedAt;
   if (!iso) return undefined;
@@ -217,6 +261,7 @@ export function listSessionTasks(input: {
     }
   }
 
+  const localBashUpdates = indexLocalBashUpdatesByReceipt(messages, taskUpdates);
   const items: SessionTaskItem[] = [];
   const seenAliasKeys = new Set<string>();
 
@@ -225,13 +270,14 @@ export function listSessionTasks(input: {
     if (msg.role !== 'tool_use') continue;
     const { toolName, toolInput, toolUseId } = readToolCall(msg);
 
-    const isTaskTool = isAgentTaskToolName(toolName);
-    const isWorkflowTool = toolName === 'Workflow';
     const isBackgroundBash =
       toolName === 'Bash' && isRecord(toolInput) && toolInput.run_in_background === true;
+    const update =
+      findUpdate(taskUpdates, toolUseId, msg.clientId) ??
+      (isBackgroundBash && toolUseId ? localBashUpdates.get(toolUseId) : undefined);
+    const isTaskTool = isAgentTaskToolCall(toolName, msg, update);
+    const isWorkflowTool = toolName === 'Workflow';
     if (!isTaskTool && !isWorkflowTool && !isBackgroundBash) continue;
-
-    const update = findUpdate(taskUpdates, toolUseId, msg.clientId);
 
     let settled = toolUseId !== undefined && settledToolUseIds.has(toolUseId);
     let resultContent: unknown = settled && toolUseId
@@ -243,6 +289,11 @@ export function listSessionTasks(input: {
         settled = true;
         resultContent = messages[j].content;
       }
+    }
+
+    if (isBackgroundBash && !update && !msg.agentMeta?.agentTaskStatus) {
+      if (isSessionStreaming && !settled) continue;
+      if (typeof resultContent === 'string' && isSubagentResultError(resultContent)) continue;
     }
 
     const derivedTaskId =
@@ -257,11 +308,11 @@ export function listSessionTasks(input: {
     const kind = deriveKind(toolName, update);
     const resultText = typeof resultContent === 'string' ? resultContent : undefined;
     const persistedStatus = msg.agentMeta?.agentTaskStatus;
-    const resultIsError = isClaudeSubagentToolName(toolName) && isSubagentResultError(resultText);
-    const durableStatus = isWorkflowTool
+    const resultIsError = isClaudeSubagentResult(toolName, update?.provider) && isSubagentResultError(resultText);
+    const durableStatus = isWorkflowTool || isBackgroundBash
       ? undefined
       : lookupSubagentRunStatus(subagentRunStatuses, toolUseId, update);
-    const status: AgentTaskStatus = isWorkflowTool || (isBackgroundBash && update?.taskType === 'local_bash')
+    const status: AgentTaskStatus = isWorkflowTool
       ? update?.status ?? (settled ? 'completed' : isSessionStreaming ? 'running' : 'stopped')
       : update
         ? deriveAgentTaskStatus(update.status, resultText, {
@@ -271,8 +322,9 @@ export function listSessionTasks(input: {
             durableStatus,
 
             resultIsLaunchReceipt:
-              subagentSpawnReceiptName(toolName, toolInput, resultText) !== undefined
-              || subagentSpawnResultIndicatesRunning(toolName, resultText),
+              backgroundBashResultIndicatesRunning(toolName, toolInput, resultText)
+              || subagentSpawnReceiptName(toolName, toolInput, resultText) !== undefined
+              || subagentSpawnResultIndicatesRunning(toolName, resultText, update.provider),
             resultIsError,
           })
         : normalizeAgentTaskTerminalStatus(durableStatus)

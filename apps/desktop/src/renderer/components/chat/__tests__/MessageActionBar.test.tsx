@@ -2,8 +2,8 @@
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from "@/cindy-brain/PluginUiContributions";
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { StrictMode, type ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type InstalledGhost } from '../../../../shared/ghost';
 import { pluginUiInterestKey, type PluginUiStateChange } from '../../../../shared/pluginUi';
 
@@ -76,7 +76,7 @@ describe('plugin entries in the message More menu', () => {
   const Bar = ({ group = false }: { group?: boolean }) => {
     const pluginUi = usePluginUiMessageCandidates(group ? undefined : 'task-a');
     return group ? <GroupReactionFixture pluginUi={pluginUi} shareScope="group:fixture" message={{ id: 'group-message', content: 'body' } as import('../../../../shared/botGroupChat').BotGroupMessageView} onChanged={vi.fn()} />
-      : <MessageActionBar pluginUi={pluginUi} copyText="body" align="left" hovered sessionId="task-a" clientId="message-a" />;
+      : <MessageActionBar pluginUi={pluginUi} copyText="body" align="left" sessionId="task-a" clientId="message-a" />;
   };
   const renderBar = () => render(<PluginUiProvider><Bar /></PluginUiProvider>);
   const openMenu = () => fireEvent.pointerDown(screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
@@ -181,7 +181,7 @@ describe('message read-aloud', () => {
   });
   const bar = (value: MessageReadAloud | null, companion = true, eligible = true, compact = false) => (
     <MessageReadAloudContext.Provider value={value}>
-      <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText={'Saved reply\n{"goal_status":"complete","reason":"ok"}'} align="left" hovered={false}
+      <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText={'Saved reply\n{"goal_status":"complete","reason":"ok"}'} align="left" 
         simplifiedBotConversation={companion}
         compact={compact}
         readAloudMessage={eligible ? identity : undefined} />
@@ -227,6 +227,100 @@ describe('message read-aloud', () => {
   });
 });
 
+describe('message copy feedback', () => {
+  let pending: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  let clipboard: PropertyDescriptor | undefined;
+  const writeText = vi.fn<(text: string) => Promise<void>>(() => new Promise<void>((resolve, reject) => { pending.push({ resolve, reject }); }));
+  const copyButton = () => screen.getByRole('button', { name: 'chat.messageActionBar.copy' });
+  const copiedShown = () => copyButton().querySelector('.lucide-check') !== null;
+  const settle = async (outcome: 'resolve' | 'reject') => {
+    const write = pending.shift()!;
+    await act(async () => {
+      if (outcome === 'resolve') write.resolve();
+      else write.reject(new Error('clipboard denied'));
+    });
+  };
+  const renderBar = (strict: boolean) => {
+    const bar = <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="reply body" align="left" />;
+    const view = render(strict ? <StrictMode>{bar}</StrictMode> : bar);
+    expect(vi.getTimerCount()).toBe(0);
+    return view;
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    pending = [];
+    writeText.mockClear();
+    clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  it.each([false, true])('shows copied for exactly two seconds while mounted (strict=%s)', async (strict) => {
+    const view = renderBar(strict);
+    fireEvent.click(copyButton());
+    expect(writeText).toHaveBeenCalledWith('reply body');
+    expect(copiedShown()).toBe(false);
+    await settle('resolve');
+    expect(copiedShown()).toBe(true);
+    act(() => { vi.advanceTimersByTime(1999); });
+    expect(copiedShown()).toBe(true);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(copiedShown()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    view.unmount();
+  });
+
+  it('restarts the two-second reset when copied again', async () => {
+    const view = renderBar(false);
+    fireEvent.click(copyButton());
+    await settle('resolve');
+    act(() => { vi.advanceTimersByTime(1500); });
+    fireEvent.click(copyButton());
+    await settle('resolve');
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => { vi.advanceTimersByTime(1999); });
+    expect(copiedShown()).toBe(true);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(copiedShown()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    view.unmount();
+  });
+
+  it('keeps the copy icon and schedules nothing when the clipboard write fails', async () => {
+    const view = renderBar(false);
+    fireEvent.click(copyButton());
+    await settle('reject');
+    expect(copiedShown()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    view.unmount();
+  });
+
+  it.each([false, true])('cancels the pending reset when unmounted after copying (strict=%s)', async (strict) => {
+    const view = renderBar(strict);
+    fireEvent.click(copyButton());
+    await settle('resolve');
+    expect(copiedShown()).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([false, true])('schedules no reset when the clipboard write finishes after unmount (strict=%s)', async (strict) => {
+    const view = renderBar(strict);
+    fireEvent.click(copyButton());
+    view.unmount();
+    await settle('resolve');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe('MessageActionBar', () => {
   const writeText = vi.fn(async () => undefined);
 
@@ -242,7 +336,7 @@ describe('MessageActionBar', () => {
     const onAddToChat = vi.fn();
     let opener: Element | null = null;
     const openTopic = vi.fn(() => { opener = document.activeElement; });
-    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="private reply" align="left" hovered={false}
+    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="private reply" align="left" 
       simplifiedBotConversation companionFooter onAddToChat={onAddToChat}
       replyAction={{ label: 'Open topic', count: 3, onClick: openTopic }} />);
     fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.reply' }));
@@ -271,7 +365,7 @@ describe('MessageActionBar', () => {
         copyText="message body"
         copyLinkText={deepLink}
         align="right"
-        hovered
+       
         onFork={onFork}
         onAddToChat={onAddToChat}
         onRewind={onRewind}
@@ -349,7 +443,7 @@ describe('MessageActionBar', () => {
   it.each(['left', 'right'] as const)('preserves edit and rewind callbacks with %s alignment', (align) => {
     const onEdit = vi.fn();
     const onRewind = vi.fn();
-    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body" align={align} hovered onEdit={onEdit} onRewind={onRewind} />);
+    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body" align={align} onEdit={onEdit} onRewind={onRewind} />);
     fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.edit' }));
     expect(onEdit).toHaveBeenCalledTimes(1);
     fireEvent.pointerDown(screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
@@ -360,7 +454,7 @@ describe('MessageActionBar', () => {
   it('disables editing with the queued-turn explanation', () => {
     const onEdit = vi.fn();
     render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body"
-      align="right" hovered onEdit={onEdit} editDisabledReason="Rewind the full turn first" />);
+      align="right" onEdit={onEdit} editDisabledReason="Rewind the full turn first" />);
     const edit = screen.getByRole('button', { name: 'chat.messageActionBar.edit' }) as HTMLButtonElement;
     expect(edit.disabled).toBe(true);
     expect(edit.getAttribute('aria-description')).toBe('Rewind the full turn first');
@@ -371,7 +465,7 @@ describe('MessageActionBar', () => {
 
   it('moves edit into the More menu while the task is running', () => {
     const onEdit = vi.fn();
-    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body" align="right" hovered onEdit={onEdit} editInMenu />);
+    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body" align="right" onEdit={onEdit} editInMenu />);
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.edit' })).toBeNull();
     fireEvent.pointerDown(screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
     fireEvent.click(screen.getByRole('menuitem', { name: 'chat.messageActionBar.edit' }));
@@ -379,7 +473,7 @@ describe('MessageActionBar', () => {
   });
 
   it.each(['left', 'right'] as const)('does not invent user actions without callbacks with %s alignment', (align) => {
-    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body" align={align} hovered />);
+    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body" align={align} />);
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.edit' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.moreActions' })).toBeNull();
   });
@@ -389,12 +483,35 @@ describe('MessageActionBar', () => {
     const createdAt = '2026-07-22T10:00:00Z';
     vi.setSystemTime(new Date(createdAt));
     const view = render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
-      copyText="message body" align="left" hovered={false} simplifiedBotConversation createdAt={createdAt} />);
+      copyText="message body" align="left"  simplifiedBotConversation createdAt={createdAt} />);
     try {
       expect(view.container.querySelector('time')?.textContent).toBe('just now');
       vi.setSystemTime(new Date('2026-07-22T10:23:00Z'));
       act(() => window.dispatchEvent(new Event('focus')));
       expect(view.container.querySelector('time')?.textContent).toBe('23 minutes ago');
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes the relative timestamp when pointer hover reveals the bar', () => {
+    vi.useFakeTimers();
+    const createdAt = '2026-07-22T10:00:00Z';
+    vi.setSystemTime(new Date(createdAt));
+    const view = render(
+      <div className="group/message">
+        <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="message body" align="left" createdAt={createdAt} />
+      </div>,
+    );
+    try {
+      expect(view.container.querySelector('time')?.textContent).toBe('just now');
+      vi.setSystemTime(new Date('2026-07-22T10:23:00Z'));
+      expect(view.container.querySelector('time')?.textContent).toBe('just now');
+      act(() => { fireEvent.pointerEnter(view.container.firstElementChild!); });
+      expect(view.container.querySelector('time')?.textContent).toBe('23 minutes ago');
+      act(() => { vi.advanceTimersByTime(120_000); });
+      expect(view.container.querySelector('time')?.textContent).toBe('25 minutes ago');
     } finally {
       view.unmount();
       vi.useRealTimers();
@@ -412,7 +529,7 @@ describe('MessageActionBar', () => {
         copyText="message body"
         copyLinkText={deepLink}
         align="left"
-        hovered={false}
+        
         simplifiedBotConversation
         onFork={onFork}
         onAddToChat={onAddToChat}
@@ -459,7 +576,7 @@ describe('MessageActionBar', () => {
       <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
         copyText="message body"
         align="left"
-        hovered
+       
         onAddToChat={vi.fn()}
       />,
     );
@@ -490,7 +607,7 @@ describe('MessageActionBar', () => {
       <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
         copyText="message body"
         align="right"
-        hovered
+       
         onFork={onFork}
         onAddToChat={vi.fn()}
         onEdit={onEdit}
@@ -535,11 +652,11 @@ describe('MessageActionBar', () => {
         resolveFork = resolve;
       });
     });
-    const bar = (hovered: boolean) => (
-      <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="message body" align="left" hovered={hovered} onFork={onFork} />
+    const bar = () => (
+      <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="message body" align="left"  onFork={onFork} />
     );
 
-    const { container, rerender } = render(bar(true));
+    const { container, rerender } = render(bar());
     expect(screen.queryByRole('tooltip')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.fork' }));
@@ -551,7 +668,7 @@ describe('MessageActionBar', () => {
 
     vi.useFakeTimers();
     try {
-      rerender(bar(false));
+      rerender(bar());
       act(() => {
         vi.advanceTimersByTime(1000);
       });
@@ -573,7 +690,7 @@ describe('MessageActionBar', () => {
       <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
         copyText="message body"
         align="left"
-        hovered
+       
         onAddToChat={vi.fn()}
       />,
     );
@@ -594,7 +711,7 @@ describe('MessageActionBar', () => {
   it('shows a pending video settlement without inventing zero, then displays the exact final zero', () => {
     const details = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0,
       totalTokens: 0, cacheHitRate: null };
-    const props = { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, copyText: 'video result', align: 'left' as const, hovered: true };
+    const props = { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, copyText: 'video result', align: 'left' as const };
     const { rerender } = render(<MessageActionBar {...props} turnUsageDetails={{ ...details,
       videoSettlements: [{ model: 'video-model', currency: 'CNY', state: 'pending' }] }} />);
     expect(screen.getByText('chat.messageActionBar.videoSettlementPending')).toBeTruthy();
@@ -610,7 +727,7 @@ describe('MessageActionBar', () => {
       <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
         copyText="message body"
         align="left"
-        hovered
+       
         userTurnMoney={{
           amount: 2,
           currency: 'CNY',
@@ -688,7 +805,7 @@ describe('MessageActionBar', () => {
       const build = vi.spyOn(usageTooltip, 'buildTurnUsageTooltipLines');
       try {
         const props = { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, copyText: 'body',
-          align: 'left' as const, hovered: true, turnUsageDetails: details };
+          align: 'left' as const, turnUsageDetails: details };
         const { rerender } = render(<MessageActionBar {...props} {...mode} />);
         expect(screen.queryByText('chat.messageActionBar.turnTokens')).toBeNull();
         expect(build).not.toHaveBeenCalled();
@@ -706,7 +823,7 @@ describe('MessageActionBar', () => {
         <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
           copyText="message body"
           align="left"
-          hovered
+         
           turnUsageDetails={{ ...details, trace }}
         />,
       );
@@ -723,7 +840,7 @@ describe('MessageActionBar', () => {
         <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
           copyText="message body"
           align="left"
-          hovered
+         
           turnUsageDetails={details}
         />,
       );
@@ -749,7 +866,7 @@ describe('MessageActionBar', () => {
         <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
           copyText="message body"
           align="left"
-          hovered
+         
           turnMoney={{ amount: 1.5, currency: 'CNY', approximate: false, kind: 'actual-cost' }}
           turnUsageDetails={details}
         />,
@@ -764,7 +881,7 @@ describe('MessageActionBar', () => {
         <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
           copyText="message body"
           align="left"
-          hovered
+         
           turnMoney={{ amount: 0, currency: 'CNY', approximate: false, kind: 'actual-cost' }}
           turnUsageDetails={details}
         />,
@@ -775,7 +892,7 @@ describe('MessageActionBar', () => {
     });
 
     it('既无金额也无明细 → 那一格不渲染', () => {
-      render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="message body" align="left" hovered />);
+      render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="message body" align="left" />);
       expect(screen.queryByText('chat.messageActionBar.turnTokens')).toBeNull();
     });
 
@@ -784,7 +901,7 @@ describe('MessageActionBar', () => {
         <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
           copyText="message body"
           align="left"
-          hovered
+         
           turnUsageDetails={{
             inputTokens: 0,
             outputTokens: 0,
@@ -803,11 +920,24 @@ describe('MessageActionBar', () => {
         <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
           copyText="message body"
           align="right"
-          hovered
+         
           turnUsageDetails={details}
         />,
       );
       expect(screen.queryByText('chat.messageActionBar.turnTokens')).toBeNull();
     });
   });
+});
+
+it.each(['left', 'right'] as const)('opens a companion topic directly on the %s while keeping quote separate', align => {
+  const open = vi.fn();
+  const quote = vi.fn();
+  render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="reply" align={align}
+    simplifiedBotConversation companionFooter onAddToChat={quote}
+    replyAction={{ inline: true, label: 'Start topic', onClick: open }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Start topic' }));
+  expect(open).toHaveBeenCalledOnce();
+  expect(quote).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.reply' }));
+  expect(quote).toHaveBeenCalledOnce();
 });

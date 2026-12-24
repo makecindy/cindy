@@ -77,6 +77,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   activeTurnRetryText: null,
   errorRetryText: null,
   errorPersistId: null,
+  liveErrorPersistedRow: null,
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
@@ -112,6 +113,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   pendingQueue: [],
   steeringQueueClientIds: [],
   steerUnsupported: false,
+  queueHoldPerMessage: false,
   queuePaused: false,
   queueInteractionLocks: [],
   queueEditLocks: [],
@@ -163,7 +165,7 @@ describe('makerQueueState', () => {
     expect(getDrainableQueueHead(s)).toBeNull();
   });
 
-  it('treats a projection-applied stop point as not drainable', () => {
+  it('treats a paused head as a stop point on hosts without single-message pause', () => {
     const held = { ...queued('held'), held: true as const };
 
     expect(getDrainableQueueHead(state({ pendingQueue: [held, queued('after')] }))).toBeNull();
@@ -172,6 +174,15 @@ describe('makerQueueState', () => {
         state({ pendingQueue: [{ ...queued('head') }, { ...held, clientId: 'held-2' }] }),
       )?.clientId,
     ).toBe('head');
+  });
+
+  it('skips paused rows and drains the next one when the host pauses single messages', () => {
+    const held = { ...queued('held'), held: true as const };
+
+    expect(
+      getDrainableQueueHead(state({ queueHoldPerMessage: true, pendingQueue: [held, queued('after')] }))?.clientId,
+    ).toBe('after');
+    expect(getDrainableQueueHead(state({ queueHoldPerMessage: true, pendingQueue: [held] }))).toBeNull();
   });
 
   it('treats pending steer markers as busy for new sends', () => {    const s = state({ steeringQueueClientIds: ['steer-1'] });

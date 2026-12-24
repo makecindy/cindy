@@ -12,6 +12,7 @@ import {
   validateAgentNetIceServers,
   type AgentNetIceServer,
   type AgentNetRtcPeerPort,
+  type AgentNetRtcRetryMemory,
   type AgentNetRtcRoute,
   type AgentNetRtcRuntime,
   type AgentNetRtcSession,
@@ -119,7 +120,7 @@ function createLinkedRtcRuntimes(options: { oneWayDelayMs?: number; loadIceServe
     getOfferedIce: () => offeredIce,
     getAcceptedIce: () => acceptedIce,
     getCloseCount: () => closeCount,
-    blackhole: () => { blackholed = true; },
+    blackhole: (enabled = true) => { blackholed = enabled; },
     dropLink: () => closeBoth('network-failed'),
   };
 }
@@ -452,6 +453,77 @@ describe('AgentNetWebRtcOverlay', () => {
     browserOverlay.close();
     desktopOverlay.close();
   });
+
+  it.each(['single-pong', 'healthy', 'forced-direct', 'route-change', 'single-sample', 'long-gap'] as const)(
+    'requires a repeatable high-latency route before switching traffic (%s)',
+    async scenario => {
+      vi.useFakeTimers();
+      const pair = createLinkedRtcRuntimes({ oneWayDelayMs: 125 });
+      const logs: string[] = [];
+      const activations: boolean[] = [];
+      let changeRoute: ((route: AgentNetRtcRoute) => void) | undefined;
+      const initiator = new AgentNetWebRtcOverlay({
+        role: 'initiator',
+        runtime: { create(id, events) {
+          changeRoute = events.routeChanged;
+          return pair.initiatorRuntime.create(id, events);
+        } },
+        verifySamples: scenario === 'single-sample' ? 1 : 3,
+        onLog: (_, message) => logs.push(message),
+      });
+      const responder = new AgentNetWebRtcOverlay({ role: 'responder', runtime: pair.responderRuntime });
+      try {
+        initiator.attachPeer('host', {
+          sendControl: m => responder.onControl('phone', m),
+          deliverDatagram() {},
+          relayRttMs: () => 390,
+          isDirectPreferred: () => scenario === 'forced-direct',
+          onActiveChanged: active => activations.push(active),
+        });
+        responder.attachPeer('phone', {
+          sendControl: m => initiator.onControl('host', m),
+          deliverDatagram() {},
+          relayRttMs: () => 390,
+        });
+        await vi.advanceTimersByTimeAsync(251);
+        const early = scenario === 'forced-direct' || scenario === 'single-sample';
+        expect(initiator.send('host', Uint8Array.of(1, 2, 3))).toBe(early);
+        if (scenario === 'single-pong' || scenario === 'single-sample') {
+          pair.blackhole();
+          await vi.advanceTimersByTimeAsync(8498);
+          expect(initiator.isActive('host')).toBe(early);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(initiator.isActive('host')).toBe(false);
+          await vi.advanceTimersByTimeAsync(6250);
+          expect(activations).toEqual(early ? [true, false] : []);
+          if (!early) expect(logs).toContainEqual(expect.stringContaining('stage=verify samples=1'));
+        } else {
+          if (scenario === 'long-gap') {
+            pair.blackhole();
+            await vi.advanceTimersByTimeAsync(3500);
+            pair.blackhole(false);
+            await vi.advanceTimersByTimeAsync(500);
+            expect(initiator.isActive('host')).toBe(false);
+          }
+          if (scenario === 'route-change') {
+            await vi.advanceTimersByTimeAsync(350);
+            changeRoute?.('turn');
+            await vi.advanceTimersByTimeAsync(150);
+            expect(initiator.isActive('host')).toBe(false);
+          }
+          await vi.advanceTimersByTimeAsync(500);
+          expect(initiator.webrtcRoute('host')).toBe(scenario === 'route-change' ? 'turn' : 'direct');
+          expect(initiator.rttMs('host')).toBe(250);
+          expect(initiator.send('host', Uint8Array.of(1, 2, 3))).toBe(true);
+          expect(activations).toEqual([true]);
+        }
+      } finally {
+        initiator.close();
+        responder.close();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('falls back on keepalive pong timeout even if unrelated inbound data keeps arriving (one-way failure)', async () => {
     const pair = createLinkedRtcRuntimes({ oneWayDelayMs: 2 });
@@ -2052,6 +2124,287 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     } finally {
       initiator.close();
       responder.close();
+    }
+  });
+
+  it('preserves failure backoff across availability flaps and non-route network probes while staggering multi-peer offers', async () => {
+    vi.useFakeTimers();
+    try {
+      let available = true;
+      const listeners = new Set<(next: boolean) => void>();
+      const setAvailable = (next: boolean) => {
+        available = next;
+        for (const cb of [...listeners]) cb(next);
+      };
+      const offers: Array<{ peer: string; at: number }> = [];
+      let clock = 0;
+      const runtime: AgentNetRtcRuntime = {
+        isAvailable: () => available,
+        onAvailabilityChanged: (cb) => {
+          listeners.add(cb);
+          return () => { listeners.delete(cb); };
+        },
+        create(_id, _events) {
+          return {
+            async offer() {
+              offers.push({ peer: _id, at: clock });
+              return 'v=0\r\ns=offer\r\n';
+            },
+            async accept() { throw new Error('initiator only'); },
+            async answer() {},
+            send() { return false; },
+            close() {},
+          };
+        },
+      };
+      const initiator = new AgentNetWebRtcOverlay({
+        runtime,
+        role: 'initiator',
+        negotiationTimeoutMs: 1_000,
+        retryBaseMs: 5_000,
+        retryMaxMs: 300_000,
+        offerStaggerMs: 250,
+        natProfile: () => ({ natMapping: 'symmetric', portPreserving: false }),
+        now: () => clock,
+      });
+      const advance = async (ms: number) => {
+        clock += ms;
+        await vi.advanceTimersByTimeAsync(ms);
+      };
+      try {
+        for (const peerId of ['p1', 'p2', 'p3']) {
+          initiator.attachPeer(peerId, {
+            sendControl: () => {},
+            deliverDatagram: () => {},
+            relayRttMs: () => 200,
+          });
+          initiator.onControl(peerId, { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+        }
+        await advance(0);
+        expect(offers).toHaveLength(1);
+        await advance(250);
+        expect(offers).toHaveLength(2);
+        await advance(250);
+        expect(offers).toHaveLength(3);
+
+        await advance(1_100);
+        const afterFirstFail = offers.length;
+        expect(afterFirstFail).toBe(3);
+
+        setAvailable(false);
+        initiator.detachPeer('p1');
+        initiator.networkChanged({ resetBackoff: false });
+        initiator.attachPeer('p1', { sendControl() {}, deliverDatagram() {}, relayRttMs: () => 200 });
+        await advance(500);
+        setAvailable(true);
+        initiator.onControl('p1', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+        await advance(100);
+        expect(offers).toHaveLength(afterFirstFail);
+
+        initiator.networkChanged({ resetBackoff: false });
+        await advance(100);
+        expect(offers).toHaveLength(afterFirstFail);
+
+        await advance(5_500);
+        expect(offers.length).toBeGreaterThanOrEqual(afterFirstFail + 3);
+        const afterSecondAttempt = offers.length;
+
+        await advance(1_500);
+        initiator.setRelayPreferred('p1', true);
+        initiator.setDirectUdp('p2', true);
+        initiator.networkChanged({ resetBackoff: false });
+        initiator.setRelayPreferred('p1', false);
+        initiator.setDirectUdp('p2', false);
+        await advance(20_000);
+        expect(offers).toHaveLength(afterSecondAttempt);
+
+        initiator.networkChanged();
+        await advance(0);
+        expect(offers.length).toBe(afterSecondAttempt + 1);
+      } finally {
+        initiator.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('buffers early bridge datagrams before open, preserves active route on repeat setDirectPreferred, and retries keepalive mid-window', async () => {
+    const bridge = createAgentNetRtcBridge();
+    const received: Uint8Array[] = [];
+    const opened: string[] = [];
+    const detach = bridge.attach(() => {});
+    try {
+      bridge.runtime.create('early-conn', {
+        open: (info) => opened.push(info?.route ?? 'direct'),
+        datagram: (frame) => received.push(frame),
+        closed: () => {},
+      });
+      bridge.receive({ type: 'datagram', connection: 'early-conn', frame: Uint8Array.of(1, 2, 3) });
+      expect(received).toHaveLength(0);
+      bridge.receive({ type: 'open', connection: 'early-conn', route: 'direct' });
+      expect(opened).toEqual(['direct']);
+      expect(received).toEqual([Uint8Array.of(1, 2, 3)]);
+    } finally {
+      detach();
+    }
+
+    vi.useFakeTimers();
+    try {
+      let clock = 1_000;
+      let droppedOneKeepalivePing = false;
+      const pair = createLinkedRtcRuntimes();
+      const origCreate = pair.initiatorRuntime.create;
+      pair.initiatorRuntime.create = (id, events) => {
+        const inner = origCreate(id, events);
+        const origSend = inner.send.bind(inner);
+        inner.send = (frame) => {
+          if (frame[0] === 0x01 && !droppedOneKeepalivePing && clock > 2_000) {
+            droppedOneKeepalivePing = true;
+            return true;
+          }
+          return origSend(frame);
+        };
+        return inner;
+      };
+      const initiator = new AgentNetWebRtcOverlay({
+        runtime: pair.initiatorRuntime,
+        role: 'initiator',
+        pingIntervalMs: 2_000,
+        pingTimeoutMs: 2_000,
+        retryBaseMs: 60_000,
+        now: () => clock,
+      });
+      const responder = new AgentNetWebRtcOverlay({
+        runtime: pair.responderRuntime,
+        role: 'responder',
+        now: () => clock,
+      });
+      try {
+        initiator.attachPeer('peer-stable', {
+          sendControl: (m) => responder.onControl('peer-stable', m),
+          deliverDatagram: () => {},
+          relayRttMs: () => 150,
+        });
+        responder.attachPeer('peer-stable', {
+          sendControl: (m) => initiator.onControl('peer-stable', m),
+          deliverDatagram: () => {},
+          relayRttMs: () => 150,
+        });
+        await vi.advanceTimersByTimeAsync(20);
+        expect(initiator.isActive('peer-stable')).toBe(true);
+
+        initiator.setDirectPreferred('peer-stable', true);
+        expect(initiator.isActive('peer-stable')).toBe(true);
+
+        clock += 2_000;
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(droppedOneKeepalivePing).toBe(true);
+        clock += 1_100;
+        await vi.advanceTimersByTimeAsync(1_100);
+        expect(initiator.isActive('peer-stable')).toBe(true);
+      } finally {
+        initiator.close();
+        responder.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies responder cooldown after repeated negotiation failures', async () => {
+    vi.useFakeTimers();
+    try {
+      let acceptCalls = 0;
+      let clock = 10_000;
+      const runtime: AgentNetRtcRuntime = {
+        create(_id, events): AgentNetRtcSession {
+          return {
+            async offer() { return 'v=0\r\n'; },
+            async accept() {
+              acceptCalls += 1;
+              throw new Error('accept-failed');
+            },
+            async answer() {},
+            send() { return true; },
+            close() { events.closed('closed'); },
+          };
+        },
+      };
+      const responder = new AgentNetWebRtcOverlay({
+        runtime,
+        role: 'responder',
+        retryBaseMs: 5_000,
+        now: () => clock,
+      });
+      try {
+        responder.attachPeer('peer-flaky', {
+          sendControl: () => {},
+          deliverDatagram: () => {},
+          relayRttMs: () => 100,
+        });
+        for (let i = 1; i <= 5; i += 1) {
+          responder.onControl('peer-flaky', { rtcSignal: { v: 1, id: `offer-${i}`, action: 'offer', sdp: 'v=0\r\n' } });
+          await vi.advanceTimersByTimeAsync(10);
+          clock += 10;
+        }
+        expect(acceptCalls).toBe(5);
+        responder.onControl('peer-flaky', { rtcSignal: { v: 1, id: 'offer-6', action: 'offer', sdp: 'v=0\r\n' } });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(acceptCalls).toBe(5);
+        clock += 6_000;
+        responder.onControl('peer-flaky', { rtcSignal: { v: 1, id: 'offer-7', action: 'offer', sdp: 'v=0\r\n' } });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(acceptCalls).toBe(6);
+      } finally {
+        responder.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['while waiting to retry', 1_000, 17_000],
+    ['after the wait has run out', 60_000, 67_000],
+  ])('keeps the failure count when the app reconnects %s, and forgets it on a new network', async (_when, pauseMs, thirdOfferAt) => {
+    vi.useFakeTimers();
+    try {
+      let clock = 0;
+      const offers: number[] = [];
+      const retryMemory: AgentNetRtcRetryMemory = new Map();
+      const connect = () => {
+        const overlay = new AgentNetWebRtcOverlay({
+          runtime: { create: () => ({
+            async offer() { offers.push(clock); return 'v=0\r\ns=offer\r\n'; },
+            async accept() { throw new Error('initiator only'); },
+            async answer() {}, send: () => false, close() {},
+          }) },
+          role: 'initiator', negotiationTimeoutMs: 1_000, retryBaseMs: 5_000, offerStaggerMs: 0, retryMemory, now: () => clock,
+        });
+        overlay.attachPeer('host', { sendControl() {}, deliverDatagram() {}, relayRttMs: () => 200 });
+        overlay.onControl('host', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+        return overlay;
+      };
+      const advance = async (ms: number) => {
+        for (const end = clock + ms; clock < end;) { clock += 500; await vi.advanceTimersByTimeAsync(500); }
+      };
+
+      const first = connect();
+      await advance(7_000);
+      expect(offers).toEqual([0, 6_000]);
+      first.close();
+      expect(retryMemory.get('host')?.failures).toBe(2);
+
+      await advance(pauseMs);
+      const second = connect();
+      await advance(35_000);
+      expect(offers.slice(2)).toEqual([thirdOfferAt, thirdOfferAt + 21_000]);
+      second.networkChanged();
+      second.close();
+      expect(retryMemory.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

@@ -1,6 +1,7 @@
 import path from 'node:path';
 
-import type { AgentKind } from '@cindy/maker-core';
+import type { AgentKind, Session } from '@cindy/maker-core';
+import { trackTurnEndSnapshot } from './turnEndSnapshot.js';
 import {
   currentOperationBudget,
   OperationBudget,
@@ -293,10 +294,15 @@ export class GitSnapshotCoordinator {
     }
   }
 
-  async onTurnEnd(sessionId: string): Promise<void> {
+  async onTurnEnd(sessionId: string, session?: Session, generation?: number): Promise<void> {
     const turnStart = this.shiftTurnStartRecord(sessionId);
-    await this.runOperation(sessionId, new OperationBudget(this.deps.snapshotTimeoutMs ?? TURN_SNAPSHOT_BUDGET_MS),
-      () => this.captureTurnEnd(sessionId, turnStart));
+    const budget = new OperationBudget(this.deps.snapshotTimeoutMs ?? TURN_SNAPSHOT_BUDGET_MS);
+    const release = session && trackTurnEndSnapshot(session, generation ?? session.getTurnGeneration(), budget.signal);
+    try {
+      await this.runOperation(sessionId, budget, () => this.captureTurnEnd(sessionId, turnStart));
+    } finally {
+      release?.();
+    }
   }
 
   private async captureTurnEnd(sessionId: string, turnStart: TurnStartRecord | undefined): Promise<void> {
@@ -438,7 +444,7 @@ export class GitSnapshotCoordinator {
       result = await operationWait(this.deps.createShadowSavepoint(repoRoot, {
         sessionId,
         captureBudget: AUTO_CAPTURE_BUDGET,
-        label: (diff) => deterministicLabel(diff.diffStat),
+        label: deterministicLabel,
         meta: {
           kind: 'after-edit',
           baselineCommit: baseline,

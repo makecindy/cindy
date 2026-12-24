@@ -23,6 +23,7 @@ import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/m
 import { startSessionRuntimeFallbackTurn } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { explicitPorts } from './explicit-ports.ts';
 import type { HostProductTurn } from './product-turn.ts';
+import { createSchedulerAutoResume } from './scheduler-auto-resume.ts';
 
 type CreateDbMessage = UserMessageDurableWritePorts['createDbMessage'];
 
@@ -49,6 +50,7 @@ export interface HostAutoResumePorts {
   workerInputs?: { has(createOpts: object): boolean };
   maybeApplySessionRuntimeFallback?: InterruptedTurnAutoResumeHookPorts<Session>['maybeApplySessionRuntimeFallback'];
   pendingSessionRuntimeFallbackRebuilds?: InterruptedTurnAutoResumeHookPorts<Session>['pendingSessionRuntimeFallbackRebuilds'];
+  rearmScheduledModelPreparation: InterruptedTurnAutoResumeHookPorts<Session>['rearmScheduledModelPreparation'];
   readModelGroupInputMode?: (createOpts: object) => 'enabled' | 'disabled' | undefined;
   onTakeoverReleased?(sessionId: string, reason?: 'error-surfaced' | 'abandoned'): void;
   onSuppressedErrorSurfaced?(sessionId: string, detail?: unknown): void;
@@ -59,6 +61,7 @@ export interface HostAutoResumePorts {
 const UNCHANGED_ROUTE: RuntimeFallbackResult<Session> = { session: null, outcome: 'unchanged' };
 
 export function createHostAutoResume(ports: HostAutoResumePorts) {
+  const schedulerAutoResume = createSchedulerAutoResume();
   const fallbackSettings = createSessionRuntimeFallbackSettingsFile(() => ports.userDataDir());
   const runtime = createAutoResumeRuntime(explicitPorts<AutoResumeRuntimePorts>({
     isSilentStopAutoResumeEnabled: () => readSilentStopAutoResumeSettingsFrom(ports.userDataDir()).enabled,
@@ -94,7 +97,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
         ports.coordinator().abandonAutoResume(sessionId, message, attemptToken, persistId, errorInstanceId);
         ports.onTakeoverReleased?.(sessionId, 'abandoned');
       },
-      onAutoResumeFailed: undefined,
+      onAutoResumeFailed: (sessionId, attemptToken) => schedulerAutoResume.fail(sessionId, attemptToken),
       log: (message, fields) => ports.log.debug(message, fields),
     }),
     restoreAutoResumeRecovery: (sessionId, clientId, attemptToken) =>
@@ -126,12 +129,13 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     resumeNetworkWait: undefined,
     workerInputs: ports.workerInputs,
     scheduledQuotaInputs: undefined,
+    rearmScheduledModelPreparation: ports.rearmScheduledModelPreparation,
     observeSleepDecision: undefined,
     sleepGate: OFF_SLEEP_WORK_GATE,
     isLocalSleepExecution: undefined,
     canSwitchAccountNow: undefined,
     saveTurnStartedAtForDeferred: sessionId => ports.history(sessionId).saveTurnStartedAtForDeferred(sessionId),
-    beginSchedulerAutoResume: () => {},
+    beginSchedulerAutoResume: schedulerAutoResume.begin,
     getStableSessionForTurnBoundary: sessionId => ports.getSession(sessionId) ?? null,
     pendingContinuationOnlyAutoResumeRebuilds: new WeakMap<Session, number>(),
     pendingRuntimeRebuildAutoResumes: new WeakMap<Session, number>(),
@@ -163,6 +167,12 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
   return {
     ...runtime,
     ...hooks,
+    schedulerAutoResume,
+    cancelSchedulerAutoResume(sessionId: string, runId: string) {
+      if (!schedulerAutoResume.isPending(sessionId, runId)) return false;
+      autoResumeBookkeeping.teardown(sessionId);
+      return true;
+    },
     createUserMessage,
     resetForExplicitStop(sessionId: string) {
       silentStopAutoResumeGuard.noteSessionReset(sessionId);

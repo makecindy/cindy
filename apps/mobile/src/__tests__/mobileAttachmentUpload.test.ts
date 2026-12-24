@@ -9,6 +9,7 @@ import { buildPeerAttachmentRef, parsePeerAttachmentRef, sharedTaskHostPeer } fr
 import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl, setDeviceLinkApiBaseOverride } from '@/config/env';
 import { i18n } from '@/i18n';
 import { buildAttachmentOssRef, parseAttachmentOssRef } from '@/session/attachmentOssRef';
+import { attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
 import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
 import {
   deleteMobileAttachmentUpload,
@@ -377,6 +378,38 @@ describe('mobileAttachmentUpload', () => {
       size: 12,
       sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
+  });
+
+  it.each(['copy', 'stat'])('keeps uncoded snapshot %s errors out of the composer and cleans up only the snapshot', async stage => {
+    const source = 'file:///cache/DocumentPicker/private.xlsx';
+    const cause = new Error(`Cannot copy ${source} into file:///cache/device-link-upload-1`);
+    const copyAsync = vi.fn(async (_paths: { from: string; to: string }) => {
+      if (stage === 'copy') throw cause;
+    });
+    const deleteAsync = vi.fn(async () => undefined);
+    vi.doMock('expo-file-system/legacy', () => ({
+      cacheDirectory: 'file:///cache/',
+      getInfoAsync: async (uri: string) => {
+        if (uri === source) return { exists: true, isDirectory: false, size: 4 };
+        throw cause;
+      },
+      copyAsync,
+      deleteAsync,
+    }));
+    try {
+      const apiFetch = vi.fn();
+      const error: unknown = await uploadMobileAttachmentFromFile(
+        { name: 'private.xlsx', size: 4 }, source, { token: null, deps: { apiFetch } },
+      ).catch((failure: unknown) => failure);
+      expect(attachmentFailureMessage(error, key => key)).toBe('composer.upload.copyFailed');
+      const diagnostic = attachmentFailureDiagnostic(error, key => key);
+      expect(diagnostic.report && diagnostic.error).toBe(cause);
+      expect(copyAsync).toHaveBeenCalledExactlyOnceWith({ from: source, to: expect.stringMatching(/^file:\/\/\/cache\/device-link-upload-/) });
+      expect(deleteAsync).toHaveBeenCalledExactlyOnceWith(copyAsync.mock.calls[0][0].to, { idempotent: true });
+      expect(apiFetch).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('expo-file-system/legacy');
+    }
   });
 
   it('hashes and uploads the same immutable snapshot file', async () => {
@@ -1452,12 +1485,89 @@ describe('Agent-Net LAN direct encrypted upload', () => {
         expect.objectContaining({ size: 4, mimeType: 'image/png', originalName: 'lan-photo.png' }),
         undefined,
         onProgress,
-        { requireDirectStream: true },
+        { requireDirectStream: true, assertCurrent: expect.any(Function) },
       );
       expect(parsePeerAttachmentRef(attachment.path)?.ticket).toBe('11111111-1111-4111-8111-111111111111');
       expect(onProgress).toHaveBeenCalledWith(4, 4);
       expect(cloudUpload).not.toHaveBeenCalled();
       expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it.each([
+    ['relay', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, true],
+    ['relay', 0, 'AGENT_NET_NETWORK_ERROR', 4, true],
+    ['relay', 403, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+    ['relay', 0, 'AGENT_NET_OWNER_CHANGED', 4, false],
+    ['relay', 0, 'AGENT_NET_REQUEST_TIMEOUT', 256 * 1024 + 1, false],
+    ['offline', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+    ['shared', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+  ] as const)('limits encrypted session fallback after a cloud failure (%s, %i, %s, %i)', async (mode, status, code, size, fallback) => {
+    const deviceId = mode === 'shared' ? sharedTaskHostPeer('unit-shared-task', 'host') : 'host-remote';
+    const legacy = vi.fn();
+    const failure = Object.assign(new Error(code), { status, code });
+    const peer = vi.fn(async (_device, _uri, metadata) =>
+      buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' }));
+    const offMedia = installMobileAgentNetMedia({
+      available: () => true, requiresEncryption: () => true,
+      upload: async () => { throw failure; },
+    });
+    const offStream = installPeerStreamTransport(() => true, () => mode === 'offline' ? null : 'relay');
+    const offPeer = installPeerUpload(peer);
+    try {
+      const pending = uploadMobileAttachmentFromFile(
+        { name: 'doc.txt', size, mimeType: 'text/plain' }, 'file:///doc.txt',
+        { deviceId, token: null, deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk } },
+      );
+      if (fallback) {
+        expect(parsePeerAttachmentRef((await pending).path)?.ticket).toBe('22222222-2222-4222-8222-222222222222');
+        expect(peer).toHaveBeenCalledWith(deviceId, expect.any(String), expect.anything(), undefined, undefined,
+          { requireAgentNetStream: true, assertCurrent: expect.any(Function) });
+      } else {
+        await expect(pending).rejects.toBe(failure);
+        expect(peer).not.toHaveBeenCalled();
+      }
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it.each(['direct', 'relay'] as const)('does not retry the same failed direct path and releases the file before changing to %s', async path => {
+    let route: 'direct' | 'relay' = 'direct';
+    let handles = 0;
+    const openFile = vi.fn(() => {
+      handles++;
+      return { offset: 0, readBytes: async () => new Uint8Array(4), close: () => { handles--; } };
+    });
+    const failure = Object.assign(new Error('offline'), { status: 0, code: 'AGENT_NET_NETWORK_ERROR' });
+    const peer = vi.fn(async (_device, _uri, metadata) => {
+      expect(handles).toBe(0);
+      if (route === 'direct') return null;
+      return buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' });
+    });
+    const offMedia = installMobileAgentNetMedia({
+      available: () => true, requiresEncryption: () => true,
+      upload: async options => { await options.read(0, 4); route = path; throw failure; },
+    });
+    const offStream = installPeerStreamTransport(() => true, () => route);
+    const offPeer = installPeerUpload(peer);
+    try {
+      const pending = uploadMobileAttachmentFromFile(
+        { name: 'doc.txt', size: 4, mimeType: 'text/plain' }, 'file:///doc.txt',
+        { deviceId: 'host', token: null, deps: { snapshotFile: async uri => ({ uri, size: 4 }), openFile } },
+      );
+      if (path === 'relay') expect(parsePeerAttachmentRef((await pending).path)?.ticket).toBe('22222222-2222-4222-8222-222222222222');
+      else await expect(pending).rejects.toBe(failure);
+      expect(peer).toHaveBeenCalledTimes(path === 'relay' ? 2 : 1);
+      expect(openFile).toHaveBeenCalledTimes(2);
+      expect(handles).toBe(0);
     } finally {
       offPeer();
       offStream();
@@ -1537,7 +1647,7 @@ describe('Agent-Net LAN direct encrypted upload', () => {
         expect.objectContaining({ size: 4, mimeType: 'text/plain', originalName: 'note.txt' }),
         undefined,
         undefined,
-        { requireDirectStream: true },
+        { requireDirectStream: true, assertCurrent: expect.any(Function) },
       );
       expect(cloudUpload).toHaveBeenCalledOnce();
       expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('agent-net-v3/fallback-cloud');

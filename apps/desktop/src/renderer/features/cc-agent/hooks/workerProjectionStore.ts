@@ -1,6 +1,13 @@
-import { isSharedTaskPeer, readOrcaWorkerModelIdentity } from '@cindy/device-link';
+import { isScopedPeer, readOrcaWorkerModelIdentity } from '@cindy/device-link';
+import { classifySyncErrorCode } from '@cindy/maker-shared/diagnostic-events';
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { createLogger } from '@/lib/logger';
 import {
@@ -9,6 +16,7 @@ import {
   orcaWorkflowsForDevice,
   subscribeOrcaWorkerChanged,
 } from '@/lib/makerTransport';
+import { extractIpcError } from '@/utils/ipcError';
 import { isActiveWorkerStatus, type OrcaWorkerStatus } from '../../../../shared/orca-worker-status';
 import { isOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../../shared/orca-worker-permission-mode';
 
@@ -23,16 +31,18 @@ export interface WorkerBotIdentity {
 
 export interface WorkerInfo {
   workerId: string;
+  createdAt?: string;
   teamId?: string;
   leadSessionId?: string;
   sessionId: string;
   workingDir?: string;
+  worktreeBranch?: string;
   role: string;
   bot?: WorkerBotIdentity;
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
   providerId?: string;
   modelGroupRouteName?: string;
-  model: string;
+  model?: string;
   permissionMode?: OrcaWorkerPermissionMode;
   effort: string | null;
   label: string | null;
@@ -41,6 +51,7 @@ export interface WorkerInfo {
   idleSince: string | null;
   agentDeviceId?: string;
   executionDevice?: WorkerExecutionDevice;
+  executionDeviceUnresolved?: true;
 }
 
 export interface WorkerExecutionDevice {
@@ -103,6 +114,228 @@ const DEFAULT_SNAPSHOT: WorkersSnapshot = {
 const DEFAULT_COALESCE_MS = 100;
 const ACTIVE_REVALIDATE_FRESH_MS = 1_000;
 const LOCAL_BATCH_CHUNK_SIZE = 200;
+const MAX_SETTINGS_PEER_STATES = 256;
+export const SETTINGS_DENIAL_COOLDOWN_MS = 5 * 60_000;
+const DETERMINISTIC_SETTINGS_DENIAL_CODES: ReadonlySet<string> = new Set([
+  'PERMISSION_DENIED',
+  'ACCESS_REVOKED',
+  'DEVICE_LINK_ACCESS_REVOKED',
+  'CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+  'UNSUPPORTED_CAPABILITY',
+]);
+
+const deniedSettingsUntil = new Map<string, number>();
+interface SettingsSettlement {
+  ticket: number;
+  barrier: number;
+}
+
+const settledSettingsTicket = new Map<string, SettingsSettlement>();
+const lastSettingsFailureTag = new Map<string, string>();
+const settingsReadsInFlight = new Map<string, number>();
+let settingsTicketCounter = 0;
+let settledSettingsFloor: SettingsSettlement = { ticket: 0, barrier: 0 };
+let observedSettingsDeviceLink: unknown;
+let detachSettingsLinkWatch: (() => void) | null = null;
+
+function setBoundedPeerEntry<T>(
+  map: Map<string, T>,
+  deviceId: string,
+  value: T,
+  canEvict?: (evictedDeviceId: string) => boolean,
+): void {
+  if (map.has(deviceId)) {
+    map.delete(deviceId);
+  } else if (map.size >= MAX_SETTINGS_PEER_STATES) {
+    for (const key of map.keys()) {
+      if (canEvict && !canEvict(key)) continue;
+      map.delete(key);
+      break;
+    }
+  }
+  map.set(deviceId, value);
+}
+
+function getSettingsSettlement(deviceId: string): SettingsSettlement {
+  return settledSettingsTicket.get(deviceId) ?? settledSettingsFloor;
+}
+
+function settleSettingsPeer(deviceId: string, ticket: number, blocksOlderSuccess: boolean): void {
+  const current = getSettingsSettlement(deviceId);
+  const next: SettingsSettlement = {
+    ticket: Math.max(current.ticket, ticket),
+    barrier: blocksOlderSuccess ? Math.max(current.barrier, ticket) : current.barrier,
+  };
+  setBoundedPeerEntry(
+    settledSettingsTicket,
+    deviceId,
+    next,
+    (candidate) => !settingsReadsInFlight.has(candidate),
+  );
+}
+
+function invalidateSettingsPeer(deviceId: string): void {
+  if (!deviceId) return;
+  settingsTicketCounter += 1;
+  settleSettingsPeer(deviceId, settingsTicketCounter, true);
+  deniedSettingsUntil.delete(deviceId);
+  lastSettingsFailureTag.delete(deviceId);
+}
+
+function resetAllSettingsPeers(): void {
+  settingsTicketCounter += 1;
+  settledSettingsFloor = { ticket: settingsTicketCounter, barrier: settingsTicketCounter };
+  settledSettingsTicket.clear();
+  deniedSettingsUntil.clear();
+  lastSettingsFailureTag.clear();
+}
+
+function resetSettingsPeerWatch(): void {
+  detachSettingsLinkWatch?.();
+  detachSettingsLinkWatch = null;
+  observedSettingsDeviceLink = undefined;
+  resetAllSettingsPeers();
+}
+
+function syncSettingsLinkWatch(): void {
+  const api = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+  if (observedSettingsDeviceLink === api) return;
+  detachSettingsLinkWatch?.();
+  detachSettingsLinkWatch = null;
+  observedSettingsDeviceLink = api;
+  if (!api) return;
+  const offs = [
+    api.onPeerLinkReopened?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.deviceId) invalidateSettingsPeer(payload.deviceId);
+    }),
+    api.onPeerLinkReset?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.deviceId) invalidateSettingsPeer(payload.deviceId);
+    }),
+    api.onControlTargetChanged?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.deviceId) invalidateSettingsPeer(payload.deviceId);
+    }),
+    api.onStatusChanged?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.status !== 'online') resetAllSettingsPeers();
+    }),
+    api.onOwnershipChanged?.(() => {
+      if (observedSettingsDeviceLink !== api) return;
+      resetAllSettingsPeers();
+    }),
+  ];
+  detachSettingsLinkWatch = () => {
+    for (const off of offs) off?.();
+  };
+}
+
+subscribeDataOwnerGeneration(() => {
+  resetAllSettingsPeers();
+});
+
+function isSettingsPeerCoolingDown(deviceId: string): boolean {
+  const until = deniedSettingsUntil.get(deviceId);
+  if (until === undefined) return false;
+  if (nowMs() >= until) {
+    deniedSettingsUntil.delete(deviceId);
+    return false;
+  }
+  return true;
+}
+
+function isSettingsSuccessCurrent(
+  deviceId: string,
+  ownerGen: DataOwnerGeneration,
+  ticket: number,
+): boolean {
+  return isDataOwnerGenerationCurrent(ownerGen) && ticket > getSettingsSettlement(deviceId).barrier;
+}
+
+function isSettingsDenialCurrent(
+  deviceId: string,
+  ownerGen: DataOwnerGeneration,
+  ticket: number,
+): boolean {
+  return isDataOwnerGenerationCurrent(ownerGen) && ticket > getSettingsSettlement(deviceId).ticket;
+}
+
+function classifySettingsError(error: unknown): { code: string; denied: boolean } {
+  const ipcCode = extractIpcError(error)?.code;
+  const objCode =
+    typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : undefined;
+  const rawCode = ipcCode ?? objCode;
+  const denied = rawCode !== undefined && DETERMINISTIC_SETTINGS_DENIAL_CODES.has(rawCode);
+  const rawText = error instanceof Error ? error.message : typeof error === 'string' ? error : undefined;
+  const code = rawCode ?? classifySyncErrorCode(rawText, rawCode);
+  return { code, denied };
+}
+
+function markSettingsPeerSucceeded(deviceId: string, ticket: number): void {
+  if (ticket > getSettingsSettlement(deviceId).ticket) {
+    deniedSettingsUntil.delete(deviceId);
+    lastSettingsFailureTag.delete(deviceId);
+  }
+  settleSettingsPeer(deviceId, ticket, false);
+}
+
+export async function readCollaborationSettingsForDevice(
+  deviceId: string | null | undefined,
+  read: () => Promise<unknown>,
+  options?: { respectDenialCooldown?: boolean },
+): Promise<unknown> {
+  if (deviceId && isScopedPeer(deviceId)) return null;
+  if (deviceId) {
+    syncSettingsLinkWatch();
+    if (options?.respectDenialCooldown && isSettingsPeerCoolingDown(deviceId)) return null;
+  }
+  const ownerGen = getDataOwnerGeneration();
+  const ticket = deviceId ? (settingsTicketCounter += 1) : 0;
+  const failureKey = deviceId ?? '__local__';
+  if (deviceId) settingsReadsInFlight.set(deviceId, (settingsReadsInFlight.get(deviceId) ?? 0) + 1);
+  try {
+    const result = await read();
+    if (deviceId) {
+      if (!isSettingsSuccessCurrent(deviceId, ownerGen, ticket)) return null;
+      markSettingsPeerSucceeded(deviceId, ticket);
+      return result;
+    }
+    if (!isDataOwnerGenerationCurrent(ownerGen)) return null;
+    lastSettingsFailureTag.delete(failureKey);
+    return result;
+  } catch (error) {
+    const { code, denied } = classifySettingsError(error);
+    const shouldRecord = !deviceId
+      ? isDataOwnerGenerationCurrent(ownerGen)
+      : isSettingsDenialCurrent(deviceId, ownerGen, ticket);
+    if (shouldRecord) {
+      if (deviceId && denied) {
+        settleSettingsPeer(deviceId, ticket, true);
+        setBoundedPeerEntry(deniedSettingsUntil, deviceId, nowMs() + SETTINGS_DENIAL_COOLDOWN_MS);
+      }
+      const failureTag = `${denied ? 'denied' : 'transient'}:${code}`;
+      if (lastSettingsFailureTag.get(failureKey) !== failureTag) {
+        setBoundedPeerEntry(lastSettingsFailureTag, failureKey, failureTag);
+        log.warn('getCollaborationSettings failed', {
+          ...(deviceId ? { deviceId } : {}),
+          code,
+          denied: Boolean(deviceId && denied),
+        });
+      }
+    }
+    return null;
+  } finally {
+    if (deviceId) {
+      const remaining = (settingsReadsInFlight.get(deviceId) ?? 1) - 1;
+      if (remaining > 0) settingsReadsInFlight.set(deviceId, remaining);
+      else settingsReadsInFlight.delete(deviceId);
+    }
+  }
+}
 
 interface LeadEntry {
   snapshot: WorkersSnapshot;
@@ -111,10 +344,14 @@ interface LeadEntry {
   unsubscribe: (() => void) | null;
   requestSeq: number;
   settingsSeq: number;
+  settingsEpoch: number;
+  settingsAppliedSeq: number;
   inFlight: Promise<WorkersRefreshResult> | null;
   queuedRefresh: QueuedRefresh | null;
   authoritativeWaiters: Set<(value: WorkersRefreshResult) => void>;
   settingsInFlight: Promise<WorkerSettingsRefreshResult> | null;
+  settingsInFlightPassive: boolean;
+  settingsDeviceId: string | undefined;
   workersUpdatedAt: number;
   settingsUpdatedAt: number;
 }
@@ -188,10 +425,14 @@ function getEntry(leadSessionId: string): LeadEntry {
       unsubscribe: null,
       requestSeq: 0,
       settingsSeq: 0,
+      settingsEpoch: 0,
+      settingsAppliedSeq: 0,
       inFlight: null,
       queuedRefresh: null,
       authoritativeWaiters: new Set(),
       settingsInFlight: null,
+      settingsInFlightPassive: false,
+      settingsDeviceId: undefined,
       workersUpdatedAt: 0,
       settingsUpdatedAt: 0,
     };
@@ -218,16 +459,20 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const session = raw.session as Record<string, unknown> | undefined;
   const identity = readOrcaWorkerModelIdentity(raw.modelIdentity);
   const model = identity ?? session;
+  const routeName = typeof model?.modelGroupRouteName === 'string' ? model.modelGroupRouteName : undefined;
+  const modelId = typeof model?.model === 'string' ? model.model : undefined;
   const bot = mapWorkerBot(raw.bot);
   const executionDevice = mapExecutionDevice(raw.executionDevice);
   const permissionMode = !raw.executionDevice && isOrcaWorkerPermissionMode(session?.permissionMode)
     ? session.permissionMode : undefined;
   return {
     workerId: raw.id as string,
+    ...(typeof raw.createdAt === 'string' ? { createdAt: raw.createdAt } : {}),
     ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
     ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
     sessionId: raw.sessionId as string,
     ...(typeof session?.workingDir === 'string' && session.workingDir ? { workingDir: session.workingDir } : {}),
+    ...(typeof raw.worktreeBranch === 'string' && raw.worktreeBranch ? { worktreeBranch: raw.worktreeBranch } : {}),
     role: (raw.role as string) ?? 'developer',
     ...(bot ? { bot } : {}),
     agent:
@@ -237,9 +482,8 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ...(typeof model?.providerId === 'string'
       ? { providerId: model.providerId }
       : {}),
-    ...(typeof model?.modelGroupRouteName === 'string' && model.modelGroupRouteName
-      ? { modelGroupRouteName: model.modelGroupRouteName } : {}),
-    model: (model?.model as string) ?? 'claude-sonnet-4-6',
+    ...(routeName ? { modelGroupRouteName: routeName } : {}),
+    model: routeName && !modelId?.trim() ? undefined : modelId ?? 'claude-sonnet-4-6',
     ...(permissionMode ? { permissionMode } : {}),
     effort: (model?.effort as string | null) ?? null,
     label: (raw.label as string | null) ?? null,
@@ -249,7 +493,7 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ...(typeof model?.agentDeviceId === 'string' && model.agentDeviceId
       ? { agentDeviceId: model.agentDeviceId }
       : {}),
-    ...(executionDevice ? { executionDevice } : {}),
+    ...(executionDevice ? { executionDevice } : raw.executionDevice ? { executionDeviceUnresolved: true as const } : {}),
   };
 }
 
@@ -301,6 +545,7 @@ function sameWorkerInfo(a: WorkerInfo, b: WorkerInfo): boolean {
     a.focused === b.focused &&
     a.idleSince === b.idleSince &&
     a.agentDeviceId === b.agentDeviceId &&
+    a.executionDeviceUnresolved === b.executionDeviceUnresolved &&
     sameExecutionDevice(a.executionDevice, b.executionDevice)
   );
 }
@@ -521,7 +766,7 @@ function startRemoteLeadRequest(
   requestId: number,
 ): Promise<WorkersRefreshResult> {
   const leadDeviceId = getStickySessionDeviceId(leadSessionId);
-  if (isSharedTaskPeer(leadDeviceId)) {
+  if (isScopedPeer(leadDeviceId)) {
     const unavailable = Promise.resolve().then(() => entry.requestSeq === requestId
       ? writeWorkersSnapshot(leadSessionId, entry, requestId, 'failed', entry.snapshot.workers)
       : failedWorkersResult(leadSessionId, entry));
@@ -665,7 +910,7 @@ function startLeadRequest(
 ): Promise<WorkersRefreshResult> {
   const requestId = entry.requestSeq + 1;
   entry.requestSeq = requestId;
-  if (isRemoteSessionSticky(leadSessionId)) {
+  if (isScopedPeer(getStickySessionDeviceId(leadSessionId)) || isRemoteSessionSticky(leadSessionId)) {
     return startRemoteLeadRequest(leadSessionId, entry, requestId);
   }
   return enqueueLocalBatch(leadSessionId, entry, requestId, current);
@@ -820,20 +1065,62 @@ export function revalidateActiveWorkersProjection(leadSessionId: string): Promis
 
 function requestWorkerSettings(
   leadSessionId: string,
-  minFreshMs = 0,
+  options: { minFreshMs?: number; respectDenialCooldown?: boolean } = {},
 ): Promise<WorkerSettingsRefreshResult> {
+  const minFreshMs = options.minFreshMs ?? 0;
+  const respectDenialCooldown = options.respectDenialCooldown === true;
   const entry = getEntry(leadSessionId);
+  const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+  if (entry.settingsDeviceId !== leadDeviceId) {
+    entry.settingsDeviceId = leadDeviceId;
+    entry.settingsInFlight = null;
+    entry.settingsInFlightPassive = false;
+    entry.settingsUpdatedAt = 0;
+    entry.settingsAppliedSeq = 0;
+    if (
+      entry.snapshot.hardLimit !== DEFAULT_SNAPSHOT.hardLimit ||
+      entry.snapshot.softLimit !== DEFAULT_SNAPSHOT.softLimit
+    ) {
+      entry.snapshot = {
+        ...entry.snapshot,
+        hardLimit: DEFAULT_SNAPSHOT.hardLimit,
+        softLimit: DEFAULT_SNAPSHOT.softLimit,
+      };
+      emitEntry(entry);
+    }
+  }
+  if (isScopedPeer(leadDeviceId)) {
+    return Promise.resolve({ status: 'failed', hardLimit: null });
+  }
+  if (leadDeviceId) {
+    syncSettingsLinkWatch();
+    if (respectDenialCooldown && isSettingsPeerCoolingDown(leadDeviceId)) {
+      return Promise.resolve({ status: 'failed', hardLimit: null });
+    }
+  }
   if (minFreshMs > 0 && nowMs() - entry.settingsUpdatedAt <= minFreshMs) {
     return Promise.resolve({ status: 'applied', hardLimit: entry.snapshot.hardLimit });
   }
-  if (entry.settingsInFlight) return entry.settingsInFlight;
+  if (entry.settingsInFlight && (respectDenialCooldown || !entry.settingsInFlightPassive)) {
+    return entry.settingsInFlight;
+  }
 
   const requestId = entry.settingsSeq + 1;
   entry.settingsSeq = requestId;
-  const request = projectionWorkflowsFor(leadSessionId, getStickySessionDeviceId(leadSessionId))
-    .getCollaborationSettings()
-    .then((settings) => {
-      if (entry.settingsSeq !== requestId) return { status: 'failed' as const, hardLimit: null };
+  const epoch = entry.settingsEpoch;
+  const workflows = projectionWorkflowsFor(leadSessionId, leadDeviceId);
+  const request = readCollaborationSettingsForDevice(
+    leadDeviceId,
+    () => workflows.getCollaborationSettings(),
+    { respectDenialCooldown },
+  ).then((settings) => {
+      if (
+        entry.settingsEpoch !== epoch ||
+        entry.settingsAppliedSeq > requestId ||
+        getStickySessionDeviceId(leadSessionId) !== leadDeviceId
+      ) {
+        return { status: 'failed' as const, hardLimit: null };
+      }
       const raw = settings as Record<string, unknown> | null;
       const rawHardLimit = raw?.workerHardLimit;
       const rawSoftLimit = raw?.workerSoftLimit;
@@ -847,6 +1134,7 @@ function requestWorkerSettings(
           : null;
       if (hardLimit === null) return { status: 'failed' as const, hardLimit: null };
       const nextSoftLimit = softLimit !== null ? softLimit : entry.snapshot.softLimit;
+      entry.settingsAppliedSeq = requestId;
       entry.settingsUpdatedAt = nowMs();
       if (
         entry.snapshot.hardLimit !== hardLimit ||
@@ -860,11 +1148,14 @@ function requestWorkerSettings(
         emitEntry(entry);
       }
       return { status: 'applied' as const, hardLimit, ...(softLimit !== null ? { softLimit } : {}) };
-    })
-    .catch(() => ({ status: 'failed' as const, hardLimit: null }));
+    });
   entry.settingsInFlight = request;
+  entry.settingsInFlightPassive = respectDenialCooldown;
   void request.finally(() => {
-    if (entry.settingsInFlight === request) entry.settingsInFlight = null;
+    if (entry.settingsInFlight === request) {
+      entry.settingsInFlight = null;
+      entry.settingsInFlightPassive = false;
+    }
   });
   return request;
 }
@@ -872,7 +1163,10 @@ function requestWorkerSettings(
 export function revalidateActiveWorkerSettings(
   leadSessionId: string,
 ): Promise<WorkerSettingsRefreshResult> {
-  return requestWorkerSettings(leadSessionId, ACTIVE_REVALIDATE_FRESH_MS);
+  return requestWorkerSettings(leadSessionId, {
+    minFreshMs: ACTIVE_REVALIDATE_FRESH_MS,
+    respectDenialCooldown: true,
+  });
 }
 
 export async function refreshWorkerCreationState(
@@ -880,7 +1174,7 @@ export async function refreshWorkerCreationState(
 ): Promise<WorkerCreationRefreshResult> {
   const [workersResult, settingsResult] = await Promise.all([
     requestWorkersProjection(leadSessionId, { mode: 'authoritative' }),
-    requestWorkerSettings(leadSessionId),
+    requestWorkerSettings(leadSessionId, { respectDenialCooldown: false }),
   ]);
   if (workersResult.status !== 'applied' || settingsResult.status !== 'applied') {
     return {
@@ -904,9 +1198,11 @@ export function getActiveWorkerCount(workers: readonly WorkerInfo[]): number {
 export function clearWorkerProjectionStore(leadSessionId?: string): void {
   const clearEntry = (id: string, entry: LeadEntry) => {
     entry.requestSeq += 1;
-    entry.settingsSeq += 1;
+    entry.settingsEpoch += 1;
+    entry.settingsAppliedSeq = 0;
     entry.inFlight = null;
     entry.settingsInFlight = null;
+    entry.settingsInFlightPassive = false;
     const failed = failedWorkersResult(id, entry);
     const queuedBatchItem = localBatchQueue.get(id);
     if (queuedBatchItem?.entry === entry) {
@@ -938,6 +1234,7 @@ export function clearWorkerProjectionStore(leadSessionId?: string): void {
     const entry = entries.get(leadSessionId);
     if (entry) clearEntry(leadSessionId, entry);
   } else {
+    resetSettingsPeerWatch();
     for (const [id, entry] of entries) clearEntry(id, entry);
   }
   if (localBatchQueue.size === 0 && localBatchTimer !== null) {

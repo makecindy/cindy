@@ -4,15 +4,14 @@ import type { GhostComposerPet } from '@cindy/plugin-protocol';
 import type { InstalledGhost } from '../../shared/ghost';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuFixedAnchor, DropdownMenuItem, DropdownMenuLabel } from '@/components/ui/dropdown-menu';
-import { editorTyping, fieldTyping } from '@/components/xmas/winterTyping';
 import { PluginUiView } from './PluginUiView';
 import { createPetSurface } from './composerPetSurface';
+import { editorTyping, fieldTyping } from './composerTyping';
 import type { PetTarget } from './ComposerPetSlot';
 
-export default function ComposerPet({ ghost, pet, editor, field, anchor, activity, onReady }: PetTarget & {
+export default function ComposerPet({ ghost, pet, editor, field, anchor, activity }: PetTarget & {
   ghost: InstalledGhost;
   pet: GhostComposerPet;
-  onReady(ready: boolean): void;
 }) {
   const { t } = useTranslation();
   const root = useRef<HTMLDivElement>(null);
@@ -36,7 +35,7 @@ export default function ComposerPet({ ghost, pet, editor, field, anchor, activit
     <div ref={root} aria-hidden="true" className="pointer-events-none absolute bottom-full left-0 z-page-float flex select-none overflow-hidden"
       style={{ width: pet.width, height: pet.height }}>
       <PluginUiView ghost={ghost} viewId={pet.view} sessionId={null} petSurface={surface} chrome="panel" sizing="fill"
-        onPageReady={onReady} onUnavailable={() => setFailed(true)} />
+        onUnavailable={() => setFailed(true)} />
       <div data-pet-hit="" className="absolute inset-0 cursor-grab touch-none active:cursor-grabbing"
         style={{ bottom: pet.overhang, clipPath: pet.hitArea && `polygon(${pet.hitArea.map(p => `${p.x}px ${p.y}px`).join(',')})` }} />
     </div>

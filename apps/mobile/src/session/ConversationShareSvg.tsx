@@ -46,6 +46,7 @@ import {
   conversationShareSvgRenderSize,
   type ConversationShareSvgAvatar,
   type ConversationShareSvgBubble,
+  type ConversationShareSvgLayout,
 } from "@/session/conversationShareSvgLayout";
 import { MermaidDiagramWebView } from "./mermaidWebView";
 import { iconStroke } from "@/theme/tokens";
@@ -76,20 +77,34 @@ const SHARE_EXPORT_TIMEOUT_MS = 20_000;
 const SHARE_DECODE_TIMEOUT_MS = 15_000;
 const SHARE_BUBBLE_STROKE_WIDTH = 1;
 
+interface ConversationShareSvgProps {
+  allShareableIds: readonly string[];
+  colors: ConversationShareWebViewColors;
+  messages: readonly ConversationShareMessage[];
+  width: number;
+}
+
+interface ConversationShareSvgPreviewState {
+  imageKeysByUri: ReadonlyMap<string, string[]>;
+  avatarPresetKeys: ReadonlyMap<ConversationShareAvatarPreset, string[]>;
+  diagramKeys: ReadonlyMap<string, string>;
+  initialPreview: (ConversationShareSvgProps & { layout: ConversationShareSvgLayout }) | null;
+  readyAssets: ReadonlySet<string> | null;
+  diagrams: ReadonlyMap<string, ConversationShareImage | null>;
+}
+
 export const ConversationShareSvg = forwardRef<
   ConversationShareSvgHandle,
-  {
-    allShareableIds: readonly string[];
-    colors: ConversationShareWebViewColors;
-    messages: readonly ConversationShareMessage[];
-    width: number;
-  }
+  ConversationShareSvgProps
 >(function ConversationShareSvg(
   { allShareableIds, colors, messages, width },
   ref,
 ) {
   const svgRef = useRef<Svg | null>(null);
-  const [{ imageKeysByUri, avatarPresetKeys, diagramKeys }] = useState(() => {
+  const [
+    { imageKeysByUri, avatarPresetKeys, diagramKeys, initialPreview, readyAssets, diagrams },
+    setPreview,
+  ] = useState<ConversationShareSvgPreviewState>(() => {
     const diagramKeys = new Map<string, string>();
     const original = buildConversationShareSvgLayout({
       allShareableIds,
@@ -121,58 +136,80 @@ export const ConversationShareSvg = forwardRef<
         presetKeys.set(avatar.preset, occurrences);
       }
     });
-    return { imageKeysByUri: keys, avatarPresetKeys: presetKeys, diagramKeys };
+    return {
+      imageKeysByUri: keys,
+      avatarPresetKeys: presetKeys,
+      diagramKeys,
+      initialPreview: { allShareableIds, colors, messages, width, layout: original },
+      readyAssets: null,
+      diagrams: new Map(),
+    };
   });
   const [assetGate] = useState(() =>
-    createConversationShareAssetGate([
-      "character",
-      "logo",
-      ...diagramKeys.values(),
-      ...Array.from(imageKeysByUri.values()).flat(),
-      ...Array.from(avatarPresetKeys.values()).flat(),
-    ]),
+    createConversationShareAssetGate(
+      conversationShareAssetKeys({ avatarPresetKeys, diagramKeys, imageKeysByUri }),
+    ),
   );
-  const [readyAssets, setReadyAssets] = useState<ReadonlySet<string> | null>(
-    null,
-  );
-  const [diagrams, setDiagrams] = useState(() => new Map<string, ConversationShareImage | null>());
+  const reusableLayout = initialPreview
+    && initialPreview.allShareableIds === allShareableIds
+    && initialPreview.colors === colors
+    && initialPreview.messages === messages
+    && initialPreview.width === width
+    ? initialPreview.layout : undefined;
+  useEffect(() => {
+    if (!initialPreview || reusableLayout) return;
+    setPreview((current) => current.initialPreview === initialPreview
+      ? { ...current, initialPreview: null }
+      : current);
+  }, [initialPreview, reusableLayout]);
   const nextDiagram = Array.from(diagramKeys.keys()).find((source) => !diagrams.has(source));
   const onSnapshot = useCallback((source: string, image: ConversationShareImage | null) => {
     const key = diagramKeys.get(source);
     if (!key) return;
     if (!image) assetGate.markFailed(key);
-    setDiagrams((current) => current.has(source) ? current : new Map(current).set(source, image));
+    setPreview((current) => current.diagrams.has(source) ? current : {
+      ...current,
+      initialPreview: null,
+      diagrams: new Map(current.diagrams).set(source, image),
+    });
   }, [assetGate, diagramKeys]);
-  const captureMessages = useMemo(
-    () =>
-      readyAssets
-        ? messages.map((message) => ({
-            ...message,
-            images: new Map(
-              Array.from(message.images ?? []).filter(([, image]) =>
-                imageKeysByUri
-                  .get(image.uri)
-                  ?.every((key) => readyAssets.has(key)),
-              ),
-            ),
-          }))
-        : messages,
-    [imageKeysByUri, messages, readyAssets],
-  );
+  const captureMessages = useMemo(() => {
+    if (!readyAssets) return messages;
+    const captured = messages.map((message) => {
+      const kept = Array.from(message.images ?? []).filter(([, image]) =>
+        imageKeysByUri
+          .get(image.uri)
+          ?.every((key) => readyAssets.has(key)),
+      );
+      return kept.length === (message.images?.size ?? 0)
+        ? message
+        : { ...message, images: new Map(kept) };
+    });
+    return captured.some((message, index) => message !== messages[index])
+      ? captured
+      : messages;
+  }, [imageKeysByUri, messages, readyAssets]);
+  const layoutDiagrams = useMemo(() => {
+    if (
+      !readyAssets
+      || Array.from(diagramKeys.values()).every((key) => readyAssets.has(key))
+    ) {
+      return diagrams;
+    }
+    return new Map(
+      [...diagrams].filter(([source]) => readyAssets.has(diagramKeys.get(source)!)),
+    );
+  }, [diagrams, diagramKeys, readyAssets]);
   const layout = useMemo(
     () =>
-      buildConversationShareSvgLayout({
+      reusableLayout ?? buildConversationShareSvgLayout({
         allShareableIds,
         colors,
         messages: captureMessages,
         width,
-        resolveMermaid: (source) => {
-          const key = diagramKeys.get(source);
-          if (!key || (readyAssets && !readyAssets.has(key))) return undefined;
-          return diagrams.get(source) ?? undefined;
-        },
+        resolveMermaid: (source) => layoutDiagrams.get(source) ?? undefined,
       }),
-    [allShareableIds, colors, captureMessages, width, diagrams, diagramKeys, readyAssets],
+    [allShareableIds, colors, captureMessages, width, layoutDiagrams, reusableLayout],
   );
   const { keyedImages, keyedAvatars } = useMemo(() => {
     const occurrences = new Map<string, number>();
@@ -265,7 +302,13 @@ export const ConversationShareSvg = forwardRef<
               finish(new Error("conversation share footer is unavailable"));
               return;
             }
-            setReadyAssets(ready);
+            setPreview((current) => ({
+              ...current,
+              initialPreview: conversationShareAssetKeys(current).every((key) => ready.has(key))
+                ? current.initialPreview
+                : null,
+              readyAssets: ready,
+            }));
           };
           const decodeTimer = setTimeout(
             prepareCapture,
@@ -495,6 +538,23 @@ export const ConversationShareSvg = forwardRef<
     </View>
   );
 });
+
+function conversationShareAssetKeys({
+  avatarPresetKeys,
+  diagramKeys,
+  imageKeysByUri,
+}: Pick<
+  ConversationShareSvgPreviewState,
+  "avatarPresetKeys" | "diagramKeys" | "imageKeysByUri"
+>): string[] {
+  return [
+    "character",
+    "logo",
+    ...diagramKeys.values(),
+    ...Array.from(imageKeysByUri.values()).flat(),
+    ...Array.from(avatarPresetKeys.values()).flat(),
+  ];
+}
 
 function SvgAvatarView({
   avatar,

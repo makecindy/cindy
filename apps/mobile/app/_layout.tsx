@@ -1,6 +1,7 @@
 import { useCarPlayLaunchGate } from '@/carplay/useCarPlayLaunchGate';
 import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
+import { OwnedSharedTasksProvider } from '@/session/OwnedSharedTasksProvider';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
 import { recoverUnownedPrecreatedWorktrees } from '@/session/completePrecreatedWorktreeRecovery';
@@ -16,6 +17,7 @@ import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
 import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
+import { CloudComputerEntryPrefetchBridge } from '@/device-link/CloudComputerEntryPrefetchBridge';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
 import { startMobileStructuredDiagnostics } from '@/debug/mobileStructuredDiagnostics';
@@ -51,6 +53,7 @@ import { AdaptiveWindowProvider } from '@/platform/AdaptiveWindow';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { dismissStackToRoot } from '@/utils/navigationReset';
 import {
   clearQrAddAccountSession,
@@ -87,6 +90,7 @@ import {
 } from '@/theme/statusBarSync';
 import { createNavigationTheme } from '@/theme/navigationTheme';
 import { MobileLoginHandoffStage } from '@/components/MobileLoginHandoffStage';
+import { MobileVoiceOverlayHost } from '@/session/MobileVoiceOverlayHost';
 import {
   StartupSplashOverlay,
   useStartupSplash,
@@ -130,8 +134,9 @@ import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskIn
 import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
-import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { getHomeDeviceDirectoryScopeKey, prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
 import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
+import { useMobileOnboardingState } from '@/onboarding/mobileOnboardingStore';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -194,6 +199,10 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
         options={{ animation: 'fade', gestureEnabled: false }}
       />
       <Stack.Screen
+        name="onboarding"
+        options={{ animation: 'none', gestureEnabled: false, headerShown: false }}
+      />
+      <Stack.Screen
         name="incoming-share"
         options={{
           presentation: 'modal',
@@ -212,6 +221,7 @@ function NavigationGate() {
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
+  const mobileOnboardingState = useMobileOnboardingState(auth.user?.id ?? null);
   useEffect(() => { void removeLegacyClipboardInvitationHistory(); }, []);
   const { mode, colors, preferenceReady } = useTheme();
   const { releaseSplash, splashActive, nativeBridgeActive, splashStatusBarStyle } = useStartupSplash();
@@ -240,7 +250,9 @@ function NavigationGate() {
   useHomeStartupSplashRelease(preferenceReady ? releaseSplash : holdSplash);
   useEffect(() => {
     if (auth.isAuthenticated && auth.user?.id) {
-      prefetchCachedHomeListState(auth.user.id);
+      const owner = getMobileAuthOwner();
+      const scopeKey = owner.accountKey ? getHomeDeviceDirectoryScopeKey(owner.accountKey) : auth.user.id;
+      prefetchCachedHomeListState(auth.user.id, scopeKey);
       prefetchHistoryDiskIndex();
     }
   }, [auth.isAuthenticated, auth.user?.id]);
@@ -286,6 +298,27 @@ function NavigationGate() {
       router.replace('/shared-session');
     }
   }, [auth.initialized, auth.isAuthenticated, pendingQrLogin, pendingRelayJoin, pendingSharedTaskInvitation, router, segments]);
+
+  useEffect(() => {
+    if (!auth.initialized || !auth.isAuthenticated || mobileOnboardingState === 'loading') return;
+    const inOnboarding = segments.join('/') === 'onboarding';
+    const blockedByIntent = Boolean(pendingSharedTaskInvitation || pendingRelayJoin || pendingQrLogin);
+    if (mobileOnboardingState === 'eligible' && !inOnboarding && !blockedByIntent) {
+      dismissStackToRoot(router);
+      router.replace('/onboarding');
+    } else if (mobileOnboardingState !== 'eligible' && inOnboarding) {
+      router.replace('/');
+    }
+  }, [
+    auth.initialized,
+    auth.isAuthenticated,
+    mobileOnboardingState,
+    pendingQrLogin,
+    pendingRelayJoin,
+    pendingSharedTaskInvitation,
+    router,
+    segments,
+  ]);
 
   const wasOnAddAccountRef = useRef(false);
   useEffect(() => {
@@ -342,7 +375,9 @@ function NavigationGate() {
         <ResidentHomeListProvider>
         <HomeRosterStoreProvider>
         <PluginPromptReadsProvider>
-        <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
+        <OwnedSharedTasksProvider>
+          <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
+        </OwnedSharedTasksProvider>
         </PluginPromptReadsProvider>
         </HomeRosterStoreProvider>
         </ResidentHomeListProvider>
@@ -476,6 +511,7 @@ function DeferredStartupBridges() {
       <CarPlayCompanionBridge />
       <WatchVoiceBridge />
       <RemoteHistoryPrefetchBridge />
+      <CloudComputerEntryPrefetchBridge />
       <UsageWidgetBridge />
       <AgentActivityBridge />
       <ShortcutsRuntimeBridge />
@@ -598,6 +634,7 @@ function RootLayout() {
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
                 <MobileUpdateNoticeSheet />
+                <MobileVoiceOverlayHost />
               </StartupSplashOverlay>
             </MobileLoginHandoffProvider>
           </LocaleProvider>

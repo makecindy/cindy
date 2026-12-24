@@ -1,5 +1,6 @@
 import {
   IM_CHAT_DM_KEY,
+  IM_CHAT_MEMBER_BREAKER_LIMIT,
   type ImChatListSource,
   type ImChatSettingsChannel,
   type ImChatSettingsList,
@@ -14,12 +15,13 @@ import { imChatSource, locallyUsedImChats, type ImChatEntry } from './chatSource
 import {
   imChatMembersAllowed,
   listImChatSettings,
+  readImChatSettings,
   writeImChatSettings,
   type ImChatSettingsUpdate,
   type StoredImChatSettings,
 } from './chatSettingsStore.js';
 import { listProjectsForControl } from './controlProjects.js';
-import { ensureImChatMembersSeeded, resetImChatMemberStreak } from './guestGate.js';
+import { ensureImChatMembersSeeded, imChatMemberSettingsBotId, imCompanionChatSettingsBotId, resetImChatMemberStreak } from './guestGate.js';
 import { imProjectAliasForDir, imProjectPermissionMode, syncImProjectWorkspaces } from './imProjectPorts.js';
 import { readPersonalChannelChoice } from './personalChannelStore.js';
 import { projectToken } from './projectToken.js';
@@ -97,7 +99,10 @@ function viewOf(
         };
   }
   const dm = chat.chatId === IM_CHAT_DM_KEY;
-  const members = !dm && (imChatSource(channel)?.members?.get(chat.chatId) ?? imChatMembersAllowed(channel, botId, chat.chatId));
+  const companionBotId = dm ? botId : imCompanionChatSettingsBotId(channel, botId);
+  const memberBotId = imChatMemberSettingsBotId(channel, botId);
+  const members = !dm && (imChatSource(channel)?.members?.get(chat.chatId) ?? imChatMembersAllowed(channel, memberBotId, chat.chatId));
+  const memberSettings = memberBotId === botId ? stored : readImChatSettings(channel, memberBotId, chat.chatId);
   return {
     chatId: chat.chatId,
     kind: dm ? 'dm' : chat.kind,
@@ -105,9 +110,11 @@ function viewOf(
     avatarUrl: chat.avatarUrl,
     project,
     route: stored?.route ?? null,
-    permissionMode: stored?.permissionMode ?? null,
+    permissionMode: (companionBotId === botId ? stored : readImChatSettings(channel, companionBotId, chat.chatId))?.permissionMode ?? null,
     members,
-    membersPaused: members && stored?.membersPaused === true,
+    ...(channel === 'feishu' && !dm && companionBotId === botId ? { receiveTopicVideos: stored?.receiveTopicVideos === true } : {}),
+    membersPaused: members && memberSettings?.membersPaused === true,
+    memberLimit: memberSettings?.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT,
   };
 }
 
@@ -186,9 +193,17 @@ export async function listImChatSettingsForUi(
     seen.set(chat.chatId, chats.length);
     chats.push(viewOf(channel, botId, chat, stored.get(chat.chatId) ?? null, projects, configs));
   }
-  for (const [chatId, settings] of stored) {
+  const companionBotId = imCompanionChatSettingsBotId(channel, botId);
+  const configured = new Map(stored);
+  if (companionBotId !== botId) {
+    for (const { chatId, settings } of listImChatSettings(channel, companionBotId)) {
+      if (!configured.has(chatId)) configured.set(chatId, settings);
+    }
+  }
+  for (const [chatId, settings] of configured) {
     if (seen.has(chatId)) continue;
-    chats.push(viewOf(channel, botId, { chatId, name: null, avatarUrl: null, kind: defaultKind }, settings, projects, configs));
+    chats.push(viewOf(channel, botId, { chatId, name: channel === 'wecom' ? null : settings.name, avatarUrl: null, kind: defaultKind },
+      stored.get(chatId) ?? null, projects, configs));
   }
   return {
     channel, connected, source: listSource, listError, chats, projects: publicProjects,
@@ -212,8 +227,16 @@ export async function saveImChatSettings(
   const source = imChatSource(channel);
   const botId = source?.botId() ?? null;
   if (!botId) throw new ImChatSettingsError('not-configured');
+  const companionBotId = imCompanionChatSettingsBotId(channel, botId);
+  const memberBotId = imChatMemberSettingsBotId(channel, botId);
   const projects = await projectOptions();
   const update: ImChatSettingsUpdate = {};
+  if (patch.receiveTopicVideos !== undefined) {
+    if (channel !== 'feishu' || chatId === IM_CHAT_DM_KEY || companionBotId !== botId) {
+      throw new Error('IM_CHAT_SETTINGS_INVALID');
+    }
+    update.receiveTopicVideos = patch.receiveTopicVideos;
+  }
   if (patch.projectToken !== undefined) {
     if (patch.projectToken === null) update.projectDir = null;
     else {
@@ -223,19 +246,44 @@ export async function saveImChatSettings(
     }
   }
   if (patch.route !== undefined) update.route = patch.route;
-  if (patch.permissionMode !== undefined) update.permissionMode = patch.permissionMode;
-  if (chatId === IM_CHAT_DM_KEY && patch.members !== undefined) throw new Error('IM_CHAT_SETTINGS_INVALID');
+  const companionUpdate: ImChatSettingsUpdate = {};
+  if (patch.permissionMode !== undefined) {
+    if (chatId !== IM_CHAT_DM_KEY && companionBotId !== botId) {
+      if (patch.permissionMode !== null && patch.permissionMode !== 'ask' && patch.permissionMode !== 'auto') {
+        throw new Error('IM_CHAT_SETTINGS_INVALID');
+      }
+      companionUpdate.permissionMode = patch.permissionMode;
+    } else {
+      update.permissionMode = patch.permissionMode;
+    }
+  }
+  if (chatId === IM_CHAT_DM_KEY && (patch.members !== undefined || patch.memberLimit !== undefined)) throw new Error('IM_CHAT_SETTINGS_INVALID');
   const platformMembers = patch.members !== undefined ? source?.members : undefined;
   if (patch.members !== undefined) {
-    if (platformMembers) update.membersPaused = false;
+    if (memberBotId !== botId) companionUpdate.members = patch.members;
+    else if (platformMembers) update.membersPaused = false;
     else update.members = patch.members;
   }
-  beforeWrite();
-  if (platformMembers && !platformMembers.set(chatId, patch.members!, name)) {
-    throw new Error('IM_CHAT_MEMBERS_NOT_SAVED');
+  if (patch.memberLimit !== undefined) {
+    const target = memberBotId === botId ? update : companionUpdate;
+    target.memberLimit = patch.memberLimit;
+    target.membersPaused = false;
   }
-  const saved = writeImChatSettings(channel, botId, chatId, update, name);
-  if (patch.members !== undefined) resetImChatMemberStreak(channel, botId, chatId);
+  beforeWrite();
+  if (source?.botId() !== botId || imCompanionChatSettingsBotId(channel, botId) !== companionBotId) {
+    throw new ImChatSettingsError('not-configured');
+  }
+  if (Object.keys(companionUpdate).length) {
+    writeImChatSettings(channel, companionBotId, chatId, companionUpdate, name, undefined, beforeWrite);
+  }
+  if (platformMembers) {
+    beforeWrite();
+    if (!platformMembers.set(chatId, patch.members!, name)) throw new Error('IM_CHAT_MEMBERS_NOT_SAVED');
+  }
+  const saved = Object.keys(update).length
+    ? writeImChatSettings(channel, botId, chatId, update, name, undefined, beforeWrite)
+    : readImChatSettings(channel, botId, chatId);
+  if (patch.members !== undefined || patch.memberLimit !== undefined) resetImChatMemberStreak(channel, memberBotId, chatId);
   const configs = await projectConfigs(projects, new Set(saved?.projectDir ? [saved.projectDir] : []));
   const kind = channel === 'discord' ? 'channel' as const : 'group' as const;
   return viewOf(channel, botId, { chatId, name, avatarUrl: source?.cachedAvatar?.(botId, chatId) ?? null, kind },
@@ -252,8 +300,10 @@ export async function resumeImChatMembers(
   const botId = source?.botId() ?? null;
   if (!botId) throw new ImChatSettingsError('not-configured');
   beforeWrite();
-  const saved = writeImChatSettings(channel, botId, chatId, { membersPaused: false }, name);
-  resetImChatMemberStreak(channel, botId, chatId);
+  const memberBotId = imChatMemberSettingsBotId(channel, botId);
+  const memberSettings = writeImChatSettings(channel, memberBotId, chatId, { membersPaused: false }, name, undefined, beforeWrite);
+  const saved = memberBotId === botId ? memberSettings : readImChatSettings(channel, botId, chatId);
+  resetImChatMemberStreak(channel, memberBotId, chatId);
   const projects = await projectOptions();
   const configs = await projectConfigs(projects, new Set(saved?.projectDir ? [saved.projectDir] : []));
   const kind = channel === 'discord' ? 'channel' as const : 'group' as const;

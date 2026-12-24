@@ -6,7 +6,7 @@ import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  useTranslation: () => ({ t: mocks.t }),
+  useTranslation: () => ({ t: mocks.t, i18n: { language: 'en' } }),
 }));
 
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
@@ -27,8 +27,13 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
 vi.mock('@/features/bots/ChatThreadPanel', async () => {
   const { useNavigate } = await import('react-router-dom');
   return {
-    ChatThreadPanel: ({ group, rootId }: { group: { id: string }; rootId: string }) => {
+    ChatThreadPanel: ({ group, rootId, sharedReplies }: {
+      group: { id: string };
+      rootId: string;
+      sharedReplies?: ReadonlyMap<string, { messageId: string; bySelf: boolean }>;
+    }) => {
       if (mocks.inSidebarWindow) useNavigate();
+      mocks.sharedReplies.set(rootId, sharedReplies);
       return <div data-testid="mock-chat-thread-panel">{`${group.id}:${rootId}`}</div>;
     },
   };
@@ -42,12 +47,13 @@ vi.mock('@/features/bots/botDmThreads', async (importOriginal) => ({
 vi.mock('@/features/cc-agent/CCAgentSessionView', async () => {
   const { useTaskInfoWorktree } = await import('@/features/cc-agent/sidebar/sessionWorktreeInfo');
   return {
-    CCAgentSessionView: ({ sessionIdProp, messageStreamHeader }: {
+    CCAgentSessionView: ({ sessionIdProp, messageStreamHeader, sidebarTargetSessionId }: {
       sessionIdProp: string;
+      sidebarTargetSessionId?: string;
       messageStreamHeader: import('react').ReactNode;
     }) => {
       useTaskInfoWorktree({ id: sessionIdProp, workingDir: null }, true, { observeTelemetry: true });
-      return <>{messageStreamHeader}<textarea aria-label="Topic reply" /></>;
+      return <>{messageStreamHeader}<textarea data-sidebar-target={sidebarTargetSessionId} aria-label="Topic reply" /></>;
     },
   };
 });
@@ -73,6 +79,7 @@ const mocks = vi.hoisted(() => ({
   visibilityRequests: [] as Array<{ visibility: string; sessionId?: string }>,
   inSidebarWindow: false,
   inSidebarTabWindow: false,
+  sharedReplies: new Map<string, ReadonlyMap<string, { messageId: string; bySelf: boolean }> | undefined>(),
 }));
 
 vi.mock('@/lib/sidebarWindow', () => ({
@@ -91,7 +98,7 @@ vi.mock('@/lib/sidebarTabWindowState', () => ({
 }));
 
 import '../plugins';
-import { _resetStore, getBucket } from '../store';
+import { _resetStore, ensureHydrated, getBucket } from '../store';
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
@@ -126,6 +133,7 @@ import {
   getDataOwnerGeneration,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
 import { DmThreadTabBody } from '../plugins/dm-thread/DmThreadTabBody';
 import { GroupThreadListTabBody, GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
 
@@ -143,6 +151,7 @@ beforeEach(() => {
   mocks.visibilityRequests = [];
   mocks.inSidebarWindow = false;
   mocks.inSidebarTabWindow = false;
+  mocks.sharedReplies.clear();
   offVisibility = onRequestRightSidebarVisibility((visibility, opts) => {
     mocks.visibilityRequests.push({ visibility, sessionId: opts.sessionId });
   });
@@ -273,6 +282,44 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     await act(async () => pending[1]!({ ok: false }));
     expect(getBotGroup).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps the reader\'s own share of a thread reply when another member shares the same reply', async () => {
+    const groupId = 'g-shared';
+    const share = (overrides: Record<string, unknown> = {}) => ({
+      messageId: 'reply-u1', threadRootId: 'u1', status: 'available', authorKind: 'user', authorBotId: null,
+      authorName: '我', sharedByAuthor: true, content: '原话', attachments: [], createdAt: 1, edited: false, ...overrides,
+    });
+    const getBotGroup = vi.fn(async () => ({
+      ok: true,
+      group: {
+        id: groupId, serverBacked: true, members: [], round: { status: 'idle', speakers: [] },
+        messages: [
+          { id: 's-own', isSelf: true, authorKind: 'user', threadShare: share() },
+          { id: 's-other', isSelf: false, authorKind: 'user', threadShare: share() },
+          { id: 's-loading', isSelf: true, authorKind: 'user', threadShare: share({ messageId: 'reply-u2', status: 'loading' }) },
+          { id: 's-bot', authorKind: 'bot', threadShare: share({ messageId: 'reply-u3', authorKind: 'bot' }) },
+          { id: 's-elsewhere', isSelf: true, authorKind: 'user', threadShare: share({ messageId: 'reply-u4', threadRootId: 'other' }) },
+        ],
+      },
+    }));
+    Object.assign(window.electronAPI, { maker: { getBotGroup, listBotGroups: vi.fn() } });
+    const ctx = {
+      sessionId: botGroupSidebarSessionId(groupId),
+      tabId: 'shared-tab',
+      workdir: '',
+      remoteHostId: null,
+      patchState: vi.fn(),
+      onVisibilityChange: () => () => {},
+      setCloseInterceptor: () => () => {},
+    };
+    render(<GroupThreadTabBody state={{ groupId, rootId: 'u1' }} ctx={ctx} />, { wrapper: ConfirmDialogProvider });
+    await waitFor(() => expect(screen.getByTestId('mock-chat-thread-panel')).toBeTruthy());
+    const shared = mocks.sharedReplies.get('u1');
+    expect(shared?.get('reply-u1')).toEqual({ messageId: 's-own', bySelf: true });
+    expect(shared?.has('reply-u2')).toBe(false);
+    expect(shared?.get('reply-u3')).toEqual({ messageId: 's-bot', bySelf: false });
+    expect(shared?.has('reply-u4')).toBe(false);
+  });
   it('opens, deduplicates, updates focus, and focuses popped-out windows for group topic tabs', async () => {
     const sid = botGroupSidebarSessionId('g1');
 
@@ -390,6 +437,18 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reuses the same companion topic for later replies and keeps another root independent', async () => {
+    const topic = { botId: 'bot', rootSessionId: 'chat', rootClientId: 'a', threadSessionId: 'one' };
+    const first = await openDmThreadTab({ ...topic, focusMessageId: 'second' });
+    const other = await openDmThreadTab({ ...topic, rootClientId: 'b', threadSessionId: 'two', focusMessageId: 'fourth' });
+    expect(other).not.toBe(first);
+    expect(await openDmThreadTab({ ...topic, focusMessageId: 'third' })).toBe(first);
+    const tabs = getBucket('chat').tabs;
+    expect(tabs).toHaveLength(2);
+    expect(tabs.find(tab => tab.id === first)?.state).toMatchObject({ ...topic, focusMessageId: 'third' });
+    expect(tabs.find(tab => tab.id === other)?.state).toMatchObject({ threadSessionId: 'two', focusMessageId: 'fourth' });
   });
 
   it('opens, deduplicates, and focuses popped-out windows for companion DM topic tabs', async () => {
@@ -572,6 +631,45 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       expect(screen.getByTestId('mock-chat-thread-panel').textContent).toBe('g-popout:root-popout');
     });
     expect(getBotGroup).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores a saved old topic in the new main chat and reads its cold root on activation', async () => {
+    const tabs = window.electronAPI.localDb.rightSidebarTabs;
+    const tabId = await openDmThreadTab({ botId: 'companion', sidebarSessionId: 'current', rootSessionId: 'previous',
+      rootClientId: 'same-opening', threadSessionId: 'old-topic' });
+    const [saved] = vi.mocked(tabs.upsert).mock.calls[0]!;
+    expect(saved.sessionId).toBe('current');
+    const ctx = { sessionId: 'current', tabId, workdir: '', remoteHostId: null,
+      patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} };
+    const panel = (active: boolean) => <UnavailableWorktreeProvider><DmThreadTabBody active={active} ctx={ctx}
+      state={hydrateDmThreadTabState(getBucket('current').tabs[0]!.state)} /></UnavailableWorktreeProvider>;
+    render(panel(false)).unmount();
+    _resetStore();
+    vi.mocked(tabs.list).mockResolvedValue({ activeTabId: tabId,
+      tabs: [{ ...saved, state: saved.state, isActive: true, createdAt: 1, updatedAt: 1 }] });
+    await ensureHydrated('current');
+    expect(getBucket('current').activeTabId).toBe(tabId);
+    const pending = Promise.withResolvers<{ id: string; clientId: string; role: string; content: string; createdAt: string }[]>();
+    const around = vi.fn(() => pending.promise);
+    Object.assign(window.electronAPI.localDb, { messages: { aroundClientId: around } });
+    const restored = render(panel(false));
+    expect(around).not.toHaveBeenCalled();
+    restored.rerender(panel(true));
+    await waitFor(() => expect(around).toHaveBeenCalledWith('previous', 'same-opening', { radius: 0 }));
+    expect(screen.queryByText('bots.dmThread.rootNotLoaded')).toBeNull();
+    await act(async () => pending.resolve([{ id: 'm1', clientId: 'same-opening', role: 'user', content: 'original after restore',
+      createdAt: '2026-12-13T12:00:00Z' }]));
+    expect(await screen.findByText('original after restore')).toBeTruthy();
+    expect(screen.getByLabelText('Topic reply').getAttribute('data-sidebar-target')).toBe('current');
+  });
+
+  it('distinguishes identical message IDs from two main chats inside the current sidebar', async () => {
+    const shared = { botId: 'bot', sidebarSessionId: 'current', rootClientId: 'same-message' };
+    const current = await openDmThreadTab({ ...shared, rootSessionId: 'current', threadSessionId: 'current-topic' });
+    const previous = await openDmThreadTab({ ...shared, rootSessionId: 'previous', threadSessionId: 'previous-topic' });
+    expect(previous).not.toBe(current);
+    expect(getBucket('current').activeTabId).toBe(previous);
+    expect(await openDmThreadTab({ ...shared, rootSessionId: 'current', threadSessionId: 'current-topic' })).toBe(current);
   });
 
   it('focuses an already popped-out topic window via topicKey even when the tab is absent from the local bucket', async () => {

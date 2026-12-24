@@ -4,6 +4,7 @@ import { getSessionRuntimeControlSnapshot } from './sessionRuntimeControl';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
+import { isExpandedModelGroupId } from '../../shared/modelGroups.js';
 
 interface RuntimeRoute {
   agentDeviceId?: string | null;
@@ -26,6 +27,7 @@ interface BotRouteState {
   hasRuntimeOverride: boolean;
   isReadOnlyCopy?: () => boolean;
   hasTaskChoice?: boolean;
+  acceptsTaskEffort?: boolean;
   scheduledModelBaseline?: string | null;
   followsCindyDefault?: boolean;
   next?: RuntimeRoute;
@@ -42,6 +44,12 @@ function configuredKey(state: BotRouteState, chain = state.chain): string {
     ? [chain, state.followsCindyDefault === true]
     : [chain.map((route) => (route.modelGroup ? { modelGroup: route.modelGroup } : route)),
       state.followsCindyDefault === true, state.modelGroupsSignature]);
+}
+
+const pendingEffortPrefix = 'task-effort:';
+
+function pendingEffortKey(state: BotRouteState, effort: string): string {
+  return pendingEffortPrefix + JSON.stringify(effort) + ':' + configuredKey(state);
 }
 
 function configuredRoute(
@@ -112,12 +120,12 @@ export function createBotModelRouteApplier(deps: {
 export function createBotModelRouteReconciler(deps: {
   ownerEpoch(): string;
   withSessionLock?<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
-  read(sessionId: string, purpose: 'apply' | 'preview'): Promise<BotRouteState | null>;
+  read(sessionId: string, purpose: 'apply' | 'preview', options?: { ignorePluginImOverride: true }): Promise<BotRouteState | null>;
   apply(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
   readAppliedGroup?(sessionId: string): Promise<{ providerId: string; groupDeviceId: string | null } | null>;
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
   applied?: { get(sessionId: string): Promise<string | undefined>; set(sessionId: string, key: string): Promise<void> };
-  pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean; localOnly?: boolean }):
+  pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean; localOnly?: boolean; context?: { effort: string; taskEffort?: true } }):
     Promise<BotModelGroupPick | null>;
 }) {
   let owner: string | undefined;
@@ -127,12 +135,19 @@ export function createBotModelRouteReconciler(deps: {
   const withModelGroupPick = async (
     route: RuntimeRoute | null,
     chain: readonly BotModelRoute[],
-    localOnly: boolean | undefined,
+    state: BotRouteState,
     picked?: (pick: BotModelGroupPick) => void,
+    taskEffort?: string,
   ): Promise<RuntimeRoute | null> => {
     const groupId = chain[0]?.modelGroup;
     if (!route || !groupId || !deps.pickModelGroup) return route;
-    const pick = await deps.pickModelGroup(groupId, route, { dryRun: !picked, ...(localOnly ? { localOnly } : {}) });
+    const sessionEffort = isExpandedModelGroupId(groupId) ? state.current.effort : null;
+    const pick = await deps.pickModelGroup(groupId, route, {
+      dryRun: !picked,
+      ...(state.localOnly ? { localOnly: true } : {}),
+      ...(taskEffort ? { context: { effort: taskEffort, taskEffort: true } }
+        : sessionEffort ? { context: { effort: sessionEffort } } : {}),
+    });
     if (!pick) return route;
     picked?.(pick);
     return pick.route;
@@ -144,7 +159,14 @@ export function createBotModelRouteReconciler(deps: {
     chain = state.chain,
     picked?: (pick: BotModelGroupPick) => void,
   ) => {
-    const route = await withModelGroupPick(configuredRoute(state, previous, chain), chain, state.localOnly, picked);
+    let taskEffort: string | undefined;
+    if (previous?.startsWith(pendingEffortPrefix)) {
+      const effort = state.current.effort;
+      if (state.acceptsTaskEffort && effort && previous === pendingEffortKey(state, effort)
+        && JSON.stringify(chain) === JSON.stringify(state.chain)) taskEffort = effort;
+      previous = undefined;
+    }
+    const route = await withModelGroupPick(configuredRoute(state, previous, chain), chain, state, picked, taskEffort);
     if (!route || state.next || (previous !== undefined && previous !== configuredKey(state))
       || JSON.stringify(chain) !== JSON.stringify(state.chain) || sameRoute(route, state.current)) return route;
     const current = state.current;
@@ -226,7 +248,7 @@ export function createBotModelRouteReconciler(deps: {
         modelGroupPick?.commit();
         configured.set(sessionId, key);
         await deps.applied?.set(sessionId, key).catch(() => {});
-        if (previous && previous !== key && !sameRoute(route, current)
+        if (previous && !previous.startsWith(pendingEffortPrefix) && previous !== key && !sameRoute(route, current)
           && deps.ownerEpoch() === epoch && (revisions.get(sessionId) ?? 0) === revision) {
           await modelGroupPick?.reportSwitch?.(sessionId, current);
         }
@@ -249,6 +271,59 @@ export function createBotModelRouteReconciler(deps: {
   };
   return Object.assign(reconcile, {
     invalidate,
+    async restorePluginImDefault<T>(sessionId: string, assertLaneCurrent: () => void, clearOverride: () => Promise<T>): Promise<T> {
+      const epoch = syncOwner();
+      const run = async () => {
+        const revision = revisions.get(sessionId) ?? 0;
+        const assertCurrent = () => {
+          assertLaneCurrent();
+          if (deps.ownerEpoch() !== epoch || (revisions.get(sessionId) ?? 0) !== revision) {
+            throw new ScheduledModelSelectionBusyError('Companion selection changed while restoring the IM lane model');
+          }
+        };
+        assertCurrent();
+        const state = await deps.read(sessionId, 'apply', { ignorePluginImOverride: true });
+        assertCurrent();
+        if (!state || state.isReadOnlyCopy?.()) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_MODEL_UNAVAILABLE');
+        let modelGroupPick: BotModelGroupPick | undefined;
+        const route = await resolveConfiguredRoute(sessionId, state, '', undefined, pick => { modelGroupPick = pick; });
+        assertCurrent();
+        if (state.isReadOnlyCopy?.()) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_MODEL_UNAVAILABLE');
+        if (!route || route.agentDeviceId) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_REQUIRES_LOCAL_MODEL');
+        try {
+          if (!sameRoute(route, state.current) || (state.next && !sameRoute(route, state.next))) {
+            await deps.apply(sessionId, route, state.current);
+            assertCurrent();
+          }
+          const updated = await clearOverride();
+          assertCurrent();
+          modelGroupPick?.commit();
+          const key = configuredKey(state);
+          configured.set(sessionId, key);
+          await deps.applied?.set(sessionId, key).catch(() => {});
+          return updated;
+        } catch (error) {
+          if (deps.ownerEpoch() === epoch) invalidate(sessionId);
+          throw error;
+        }
+      };
+      return deps.withSessionLock ? deps.withSessionLock(sessionId, run) : run();
+    },
+    async rememberTaskEffort(sessionId: string, effort: string): Promise<void> {
+      const epoch = syncOwner();
+      const revision = revisions.get(sessionId);
+      const cached = configured.get(sessionId);
+      if (cached !== undefined && !cached.startsWith(pendingEffortPrefix)) return;
+      const state = await deps.read(sessionId, 'apply');
+      if (!state?.acceptsTaskEffort || !effort || state.current.effort !== effort || state.hasRuntimeOverride
+        || state.scheduledModelBaseline || deps.ownerEpoch() !== epoch) return;
+      const previous = cached ?? await deps.applied?.get(sessionId);
+      if (previous !== undefined && !previous.startsWith(pendingEffortPrefix)) return;
+      if (deps.ownerEpoch() !== epoch || revisions.get(sessionId) !== revision || state.isReadOnlyCopy?.()) return;
+      const key = pendingEffortKey(state, effort);
+      configured.set(sessionId, key);
+      await deps.applied?.set(sessionId, key);
+    },
     async acceptTaskChoice(sessionId: string): Promise<void> {
       const epoch = syncOwner();
       const state = await deps.read(sessionId, 'apply');
@@ -275,7 +350,7 @@ export function createBotModelRouteReconciler(deps: {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery');
       }
       let commitPick: (() => void) | undefined;
-      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state.localOnly, (pick) => { commitPick = pick.commit; });
+      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { commitPick = pick.commit; });
       assertCurrent();
       if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
       const key = configuredKey(state);
@@ -308,12 +383,21 @@ export function createBotModelRouteReconciler(deps: {
       invalidate(sessionId);
       return reconcile(sessionId);
     },
-    async preview(sessionId: string, draftChain?: BotModelRoute[]): Promise<RuntimeRoute | null> {
+    async preview(
+      sessionId: string,
+      draftChain?: BotModelRoute[],
+      purpose: 'next-turn' | 'mcp-catalog' = 'next-turn',
+    ): Promise<RuntimeRoute | null> {
       const epoch = syncOwner();
       await inFlight.get(sessionId);
       const state = await deps.read(sessionId, 'preview');
       if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
-      if (!state?.chain.length) return null;
+      if (!state) return null;
+      if (!state.chain.length) {
+        if (state.hasRuntimeOverride) return state.next ?? state.current;
+        return purpose === 'mcp-catalog' && state.current.agentKind === 'acp' && !state.current.agentDeviceId
+          ? state.current : null;
+      }
       let previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
         ? '' : configured.get(sessionId);
       if (previous === undefined && deps.applied) {

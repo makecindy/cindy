@@ -17,6 +17,9 @@ import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
+import type { CatastrophicDeleteShell } from '@cindy/maker-core';
+import { applyMacOsPkillGuardEnv } from '@cindy/maker-core/macos-pkill-guard';
+import { PushTiming } from './pushTiming';
 import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
@@ -31,7 +34,7 @@ export interface ExecServerRelayDeps {
   workspace: ExecutorWorkspace;
   authorize(action: ExecutorAction): ExecutorGateDecision;
   confirm?(action: ExecutorAction, signal: AbortSignal, onPrompt?: () => void): Promise<boolean>;
-  push(frames: RemoteAgentPushFrame[]): Promise<void>;
+  push(frames: RemoteAgentPushFrame[], timing: PushTiming): Promise<void>;
   env?: NodeJS.ProcessEnv;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
   now?: () => number;
@@ -80,13 +83,58 @@ interface Connection {
   batchReassembly: Map<string, BatchMetadataReassembly>;
 }
 
-export function execServerCommand(argv: unknown): string | null {
+function quoteArgvPart(part: string): string {
+  if (part.length === 0) return "''";
+  if (!/[\s'"$`;&|()<>]/.test(part)) return part;
+  return `'${part.replace(/'/g, `'\\''`)}'`;
+}
+
+function joinExecServerArgv(parts: readonly string[]): string {
+  return parts.map(quoteArgvPart).join(' ');
+}
+
+function execServerInvocation(argv: unknown): { command: string; shell?: CatastrophicDeleteShell } | null {
   if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === 'string')) return null;
   const parts = argv as string[];
-  if (parts.length >= 3 && /^-l?c$/.test(parts[parts.length - 2]) && /(^|\/)(ba|z|da|k)?sh$/.test(parts[0])) {
-    return parts[parts.length - 1];
+  if (parts.length >= 3 && /^-l?c$/.test(parts[parts.length - 2]) && /(^|[\\/])(ba|z|da|k)?sh(\.exe)?$/i.test(parts[0])) {
+    return { command: parts[parts.length - 1], shell: 'posix' };
   }
-  return parts.join(' ');
+  if (parts.length >= 3 && /(^|[\\/])cmd(\.exe)?$/i.test(parts[0])) {
+    for (let i = 1; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (!part.startsWith('/')) break;
+      if (/^\/\/?[ckr]$/i.test(part)) {
+        if (i + 1 < parts.length) {
+          const rest = parts.slice(i + 1);
+          return { command: rest.length === 1 ? rest[0] : joinExecServerArgv(rest), shell: 'cmd' };
+        }
+        break;
+      }
+    }
+  }
+  if (parts.length >= 3 && /(^|[\\/])(powershell|pwsh)(\.exe)?$/i.test(parts[0])) {
+    for (let i = 1; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (/^-(?:c|command)$/i.test(part)) {
+        if (i + 1 < parts.length) {
+          const rest = parts.slice(i + 1);
+          return { command: rest.length === 1 ? rest[0] : joinExecServerArgv(rest), shell: 'powershell' };
+        }
+        break;
+      }
+      if (/^-(?:f|file|encodedcommand|enc|e)$/i.test(part)) break;
+      if (/^-(?:executionpolicy|ep|windowstyle|w|inputformat|if|outputformat|of|workingdirectory|wd|configurationname|custompipename|settingsfile)$/i.test(part)) {
+        i += 1;
+        continue;
+      }
+      if (!part.startsWith('-')) break;
+    }
+  }
+  return { command: joinExecServerArgv(parts) };
+}
+
+export function execServerCommand(argv: unknown): string | null {
+  return execServerInvocation(argv)?.command ?? null;
 }
 
 function fromFileUrl(value: unknown, base: string): string | null {
@@ -118,9 +166,16 @@ const TRACKED_READ_METHODS = new Set([
 export function execServerActions(method: string, params: unknown, cwd: string): ExecutorAction[] {
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
   if (method === 'process/start') {
-    const command = execServerCommand(record.argv);
+    const invocation = execServerInvocation(record.argv);
     const processCwd = fromFileUrl(record.cwd, cwd) ?? cwd;
-    return command ? [{ kind: 'exec', command, cwd: processCwd }] : [{ kind: 'exec', command: '<unknown>', cwd: processCwd }];
+    if (!invocation) return [{ kind: 'exec', command: '<unknown>', cwd: processCwd }];
+    const defaultShell: CatastrophicDeleteShell = resolveExecutorShell().dialect === 'cmd' ? 'cmd' : 'posix';
+    return [{
+      kind: 'exec',
+      command: invocation.command,
+      cwd: processCwd,
+      ...(invocation.shell && invocation.shell !== defaultShell ? { shell: invocation.shell } : {}),
+    }];
   }
   if (!method.startsWith('fs/') || METADATA_METHODS.has(method)) return [];
   const rawPaths = [
@@ -411,6 +466,7 @@ export class ExecServerRelay {
   private outbox: RemoteAgentPushFrame[] = [];
   private readonly readCompletions = new WeakMap<RemoteAgentPushFrame, () => void>();
   private flushing: Promise<void> | null = null;
+  private maxPushTiming?: ReturnType<PushTiming['snapshot']>;
   private closed = false;
   private readonly counts = { requests: 0, rejected: 0, pushes: 0, pushTotalMs: 0, pushMaxMs: 0, slowPushes: 0 };
 
@@ -465,7 +521,9 @@ export class ExecServerRelay {
     this.closed = true;
     for (const connId of [...this.connections.keys()]) this.dropConnection(connId, false);
     const stats = this.stats();
-    if (stats.slowPushes > 0 || stats.rejected > 0) this.deps.log?.warn('remote agent: exec-server relay summary', { ...stats });
+    if (stats.slowPushes > 0 || stats.rejected > 0) this.deps.log?.warn('remote agent: exec-server relay summary', {
+      ...stats, ...this.maxPushTiming,
+    });
   }
 
   private open(connId: string, wsPath: string): void {
@@ -473,11 +531,13 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
+    const env = { ...(this.deps.env ?? process.env) };
+    applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(this.deps.codexPath, ['exec-server', '--listen', 'stdio://'], {
         cwd: this.deps.cwd,
-        env: this.deps.env ?? process.env,
+        env,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
@@ -879,17 +939,23 @@ export class ExecServerRelay {
         size += length;
       }
       const now = this.deps.now ?? Date.now;
+      const timing = new PushTiming();
       const startedAt = now();
       try {
-        await this.deps.push(batch);
+        await this.deps.push(batch, timing);
         for (const frame of batch) this.readCompletions.get(frame)?.();
         const elapsed = now() - startedAt;
         this.counts.pushes += 1;
         this.counts.pushTotalMs += elapsed;
-        this.counts.pushMaxMs = Math.max(this.counts.pushMaxMs, elapsed);
+        if (elapsed > this.counts.pushMaxMs) {
+          this.counts.pushMaxMs = elapsed;
+          if (elapsed >= SLOW_PUSH_MS) this.maxPushTiming = timing.snapshot(this.outbox.length);
+        }
         if (elapsed >= SLOW_PUSH_MS) {
           this.counts.slowPushes += 1;
-          if (this.counts.slowPushes === 1) this.deps.log?.warn('remote agent: exec-server push slow', { pushMs: elapsed, frames: batch.length });
+          if (this.counts.slowPushes === 1) this.deps.log?.warn('remote agent: exec-server push slow', {
+            pushMs: elapsed, frames: batch.length, ...this.maxPushTiming,
+          });
         }
       } catch (error) {
         this.deps.log?.warn('remote agent: exec-server frames could not be delivered; closing connections', { error: String(error) });

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { Session } from '@cindy/maker-core';
 import ts from 'typescript';
@@ -17,7 +18,7 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../maker-ipc/agent-input-coordinator';
 import { buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../maker-ipc/agentHandoff';
 import {
-  createContextOverflowRollover, isContextOverflowErrorData, isOversizedHistoryErrorData,
+  createContextOverflowRollover, errorContentToData, readPiRequestBodyRejectionError, isContextOverflowErrorData, isOversizedHistoryErrorData,
   isUnsupportedRequestOptionErrorData, type OverflowSourceMessage,
 } from '../maker-ipc/contextOverflowRollover';
 import {
@@ -26,6 +27,12 @@ import {
 } from '../maker-ipc/contextRecoveryTerminal';
 import { isTerminalTurnErrorEvent } from '../maker-ipc/sessionTurnActivityTracker';
 import { resolveAgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory';
+import { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../localDb/contextRebuildQueries';
+import {
+  compactOversizedCompanionSession, COMPACT_STILL_TOO_LARGE_MARKER, COMPACT_RECOVERY_FAILED_MARKER,
+} from '../maker-ipc/companionRequestTooLargeRecovery';
+import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn';
 import { throwIpcError } from '../utils/ipcValidate';
 
 const mainRoot = resolve(__dirname, '..');
@@ -617,7 +624,7 @@ describe('session runtime control wiring', () => {
       'MAKER_INVOKE.STEER,',
     );
     expect(legacySend).toContain('assertTrustedAppRendererEvent(');
-    expect(legacySend).toContain('attachTrustedDesktopSendContext(message, sendOpts)');
+    expect(legacySend).toContain('stampDirectDeviceInput(message, sendOpts, attachTrustedDesktopSendContext)');
     expect(registerSource).toContain('containsManagedAttachment(persisted?.content)');
     expect(registerSource).toContain('persisted?.autoResume === true');
     expect(registerSource).toContain('persisted?.origin !== undefined');
@@ -641,7 +648,7 @@ describe('session runtime control wiring', () => {
     expect(queuedInputOriginSource).toContain('clientId: explicitUserItem.clientId');
     expect(queuedInputOriginSource).toContain('persistedContent: explicitUserItem.persistedContent');
     expect(queuedInputOriginSource).toContain(
-      'if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem',
+      'if (deviceLinkInvoke || !allowPiCommand || !canTrustDesktopPiCommand(item)) return explicitUserItem',
     );
     expect(makerSendSource).toContain('TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT');
     expect(registerSource).toContain('broadcastGhostMessageBlocked, revokeTrustedDesktopQueueOrigin, broadcastGhostMessageRewritten,');
@@ -654,7 +661,7 @@ describe('session runtime control wiring', () => {
       'MAKER_INVOKE.INPUT_UPDATE_CONTENT,',
     );
     expect(registerSource).toContain(
-      'stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true)',
+      'stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, { preserveSemanticOrigin: true, rendererInput: true })',
     );
     expect(updateText).toContain('if (!remote) assertTrustedAppRendererEvent(event);');
     expect(updateText).toContain('stampQueuedEditProvenance(sid, updated, remote, editor, previous)');
@@ -970,7 +977,7 @@ describe('session runtime control wiring', () => {
     );
     expect(setModel).toContain("allowFixedEffortPlaceholder: internalOptions.source === 'user'");
     expect(axisValidation).toBeLessThan(setModel.indexOf('applyRuntimeSetModelChange({'));
-    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'));
+    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)'));
   });
 
   it('reconciles deferred route axes before the pending gate can wake input', () => {
@@ -1014,7 +1021,7 @@ describe('session runtime control wiring', () => {
     const patchEffort = setModel.indexOf('patch.effort = atomicSelection.effort;', applyAxes);
     const patchFast = setModel.indexOf('patch.fastMode = atomicSelection.fastMode;', patchEffort);
     const persistSelection = setModel.indexOf(
-      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
+      'await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)',
       patchFast,
     );
     const normalWakeGuard = setModel.indexOf(
@@ -1047,7 +1054,7 @@ describe('session runtime control wiring', () => {
     const setModel = setModelSource();
     expect(setModel).toContain('persistRenamedSessionModel: true');
     const persistGate = setModel.indexOf('internalOptions.persistRenamedSessionModel === true');
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit', persistGate);
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)', persistGate);
     expect(persistGate).toBeGreaterThan(-1);
     expect(persist).toBeGreaterThan(persistGate);
   });
@@ -1168,7 +1175,7 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain('resolveModelSwitchContextTokens(runtimeStatus, liveContextTokens)');
     expect(modelSwitchGateInputSource).toContain("typeof runtimeStatus.contextTokens === 'number'");
     expect(modelSwitchGateInputSource).toContain('runtimeStatus.contextTokens >= 0');
-    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
+    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)');
     const projectFinalWindow = setModel.indexOf(
       'if (modelWindowRebuilt && targetContextWindow) {',
       persistFinalRoute,
@@ -1378,9 +1385,15 @@ describe('session runtime control wiring', () => {
     expect(body).toContain('confirmedTargetPressure:');
     expect(body).toContain('internalOptions.applyingUnattendedSelection === true && localWindowRebuild');
     expect(body.match(/\| unattendedWindowRebuild \|\|/g)).toHaveLength(2);
-    expect(hostRuntimeSelectionSource).toContain(
+    const lockedOptions = handlerBody(runtimeSelectionApplySource, 'export function piModelSelectionUnderLockOptions(', '\n}');
+    expect(lockedOptions).toContain(
       "...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),",
     );
+    expect(lockedOptions).toContain('...(options?.routeChangeAttribution ? { routeChangeAttribution: options.routeChangeAttribution } : {}),');
+    expect(handlerBody(registerSource, 'applyPiImModelSelectionHolder = async (', 'if (result.superseded)'))
+      .toContain('piModelSelectionUnderLockOptions(previousRoute, options)');
+    expect(handlerBody(hostRuntimeSelectionSource, 'async applyPiImModelSelectionUnderLock(', 'if (result.superseded'))
+      .toContain('...piModelSelectionUnderLockOptions(previousRoute, options)');
     expect(body).toContain('internalOptions.applyingUserSelectionOnSend === true');
     expect(body).toContain('if (atomicSelection.effort !== null)');
     expect(runtimeSelectionLandingSource).toContain(
@@ -1729,7 +1742,7 @@ describe('session runtime control wiring', () => {
       'rehydratedColdPiRuntime = liveSessionBeforeRouteChange;',
       rehydrate,
     );
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)');
     const persistenceFailure = setModel.indexOf('catch (persistenceError)', persist);
     const persistenceRethrow = setModel.indexOf('throw persistenceError;', persistenceFailure);
     const rollback = setModel.slice(
@@ -2113,6 +2126,111 @@ function recoveryFixture() {
   return { bindings, row, order, db, coordinator, pendingSwitch, setCurrent: (value: boolean) => { current = value; } };
 }
 
+describe('cold companion compaction request ownership', () => {
+  it.each(['same request', 'new request', 'read failed', 'owner changed', 'cleared', 'lookup limit'] as const)(
+    'handles a request outside the handoff window (%s)', async mode => {
+      const { bindings, row, setCurrent, coordinator } = recoveryFixture();
+      const sessionId = 'cold-companion';
+      const sqlite = new Database(':memory:');
+      const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+      sqlite.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, created_at INTEGER, cleared_at INTEGER, agent_kind TEXT);
+        CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+          tool_use_id TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER);
+        INSERT INTO sessions VALUES ('cold-companion', 'bot', 0, 1, 'pi');
+      `);
+      const insert = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)');
+      const rejection = JSON.stringify({
+        sdkError: '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large"}}',
+      });
+      insert.run(sessionId, 'a', 'user', 'Request A', null, 2);
+      insert.run(sessionId, 'rebuild-a', 'context_rebuild', '{"sourceUserClientId":"a"}', null,
+        mode === 'new request' ? 3 : 405);
+      if (mode === 'cleared') sqlite.prepare('UPDATE sessions SET cleared_at = 2 WHERE id = ?').run(sessionId);
+      if (mode === 'new request') insert.run(sessionId, 'b', 'user', 'Request B', null, 4);
+      for (let i = 0; i < 400; i++) insert.run(sessionId, `tool-${i}`, 'tool_result', 'result', null, 5 + i);
+      insert.run(sessionId, 'withdrawn', 'user', 'Withdrawn', 406, 405);
+      insert.run('other-session', 'unrelated', 'user', 'Unrelated', null, 405);
+      const continues = mode === 'lookup limit' ? 30 : 1;
+      for (let i = 0; i < continues; i++) {
+        insert.run(sessionId, `continue-${i}`, 'user', JSON.stringify([
+          { type: 'text', text: `${UI_ACTION_TRIGGER_PREFIX} continue` },
+        ]), null, 406 + i);
+      }
+      insert.run(sessionId, 'rejection', 'error', rejection, null, 406 + continues);
+
+      const dispatchQueued = vi.fn();
+      const rebuild = vi.fn(async (_id, _fresh, _explicit, onCommitted: () => Promise<void>) => {
+        await onCommitted();
+        coordinator.clearError();
+        dispatchQueued();
+        return true;
+      });
+      const persist = vi.fn(async () => ({ clientId: 'rejection' }));
+      const resume = Object.assign(vi.fn(), { release: vi.fn() });
+      const readRequest = vi.fn(async (id: string) => {
+        if (mode === 'read failed') throw new Error('read failed');
+        const request = await findLatestUserMessageForRebuild(id);
+        if (mode === 'owner changed') setCurrent(false);
+        return request;
+      });
+      Object.assign(row, { agentKind: 'pi', source: 'bot', providerId: 'xd' });
+      Object.assign(bindings, {
+        getDbClient: () => client, sessions: schema.sessions, eq, readContextRecoverySession: async () => row,
+        withSendToSessionLock: (_id: string, run: () => unknown) => run(),
+        isBotChatContext: () => true, throwIpcError, errorContentToData,
+        compactOversizedCompanionSession, readPiRequestBodyRejectionError, COMPACT_RECOVERY_FAILED_MARKER,
+        listMessagesForAgentHandoff, findLatestContextRebuildMeta,
+        findLatestUserMessageForRebuild: readRequest,
+        contextOverflowRolloverHolder: { prepareUnhealthySession: rebuild },
+        updateMessageContent: persist, getOrResumeSessionForHistory: resume,
+      });
+      const { compactSessionFromHost } = collectCompanionCompactEntry(bindings);
+      setCurrentDbClient(client, 'companion-owner');
+      try {
+        const recovery = compactSessionFromHost(sessionId);
+        if (mode === 'new request') {
+          await expect(recovery).resolves.toEqual({ estimatedTokensAfter: 0 });
+          expect(rebuild).toHaveBeenCalledOnce();
+          expect(persist).toHaveBeenCalledOnce();
+          expect(coordinator.clearError).toHaveBeenCalledOnce();
+          expect(dispatchQueued).toHaveBeenCalledOnce();
+        } else {
+          const expected = mode === 'same request' ? COMPACT_STILL_TOO_LARGE_MARKER
+            : mode === 'owner changed' ? 'The session owner changed during compaction'
+            : COMPACT_RECOVERY_FAILED_MARKER;
+          await expect(recovery).rejects.toThrow(expected);
+          expect(rebuild).not.toHaveBeenCalled();
+          expect(persist).not.toHaveBeenCalled();
+          expect(coordinator.clearError).not.toHaveBeenCalled();
+          expect(dispatchQueued).not.toHaveBeenCalled();
+        }
+        expect(readRequest).toHaveBeenCalledExactlyOnceWith(sessionId);
+        expect(resume).not.toHaveBeenCalled();
+      } finally {
+        clearCurrentDbClient();
+        sqlite.close();
+      }
+    },
+  );
+});
+
+function collectCompanionCompactEntry(bindings: Record<string, unknown>) {
+  let entry: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'compactSessionFromHost') entry = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(registerAst);
+  if (!entry) throw new Error('Companion compact entry is missing');
+  const code = ts.transpileModule(entry.getText(registerAst), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function(...Object.keys(bindings), `${code}\nreturn { compactSessionFromHost };`)(
+    ...Object.values(bindings),
+  ) as { compactSessionFromHost(sessionId: string): Promise<unknown> };
+}
+
 describe('local-application visible task host', () => {
   it('opens a local-application task without a send_to_session route', async () => {
     let call: ts.ExpressionStatement | undefined;
@@ -2188,7 +2306,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
     Object.assign(h.bindings, {
       agentInputCoordinatorHolder: coordinator, createContextOverflowRollover, agentHandoffPending: handoff,
       withRehydrateCloseSuppressed: (_id: string, run: () => Promise<void>) => run(),
-      listMessagesForAgentHandoff: async () => mode === 'unused' ? [] : history,
+      readReplayHistoryPage: async () => ({ messages: mode === 'unused' ? [] : history, complete: true }),
     });
     const rollover = await recoveryAssembly<ReturnType<typeof createContextOverflowRollover>>(h.bindings);
     coordinator.enqueue(id, {

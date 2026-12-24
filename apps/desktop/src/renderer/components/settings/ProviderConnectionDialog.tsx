@@ -1,13 +1,13 @@
 import { clearGlmFlashDiscovery } from '../../../shared/glmRealtimeDiscovery';
 import { isLegacySub2apiCatalog } from '../../../shared/sub2apiCatalog';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
-import { withSpeechApiPresets } from '../../../shared/speechProviderSetup';
+import { isRealtimeModel, withSpeechApiPresets } from '../../../shared/speechProviderSetup';
 import { ProviderNameSearch } from './ProviderNameSearch';
 import { providerSearchChoices, type ProviderSearchTarget } from './providerSearch';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeModelMetadata, type ProviderVideoApi } from '@cindy/model-providers';
-import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isLoopbackProviderUrl } from '@cindy/model-providers';
+import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, type ProviderVideoApi } from '@cindy/model-providers';
+import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isChatEligible, isLoopbackProviderUrl } from '@cindy/model-providers';
 import type { ProviderConnectionTestResult } from '../../../shared/providerConnectionTest';
 import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
 import { OFFICIAL_API_PRESETS } from './AddProviderWizard';
@@ -103,6 +103,7 @@ import {
 import {
   isProviderRequestPath,
   presetDisplayName,
+  resolvePiModelWireProtocol,
   sortPresetsForRegion,
 } from '@cindy/model-providers';
 import type {
@@ -116,6 +117,11 @@ import type {
 import { SettingsTextInput } from './SettingsTextInput';
 import { ProviderKeySyncCheckbox } from './ProviderKeySyncCheckbox';
 import { CURRENT_CINDY_REGION } from '@/../shared/brandRegion';
+import { parseContextTokenInput } from '@/../shared/modelContextLimit';
+import {
+  MAX_CONTEXT_WINDOW_BUDGET,
+  MIN_CONTEXT_WINDOW_BUDGET,
+} from '@/../shared/sessionContextWindowBudget';
 import {
   configuredPresetAgents,
   isConfiguredPresetRuntime,
@@ -156,6 +162,23 @@ function defaultWireFor(agent: DialogAgentKind): ProviderWireProtocol {
   return 'openai-responses';
 }
 
+function acceptsManualContextWindow(id: string, mode: string | undefined): boolean {
+  return isChatEligible({ id, mode });
+}
+
+function hasPositiveContextWindow(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function hasTrustedContextWindow(
+  model: ModelRow | undefined,
+  catalogModel: { contextWindowVerified?: boolean } | undefined,
+): boolean {
+  if (hasPositiveContextWindow(model?.contextWindow)) return true;
+  if (catalogModel) return catalogModel.contextWindowVerified === true;
+  return hasPositiveContextWindow(model?.discoveredMetadata?.contextWindow);
+}
+
 function modelTypeLabelKey(mode: string | undefined): string {
   if (mode === 'chat') return 'settings.providers.models.kindFilter.chat';
   const category: Record<string, string> = {
@@ -194,6 +217,17 @@ interface ImageGenerationReloadConfirmation {
 }
 
 type ModelRow = ProviderRuntimeModelConfig;
+
+function copyReasoningSettings(model?: ModelRow) {
+  if (model?.reasoning === undefined) return {};
+  const { reasoning, reasoningEfforts, reasoningDefaultEffort } = model;
+  return {
+    reasoning,
+    ...(reasoningEfforts !== undefined ? { reasoningEfforts: [...reasoningEfforts] } : {}),
+    ...(reasoningDefaultEffort ? { reasoningDefaultEffort } : {}),
+  };
+}
+
 interface ModelPickerState {
   agent: DialogAgentKind;
   models: ModelRow[];
@@ -266,6 +300,7 @@ function normalizeRuntimeImageGenerationCapability(
 interface TestState {
   status: 'idle' | 'testing' | 'ok' | 'fail';
   code?: string;
+  failureMessageKey?: 'settings.providers.custom.test.responsesNotFound';
   modelId?: string;
   latencyMs?: number;
   decision?: ProviderConnectionTestResult['decision'];
@@ -478,7 +513,13 @@ export function ProviderConnectionDialog({
   }, []);
   const reportFieldError = useCallback(
     (key: string, message: string) => {
-      if (key.includes(':manualModel') || key.endsWith(':add-model')) setManualOpen(true);
+      if (
+        key.includes(':manualModel') ||
+        key.includes(':manualContextWindow') ||
+        key.endsWith(':add-model')
+      ) {
+        setManualOpen(true);
+      }
       if (key.includes(':header:') || key.endsWith(':requestPath') || key.endsWith(':wireProtocol')) setShowAdvanced(true);
       setFieldError({ id: `${formId}-${key}`, message });
     },
@@ -493,6 +534,15 @@ export function ProviderConnectionDialog({
   const [name, setName] = useState(initial?.name ?? draft?.config.name ?? '');
   const [manualModel, setManualModel] = useState('');
   const [manualModelMode, setManualModelMode] = useState('inherit');
+  const [manualContextWindow, setManualContextWindow] = useState('');
+  const [manualContextFocusTarget, setManualContextFocusTarget] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (!manualContextFocusTarget) return;
+    document.getElementById(manualContextFocusTarget.id)?.focus();
+  }, [manualContextFocusTarget]);
   const [rt, setRt] = useState<Record<DialogAgentKind, RuntimeFields>>(() => {
     const fields = initRuntimes(initial ?? draft?.config);
     if (simpleAdding && !draft) for (const a of AGENTS) fields[a].headers = [];
@@ -736,8 +786,8 @@ export function ProviderConnectionDialog({
     const previousCatalogModels = catalogModelsRef.current;
     catalogModelsRef.current = catalogModels;
     const changedAgents = AGENTS.filter(agent =>
-      firstProviderChatModel(rtRef.current[agent].models, previousCatalogModels?.[agent])?.id !==
-      firstProviderChatModel(rtRef.current[agent].models, catalogModels?.[agent])?.id);
+      firstProviderChatModel(rtRef.current[agent].models, previousCatalogModels?.[agent], rtRef.current[agent].baseUrl)?.id !==
+      firstProviderChatModel(rtRef.current[agent].models, catalogModels?.[agent], rtRef.current[agent].baseUrl)?.id);
     if (changedAgents.length) setTest(previous => {
       const next = { ...previous };
       for (const agent of changedAgents) next[agent] = IDLE_TEST;
@@ -852,6 +902,7 @@ export function ProviderConnectionDialog({
       if (!editing || !initial) return null;
       const rc = initial.runtimes[agent];
       if (!rc) return null;
+      const firstModel = firstProviderChatModel(rc.models, catalogModels?.[agent], rc.baseUrl);
       const savedAuthMode: CustomProviderAuthMode =
         initial.auth?.method === 'oauth'
           ? 'oauth'
@@ -866,10 +917,10 @@ export function ProviderConnectionDialog({
         authMode: savedAuthMode,
         apiKey: loadedKeyRef.current[agent] ?? '',
         ...(agent === 'pi'
-          ? { modelPiApi: firstProviderChatModel(rc.models, catalogModels?.[agent])?.piApi }
+          ? { modelPiApi: firstModel?.piApi }
           : {}),
-        modelRoute: firstProviderChatModel(rc.models, catalogModels?.[agent])?.route,
-        modelApi: firstProviderChatModel(rc.models, catalogModels?.[agent])?.api,
+        modelRoute: firstModel?.route,
+        modelApi: firstModel?.api,
         catalogPresetId: rc.catalogPresetId,
         headers:
           rc.headers && Object.keys(rc.headers).length > 0
@@ -1419,13 +1470,18 @@ export function ProviderConnectionDialog({
   );
 
   const f = rt[activeTab];
-  const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab]);
+  const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab], f.baseUrl);
   const boundPreset = presets.find(preset => preset.id === f.catalogPresetId);
   const templateBound = Boolean(f.catalogPresetId);
   const endpointTemplate = boundPreset?.runtimes[activeTab]?.baseUrl;
   const fixedTemplateEndpoint = activeTab !== 'pi' && templateBound && !endpointTemplate?.includes('{');
   const displayedBaseUrl = fixedTemplateEndpoint && f.catalogPresetId === 'google-gemini-api'
     ? resolveProviderConnectionProbeRoute(activeTab, f, presets)?.baseUrl ?? f.baseUrl : f.baseUrl;
+  const realtimeBaseUrl = authMode === 'apiKey' ? URL.parse(displayedBaseUrl) : null;
+  const showRealtimeHttpsHint = realtimeBaseUrl?.protocol === 'http:' &&
+    !realtimeBaseUrl.username && !realtimeBaseUrl.password && !realtimeBaseUrl.search && !realtimeBaseUrl.hash &&
+    !isLoopbackProviderUrl(displayedBaseUrl) &&
+    f.models.some(model => model.id.trim() && !model.missingUpstream && isRealtimeModel(model));
   const canShowImageGenerationAdvanced =
     activeTab === 'codex' && canRuntimeUseNativeImageGeneration(f);
   useEffect(() => {
@@ -1461,7 +1517,7 @@ export function ProviderConnectionDialog({
     const rf = rt[agent];
     const probeFields = runtimeProbeFields(agent, rf, catalogModels?.[agent]);
     const defaultBaseUrl = rf.baseUrl.trim();
-    const firstModelConfig = firstProviderChatModel(rf.models, catalogModels?.[agent]);
+    const firstModelConfig = firstProviderChatModel(rf.models, catalogModels?.[agent], rf.baseUrl);
     const firstModel = firstModelConfig?.id.trim();
     if (!matchesEndpointTemplate(agent, rf)) {
       toast.error(t('settings.providers.custom.errors.baseUrlInvalid'));
@@ -1556,11 +1612,23 @@ export function ProviderConnectionDialog({
             ? { ...model, api, piApi: api } : model),
         } }));
       }
+      const testedModel = useSaved && agent === 'pi' && result.status === 404 && result.code === 'ENDPOINT_NOT_FOUND'
+        ? (catalogModels?.pi ?? probeFields.models).find(model => model.id === result.modelId)
+        : undefined;
+      const savedResponsesNotFound = testedModel
+        && resolvePiModelWireProtocol(testedModel, rf.wireProtocol) === 'openai-responses';
       setTest((prev) => ({
         ...prev,
         [agent]: result.ok
           ? { status: 'ok', latencyMs: result.latencyMs }
-          : { status: 'fail', code: result.code ?? 'UNKNOWN', modelId: result.modelId ?? firstModel, decision: result.decision, attempts: result.attempts },
+          : {
+              status: 'fail',
+              code: result.code ?? 'UNKNOWN',
+              failureMessageKey: savedResponsesNotFound ? 'settings.providers.custom.test.responsesNotFound' : undefined,
+              modelId: result.modelId ?? firstModel,
+              decision: result.decision,
+              attempts: result.attempts,
+            },
       }));
     } catch (e) {
       if (requestId && connectionTestRef.current?.id !== requestId) return;
@@ -1674,20 +1742,17 @@ export function ProviderConnectionDialog({
             ...(m.supportsImageInput !== undefined
               ? { supportsImageInput: m.supportsImageInput }
               : {}),
-            ...(m.reasoning !== undefined
-              ? {
-                  reasoning: m.reasoning,
-                  reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                  ...(m.reasoningDefaultEffort
-                    ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                    : {}),
-                }
-              : {}),
+            ...copyReasoningSettings(m),
           }))
           .filter((m) => m.id.length > 0);
         const glmFlashUnavailable = 'glmFlashProbe' in result && result.glmFlashProbe === 'unavailable';
         const currentById = new Map(current.map((m) => [m.id, m]));
         const fetchedIds = new Set(result.models.map((m) => m.id));
+        const openRouterCatalog = !!openRouterDiscoveryCatalogUrl(
+          baseUrl, rf.modelsUrl.trim() || (reuseSaved && authMode === 'oauth' ? initialOAuth?.modelsDiscoveryUrl : undefined),
+        );
+        const sameCatalog = reuseSaved && openRouterCatalog &&
+          (authMode !== 'apiKey' || rf.apiKey.trim() === loadedKeyRef.current[agent].trim());
         const rows: ModelRow[] = [
           ...current
             .filter((m) => !fetchedIds.has(m.id))
@@ -1701,8 +1766,9 @@ export function ProviderConnectionDialog({
             return {
               id: m.id,
               name: cur?.name || m.name,
-              discoveredMetadata: mergeModelMetadata(cur?.discoveredMetadata,
-                m.discoveredMetadata ?? { contextWindow: m.contextWindow }),
+              discoveredMetadata: mergeDiscoveredModelMetadata(cur?.discoveredMetadata,
+                m.discoveredMetadata ?? { contextWindow: m.contextWindow },
+                { openRouterCatalog: sameCatalog, openRouterTextOnly: openRouterCatalog ? m.openRouterTextOnly : undefined }),
               discoveredCost: m.discoveredCost,
               discoveredSource: m.discoveredSource,
               discoverySnapshotId: m.discoverySnapshotId,
@@ -1721,15 +1787,7 @@ export function ProviderConnectionDialog({
               ...(cur?.supportsImageInput !== undefined
                 ? { supportsImageInput: cur.supportsImageInput }
                 : {}),
-              ...(cur?.reasoning !== undefined
-                ? {
-                    reasoning: cur.reasoning,
-                    reasoningEfforts: [...(cur.reasoningEfforts ?? [])],
-                    ...(cur.reasoningDefaultEffort
-                      ? { reasoningDefaultEffort: cur.reasoningDefaultEffort }
-                      : {}),
-                  }
-                : {}),
+              ...copyReasoningSettings(cur),
             };
           }),
         ];
@@ -1763,7 +1821,7 @@ export function ProviderConnectionDialog({
       modelFetchInFlightRef.current = false;
       setFetchingModels((prev) => ({ ...prev, [agent]: false }));
     }
-  }, [activeTab, authMode, rt, fetchingModels, initial, picker, runtimeFill, savedBaselineFor, t, matchesEndpointTemplate, setRtSynced]);
+  }, [activeTab, authMode, rt, fetchingModels, initial, initialOAuth, picker, runtimeFill, savedBaselineFor, t, matchesEndpointTemplate, setRtSynced]);
 
   const applyPicker = useCallback(() => {
     if (!picker) return;
@@ -1780,14 +1838,9 @@ export function ProviderConnectionDialog({
       const contextWindow = latest?.contextWindow ?? m.contextWindow;
       const defaultEnabled = latest?.defaultEnabled ?? m.defaultEnabled;
       const supportsImageInput = latest ? latest.supportsImageInput : m.supportsImageInput;
-      const reasoning = latest ? latest.reasoning : m.reasoning;
-      const reasoningEfforts = latest ? latest.reasoningEfforts : m.reasoningEfforts;
       const interfaceId = latest ? latest.interfaceId : m.interfaceId;
       const api = latest ? latest.api : m.api;
       const piApi = latest ? latest.piApi : m.piApi;
-      const reasoningDefaultEffort = latest
-        ? latest.reasoningDefaultEffort
-        : m.reasoningDefaultEffort;
       return {
         id: m.id,
         name: latest?.name.trim() ? latest.name.trim() : m.name,
@@ -1809,13 +1862,7 @@ export function ProviderConnectionDialog({
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(typeof defaultEnabled === 'boolean' ? { defaultEnabled } : {}),
         ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
-        ...(reasoning !== undefined
-          ? {
-              reasoning,
-              reasoningEfforts: [...(reasoningEfforts ?? [])],
-              ...(reasoningDefaultEffort ? { reasoningDefaultEffort } : {}),
-            }
-          : {}),
+        ...copyReasoningSettings(latest ?? m),
       };
     });
     for (const m of previousModels) {
@@ -1844,15 +1891,7 @@ export function ProviderConnectionDialog({
           ...(m.supportsImageInput !== undefined
             ? { supportsImageInput: m.supportsImageInput }
             : {}),
-          ...(m.reasoning !== undefined
-            ? {
-                reasoning: m.reasoning,
-                reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                ...(m.reasoningDefaultEffort
-                  ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                  : {}),
-              }
-            : {}),
+          ...copyReasoningSettings(m),
         });
       }
     }
@@ -1966,15 +2005,7 @@ export function ProviderConnectionDialog({
           ...(m.supportsImageInput !== undefined
             ? { supportsImageInput: m.supportsImageInput }
             : {}),
-          ...(m.reasoning !== undefined
-            ? {
-                reasoning: m.reasoning,
-                reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                ...(m.reasoningDefaultEffort
-                  ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                  : {}),
-              }
-            : {}),
+          ...copyReasoningSettings(m),
         }))
         .filter((m) => m.id && m.name);
       const requestPath = a === 'pi' ? '' : rf.requestPath.trim();
@@ -2589,6 +2620,7 @@ export function ProviderConnectionDialog({
                 id={fieldId(`${activeTab}:baseUrl`)}
                 label={t('settings.providers.custom.fields.baseUrl')}
                 error={errorFor(`${activeTab}:baseUrl`)}
+                hint={showRealtimeHttpsHint ? t('settings.providers.connection.realtimeHttpsRequired') : undefined}
                 labelAction={!simpleAdding && !templateBound && (
                   <Button data-settings-search-action="Open runtime fill for this connection draft"
                     ref={runtimeFillTriggerRef}
@@ -2756,18 +2788,77 @@ export function ProviderConnectionDialog({
                       <ChevronDown size={14} aria-hidden className={cn('transition-transform', manualOpen && 'rotate-180')} />
                       {t('settings.providers.connection.manualAdd')}
                     </button>
-                  {manualOpen && <div id={fieldId('manual-fields')} className="flex flex-col gap-3 pl-5">
-                  {simpleAdding && f.models.filter(model => model.id.trim()).map(model => (
-                    <div key={model.id} className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] py-2">
-                      <span className="min-w-0 break-words text-[var(--text-primary)]">{model.id}</span>
-                      <Button type="button" variant="secondary" size="sm" className="shrink-0"
-                        data-settings-search-action="Remove this model from the current provider draft"
-                        aria-label={`${t('settings.providers.connection.removeModel')} ${model.id}`}
-                        onClick={() => patch(activeTab, value => ({ ...value, models: value.models.filter(row => row.id !== model.id) }))}>
-                        {t('settings.providers.connection.removeModel')}
-                      </Button>
+                  {manualOpen && (() => {
+                    const manualModelIds = [...new Set(manualModel.split(/[,\n]/).map((id) => id.trim()).filter(Boolean))];
+                    const catalogForTab = catalogModels?.[activeTab];
+                    const contextModelIds = new Set<string>();
+                    let manualMissingTrustedWindow = false;
+                    for (const id of manualModelIds.length ? manualModelIds : ['']) {
+                      const existing = f.models.find((model) => model.id === id);
+                      const catalogModel = catalogForTab?.find((model) => model.id === id);
+                      const effectiveMode = manualModelMode === 'inherit'
+                        ? (existing?.discoveredMetadata?.mode ?? catalogModel?.mode)
+                        : manualModelMode;
+                      if (!acceptsManualContextWindow(id, effectiveMode)) continue;
+                      contextModelIds.add(id);
+                      if (!hasTrustedContextWindow(existing, catalogModel)) manualMissingTrustedWindow = true;
+                    }
+                    const showManualContextWindow = contextModelIds.size > 0;
+                    return (
+                  <div id={fieldId('manual-fields')} className="flex flex-col gap-3 pl-5">
+                  {simpleAdding && f.models.filter(model => model.id.trim()).map(model => {
+                    const catalogModel = catalogForTab?.find((entry) => entry.id === model.id);
+                    const effectiveMode = model.mode ?? model.discoveredMetadata?.mode ?? catalogModel?.mode;
+                    const isNonChat = !acceptsManualContextWindow(model.id, effectiveMode);
+                    const needsContextWindow = !isNonChat && !hasTrustedContextWindow(model, catalogModel);
+                    return (
+                    <div key={model.id} className="flex flex-col gap-1 border-b border-[var(--border-default)] py-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="min-w-0 break-words text-[var(--text-primary)]">{model.id}</span>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {needsContextWindow && (
+                            <Button type="button" variant="secondary" tone="quiet" size="sm"
+                              data-settings-search-action="Open the context limit field for this model in the current provider draft"
+                              aria-label={`${t('settings.providers.connection.editContextWindow')} ${model.id}`}
+                              onClick={() => {
+                                setManualModel(model.id);
+                                setManualModelMode(model.mode ?? 'inherit');
+                                setManualContextWindow(
+                                  model.contextWindow !== undefined ? String(model.contextWindow) : '',
+                                );
+                                setFieldError(null);
+                                const targetId = fieldId(`${activeTab}:manualContextWindow`);
+                                setManualContextFocusTarget((prev) => ({
+                                  id: targetId,
+                                  seq: (prev?.seq ?? 0) + 1,
+                                }));
+                              }}>
+                              {t('settings.providers.connection.editContextWindow')}
+                            </Button>
+                          )}
+                          <Button type="button" variant="secondary" size="sm" className="shrink-0"
+                            data-settings-search-action="Remove this model from the current provider draft"
+                            aria-label={`${t('settings.providers.connection.removeModel')} ${model.id}`}
+                            onClick={() => patch(activeTab, value => ({ ...value, models: value.models.filter(row => row.id !== model.id) }))}>
+                            {t('settings.providers.connection.removeModel')}
+                          </Button>
+                        </div>
+                      </div>
+                      {needsContextWindow && (
+                        <span className="text-12 text-[var(--warning-fg)]">
+                          {t('settings.providers.connection.manualContextWindowUnverified')}
+                        </span>
+                      )}
+                      {!isNonChat && hasPositiveContextWindow(model.contextWindow) && (
+                        <span className="text-12 text-[var(--text-secondary)]">
+                          {t('settings.providers.connection.manualContextWindowValue', {
+                            tokens: model.contextWindow.toLocaleString(i18n.language),
+                          })}
+                        </span>
+                      )}
                     </div>
-                  ))}
+                    );
+                  })}
                   <FormField id={fieldId(`${activeTab}:manualModel`)} label={t(simpleAdding ? 'settings.providers.connection.manualId' : 'settings.providers.connection.manualModel')} error={errorFor(`${activeTab}:manualModel`)}>
                         {(control) => (
                           <SettingsTextInput {...control} surface="ivory" value={manualModel}
@@ -2791,19 +2882,90 @@ export function ProviderConnectionDialog({
                         ]} />
                     )}
                   </FormField>
-                  <Button variant="secondary" disabled={!manualModel.trim()} onClick={() => {
-                    const ids = [...new Set(manualModel.split(/[,\n]/).map((id) => id.trim()).filter(Boolean))];
+                  {showManualContextWindow && (
+                    <>
+                      {manualMissingTrustedWindow && (
+                        <p role="status" className="text-12 leading-snug text-[var(--warning-fg)]">
+                          {t('settings.providers.connection.manualContextWindowUnverifiedHint')}
+                        </p>
+                      )}
+                      <FormField
+                        id={fieldId(`${activeTab}:manualContextWindow`)}
+                        label={t('settings.providers.connection.manualContextWindow')}
+                        hint={t('settings.providers.connection.manualContextWindowHint')}
+                        error={errorFor(`${activeTab}:manualContextWindow`)}
+                      >
+                        {(control) => (
+                          <SettingsTextInput
+                            {...control}
+                            data-settings-search-action="Enter the context limit for the manual model in the current provider draft"
+                            surface="ivory"
+                            inputMode="text"
+                            maxLength={32}
+                            value={manualContextWindow}
+                            onChange={(value) => {
+                              setManualContextWindow(value);
+                              if (fieldError?.id === fieldId(`${activeTab}:manualContextWindow`)) {
+                                setFieldError(null);
+                              }
+                            }}
+                          />
+                        )}
+                      </FormField>
+                    </>
+                  )}
+                  <Button variant="secondary"
+                    data-settings-search-action="Apply the manual model fields to the current provider draft"
+                    disabled={!manualModel.trim()} onClick={() => {
+                    const trimmedContextWindow = manualContextWindow.trim();
+                    let parsedContextWindow: number | undefined;
+                    if (showManualContextWindow && trimmedContextWindow !== '') {
+                      const parsed = parseContextTokenInput(trimmedContextWindow);
+                      if (
+                        parsed === null ||
+                        parsed < MIN_CONTEXT_WINDOW_BUDGET ||
+                        parsed > MAX_CONTEXT_WINDOW_BUDGET
+                      ) {
+                        reportFieldError(
+                          `${activeTab}:manualContextWindow`,
+                          t('settings.providers.models.advanced.contextInvalid', {
+                            min: MIN_CONTEXT_WINDOW_BUDGET.toLocaleString(i18n.language),
+                            max: MAX_CONTEXT_WINDOW_BUDGET.toLocaleString(i18n.language),
+                          }),
+                        );
+                        return;
+                      }
+                      parsedContextWindow = parsed;
+                    }
                     patch(activeTab, (runtime) => ({ ...runtime, models: [
                       ...runtime.models.filter((model) => model.id.trim()).map(model =>
-                        ids.includes(model.id) ? { ...model, mode: manualModelMode === 'inherit' ? undefined : manualModelMode } : model),
-                      ...ids.filter((id) => !runtime.models.some((model) => model.id === id))
-                        .map((id) => ({ id, name: id, ...(manualModelMode === 'inherit' ? {} : { mode: manualModelMode }) })),
+                        manualModelIds.includes(model.id)
+                          ? {
+                              ...model,
+                              mode: manualModelMode === 'inherit' ? undefined : manualModelMode,
+                              ...(parsedContextWindow !== undefined && contextModelIds.has(model.id)
+                                ? { contextWindow: parsedContextWindow }
+                                : {}),
+                            }
+                          : model),
+                      ...manualModelIds.filter((id) => !runtime.models.some((model) => model.id === id))
+                        .map((id) => ({
+                          id,
+                          name: id,
+                          ...(manualModelMode === 'inherit' ? {} : { mode: manualModelMode }),
+                          ...(parsedContextWindow !== undefined && contextModelIds.has(id)
+                            ? { contextWindow: parsedContextWindow }
+                            : {}),
+                        })),
                     ] }));
                     setManualModel('');
                     setManualModelMode('inherit');
+                    setManualContextWindow('');
                     setFieldError(null);
                   }}>{t('settings.providers.custom.fields.addModel')}</Button>
-                  </div>}
+                  </div>
+                    );
+                  })()}
                 </div>
 
             <button
@@ -3253,7 +3415,7 @@ export function ProviderConnectionDialog({
                       ? t('settings.providers.custom.test.inconclusive')
                       : test[activeTab].decision === 'next'
                         ? t('settings.providers.custom.test.exhausted')
-                        : t(`providerError.${test[activeTab].code ?? 'UNKNOWN'}`)}
+                        : t(test[activeTab].failureMessageKey ?? `providerError.${test[activeTab].code ?? 'UNKNOWN'}`)}
                     {test[activeTab].modelId && (
                       <span className="block break-all text-[var(--text-secondary)]">
                         {t('settings.providers.custom.test.model', { model: test[activeTab].modelId })}

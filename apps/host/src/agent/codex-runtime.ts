@@ -46,7 +46,7 @@ export function createHostSubscriptionFastPolicies(availabilityPolicy: ReturnTyp
   const groups = createProviderGroupStore(availabilityPolicy);
   const bindings = createProviderGroupBindings(groups);
   const policies = createSubscriptionFastPolicies({ ...groups, ...bindings });
-  return { policies, requestPolicy: createSubscriptionFastRequestPolicy(policies) };
+  return { groupStorage: { groups, bindings }, policies, requestPolicy: createSubscriptionFastRequestPolicy(policies) };
 }
 
 const log = createLogger('host-codex-runtime');
@@ -185,7 +185,7 @@ export function createHostCodexRuntime(options: {
   const current = () => !closed && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
   const check = () => { if (!current()) throw new Error('CODEX_RUNTIME_OWNER_CHANGED'); };
   const publish = (channel: string, payload: unknown) => { if (current()) options.publish(channel, payload); };
-  const { policies, requestPolicy } = createHostSubscriptionFastPolicies(options.availabilityPolicy);
+  const { groupStorage, policies, requestPolicy } = createHostSubscriptionFastPolicies(options.availabilityPolicy);
   const xai = createXaiAuthInvalidationHost(options.config.grok);
   const usage = createXaiRateLimitPublisher(publish);
   xai.setXaiAuthInvalidatedHandler(id => {
@@ -333,7 +333,7 @@ export function createHostCodexRuntime(options: {
         });
     },
     getCodexSubagentIdentity: ({ childThreadId }) => proxy.getObservedCodexSubagentIdentity(childThreadId),
-    getCodexBudgetRequestId: proxy.getCodexBudgetRequestId,
+    getCodexBudgetResponse: proxy.getCodexBudgetResponse,
     hasCodexUpstreamServerError: proxy.hasCodexUpstreamServerError,
     getRejectedCodexDownshiftModel: proxy.getRejectedCodexDownshiftModel,
     getObservedCodexUpstreamCapacity: proxy.getObservedCodexUpstreamCapacity,
@@ -348,7 +348,7 @@ export function createHostCodexRuntime(options: {
       locateCodexChild: threadStorage.locateCodexChild,
       classifyCodexHistoryOversized: threadStorage.classifyCodexHistoryOversized,
     },
-    isCurrent: current, fastPolicies: policies, fastRequestPolicy: requestPolicy, closeSession: proxy.unregister,
+    isCurrent: current, groupStorage, fastPolicies: policies, fastRequestPolicy: requestPolicy, closeSession: proxy.unregister,
     ...engineLogins(), authBoundary, systemAuthPath, systemLogin,
     inboundToken: () => inbound.token(),
     setLocalHostRetirement(handler: (reason: string, preserveSubscriptionAccounts?: boolean) => Promise<void>) { retireLocalHosts = handler; },

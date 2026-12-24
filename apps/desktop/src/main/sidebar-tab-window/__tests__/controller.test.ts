@@ -1,3 +1,4 @@
+import type { SidebarTabWindowAssignmentPayload } from '../../../shared/sidebarTabWindow.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow, WebContents } from 'electron';
 
@@ -245,6 +246,37 @@ describe('SidebarTabWindowsController', () => {
     expect(win.show).not.toHaveBeenCalled();
   });
 
+  it('updates a hidden preview host without showing it and rejects stale tab ownership', () => {
+    const h = makeHarness();
+    h.controller.open(request('tab-a'));
+    const win = h.created[0];
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.markPresentationReady(h.wc(win));
+    win.emitWindowEvent('hide');
+    win.show.mockClear();
+    win.focus.mockClear();
+
+    const preview = {
+      sessionId: 's1', url: 'http://localhost:8792/wall',
+      pluginPreview: {
+        instanceId: '_root__taptap-play', slot: 'studio', reload: true as const,
+        ownerStamp: { dataOwnerId: 'user-a', ownerGeneration: 1 },
+      },
+    };
+    const update = (sessionId: string) => h.controller.focus('tab-a', {
+      userInitiated: false, statePatch: { pluginPreviewNavigation: { ...preview, sessionId } },
+    });
+    expect(update('s2')).toBe(false);
+    expect(update('s1')).toBe(true);
+    expect(h.sends.at(-1)).toMatchObject({
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: { revealTabId: 'tab-a', revealStatePatch: { pluginPreviewNavigation: preview } },
+    });
+    expect(h.controller.getState()['tab-a']?.open).toBe(false);
+    expect(win.show).not.toHaveBeenCalled();
+    expect(win.focus).not.toHaveBeenCalled();
+  });
+
   it('tracks topicKey across open/adoptTab, delivers focus statePatch, and revives a hidden popped-out window', () => {
     const h = makeHarness();
     h.controller.open({
@@ -316,6 +348,109 @@ describe('SidebarTabWindowsController', () => {
         revealStatePatch: { focusMessageId: 'reply-3', focusNonce: 99 },
       },
     });
+  });
+
+  it('delivers each hosted preview update after renderer readiness and preserves the pending focus', () => {
+    const h = makeHarness();
+    h.controller.open(request('tab-a'));
+    const win = h.created[0];
+    const targetWindowId = h.controller.getState()['tab-a'].windowId;
+    for (const tabId of ['tab-b', 'tab-removed']) {
+      h.controller.open({ ...request(tabId), targetWindowId });
+    }
+    const navigate = (tabId: string, url: string) => h.controller.focus(tabId, {
+      userInitiated: false,
+      statePatch: { pluginPreviewNavigation: {
+        sessionId: 's1', url,
+        pluginPreview: {
+          instanceId: '_root__taptap-play', slot: 'studio',
+          ownerStamp: { dataOwnerId: 'user-a', ownerGeneration: 1 },
+        },
+      } },
+    });
+    expect(navigate('tab-a', 'http://localhost/old')).toBe(true);
+    h.controller.focus('tab-b', { statePatch: { focusMessageId: 'focus' } });
+    expect(navigate('tab-b', 'http://localhost/b')).toBe(true);
+    expect(navigate('tab-a', 'http://localhost/a')).toBe(true);
+    expect(navigate('tab-removed', 'http://localhost/removed')).toBe(true);
+    h.controller.closeForTab('tab-removed');
+
+    expect(h.controller.getAssignment(h.wc(win))?.revealTabId).toBeUndefined();
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.markRendererReady(h.wc(win));
+    const assignments = h.sends.filter(({ channel }) => channel === SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL);
+    expect(assignments).toMatchObject([
+      { payload: { revealTabId: 'tab-b', revealStatePatch: { pluginPreviewNavigation: { url: 'http://localhost/b' } } } },
+      { payload: { revealTabId: 'tab-a', revealStatePatch: { pluginPreviewNavigation: { url: 'http://localhost/a' } } } },
+      { payload: { revealTabId: 'tab-b', revealStatePatch: { focusMessageId: 'focus' } } },
+    ]);
+  });
+
+  it.each([false, true])('keeps a preview tab bound to one slot when rendererReady=%s', (ready) => {
+    const h = makeHarness();
+    h.controller.open(request('tab-legacy'));
+    const win = h.created[0];
+    if (ready) h.controller.markRendererReady(h.wc(win));
+    const send = (slot: string, url: string) => h.controller.focus('tab-legacy', {
+      userInitiated: false, statePatch: { pluginPreviewNavigation: {
+        sessionId: 's1', url,
+        pluginPreview: {
+          instanceId: '_root__taptap-play', slot,
+          ownerStamp: { dataOwnerId: 'user-a', ownerGeneration: 1 },
+        },
+      } },
+    });
+    expect(send('alpha', 'http://localhost/first')).toBe(true);
+    expect(h.broadcasts.at(-1)?.['tab-legacy']?.previewSlot).toEqual({
+      instanceId: '_root__taptap-play', slot: 'alpha',
+      ownerStamp: { dataOwnerId: 'user-a', ownerGeneration: 1 },
+    });
+    const published = h.broadcasts.length;
+    expect(send('beta', 'http://localhost/other')).toBe('preview-slot-conflict');
+    expect(send('alpha', 'http://localhost/latest')).toBe(true);
+    expect(h.broadcasts).toHaveLength(published);
+    if (!ready) h.controller.markRendererReady(h.wc(win));
+    const previews = h.sends.filter(({ payload }) =>
+      (payload as SidebarTabWindowAssignmentPayload | undefined)?.revealStatePatch?.pluginPreviewNavigation,
+    );
+    expect(previews).toHaveLength(ready ? 2 : 1);
+    expect(previews.at(-1)).toMatchObject({
+      payload: { revealStatePatch: { pluginPreviewNavigation: { url: 'http://localhost/latest' } } },
+    });
+  });
+
+  it.each([false, true])('holds only the latest preview while a tab returns, canceled=%s', (cancel) => {
+    const h = makeHarness();
+    h.controller.open(request('preview'));
+    const win = h.created[0];
+    const windowId = h.controller.getState().preview.windowId;
+    h.controller.open({ ...request('sibling'), targetWindowId: windowId });
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.setReturning('preview', true);
+    const send = (url: string) => h.controller.focus('preview', { statePatch: { pluginPreviewNavigation: {
+      url, sessionId: 's1',
+      pluginPreview: { instanceId: 'play', slot: 'studio', ownerStamp: { dataOwnerId: 'user', ownerGeneration: 1 } },
+    } } });
+    expect(send('http://localhost/first')).toBe(true);
+    expect(send('http://localhost/latest')).toBe(true);
+    const pushedPreviews = () => h.sends.filter(({ payload }) =>
+      (payload as SidebarTabWindowAssignmentPayload | undefined)?.revealStatePatch?.pluginPreviewNavigation);
+    expect(pushedPreviews()).toHaveLength(0);
+
+    if (cancel) {
+      h.controller.setReturning('preview', false);
+      expect(pushedPreviews()).toHaveLength(1);
+      expect(pushedPreviews()[0].payload).toMatchObject({
+        revealStatePatch: { pluginPreviewNavigation: { url: 'http://localhost/latest' } },
+      });
+    } else {
+      h.controller.mergeBack(h.wc(win), 'preview', null);
+      expect(h.returned).toMatchObject([{
+        tabId: 'preview', reason: 'merge', preview: { url: 'http://localhost/latest', sessionId: 's1' },
+      }]);
+      expect(h.controller.getState()).toHaveProperty('sibling');
+      expect(pushedPreviews()).toHaveLength(0);
+    }
   });
 
   it('returns the tab to the sidebar with its snapshot on merge-back and tears down gracefully before closing', () => {
@@ -472,6 +607,34 @@ describe('SidebarTabWindowsController', () => {
     });
   });
 
+  it.each([
+    { before: false, moved: true, after: true },
+    { before: true, moved: false, after: true },
+    { before: false, moved: false, after: false },
+  ])('keeps a hosted Subagents tab reachable when a move-in reports $moved after $before', ({ before, moved, after }) => {
+    const h = makeHarness();
+    const withSubagents = (tabId: string, subagentsAvailable: boolean) => ({
+      ...request(tabId),
+      context: { ...request(tabId).context, subagentsAvailable },
+    });
+    h.controller.open(withSubagents('files', before));
+    const win = h.created[0];
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.markPresentationReady(h.wc(win));
+
+    h.controller.open({ ...withSubagents('subagents', moved), targetWindowId: 'w1' });
+    const statePatch = { selectedRunId: 'child', selectedProvider: 'acp' };
+    h.controller.focus('subagents', { statePatch });
+
+    expect(h.created).toHaveLength(1);
+    expect(h.sends.filter((s) => s.channel === SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL).at(-1)?.payload).toMatchObject({
+      sessionId: 's1',
+      context: { workdir: '/repo', subagentsAvailable: after },
+      revealTabId: 'subagents',
+      revealStatePatch: statePatch,
+    });
+  });
+
   it('drops returned snapshots that are not bound to the tab and its assigned session', () => {
     const h = makeHarness();
     h.controller.open(request('tab-a'));
@@ -613,6 +776,43 @@ describe('SidebarTabWindowsController', () => {
     expect(h.sends.filter((s) => s.channel === SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL)).toHaveLength(
       1,
     );
+  });
+
+  it.each(['crash', 'timeout', 'closed', 'reload'] as const)('preserves only the latest buffered preview across %s', (event) => {
+    const h = makeHarness();
+    const tabId = 'preview';
+    h.controller.open(request(tabId));
+    const win = h.created[0];
+    if (event === 'reload') {
+      h.controller.markRendererReady(h.wc(win));
+      h.controller.setReturning(tabId, true);
+    }
+    const preview = {
+      sessionId: 's1', url: 'http://localhost/latest',
+      pluginPreview: { instanceId: 'play', slot: 'studio', ownerStamp: { dataOwnerId: 'user', ownerGeneration: 1 } },
+    };
+    for (const url of ['http://localhost/first', preview.url]) {
+      expect(h.controller.focus(tabId, {
+        statePatch: { pluginPreviewNavigation: { ...preview, url } },
+      })).toBe(true);
+    }
+    if (event === 'reload') {
+      win.emitWebContentsEvent('did-start-navigation', {}, 'file:///app', false, true);
+      h.controller.markRendererReady(h.wc(win));
+      expect(h.sends.at(-1)?.payload).toMatchObject({
+        revealTabId: tabId, revealStatePatch: { pluginPreviewNavigation: preview },
+      });
+      const next = { ...preview, url: 'http://localhost/next' };
+      h.controller.focus(tabId, { statePatch: { pluginPreviewNavigation: next } });
+      expect(h.sends.at(-1)?.payload).toMatchObject({ revealStatePatch: { pluginPreviewNavigation: next } });
+      expect(h.returned).toEqual([]);
+      return;
+    }
+    if (event === 'crash') win.emitWebContentsEvent('render-process-gone', {}, { reason: 'crashed' });
+    if (event === 'timeout') vi.advanceTimersByTime(5_000);
+    if (event === 'closed') win.destroy();
+    expect(h.returned).toEqual([{ sessionId: 's1', tabId, snapshot: null, reason: 'crash', preview }]);
+    expect(h.controller.isTabPoppedOut(tabId)).toBe(false);
   });
 
   it('replaces a crashed spare at most once', () => {

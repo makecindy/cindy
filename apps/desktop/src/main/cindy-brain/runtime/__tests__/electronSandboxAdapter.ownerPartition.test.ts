@@ -15,7 +15,7 @@ const harness = vi.hoisted(() => {
     fetch: ReturnType<typeof vi.fn>;
   };
   const sessions = new Map<string, RegisteredSession>();
-  const contents = new Map<number, { session: object; isDestroyed(): boolean; executeJavaScript: ReturnType<typeof vi.fn> }>();
+  const contents = new Map<number, { session: object; isDestroyed(): boolean; send: ReturnType<typeof vi.fn>; executeJavaScript: ReturnType<typeof vi.fn> }>();
   return {
     activeOwner: {
       mode: 'cloud' as 'signed-out' | 'local' | 'cloud',
@@ -58,7 +58,7 @@ const harness = vi.hoisted(() => {
       harness.browserWindowOptions.push(options);
       const preferences = options.webPreferences as { partition: string };
       const contents = { id: nextWebContentsId++, session: harness.fromPartition(preferences.partition)!,
-        on: vi.fn(), isDestroyed: vi.fn(() => false), forcefullyCrashRenderer: vi.fn(),
+        on: vi.fn(), send: vi.fn(), isDestroyed: vi.fn(() => false), forcefullyCrashRenderer: vi.fn(),
         executeJavaScript: vi.fn(async () => []) };
       harness.contents.set(contents.id, contents);
       return {
@@ -118,8 +118,11 @@ import { handleGhostConnectionsRequest } from '../ghostConnectionsEndpoint.js';
 import { handleGhostOauthRequest } from '../ghostOauthEndpoint.js';
 import { handleGhostSecretsRequest } from '../ghostSecretsEndpoint.js';
 import { ownerScopedGhostPartitionForInstalledGhost } from '../../ghostWebviewPartition.js';
+import { setHostClientMode } from '../../../host-client-mode.js';
+import { EMBEDDED_PLUGIN_RUNTIME_OWNED_BY_HOST_REASON } from '../../pluginPipeOwnershipCore.js';
 import {
   electronSandboxAdapter,
+  sendToCurrentGhostLogic,
   ghostIdForLogicWebContents,
   invokeGhostMobileRelay,
   fetchGhostMobilePage,
@@ -180,6 +183,21 @@ beforeEach(() => {
 });
 
 describe('electronSandboxAdapter owner partition', () => {
+  it('delivers binding invalidation only to the current owner and install instance', () => {
+    const installed = ghost('paired-plugin');
+    electronSandboxAdapter.create(installed);
+    harness.activeOwner.generation++;
+    const notice = { type: 'im-bindings-changed' };
+    expect(sendToCurrentGhostLogic(installed, notice)).toBe(false);
+    electronSandboxAdapter.create(ghost('neighbor'));
+    electronSandboxAdapter.create(installed);
+    expect(sendToCurrentGhostLogic(installed, notice)).toBe(true);
+    const [old, neighbor, current] = harness.contents.values();
+    expect(old.send).not.toHaveBeenCalled();
+    expect(neighbor.send).not.toHaveBeenCalled();
+    expect(current.send).toHaveBeenCalledExactlyOnceWith('ghost-pipe:message', notice);
+  });
+
   it.each([undefined, null, 'acme'])('uses the running receipt partition for mobile relay and fetch (%s)', async (namespace) => {
     const installed = { ...ghost('mobile-' + (namespace ?? 'root')),
       ...(namespace === undefined ? {} : { namespace }),
@@ -772,10 +790,17 @@ describe('electronSandboxAdapter owner partition', () => {
     ).toThrow('ghost protocol partition already belongs to a different data owner');
   });
 
-  it('逻辑沙箱也使用当前 owner 的同一非持久 partition', () => {
+  it('逻辑沙箱使用当前 owner 的非持久 partition 和保留初始绘制的最小隐藏窗口', () => {
     harness.activeOwner = { mode: 'local', dataOwnerId: 'local-owner', generation: 4 };
     const handle = electronSandboxAdapter.create(ghost('panel-owner'));
 
+    expect(harness.browserWindowOptions[0]).toMatchObject({
+      show: false,
+      frame: false,
+      width: 1,
+      height: 1,
+    });
+    expect(harness.browserWindowOptions[0]?.paintWhenInitiallyHidden).not.toBe(false);
     expect(harness.browserWindowOptions[0]?.webPreferences).toMatchObject({
       partition: approvedPartition('cindy-ghost-owner:local:opaque-local-owner:panel-owner', 4),
     });
@@ -805,6 +830,24 @@ describe('electronSandboxAdapter owner partition', () => {
     expect(() => handle.destroy()).not.toThrow();
     expect(win.destroy).not.toHaveBeenCalled();
     expect(ghostIdForLogicWebContents(logicId)).toBeNull();
+  });
+
+  it('附着模式下拒绝新建 Electron 逻辑沙箱且屏蔽 logicWebContents 验身映射', () => {
+    const existing = electronSandboxAdapter.create(ghost('before-attach'));
+    const existingWin = harness.BrowserWindow.mock.results[0]!.value as { webContents: { id: number } };
+    const existingId = existingWin.webContents.id;
+    expect(ghostIdForLogicWebContents(existingId)).not.toBeNull();
+    setHostClientMode(true);
+    try {
+      expect(ghostIdForLogicWebContents(existingId)).toBeNull();
+      expect(() => electronSandboxAdapter.create(ghost('during-attach'))).toThrow(
+        EMBEDDED_PLUGIN_RUNTIME_OWNED_BY_HOST_REASON,
+      );
+      expect(harness.BrowserWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      setHostClientMode(false);
+      existing.destroy();
+    }
   });
 });
 

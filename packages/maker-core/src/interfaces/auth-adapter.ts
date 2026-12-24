@@ -13,6 +13,15 @@ export interface AuthAdapterOptions {
   credentialMode?: AgentCredentialMode;
   providerId?: string | null;
   model?: string;
+  retrySharedLink?: boolean;
+}
+
+export interface CodexAccountReadRetryIdentity {
+  owner: string;
+  providerId: string;
+  accountId: string;
+  nativeKey: string;
+  accountKey: string;
 }
 
 export interface NativeSubscriptionAccount {

@@ -1,4 +1,5 @@
 import type { DesktopCcPrefs } from '../../shared/imTaskDefaultsCore.js';
+import { ghostInstallApprovalToken } from '../../shared/ghost.js';
 import * as bots from './host';
 import { createBotImTransport, removeWechatCompanionBinding, DINGTALK_CONFIG, WECOM_CONFIG } from './shared/botImTransportFactoryCore.js';
 import { configureCloudWechatManagement } from '../host-settings/managementBots.js';
@@ -16,6 +17,10 @@ import {
   sessionRuntimeControlOwnerEpochMatches,
 } from '../maker-ipc/sessionRuntimeControl.js';
 import { sessions } from '../localDb/schema';
+import { getGhostManager, isGhostAvailableForActiveSession } from '../cindy-brain/index.js';
+import { hasPluginTargetApproval } from '../cindy-brain/taskCapability.js';
+import { sendToCurrentGhostLogic } from '../cindy-brain/runtime/electronSandboxAdapter.js';
+import { clearPluginImPairingCandidates } from './shared/pluginImPairingCandidates.js';
 import { regionalClientGate, quiesceRegionalSessions, type RegionalClientPorts } from './regionalClientHandoff.js';
 import {
   im,
@@ -49,6 +54,7 @@ import { resetTelegramGroupContextCursors } from './telegram/groupWindow';
 import { resetChannelGroupContextCursors } from './shared/channelGroupWindow';
 import { getImOrchestrator, listImOrchestrators } from './shared/orchestrator';
 import {
+  broadcastBotImConnectionsChanged,
   configureBotImConnectionRuntime,
   readBotProfileStatus,
   registerBotImConnectionIpc as registerBotImConnectionRuntimeIpc,
@@ -57,11 +63,25 @@ import {
   stopBotImConnections,
 } from './shared/botImConnectionRuntime';
 import {
+  bindPluginImConnection,
+  configurePluginImLanes,
+  isActivePluginImConnection,
+  listPluginImSettingsLanes,
+  managePluginImSettingsLane,
+  pluginImConnectionViews,
+  pluginImPairingCandidateViews,
+  unbindPluginImConnection,
+  unbindPluginImConnectionsForBot,
+} from './shared/pluginImLaneRuntime.js';
+import {
   configureBotImPersonalAdoption,
   registerBotImPersonalAdoptionIpc,
 } from './shared/botImPersonalAdoption';
 import { registerBotImFeishuRegistrationIpc } from './shared/botImFeishuRegistrationIpc';
-import { registerBotImWecomRegistrationIpc } from './shared/botImWecomRegistrationIpc';
+import {
+  cancelLocalWecomTeammateRegistration,
+  registerBotImWecomRegistrationIpc,
+} from './shared/botImWecomRegistrationIpc';
 import { readTelegramBehavior } from './telegram/behaviorStore';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { assertOwnerScopeSettledForWrite, ownerScopedImSecrets } from './ownerScopedStorage';
@@ -202,7 +222,34 @@ export function startImOrchestrators(): void {
     authorize: signal => regionalClientGate.run('wechat', () => connectionLifecycle.runWhileStarted(() => wechatIm.authorize(signal))),
     unbind: () => regionalClientGate.run('wechat', () => connectionLifecycle.runWhileStarted(() => wechatIm.unbind())),
   });
+  configurePluginImLanes({
+    readPlugin: (id) => {
+      const installed = getGhostManager().findInstalledInstance(id);
+      if (!installed) return undefined;
+      return {
+        name: installed.manifest.imEntranceMetadata?.name ?? installed.manifest.name,
+        approval: ghostInstallApprovalToken(installed.approval),
+        enabled: installed.manifest.imEntrance === true && hasPluginTargetApproval(installed)
+          && isGhostAvailableForActiveSession(id),
+      };
+    },
+    changed: broadcastBotImConnectionsChanged,
+    send: (id, message) => {
+      const installed = getGhostManager().findInstalledInstance(id);
+      if (installed && hasPluginTargetApproval(installed)) sendToCurrentGhostLogic(installed, message);
+    },
+  });
   configureBotImConnectionRuntime({
+    pluginConnections: {
+      list: pluginImConnectionViews,
+      pairingCandidates: pluginImPairingCandidateViews,
+      bind: bindPluginImConnection,
+      has: isActivePluginImConnection,
+      unbind: unbindPluginImConnection,
+      unbindForBot: unbindPluginImConnectionsForBot,
+      lanes: listPluginImSettingsLanes,
+      manageLane: managePluginImSettingsLane,
+    },
     removeWechatCompanionBinding: (update, isCurrent) => {
       const generation = captureImAccountGeneration();
       if (generation === null) return Promise.reject(new Error('ACCOUNT_CHANGED'));
@@ -539,12 +586,18 @@ async function initializeImConnection(): Promise<void> {
   await Promise.all([localIm()?.init(), regionalClientGate.startLocal(), startLocalTeammates()]);
 }
 
+export async function startRegionalLocal(): Promise<void> {
+  if (regionalClientGate.phase() !== 'local' || !connectionLifecycle.isStarted()) return;
+  await Promise.all([regionalClientGate.startLocal(), startLocalTeammates()]);
+}
+
 function startLocalTeammates() {
+  if (regionalClientGate.isAttachedArmed() && regionalClientGate.phase() !== 'local') return;
   if (!regionalClientGate.enabled() || regionalClientGate.phase() === 'local') return startBotImConnections();
 }
 
 function localIm() {
-  if (regionalClientGate.enabled()) return isHostClientMode() ? null : nonRegionalIm;
+  if (regionalClientGate.enabled() || regionalClientGate.isAttachedArmed()) return isHostClientMode() ? null : nonRegionalIm;
   return isHostClientMode() ? clientModeIm : im;
 }
 
@@ -552,7 +605,7 @@ export function enableRegionalClientHandoff(
   ports: Pick<RegionalClientPorts, 'identity' | 'lifetime' | 'control' | 'proxy'>,
 ): void {
   const secret = (name: string) => () => ownerScopedImSecrets.read(name)?.trim() || null;
-  regionalClientGate.enable({
+  const fullPorts: RegionalClientPorts = {
     ...ports,
     teammates: { ...regionalTeammates, start: startBotImConnections },
     personal: [
@@ -564,9 +617,12 @@ export function enableRegionalClientHandoff(
     serialize: operation => connectionLifecycle.exclusive(operation),
     quiesce: async () => {
       wechatIm.cancelAuthorization();
+      cancelLocalWecomTeammateRegistration();
       await quiesceRegionalSessions(listImOrchestrators());
     },
-  });
+  };
+  if (regionalClientGate.enabled()) regionalClientGate.rebind(fullPorts);
+  else regionalClientGate.enable(fullPorts);
 }
 
 async function reconcileOwnerScopedImWorkingDirs(): Promise<void> {
@@ -705,7 +761,12 @@ const connectionLifecycle = createSerializedConnectionLifecycle({
       try {
         await stopBotImConnections(requireClosed);
       } finally {
-        await Promise.all([localIm()?.dispose(requireClosed), regionalClientGate.closeLocal()]);
+        await Promise.all([
+          localIm()?.dispose(requireClosed),
+          regionalClientGate.phase() === 'local'
+            ? regionalClientGate.retireLocal()
+            : regionalClientGate.closeLocal(),
+        ]);
       }
       transportsClosed = true;
     } finally {
@@ -784,6 +845,7 @@ export async function stopImConnection(reason: string): Promise<void> {
   desktopWechatLifetime.abort();
   if (reason === 'profile-handover') retiringProfile = true;
   const drain = retiringProfile ? beginBotImRetirement() : undefined;
+  clearPluginImPairingCandidates();
   log.info(`stopImConnection: reason=${reason}`);
   const closingGeneration = captureImAccountGeneration();
   deactivateImAccountBoundary();

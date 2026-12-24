@@ -20,6 +20,8 @@ import { activeDataOwnerId, isOwnerBoundaryPending, ownerGeneration } from '../o
 import { createTaskRuntimePlugins } from './runtimePlugins.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
+import { stagedSelectionProfile } from './sessionRuntimeHarnessSelection.js';
+import type { PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 
 type PluginHost = ReturnType<typeof createRuntimePluginHost>;
 type ReadProfiles = ReturnType<typeof createReadSessionRuntimeProfiles>;
@@ -34,8 +36,7 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
     agentKind === 'acp'
       ? ''
       : ghostTaskSystemPrompt(sessionId, agentKind === 'claude-code' ? 'cc' : agentKind, !(agentKind === 'pi' && agentDeviceId));
-  const createSessionWithRuntimePlugins = (o: CreateOpts, signal?: AbortSignal, assertStartCurrent?: () => void) => {
-    const observer = assertStartCurrent ? { assertStartCurrent } : undefined;
+  const createSessionWithRuntimePlugins = (o: CreateOpts, signal?: AbortSignal, observer?: Parameters<Maker['createSession']>[2]) => {
     if (o.id && maker.getSession(o.id)) return maker.createSession(o, signal, observer);
     const taskPrompt = o.id ? readTaskPrompt(o.id, o.agentKind, o.agentDeviceId) : '';
     if (!taskPrompt) return maker.createSession(o, signal, observer);
@@ -73,6 +74,7 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
 export function createPrepareTaskRuntimePluginTurn({
   maker, runtimePluginControl, readSessionRuntimeProfiles, isPluginModelRouteAvailableNow, applyRoute, log,
   readClaudeApiKey, hasClaudeNativeLogin = defaultHasClaudeNativeLogin, managedAcpRequestSupported,
+  readPendingSelection,
 }: {
   maker: Pick<Maker, 'getSession'>;
   runtimePluginControl: ReturnType<typeof createRuntimePluginControl>;
@@ -83,7 +85,13 @@ export function createPrepareTaskRuntimePluginTurn({
   readClaudeApiKey?(): string | null;
   hasClaudeNativeLogin?(): boolean;
   managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
+  readPendingSelection(sessionId: string): PendingAgentSwitchIntent | undefined;
 }): NonNullable<MakerSendTransactionDeps['prepareRuntimeTurn']> {
+  const readActiveProfile = async (sessionId: string) => {
+    const profiles = await readSessionRuntimeProfiles(sessionId);
+    if (profiles) return profiles.pendingMutation?.profile ?? profiles.effective;
+    return stagedSelectionProfile(readPendingSelection(sessionId), null);
+  };
   const taskRuntimePlugins = createTaskRuntimePlugins({
     control: runtimePluginControl, readSettings: readRuntimePluginSettings,
     hasCompanionPayloadPlugins,
@@ -92,8 +100,7 @@ export function createPrepareTaskRuntimePluginTurn({
     requestSupported: async (sessionId, selected) => {
       if (maker.getSession(sessionId)?.remoteHostId) return false;
       if (selected.agentKind !== 'cc') return true;
-      const profiles = await readSessionRuntimeProfiles(sessionId);
-      const active = profiles?.pendingMutation?.profile ?? profiles?.effective;
+      const active = await readActiveProfile(sessionId);
       if (active && !active.providerId) {
         const implicitMode = resolveAgentCredentialMode({
           agentKind: 'claude-code',
@@ -108,9 +115,8 @@ export function createPrepareTaskRuntimePluginTurn({
       return true;
     },
     readRoute: async sessionId => {
-      const profiles = await readSessionRuntimeProfiles(sessionId);
-      if (!profiles) return null;
-      const route = profiles.pendingMutation?.profile ?? profiles.effective;
+      const route = await readActiveProfile(sessionId);
+      if (!route || route.agentKind === 'acp') return null;
       return { agentKind: route.agentKind === 'claude-code' ? 'cc' : route.agentKind,
         model: route.model, providerId: route.providerId ?? 'xd',
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
