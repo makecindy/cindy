@@ -75,7 +75,8 @@
     "simulatorNoCamera": "El simulador no tiene cámara. Usa «Fotos y vídeos» para elegir contenido de la biblioteca.",
     "cameraPermission": "El acceso a la cámara está desactivado. Permite que {{appName}} use la cámara en la configuración del sistema.",
     "photoPermission": "El acceso a las fotos está desactivado. Permite que {{appName}} acceda a las fotos en la configuración del sistema.",
-    "noFileRead": "No se leyó ningún archivo cargable."
+    "noFileRead": "No se leyó ningún archivo cargable.",
+    "copyFailed": "No se pudo copiar el archivo adjunto. Vuelve a elegir el archivo e inténtalo de nuevo."
   },
   "voice": {
     "cancelled": "Entrada de voz cancelada.",

@@ -32,6 +32,10 @@ import {
   isWorkdirMissingProjectionError,
 } from '@cindy/maker-shared/agent-input-projection';
 import {
+  isRequestBodyTooLargeAfterRecovery,
+  isRequestBodyTooLargeErrorMessage,
+} from '@cindy/maker-shared/context-overflow-error';
+import {
   canOfferCodexHistoryRecovery,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   isAcpAccountVerificationRequiredError,
@@ -116,6 +120,7 @@ interface ErrorBannerProps {
   inputNotDispatched?: boolean;
   failedLocalCodexProviderId?: string;
   onContinueAfterError?: () => Promise<void>;
+  onCompactAndRecover?: () => Promise<void> | void;
   onCancel?: () => void;
   dismissOnEscape?: boolean;
   onSilentStopContinue?: () => void;
@@ -175,6 +180,7 @@ export function ErrorBanner({
   inputNotDispatched = false,
   failedLocalCodexProviderId,
   onContinueAfterError,
+  onCompactAndRecover,
   onCancel,
   dismissOnEscape = false,
   onSilentStopContinue,
@@ -284,18 +290,31 @@ export function ErrorBanner({
   });
   const isOversizedHistoryError =
     agentKind === 'codex' && errorReason === 'codex_history_oversized';
+  const isLocalCompanionPi =
+    sessionSource === 'bot' && agentKind === 'pi' && !isAnyRemoteSession && !agentDeviceId;
+  const isCompanionRequestTooLarge =
+    isLocalCompanionPi && isRequestBodyTooLargeErrorMessage(error);
+  const isCompanionRequestStillTooLarge =
+    isCompanionRequestTooLarge && isRequestBodyTooLargeAfterRecovery(error);
+  const showCompactAndRecover =
+    isCompanionRequestTooLarge && Boolean(onCompactAndRecover) && !isRecoverable;
   const isSshRemoteSession = Boolean(remoteHostId);
   const isAcpUsageLimit = errorReason === 'acp-usage-limit';
   const normalizedProviderId = providerId?.trim() || null;
   const explicitErrorSourceProviderId = errorSourceProviderId?.trim() || null;
   const authProviderId = explicitErrorSourceProviderId || normalizedProviderId;
   const geminiLimit = isProviderSafetyRefusal ? null : parseGeminiInputRateLimit(error);
+  const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isQuotaExhausted =
     !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
   const isGatewayQuotaExhausted =
     (errorSourceProviderId?.trim() || null) === 'xd' &&
     Boolean(onViewBalance) &&
-    isQuotaExhausted;
+    isQuotaExhausted &&
+    remoteErrorCode !== 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' &&
+    remoteErrorCode !== 'REMOTE_AGENT_GROUP_USAGE_LIMIT' &&
+    !isMemberBudgetPaused(error) &&
+    !isMemberTokenLimitPaused(error);
   const { providers: errorProviders, refetch: refreshErrorProviders } = useProviders();
   const selectedOpenAiAccount = errorProviders.find((provider) => provider.id === authProviderId);
   const independentOpenAiAccount = selectedOpenAiAccount?.auth.native === 'codex';
@@ -406,7 +425,6 @@ export function ErrorBanner({
   const reselectRequired = windowRefused || companionModelRequired || byokBindingRemoved || turnPolicyUnsupported;
   const reselectModel = reselectRequired || usageUnknown || acpModelNotOffered ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
-  const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)
@@ -481,6 +499,7 @@ export function ErrorBanner({
     isCodexThreadStale ||
     showInvalidEncryptedContentRecovery ||
     isOversizedHistoryError ||
+    isCompanionRequestTooLarge ||
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
     openAiReconnectRequired ||
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
@@ -553,6 +572,21 @@ export function ErrorBanner({
     }
   };
   const [copying, setCopying] = useState(false);
+  const compactRecoverInFlight = useRef(false);
+  const [recoveringCompact, setRecoveringCompact] = useState(false);
+  const handleCompactAndRecover = async () => {
+    if (!onCompactAndRecover || compactRecoverInFlight.current) return;
+    compactRecoverInFlight.current = true;
+    setRecoveringCompact(true);
+    try {
+      await onCompactAndRecover();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      compactRecoverInFlight.current = false;
+      setRecoveringCompact(false);
+    }
+  };
   const handleContinueInCopy = async () => {
     if (!onContinueInCopy || copying) return;
     setCopying(true);
@@ -620,6 +654,12 @@ export function ErrorBanner({
     hasSpecialGuidance = false;
   } else if (piCloudContextRecovery) {
     displayError = piCloudContextRecovery;
+  } else if (isCompanionRequestStillTooLarge) {
+    displayError = t('chat.errorBanner.requestStillTooLarge');
+    hasSpecialGuidance = false;
+  } else if (isCompanionRequestTooLarge) {
+    displayError = t('chat.errorBanner.companionRequestTooLarge');
+    hasSpecialGuidance = false;
   } else if (isProviderSafetyRefusal) {
     displayError = localizeSafetyRefusal(t, error, externalProviderName);
     explain = buildChatErrorExplain('providerSafetyRefusal', t, { providerName: externalProviderName });
@@ -880,6 +920,7 @@ export function ErrorBanner({
     isCodexSharedAuthLinkUnavailable ||
     showInvalidEncryptedContentRecovery ||
     isOversizedHistoryError ||
+    isCompanionRequestTooLarge ||
     isCodexRemoteAuthMissing ||
     isOpenAiConnectionExpired ||
     isCodexLocalOAuthAuthMissing ||
@@ -1255,6 +1296,20 @@ export function ErrorBanner({
             >
               <ArrowRightLeft size={12} className="shrink-0" />
               {t('chat.errorBanner.switchModelAndRetry')}
+            </Button>
+          )}
+          {showCompactAndRecover && (
+            <Button
+              size="sm"
+              compact
+              type="button"
+              disabled={forkStripEncryptedRunning || retrying || switchingRecoverySource}
+              loading={recoveringCompact}
+              onClick={() => void handleCompactAndRecover()}
+              title={t('chat.errorBanner.compactAndRecoverCompanionTitle')}
+            >
+              <RefreshCw size={12} />
+              {t('chat.errorBanner.compactAndRecoverCompanion')}
             </Button>
           )}
           {retryAction && (

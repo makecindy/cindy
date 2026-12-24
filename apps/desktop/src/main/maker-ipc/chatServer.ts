@@ -1725,6 +1725,7 @@ function createChatServer(
           for (const [roomId, cursor] of rooms) ws.send(JSON.stringify({ type: 'subscribe', scope: `conversation:${roomId}`, after: cursor }));
           syncReadyList();
           void flushOptimisticReads();
+          deps.onGroupConnectionReady?.(current);
         } else if (event.type === 'changes') {
           if (event.scope.startsWith('conversation:')) {
             const roomId = event.scope.slice(13);
@@ -1741,6 +1742,14 @@ function createChatServer(
             if (roomDissolved || roomArchived === true) stopFollowingInactiveRoom(roomId, roomDissolved);
             else if (roomArchived === false) inactiveSummaries.delete(roomId);
             if (rooms.has(roomId)) advanceRoom(roomId, event.cursor);
+            const createdMessages = ((event.changes ?? []) as Array<{ type?: unknown; data?: { message?: Partial<Message> } }>)
+              .filter(change => change?.type === 'message.created')
+              .map(change => {
+                const message = change.data?.message;
+                if (!message || !Array.isArray(message.content)) return null;
+                return { threadRootId: message.threadRootId ?? null, quotedMessageId: readBotGroupQuote(message.content)?.messageId ?? null };
+              });
+            if (createdMessages.length) deps.onGroupMessagesCreated?.(roomId, createdMessages, current);
             const hiddenRoom = personalList.hidden(roomId);
             if (!hiddenRoom) {
               for (const change of event.changes ?? []) {
