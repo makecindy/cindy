@@ -16,6 +16,7 @@ import { createScheduledModelScope, type ScheduledModelSelection } from '../sche
 import { withScheduledModelDispatch } from '../../remote-agent/controller/scheduledModelDispatch';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion';
 import { runProviderGroupBeforeSend } from '../imSessionBootstrap';
+import { prepareImFreshStart } from '../imFreshStartPreparation';
 
 let source = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.Latest, true);
@@ -129,6 +130,7 @@ function compile(expression: string, bindings: Record<string, unknown>) {
     getSessionRowSnapshotStrict: async () => null,
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     runProviderGroupBeforeSend,
+    prepareImFreshStart,
     providerGroupService: null,
     dbToMakerEngineKind,
     log: { warn: vi.fn() },

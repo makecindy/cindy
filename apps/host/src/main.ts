@@ -6068,7 +6068,7 @@ function initHostUsageRuntime(ownerScope: string): void {
           return agentGraph.maker.consumeAgentAccountRateLimitResetCredit('codex', params, providerId);
         },
         readAccountIdentity: (providerId) => readHostCodexAccountIdentity(providerId),
-        isOpenAiSubscriptionProviderId: (id) => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
+        isOpenAiSubscriptionProviderId: (id) => id === 'openai' || (providerConfig?.codexAccounts.isCodexAccountProvider(id) ?? false),
       },
       readGatewayModelPricing: () => usagePricing.getGatewayModelPricing(),
       readReferenceModelPricing: () => usagePricing.readReferenceModelPricing({
@@ -6795,8 +6795,11 @@ function startDeviceLink(): void {
       isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
       modelAccess: () => pluginEngines?.remoteModelAccess ?? null,
       piAgentHome: () => path.join(resolveHostDataDir(), 'pi-agent-home'),
-      settleContextWindowBudget: (kind, providerId, model, budget) =>
-        agentGraph?.modelWindow.resolveConfiguredContextWindow(getActiveCatalog(), kind, providerId, model, budget) ?? null,
+      settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>
+        agentGraph?.modelWindow.resolveConfiguredContextWindow(
+          getActiveCatalog(), kind, providerId, model, budget, undefined,
+          settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
+        ) ?? null,
       createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
         codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
     }),

@@ -4,7 +4,7 @@ import {
   type MessageSourceHostDevice,
 } from '@cindy/maker-shared/message-source';
 
-const MOBILE_PATH_PREFERENCE = '可用 deliver_files 在当前 Cindy 对话交付文件，手机可预览支持的格式、保存或分享。给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
+const MOBILE_PATH_PREFERENCE = '给用户看的图片直接放进正文，本地图片先用 media 的 import_image。PDF、压缩包或用户要保存的原图用 deliver_files 交付，手机可预览支持的格式、保存或分享。给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
 
 const MOBILE_OUTPUT_PREFERENCE =
   '产出 HTML 等可预览成品时**优先做成自包含单文件**:样式与脚本内联,'

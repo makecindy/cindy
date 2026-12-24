@@ -3547,6 +3547,7 @@ function CCAgentSessionContent({
   }, [markCurrentUnreadFailedScheduleRun, remoteDeviceId, sessionId]);
   const showRemoteConnectionNotice =
     remoteSync.suspectStall ||
+    remoteSync.syncHalted ||
     remoteConn === 'reconnecting' ||
     remoteConn === 'identity-untrusted' ||
     remoteConn === 'host-offline' ||
@@ -6858,7 +6859,8 @@ function CCAgentSessionContent({
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
-      retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery}
+      retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery ||
+        (!!botChatIdentity && !retained && !remoteDeviceId && entry.remoteDelivery?.state === 'unconfirmed')}
       missingWorkdirClientId={retained ? undefined : missingWorkdirClientId}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
@@ -7495,7 +7497,9 @@ function CCAgentSessionContent({
                     ? 'host-offline'
                     : remoteConn === 'degraded'
                       ? 'degraded'
-                      : 'reconnecting'
+                      : remoteConn === 'reconnecting'
+                        ? 'reconnecting'
+                        : 'sync-halted'
             }
             issue={remoteLinkIssue}
             onResync={remoteSync.resync}

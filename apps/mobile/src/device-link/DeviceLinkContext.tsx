@@ -224,6 +224,10 @@ import {
 import { notifyPeerDeliveryRecovery } from './peerDeliveryRecovery';
 import { resolveMobileInvokeTimeoutMs } from '@/device-link/invokeTimeouts';
 import {
+  clearRemoteHistoryPrefetchDeviceCapability,
+  clearRemoteHistoryPrefetchNegativeCache,
+} from '@/session/remoteHistoryPrefetch';
+import {
   assertMobilePrReadAllowed,
   forgetMobilePrReadSupportForDevice,
   observeMobilePrReadLinkAccept,
@@ -1038,6 +1042,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     resetComposerPaletteCache();
     resetTaskTagCatalogCache();
     resetMobilePrReadSupportCache();
+    clearRemoteHistoryPrefetchNegativeCache();
     const pendingPresence = pendingPresenceBatchRef.current;
     pendingPresence.epoch += 1;
     pendingPresence.bumpPresence = false;
@@ -1435,6 +1440,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       onDeviceReachable: (deviceId) => {
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
+        clearRemoteHistoryPrefetchDeviceCapability(deviceId);
         remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
         invalidateOfflineScheduleIndexFailureFor(deviceId);
         invalidateScheduleIndexesAfterLinkRecovery(deviceId);
@@ -1454,6 +1460,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       onDeviceUnavailable: (deviceId) => {
         forgetMobilePrReadSupportForDevice(deviceId);
+        clearRemoteHistoryPrefetchDeviceCapability(deviceId);
         suspendRemoteProjectAliases(deviceId);
         markPluginResultCardCacheStaleForDevice(deviceId);
         if (isSharedTaskPeer(deviceId)) {
@@ -4174,6 +4181,7 @@ function wipeUnavailableDeviceMirror(deviceId: string): void {
   removeMobileDeviceProjectImports(deviceId);
   invalidateScheduleIndexForDevice(deviceId);
   remoteSessionStore.removeDevice(deviceId);
+  clearRemoteHistoryPrefetchNegativeCache(deviceId);
   remoteScheduleEventStore.clearDevice(deviceId);
   remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
   evictDeviceProviders(deviceId);

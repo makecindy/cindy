@@ -165,6 +165,7 @@
   "recovery": {
     "partial": "部分选项暂时无法加载",
     "listFailed": "暂时无法加载列表",
+    "projectFolderRequired": "手机无法搜索此文件夹。请在已添加的项目文件夹中打开任务，再输入 @。",
     "checking": "正在确认重试状态…",
     "followingPaused": "后续消息已暂停发送",
     "retained": "未发送，消息已保留",
