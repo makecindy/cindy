@@ -74,7 +74,10 @@
     "avatarHint": "Ouvre le menu du membre. Appuyez longuement pour le mentionner.",
     "allBots": "Tous les amis",
     "groupBuddyTag": "Ami du groupe",
-    "allBotsHint": "Amis uniquement"
+    "allBotsHint": "Amis uniquement",
+    "myBuddyTag": "Mon ami",
+    "inThreadHint": "Ce fil",
+    "recentHint": "Récent"
   },
   "composer": {
     "label": "Message de la conversation de groupe",
@@ -691,6 +694,9 @@
     "edit": "Modifier",
     "add": "Ajouter",
     "aboutEmpty": "Ajoutez un sujet et une description pour que les nouveaux membres comprennent l’objectif de ce groupe.",
+    "info": "Informations du groupe",
+    "infoEmpty": "Vous pouvez modifier le nom, le sujet et la description du groupe.",
+    "infoTopicHint": "Affiché en premier dans la section Informations du groupe",
     "me": "Vous dans ce groupe",
     "myProfile": "Mon profil dans ce groupe",
     "maskHint": "Votre ami répond lorsque quelqu’un vous @mentionne",

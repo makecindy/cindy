@@ -355,6 +355,7 @@ export interface MakerSendTransactionSession {
   hasStartedClosing?(): boolean;
   codexThreadMayHaveRollout?: boolean;
   isTurnRunning(): boolean;
+  hasPendingAsyncQuestions?(): boolean;
   getPluginEngineCommandNames?(): readonly string[];
   hasRecyclableProjectResourceDrift?(): boolean;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
@@ -1220,6 +1221,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     if (!shouldHydrateOrcaMcp) return null;
     if (sess.isTurnRunning()) {
       deps.log.warn('send: active Orca session needs MCP rehydrate but turn is running', {
+        sessionId,
+      });
+      return null;
+    }
+    if (sess.hasPendingAsyncQuestions?.()) {
+      deps.log.warn('send: active Orca session needs MCP rehydrate but async questions are pending', {
         sessionId,
       });
       return null;

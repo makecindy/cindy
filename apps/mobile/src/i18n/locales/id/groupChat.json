@@ -72,7 +72,10 @@
     "avatarHint": "Membuka menu anggota. Tekan dan tahan untuk menyebut anggota ini.",
     "allBots": "Semua Rekan",
     "groupBuddyTag": "Rekan grup",
-    "allBotsHint": "Hanya Rekan"
+    "allBotsHint": "Hanya Rekan",
+    "myBuddyTag": "Rekan saya",
+    "inThreadHint": "Topik ini",
+    "recentHint": "Terbaru"
   },
   "composer": {
     "label": "Pesan obrolan grup",
@@ -681,6 +684,9 @@
     "edit": "Ubah",
     "add": "Tambah",
     "aboutEmpty": "Tambahkan topik dan deskripsi grup supaya anggota baru langsung tahu isi obrolannya.",
+    "info": "Info grup",
+    "infoEmpty": "Kamu bisa mengubah nama, topik, dan deskripsi grup.",
+    "infoTopicHint": "Tampil di baris pertama bagian Info grup",
     "me": "Kamu di grup ini",
     "myProfile": "Profilmu di grup ini",
     "maskHint": "Saat seseorang menyebutmu dengan @, Rekan-mu yang membalas mewakilimu",

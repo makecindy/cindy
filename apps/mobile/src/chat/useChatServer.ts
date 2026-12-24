@@ -1528,7 +1528,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (!valid() || owner.accountId !== api.userId || mobileDurableOutbox.getAccountId() !== owner.accountKey) throw new Error('OWNER_CHANGED');
     const mentions = input.mentions as import('@cindy/maker-shared/botGroupChat').BotGroupMention;
     const topicMode = latest.page.snapshot.room.chat_mode === 'topic';
-    const inferAuthor = !input.quote && !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
+    const inferAuthor = !input.quote && input.skipRootAuthorInference !== true && !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
     const root = inferAuthor ? latest.page.messages.find(message => message.id === threadRootId) : undefined;
     const recipients = [...mentions.botIds];
     if (root && latest.page.snapshot.members.some(member => member.id === root.authorId && member.kind === 'bot' && member.state === 'joined')) recipients.push(root.authorId);

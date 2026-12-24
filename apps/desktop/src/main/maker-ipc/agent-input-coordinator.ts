@@ -2305,6 +2305,15 @@ export class AgentInputCoordinator {
     return state.queuePaused || state.queueInteractionLocks.includes('execution-pause');
   }
 
+  hasPendingInterruptionContinuation(sessionId: string, isWorker = false): boolean {
+    const state = this.states.get(sessionId);
+    const active = state?.activeTurn?.item;
+    return !!(active && isUiContinuationItem(active))
+      || !!state && state.pendingQueue.some(isUiContinuationItem) && (!state.queuePaused || (isWorker
+        ? this.canResumeStartupInterruptedWorker(sessionId)
+        : this.canResumeStartupInterruptedTurn(sessionId)));
+  }
+
   canResumeStartupInterruptedTurn(sessionId: string): boolean {
     const state = this.getState(sessionId);
     return this.isQueueRestored(sessionId) && !this.isDispatchBoundaryBusy(sessionId, state)

@@ -74,7 +74,10 @@
     "avatarHint": "Abre o menu do membro. Toque e segure para mencioná-lo.",
     "allBots": "Todos os amigos",
     "groupBuddyTag": "Amigo do grupo",
-    "allBotsHint": "Apenas amigos"
+    "allBotsHint": "Apenas amigos",
+    "myBuddyTag": "Meu amigo",
+    "inThreadHint": "Este tópico",
+    "recentHint": "Recente"
   },
   "composer": {
     "label": "Mensagem da conversa em grupo",
@@ -691,6 +694,9 @@
     "edit": "Editar",
     "add": "Adicionar",
     "aboutEmpty": "Adicione um tópico e uma descrição para que novos membros saibam a finalidade deste grupo.",
+    "info": "Informações do grupo",
+    "infoEmpty": "Você pode editar o nome, o assunto e a descrição do grupo.",
+    "infoTopicHint": "Exibido primeiro na seção Informações do grupo",
     "me": "Você neste grupo",
     "myProfile": "Meu perfil neste grupo",
     "maskHint": "Seu amigo responde quando alguém @menciona você",

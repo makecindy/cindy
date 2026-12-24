@@ -60,6 +60,7 @@ const h = vi.hoisted(() => ({
   keyboardDismiss: vi.fn(),
   inputFocused: false,
   keyboardVisible: false,
+  keyboardHeight: 0,
   inputs: {} as Record<string, any>,
   teammates: { rows: [] as any[], loading: false, failed: false },
   teammateQuery: '',
@@ -71,6 +72,7 @@ const h = vi.hoisted(() => ({
   rowWindow: null as null | [number, number],
   retainListCells: false,
   listAtEnd: false,
+  nativeRows: null as null | { height: number; gapBefore?: string },
   omitPinnedCells: false,
   scrollToItem: vi.fn(),
   scrolls: {} as Record<string, any>,
@@ -128,13 +130,24 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
   const state = useMemo(() => ({ data, get isAtEnd() { return h.listAtEnd; }, positionByKey: (key: string) => positions.get(key),
     listen: () => () => {}, listenToPosition: () => () => {}, }), [positions]);
   state.data = data;
+  const rowFrame = (index: number) => {
+    let y = 0;
+    for (let i = 0; i <= index; i++) {
+      if (data[i].value.id === h.nativeRows!.gapBefore) y += 40;
+      if (i < index) y += h.nativeRows!.height;
+    }
+    return { y, height: h.nativeRows!.height };
+  };
+  const nativeRows = { start: 0, elementAtIndex: (index: number) => ({ measureInWindow: (callback: any) => {
+    const frame = rowFrame(index); callback(0, 62 + frame.y, 400, frame.height);
+  } }) };
   const style = Object.assign({}, ...[props.contentContainerStyle].flat(Infinity).filter(Boolean));
   for (const [index, item] of data.entries()) if (item.kind === 'message') h.placeCell.set('botGroup.row.' + item.value.id,
     (y: number) => positions.set(props.keyExtractor(item, index), y - (style.paddingTop ?? style.paddingVertical ?? 0)));
   useImperativeHandle(ref, () => ({ getState: () => h.nativeMentionLayout ? { ...state, scroll: h.nativeMentionLayout.offset, scrollLength: h.nativeMentionLayout.viewportHeight, contentLength: h.nativeMentionLayout.contentLength ?? 1000,
       positionAtIndex: (index: number) => positions.get(props.keyExtractor(data[index], index)) ?? (data[index]?.value?.id === h.nativeMentionLayout?.id ? h.nativeMentionLayout?.contentY : undefined),
-      sizeAtIndex: (index: number) => h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : state,
-    getNativeScrollRef: h.nativeMentionLayout ? () => ({
+      sizeAtIndex: (index: number) => h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : h.nativeRows ? { ...state, ...nativeRows } : state,
+    getNativeScrollRef: h.nativeRows ? () => ({ measureInWindow: (callback: any) => callback(0, 62, 400, 600) }) : h.nativeMentionLayout ? () => ({
       measureInWindow: (callback: any) => callback(0, h.nativeMentionLayout!.viewportY, 400, h.nativeMentionLayout!.viewportHeight),
     }) : undefined,
     scrollToEnd: h.scrollToEnd,
@@ -416,7 +429,7 @@ vi.mock('@/platform/gestureHandler', () => {
   return { Gesture: { Pan: gesture, Native: gesture, Manual: gesture },
     GestureDetector: ({ children }: any) => children };
 });
-vi.mock('@/session/useMobileKeyboardState', () => ({ useMobileKeyboardState: () => ({ visible: false, height: 0, transition: { current: null } }) }));
+vi.mock('@/session/useMobileKeyboardState', () => ({ useMobileKeyboardState: () => ({ visible: h.keyboardVisible, height: h.keyboardHeight, transition: { current: null } }) }));
 vi.mock('@/session/ComposerDockKeyboardFollow', () => ({ DockKeyboardBottomSpacer: (props: any) => { h.spacer = props; return null; } }));
 vi.mock('@/session/composerPullThrough', async () => {
   const { useMemo } = await import('react');
@@ -544,6 +557,7 @@ import { BotGroupChatScreen } from '@/session/BotGroupChatScreen';
 import { BotGroupQuote } from '@/session/BotGroupQuote';
 import { palettes, spacing } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
+import { computeBotGroupMentionPickerLayout } from '@/session/botGroupMentions';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
 import { formatBotGroupSelectionQuotes } from '@cindy/maker-shared/botGroupChat';
 import { GeometryContext, PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
@@ -632,9 +646,10 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
 
 beforeEach(() => {
   h.holdInformationalAlert = false;
+  h.keyboardVisible = false; h.keyboardHeight = 0;
   h.translate = null; h.themeMode = 'light'; h.accountGeneration = 1;
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null;
-  h.retainListCells = false; h.listAtEnd = false;
+  h.retainListCells = false; h.listAtEnd = false; h.nativeRows = null;
   h.nativeMenus = true;
   shareSelectionStore.exit();
   clearChatServerMediaCache();
@@ -2233,11 +2248,11 @@ describe('group composer', () => {
     expect(node.textContent).toContain('好的，我看看');
   });
 
-  it('lists legacy local buddies before 所有人 and sends the picked buddy', async () => {
+  it('lists legacy local buddies with recent speaker first before 所有人 and sends the picked buddy', async () => {
     await render(parseBotGroupChatData(group({ openPlan: null }))!);
     await type('请 @');
     const options = [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map((entry) => entry.getAttribute('data-testid'));
-    expect(options).toEqual(['botGroup.mention.mimi', 'botGroup.mention.abu', 'botGroup.mention.xiaoman', 'botGroup.mention.all']);
+    expect(options).toEqual(['botGroup.mention.abu', 'botGroup.mention.mimi', 'botGroup.mention.xiaoman', 'botGroup.mention.all']);
     await click('botGroup.mention.abu');
     expect(h.row.value).toBe('请 @阿布 ');
     await type('请 @阿布 写代码');
@@ -2592,7 +2607,82 @@ describe('group composer', () => {
     expect(byId('botGroup.mentionPicker')).toBeNull();
   });
 
-  it('keeps mobile mention order across send confirmation and assistant switch changes', async () => {
+  it('switches to a compact horizontal mention strip on short screens with keyboard open so top Cindy candidates stay visible', async () => {
+    const tight = computeBotGroupMentionPickerLayout({
+      viewportHeight: 560,
+      keyboardHeight: 300,
+      keyboardVisible: true,
+      topReserve: 88,
+      bottomReserve: 24,
+      composerHeight: 112,
+      chromeHeight: 90,
+      singleLineInputHeight: 22,
+      baseComposerMaxHeight: 188,
+      optionCount: 8,
+    });
+    expect(tight.orientation).toBe('horizontal');
+    expect(tight.compact).toBe(true);
+    expect(tight.scrollMaxHeight).toBe(44);
+    expect(tight.composerAutoMaxHeight).toBeLessThanOrEqual(112);
+
+    const roomy = computeBotGroupMentionPickerLayout({
+      viewportHeight: 852,
+      keyboardHeight: 320,
+      keyboardVisible: true,
+      topReserve: 116,
+      bottomReserve: 34,
+      composerHeight: 112,
+      chromeHeight: 90,
+      singleLineInputHeight: 22,
+      baseComposerMaxHeight: 216,
+      optionCount: 8,
+    });
+    expect(roomy.orientation).toBe('vertical');
+    expect(roomy.scrollMaxHeight).toBe(220);
+
+    h.platform.OS = 'android';
+    h.keyboardVisible = true;
+    h.keyboardHeight = 300;
+    h.chat.server = true;
+    const members = [
+      { botId: 'peer-1', actorId: 'peer-1', name: 'Cindy (Alice)', displayName: 'Cindy', ownerName: 'Alice', actorKind: 'bot' as const, isOwned: false, status: 'active' as const, avatar: '', avatarColor: '' },
+      { botId: 'peer-2', actorId: 'peer-2', name: 'Cindy (Bob)', displayName: 'Cindy', ownerName: 'Bob', actorKind: 'bot' as const, isOwned: false, status: 'active' as const, avatar: '', avatarColor: '' },
+      { botId: 'my-cindy', actorId: 'my-cindy', name: 'Chris的Cindy', displayName: 'Cindy', ownerName: 'Chris', actorKind: 'bot' as const, isOwned: true, status: 'active' as const, avatar: '', avatarColor: '' },
+      { botId: 'cindy', actorId: 'cindy', name: 'Cindy', actorKind: 'bot' as const, assistant: true, status: 'active' as const, avatar: '', avatarColor: '' },
+    ];
+    const outerScreen = {
+      width: 360, height: 560,
+      insets: { top: 32, bottom: 24, left: 0, right: 0 },
+      regions: [],
+      barEdge: 'none' as const,
+      orientation: 'portrait' as const,
+      sizeClass: { horizontal: 'compact' as const, vertical: 'regular' as const },
+      regularWidth: false,
+      regularHeight: false,
+      reservedRegionsSupported: false,
+      isPad: false, isDesktop: false, hinge: null, keyboardOverlap: 300,
+    };
+    h.chat = {
+      pending: [], ...h.chat,
+      state: { kind: 'ready', group: group({ openPlan: null, serverBacked: true, assistantEnabled: true, members, messages: [message('root', 1, { content: 'Topic' })] }) },
+    };
+    await act(async () => root.render(el(GeometryContext.Provider, { value: outerScreen },
+      el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', threadRootId: 'root' })))));
+    await type('@cin');
+    expect(byId('botGroup.mentionPicker.strip')).not.toBeNull();
+    const ids = [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map(entry => entry.getAttribute('data-testid'));
+    expect(ids).toEqual([
+      'botGroup.mention.cindy',
+      'botGroup.mention.my-cindy',
+      'botGroup.mention.peer-1',
+      'botGroup.mention.peer-2',
+    ]);
+    await click('botGroup.mention.cindy');
+    expect(h.row.value).toBe('@Cindy ');
+  });
+
+  it('recommends recent participants, labels own buddy, and keeps assistant toggle responsive on mobile', async () => {
     h.chat.server = true;
     const data = group({
       openPlan: null,
@@ -2619,25 +2709,25 @@ describe('group composer', () => {
     await type('@');
     const optionIds = () => [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map(entry => entry.getAttribute('data-testid'));
     const expectedOrder = [
-      'botGroup.mention.allBots',
-      'botGroup.mention.cindy',
-      'botGroup.mention.bot-mine',
-      'botGroup.mention.bot-other',
-      'botGroup.mention.all',
-      'botGroup.mention.self-me',
-      'botGroup.mention.owner-chris',
-      'botGroup.mention.admin-timon',
       'botGroup.mention.h-bob',
       'botGroup.mention.h-alice',
+      'botGroup.mention.cindy',
+      'botGroup.mention.bot-mine',
+      'botGroup.mention.allBots',
+      'botGroup.mention.bot-other',
+      'botGroup.mention.all',
+      'botGroup.mention.owner-chris',
+      'botGroup.mention.admin-timon',
+      'botGroup.mention.self-me',
     ];
     expect(optionIds()).toEqual(expectedOrder);
     expect(byId('botGroup.mention.owner-chris')?.textContent).toContain('groupChat.settings.roles.owner');
     expect(byId('botGroup.mention.admin-timon')?.textContent).toContain('groupChat.settings.roles.admin');
     expect(byId('botGroup.mention.cindy')?.getAttribute('aria-label')).toBe('Cindy, groupChat.mention.groupBuddyTag');
     expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.mention.groupBuddyTag');
-    expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.teammateTag');
-    expect(byId('botGroup.mentionDivider')?.nextElementSibling).toBe(byId('botGroup.mention.all'));
+    expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.mention.myBuddyTag');
     expect(byId('botGroup.mention.bot-other')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mention.h-bob')?.textContent).toContain('groupChat.mention.recentHint');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.groupSettings.teammateTag');
     await type('@Bob 看看');
@@ -2654,19 +2744,21 @@ describe('group composer', () => {
     expect(byId('botGroup.mentionDivider')).toBeNull();
   });
 
-  it('keeps roster order when main and topic messages mention different members', async () => {
+  it('scopes contextual mention recommendations to the active thread vs main group', async () => {
     const data = group({ serverBacked: true, openPlan: null });
     const members = [...data.members, { ...data.members[0]!, botId: 'me', actorId: 'me', isSelf: true }];
     const main = message('main', 1, { authorKind: 'user', isSelf: true, content: '@小满', mentions: { all: false, botIds: ['xiaoman'] } });
     const topic = message('reply', 2, { authorKind: 'user', isSelf: true, threadRootId: 'root', content: '@阿布',
       mentions: { all: false, botIds: ['abu'] } });
     await render({ ...data, members, messages: [main] }, 'ready', undefined, '');
-    await render({ ...data, members, messages: [topic] }, 'ready', 'root', '');
     await type('@');
     const order = () => [...node.querySelectorAll<HTMLElement>('[data-testid^="botGroup.mention."]')]
       .map(option => option.dataset.testid!.slice('botGroup.mention.'.length))
       .filter(id => ['mimi', 'abu', 'xiaoman'].includes(id));
-    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
+    expect(order()).toEqual(['xiaoman', 'mimi', 'abu']);
+    await render({ ...data, members, messages: [topic] }, 'ready', 'root', '');
+    await type('@');
+    expect(order()).toEqual(['abu', 'mimi', 'xiaoman']);
     await render({ ...data, id: 'other', members, messages: [] }, 'ready', 'root', '', 'other');
     await type('@');
     expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
@@ -4935,8 +5027,7 @@ describe('mobile group threads', () => {
     expect(summary?.textContent).not.toContain('lastMinutes');
     expect(summary?.textContent).not.toContain('lastHours');
     expect(summary?.textContent).not.toContain('15:15');
-    if (unread) expect(byId(`botGroup.thread.${rootId}.unread`)).not.toBeNull();
-    else expect(byId(`botGroup.thread.${rootId}.unread`)).toBeNull();
+    expect(byId(`botGroup.thread.${rootId}.unread`)).toBeNull();
     await click(`botGroup.thread.${rootId}`); expect(h.push).toHaveBeenCalledOnce();
     await openTopicMenu(rootId);
     await click(`botGroup.thread.context.${rootId}.action.quote`);
@@ -5499,6 +5590,94 @@ describe('mobile group threads', () => {
       expect(h.chat.markRead).toHaveBeenCalledWith(replies(6).map(reply => reply.id));
     });
 
+    describe('when a fully visible thread changes without a size or scroll event', () => {
+      const frames = () => act(async () => {
+        for (let i = 0; i < 12; i++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      });
+      const ids = (last: number) => replies(last).map(reply => reply.id);
+      const openAtTail = async (verified: boolean) => {
+        startReceipts('3');
+        h.chat.verified = verified;
+        h.nativeRows = { height: 70 };
+        await render(data(6), 'ready', rootId, '');
+        await clampAtTail();
+        await frames();
+      };
+
+      it('acknowledges the tail when verification publishes an equal page', async () => {
+        await openAtTail(false);
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        const before = entry();
+        h.chat.verified = true;
+        await render(data(6), 'ready', rootId, '');
+        await frames();
+        expect(entry()).toEqual(before);
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(6));
+      });
+
+      it('acknowledges an appended reply that still fits', async () => {
+        await openAtTail(true);
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(6));
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(7));
+      });
+
+      it('waits for rows to settle and resumes from a later row layout', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        h.nativeRows = { height: 70, gapBefore: 'reply-8' };
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        h.nativeRows = { height: 70 };
+        await act(async () => (byId('botGroup.row.reply-8') as any).nativeLayout({ nativeEvent: { layout: { y: 490, height: 70 } } }));
+        await frames();
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(7));
+      });
+
+      it('does not acknowledge an appended reply below the viewport', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        await render(data(10), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+      });
+
+      it('does not acknowledge after the reader scrolls up', async () => {
+        await openAtTail(true);
+        await act(async () => h.scroll.onScroll({ nativeEvent: {
+          contentOffset: { y: 100 }, contentSize: { height: 1400 }, layoutMeasurement: { height: 600 },
+        } }));
+        h.chat.markRead.mockClear();
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+      });
+
+      it('acknowledges a reply received in the background only after returning', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        await act(async () => { h.appState = 'background'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+        await render(data(7), 'ready', rootId, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+        await act(async () => { h.appState = 'active'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+        await frames();
+        expect(h.chat.markRead).toHaveBeenLastCalledWith(ids(7));
+      });
+
+      it('does not reuse the measured tail for another thread', async () => {
+        await openAtTail(true);
+        h.chat.markRead.mockClear();
+        const other = 'other-root';
+        await render(threadGroup({ messages: [message(other, 20, { serverSequence: '20' }),
+          message('other-reply', 21, { threadRootId: other, serverSequence: '21', isSelf: false })] }), 'ready', other, '');
+        await frames();
+        expect(h.chat.markRead).not.toHaveBeenCalled();
+      });
+    });
+
     it('skips stale backfill when the verified first unread is already in the cached page', async () => {
       const calls = startReceipts('3');
       h.chat.verified = false;
@@ -6001,7 +6180,7 @@ it.each([undefined, 'thread-root'])('sends a rich answer independently of the co
   await act(async () => h.row.onChangeText('Keep composer draft'));
   expect(h.chat.act).not.toHaveBeenCalled();
   await click('rich-group-send');
-  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: 'uuid-1', mentions: { all: false, botIds: ['mimi'] } });
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: 'uuid-1', mentions: { all: false, botIds: ['mimi'] }, skipRootAuthorInference: true });
   expect(h.row.value).toBe('Keep composer draft');
   await render({ ...data, archived: true }, 'ready', threadRootId, '');
   expect(byId('rich-group-send')!.disabled).toBe(true);
@@ -6015,7 +6194,7 @@ it('sends a mobile rich answer without a mention when its author has left the gr
   await render(data, 'ready', undefined, '');
   await act(async () => h.row.onChangeText('Keep composer draft'));
   await click('rich-group-send');
-  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] } });
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] }, skipRootAuthorInference: true });
   expect(h.row.value).toBe('Keep composer draft');
 });
 
@@ -6026,7 +6205,7 @@ it('sends a mobile rich answer without a group mention in a direct chat', async 
     messages: [message('rich-direct', 1, { authorBotId: 'mimi', content })] });
   await render(data, 'ready', undefined, '');
   await click('rich-group-send');
-  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] } });
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] }, skipRootAuthorInference: true });
 });
 
 it('keeps a shared rich thread answer readable without inheriting the main group sender', async () => {
@@ -7830,7 +8009,7 @@ it.each([false, true])('draws teammate task cards with their state and pull requ
   expect(h.linkingOpenURL).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/14252');
 });
 
-it('keeps default BotGroupQuote plain for companion DM while group timeline quotes use the accent card', async () => {
+it('keeps default BotGroupQuote plain for companion DM while group timeline quotes render as quiet compact hairlines above prose', async () => {
   await act(async () => root.render(el(testThemeContext.Provider, { value: 'light' },
     el(BotGroupQuote, {
       display: { state: 'live', authorName: 'Cindy', excerpt: '私聊引用原文', attachmentCount: 0, attachmentName: null },
@@ -7853,13 +8032,34 @@ it('keeps default BotGroupQuote plain for companion DM while group timeline quot
         content: '收到',
         quote: { messageId: 'm1', authorName: 'Cindy', authorKind: 'bot', excerpt: '群聊原文', attachmentCount: 0, attachmentName: null, sequence: 1 },
       }),
+      message('m3', 3, {
+        authorBotId: 'mimi',
+        authorName: '咪咪',
+        content: '我来跟进',
+        quote: { messageId: 'm2', authorName: '我', authorKind: 'user', excerpt: '收到', attachmentCount: 0, attachmentName: null, sequence: 2 },
+      }),
     ],
   }), 'ready', undefined, '');
-  const groupQuote = byId('botGroup.quote')!;
-  const groupStyle = JSON.parse(groupQuote.getAttribute('data-style') || '{}');
-  expect(groupStyle.backgroundColor).toBe(`${palettes.light.botUnread}0A`);
-  const groupAuthor = [...groupQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
-  expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
+  const quotes = [...node.querySelectorAll('[data-testid="botGroup.quote"]')];
+  expect(quotes).toHaveLength(2);
+  for (const groupQuote of quotes) {
+    const groupStyle = JSON.parse(groupQuote.getAttribute('data-style') || '{}');
+    expect(groupStyle.backgroundColor).toBeUndefined();
+    expect(groupStyle.flexDirection).toBe('row');
+    const slop = JSON.parse(groupQuote.getAttribute('data-hitslop') || '{}');
+    expect((groupStyle.minHeight ?? 0) + (slop.top ?? 0) + (slop.bottom ?? 0)).toBeGreaterThanOrEqual(44);
+  }
+  const [selfQuote, botQuote] = quotes;
+  const selfAuthor = [...selfQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
+  const selfExcerpt = [...selfQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === '群聊原文')!;
+  expect(JSON.parse(selfAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
+  expect(JSON.parse(selfExcerpt.getAttribute('data-style')!).color).toBe(palettes.light.textTertiary);
+
+  const selfBubble = byId('botGroup.message.userBubble')!;
+  expect(selfBubble.textContent!.indexOf('群聊原文')).toBeLessThan(selfBubble.textContent!.indexOf('收到'));
+  const botRow = byId('botGroup.row.m3')!;
+  expect(botRow.textContent!.indexOf('收到')).toBeLessThan(botRow.textContent!.indexOf('我来跟进'));
+  expect(botQuote.textContent).toContain('我');
 });
 
 it.each([

@@ -5126,6 +5126,7 @@
             "defaultBadge": "默认",
             "sliderAria": "调整自动压缩阈值",
             "restoreAria": "还原自动压缩的默认比例",
+            "codexCeiling": "Codex 自动压缩之限，至多为全窗之 {{max}}%。",
             "nativeValue": "引擎本制"
           },
           "antigravityHydrogenDescription": "宜日常编程，执行迅捷。",
@@ -9192,6 +9193,10 @@
         "searchPlaceholderChannels": "以频道名索之",
         "emptyLocal": "尚未记机器人所在之群。于群中 @ 机器人一言，此处乃列其群。",
         "emptyChannels": "尚无所开之频道。先于「服务器频道」中开机器人所事之频道。",
+        "topicVideos": {
+          "label": "收话题中所引视频",
+          "hint": "于本群话题中回复视频并 @ 机器人，则优先附此视频（至多 30 MB）。仅发视频不启任务。"
+        },
         "members": {
           "label": "群众亦可发问",
           "hint": "开之，则群中他人 @ 机器人亦得其答，用此群之项目与模型。其问至多以「自审」行之，有所作为者仍待汝许；汝自问者从此群之权柄。",
@@ -9659,6 +9664,10 @@
         "globalOccupied": "已为他应用程序所占，请另择组合键"
       },
       "items": {
+        "show-main-window": {
+          "label": "显主窗",
+          "description": "虽用他器，亦可使 {{appName}} 主窗居前"
+        },
         "away-guard": {
           "label": "启隐私画面",
           "description": "即蔽诸屏，AI 续作；有人按键或点按则锁屏"
@@ -10191,6 +10200,7 @@
         "rerecord": "重录"
       },
       "yielded": {
+        "savedVoice": "此号以此键作声入。声入释键，则原设自复。",
         "shortcut": "预设之键与「{{name}}」相冲而避让，点右可另定",
         "voice": "预设之键与声入捷径相冲而避让，点右可另定"
       },
@@ -14488,6 +14498,7 @@
       "working": "方更…",
       "actionFailed": "操作未竟，请稍后再试。",
       "deleteFailed": "删除未竟。",
+      "localCopyDeleted": "仅删此机之同伴副本。",
       "restart": "重启同伴",
       "restartDescription": "止当前之行而重备，言谈录、记忆与卷皆存。",
       "restarting": "方重启…",
@@ -14804,7 +14815,10 @@
         "allBotsHint": "仅同伴",
         "memberAction": "@ {{name}}",
         "openDirectChat": "启私谈",
-        "copyName": "录其名"
+        "copyName": "录其名",
+        "myBuddyTag": "吾之同伴",
+        "inThreadHint": "此话题",
+        "recentHint": "近来相关"
       },
       "composer": {
         "label": "群议之讯",
@@ -15345,10 +15359,9 @@
           "noTeammates": "君尚无同伴",
           "createTeammate": "立同伴",
           "back": "归群议之设",
-          "about": "群之介绍",
+          "about": "群之资料",
           "edit": "修",
-          "add": "增",
-          "aboutEmpty": "增群之主题与简介，新成员一入，便知此间所议何事。",
+          "aboutEmpty": "可修群名、主题与简介。",
           "showMore": "展",
           "showLess": "收",
           "you": "君",
@@ -15402,7 +15415,7 @@
           "unarchiveRowHint": "复新讯与同伴之役",
           "dissolveRowHint": "不可复原，众皆不能再遣讯",
           "editTitle": "修群之资料",
-          "topicHint": "显于群之介绍首行",
+          "topicHint": "显于群之资料首行",
           "descriptionHint": "同伴每覆，皆参最新之群简介。",
           "companionTitle": "{{name}} 于本群",
           "yourTeammate": "君之同伴",
@@ -15774,7 +15787,7 @@
       "learned": {
         "group": "所习技艺",
         "loadFailed": "所习技艺未能载入。",
-        "empty": "尚无所习之技艺。夜习将屡用之法辑为技艺，君亦可于言谈中令其记之。",
+        "empty": "尚无所习之技艺。君可于言谈中令其将一法记为技艺。",
         "meta": "自习而得 · 更于 {{date}}",
         "metaUndated": "自习而得",
         "missing": "此技艺已不存。",
@@ -18293,6 +18306,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "唯读快照",
+      "readOnlySnapshotDescription": "浏览器惟可阅指定文档网站，桌面操作之具暂不可用。检出隔离副本后，所择权限始生效。",
       "triggerAria": "择权柄模式：{{label}}",
       "listAria": "权柄模式",
       "autoFallback": "自动审批暂不可用，已切换为预设权柄；需时将询问君。",
@@ -18683,7 +18698,20 @@
       "approve": "准此谋而始编码",
       "feedbackPlaceholder": "告 Agent 当如何为之",
       "cancel": "罢此谋",
-      "submitFeedbackAria": "遣回馈"
+      "submitFeedbackAria": "遣回馈",
+      "selectionCommentRegion": "为选文加评",
+      "addComment": "加评",
+      "dismissSelection": "罢选",
+      "commentPlaceholder": "就选文作评",
+      "commentInputAria": "评选文",
+      "saveComment": "存评",
+      "cancelComment": "罢",
+      "commentsLabel": "选文之评",
+      "editComment": "修评",
+      "deleteComment": "删评",
+      "editCommentPlaceholder": "修评",
+      "feedbackQuoteLabel": "所引原文",
+      "feedbackCommentLabel": "己见"
     },
     "pastedText": {
       "pluginContextLabel": "所附资料",
@@ -19641,6 +19669,7 @@
       "overloadBusy": "模型供方暂繁，无余力可承。可点「重试」，或更他型。",
       "overloadBusyNoRetry": "模型供方暂繁，无余力可承。可少顷再试，或更他型。",
       "streamInterrupted": "模型供方传覆中断，可点「重试」。",
+      "streamInterruptedSavedReply": "答复中断，已得之文仍存。",
       "streamInterruptedNoRetry": "模型供方传覆中断，请少顷再试。",
       "networkShowRaw": "谬误详情",
       "networkHideRaw": "收详情",
@@ -21533,6 +21562,7 @@
       },
       "renameFailed": "易名未成",
       "pinFailed": "操作未成",
+      "projectPinSaveFailed": "项目置首之状未能存。若屡发，可于设定之「关于」上呈日志。",
       "muteNotificationsFailed": "设讯免扰未成",
       "deleteFailed": "删除未成，请再试",
       "deleteUnconfirmed": "删否未明，请稍候重整差事录查看",
@@ -27758,6 +27788,8 @@
     "reading": "方读「{{name}}」之规制…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "「{{name}}」上的 Cindy 版本较旧，不支持迁移。更新那台电脑上的 Cindy 后再试",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "未能读取设置。请察本机之连接，而后再试。",
+      "SETUP_READ_FAILED": "未能读取「{{name}}」之设置。请再试。",
       "SETUP_SOURCE_UNAVAILABLE": "未能读取「{{name}}」上的设置。迁移需要那台电脑在线，并开启「允许同账号设备控制本机」",
       "SETUP_SNAPSHOT_INVALID": "「{{name}}」返回的设置无法识别。两台电脑的 Cindy 版本不同时会出现这种情况，更新到同一版本后再试",
       "SETUP_PLAN_EXPIRED": "迁移清单已过期，需要重新读取「{{name}}」上的设置",

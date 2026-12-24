@@ -123,8 +123,9 @@ function harness(overrides: Partial<SetupMigrationServiceDeps> = {}) {
 describe('shortcut migration receipts', () => {
   const key = 'settings:appShortcuts';
   const combo = { code: 'KeyJ', key: 'j', meta: true, shift: false, alt: false, ctrl: false };
+  const f20 = { ...combo, code: 'F20', key: 'F20', meta: false };
 
-  function shortcuts() {
+  function shortcuts(occupied?: ReadonlySet<string>) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-shortcuts-'));
     onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
     const changed = vi.fn();
@@ -142,7 +143,12 @@ describe('shortcut migration receipts', () => {
         normalize: raw => raw as PersistedSetupMigrationState,
         log: { info: vi.fn(), warn: vi.fn() }, label: 'setup-migration',
       });
-      const settings = open('target.json', changed).portableSettings();
+      const local = open('target.json', changed);
+      if (occupied) local.setGlobalShortcutReservation((_previous, next) => {
+        const binding = next['show-main-window'];
+        return binding && occupied.has(binding.code) ? { unavailable: binding } : undefined;
+      });
+      const settings = local.portableSettings();
       const { service } = harness({
         executionRoot: () => root,
         readState: () => state.read(),
@@ -186,6 +192,43 @@ describe('shortcut migration receipts', () => {
     target().clearOverride('toggle-sidebar');
     expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
     expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a main window shortcut from the same source after another app releases it', async () => {
+    const occupied = new Set(['F20']);
+    const { source, target, migrate } = shortcuts(occupied);
+    source.clearOverride('toggle-sidebar');
+    expect(source.setOverride('show-main-window', f20)).toBeNull();
+    const before = target().getOverrides();
+
+    const first = await migrate().catch((error: Error) => error);
+    expect.soft(first).toEqual([{ key, outcome: 'failed', code: 'APP_SHORTCUT_UNAVAILABLE' }]);
+    expect(target().getOverrides()).toEqual(before);
+
+    occupied.delete('F20');
+    expect.soft(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual({ ...before, 'show-main-window': f20 });
+  });
+
+  it('keeps a prior shortcut receipt when a later reservation fails and the user removes the imported setting', async () => {
+    const occupied = new Set(['F20']);
+    const { source, target, migrate } = shortcuts(occupied);
+    source.clearOverride('toggle-sidebar');
+    expect(source.setOverride('show-main-window', f20)).toBeNull();
+    expect(source.setOverride('save-file', null)).toBeNull();
+    expect(target().setOverride('open-terminal', f20)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual({ 'open-terminal': f20, 'save-file': null });
+
+    target().clearOverride('open-terminal');
+    const retry = await migrate().catch((error: Error) => error);
+    expect.soft(retry).toEqual([{ key, outcome: 'failed', code: 'APP_SHORTCUT_UNAVAILABLE' }]);
+    expect(target().getOverrides()).toEqual({ 'save-file': null });
+
+    occupied.delete('F20');
+    target().clearOverride('save-file');
+    expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(target().getOverrides()).toEqual({});
   });
 
   it('refuses a removed write in a partial batch without blocking a different source', async () => {
@@ -301,6 +344,39 @@ describe('setup migration service', () => {
       },
     });
     await expect(service.preview('dev-old', 1)).rejects.toMatchObject({ code: 'SETUP_SOURCE_OUTDATED' });
+  });
+
+  describe.each(['caps', 'snapshot'])('preview failure during %s', (action) => {
+    it.each([
+      ['SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'SETUP_LOCAL_CONNECTION_UNAVAILABLE'],
+      ['DEVICE_OFFLINE', 'SETUP_SOURCE_UNAVAILABLE'],
+      ['INVOKE_TIMEOUT', 'SETUP_SOURCE_UNAVAILABLE'],
+      ['REMOTE_DISABLED', 'SETUP_SOURCE_UNAVAILABLE'],
+      ['CHANNEL_NOT_ALLOWED', 'SETUP_SOURCE_OUTDATED'],
+      ['NOT_CONNECTED', 'SETUP_READ_FAILED'],
+      [undefined, 'SETUP_READ_FAILED'],
+    ])('maps %s to %s', async (code, expected) => {
+      const { service } = harness({
+        invokeRemote: async (_id, request) => {
+          if (request.action === action) throw Object.assign(new Error('read failed'), { code });
+          return { setupSnapshot: 1 };
+        },
+      });
+      await expect(service.preview('dev-old', 1)).rejects.toMatchObject({ code: expected });
+    });
+  });
+
+  it('keeps a local connection failure eligible for retry without marking the source offline', async () => {
+    const { service, state } = harness({
+      invokeRemote: async () => {
+        throw Object.assign(new Error('local connection unavailable'), { code: 'SETUP_LOCAL_CONNECTION_UNAVAILABLE' });
+      },
+    });
+    const guide = await service.firstRunGuide();
+    const source = guide.otherDesktops?.find(item => item.deviceId === 'dev-old');
+    expect(source).toMatchObject({ online: true });
+    expect(source?.unavailable).toBeUndefined();
+    expect(state().pendingMigrationOffer).toBe(true);
   });
 
   it('reports an unreadable reply as invalid, not as a working snapshot', async () => {

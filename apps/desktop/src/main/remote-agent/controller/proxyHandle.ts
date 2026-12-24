@@ -655,9 +655,17 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             rememberRemoteSendRejection(deps.sendDiagnosticHop, 'peer-rejected', error);
             throw new TurnDispatchRejectedError(error.message, {
               cause: error,
-              diagnostic: sharedTurnRejectionDiagnostic(error.message),
+              diagnostic: (error instanceof RemoteAgentRemoteError ? error.info.dispatchDiagnostic : undefined)
+                ?? sharedTurnRejectionDiagnostic(error.message),
             });
           }
+        } else if (error instanceof RemoteAgentRemoteError
+          && error.info.code === 'TURN_DISPATCH_REJECTED'
+          && error.info.dispatchDiagnostic === 'acp-image-prompt-too-large') {
+          throw new TurnDispatchRejectedError(error.message, {
+            cause: error,
+            diagnostic: error.info.dispatchDiagnostic,
+          });
         }
         throw error;
       }
@@ -805,8 +813,39 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     resumeBackgroundTask: async (taskId: string, message: string, childId?: string) => {
       await call('resumeBackgroundTask', taskId, message, childId);
     },
-    compactSession: (async (instructions?: string) =>
-      call('compactSession', instructions)) as AgentSessionHandle['compactSession'],
+    compactSession: (async (instructions?: string,
+      beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }) => {
+      if (started.agentKind !== 'acp') return call('compactSession', instructions);
+      const end = link.begin();
+      const nativeId = handle.id;
+      try {
+        const client = await link.ensure();
+        if (!supported.has('compactSession')) {
+          throw Object.assign(new Error('The other computer does not support native compaction'),
+            { code: 'UNSUPPORTED_CAPABILITY' });
+        }
+        let refusal: { error: unknown } | undefined;
+        const assertCurrent = () => {
+          try {
+            beforeDispatch?.assertCurrent?.();
+            if (handle.id !== nativeId) {
+              throw Object.assign(new Error('The native session changed during compaction'), { code: 'PRECONDITION_FAILED' });
+            }
+          } catch (error) {
+            refusal = { error };
+            throw error;
+          }
+        };
+        try {
+          return await client.callWithId(deps.newId(), 'compactSession', [instructions], undefined,
+            assertCurrent, undefined, false, undefined, beforeDispatch);
+        } catch (error) {
+          throw refusal ? refusal.error : error;
+        }
+      } finally {
+        end();
+      }
+    }) as AgentSessionHandle['compactSession'],
     getContextUsage: (async () => call('getContextUsage')) as AgentSessionHandle['getContextUsage'],
     getCodexContextWindowInfo: (async () =>
       call('getCodexContextWindowInfo')) as AgentSessionHandle['getCodexContextWindowInfo'],
