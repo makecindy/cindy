@@ -144,7 +144,7 @@ vi.mock('@/components/chat/MarkdownRenderer', async () => {
     MarkdownRenderer: (props: Parameters<typeof MarkdownRenderer>[0]) => {
       const { content, renderRichAnswers, streamFadeKey } = props;
       if (mocks.renderGroupMentions) return <MarkdownRenderer {...props} />;
-      return <div data-markdown>
+      return <div data-markdown data-session-id={props.currentSessionId}>
         {renderRichAnswers ? splitRichAnswer(content).map(part => part.kind === 'rich'
           ? <RichAnswer key={part.key} source={part.source} complete stateKey={`${streamFadeKey}:${part.key}`} renderMarkdown={text => <span>{text}</span>} />
           : part.source) : content}
@@ -11780,6 +11780,36 @@ describe('sidebar topic reply navigation', () => {
     await waitFor(() => expect(sessionId).toBe('bot-group:g-sidebar'));
     expect(available).toBe(true);
     expect(collapsed).toBe(false);
+    expect(view.container.querySelector('[data-markdown]')?.getAttribute('data-session-id')).toBe('bot-group:g-sidebar');
+  });
+
+  it('omits sidebar session context from group message markdown when the group is local-only', async () => {
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: detail({
+        id: 'g-local-links',
+        serverBacked: false,
+        messages: [msg({ id: 'm-local', sequence: 1, content: 'local https://example.com' })],
+      }),
+    });
+    mocks.groupId = 'g-local-links';
+    const bridge: RightSidebarHostBridge = {
+      isCollapsed: () => true,
+      setAvailable: () => undefined,
+      setSessionId: () => undefined,
+      setWorkdir: () => undefined,
+    };
+    const view = render(
+      <Tooltip.Provider>
+        <FeatureSidebarSlotProvider isCollapsed={false}>
+          <RightSidebarHostProvider value={bridge}>
+            <BotGroupChatView />
+          </RightSidebarHostProvider>
+        </FeatureSidebarSlotProvider>
+      </Tooltip.Provider>,
+    );
+    await waitFor(() => expect(view.container.querySelector('[data-markdown]')).not.toBeNull());
+    expect(view.container.querySelector('[data-markdown]')?.getAttribute('data-session-id')).toBeNull();
   });
 
   it('preserves standard chat layout for legacy pre-switch messages and renders a mode-switch boundary divider before post-switch topic cards', async () => {
