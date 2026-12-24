@@ -4711,6 +4711,8 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   it.each([
     ['unmarked', JSON.stringify({ ok: true, messageId: 'media-1', sent: { displayName: 'compressed.png' } })],
     ['failed send marker', JSON.stringify({ ok: false, errorCode: 'SEND_FAILED', deliveredArtifacts: ['/media/original.png'] })],
+    ['failed send marker without ok', JSON.stringify({ errorCode: 'SEND_FAILED', deliveredArtifacts: ['/media/original.png'] })],
+    ['non-true ok marker', JSON.stringify({ ok: 'true', messageId: 'media-1', deliveredArtifacts: ['/media/original.png'] })],
     ['compressed copy only', JSON.stringify({ ok: true, messageId: 'media-1', deliveredArtifacts: ['/media/compressed.png'] })],
   ] as const)('keeps automatic original image attachment for %s', async (_name, receipt) => {
     const previousOutput = fakeAdapter.output;

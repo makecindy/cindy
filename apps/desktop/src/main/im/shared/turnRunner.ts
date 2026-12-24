@@ -3909,7 +3909,7 @@ export function createTurnRunner(
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
     const record = parsed as { ok?: unknown; deliveredArtifacts?: unknown };
-    if (record.ok === false) return [];
+    if (record.ok !== true) return [];
     const raw = typeof record.deliveredArtifacts === 'string'
       ? [record.deliveredArtifacts]
       : record.deliveredArtifacts;
