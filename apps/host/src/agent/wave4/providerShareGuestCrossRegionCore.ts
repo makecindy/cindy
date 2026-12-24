@@ -296,17 +296,17 @@ export function createHostCrossRegionGuest(ports: HostCrossRegionGuestPorts) {
         const region = ports.peerRegion();
         if (!received.received().some(share => share.memberId === memberId)) return false;
         const scope = begin();
-        let peer = session(region);
-        if (!peer || !(peer.expiresAt > clock.wall())) {
-          await received.refresh(region);
-          scope.live();
-          peer = session(region);
-        }
-        if (!peer || !(peer.expiresAt > clock.wall())) notConnected('Cross-region share is not connected');
         const current = recoveryFor(region);
         const finished = Promise.withResolvers<void>();
         current.departures.add(finished.promise);
         try {
+          let peer = session(region);
+          if (!peer || !(peer.expiresAt > clock.wall())) {
+            await received.refresh(region);
+            scope.live();
+            peer = session(region);
+          }
+          if (!peer || !(peer.expiresAt > clock.wall())) notConnected('Cross-region share is not connected');
           received.invalidate(region);
           await ports.peerRequest(peer.base, `/received/${encodeURIComponent(memberId)}/leave`, {},
             { credential: peer.credential, beforeDispatch: () => { scope.live(); guard(); } });
