@@ -5710,6 +5710,7 @@
         "manualAdd": "Tambah model secara manual",
         "manualId": "Model ID",
         "saveProvider": "Simpan penyedia",
+        "piOnlyHint": "Koneksi ini awalnya hanya digunakan oleh Pi. Setelah disimpan, gunakan “{{edit}}” untuk menyiapkan Claude Code atau Codex.",
         "removeModel": "Hapus model",
         "manualContextWindow": "Batas konteks (opsional)",
         "manualContextWindowHint": "Masukkan jumlah token, K, atau M sesuai kapasitas asli model. Biarkan kosong jika tidak diketahui.",

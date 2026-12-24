@@ -5662,6 +5662,7 @@
         "manualAdd": "모델 직접 추가",
         "manualId": "모델 ID",
         "saveProvider": "제공자 저장",
+        "piOnlyHint": "이 연결은 우선 Pi에서만 사용됩니다. 저장한 후 “{{edit}}”에서 Claude Code 또는 Codex를 설정하세요.",
         "removeModel": "모델 제거",
         "manualContextWindow": "컨텍스트 상한 (선택 사항)",
         "manualContextWindowHint": "모델이 실제로 지원하는 용량에 따라 토큰 수 또는 K, M을 입력하세요. 모르면 비워 두세요.",

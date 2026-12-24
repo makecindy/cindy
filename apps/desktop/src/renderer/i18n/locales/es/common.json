@@ -5801,6 +5801,7 @@
         "manualAdd": "Agregar un modelo manualmente",
         "manualId": "ID del modelo",
         "saveProvider": "Guardar proveedor",
+        "piOnlyHint": "Esta conexión empieza usándose solo con Pi. Después de guardarla, usa «{{edit}}» para configurar Claude Code o Codex.",
         "removeModel": "Quitar modelo",
         "manualContextWindow": "Límite de contexto (opcional)",
         "manualContextWindowHint": "Introduce los tokens o usa K o M según la capacidad real del modelo. Déjalo en blanco si no lo conoces.",

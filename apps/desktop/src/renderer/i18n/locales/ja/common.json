@@ -5662,6 +5662,7 @@
         "manualAdd": "モデルを手動で追加",
         "manualId": "モデル ID",
         "saveProvider": "プロバイダーを保存",
+        "piOnlyHint": "この接続はまず Pi でのみ使用されます。保存後、「{{edit}}」で Claude Code または Codex を設定できます。",
         "removeModel": "モデルを削除",
         "manualContextWindow": "コンテキスト上限（任意）",
         "manualContextWindowHint": "モデルの実際の容量に応じてトークン数、または K・M を入力してください。不明な場合は空欄のままで構いません。",

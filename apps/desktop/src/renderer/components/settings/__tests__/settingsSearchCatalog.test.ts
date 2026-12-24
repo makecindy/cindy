@@ -100,6 +100,14 @@ describe('settings discoverability regressions', () => {
         .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
     }
   });
+  it('finds Add Provider from the localized first-use Pi notice before opening the dialog', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.providers.connection.piOnlyHint', { lng }).split(/[。.]/)[0]!;
+      expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'settings.providers.addProvider')?.entry)
+        .toMatchObject({ tab: 'providers', targetId: 'settings-search-settings-providers-addProvider' });
+    }
+  });
   it('finds the local API import entry by its titles and source app names before mounting settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const query of [
