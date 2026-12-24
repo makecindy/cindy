@@ -4221,6 +4221,7 @@ describe('Pi request dispatch timestamps', () => {
 
   it.each([
     ['HTTP 429: 请求过于频繁，18:58 前不再请求', {}],
+    ['HTTP 429: 请求过于频繁，明天（北京时间）：18:58 后可重试（UTC）', {}],
     ['HTTP 429: 请求过于频繁，18:58 后可重试（CST）', {}],
     ['HTTP 429: 请求过于频繁，今天北京时间 17:58 后可重试', {}],
     ['HTTP 429 Too Many Requests', { resetAt: '2026-01-24T18:58:00' }],

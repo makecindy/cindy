@@ -7,7 +7,7 @@ const INLINE_DATE_SOURCE =
 
 const LEADING_ZONE_SOURCE = `(?:${ZONE_TOKEN_SOURCE}|[（(][^（(）)]+[）)])`;
 const LEADING_ZONE_RE = new RegExp(LEADING_ZONE_SOURCE, 'gi');
-const QUALIFIER_SEPARATOR_SOURCE = '\\s*(?:[的，,、]\\s*)?';
+const QUALIFIER_SEPARATOR_SOURCE = '\\s*(?:[的，,、:：]\\s*)?';
 const LEADING_ZONES_SOURCE = `(?:${LEADING_ZONE_SOURCE}${QUALIFIER_SEPARATOR_SOURCE})*`;
 
 const CHINESE_CLOCK_RETRY_RE = new RegExp(
