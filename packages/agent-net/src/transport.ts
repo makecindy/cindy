@@ -1,3 +1,4 @@
+import { CandidateExchange, normalizeCandidates, type LocalCandidate } from './candidates.js';
 import {
   Endpoint,
   generateIdentity,
@@ -20,7 +21,7 @@ import { UDP_RELAY_UP_OVERHEAD } from '@cindy/agent-net-relay/client';
 import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_CHANNEL_PENDING_BYTES, MAX_EARLY_SESSION_BYTES,
   SESSION_BODY_KIND, SESSION_LANE_KINDS,
-  SESSION_LANE_PRIORITY as SESSION_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
+  SESSION_LANE_PRIORITY as SESSION_PRIORITY, classifyNatMapping, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress,
   type DirectConnectBlocker, type NetworkChangedOptions, type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
   type SessionBodyWriter, type SessionLaneName, type Transport, type TransportDiagnostics, type TransportOptions, type UdpRebindReason,
@@ -54,7 +55,6 @@ const AUTO_REBIND_BACKOFF_MS = [10_000, 30_000, 120_000] as const;
 const MAX_AUTO_REBINDS_WITHOUT_INBOUND = 2;
 const DEFAULT_UDP_BLACKHOLE_TIMEOUT_MS = 5_000;
 const DEFAULT_UDP_HEALTH_POLL_MS = 1_000;
-const MAX_CANDIDATES = 16;
 const DATA = 0x44;
 const CONTROL = 0x43;
 const SESSION_LANE_BY_KIND = new Map<number, SessionLaneName>(Object.entries(SESSION_LANE_KINDS).map(([lane, kind]) => [kind, lane as SessionLaneName]));
@@ -87,6 +87,7 @@ export class CoreChannel implements PeerChannel {
   private readonly endedInboundData = new Set<number>();
   private expectedCloseDataStreams: Set<number> | null = null;
   private peerDrainTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly exchange = new CandidateExchange();
   private readonly localCandidates: Address[];
   private readonly router: PathRouter<PeerAddress>;
   private sessionCapable = false;
@@ -152,6 +153,7 @@ export class CoreChannel implements PeerChannel {
       measure: (address) => { connection.measure(address); },
       setPreferRelay: (prefer) => connection.setPreferRelay(prefer),
       writeControl: (line) => this.control.write(Buffer.from(line)),
+      onRelayReprobe: () => this.exchange.supplement(line => this.control.write(Buffer.from(line))),
       localRelayVia,
       ...(onRelayDiagnostics ? { onRelayDiagnostics } : {}),
       ...(onRouteEvent ? { onRouteEvent } : {}),
@@ -381,7 +383,7 @@ export class CoreChannel implements PeerChannel {
   }
 
   private onControl(line: string): void {
-    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; reevaluateAuto?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
+    let message: { candidates?: unknown; additionalCandidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; reevaluateAuto?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
     try {
       message = JSON.parse(line);
     } catch {
@@ -430,15 +432,15 @@ export class CoreChannel implements PeerChannel {
         }
       }
     }
-    if (!Array.isArray(message.candidates)) return;
-    this.router.setCandidates(message.candidates
-      .filter((value): value is Address => !!value && typeof value.address === 'string' && value.address.length <= 128 && Number.isInteger(value.port) && value.port > 0 && value.port <= 65535)
-      .filter((value) => this.canSendUdpTo(value) && (!this.publicOnly || !isPrivate(value.address)))
-      .sort((a, b) => candidatePriorityRank(a.address) - candidatePriorityRank(b.address))
-      .slice(0, MAX_CANDIDATES));
+    const batch = this.exchange.read(message, item => this.canSendUdpTo(item) && (!this.publicOnly || !isPrivate(item.address)));
+    if (!batch) return;
+    if (batch.append) this.router.appendCandidates(batch.candidates);
+    else this.router.setCandidates(batch.candidates);
   }
   announceCandidates(): void {
-    if (!this.events.closed && this.localCandidates.length) this.control.write(Buffer.from(`${JSON.stringify({ candidates: this.localCandidates })}\n`));
+    if (this.events.closed) return;
+    const candidates = this.exchange.start(this.localCandidates);
+    this.control.write(Buffer.from(`${JSON.stringify({ candidates })}\n`));
   }
 
   pathMetrics(mode?: 'passive'): PeerPathMetrics {
@@ -1211,31 +1213,17 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
   };
 }
 
-function localInterfaceCandidates(endpoint: Endpoint): Address[] {
+function localInterfaceCandidates(endpoint: Endpoint): LocalCandidate[] {
   const local = endpoint.address();
-  const found: Address[] = [];
+  const found: LocalCandidate[] = [];
   if (local.address === '0.0.0.0') {
-    for (const entries of Object.values(os.networkInterfaces())) {
-      for (const entry of entries ?? []) if (entry.family === 'IPv4' && !entry.internal) found.push({ address: entry.address, port: local.port });
+    for (const [interfaceName, entries] of Object.entries(os.networkInterfaces())) {
+      for (const entry of entries ?? []) if (entry.family === 'IPv4' && !entry.internal) found.push({ address: entry.address, port: local.port, interfaceName });
     }
   } else {
     found.push(local);
   }
   return found;
-}
-
-function normalizeCandidates(found: readonly Address[], publicOnly: boolean): Address[] {
-  const seen = new Set<string>();
-  return found
-    .filter((address) => {
-      if (publicOnly && isPrivate(address.address)) return false;
-      const key = `${address.address}|${address.port}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .sort((a, b) => candidatePriorityRank(a.address) - candidatePriorityRank(b.address))
-    .slice(0, MAX_CANDIDATES);
 }
 
 function sameCandidateList(a: readonly Address[], b: readonly Address[]): boolean {

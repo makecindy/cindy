@@ -193,7 +193,7 @@ describe('permission interaction IPC', () => {
     await Promise.resolve();
 
     const snap = makerChatStore.getSnapshot(SESSION_ID);
-    expect(snap.agentKind).toBe('claude-code');
+    expect(snap.agentKind).toBe('acp');
     expect(snap.isStreaming).toBe(true);
     expect(snap.agentStatus.isRunning).toBe(true);
     expect(makerChatStore.getRunningSnapshot().get(SESSION_ID)?.isRunning).toBe(true);

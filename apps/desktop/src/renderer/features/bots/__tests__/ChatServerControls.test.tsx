@@ -1824,7 +1824,7 @@ describe('chat interaction controls', () => {
       const view = render(<ChatThreadPanel group={restricted('member')} rootId="root" onClose={vi.fn()} />);
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
       type(input, '@');
-      expect(labels()).toEqual(['Me', 'Ann', 'Ann', 'Bo']);
+      expect(labels()).toEqual(['Ann', 'Ann', 'Bo', 'Me']);
       for (const role of ['admin', 'owner'] as const) {
         view.rerender(<Tooltip.Provider><ChatThreadPanel group={restricted(role)} rootId="root" onClose={vi.fn()} /></Tooltip.Provider>);
         expect(labels()[0]).toBe('bots.groupChat.mention.allbots.groupChat.mention.allHint');
@@ -1968,7 +1968,7 @@ describe('chat interaction controls', () => {
       render(<ChatThreadPanel group={{ ...group, members } as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
       type(input, '@');
-      expect(labels()).toEqual(['bots.groupChat.mention.allbots.groupChat.mention.allHint', 'Dash', 'Bo']);
+      expect(labels()).toEqual(['bots.groupChat.mention.allbots.groupChat.mention.allHint', 'Bo', 'Dash']);
       type(input, '@Da');
       expect(labels()).toEqual(['Dash']);
       type(input, '@Dash @Bo 看下');
@@ -1977,7 +1977,7 @@ describe('chat interaction controls', () => {
       expect(mocks.reply.mock.calls[0]![0].mentions).toEqual({ all: false, botIds: ['me', 'bo'] });
     });
 
-    it('keeps thread mention order after sending and preserves role order in search', async () => {
+    it('surfaces thread participants and labels own buddy while ranking exact matches first in search', async () => {
       mocks.reply.mockResolvedValue({ ok: true, messageId: 'reply' });
       const roster = [
         { botId: 'h-kate', actorId: 'h-kate', name: 'Kate', actorKind: 'human' as const, role: 'member' as const, status: 'active' as const, avatar: '', avatarColor: '' },
@@ -1994,28 +1994,28 @@ describe('chat interaction controls', () => {
       type(input, '@');
       const expectedOrder = [
         'Kimibots.groupChat.mention.groupBuddyTag',
-        '小满bots.groupChat.server.settings.teammateTag',
+        '小满bots.groupChat.mention.myBuddyTag',
         'ss5 (whoissp)bots.groupChat.server.settings.teammateTag',
         'bots.groupChat.mention.allbots.groupChat.mention.allHint',
-        'Mebots.groupChat.server.settings.owner',
         'Kbots.groupChat.server.settings.owner',
         'Timonbots.groupChat.server.settings.admin',
         'Kate',
+        'Mebots.groupChat.server.settings.owner',
       ];
       expect(labels()).toEqual(expectedOrder);
       type(input, '@k');
       expect(labels()).toEqual([
-        'Kimibots.groupChat.mention.groupBuddyTag',
         'Kbots.groupChat.server.settings.owner',
+        'Kimibots.groupChat.mention.groupBuddyTag',
         'Kate',
       ]);
       const divider = () => screen.getByRole('listbox').querySelector('hr');
-      expect(divider()?.nextElementSibling?.textContent).toContain('Kbots.');
+      expect(divider()).toBeNull();
       expect(screen.getByRole('option', { selected: true }).textContent).toContain('Kbots.');
       fireEvent.keyDown(input, { key: 'Tab' });
       expect(input.value).toBe('@K ');
       type(input, '@Ｋ');
-      fireEvent.keyDown(input, { key: 'ArrowUp' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
       fireEvent.keyDown(input, { key: 'Enter' });
       expect(input.value).toBe('@Kimi ');
       type(input, '@小满');
@@ -2025,12 +2025,19 @@ describe('chat interaction controls', () => {
       expect(labels()).toEqual(['Kbots.groupChat.server.settings.owner', 'Kate']);
       expect(divider()).toBeNull();
       rerender(<Tooltip.Provider>{panel(true)}</Tooltip.Provider>);
+      mocks.thread.mockResolvedValue({
+        ok: true,
+        root: message,
+        replies: [{ ...message, id: 'reply', sequence: 2, isSelf: true, authorBotId: 'self-me', content: '@Kate 帮我看一下', mentions: { all: false, botIds: ['h-kate'] } }],
+        hasMore: false,
+      });
       type(input, '@Kate 帮我看一下');
       fireEvent.keyDown(input, { key: 'Enter' });
       await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
       await waitFor(() => expect(input.value).toBe(''));
+      await screen.findByText(/帮我看一下/);
       type(input, '@');
-      expect(labels()).toEqual(expectedOrder);
+      expect(labels()[0]).toBe('Katebots.groupChat.mention.inThreadHint');
     });
 
     const pickAt = (input: HTMLTextAreaElement, caret: number, option: number) => {
@@ -2044,7 +2051,7 @@ describe('chat interaction controls', () => {
         type(input, '@'); fireEvent.click(screen.getAllByRole('option')[1]!); type(input, '@Ann @', 6); fireEvent.click(screen.getAllByRole('option')[3]!);
       }, edit: (input: HTMLTextAreaElement) => pickAt(input, 4, 0), text: '@Ann @Bo ', first: ['ann-chris', 'bo'], second: ['ann-chris', 'bo'], reused: true },
       { row: 'pick the same teammate for a typed mention', draft: (input: HTMLTextAreaElement) => type(input, '@Bo '),
-        edit: (input: HTMLTextAreaElement) => pickAt(input, 3, 1), text: '@Bo ', first: ['bo'], second: ['bo'], reused: true },
+        edit: (input: HTMLTextAreaElement) => pickAt(input, 3, 0), text: '@Bo ', first: ['bo'], second: ['bo'], reused: true },
     ])('retries a failed reply after "$row" with reused clientId = $reused', async ({ draft, edit, text, first, second, reused }) => {
       const input = renderThread();
       mocks.reply.mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_TIMEOUT' });

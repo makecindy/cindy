@@ -117,6 +117,7 @@ function classifyAny(err: unknown, classifyCheckoutHook = false): ClassifyInput 
       stderr: err.stderr,
       exitCode: err.exitCode,
       cause: err.cause ?? err,
+      ...(err.timedOut ? { timedOut: true } : {}),
     };
   }
   if (err instanceof Error) {
@@ -624,6 +625,7 @@ async function hasInheritedSparseCheckout(
 
 const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
 const CHECKOUT_TIMEOUT_MS = 120_000;
+const BACKGROUND_FULL_CHECKOUT_TIMEOUT_MS = 300_000;
 
 async function hasPromisorRemote(baseRepo: string, signal?: AbortSignal): Promise<boolean> {
   const options = { signal, timeoutMs: CHECKOUT_TIMEOUT_MS, repairSafeDirectory: false };
@@ -766,7 +768,7 @@ async function stageCheckout(
     worktreePath,
     {
       disableAutoMaintenance: true,
-      timeoutMs: CHECKOUT_TIMEOUT_MS,
+      timeoutMs: BACKGROUND_FULL_CHECKOUT_TIMEOUT_MS,
       extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
       onSpawn: onCheckoutChildSpawn,
       ...(signal ? { signal } : {}),
