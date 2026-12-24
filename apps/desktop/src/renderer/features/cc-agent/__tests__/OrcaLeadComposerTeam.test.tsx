@@ -94,6 +94,7 @@ describe('Orca Lead composer team entry', () => {
   it('offers the team entry to a local SSH Lead and keeps SSH-incompatible choices closed', async () => {
     const sshLead = { orcaRole: 'lead', status: 'active', remoteHostId: 'ssh-host-1' } as const;
     expect(canShowOrcaLeadComposerTeam(sshLead, null, true)).toBe(true);
+    expect(canShowOrcaLeadComposerTeam(sshLead, 'host-b', true)).toBe(false);
     expect(canShowOrcaLeadComposerTeam(sshLead, sharedTaskHostPeer('shared', 'host-b'), true)).toBe(false);
     expect(canShowOrcaLeadComposerTeam({ ...sshLead, status: 'archived' as const }, null, true)).toBe(false);
     mocks.refresh.mockResolvedValue({ status: 'applied', workers: [existing], hardLimit: 3 });
@@ -110,6 +111,16 @@ describe('Orca Lead composer team entry', () => {
         leadSessionId: 'lead', leadIsOnCurrentComputer: true, sshRemote: true, capabilities: null,
       },
     });
+  });
+
+  it('keeps the append dialog closed when Device Link controls an SSH Lead on another computer', async () => {
+    mocks.refresh.mockResolvedValue({ status: 'applied', workers: [existing], hardLimit: 3 });
+    render(<OrcaLeadComposerTeam leadSessionId="lead" leadTitle="Lead" deviceId="host-b" sshRemote
+      roster={roster('applied', [existing as WorkerInfo])} />);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.newTaskTeam.teamCount:1' }));
+    await act(async () => {});
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.refresh).not.toHaveBeenCalled();
   });
 
   it('shows the plain label until the empty team is known and opens it without a sidebar', async () => {

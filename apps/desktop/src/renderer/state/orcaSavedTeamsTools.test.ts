@@ -26,7 +26,7 @@ import { createTaskActionConfirmation } from '../../main/maker-ipc/taskActionCon
 import type { SessionRowSnapshot } from '../../main/localDb/sessionDispatchSnapshot';
 import type { OrcaWorkerRecord } from '../../main/localDb/orcaTeamStore';
 import { createOrcaSavedTeamsIpc } from '../../main/maker-ipc/orcaSavedTeamsIpcCore';
-import { createOrcaWorkerCreationService } from '../../main/maker-ipc/orcaWorkerCreationService';
+import { createOrcaWorkerCreationService, type OrcaWorkerCreationDeps } from '../../main/maker-ipc/orcaWorkerCreationService';
 import { createOrcaSavedTeamsJsonService } from '../../main/maker-ipc/orcaSavedTeamsJsonCore';
 import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../../main/maker-ipc/orcaSavedTeamsTools';
 import { listOrcaTeamFavorites, saveOrcaTeamFavorite, subscribeOrcaTeamFavorites } from './orcaTeamFavorites';
@@ -396,6 +396,92 @@ it('reports each SSH-incompatible saved member failure separately while creating
     });
     expect(lifecycle.createWorker.mock.calls.map(([params]) => params.role))
       .toEqual(['local-ok', 'remote-device', 'with-worktree', 'with-dialogue', 'with-plugin', 'with-subscription']);
+  }));
+
+it('rejects valid local companion and model-group members from an SSH saved team through the real creation service', () =>
+  withFixture(async ({ call, readTask, lifecycle, team, worker, sessions, workerRow }) => {
+    readTask.mockResolvedValue({
+      status: 'active', orcaRole: 'lead', orcaRemoteLead: null, remoteHostId: 'ssh-host-1',
+      title: null, userSendAt: null, workingDir: '/srv/repo', workspaceKind: 'project', providerId: null,
+    });
+    team.active = worker.teamId;
+    const prepare = vi.fn(async () => ({
+      token: 'ssh-group',
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null },
+    }));
+    const linkBot = vi.fn(async () => true);
+    const bootstrap = vi.fn<OrcaWorkerCreationDeps['bootstrapSession']>(async opts => {
+      const id = opts.id ?? 'worker-session';
+      sessions.set(id, { ...workerRow, workingDir: '/srv/repo' });
+      return { session: { id, agentKind: opts.agentKind ?? 'codex' }, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+    });
+    const creation = createOrcaWorkerCreationService({
+      getActiveTeamByLead: async () => ({ id: team.active!, leadSessionId: 'lead' }),
+      listWorkersByLead: async () => [],
+      isActiveWorkerStatus: () => true,
+      readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5 }),
+      getLeadSessionRow: async () => ({
+        id: 'lead', agentKind: 'codex', workspaceKind: 'project', workingDir: '/srv/repo',
+        model: 'review-model', effort: 'medium', permissionMode: 'auto', fastMode: false, providerId: 'xd', remoteHostId: 'ssh-host-1',
+      }),
+      getWorkerDefaults: () => ({}), getWorkerPermissionMode: () => 'auto',
+      resolveWorkerWorkingDir: async directory => directory,
+      modelGroupStart: { prepare },
+      resolveBotWorkerSpec: async botId => ({ ok: true, botId, displayName: 'Buddy', agent: 'codex' }),
+      linkBotToCollabSession: linkBot,
+      getAvailableModels: agent => [{
+        id: agent === 'claude-code' ? 'claude-sonnet-4-6' : 'review-model',
+        efforts: ['medium'], defaultEffort: 'medium', supportsFastMode: false,
+      }],
+      getProviderRoutingContext: async () => ({
+        availability: {
+          codex: [{ id: 'xd', name: 'XD', models: ['review-model'] }],
+          'claude-code': [{ id: 'xd', name: 'XD', models: ['claude-sonnet-4-6'] }], pi: [],
+        },
+        resolveDefaultProviderIdForModel: () => 'xd',
+      }),
+      readClaudeApiKey: () => null,
+      reserveWorkerCreation: async () => ({ ok: true, occupiedSlotsBefore: 0 }),
+      renewWorkerCreationReservation: async () => true,
+      releaseWorkerCreationReservation: async () => {},
+      createId: () => 'worker-1',
+      createSessionId: () => 'worker-session',
+      buildCreateOptsWithStderr: opts => opts,
+      bootstrapSession: bootstrap,
+      addOrUpdateWorker: async () => {}, markOrcaRoleIfNeeded: async () => {},
+      closeWorkerSession: async () => {}, archiveWorkerSession: async () => {},
+      forgetWorkerSession: () => {}, removeWorker: async () => {},
+      dispatchWorkerTask: async () => { throw new Error('no initial task to dispatch'); },
+      broadcastSessionCreated: () => {}, broadcastOrcaWorkerChanged: () => {},
+    });
+    lifecycle.createWorker.mockImplementation(async ({ savedTeam, ...params }) => {
+      const result = await creation.createWorker({
+        ...params, ...(savedTeam ? {
+          workerDialogue: savedTeam.workerDialogue,
+          workerPermissionMode: savedTeam.permissionMode, useCreationPrefs: false,
+        } : { useCreationPrefs: true }),
+      }, savedTeam ? async () => { savedTeam.assertCurrent(); } : undefined);
+      return result as Awaited<ReturnType<OrcaMcpDeps['createWorker']>>;
+    });
+    const members = [
+      { ...toolMember, role: 'compatible' },
+      { ...toolMember, role: 'companion', bot_id: 'buddy' },
+      { ...toolMember, role: 'route', model_group: 'coding' },
+    ];
+    const saved = await call('save_team', { name: 'SSH service mix', members });
+    expect(await call('create_workers', { saved_team_id: saved.saved_team.saved_team_id })).toMatchObject({
+      ok: true, request_count: 3, success_count: 1, failure_count: 2,
+      results: [
+        { role: 'compatible', status: 'created' },
+        { role: 'companion', status: 'failed', error_code: 'INVALID_PARAMS',
+          hint: expect.stringContaining('Companion Workers are not supported for SSH Lead Workers') },
+        { role: 'route', status: 'failed', error_code: 'INVALID_PARAMS',
+          hint: expect.stringContaining('Model groups are not supported for SSH Lead Workers') },
+      ],
+    });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(linkBot).not.toHaveBeenCalled();
+    expect(bootstrap).toHaveBeenCalledOnce();
   }));
 
 it('reads a saved SSH project path with POSIX rules on the remote host', () =>

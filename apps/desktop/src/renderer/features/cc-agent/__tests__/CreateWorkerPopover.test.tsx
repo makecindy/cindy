@@ -1856,6 +1856,15 @@ describe('CreateWorkerPopover', () => {
     expect(mocks.pluginEngineCalls.some(call => call.enabled)).toBe(false);
   });
 
+  it('keeps team mode closed when Device Link controls an SSH Lead on another computer', () => {
+    render(<CreateWorkerPopover open sshRemote deviceId="host-b" leadSessionId="ssh-lead"
+      onClose={vi.fn()} onCreate={vi.fn()} projectSelectionEnabled={false}
+      appendTeam={{ id: 'active-team', existingMembers: [] }} appendTeamLimits={{ activeCount: 1, hardLimit: 5 }}
+      teamEnable={{ leadName: 'Lead', onSubmit: vi.fn() }} />);
+    expect(screen.queryByRole('radio', { name: 'orca.teamMode.team' })).toBeNull();
+    expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
+  });
+
   it('applies a late Lead model to an unconfigured team member', async () => {
     setUpNewTaskFavorites('late-team-lead-model');
     const fallback = model('codex/gpt-5.5');

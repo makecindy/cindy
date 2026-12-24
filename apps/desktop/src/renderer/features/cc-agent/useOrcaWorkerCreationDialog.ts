@@ -34,8 +34,8 @@ type OpenMode = 'default' | 'single' | 'team';
 type OpenCreate = (mode?: OpenMode, isActive?: () => boolean, restoreTeamId?: string) => Promise<void>;
 const leadDialogs = new Map<string, { deviceId: string | null; owner: DataOwnerGeneration; open: OpenCreate }>();
 
-export function canOpenOrcaAppendDialog(deviceId: string | null | undefined): boolean {
-  return deviceId !== undefined && !isSharedTaskPeer(deviceId ?? '')
+export function canOpenOrcaAppendDialog(deviceId: string | null | undefined, sshRemote?: boolean): boolean {
+  return deviceId !== undefined && !(sshRemote && deviceId !== null) && !isSharedTaskPeer(deviceId ?? '')
     && !window.electronAPI?.hostClientMode && isOrcaTeamModeEnabled();
 }
 
@@ -74,7 +74,7 @@ export function useOrcaWorkerCreationDialog({
   const worktreeContext = useRef({ worktrees, localDeviceId });
   worktreeContext.current = { worktrees, localDeviceId };
   const { run, viewing, blockingRun } = useOrcaTeamEnableRun(deviceId === undefined ? undefined : leadSessionId, viewId, deviceId);
-  const appendAllowed = canOpenOrcaAppendDialog(deviceId);
+  const appendAllowed = canOpenOrcaAppendDialog(deviceId, sshRemote);
   const singleCardAllowed = appendAllowed && !isSidebarWindow();
   const [entry, setEntry] = useState<{
     leadSessionId: string;

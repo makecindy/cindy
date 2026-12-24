@@ -16,7 +16,7 @@ export function canShowOrcaLeadComposerTeam(
   canOperate: boolean,
 ): boolean {
   return canOperate && session?.orcaRole === 'lead' && session.status === 'active'
-    && canOpenOrcaAppendDialog(deviceId);
+    && canOpenOrcaAppendDialog(deviceId, !!session.remoteHostId);
 }
 
 type LeadTeamPopoverConfig = Pick<CreateWorkerPopoverProps,
