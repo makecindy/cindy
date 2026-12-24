@@ -801,6 +801,37 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     }
   });
 
+  it.each(['rich-card', 'chunked-text'] as const)('%s 预启动转发不附带已显式交付的成品图', async (kind) => {
+    const stub = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+    if (kind === 'chunked-text') {
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind, im: fakeAdapter.im, commitFinal: vi.fn(async () => undefined),
+      } }, fakeRepo, fakeCards);
+    }
+    const h = makeSessionHarness('delivered-artifact-background');
+    runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+    const absPath = path.resolve('original.png');
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath });
+    h.emit({ type: 'tool_result_full', data: {
+      fullText: JSON.stringify({ xdt_image_url: 'xdt-image://original' }),
+    } });
+    h.emit({ type: 'tool_result_full', data: {
+      fullText: JSON.stringify({ ok: true, messageId: 'media-1', deliveredArtifacts: [absPath] }),
+    } });
+    h.emit({ type: 'text', data: { text: '已单独发送原图', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    if (kind === 'rich-card') {
+      await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledOnce());
+      expect(stub.addExtraImageAbsPath).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledWith(
+        'U1', '已单独发送原图', { threadTs: undefined },
+      ));
+      expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
+    }
+  });
+
   it.each([
     { name: 'images over the limit', count: 6, results: [], unsent: 2 },
     { name: 'a rejected size and a failed upload', count: 3, results: ['TOO_LARGE', 'UPLOAD_FAIL'], unsent: 2 },
