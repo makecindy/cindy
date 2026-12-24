@@ -2011,7 +2011,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         }
         const settingsTarget = allowPrivilegedLinks && href ? parseSettingsNavigationUrl(href) : null;
         if (settingsTarget) return <SettingsLinkChip target={settingsTarget} />;
-        if (allowPrivilegedLinks && href != null && hasDeepLinkPathPrefix(href, 'session/')) {
+        if (allowPrivilegedLinks && href != null && (hasDeepLinkPathPrefix(href, 'session/') || hasDeepLinkPathPrefix(href, 'group-thread/'))) {
           const childrenText = nodeToText(children).trim();
           return (
             <SessionLinkChip

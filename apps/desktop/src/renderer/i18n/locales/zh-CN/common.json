@@ -2159,6 +2159,8 @@
       "tasks": "任务",
       "tokenUnit": "token",
       "noTasksToday": "今天还没有任务",
+      "pinPanel": "固定卡片",
+      "unpinPanel": "取消固定",
       "tabUnread": "未读",
       "tabOngoing": "进行中",
       "tabUsage": "今日用量",
@@ -2689,19 +2691,6 @@
       },
       "title": "外观",
       "modeLabel": "显示模式",
-      "limitedAppearance": {
-        "label": "界面特效",
-        "mascot": "节日猫咪",
-        "options": {
-          "off": "无",
-          "christmas": "圣诞白雪"
-        },
-        "menu": {
-          "hideMascot": "隐藏猫咪",
-          "closeAll": "关闭所有",
-          "openSettings": "前往外观设置"
-        }
-      },
       "appIcon": {
         "label": "Dock 图标",
         "description": "选择应用在 Dock 中使用的图标",
@@ -3033,6 +3022,12 @@
           "label": "离开多久后打开隐私屏",
           "hint": "键盘鼠标没人碰这么久后，盖上隐私屏。默认与系统熄屏时间一致。",
           "system": "按系统熄屏时间"
+        },
+        "appearance": {
+          "label": "隐私屏外观",
+          "hint": "默认显示插画、标志和状态提示，纯黑只显示黑屏。",
+          "default": "默认画面",
+          "black": "纯黑"
         },
         "hintWindows": "开启后阻止电脑空闲休眠。本机任务运行或即将开始时保持屏幕常亮。没有任务时，屏幕仍可能熄灭或锁定。离开后改由隐私屏遮住屏幕，屏幕未锁定时 AI 可以继续操作；有人按键或点按会锁定。",
         "hintLinux": "系统不再自动熄屏和锁定，离开后改由隐私屏遮住屏幕，AI 可以继续操作；有人按键或点按才会锁定。",
@@ -3798,7 +3793,8 @@
             "hint": "请选择 ASR 服务实际实现的消息格式。",
             "ariaLabel": "自定义实时 ASR 协议",
             "openai": "OpenAI 转写协议",
-            "qwen": "Qwen 实时 ASR"
+            "qwen": "Qwen 实时 ASR",
+            "openaiHttpBatch": "OpenAI 兼容 HTTP 批量转写"
           },
           "websocketUrl": {
             "label": "WebSocket 地址",
@@ -3809,7 +3805,8 @@
           "model": {
             "label": "ASR 模型",
             "hint": "填写该服务实际接受的语音识别模型 ID。",
-            "placeholder": "语音识别模型 ID"
+            "placeholder": "语音识别模型 ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API Key",
@@ -3820,7 +3817,25 @@
             "savedPlaceholder": "Key 已保存；输入新值可替换",
             "clear": "移除 Key"
           },
-          "save": "保存语音服务"
+          "save": "保存语音服务",
+          "httpBatchNotice": "录音结束后调用 OpenAI 兼容的 POST /v1/audio/transcriptions 接口转写。可填写独立地址和 Key，或复用已配置的 OpenAI 兼容模型供应商。",
+          "providerSource": {
+            "label": "连接来源",
+            "hint": "可填写独立 HTTP 地址和 Key，或复用已配置的 OpenAI 兼容模型供应商。",
+            "ariaLabel": "自定义 HTTP 批量 ASR 连接来源",
+            "standalone": "独立地址和 API Key",
+            "standaloneHint": "使用下方填写的地址和本地加密保存的 API Key",
+            "unsupported": "该模型供应商不支持 HTTP 批量转写。",
+            "missingKey": "该模型供应商尚未保存可用的 API Key。",
+            "unavailable": "所选模型供应商已失效或未配置。",
+            "activeEndpoint": "将复用所选模型供应商的凭证与地址：{{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "Base URL 或完整接口地址",
+            "hint": "填写 https:// 基础地址（本机回环可用 http://）或完整 /v1/audio/transcriptions 地址，会自动规范化且不重复拼接 /v1。",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "请输入有效的 https:// 地址（仅本机回环允许 http://），不能包含内嵌凭据、#片段或不支持的查询参数。"
+          }
         },
         "credential": {
           "gatewayKey": "需要 AI 网关支持所选实时 ASR 路由",
@@ -3834,7 +3849,8 @@
           "elevenlabsMissing": "未配置 ElevenLabs Key（环境变量），当前模型无法使用。",
           "customAsrConfigMissing": "请先完整填写并保存实时 ASR 服务配置，再开始语音输入。",
           "customAsrKeyMissing": "请为自定义实时 ASR 服务填写并保存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。"
+          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。",
+          "customAsrProviderUnavailable": "所选模型供应商不可用或不支持 HTTP 批量转写，请重新选择或改用独立配置。"
         },
         "manageProviders": "前往模型供应商",
         "reset": "恢复默认",
@@ -5633,7 +5649,13 @@
         "manualAdd": "手动添加模型",
         "manualId": "模型 ID",
         "saveProvider": "保存供应商",
-        "removeModel": "移除模型"
+        "removeModel": "移除模型",
+        "manualContextWindow": "上下文上限（选填）",
+        "manualContextWindowHint": "按模型实际支持的容量填写 token 数，或使用 K、M、万；未知可留空。",
+        "manualContextWindowUnverified": "上下文窗口未核实",
+        "manualContextWindowUnverifiedHint": "上下文窗口未核实。可在此选填，也可保存后在模型的「高级设置」中填写。",
+        "editContextWindow": "填写上限",
+        "manualContextWindowValue": "上下文上限：{{tokens}} tokens"
       },
       "byok": {
         "managed": "由企业管理连接与模型",
@@ -9235,7 +9257,7 @@
       },
       "sections": {
         "defaults": "新任务默认",
-        "defaultsHint": "收到消息开新任务时用这些设置。",
+        "defaultsHint": "收到消息开新任务时用这些设置。换模型后，已有任务从下一条消息起也会跟着换。",
         "chats": "群聊和私聊",
         "chatsHint": "点开某一行可以单独设置项目、模型和权限，没单独设置的跟随上面的默认。",
         "more": "更多设置",
@@ -9249,6 +9271,35 @@
         "emptyDescription": "选一种方式连上，之后还可以再加。",
         "addTitle": "添加机器人",
         "officialBadge": "官方"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} 个已有任务不跟随这里的模型",
+        "notFollowing_other": "{{count}} 个已有任务不跟随这里的模型",
+        "follow": "也换成这个模型",
+        "followed_one": "{{count}} 个任务从下一条消息起用这里的模型",
+        "followed_other": "{{count}} 个任务从下一条消息起用这里的模型",
+        "followFailed": "没能更换已有任务的模型，请再试一次。"
+      },
+      "changeAll": {
+        "title": "更换所有模型",
+        "hint": "把机器人、项目和已有任务一次换成同一个模型",
+        "model": "换成",
+        "bots": "机器人",
+        "none": "无",
+        "projects": "项目",
+        "projectsHint": "没单独选模型的项目跟随默认，也会一起换",
+        "projectsValue_one": "{{count}} 个单独选了模型",
+        "projectsValue_other": "{{count}} 个单独选了模型",
+        "tasks": "已有任务",
+        "tasksHint": "从下一条消息起用新模型",
+        "tasksValue_one": "{{count}} 个",
+        "tasksValue_other": "{{count}} 个",
+        "unchanged": "群聊和私聊里单独选的模型不变，所有权限也不变。",
+        "confirm": "全部更换",
+        "done_one": "已全部更换，{{count}} 个已有任务从下一条消息起用新模型",
+        "done_other": "已全部更换，{{count}} 个已有任务从下一条消息起用新模型",
+        "partial": "这些没换成：{{names}}。已有任务还没换，请再试一次。",
+        "unsupported": "{{names}} 不支持这个模型，保持不变。"
       }
     },
     "shortcuts": {
@@ -9658,6 +9709,10 @@
         "globalOccupied": "已被其他应用占用，请换一个组合键"
       },
       "items": {
+        "show-main-window": {
+          "label": "显示主窗口",
+          "description": "在其他应用中，也可以将 {{appName}} 主窗口切到前台"
+        },
         "away-guard": {
           "label": "打开隐私屏",
           "description": "立即遮住所有屏幕，AI 继续工作；有人按键或点按就锁屏"
@@ -10196,6 +10251,7 @@
         "rerecord": "重录"
       },
       "yielded": {
+        "savedVoice": "此账号的语音输入正在使用这个快捷键。按键空出后，你设置的快捷键会自动恢复。",
         "shortcut": "默认键位因与既有「{{name}}」绑定冲突已自动让位，点击右侧可重新设置",
         "voice": "默认键位因与语音输入快捷键冲突已自动让位，点击右侧可重新设置"
       },
@@ -11897,6 +11953,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "保存并用 OAuth 登录",
+      "oauthSignIn": "OAuth 登录",
+      "oauthConnected": "OAuth 已连接",
+      "oauthFailed": "已保存。OAuth 登录失败，请核对地址后重试。",
+      "oauthRemote": "如需 OAuth，请在这台电脑的设置 → 外部工具中登录。",
       "title": "外部工具",
       "subtitle": "接入你自己的远程 MCP 服务器。HTTP / Streamable HTTP 服务器 Claude 和 Codex 均可调用；SSE 仅支持 Claude。",
       "cancel": "取消",
@@ -14493,6 +14554,7 @@
       "working": "正在更新…",
       "actionFailed": "操作未完成，请稍后重试。",
       "deleteFailed": "删除没有完成。",
+      "localCopyDeleted": "仅删除了这台电脑上的伙伴副本。",
       "restart": "重启伙伴",
       "restartDescription": "停止当前运行并重新准备，保留对话记录、记忆和文件。",
       "restarting": "正在重启…",
@@ -14809,7 +14871,10 @@
         "allBotsHint": "仅伙伴",
         "memberAction": "@ {{name}}",
         "openDirectChat": "打开私聊",
-        "copyName": "复制名称"
+        "copyName": "复制名称",
+        "myBuddyTag": "我的伙伴",
+        "inThreadHint": "当前话题",
+        "recentHint": "最近相关"
       },
       "composer": {
         "label": "群聊消息",
@@ -15364,10 +15429,9 @@
           "noTeammates": "你还没有伙伴",
           "createTeammate": "创建伙伴",
           "back": "返回群设置",
-          "about": "群介绍",
+          "about": "群资料",
           "edit": "编辑",
-          "add": "添加",
-          "aboutEmpty": "添加群主题和简介，新成员一进来就知道这里聊什么。",
+          "aboutEmpty": "可编辑群名称、主题和简介。",
           "showMore": "展开",
           "showLess": "收起",
           "you": "你",
@@ -15421,7 +15485,7 @@
           "unarchiveRowHint": "恢复新消息和伙伴干活",
           "dissolveRowHint": "不可恢复，所有人都不能再发消息",
           "editTitle": "编辑群资料",
-          "topicHint": "显示在群介绍的第一行",
+          "topicHint": "显示在群资料的第一行",
           "descriptionHint": "伙伴每次回复都会参考最新的群简介。",
           "companionTitle": "{{name}} 在本群",
           "yourTeammate": "你的伙伴",
@@ -18151,6 +18215,7 @@
       "viewAvailableEngines": "查看此模型可用的执行引擎…",
       "effortStatus": {
         "unknown": "此连接未提供档位信息",
+        "unknownManual": "可在该模型的「高级设置」中手动选择推理强度。",
         "fixed": "固定",
         "none": "没有可切换的档位"
       },
@@ -18453,6 +18518,7 @@
       "taskInactive": "这个任务当前无法接收消息。",
       "inputNotSupported": "这台电脑暂不支持向这个任务发送这类消息。",
       "taskClearedBeforeSend": "任务已清空或正在清空，消息仍保存在本机。",
+      "pluginEngineLeadOnly": "那台电脑只接收 Lead 所在电脑发给这个插件引擎任务的消息。",
       "invalidInput": "这条消息有无效内容，电脑未接收。",
       "maintenanceRetry": "Cindy 后台服务正在准备维护。草稿已保留，请稍后重试。",
       "profileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
@@ -19595,6 +19661,8 @@
       "sharedTurnBusy": "本次消息未发送：运行 Agent 的电脑还在处理上一条消息。请稍后重试。",
       "sharedTurnStopped": "本次消息未发送：运行 Agent 的电脑在发出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。",
+      "acpInlineMediaLimit": "对话中的图片等媒体总量已超出引擎上限。",
+      "continueWithText": "仅用文字继续",
       "acpExecutorStepInterrupted": "插件引擎内部执行状态异常，本轮回复已中断。在此任务中重试或继续，Cindy 会自动重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
@@ -19675,6 +19743,7 @@
       "overloadBusy": "模型供应商暂时繁忙，当前没有可用容量。可点击「重试」，或换一个模型。",
       "overloadBusyNoRetry": "模型供应商暂时繁忙，当前没有可用容量。可稍后重试，或换一个模型。",
       "streamInterrupted": "模型供应商返回回复时中途中断，可点击「重试」。",
+      "streamInterruptedSavedReply": "回复中断。已收到的正文已保留。",
       "streamInterruptedNoRetry": "模型供应商返回回复时中途中断，请稍后重试。",
       "networkShowRaw": "错误详情",
       "networkHideRaw": "收起详情",
@@ -21185,6 +21254,7 @@
     },
     "layout": {
       "new": "新建",
+      "newHint": "新建的是普通任务，不会自动分配给伙伴",
       "automations": "自动化",
       "markAllAsRead": "全部标记为已读",
       "markedAsRead_one": "已标记 {{count}} 条运行为已读",
@@ -21391,6 +21461,7 @@
         "acp": "插件引擎"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "项目",
         "flat": "平铺",
         "device": "设备",
@@ -21399,6 +21470,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "项目内按 worktree 分组",
         "device": "最外层",
         "dialogue": "没有项目的任务",
         "automation": "自动化运行的任务",
@@ -21558,6 +21630,7 @@
       },
       "renameFailed": "重命名失败",
       "pinFailed": "操作失败",
+      "projectPinSaveFailed": "未能保存项目置顶状态。若反复发生，可在设置的「关于」中上传日志",
       "muteNotificationsFailed": "更新通知设置失败",
       "deleteFailed": "删除失败，请重试",
       "deleteUnconfirmed": "暂未确认删除，请稍后刷新任务列表查看",
@@ -21846,6 +21919,7 @@
       },
       "railNavCount": "{{count}} 个任务",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "项目",
         "dialogue": "对话",
         "automation": "自动化",
@@ -25675,6 +25749,7 @@
       "cleared": "目标已清除"
     },
     "wake": "唤醒目标",
+    "wakeByMessage": "发送一条消息即可继续。",
     "networkResumeNotice": "网络已恢复，继续推进目标"
   },
   "review": {
