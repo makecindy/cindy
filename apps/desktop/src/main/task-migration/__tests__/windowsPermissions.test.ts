@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
 
 const simulation = vi.hoisted(() => ({
@@ -56,7 +56,6 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 import {
-  createRecoveryArchive,
   sameRestoredWorktreeFiles,
   sameWorktreeFiles,
   type FileEvidence,
@@ -127,11 +126,8 @@ describe('workspace restore with Windows permission readback', () => {
   });
 
   it('restores a peer workspace on the first attempt when Windows reports writable entries as 0666', async () => {
-    const key = randomBytes(32);
-    const archive = await createRecoveryArchive(source, randomUUID(), artifacts, key, '', randomBytes(12));
-    const encrypted = await fs.readFile(path.join(artifacts, archive.file));
-    const workspace = { version: 1 as const, archive, key: key.toString('base64'), unpackedBytes: 24 };
-    key.fill(0);
+    const workspace = await snapshotWorkspace(source, artifacts, randomUUID());
+    const encrypted = await fs.readFile(path.join(artifacts, workspace.archive.file));
     await asWindows(() => restorePeerWorkspace(workspace, encrypted, target, () => {}));
     expect(await fs.readFile(path.join(target, 'pkg', 'read-write'), 'utf8')).toBe('editable');
     expect(await fs.readFile(path.join(target, 'secret'), 'utf8')).toBe('private');
@@ -139,12 +135,9 @@ describe('workspace restore with Windows permission readback', () => {
   });
 
   it('rejects a peer workspace whose read-only file comes back writable on Windows', async () => {
+    const workspace = await snapshotWorkspace(source, artifacts, randomUUID());
+    const encrypted = await fs.readFile(path.join(artifacts, workspace.archive.file));
     simulation.ignoreReadOnly = true;
-    const key = randomBytes(32);
-    const archive = await createRecoveryArchive(source, randomUUID(), artifacts, key, '', randomBytes(12));
-    const encrypted = await fs.readFile(path.join(artifacts, archive.file));
-    const workspace = { version: 1 as const, archive, key: key.toString('base64'), unpackedBytes: 24 };
-    key.fill(0);
     await expect(asWindows(() => restorePeerWorkspace(workspace, encrypted, target, () => {}))).rejects.toThrow(
       'MIGRATION_INVALID_MANIFEST',
     );
