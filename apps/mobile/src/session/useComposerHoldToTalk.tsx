@@ -216,6 +216,7 @@ export function useComposerHoldToTalk({
     const startedAtMs = Date.now();
     const limitSeconds = driver.limitSeconds ?? HYBRID_HOLD_LIMIT_SECONDS;
     const sessionId = `rn-voice-overlay-${++nextOverlaySessionId}`;
+    const recordingKey = {};
     activeSessionIdRef.current = sessionId;
     const previousDriver = activeDriverRef.current;
     if (previousDriver && previousDriver !== driver) {
@@ -308,6 +309,7 @@ export function useComposerHoldToTalk({
 
     const present = () => presentMobileVoiceOverlay({
       sessionId,
+      recordingKey,
       tapMode,
       minimizeSupported: tapMode,
       startedAt: startedAtMs,

@@ -528,6 +528,7 @@ export function useComposerHoldToTalk({
     onHoldStartRef.current?.({ tapMode: true });
 
     let presentedNativeId: string | undefined;
+    const fallbackRecordingKey = useNative ? undefined : {};
 
     const cleanupTap = () => {
       if (externalRunSeqRef.current !== seq) return;
@@ -594,6 +595,7 @@ export function useComposerHoldToTalk({
       if (!useNative) {
         const didPresent = presentMobileVoiceOverlay({
           sessionId,
+          recordingKey: fallbackRecordingKey,
           tapMode: true,
           minimizeSupported: tapMinimizeCapable,
           startedAt: startedAtMs,

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   AppState,
   BackHandler,
@@ -64,6 +65,19 @@ export function MobileVoiceOverlayHost() {
     getMobileVoiceOverlaySnapshot,
     getMobileVoiceOverlaySnapshot,
   );
+  const handledRecordingsRef = useRef<WeakSet<object> | null>(null);
+  const recordingKey = state?.recordingKey;
+  const stopped = state?.held || state?.closing;
+  const deadline = state ? state.startedAt + state.limitSeconds * 1000 : null;
+  const listeningLabel = state?.phase === 'listening' ? state.strings.listening : null;
+  useEffect(() => {
+    if (!recordingKey || deadline === null) return;
+    const handledRecordings = handledRecordingsRef.current ??= new WeakSet();
+    if (stopped) handledRecordings.add(recordingKey);
+    if (handledRecordings.has(recordingKey) || listeningLabel === null || Date.now() >= deadline) return;
+    handledRecordings.add(recordingKey);
+    AccessibilityInfo.announceForAccessibility(listeningLabel);
+  }, [deadline, listeningLabel, recordingKey, stopped]);
   if (!state) return null;
   return <MobileVoiceOverlaySurface state={state} />;
 }

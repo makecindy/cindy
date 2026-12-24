@@ -28,6 +28,7 @@ export type MobileVoiceOverlayStrings = {
 
 export type MobileVoiceOverlayState = {
   sessionId: string;
+  recordingKey: object;
   tapMode: boolean;
   minimizeSupported?: boolean;
   limitSeconds: number;
@@ -114,6 +115,7 @@ export function setMobileVoiceOverlayZoneRects(rects: {
 
 export function presentMobileVoiceOverlay(input: {
   sessionId: string;
+  recordingKey?: object;
   tapMode: boolean;
   minimizeSupported?: boolean;
   limitSeconds: number;
@@ -127,6 +129,7 @@ export function presentMobileVoiceOverlay(input: {
   currentEntry = {
     state: {
       sessionId: input.sessionId,
+      recordingKey: input.recordingKey ?? {},
       tapMode: input.tapMode,
       limitSeconds: input.limitSeconds > 0 ? input.limitSeconds : 180,
       startedAt: input.startedAt ?? Date.now(),

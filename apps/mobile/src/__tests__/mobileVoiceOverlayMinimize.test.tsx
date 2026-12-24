@@ -19,6 +19,7 @@ vi.mock('react-native', () => {
   }) => createElement('button', { disabled, onClick: onPress, 'data-testid': testID }, children);
   return {
     ActivityIndicator: view,
+    AccessibilityInfo: { announceForAccessibility: () => {} },
     Animated: { View: view, Value: class { setValue() {} interpolate() {} } },
     AppState: { addEventListener: () => ({ remove: () => {} }) },
     BackHandler: { addEventListener: () => ({ remove: () => {} }) },
