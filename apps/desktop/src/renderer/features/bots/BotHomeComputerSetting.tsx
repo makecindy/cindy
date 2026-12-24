@@ -47,6 +47,7 @@ const SWITCH_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
   SKILL_TARGET_OUTDATED: 'bots.cloud.skillTargetOutdated',
   PROFILE_SNAPSHOT_MISSING: 'bots.cloud.missingProfileFailed',
   MODEL_UNAVAILABLE: 'bots.cloud.modelSetupHint',
+  LOCAL_QUEUED_INPUT: 'bots.cloud.localQueuedInput',
 };
 
 const DESKTOP_TARGET_ERROR_KEYS: Partial<Record<CompanionCloudFailureCode, string>> = {

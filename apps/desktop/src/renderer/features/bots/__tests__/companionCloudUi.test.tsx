@@ -1114,6 +1114,46 @@ describe('companionCloudStore', () => {
   });
 });
 
+describe('an unsent message blocks the take-over', () => {
+  beforeEach(() => {
+    h.profiles = [{ id: 'mia', status: 'active', sessions: [{ id: 'local-chat', role: 'canonical' }] }];
+    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'LOCAL_QUEUED_INPUT' });
+  });
+  afterEach(() => { h.profiles = []; });
+
+  it.each(['desk', 'laptop'])('says so on the banner and opens the local chat (home: %s)', async home => {
+    const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
+    const cloud = { ...snapshot(home), demotedBotIds: ['mia'] };
+    resetCompanionCloudStoreForTests(cloud);
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    const view = render(<CompanionShadowBanner botId="mia" name="Mia" />);
+    expect(screen.queryByText('bots.cloud.openLocalChat')).toBeNull();
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText('bots.cloud.localQueuedInput')).toBeTruthy();
+    const continueStyle = () => screen.getByText('bots.cloud.continueHere').closest('button')!.className;
+    const besideOpenChat = continueStyle();
+    fireEvent.click(screen.getByText('bots.cloud.openLocalChat'));
+    expect(h.navigate).toHaveBeenCalledExactlyOnceWith('/bots/mia/session/local-chat');
+    const primaryStyle = screen.getByText('bots.cloud.openLocalChat').closest('button')!.className;
+    expect(besideOpenChat).not.toBe(primaryStyle);
+    view.rerender(<CompanionShadowBanner botId="mia" name="Mia" openSessionId="local-chat" />);
+    expect(screen.getByText('bots.cloud.localQueuedInput')).toBeTruthy();
+    expect(screen.queryByText('bots.cloud.openLocalChat')).toBeNull();
+    expect(continueStyle()).toBe(primaryStyle);
+  });
+
+  it('says so on the offline page and opens the local chat', async () => {
+    resetCompanionCloudStoreForTests(snapshot('laptop'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('laptop'));
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [] });
+    render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
+    fireEvent.click(await screen.findByText('bots.cloud.continueHere'));
+    expect(await screen.findByText(/^bots.cloud.localQueuedInput/)).toBeTruthy();
+    fireEvent.click(screen.getByText('bots.cloud.openLocalChat'));
+    expect(h.navigate).toHaveBeenCalledExactlyOnceWith('/bots/mia/session/local-chat');
+  });
+});
+
 describe('CompanionShadowBanner', () => {
   it.each(['canonical', 'routine'])('offers recovery for the rejected local %s task without taking over or forwarding its input', async role => {
     const { RejectedCompanionSessionBanner } = await import('../CompanionShadowBanner');

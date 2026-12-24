@@ -67,6 +67,7 @@ import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger'
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
+import { isUserQueuedInput } from '../../../desktop/src/main/maker-ipc/queuedInvitationWelcome.ts';
 import { queuedInputBelongsTo, stopOwnedSessionInput } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.ts';
 import { toGroupTaskFile } from '../../../desktop/src/main/maker-ipc/groupTaskFiles.ts';
 import { createTurnNotificationRegistry, setTurnSilenceProbe } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
@@ -1298,10 +1299,12 @@ export function createInputQueue(deps) {
         finally { for (const state of targets) state.removalHolds -= 1; }
       },
       contextRecoveryRollover: () => rollover,
-      rebuildCompanionContext: (id, assertHome) => commandWithRouteLock(id, async (_state, _admission, signal) => {
+      hasQueuedCompanionInput: id => command(id, () => coordinator.getQueueControlSnapshot(id).pendingQueue.some(isUserQueuedInput)),
+      rebuildCompanionContext: (id, assertHome, { takingOver = false } = {}) => commandWithRouteLock(id, async (_state, _admission, signal) => {
         const check = () => { assertCurrent(); refuseWhileHeld(); assertHome(); };
         check();
-        if (executor.isRunning(id) || executor.isRecovering(id) || coordinator.hasPendingQueuedWork(id)) return 'busy';
+        if (executor.isRunning(id) || executor.isRecovering(id) || (takingOver
+          ? coordinator.getQueueControlSnapshot(id).pendingQueue.some(isUserQueuedInput) : coordinator.hasPendingQueuedWork(id))) return 'busy';
         if (!rollover) throw new Error('COMPANION_CONTEXT_UNAVAILABLE');
         await rollover.prepareNativeSessionRecovery(id, null, check, signal);
         return 'rebuilt';
@@ -2297,7 +2300,7 @@ export function createInputQueue(deps) {
           });
         }
         const removeInput = () => {
-          const res = coordinator.remove(id, clientId);
+          const res = coordinator.remove(id, clientId, { holdRest: deps.isReadOnlyCompanionCopy?.(id) === true });
           if (!coordinator.hasPendingQueuedWork(id) && isCurrent()) {
             deps.hub?.publish({ type: 'queue_emptied', sessionId: id });
           }

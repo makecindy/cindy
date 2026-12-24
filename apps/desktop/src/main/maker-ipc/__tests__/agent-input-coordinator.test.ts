@@ -127,7 +127,10 @@ import {
   codexReconnectRecoveryNote, isInterruptedTurnError,
 } from '../interruptedTurnAutoResume.js';
 import { createQueuedDispatchReceipts } from '../queuedDispatchReceipts.js';
-import { discardQueuedInvitationWelcomes } from '../queuedInvitationWelcome.js';
+import { isShadowedCompanionSession } from '../botSessionInputGuard.js';
+import { discardQueuedInvitationWelcomes, hasQueuedCompanionInput, rebuildCompanionContext } from '../queuedInvitationWelcome.js';
+import { restartBotRuntime } from '../botRuntimeRestart.js';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import { createOrcaInterAgentDispatcher } from '../orcaInterAgentDispatcher.js';
 import { buildOrcaQueueDispatchNote } from '../orcaQueueNote.js';
 import { createOrcaWorkerReportQueue } from '../orcaWorkerReportQueue.js';
@@ -1990,6 +1993,148 @@ describe('queued welcome dispatch receipts', () => {
     await expect(result).resolves.toBe(false);
     receipts.settle('welcome-session', 'welcome', true);
     expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+  });
+});
+
+describe('unsent messages on a companion copy that moved away', () => {
+  const ANSWERED = `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}request-1`;
+  const sentTexts = (h: ReturnType<typeof createHarness>) => h.sendToAgent.mock.calls.map(call => String((call[1] as { content?: unknown })?.content));
+
+  it('withdraws one message without sending the ones behind it', async () => {
+    const h = createHarness();
+    const sid = 'moved-away';
+    h.setRunning(true);
+    for (const id of ['q-1', 'q-2']) h.coordinator.enqueue(sid, makeItem(id, id));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.remove(sid, 'q-1', { holdRest: true });
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({ pendingQueue: [{ clientId: 'q-2' }], queuePaused: true });
+    h.coordinator.wakeSession(sid, 'later');
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    h.coordinator.remove(sid, 'q-2', { holdRest: true });
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({ pendingQueue: [], queuePaused: false });
+  });
+
+  it('still sends the next message after an ordinary withdrawal', async () => {
+    const h = createHarness();
+    const sid = 'ordinary';
+    h.setRunning(true);
+    for (const id of ['q-1', 'q-2']) h.coordinator.enqueue(sid, makeItem(id, id));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.remove(sid, 'q-1');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it('reads saved messages first and ignores a welcome that restoring discards', async () => {
+    const welcome = makeItem('welcome', `${UI_ACTION_TRIGGER_PREFIX}Say hello.`, { toolsDisabled: true });
+    const h = createHarness();
+    h.setLoadQueueSnapshot(async sid => sid === 'saved' ? [welcome, makeItem('mine', 'my question')] : sid === 'welcome-only' ? [welcome] : []);
+    await expect(hasQueuedCompanionInput(h.coordinator, 'saved')).resolves.toBe(true);
+    await expect(hasQueuedCompanionInput(h.coordinator, 'welcome-only')).resolves.toBe(false);
+    await expect(hasQueuedCompanionInput(h.coordinator, 'empty')).resolves.toBe(false);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  it('ignores messages the chat hides, and reports a visible one until it is withdrawn', async () => {
+    const h = createHarness();
+    const sid = 'hidden-and-visible';
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('remote-exec-bg:job', 'Background command exited.'));
+    await flush();
+    await expect(hasQueuedCompanionInput(h.coordinator, sid)).resolves.toBe(false);
+    h.coordinator.enqueue(sid, makeItem('mine', 'my question'));
+    await flush();
+    await expect(hasQueuedCompanionInput(h.coordinator, sid)).resolves.toBe(true);
+    h.setRunning(false);
+    h.coordinator.remove(sid, 'mine', { holdRest: true });
+    await flush();
+    await expect(hasQueuedCompanionInput(h.coordinator, sid)).resolves.toBe(false);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    h.coordinator.enqueue(sid, makeItem('typed', 'after taking over'), { resumeRestorePausedQueue: true });
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(sentTexts(h)).toEqual(['Background command exited.', 'after taking over']);
+  });
+
+  it('does not stay paused for good once only a welcome and a hidden message are left', async () => {
+    const h = createHarness();
+    const sid = 'welcome-and-hidden';
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('welcome', `${UI_ACTION_TRIGGER_PREFIX}Say hello.`, { toolsDisabled: true }));
+    h.coordinator.enqueue(sid, makeItem(ANSWERED, 'Use the blue one.'));
+    h.coordinator.enqueue(sid, makeItem('mine', 'my question'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.remove(sid, 'mine', { holdRest: true });
+    await discardQueuedInvitationWelcomes(h.coordinator, sid);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    h.coordinator.enqueue(sid, makeItem('typed', 'after taking over'), { resumeRestorePausedQueue: true });
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(sentTexts(h)).toEqual(['Use the blue one.', 'after taking over']);
+  });
+
+  it.each([
+    { name: 'taking over keeps hidden messages and sends each once', options: { takingOver: true }, ids: ['remote-exec-bg:job', ANSWERED], outcome: 'rebuilt' },
+    { name: 'taking over still stops for a message the user wrote', options: { takingOver: true }, ids: ['remote-exec-bg:job', 'mine'], outcome: 'busy' },
+    { name: 'an ordinary rebuild still waits for hidden messages', options: undefined, ids: ['remote-exec-bg:job', ANSWERED], outcome: 'busy' },
+  ])('$name', async ({ options, ids, outcome }) => {
+    const h = createHarness();
+    const sid = 'rebuild';
+    h.setRunning(true);
+    for (const id of ids) h.coordinator.enqueue(sid, makeItem(id, id));
+    await flush();
+    h.setRunning(false);
+    await expect(rebuildCompanionContext(sid, options?.takingOver, {
+      isRunning: () => false,
+      queue: h.coordinator,
+      restart: (keepWakeups) => restartBotRuntime(sid, () => {}, {
+        stopInput: (id) => h.coordinator.stop(id, { keepQueue: true, pauseQueue: true, resumeOnUserInput: true, keepWakeups }),
+        withSessionLock: (_id, run) => run(),
+        rebuild: async () => {},
+        onClosed: (id) => h.coordinator.onSessionClosed(id),
+      }),
+    })).resolves.toBe(outcome);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(ids);
+    if (outcome === 'busy') return;
+    h.coordinator.enqueue(sid, makeItem('typed', 'after taking over'), { resumeRestorePausedQueue: true });
+    for (let turn = 0; turn < 4; turn++) {
+      await flush();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+    }
+    expect(sentTexts(h)).toEqual([...ids, 'after taking over']);
+  });
+
+  it.each([
+    { name: 'a copy that moved away', role: 'canonical', shadowed: true, sends: 0 },
+    { name: 'a companion that lives here', role: 'canonical', shadowed: false, sends: 1 },
+    { name: 'a task the moved companion delegated', role: 'delegation', shadowed: true, sends: 1 },
+  ])('cancelling holds the next message only for $name', async ({ role, shadowed, sends }) => {
+    const h = createHarness();
+    const sid = 'cancel-entry';
+    h.setRunning(true);
+    for (const id of ['q-1', 'q-2']) h.coordinator.enqueue(sid, makeItem(id, id));
+    await flush();
+    h.setRunning(false);
+    const holdRest = isShadowedCompanionSession({ role, botId: 'mia' }, id => shadowed && id === 'mia');
+    expect(h.coordinator.remove(sid, 'q-1', { holdRest })).toMatchObject({ pendingQueue: expect.not.arrayContaining([expect.objectContaining({ clientId: 'q-1' })]) });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(sends);
   });
 });
 

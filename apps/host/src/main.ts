@@ -3124,6 +3124,7 @@ const inputQueue = createInputQueue({
     void productionOwner?.settleLocalGroupTurn?.(terminal).catch(error => groupLog.warn('Host local group terminal failed', chatErrorDiagnostic(error)));
   },
   mayStartCompanionDispatch: (id: string) => companionAssembly?.mayDispatch(id) !== false,
+  isReadOnlyCompanionCopy: (id: string) => companionAssembly?.isReadOnlyCopy(id) === true,
   assertProviderExecutionSupported,
   readSessionExtraDirs: readSessionExtraDirsFromDb,
   readSessionWritableDirs: readSessionWritableDirsFromDb,
@@ -6348,7 +6349,8 @@ function startDeviceLink(): void {
     input: {
       enqueueCompanion: inputQueue.enqueueCompanion, stopCompanion: inputQueue.stopCompanion,
       isTurnRunning: inputQueue.isTurnRunning, isTurnRecovering: inputQueue.isTurnRecovering,
-      hasPendingQueuedWork: inputQueue.hasPendingQueuedWork, rebuildCompanionContext: inputQueue.rebuildCompanionContext,
+      hasPendingQueuedWork: inputQueue.hasPendingQueuedWork, hasQueuedCompanionInput: inputQueue.hasQueuedCompanionInput,
+      rebuildCompanionContext: inputQueue.rebuildCompanionContext,
       applyCompanionClearBoundary: inputQueue.applyCompanionClearBoundary,
       closeRuntime: inputQueue.closeRuntime, withTaskInputSuspended: inputQueue.withTaskInputSuspended, wakeSession: inputQueue.wakeSession,
       profileHoldGeneration: inputQueue.profileHoldGeneration, isHeldForDesktop: inputQueue.isHeldForDesktop,

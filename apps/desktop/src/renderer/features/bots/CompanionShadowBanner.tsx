@@ -13,18 +13,37 @@ import { canonicalBotSession } from './botSessionOwners';
 import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
 import { isCompanionOutcomeUnknown, companionCloudApi, getCompanionCloudSnapshot, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 
-export function CompanionShadowBanner({ botId, name }: { botId: string; name: string }) {
+function useLocalChatId(botId: string) {
+  const profile = useBotProfiles().find(candidate => candidate.id === botId);
+  return profile && canonicalBotSession(profile)?.id;
+}
+
+export function OpenLocalCompanionChat({ botId, openSessionId, disabled }: { botId: string; openSessionId?: string; disabled?: boolean }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const sessionId = useLocalChatId(botId);
+  if (!sessionId || sessionId === openSessionId) return null;
+  return <Button variant="primary" size="md" type="button" disabled={disabled}
+    onClick={() => navigate(`/bots/${encodeURIComponent(botId)}/session/${encodeURIComponent(sessionId)}`)}>
+    {t('bots.cloud.openLocalChat')}
+  </Button>;
+}
+
+export function CompanionShadowBanner({ botId, name, openSessionId }: { botId: string; name: string; openSessionId?: string }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const cloud = useCompanionCloud();
   const conflict = useCompanionCindyConflictAction();
+  const localChatId = useLocalChatId(botId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [modelUnavailable, setModelUnavailable] = useState(false);
   const [missingProfileOpen, setMissingProfileOpen] = useState(false);
+  const [queuedInput, setQueuedInput] = useState(false);
   useEffect(() => {
     setMissingProfileOpen(false);
     setError(null);
+    setQueuedInput(false);
     setModelUnavailable(false);
   }, [botId]);
   const actor = cloud.actors.find((candidate) => candidate.externalId === botId);
@@ -45,6 +64,7 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
     if (!api || busy) return;
     setBusy(true);
     setError(null);
+    setQueuedInput(false);
     setModelUnavailable(false);
     setMissingProfileOpen(false);
     conflict.clear();
@@ -66,6 +86,9 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
             || (currentCloud.selfDeviceId && currentActor.homeDeviceId === currentCloud.selfDeviceId))) {
           setModelUnavailable(true);
         }
+      } else if (result.code === 'LOCAL_QUEUED_INPUT') {
+        setQueuedInput(true);
+        setError(t('bots.cloud.localQueuedInput'));
       } else setError(t(result.code === 'OFFLINE' ? 'bots.cloud.takeOverOffline'
         : result.code === 'NOT_ENABLED' ? 'bots.cloud.notEnabled'
         : result.code === 'LOCAL_CINDY_CONFLICT' ? 'bots.cloud.localCindyConflict'
@@ -97,7 +120,7 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
       data-testid="companion-shadow-banner"
       className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3"
     >
-      <div className={`min-w-0 flex-1${conflict.action ? ' basis-full' : ''}`}>
+      <div className={`min-w-0 flex-1${conflict.action || queuedInput ? ' basis-full' : ''}`}>
         <p className="text-14 font-medium text-[var(--text-primary)]">
           {needsModelSetup
             ? t('bots.cloud.takeOverFailed', { name })
@@ -128,7 +151,8 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
           {t('bots.model.openSettings')}
         </Button>
       ) : null}
-      <Button variant={needsModelSetup ? 'secondary' : 'primary'} size="md" type="button"
+      {queuedInput ? <OpenLocalCompanionChat botId={botId} openSessionId={openSessionId} disabled={busy} /> : null}
+      <Button variant={needsModelSetup || (queuedInput && localChatId && localChatId !== openSessionId) ? 'secondary' : 'primary'} size="md" type="button"
         loading={busy} disabled={busy} onClick={() => void takeOver()}>
         {t('bots.cloud.continueHere')}
       </Button>
@@ -145,5 +169,5 @@ export function RejectedCompanionSessionBanner({ sessionId }: { sessionId: strin
     || profile.sessions.some(session => session.id === sessionId && session.role === 'routine'));
   if (!bot || !companionCopyIsReadOnly(cloud, bot.id)) return null;
   const actor = cloud.actors.find(candidate => candidate.externalId === bot.id);
-  return <CompanionShadowBanner botId={bot.id} name={actor?.name || bot.name} />;
+  return <CompanionShadowBanner botId={bot.id} name={actor?.name || bot.name} openSessionId={sessionId} />;
 }

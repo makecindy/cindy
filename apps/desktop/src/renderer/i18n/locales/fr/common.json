@@ -16069,6 +16069,8 @@
       "shadowHint": "Cet ordinateur conserve sa conversation en lecture seule. Ouvrez-la sur l’ordinateur principal pour voir les messages suivants.",
       "localRestorePendingTitle": "La restauration de cet ami sur cet ordinateur n’est pas terminée",
       "localRestorePendingHint": "Cet ordinateur conserve sa conversation en lecture seule. Relancez la restauration ici pour continuer.",
+      "localQueuedInput": "La conversation sur cet ordinateur contient encore des messages non envoyés. Annulez leur envoi, puis continuez sur cet ordinateur.",
+      "openLocalChat": "Ouvrir la conversation sur cet ordinateur",
       "openOnHome": "Ouvrir sur « {{device}} »",
       "runsOn": "S'exécute sur « {{device}} »",
       "runsHere": "S'exécute sur cet ordinateur",

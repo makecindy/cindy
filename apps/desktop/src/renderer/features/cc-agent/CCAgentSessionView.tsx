@@ -702,6 +702,7 @@ interface CCAgentSessionViewProps {
   focusComposerOnOpen?: boolean;
   shortcutFocusKey?: string;
   readOnly?: boolean;
+  allowQueueRemoveWhenReadOnly?: boolean;
   botMentions?: readonly ComposerBotMention[];
   botIdentity?: BotChatBinding;
   botInvitationStage?: string;
@@ -1095,6 +1096,7 @@ function CCAgentSessionContent({
   focusComposerOnOpen = false,
   shortcutFocusKey,
   readOnly: readOnlyProp = false,
+  allowQueueRemoveWhenReadOnly = false,
   botMentions,
   botIdentity,
   botInvitationStage,
@@ -6787,6 +6789,7 @@ function CCAgentSessionContent({
       stopIndex={queueStopIndex} holdPerMessage={queueHoldPerMessage} onHold={setQueueHold}
       onReleaseHold={(clientId) => setQueueHold(null, queueHoldPerMessage ? clientId : undefined)}
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
+      allowRemoveWhenReadOnly={allowQueueRemoveWhenReadOnly && !queueAbortPending && !session?.taskMove && session?.status !== 'deleted'}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
       retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery}

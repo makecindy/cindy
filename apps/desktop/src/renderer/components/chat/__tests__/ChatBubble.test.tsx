@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -130,7 +130,7 @@ describe('ChatBubble and UserMessage own-bubble scoping', () => {
     } as QueuedMessage;
   }
 
-  function renderHostQueue(entry: QueuedMessage) {
+  function renderHostQueue(entry: QueuedMessage, extra: Partial<Parameters<typeof PendingQueueBubble>[0]> = {}) {
     return render(
       <MemoryRouter>
         <ConfirmDialogProvider>
@@ -150,6 +150,7 @@ describe('ChatBubble and UserMessage own-bubble scoping', () => {
                 onEdit={vi.fn()}
                 onRemove={vi.fn()}
                 onMove={vi.fn()}
+                {...extra}
               />
             </ChatSessionFileProvider>
           </Tooltip.Provider>
@@ -157,6 +158,23 @@ describe('ChatBubble and UserMessage own-bubble scoping', () => {
       </MemoryRouter>,
     );
   }
+
+  it('lets a read-only queue cancel a message only where that is allowed', () => {
+    const entry = { ...queuedGuestInput('The whole unsent message'), sharedTaskAuthor: undefined };
+    const onRemove = vi.fn();
+    const label = i18n.t('newChat.pendingQueue.queued');
+    const extra = { readOnly: true, count: 3, index: 1, onRemove, onSteer: vi.fn(), onHold: vi.fn(), onMerge: vi.fn(), mergeCount: 3 };
+    const locked = renderHostQueue(entry, extra);
+    expect((locked.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(true);
+    locked.unmount();
+    const view = renderHostQueue(entry, { ...extra, allowRemoveWhenReadOnly: true });
+    expect(view.getByText('The whole unsent message')).toBeTruthy();
+    fireEvent.keyDown(view.getByRole('button', { name: label }), { key: 'Enter' });
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([i18n.t('newChat.pendingQueue.cancelSend')]);
+    expect(onRemove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('menuitem'));
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith('q-1');
+  });
 
   it.each(['file', 'image'] as const)('shows a passive shared %s label after the guest preview was stripped', category => {
     const entry = queuedGuestInput(category === 'image' ? '' : 'Read this');

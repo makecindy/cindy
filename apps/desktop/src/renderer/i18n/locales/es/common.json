@@ -16069,6 +16069,8 @@
       "shadowHint": "Este equipo conserva su conversación en modo de solo lectura. Abre el equipo principal para ver los mensajes posteriores.",
       "localRestorePendingTitle": "Este amigo aún no ha terminado de restaurarse en este equipo",
       "localRestorePendingHint": "Este equipo conserva su conversación en modo de solo lectura. Vuelve a intentar la restauración aquí para continuar.",
+      "localQueuedInput": "La conversación de este equipo aún tiene mensajes sin enviar. Cancela su envío allí y luego continúa en este equipo.",
+      "openLocalChat": "Abrir la conversación de este equipo",
       "openOnHome": "Abrir en “{{device}}”",
       "runsOn": "Se ejecuta en “{{device}}”",
       "runsHere": "Se ejecuta en esta computadora",

@@ -66,6 +66,7 @@ import { decideProviderGroupFailure, ProviderGroupMemberBlockedError, ProviderGr
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
+import { isUserQueuedInput } from './queuedInvitationWelcome.js';
 import { isHiddenPendingQueueClientId, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../shared/worktreeProvisioning.js';
@@ -3656,7 +3657,7 @@ export class AgentInputCoordinator {
 
   stop(
     sessionId: string,
-    opts?: { keepQueue?: boolean; pauseQueue?: boolean; resumeOnUserInput?: boolean; discardActiveInput?: boolean },
+    opts?: { keepQueue?: boolean; pauseQueue?: boolean; resumeOnUserInput?: boolean; discardActiveInput?: boolean; keepWakeups?: boolean },
     lifecycle?: 'service-shutdown',
     abortSession = this.deps.abortSession,
   ): AgentInputProjection {
@@ -3707,7 +3708,7 @@ export class AgentInputCoordinator {
       );
       state.queueEditLocks.clear();
     } else {
-      const droppedWakeups = state.pendingQueue.filter((q) => isRemoteExecBackgroundWakeupClientId(q.clientId));
+      const droppedWakeups = opts?.keepWakeups ? [] : state.pendingQueue.filter((q) => isRemoteExecBackgroundWakeupClientId(q.clientId));
       if (droppedWakeups.length > 0) {
         state.pendingQueue = state.pendingQueue.filter((q) => !isRemoteExecBackgroundWakeupClientId(q.clientId));
         const droppedIds = new Set(droppedWakeups.map((q) => q.clientId));
@@ -4537,8 +4538,8 @@ export class AgentInputCoordinator {
     return this.getProjection(sessionId);
   }
 
-  remove(sessionId: string, clientId: string): AgentInputProjection {
-    return this.removeQueuedInput(sessionId, clientId);
+  remove(sessionId: string, clientId: string, options?: { holdRest?: boolean }): AgentInputProjection {
+    return this.removeQueuedInput(sessionId, clientId, false, false, options?.holdRest);
   }
 
   private isPendingSessionInputExpired(item: AgentInputQueuedMessage): boolean {
@@ -4681,7 +4682,7 @@ export class AgentInputCoordinator {
     return true;
   }
 
-  private removeQueuedInput(sessionId: string, clientId: string, admissionFailed = false, expired = false): AgentInputProjection {
+  private removeQueuedInput(sessionId: string, clientId: string, admissionFailed = false, expired = false, holdRest = false): AgentInputProjection {
     const state = this.getState(sessionId);
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw', state.pendingQueue.find((item) => item.clientId === clientId));
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
@@ -4717,6 +4718,10 @@ export class AgentInputCoordinator {
       state.recovery = null;
     }
     if (state.pendingQueue.length === 0) state.queuePaused = false;
+    else if (holdRest) {
+      state.queuePaused = true;
+      state.queuePausedByRestore = !state.pendingQueue.some(isUserQueuedInput);
+    }
     if (
       state.pendingQueue.length === 0 ||
       (state.credentialSwitchWait && removed?.clientId === state.credentialSwitchWait.clientId)
@@ -4724,7 +4729,7 @@ export class AgentInputCoordinator {
       this.clearCredentialSwitchWait(state);
     }
     this.emit(sessionId);
-    if (state.pendingQueue.length !== before) this.scheduleDrain(sessionId, 'remove');
+    if (state.pendingQueue.length !== before && !holdRest) this.scheduleDrain(sessionId, 'remove');
     return this.getProjection(sessionId);
   }
 

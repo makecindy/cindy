@@ -69,7 +69,8 @@ export type CompanionCloudFailureCode =
   | 'TARGET_OUTDATED'
   | 'SKILL_TARGET_OUTDATED'
   | 'PROFILE_SNAPSHOT_MISSING'
-  | 'MODEL_UNAVAILABLE';
+  | 'MODEL_UNAVAILABLE'
+  | 'LOCAL_QUEUED_INPUT';
 
 export type CompanionCloudActionResult =
   | { ok: true }
