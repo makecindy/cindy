@@ -159,6 +159,22 @@ describe('companion default model hint', () => {
     return shown;
   };
 
+  it.each(SUPPORTED_LOCALES)('names both models only for unknown usage in %s', async locale => {
+    const details = 'private RPC response models=["Current","Pool target"]';
+    const { text } = await show(locale, '[MODEL_CONTEXT_USAGE_UNKNOWN] ' + details, 'live', {});
+    expect(text).toMatch(/Current.*Pool target/);
+    expect(text).not.toMatch(/private|models=|{{/);
+    const window = await show(locale, '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] ' + details, 'tail', {});
+    expect(window.text).toContain(locales[locale].ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN);
+    expect(window.text).not.toContain('Pool target');
+  });
+
+  it('omits unsafe labels while retaining a known target', async () => {
+    const { text } = await show('zh-CN', unknown + ' models=["Bearer private","Pool target"]', 'tail', {});
+    expect(text).toContain('目标模型：Pool target');
+    expect(text).not.toMatch(/Bearer|private|cannot be verified/);
+  });
+
   it.each(SUPPORTED_LOCALES)('follows the original notice and names the real settings path in %s', async locale => {
     const { ipcError, settings } = locales[locale];
     for (const surface of ['live', 'tail'] as const) {
