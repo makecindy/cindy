@@ -324,4 +324,44 @@ describe('device-link IPC diagnostics', () => {
     await expect(diagnostics.forWindow(deps, 4).invoke('peer', CHANNEL, [])).rejects.toBe(error);
     diagnostics.flush();
   });
+
+  it('classifies local continuity and guard rejections onto fixed diagnostic reasons without leaking details', async () => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    try {
+      const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn());
+      const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
+      const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+      const observed = diagnostics.forWindow(deps, 1);
+      const cases = [
+        new Error('Metadata scope changed'),
+        Object.assign(new Error('Provider metadata trust budget expired'), { code: 'MODEL_VISIBILITY_NOT_READY' }),
+        new Error('[DEVICE_LINK_CONTROL_DISABLED] device control is disabled locally for private-peer'),
+        new Error('[DEVICE_LINK_STANDBY] device-link is owned by another instance on private-host'),
+        Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] metadata live-read fence is full'), { code: 'REMOTE_AGENT_UNAVAILABLE' }),
+        new Error('[REMOTE_AGENT_UNAVAILABLE] delegated share access unavailable for private-host'),
+      ];
+      for (const error of cases) {
+        invoke.mockRejectedValueOnce(error);
+        await expect(observed.invoke('private-peer', 'maker:get-capabilities', [])).rejects.toBe(error);
+      }
+      diagnostics.flush();
+      expect(reporter.peekQueue().map(({ event }) => ({ code: event.code, reason: event.meta?.reason }))).toEqual([
+        { code: 'SYNC_FAILED', reason: 'METADATA_SCOPE_CHANGED' },
+        { code: 'SYNC_FAILED', reason: 'MODEL_VISIBILITY_NOT_READY' },
+        { code: 'SYNC_FAILED', reason: 'DEVICE_LINK_CONTROL_DISABLED' },
+        { code: 'SYNC_FAILED', reason: 'DEVICE_LINK_STANDBY' },
+        { code: 'SYNC_FAILED', reason: 'REMOTE_AGENT_UNAVAILABLE' },
+      ]);
+      expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/private-peer|private-host/);
+    } finally {
+      setStructuredDiagnosticRecorder(null);
+    }
+  });
 });

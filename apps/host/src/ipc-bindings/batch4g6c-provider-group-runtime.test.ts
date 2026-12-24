@@ -405,6 +405,39 @@ test('a reply that arrives after a directory change push never refills the stand
   assert.deepEqual(offline.views.map(view => view.name), ['newer'], 'the stand-in is the newer directory, not the late older reply');
 });
 
+test('host metadata continuity recovers across a multi-push source burst and bounds unbounded pushes', async () => {
+  const link = { getRemoteLinkCloseEpoch: () => 0 };
+  const continuity = createHostProviderGroupContinuity({
+    ownerKey: () => 'owner-a', isBoundaryPending: () => false, deviceLinkEndpoint: () => 'wss://relay.invalid', deviceLink: () => link,
+  });
+  const stamped = (label: string) => ({ ok: true as const, result: { label, providerContinuity: { stale: false, remainingMs: BUDGET_MS } } });
+  let burstCalls = 0;
+  const recovered = await continuity.read({
+    deviceId: 'mini', link, channel: 'maker:get-capabilities', args: [], ownFreshness: true, allowed: () => true,
+    request: async () => {
+      burstCalls += 1;
+      if (burstCalls <= 3) continuity.onPush('mini', 'maker:provider:changed');
+      return stamped(`attempt-${burstCalls}`);
+    },
+  });
+  assert.equal(burstCalls, 4);
+  assert.equal((recovered as { ok: true; result: { label: string } }).result.label, 'attempt-4');
+
+  let endlessCalls = 0;
+  await assert.rejects(
+    continuity.read({
+      deviceId: 'mini', link, channel: 'maker:get-capabilities', args: ['endless'], ownFreshness: true, allowed: () => true,
+      request: async () => {
+        endlessCalls += 1;
+        continuity.onPush('mini', 'maker:provider:changed');
+        return stamped(`endless-${endlessCalls}`);
+      },
+    }),
+    /Metadata scope changed/,
+  );
+  assert.equal(endlessCalls, 5);
+});
+
 test('an ordinary failure drops the computer\'s other stand-ins without counting as a revoke', async () => {
   const link = { getRemoteLinkCloseEpoch: () => 0 };
   const continuity = createHostProviderGroupContinuity({

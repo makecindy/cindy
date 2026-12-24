@@ -9,6 +9,15 @@ import {
   type TurnErrorInput,
 } from '@cindy/maker-shared/diagnostic-events';
 
+type LocalDeviceLinkDiagnosticCode =
+  | 'IPC_ERROR'
+  | 'DEVICE_UNRESPONSIVE'
+  | 'METADATA_SCOPE_CHANGED'
+  | 'MODEL_VISIBILITY_NOT_READY'
+  | 'DEVICE_LINK_CONTROL_DISABLED'
+  | 'DEVICE_LINK_STANDBY'
+  | 'REMOTE_AGENT_UNAVAILABLE';
+
 const ERROR_CODES = {
   DEVICE_OFFLINE: true,
   REMOTE_DISABLED: true,
@@ -33,7 +42,12 @@ const ERROR_CODES = {
   VOICE_DICTIONARY_GET_FAILED: true,
   IPC_ERROR: true,
   DEVICE_UNRESPONSIVE: true,
-} satisfies Record<DeviceLinkErrorCode | 'IPC_ERROR' | 'DEVICE_UNRESPONSIVE', true>;
+  METADATA_SCOPE_CHANGED: true,
+  MODEL_VISIBILITY_NOT_READY: true,
+  DEVICE_LINK_CONTROL_DISABLED: true,
+  DEVICE_LINK_STANDBY: true,
+  REMOTE_AGENT_UNAVAILABLE: true,
+} satisfies Record<DeviceLinkErrorCode | LocalDeviceLinkDiagnosticCode, true>;
 
 export function isDeviceLinkDiagnosticCode(code: string): boolean {
   return Object.hasOwn(ERROR_CODES, code);

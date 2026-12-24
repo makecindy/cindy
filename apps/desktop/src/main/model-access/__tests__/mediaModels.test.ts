@@ -46,12 +46,14 @@ vi.mock('../../cindy-brain/mediaDisplayVisibility.js', () => ({
 
 import {
   fetchMediaInvocationGuide,
+  getExecutableMediaCapabilitiesSignature,
   isMediaModelExecutable,
   isMediaModelExecutableForLegacyInput,
   listAvailableMediaModels,
   listExecutableMediaModels,
   MediaGuideCompatibilityError,
   MediaModelCatalogError,
+  reconcileExecutableMediaModelCache,
   resetExecutableMediaModelCache,
 } from '../mediaModels.js';
 
@@ -1190,5 +1192,204 @@ describe('listAvailableMediaModels', () => {
     });
     expect(cnResult.models.map((m) => m.id)).toEqual(['image-with-guide']);
     expect(isMediaModelExecutable('image-with-guide', 'image.generate')).toBe(true);
+  });
+
+  it('produces a stable scoped executable media capabilities signature', async () => {
+    resetExecutableMediaModelCache();
+    activeDataOwnerIdMock.mockReturnValue('owner-a');
+    getClientEndpointMock.mockReturnValue('https://model-access.example.com');
+    expect(getExecutableMediaCapabilitiesSignature()).toBe('[]');
+    const guide = {
+      schemaVersion: 1 as const,
+      guideId: 'sig-image-v1',
+      revision: '2026-08-20.1',
+      connection: { providerId: 'xd' },
+      operations: [
+        {
+          capability: 'image.generate' as const,
+          request: {
+            method: 'POST' as const,
+            path: '/images/generations',
+            bodyEncoding: 'json' as const,
+            bodyModelPath: ['model'],
+            timeoutMs: 1_000,
+            maxRequestBytes: 1_024,
+            maxResponseBytes: 1_024,
+          },
+          response: {
+            mode: 'sync' as const,
+            media: [
+              {
+                path: ['data', '*', 'url'],
+                encoding: 'url' as const,
+                kind: 'image' as const,
+                allowedUrlHosts: ['example.com'],
+              },
+            ],
+          },
+          instructions: '按协议组装请求。',
+          exampleBody: { prompt: 'hello' },
+          inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+          officialDocs: 'https://example.com/images-api',
+        },
+      ],
+    };
+    const gatewayModels = [
+      { ...payload.models[1], id: 'sig-image-b', name: 'Sig Image B' },
+      { ...payload.models[1], id: 'sig-image-a', name: 'Sig Image A' },
+    ];
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path === '/api/model-access/invocation-guides') {
+        return Promise.resolve({
+          guides: [
+            { modelId: 'sig-image-b', guide },
+            { modelId: 'sig-image-a', guide },
+          ],
+        });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+    await listExecutableMediaModels(['image.generate'], { includeSharedImages: false, gatewayModels });
+    const sig1 = getExecutableMediaCapabilitiesSignature();
+    expect(sig1).not.toBe('[]');
+    expect(sig1.indexOf('sig-image-a')).toBeLessThan(sig1.indexOf('sig-image-b'));
+    await listExecutableMediaModels(['image.generate'], { forceRefresh: true, includeSharedImages: false, gatewayModels });
+    expect(getExecutableMediaCapabilitiesSignature()).toBe(sig1);
+    activeDataOwnerIdMock.mockReturnValue('owner-b');
+    expect(getExecutableMediaCapabilitiesSignature()).toBe('[]');
+    activeDataOwnerIdMock.mockReturnValue('owner-a');
+    expect(getExecutableMediaCapabilitiesSignature()).toBe(sig1);
+    resetExecutableMediaModelCache();
+    expect(getExecutableMediaCapabilitiesSignature()).toBe('[]');
+  });
+
+  it('prunes removed, paywalled, and narrowed-modality media models synchronously and retries newly added models after backoff', async () => {
+    resetExecutableMediaModelCache();
+    activeDataOwnerIdMock.mockReturnValue('owner-a');
+    getClientEndpointMock.mockReturnValue('https://model-access.example.com');
+    const makeOp = (capability: 'image.generate' | 'image.edit') => ({
+      capability,
+      request: {
+        method: 'POST' as const,
+        path: '/images/generations',
+        bodyEncoding: 'json' as const,
+        bodyModelPath: ['model'],
+        timeoutMs: 1_000,
+        maxRequestBytes: 1_024,
+        maxResponseBytes: 1_024,
+      },
+      response: {
+        mode: 'sync' as const,
+        media: [
+          {
+            path: ['data', '*', 'url'],
+            encoding: 'url' as const,
+            kind: 'image' as const,
+            allowedUrlHosts: ['example.com'],
+          },
+        ],
+      },
+      instructions: '按协议组装请求。',
+      exampleBody: { prompt: 'hello' },
+      inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+      officialDocs: 'https://example.com/images-api',
+    });
+    const dualGuide = {
+      schemaVersion: 1 as const,
+      guideId: 'dual-image-v1',
+      revision: '2026-08-20.1',
+      connection: { providerId: 'xd' },
+      operations: [makeOp('image.generate'), makeOp('image.edit')],
+    };
+    const modelA = {
+      ...payload.models[1],
+      id: 'prune-image-a',
+      name: 'Prune Image A',
+      modalities: { input: ['text', 'image'], output: ['image'] },
+    };
+    const modelB = {
+      ...payload.models[1],
+      id: 'prune-image-b',
+      name: 'Prune Image B',
+      modalities: { input: ['text', 'image'], output: ['image'] },
+    };
+    const modelC = {
+      ...payload.models[1],
+      id: 'prune-image-c',
+      name: 'Prune Image C',
+      modalities: { input: ['text'], output: ['image'] },
+    };
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path === '/api/model-access/invocation-guides') {
+        return Promise.resolve({
+          guides: [
+            { modelId: 'prune-image-a', guide: dualGuide },
+            { modelId: 'prune-image-b', guide: dualGuide },
+          ],
+        });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+    await listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [modelA, modelB],
+    });
+    expect(isMediaModelExecutable('prune-image-a', 'image.generate')).toBe(true);
+    expect(isMediaModelExecutable('prune-image-b', 'image.edit')).toBe(true);
+
+    const narrowedB = { ...modelB, modalities: { input: ['text'], output: ['image'] } };
+    const paywalledA = { ...modelA, availability: 'requires_payment' as const };
+    reconcileExecutableMediaModelCache([paywalledA, narrowedB, modelC]);
+
+    expect(isMediaModelExecutable('prune-image-a', 'image.generate')).toBe(false);
+    expect(isMediaModelExecutable('prune-image-b', 'image.generate')).toBe(true);
+    expect(isMediaModelExecutable('prune-image-b', 'image.edit')).toBe(false);
+    expect(isMediaModelExecutable('prune-image-c', 'image.generate')).toBe(false);
+
+    serverApiFetchMock.mockReset().mockRejectedValue(new Error('guides 503'));
+    const failedWarm = await listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [paywalledA, narrowedB, modelC],
+    });
+    expect(failedWarm.refreshError).toBeInstanceOf(Error);
+    expect(failedWarm.models.map((m) => m.id)).toEqual(['prune-image-b']);
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+    let guideCallsAfterBackoff = 0;
+    try {
+      serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+        if (path.startsWith('/api/model-access/models')) {
+          return Promise.resolve({
+            schemaVersion: 5,
+            accountTier: 'free',
+            models: [paywalledA, narrowedB, modelC],
+          });
+        }
+        if (path === '/api/model-access/invocation-guides') {
+          guideCallsAfterBackoff += 1;
+          return Promise.resolve({
+            guides: [
+              { modelId: 'prune-image-b', guide: dualGuide },
+              { modelId: 'prune-image-c', guide: dualGuide },
+            ],
+          });
+        }
+        throw new Error(`unexpected path: ${path}`);
+      });
+      const recovered = await listExecutableMediaModels(['image.generate'], {
+        includeSharedImages: false,
+      });
+      expect(guideCallsAfterBackoff).toBe(1);
+      expect(recovered.refreshError).toBeUndefined();
+      expect(recovered.models.map((m) => m.id)).toEqual(['prune-image-b', 'prune-image-c']);
+      expect(isMediaModelExecutable('prune-image-c', 'image.generate')).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+      resetExecutableMediaModelCache();
+    }
   });
 });

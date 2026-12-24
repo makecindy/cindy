@@ -7,10 +7,22 @@ const h = vi.hoisted(() => {
     authListeners: [] as Array<(auth: { isAuthenticated: boolean; user: { id: string } | null }) => void>,
     onStatusChange: null as null | ((status: { state: string }) => void),
     pending: [] as Pending[],
+    mediaSignature: '[]',
+    syncStatusState: 'ok',
   };
-  const listExecutableMediaModelsSpy = vi.fn(async () => ({ unavailable: [] }));
+  const listExecutableMediaModelsSpy = vi.fn<() => Promise<{ unavailable: unknown[]; refreshError?: unknown }>>(async () => ({ unavailable: [] }));
+  const reconcileExecutableMediaModelCacheSpy = vi.fn();
+  const resetExecutableMediaModelCacheSpy = vi.fn(() => { state.mediaSignature = '[]'; });
+  const getExecutableMediaCapabilitiesSignatureSpy = vi.fn(() => state.mediaSignature);
   const next = () => new Promise((resolve, reject) => { state.pending.push({ resolve, reject }); });
-  return { state, next, listExecutableMediaModelsSpy };
+  return {
+    state,
+    next,
+    listExecutableMediaModelsSpy,
+    reconcileExecutableMediaModelCacheSpy,
+    resetExecutableMediaModelCacheSpy,
+    getExecutableMediaCapabilitiesSignatureSpy,
+  };
 });
 
 vi.mock('electron', () => ({
@@ -31,8 +43,8 @@ vi.mock('../credentialsSync.js', () => ({
   createCredentialsSync: (deps: { onStatusChange: (status: { state: string }) => void }) => {
     h.state.onStatusChange = deps.onStatusChange;
     return {
-      getStatus: () => ({ state: 'ok' }), sync: async () => ({ state: 'ok' }), retry: async () => ({ state: 'ok' }),
-      rotate: async () => ({ state: 'ok' }), resyncAfterKeyRejection: async () => {}, handleAuthChange: () => {},
+      getStatus: () => ({ state: h.state.syncStatusState }), sync: async () => ({ state: h.state.syncStatusState }), retry: async () => ({ state: h.state.syncStatusState }),
+      rotate: async () => ({ state: h.state.syncStatusState }), resyncAfterKeyRejection: async () => {}, handleAuthChange: () => {},
       handleProviderAccessChange: () => {},
     };
   },
@@ -61,7 +73,12 @@ vi.mock('../credentialsStore.js', () => ({ getModelAccessCredentialsStore: () =>
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
 vi.mock('../gatewayKeyRejection.js', () => ({ installCindyGatewayKeyRejectionReporter: () => {}, noteCindyGatewayKeyReplaced: () => {} }));
 vi.mock('../../cindy-brain/ghostSetupChangeBus.js', () => ({ getGhostSetupChangeBus: () => ({ emitAll: () => {} }) }));
-vi.mock('../mediaModels.js', () => ({ listExecutableMediaModels: h.listExecutableMediaModelsSpy, resetExecutableMediaModelCache: () => {} }));
+vi.mock('../mediaModels.js', () => ({
+  listExecutableMediaModels: h.listExecutableMediaModelsSpy,
+  reconcileExecutableMediaModelCache: h.reconcileExecutableMediaModelCacheSpy,
+  resetExecutableMediaModelCache: h.resetExecutableMediaModelCacheSpy,
+  getExecutableMediaCapabilitiesSignature: h.getExecutableMediaCapabilitiesSignatureSpy,
+}));
 vi.mock('../quotaCredentialState.js', () => ({ cloudQuotaOwnerKey: () => 'owner', noteQuotaCredentialStatus: () => {}, setQuotaCredentialStatusReader: () => {} }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({
   migrateLegacyNamespacedModelDisableOverrides: () => {}, onProviderDisableChange: () => () => {}, readModelDisableOverrides: () => ({}),
@@ -70,7 +87,12 @@ vi.mock('../../maker-host/model-disable-store.js', () => ({
 import { initModelAccess, resetModelAccessForTest } from '../index.js';
 import { parseModelsSyncPayload } from '../modelsSyncRefresh.js';
 import {
-  getActiveCatalog, getXdGatewayModelAccessSnapshot, getXdGatewayModels, markXdGatewayModelAccessUnknown, setXdGatewayModels,
+  getActiveCatalog,
+  getXdGatewayModelAccessSnapshot,
+  getXdGatewayModels,
+  markXdGatewayModelAccessUnknown,
+  setActiveCatalogChangedListener,
+  setXdGatewayModels,
 } from '../../maker-host/active-catalog.js';
 
 type HostProviders = { createProviderCatalog: (ports: Record<string, unknown>) =>
@@ -237,6 +259,68 @@ describe('Host XD snapshot authority matches the desktop', () => {
       includeSharedImages: false,
       gatewayModels: payload.models,
     });
+  });
+
+  it('preserves same-owner media cache and avoids redundant catalog broadcast when executable media capabilities are unchanged', async () => {
+    const revisions: number[] = [];
+    setActiveCatalogChangedListener((rev) => revisions.push(rev));
+    try {
+      await desktopRun(async () => {
+        h.state.mediaSignature = '[]';
+        h.state.syncStatusState = 'ok';
+        h.reconcileExecutableMediaModelCacheSpy.mockClear();
+        h.resetExecutableMediaModelCacheSpy.mockClear();
+        h.listExecutableMediaModelsSpy.mockImplementationOnce(async () => {
+          h.state.mediaSignature = '[["image-a",["image.generate"],["image.generate"]]]';
+          return { unavailable: [] };
+        });
+        revisions.length = 0;
+
+        await credentialsReady();
+        answer('ok');
+        await settle();
+
+        expect(h.reconcileExecutableMediaModelCacheSpy).toHaveBeenCalledTimes(1);
+        expect(h.resetExecutableMediaModelCacheSpy).not.toHaveBeenCalled();
+        expect(revisions).toHaveLength(2);
+
+        h.listExecutableMediaModelsSpy.mockImplementationOnce(async () => ({
+          unavailable: [],
+          refreshError: new Error('transient guides 503'),
+        }));
+        revisions.length = 0;
+
+        await credentialsReady();
+        answer('ok');
+        await settle();
+
+        expect(h.reconcileExecutableMediaModelCacheSpy).toHaveBeenCalledTimes(2);
+        expect(h.resetExecutableMediaModelCacheSpy).not.toHaveBeenCalled();
+        expect(revisions).toHaveLength(1);
+
+        h.listExecutableMediaModelsSpy.mockImplementationOnce(async () => {
+          h.state.syncStatusState = 'disabled';
+          h.state.mediaSignature = '[["image-b",["image.generate"],["image.generate"]]]';
+          return { unavailable: [] };
+        });
+        revisions.length = 0;
+
+        await credentialsReady();
+        answer('ok');
+        await settle();
+
+        expect(revisions).toHaveLength(1);
+
+        h.state.syncStatusState = 'ok';
+        await switchAccount('user-b');
+        expect(h.resetExecutableMediaModelCacheSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      setActiveCatalogChangedListener(null);
+      h.state.syncStatusState = 'ok';
+      h.listExecutableMediaModelsSpy.mockReset().mockImplementation(async () => ({ unavailable: [] }));
+      h.state.mediaSignature = '[]';
+    }
   });
 });
 

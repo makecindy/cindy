@@ -151,6 +151,35 @@ describe('diagnosticSink', () => {
     });
   });
 
+  it.each([
+    'METADATA_SCOPE_CHANGED',
+    'MODEL_VISIBILITY_NOT_READY',
+    'DEVICE_LINK_CONTROL_DISABLED',
+    'DEVICE_LINK_STANDBY',
+    'REMOTE_AGENT_UNAVAILABLE',
+  ])('projects fixed local continuity reason %s without raw details', (localCode) => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    recordSyncDiagnostic({
+      operation: 'invoke',
+      channel: 'maker:get-capabilities',
+      code: localCode,
+      rawError: 'private-secret-text',
+    });
+    expect(recorder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      category: 'sync-error',
+      code: 'SYNC_FAILED',
+      meta: {
+        service: 'device-link',
+        action: 'invoke',
+        channel: 'maker:get-capabilities',
+        source: 'main',
+        reason: localCode,
+      },
+    }));
+    expect(JSON.stringify(recorder.mock.calls)).not.toContain('private-secret-text');
+  });
+
   it('records TURN failures with numeric context only', () => {
     const recorder = vi.fn();
     setStructuredDiagnosticRecorder(recorder);

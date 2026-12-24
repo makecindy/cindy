@@ -90,13 +90,52 @@ describe('source refresh during metadata admission', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it('bounds repeated source changes to one replacement read', async () => {
+  it.each(['maker:provider:list', 'maker:get-capabilities'])('recovers %s across a multi-push source refresh burst', async (channel) => {
+    const finish: Array<(value: InvokeResultPayload) => void> = [];
+    const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish.push(resolve); }));
+    const pending = read('A', channel, [], request);
+    for (let i = 0; i < 3; i++) {
+      handleProviderMetadataSourcePush(push());
+      finish[i]!(await catalog());
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    finish[3]!(await emptyCatalog());
+    await expect(pending).resolves.toMatchObject({ ok: true, result: { providers: [] } });
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it('bounds repeated source changes to a fixed replacement limit', async () => {
     const request = vi.fn(async () => {
       handleProviderMetadataSourcePush(push());
       return catalog();
     });
     await expect(read('A', 'maker:provider:list', [], request)).rejects.toThrow('Metadata scope changed');
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it('aborts immediately when an authority boundary changes on a later replacement attempt', async () => {
+    const finish: Array<(value: InvokeResultPayload) => void> = [];
+    const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish.push(resolve); }));
+    const pending = read('A', 'maker:get-capabilities', [], request);
+    handleProviderMetadataSourcePush(push());
+    finish[0]!(await catalog());
+    await vi.advanceTimersByTimeAsync(0);
     expect(request).toHaveBeenCalledTimes(2);
+    handleProviderMetadataSourcePush(push());
+    identity.owner = 'owner-b:1';
+    finish[1]!(await catalog());
+    await expect(pending).rejects.toThrow('Metadata scope changed');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('still bounds repeated source changes even when reconnects occur concurrently', async () => {
+    const request = vi.fn(async () => {
+      handleProviderMetadataSourcePush(push());
+      expireProviderMetadataFreshness('A');
+      return catalog();
+    });
+    await expect(read('A', 'maker:get-capabilities', [], request)).rejects.toThrow('Metadata scope changed');
+    expect(request).toHaveBeenCalledTimes(5);
   });
 });
 

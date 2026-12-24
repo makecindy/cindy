@@ -6,8 +6,12 @@ import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic } from '../log-upload/
 function errorCode(error: unknown): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   if (typeof code === 'string' && isDeviceLinkDiagnosticCode(code)) return code;
-  if (error instanceof Error && error.message.startsWith('[DEVICE_LINK_NOT_CONNECTED]')) {
-    return 'MAPPED_NOT_CONNECTED';
+  if (error instanceof Error) {
+    if (error.message.startsWith('[DEVICE_LINK_NOT_CONNECTED]')) return 'MAPPED_NOT_CONNECTED';
+    if (error.message === 'Metadata scope changed') return 'METADATA_SCOPE_CHANGED';
+    if (error.message.startsWith('[DEVICE_LINK_CONTROL_DISABLED]')) return 'DEVICE_LINK_CONTROL_DISABLED';
+    if (error.message.startsWith('[DEVICE_LINK_STANDBY]')) return 'DEVICE_LINK_STANDBY';
+    if (error.message.startsWith('[REMOTE_AGENT_UNAVAILABLE]')) return 'REMOTE_AGENT_UNAVAILABLE';
   }
   return 'UNKNOWN';
 }

@@ -21,6 +21,7 @@ import { captureReplyIdentity } from '../assembly/reply-scope.js';
 const READ_CHANNELS = new Set<string>(MODEL_CATALOG_READ_CHANNELS);
 const FRESH_WINDOW_CHANNELS = new Set<string>(['maker:provider:list', 'maker:get-capabilities', 'maker:list-available-agents']);
 const TARGET_CAP = 1024;
+const MAX_SOURCE_CHANGE_REPLACEMENTS = 4;
 
 class ProviderMetadataBudgetExpiredError extends Error {
   constructor() { super('Provider metadata budget expired'); }
@@ -251,13 +252,16 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
       const closeEpoch = syncCloseEpoch(read.deviceId, read.link);
       const permissionScope = scope(read, closeEpoch, true);
       const sourceAt = () => targets.get(read.deviceId)?.source;
-      const originalSource = sourceAt();
-      try {
-        return await readOnce(read, closeEpoch, resolved.freshEligible);
-      } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'Metadata scope changed') throw error;
-        if (!permissionScope.current() || sourceAt() === originalSource) throw error;
-        return readOnce(read, closeEpoch, resolved.freshEligible);
+      for (let sourceReplacements = 0; ; ) {
+        const originalSource = sourceAt();
+        try {
+          return await readOnce(read, closeEpoch, resolved.freshEligible);
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== 'Metadata scope changed') throw error;
+          if (!permissionScope.current() || sourceAt() === originalSource
+            || sourceReplacements >= MAX_SOURCE_CHANGE_REPLACEMENTS) throw error;
+          sourceReplacements += 1;
+        }
       }
     },
     onPush(deviceId: string, channel: string): void {

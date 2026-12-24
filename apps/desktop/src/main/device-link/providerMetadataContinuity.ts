@@ -523,6 +523,8 @@ export interface ProviderMetadataReadOptions {
   waitForRefresh?: true;
 }
 
+const MAX_SOURCE_CHANGE_REPLACEMENTS = 4;
+
 export async function invokeProviderMetadataContinuity(
   target: string, channel: string, args: unknown[], request: () => Promise<InvokeResultPayload>,
   allowed: () => boolean = () => true,
@@ -542,7 +544,7 @@ export async function invokeProviderMetadataContinuity(
   const connectionVersion = () => (targetGenerations.get(resolved.target)?.connection ?? 0)
     + (resolved.hostTarget ? targetGenerations.get(resolved.hostTarget)?.connection ?? 0 : 0);
   const captured = scopeFacts(resolved.target, resolved.hostTarget);
-  let sourceReplaced = false;
+  let sourceReplacements = 0;
   for (;;) {
     const originalSource = sourceVersion();
     const originalConnection = connectionVersion();
@@ -554,11 +556,12 @@ export async function invokeProviderMetadataContinuity(
       const sourceChanged = latestSource.source !== originalSource.source
         || latestSource.hostRoutedSource !== originalSource.hostRoutedSource;
       const reconnected = connectionVersion() !== originalConnection;
-      if (!permissionScope.current() || (sourceChanged ? sourceReplaced : !reconnected)) {
+      if (!permissionScope.current()
+        || (sourceChanged ? sourceReplacements >= MAX_SOURCE_CHANGE_REPLACEMENTS : !reconnected)) {
         logScopeChange(resolved.target, resolved.channel, captured, allowed, resolved.hostTarget);
         throw error;
       }
-      sourceReplaced ||= sourceChanged;
+      if (sourceChanged) sourceReplacements += 1;
     }
   }
 }
