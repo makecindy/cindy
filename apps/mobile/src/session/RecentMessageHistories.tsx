@@ -252,8 +252,9 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   </Context.Provider>;
 }
 
-export function RecentMessageHistories({ activeKey, children, topInset = 0, bottomInset = 0, interactive = true, ready = true }: {
+export function RecentMessageHistories({ activeKey, children, topInset = 0, bottomInset = 0, interactive = true, ready = true, syncPaneWidth = false }: {
   activeKey: string; children: ReactNode; topInset?: number; bottomInset?: number; interactive?: boolean; ready?: boolean;
+  syncPaneWidth?: boolean;
 }) {
   const context = useContext(Context);
   if (!context) throw new Error('RecentMessageHistoriesProvider is missing');
@@ -264,18 +265,18 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
   const route = useContext(NavigationRouteContext);
   const viewport = usePaneViewport();
   const anchor = useRef<ViewInstance>(null);
-  const [frame, setFrame] = useState<Frame | null>(null);
+  const [frame, setFrame] = useState<(Frame & { paneWidth: number }) | null>(null);
   const revision = useRef(0);
   const measure = useCallback(() => {
     const version = ++revision.current;
     anchor.current?.measureInWindow((x, y, width, height) => {
       host.current?.measureInWindow((hostX, hostY) => {
         if (version !== revision.current || width <= 0 || height <= 0) return;
-        const next = { left: x - hostX, top: y - hostY, width, height };
-        setFrame(previous => previous && Object.keys(next).every(k => previous[k as keyof Frame] === next[k as keyof Frame]) ? previous : next);
+        const next = { left: x - hostX, top: y - hostY, width, height, paneWidth: viewport.width };
+        setFrame(previous => previous && Object.keys(next).every(k => previous[k as keyof typeof next] === next[k as keyof typeof next]) ? previous : next);
       });
     });
-  }, [host]);
+  }, [host, viewport.width]);
   useLayoutEffect(() => { measure(); return () => { ++revision.current; }; }, [measure, focused, viewport.width, viewport.height]);
   useLayoutEffect(() => {
     const task = getRecentTasks().find(task => recentTaskKey(task.params) === activeKey);
@@ -298,9 +299,10 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
   );
   useLayoutEffect(() => {
     if (!frame || needsResidentHistoryUpgrade) return;
+    if (Platform.OS === 'android' && syncPaneWidth && focused && ready && interactive && frame.paneWidth !== viewport.width) return;
     publish({ key: activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route,
       children: wrappedChildren });
-  }, [publish, activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route, wrappedChildren]);
+  }, [publish, activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route, wrappedChildren, syncPaneWidth, viewport.width]);
   if (needsResidentHistoryUpgrade) return <View style={styles.container}>
     <MessageHistoryPositioning.Provider value={focused && context.foreground}>
       <MessageHistoryActive.Provider value={focused}>{children}</MessageHistoryActive.Provider>

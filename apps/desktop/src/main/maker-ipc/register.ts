@@ -1671,11 +1671,15 @@ import {
 import {
   createContextOverflowRollover,
   canContinueContextRecovery,
+  isBotChatContext,
   isContextOverflowErrorData,
   isOversizedHistoryErrorData,
   isPiPromptRpcTimeoutError,
   persistedUserContentToWireMessage,
+  errorContentToData,
+  readPiRequestBodyRejectionError,
 } from './contextOverflowRollover.js';
+import { COMPACT_RECOVERY_FAILED_MARKER, compactOversizedCompanionSession } from './companionRequestTooLargeRecovery.js';
 import {
   classifyCodexHistoryOversized,
   reserveCodexForkCleanup,
@@ -1780,6 +1784,7 @@ import {
   refreshActiveCatalogFromSource,
   refreshActiveCatalogFromSourceWithChange,
   refreshCustomProvidersIntoCatalog,
+  refreshPiGoogleAiUltraModels,
   syncLocalCatalogOverridesIntoActiveCatalog,
 } from '../maker-host/createDesktopProviderService.js';
 import {
@@ -10351,7 +10356,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!result.ok) return result;
         return { ...result, afterCommit: async () => {
           await result.afterCommit?.();
-          if (isCurrent()) broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});
+          await refreshPiGoogleAiUltraModels().catch((err) => {
+            log.warn('refreshPiGoogleAiUltraModels failed after login', { error: err });
+          });
+          if (isCurrent()) refreshSelectableModelsAndBroadcast({ providerId: PI_GOOGLE_AI_ULTRA_PROVIDER });
         } };
       }
       if (method === 'local') return { ok: false, reason: 'login_unsupported' };
@@ -16484,6 +16492,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
         }
+        const queuePiModelGroupInput = Boolean(
+          dispatcherSessionId && preparedModelGroup && inherited.agentKind === 'pi' &&
+          !inheritedAgentDeviceId && !executionOverrides?.model &&
+          await isModelGroupAutoSwitchEnabledForSelection({ type: 'route', id: preparedModelGroup.groupId }),
+        );
         const titleOwner = getCurrentDbClientSnapshot();
         const newTitle = title?.trim() || normalizeAutoTitle(message);
         const createOpts = buildCreateOptsWithStderr({
@@ -16610,7 +16623,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!inheritedAgentDeviceId && !session.remoteHostId && params.beforeLocalTaskDispatch) {
           await params.beforeLocalTaskDispatch(session.id);
         }
-        if (verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true || params.peerInbox) {
+        if (queuePiModelGroupInput || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true || params.peerInbox) {
           const meta = await maker.getSessionMeta(session.id);
           const dbRow = await getSessionRowSnapshot(session.id);
           if (!meta || !dbRow) throw new Error('Created session metadata unavailable');
@@ -29569,6 +29582,107 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
         if (row?.agentKind === 'acp') {
           return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery, closeOptions);
+        }
+      }
+      const recoveryOwner = captureDataOwnerBroadcastScope();
+      const assertRecoveryOwner = () => {
+        if (!isDataOwnerBroadcastScopeCurrent(recoveryOwner)) {
+          throwIpcError('PRECONDITION_FAILED', 'The session owner changed during compaction');
+        }
+      };
+      const recoveryRow = await readContextRecoverySession(sessionId);
+      if (
+        recoveryRow &&
+        recoveryRow.status === 'active' &&
+        !recoveryRow.remoteHostId &&
+        !recoveryRow.agentDeviceId &&
+        recoveryRow.agentKind === 'pi' &&
+        isBotChatContext(recoveryRow) &&
+        !isHeadlessGhostSetupTurn(sessionId) &&
+        !bindingStore.findByTarget(sessionId)
+      ) {
+        assertRecoveryOwner();
+        await drainPersistQueue();
+        assertRecoveryOwner();
+        const history = await listMessagesForAgentHandoff(sessionId, 400);
+        assertRecoveryOwner();
+        const latestRejection = readPiRequestBodyRejectionError(history, undefined, recoveryRow.providerId, true);
+        const errorRow = history.at(-1);
+        if (latestRejection && errorRow) {
+          if (maker.getSession(sessionId)?.isTurnRunning()) {
+            throwIpcError('SESSION_RUNNING', 'Cannot compact while a turn is running');
+          }
+          const latestRebuildMeta = await findLatestContextRebuildMeta(sessionId);
+          assertRecoveryOwner();
+          return compactOversizedCompanionSession({
+            sessionId,
+            instructions,
+            row: recoveryRow,
+            latestError: latestRejection,
+            latestRebuildMeta,
+            history,
+            findLatestUser: async () => {
+              assertRecoveryOwner();
+              try {
+                return await findLatestUserMessageForRebuild(sessionId);
+              } catch (cause) {
+                throwIpcError(
+                  'PRECONDITION_FAILED',
+                  `${COMPACT_RECOVERY_FAILED_MARKER} Could not read the request that exceeded the size limit.`,
+                  { cause },
+                );
+              } finally {
+                assertRecoveryOwner();
+              }
+            },
+            hasLiveSession: () => {
+              const live = maker.getSession(sessionId);
+              return Boolean(live && !live.getUsageSnapshot().needsRollover);
+            },
+            tryCompactLive: async (compactInstructions, guardMutation, guardDelivery) => {
+              const live = maker.getSession(sessionId);
+              if (!live?.capabilities.manualCompact?.supported) return { noop: true };
+              if (live.isTurnRunning()) {
+                throwIpcError('SESSION_RUNNING', 'Cannot compact while a turn is running');
+              }
+              await guardMutation?.();
+              return live.compactSession(compactInstructions, guardDelivery);
+            },
+            rebuildSession: async (onCommitted) => {
+              if (!contextOverflowRolloverHolder) return false;
+              return contextOverflowRolloverHolder.prepareUnhealthySession(sessionId, undefined, true, onCommitted);
+            },
+            persistCompactRecovery: async () => {
+              assertRecoveryOwner();
+              const updated = await updateMessageContent(sessionId, errorRow.clientId, {
+                ...(errorContentToData(errorRow.content) as Record<string, unknown>),
+                diagnosticOnly: true,
+              }, undefined, {
+                role: 'error',
+                isCurrent: () => isDataOwnerBroadcastScopeCurrent(recoveryOwner),
+                assertCommit: assertRecoveryOwner,
+              });
+              assertRecoveryOwner();
+              if (!updated) {
+                throwIpcError('PRECONDITION_FAILED', 'The recovered error is no longer available');
+              }
+              broadcastMessageRow(sessionId, updated, recoveryOwner);
+            },
+            onCompactRecovered: (id) => {
+              agentInputCoordinatorHolder?.clearError(id);
+            },
+            beforeMutation: async () => {
+              assertRecoveryOwner();
+              await beforeMutation?.();
+              assertRecoveryOwner();
+            },
+            beforeDelivery: async () => {
+              assertRecoveryOwner();
+              await beforeDelivery?.();
+              assertRecoveryOwner();
+            },
+            log,
+          });
         }
       }
       try {

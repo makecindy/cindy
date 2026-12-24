@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
+import { collectScheduleChanges, scheduleChangesSent } from '../test-support/schedule-changes.js';
 
+import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { hostBlobStore } from '../media-store.js';
-import { gatewayVideo, gatewayVideoPro, imageFixture, plugin } from './pluginCindyImage.fixture.js';
+import { collectTodaySpendPushes } from '../test-support/today-spend-pushes.js';
+import { gatewayVideo, gatewayVideoPro, imageFixture, ownerA, ownerB, plugin } from './pluginCindyImage.fixture.js';
 
 const videoFixture = (t: Parameters<typeof imageFixture>[0], options: Parameters<typeof imageFixture>[1] = {}) =>
   imageFixture(t, { video: ['generate', 'edit'], ...options });
@@ -62,6 +65,28 @@ test('a gateway video lands in the plugin gallery and its final settlement is bi
   assert.equal(f.a.charged(), 1.5);
   assert.equal(f.a.sessionCost('task-1'), 1.5);
   assert.deepEqual(f.holds, [{ callId: 'call-1', budgetMs: 360_000 }, { callId: 'call-1', released: true }]);
+});
+
+test('a settled gateway video refreshes today\'s spend once for its account', async t => {
+  const f = await videoFixture(t);
+  const pushes = collectTodaySpendPushes(cleanup => t.after(cleanup));
+  assert.equal((await f.send({ kind: 'gen_video', prompt: 'p', callId: 'c1' })).ok, true);
+  await until(() => f.a.settlements()[0]?.state === 'complete', 'the settlement');
+  await quiet();
+  assert.equal(pushes.length, 1);
+  assert.equal(pushes[0].ownerStamp?.dataOwnerId, ownerA);
+  assert.equal(pushes[0].payload.money.amount, 1.5);
+});
+
+test('a video settled just before the account changes does not refresh the next account', async t => {
+  const f = await videoFixture(t);
+  let reads = 0;
+  const pushes = collectTodaySpendPushes(cleanup => t.after(cleanup), () => { reads += 1; configureHostOwner({ userDataDir: f.root, ownerId: ownerB }); });
+  await f.send({ kind: 'gen_video', prompt: 'p', callId: 'c1' });
+  await until(() => reads > 0, 'the spend read');
+  await quiet();
+  assert.equal(f.a.charged(), 1.5);
+  assert.deepEqual(pushes, []);
 });
 
 test('video parameters are checked against the gateway model before anything is sent', async t => {
@@ -290,6 +315,18 @@ test('a profile hold that starts right after the settlement is written keeps the
   await until(() => f.a.settlements()[0]!.state === 'complete', 'the settlement');
   await quiet();
   assert.equal(turnMeta(), registered);
+});
+
+test('a video paid for by an automation announces that automation when the charge settles', async t => {
+  const f = await videoFixture(t);
+  const changes = collectScheduleChanges(cleanup => t.after(cleanup));
+  f.a.db.prepare("UPDATE messages SET agent_meta = ? WHERE id = 'message-1'")
+    .run(JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'schedule-1', runId: 'run-1' } }));
+  f.inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
+  assert.equal((await f.send({ kind: 'gen_video', prompt: 'p', callId: 'call-1' })).ok, true);
+  await until(() => f.a.settlements()[0]?.state === 'complete', 'the settlement');
+  await scheduleChangesSent();
+  assert.deepEqual([...new Set(changes.map(change => change.scheduleId))], ['schedule-1']);
 });
 
 test('settlement recovery never writes into another account database', async t => {
