@@ -195,7 +195,8 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) {
         throw new OutboxCreationError(
           'model',
-          hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, (id) => id),
+          hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, (id) => id,
+            i18n.resolvedLanguage ?? i18n.language),
         );
       }
       if (resolvedResult) {

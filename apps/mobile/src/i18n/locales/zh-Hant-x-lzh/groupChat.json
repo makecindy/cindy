@@ -72,7 +72,10 @@
     "avatarHint": "輕按見選單，長按則點名。",
     "allBots": "諸同伴",
     "groupBuddyTag": "群中同伴",
-    "allBotsHint": "僅同伴"
+    "allBotsHint": "僅同伴",
+    "myBuddyTag": "吾之同伴",
+    "inThreadHint": "此話題",
+    "recentHint": "近來相關"
   },
   "composer": {
     "label": "群議之訊",
@@ -681,6 +684,9 @@
     "edit": "修",
     "add": "增",
     "aboutEmpty": "立群之主題與簡介，新人甫入，便知此間所議何事。",
+    "info": "群之資料",
+    "infoEmpty": "可修群名、主題與簡介。",
+    "infoTopicHint": "顯於群之資料首行",
     "me": "吾在此群",
     "myProfile": "吾於此群之資料",
     "maskHint": "有人 @ 君時，由君之同伴代覆",

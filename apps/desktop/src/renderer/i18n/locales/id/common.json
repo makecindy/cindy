@@ -5173,6 +5173,7 @@
             "sliderAria": "Sesuaikan ambang pemadatan otomatis",
             "restoreAria": "Pulihkan rasio pemadatan otomatis default",
             "timing": "Berlaku untuk semua engine yang tersedia untuk model dan sumber ini pada pemakaian berikutnya, tanpa menghentikan balasan yang sedang berjalan.",
+            "codexCeiling": "Codex membatasi ambang pemadatan otomatis hingga {{max}}% dari total jendela konteks.",
             "nativeValue": "Bawaan mesin"
           },
           "antigravityHydrogenDescription": "Dirancang untuk pengkodean sehari-hari dan eksekusi cepat.",
@@ -9239,6 +9240,10 @@
         "searchPlaceholderChannels": "Cari berdasarkan nama kanal",
         "emptyLocal": "Belum ada grup tercatat. @sebut bot sekali di grup dan grup akan muncul di sini.",
         "emptyChannels": "Belum ada kanal terbuka. Aktifkan kanal tempat bot bekerja di Kanal server dulu.",
+        "topicVideos": {
+          "label": "Terima video yang dikutip di utas",
+          "hint": "Balas video di utas grup ini dan sebut bot dengan @ agar video diutamakan sebagai lampiran (maksimal 30 MB). Mengirim video saja tidak memulai tugas."
+        },
         "members": {
           "label": "Anggota juga boleh bertanya",
           "hint": "Saat aktif, anggota lain yang @menyebut bot juga mendapat jawaban memakai proyek dan model grup ini. Pertanyaan mereka berjalan paling tinggi di Tinjauan otomatis, jadi tindakan tetap butuh persetujuanmu; pertanyaanmu sendiri memakai izin grup ini.",
@@ -9706,6 +9711,10 @@
         "globalOccupied": "Sudah dipakai aplikasi lain. Pilih kombinasi lain."
       },
       "items": {
+        "show-main-window": {
+          "label": "Tampilkan jendela utama",
+          "description": "Tampilkan {{appName}} di depan saat menggunakan aplikasi lain"
+        },
         "away-guard": {
           "label": "Buka Layar privasi",
           "description": "Langsung tutupi semua layar saat AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac"
@@ -10238,6 +10247,7 @@
         "rerecord": "Rekam lagi"
       },
       "yielded": {
+        "savedVoice": "Input suara akun ini memakai kombinasi tombol ini. Pintasan yang kamu simpan akan berfungsi lagi saat kombinasi ini tersedia.",
         "shortcut": "Tombol default mengalah pada pintasan “{{name}}” yang sudah kamu tetapkan. Klik untuk menetapkan tombol baru.",
         "voice": "Tombol default mengalah pada pintasan input suara kamu. Klik untuk menetapkan tombol baru."
       },
@@ -14541,6 +14551,7 @@
       "working": "Memperbarui…",
       "actionFailed": "Tindakan tidak selesai. Coba lagi nanti.",
       "deleteFailed": "Penghapusan tidak selesai.",
+      "localCopyDeleted": "Hanya salinan Rekan di komputer ini yang dihapus.",
       "restart": "Mulai ulang Rekan",
       "restartDescription": "Hentikan proses yang sedang berjalan dan siapkan awal baru. Riwayat obrolan, memori, dan berkas tetap disimpan.",
       "restarting": "Memulai ulang…",
@@ -14857,7 +14868,10 @@
         "allBotsHint": "Hanya Rekan",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Buka obrolan langsung",
-        "copyName": "Salin nama"
+        "copyName": "Salin nama",
+        "myBuddyTag": "Rekan saya",
+        "inThreadHint": "Topik ini",
+        "recentHint": "Terbaru"
       },
       "composer": {
         "label": "Pesan obrolan grup",
@@ -15412,10 +15426,9 @@
           "noTeammates": "Kamu belum punya Rekan",
           "createTeammate": "Buat Rekan",
           "back": "Kembali ke pengaturan grup",
-          "about": "Tentang",
+          "about": "Info grup",
           "edit": "Ubah",
-          "add": "Tambah",
-          "aboutEmpty": "Tambahkan topik dan deskripsi grup supaya anggota baru langsung tahu isi obrolannya.",
+          "aboutEmpty": "Kamu bisa mengubah nama, topik, dan deskripsi grup.",
           "showMore": "Bentangkan",
           "showLess": "Ciutkan",
           "you": "Kamu",
@@ -15469,7 +15482,7 @@
           "unarchiveRowHint": "Aktifkan lagi pesan baru dan kerja Rekan",
           "dissolveRowHint": "Tidak bisa dipulihkan, semua orang tidak bisa lagi mengirim pesan",
           "editTitle": "Ubah info grup",
-          "topicHint": "Tampil di baris pertama bagian Tentang",
+          "topicHint": "Tampil di baris pertama bagian Info grup",
           "descriptionHint": "Rekan membaca deskripsi terbaru setiap kali membalas.",
           "companionTitle": "{{name}} di grup ini",
           "yourTeammate": "Rekan-mu",
@@ -15827,7 +15840,7 @@
       "learned": {
         "group": "Skill yang dipelajari",
         "loadFailed": "Skill yang dipelajari gagal dimuat.",
-        "empty": "Belum ada Skill yang dipelajari. Pembelajaran malam merangkum cara yang sering muncul menjadi Skill, atau kamu bisa memintanya mengingat satu hal di obrolan.",
+        "empty": "Belum ada Skill yang dipelajari. Kamu bisa memintanya di obrolan untuk mengingat sebuah cara sebagai Skill.",
         "meta": "Dipelajari sendiri · Diperbarui {{date}}",
         "metaUndated": "Dipelajari sendiri",
         "missing": "Skill ini sudah tidak ada.",
@@ -18361,6 +18374,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Snapshot hanya baca",
+      "readOnlySnapshotDescription": "Browser hanya dapat membaca situs dokumentasi yang diizinkan, dan alat desktop tidak tersedia. Mode izin yang dipilih berlaku setelah salinan terisolasi disiapkan.",
       "triggerAria": "Pilih mode izin: {{label}}",
       "listAria": "Mode izin",
       "autoFallback": "Peninjauan otomatis sementara tidak tersedia. Cindy beralih ke izin bawaan dan akan bertanya saat diperlukan.",
@@ -18751,7 +18766,20 @@
       "approve": "Setujui rencana dan mulai menulis kode",
       "feedbackPlaceholder": "Beri tahu Agent apa yang harus dilakukan",
       "cancel": "Batalkan rencana ini",
-      "submitFeedbackAria": "Kirim masukan"
+      "submitFeedbackAria": "Kirim masukan",
+      "selectionCommentRegion": "Komentar untuk teks terpilih",
+      "addComment": "Tambahkan komentar",
+      "dismissSelection": "Abaikan pilihan",
+      "commentPlaceholder": "Tulis komentar tentang teks yang dipilih",
+      "commentInputAria": "Komentari teks terpilih",
+      "saveComment": "Simpan komentar",
+      "cancelComment": "Batal",
+      "commentsLabel": "Komentar atas teks terpilih",
+      "editComment": "Ubah komentar",
+      "deleteComment": "Hapus komentar",
+      "editCommentPlaceholder": "Ubah komentar",
+      "feedbackQuoteLabel": "Teks yang dikutip",
+      "feedbackCommentLabel": "Komentar"
     },
     "pastedText": {
       "pluginContextLabel": "Konteks terlampir",
@@ -19294,6 +19322,7 @@
     "cindyServiceUnavailable": "Layanan suara resmi Cindy sementara tidak tersedia. Periksa jaringan atau ganti sumber layanan.",
     "asrServiceUnavailable": "Gagal menyambung ke layanan pengenalan suara. Periksa jaringan atau coba lagi nanti.",
     "emptyTranscript": "Suara terdeteksi, tetapi tidak ada teks yang dikenali. Coba lagi.",
+    "noSoundDetectedCheckMicrophone": "Tidak ada suara yang terdeteksi. Periksa apakah mikrofon menyala dan mikrofon yang benar terpilih, lalu coba lagi.",
     "speakerFiltered": "Suara orang lain diabaikan",
     "connectionInterrupted": "Koneksi suara terputus. Periksa jaringan, lalu coba lagi.",
     "recognitionStalled": "Pengenalan suara berhenti mengembalikan hasil. Coba lagi.",
@@ -19733,6 +19762,7 @@
       "overloadBusy": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Klik “Coba lagi”, atau ganti ke model lain.",
       "overloadBusyNoRetry": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Coba lagi nanti, atau ganti ke model lain.",
       "streamInterrupted": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara; klik “Coba lagi”.",
+      "streamInterruptedSavedReply": "Balasan terputus. Teks yang sudah diterima telah disimpan.",
       "streamInterruptedNoRetry": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara. Coba lagi nanti.",
       "networkShowRaw": "Detail error",
       "networkHideRaw": "Sembunyikan detail",
@@ -21625,6 +21655,7 @@
       },
       "renameFailed": "Gagal mengganti nama",
       "pinFailed": "Operasi gagal",
+      "projectPinSaveFailed": "Tidak dapat menyimpan status semat proyek. Jika ini terus terjadi, unggah log dari Pengaturan → Tentang.",
       "muteNotificationsFailed": "Gagal memperbarui pengaturan notifikasi",
       "deleteFailed": "Gagal menghapus. Coba lagi.",
       "deleteUnconfirmed": "Penghapusan belum terkonfirmasi. Segarkan daftar tugas nanti untuk memeriksa.",
@@ -27739,6 +27770,8 @@
     "reading": "Membaca pengaturan di “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Versi Cindy di “{{name}}” terlalu lama dan tidak mendukung pemindahan. Perbarui Cindy di komputer itu, lalu coba lagi",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Pengaturan tidak dapat dibaca. Periksa koneksi komputer ini, lalu coba lagi.",
+      "SETUP_READ_FAILED": "Pengaturan dari “{{name}}” tidak dapat dibaca. Coba lagi.",
       "SETUP_SOURCE_UNAVAILABLE": "Pengaturan di “{{name}}” tidak bisa dibaca. Pemindahan memerlukan komputer itu online dan “Izinkan perangkat dengan akun sama mengendalikan komputer ini” menyala",
       "SETUP_SNAPSHOT_INVALID": "Pengaturan dari “{{name}}” tidak bisa dikenali. Ini terjadi jika versi Cindy di kedua komputer berbeda; perbarui keduanya ke versi yang sama, lalu coba lagi",
       "SETUP_PLAN_EXPIRED": "Daftar ini sudah kedaluwarsa. Baca lagi pengaturan di “{{name}}”",

@@ -277,6 +277,7 @@ export function ProviderShareModelSettingsDialog({
               {ctx.compaction && (
                 <ModelCompactionSettings
                   policy={ctx.compaction}
+                  includesCodex={matched.some(({ agent }) => agent === 'codex')}
                   disabled={ctx.loading}
                   onChange={ctx.setCompaction}
                 />
