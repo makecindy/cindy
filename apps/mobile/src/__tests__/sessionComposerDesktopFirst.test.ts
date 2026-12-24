@@ -221,7 +221,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(composerInputSource).toContain('trailing={composerCardActive ? null : controls.trailing}');
     expect(trailingActionsSource).toContain('<PaperPlaneIcon');
     expect(trailingActionsSource).toContain('color={composerSendDisabled ? colors.textSecondary : colors.ctaText}');
-    expect(source).toContain('const composerCardActive = (canUseComposer && (composerFocused || composerPillOpen.opening || composerDragOpen))');
+    expect(source).toContain('const composerCardActive = !voiceBubbleShown && ((canUseComposer && (composerFocused || composerPillOpen.opening || composerDragOpen))');
     expect(source).toContain('|| permissionSheetOpen');
     expect(source).not.toContain('testID="session.composerPermissionButton"');
     expect(source).toContain('testID="session.permissionIndicator"');
@@ -780,7 +780,9 @@ describe('mobile session composer desktop-first surface', () => {
     expect(sharedSource).toContain('testID={inputTestID}');
     expect(composerInputSource).toContain('value={draft}');
     expect(composerInputSource).toContain('onChangeText={setComposerDraft}');
-    expect(source).toContain('const draftMovedToBubble = voiceBubbleShown && !composerFocused;');
+    expect(source).toContain('const draftMovedToBubble = voiceBubbleShown;');
+    expect(source).toContain('editable={!composerLayout.input.disabled && !voiceBubbleShown}');
+    expect(composerInputSource).toContain('collapsedOpensEditor={!voiceBubbleShown}');
     expect(composerInputSource).toContain('onCollapsedPress={voiceBubbleShown ? ignoreCollapsedPress');
     expect(source).toContain('testID="session.voiceStatus"');
     expect(source).not.toContain('mobileVoiceStateLabel(voiceState)');

@@ -16583,7 +16583,7 @@ function SessionComposerInput({
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
   const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
   const composerQuoteCount = composerDocumentQuotes(composerDocument).length;
-  const draftMovedToBubble = voiceBubbleShown && !composerFocused;
+  const draftMovedToBubble = voiceBubbleShown;
   const visibleDraft = draftMovedToBubble ? '' : draft;
   const composerSending = sending && !draftMovedToBubble;
   const composerLayout = useMemo(() => buildSessionComposerLayout({
@@ -16692,14 +16692,20 @@ function SessionComposerInput({
     armed: composerVoiceHoldArmed,
     draftText: visibleDraft,
   });
-  const composerCardActive = (canUseComposer && (composerFocused || composerPillOpen.opening || composerDragOpen))
+  const composerCardActive = !voiceBubbleShown && ((canUseComposer && (composerFocused || composerPillOpen.opening || composerDragOpen))
     || modelSheetOpen
     || permissionSheetOpen
     || voiceStartPending
     || voiceIsBusy
     || composerVoiceHoldActive
     || holdToTalk.minimized !== null
-    || (holdToTalk.keepCardOpen && visibleDraft.length > 0);
+    || (holdToTalk.keepCardOpen && visibleDraft.length > 0));
+  useEffect(() => {
+    if (!voiceBubbleShown) return;
+    setComposerVoiceHoldArmed(false);
+    composerInputRef.current?.blur();
+    Keyboard.dismiss();
+  }, [voiceBubbleShown]);
   const recommendationPresentation = usePromptRecommendationVisibility(sessionId, draft, composerCardActive, keyboardState.visible);
   const visibleRecommendation = promptRecommendation && recommendationPresentation.visible
     && !composerQuoteCount && !attachmentCount && !pendingUploadCount
@@ -17023,6 +17029,7 @@ function SessionComposerInput({
                         collapsedHeight={composerDock.enabled ? composerDock.pillHeight : undefined}
                         collapsedOverflowText={collapsedDraftPreview}
                         collapsedOverflowMuted={draftMovedToBubble}
+                        collapsedOpensEditor={!voiceBubbleShown}
                         onCollapsedPress={voiceBubbleShown ? ignoreCollapsedPress : composerCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
                         accessibilityLabel={t('session.screen.composerPlaceholder')}
                         accessibilityHint={composerLayout.input.disabledReason ?? undefined}
@@ -17047,7 +17054,7 @@ function SessionComposerInput({
                             accessibilityHint={composerLayout.input.disabledReason ?? undefined}
                             accessibilityLabel={t('session.screen.composerPlaceholder')}
                             document={composerDocument}
-                            editable={!composerLayout.input.disabled}
+                            editable={!composerLayout.input.disabled && !voiceBubbleShown}
                             height={composerInputVisibleHeight}
                             animatedHeight={composerResize.contentHeight}
                             hidden={!!collapsedDraftPreview || (voiceIsListening && !usesNativeComposer)}

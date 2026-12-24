@@ -100,6 +100,7 @@ export interface MobileComposerInputRowProps {
   collapsedHeight?: number;
   collapsedOverflowText?: string;
   collapsedOverflowMuted?: boolean;
+  collapsedOpensEditor?: boolean;
   onCollapsedPress?(): void;
   expandToken?: string;
   accessibilityHint?: string;
@@ -169,6 +170,7 @@ export function MobileComposerInputRow({
   collapsedHeight,
   collapsedOverflowText,
   collapsedOverflowMuted = false,
+  collapsedOpensEditor = true,
   onCollapsedPress,
   expandToken,
   accessibilityHint,
@@ -234,7 +236,7 @@ export function MobileComposerInputRow({
   const geometricSingleLine = !cardLayout;
   const collapsedPlaceholder = geometricSingleLine && inputElement == null && value.length === 0 && !!placeholder;
   const collapsedPreview = geometricSingleLine && value.length > 0 && !!collapsedOverflowText;
-  const previewOpensEditor = collapsedPreview && inputElement != null;
+  const previewOpensEditor = collapsedPreview && inputElement != null && collapsedOpensEditor;
   const rowSurface = !collapsedPreview || nativeComposerFrameAvailable
     ? null
     : (StyleSheet.flatten(rowStyle)?.backgroundColor ?? styles.row.backgroundColor);
