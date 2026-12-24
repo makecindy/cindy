@@ -32,8 +32,8 @@
 | `MOBILE_HISTORY_FALLBACK` | 页面正在用的历史窗口已有内容，因电脑端拒绝历史接口而整窗丢弃。`action` 为 `unsupported_capability`、`channel_not_allowed` 或 `not_registered`，`previousItemCount` 是丢弃前的条数 |
 | `MOBILE_HISTORY_CLEARED` | 同一任务在前台可见时，消息列表由有内容变空并持续 3 秒。用户清空、回退、删除、归档，以及换任务、换账号、关闭页面和切后台都不记录。被设置等其他页面盖住期间变空的，回到任务页后仍空满 3 秒才记录。`action` 是 3 秒后的列表状态：`loading` 仍在读取、`failed` 读取出错、`unavailable` 电脑端没有历史接口、`stale` 只有过期快照、`empty` 最新结果为空 |
 | `MOBILE_VOICE_CALL_DROPPED` | 语音通话在接通前或通话中因错误结束。用户挂断、切后台、缺少麦克风权限和已暂停的通话不记录。`action` 是错误码，`phase` 是中断时的阶段，正在重连时为 `reconnecting`，`durationMs` 从发起通话算起 |
-| `MOBILE_VOICE_INPUT_FAILED` | 语音输入启动失败、采集中断或识别失败。缺少权限和取消不记录。`action` 是受控原因，`phase` 为 `microphone`、`asr` 或 `recognition` |
-| `MOBILE_VOICE_RESULT_LOST` | 已录到声音却没有文字写入，字段与上一条相同，`empty_transcript` 表示识别正常结束但没有文字。同一次语音输入失败只记这两条中的一条 |
+| `MOBILE_VOICE_INPUT_FAILED` | 语音输入启动失败、采集中断或识别失败。缺少权限、取消和切后台中断不记录。`action` 是受控原因，`phase` 为 `microphone`、`asr` 或 `recognition`，附带时长与固定枚举摘要：`capturedAudioMs`、`voicedMs`、`kind`（音量分档）、`source`（输入端口）、`engine`、`transport`、`retryCount` 与 `appState` |
+| `MOBILE_VOICE_RESULT_LOST` | 已录到声音却没有文字写入，字段与上一条相同，`empty_transcript` 表示识别正常结束但没有文字。同一次语音输入失败只记这两条中的一条，切后台中断不记录 |
 | `MOBILE_VIDEO_START_SLOW` | 前台可见的本地转发视频请求自动播放 10 秒后仍在起点加载，首帧和开始播放分开计量 |
 
 卡顿和内存事件附带记录当时的运行状态，用来区分是谁占着内存：

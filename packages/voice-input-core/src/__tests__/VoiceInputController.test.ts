@@ -1745,4 +1745,142 @@ describe('VoiceInputController', () => {
     expect(timeline.filter((event) => event.type === 'cancelled')).toHaveLength(1);
     expect(stopSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('bounds flush, skips empty-transcript recovery, and settles cancelled on interrupted stop without text', async () => {
+    vi.useFakeTimers();
+    try {
+      const asr = new FakeAsrProvider();
+      asr.flush = () => new Promise<void>(() => undefined);
+      asr.recover = vi.fn(async () => undefined);
+      const stopSpy = vi.spyOn(asr, 'stop');
+      const onError = vi.fn();
+      const states: Array<{ state: string; outcome?: string }> = [];
+      const controller = new VoiceInputController({
+        asr,
+        retryEmptyTranscript: true,
+        stableWaitMs: 500,
+        logger: new VoiceTimelineLogger(),
+        callbacks: {
+          onDraftChanged: () => {},
+          onSubmitted: () => undefined,
+          onError,
+          onStateChanged: (state, outcome) => states.push({ state, outcome }),
+        },
+      });
+
+      await controller.start();
+      controller.appendAudio(pcmChunk(1_200), {
+        capturedAt: 1,
+        convertedAt: 2,
+        chunkIndex: 0,
+        sampleRate: 16_000,
+        durationMs: 40,
+      });
+
+      let settled = false;
+      const stopping = controller.stop({
+        flushTimeoutMs: 250,
+        stableWaitMs: 50,
+        refinementDeadlineMs: 0,
+        interrupted: true,
+      }).then(() => { settled = true; });
+
+      await vi.advanceTimersByTimeAsync(249);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(51);
+      expect(settled).toBe(true);
+      await stopping;
+      expect(asr.recover).not.toHaveBeenCalled();
+      expect(stopSpy).toHaveBeenCalledTimes(1);
+      expect(onError).not.toHaveBeenCalled();
+      expect(states.at(-1)).toEqual({ state: 'done', outcome: 'cancelled' });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves recognized text on interrupted stop without running refinement', async () => {
+    vi.useFakeTimers();
+    try {
+      const asr = new FakeAsrProvider();
+      asr.flush = () => new Promise<void>(() => undefined);
+      asr.recover = vi.fn(async () => undefined);
+      const refine = vi.fn();
+      const submitted = vi.fn(acceptSubmission);
+      const controller = new VoiceInputController({
+        asr,
+        refiner: { refine },
+        retryEmptyTranscript: true,
+        logger: new VoiceTimelineLogger(),
+        callbacks: { onDraftChanged: () => {}, onSubmitted: submitted },
+      });
+
+      await controller.start();
+      controller.appendAudio(pcmChunk(1_200), {
+        capturedAt: 1,
+        convertedAt: 2,
+        chunkIndex: 0,
+        sampleRate: 16_000,
+        durationMs: 40,
+      });
+      asr.emit({ type: 'partial', text: 'already heard', at: Date.now() });
+
+      const stopping = controller.stop({
+        flushTimeoutMs: 250,
+        stableWaitMs: 50,
+        refinementDeadlineMs: 0,
+        interrupted: true,
+      });
+      await vi.advanceTimersByTimeAsync(300);
+      await stopping;
+
+      expect(submitted).toHaveBeenCalledTimes(1);
+      expect(submitted.mock.calls[0]?.[0]).toBe('already heard');
+      expect(refine).not.toHaveBeenCalled();
+      expect(asr.recover).not.toHaveBeenCalled();
+      expect(controller.currentState).toBe('done');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tracks cumulative voiced audio duration across ASR signals and resets per run', async () => {
+    const asr = new FakeAsrProvider();
+    const controller = new VoiceInputController({
+      asr,
+      logger: new VoiceTimelineLogger(),
+      callbacks: { onDraftChanged: () => {}, onSubmitted: acceptSubmission },
+    });
+
+    await controller.start();
+    controller.appendAudio(pcmChunk(1_200), {
+      capturedAt: 1,
+      convertedAt: 2,
+      chunkIndex: 0,
+      sampleRate: 16_000,
+      durationMs: 40,
+    });
+    asr.emit({ type: 'partial', text: 'hi', at: Date.now() });
+    controller.appendAudio(pcmChunk(0), {
+      capturedAt: 41,
+      convertedAt: 42,
+      chunkIndex: 1,
+      sampleRate: 16_000,
+      durationMs: 40,
+    });
+    controller.appendAudio(pcmChunk(1_200), {
+      capturedAt: 81,
+      convertedAt: 82,
+      chunkIndex: 2,
+      sampleRate: 16_000,
+      durationMs: 60,
+    });
+    expect(controller.totalVoicedMs).toBe(100);
+    await controller.cancel();
+
+    await controller.start();
+    expect(controller.totalVoicedMs).toBe(0);
+    await controller.cancel();
+  });
 });

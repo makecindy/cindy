@@ -182,6 +182,14 @@ describe('mobile hybrid hold to talk', () => {
     const interrupted = await recording();
     interrupted.stop.mockRejectedValueOnce(new Error('interrupted'));
     expect(await interrupted.driver.finish('interrupted')).toEqual({ kind: 'interrupted', text: 'draft' });
+    expect(interrupted.stop).toHaveBeenCalledWith({
+      cloudFlushBudgetMs: 250,
+      refinementDeadlineMs: 0,
+      stableWaitMs: 50,
+      interrupted: true,
+    });
+    const lastCreateOptions = vi.mocked(createMobileVoiceControllerSession).mock.calls.at(-1)?.[0];
+    expect(lastCreateOptions?.getAppState?.()).toBe('active');
   });
 
   it('does not send a remaining preview when a second release has no session', async () => {

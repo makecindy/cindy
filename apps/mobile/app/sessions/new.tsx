@@ -147,6 +147,7 @@ import { getLocales } from 'expo-localization';
 import { VoiceSendPreview } from '@/session/VoiceSendPreview';
 import { canHoldToTalk } from '@/session/composerHoldToTalk';
 import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
+import { getEffectiveAppState } from '@/platform/appForegroundState';
 import { trackLateVoiceRefinement, type LateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import {
   createMobileOnDeviceAsrProvider,
@@ -4326,6 +4327,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         credential,
         audioGate,
         requestedAt,
+        getAppState: getEffectiveAppState,
         ...(prewarmedVoice ? { asr: prewarmedVoice.asr } : {}),
         onDeviceAsr: createMobileOnDeviceAsrProvider({
           locale: onDeviceSpeechLocale,
@@ -4479,6 +4481,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         signal: retryAbort.signal,
         credential,
         requestedAt: Date.now(),
+        getAppState: getEffectiveAppState,
         connectionProvider: (providerId: string) => voiceContext.createAsrConnection(providerId),
         refinerTargetProvider: (providerId: string, options?: { refreshAccessToken?: boolean }) =>
           voiceContext.createRefinerTarget(providerId, options),

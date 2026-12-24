@@ -408,10 +408,22 @@ export function mobileDiagnosticRoute(route: string): string {
 
 const HEALTH_MEASUREMENTS = [
   'durationMs', 'connectMs', 'subscribeMs', 'contentMs', 'foregroundElapsedMs', 'stallCount', 'previousItemCount',
+  'capturedAudioMs', 'voicedMs', 'retryCount',
   'heapMiBTotal', 'heapGrowthMiBTotal', 'heapSizeMiBTotal', 'externalMiBTotal', 'gcCount', 'messageCacheMiBTotal',
   'evictedCount', 'historyMessageCount', 'historyConsumerCount', 'detachedCount', 'storeSubscriberCount',
   'mountedWebViewCount', 'openedTaskCount',
 ];
+
+const VOICE_LOUDNESS_KINDS = new Set(['silent', 'very_quiet', 'quiet', 'normal', 'loud']);
+const VOICE_INPUT_SOURCES = new Set(['built_in_mic', 'bluetooth_hfp', 'bluetooth_le', 'wired_mic', 'usb_audio', 'car_audio', 'unknown']);
+const VOICE_ASR_ENGINES = new Set(['volcengine', 'qwen', 'openai', 'other']);
+const VOICE_ASR_TRANSPORTS = new Set(['cloud', 'hybrid', 'hybrid_local_failed', 'replay']);
+const VOICE_APP_STATES = new Set(['active', 'background', 'inactive', 'unknown']);
+
+function safeClosedLabel(value: unknown, allowed: ReadonlySet<string>, fallback: string): string | undefined {
+  if (value === undefined) return undefined;
+  return typeof value === 'string' && allowed.has(value) ? value : fallback;
+}
 
 function healthMeasurements(fields: Record<string, unknown>): Record<string, number | undefined> {
   return Object.fromEntries(HEALTH_MEASUREMENTS.map((key) => [key, boundedCount(fields[key])]));
@@ -449,6 +461,8 @@ type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
   | {
     code: 'MOBILE_VOICE_CALL_DROPPED' | 'MOBILE_VOICE_INPUT_FAILED' | 'MOBILE_VOICE_RESULT_LOST';
     action: string; phase: string; durationMs: number;
+    capturedAudioMs?: number; voicedMs?: number; retryCount?: number;
+    kind?: string; source?: string; engine?: string; transport?: string; appState?: string;
   }
   | { code: 'MOBILE_LINK_TIMEOUT' | 'MOBILE_VIDEO_START_SLOW'; durationMs: number };
 
@@ -488,9 +502,15 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
       ...HEALTH_EVENTS[code],
       code,
       meta: compactMeta({
-        appState: code.startsWith('MOBILE_VOICE_') ? undefined : 'active',
+        appState: code.startsWith('MOBILE_VOICE_')
+          ? safeClosedLabel(fields.appState, VOICE_APP_STATES, 'unknown')
+          : 'active',
         action: healthLabel(fields.action),
         phase: healthLabel(fields.phase),
+        kind: safeClosedLabel(fields.kind, VOICE_LOUDNESS_KINDS, 'other'),
+        source: safeClosedLabel(fields.source, VOICE_INPUT_SOURCES, 'unknown'),
+        engine: safeClosedLabel(fields.engine, VOICE_ASR_ENGINES, 'other'),
+        transport: safeClosedLabel(fields.transport, VOICE_ASR_TRANSPORTS, 'other'),
         ...healthMeasurements(fields),
       }),
     };

@@ -1041,4 +1041,38 @@ describe('mobileRealtimeAudio', () => {
       vi.useRealTimers();
     }
   });
+
+  it('reports native input port types on start and on route changes via onCaptureInput', async () => {
+    let captureId = '';
+    let receiveRouteChange!: (event: unknown) => void;
+    const native = {
+      supportsRouteDiagnostics: () => true,
+      addListener: vi.fn((name: string, listener: (event: unknown) => void) => {
+        if (name === 'onCaptureRouteChange') receiveRouteChange = listener;
+        return { remove: vi.fn() };
+      }),
+      start: vi.fn(async (options: { captureId: string }) => {
+        captureId = options.captureId;
+        return {
+          backend: 'android-native' as const,
+          inputPortTypes: ['MicrophoneBuiltIn'],
+          inputSampleRate: 16_000,
+          inputChannels: 1,
+        };
+      }),
+      stop: vi.fn(async () => undefined),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+    const onCaptureInput = vi.fn();
+    const stop = await startMobileRealtimeAudio({ onChunk: vi.fn(), onCaptureInput });
+    expect(onCaptureInput).toHaveBeenCalledWith({ inputPortTypes: ['MicrophoneBuiltIn'] });
+    receiveRouteChange({
+      captureId,
+      routeInputPortTypes: ['BluetoothHFP'],
+      routeOutputPortTypes: ['BluetoothHFP'],
+    });
+    expect(onCaptureInput).toHaveBeenLastCalledWith({ inputPortTypes: ['BluetoothHFP'] });
+    await stop();
+  });
 });

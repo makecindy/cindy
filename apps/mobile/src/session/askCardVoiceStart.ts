@@ -4,6 +4,7 @@ import { getLocales } from 'expo-localization';
 import type { RetainedFailedVoiceAudio } from '@cindy/voice-input-core';
 
 import { i18n } from '@/i18n';
+import { getEffectiveAppState } from '@/platform/appForegroundState';
 import type { AskCardAuth } from '@/session/askCardAuth';
 import {
   CINDY_MANAGED_REFINER_PROVIDER,
@@ -115,6 +116,7 @@ export async function startAskCardDictation(input: {
     credential,
     audioGate,
     requestedAt,
+    getAppState: getEffectiveAppState,
     onDeviceAsr: createMobileOnDeviceAsrProvider({
       locale: onDeviceSpeechLocale,
       sampleRate: credential.asr.pcmSampleRate ?? 16_000,
@@ -181,6 +183,7 @@ export async function replayAskCardDictation(input: {
     signal: input.signal,
     credential,
     requestedAt: Date.now(),
+    getAppState: getEffectiveAppState,
     connectionProvider: (providerId) => voiceContext.createAsrConnection(providerId),
     refinerTargetProvider: (providerId, options) => voiceContext.createRefinerTarget(providerId, options),
     warmRefiner: (request) => voiceContext.warmRefiner(request),

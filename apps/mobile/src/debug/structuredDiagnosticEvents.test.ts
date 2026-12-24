@@ -332,6 +332,61 @@ it('replaces a free-form action or phase with a fixed label', () => {
   expect(sanitized(sink.mock.calls[0]?.[0])?.meta).toEqual({ action: 'other', phase: 'other', durationMs: 10 });
 });
 
+it('keeps voice failure context within the queued key budget and clamps unknown labels', () => {
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  recordMobileHealth({
+    code: 'MOBILE_VOICE_RESULT_LOST',
+    action: 'empty_transcript',
+    phase: 'recognition',
+    durationMs: 12_400,
+    capturedAudioMs: 12_380.4,
+    voicedMs: 8_200.6,
+    retryCount: 1,
+    kind: 'normal',
+    source: 'built_in_mic',
+    engine: 'volcengine',
+    transport: 'cloud',
+    appState: 'active',
+  }, 0);
+  expect(queued(sink.mock.calls[0]?.[0])?.meta).toEqual({
+    action: 'empty_transcript',
+    phase: 'recognition',
+    durationMs: 12_400,
+    capturedAudioMs: 12_380,
+    voicedMs: 8_201,
+    retryCount: 1,
+    kind: 'normal',
+    source: 'built_in_mic',
+    engine: 'volcengine',
+    transport: 'cloud',
+    appState: 'active',
+  });
+
+  resetMobileHealthThrottle();
+  recordMobileHealth({
+    code: 'MOBILE_VOICE_RESULT_LOST',
+    action: 'empty_transcript',
+    phase: 'recognition',
+    durationMs: 500,
+    kind: 'private spoken text',
+    source: 'Alice AirPods Pro',
+    engine: 'custom-provider-url',
+    transport: 'secret-transport',
+    appState: 'weird-state',
+  }, 1);
+  expect(queued(sink.mock.calls[1]?.[0])?.meta).toEqual({
+    action: 'empty_transcript',
+    phase: 'recognition',
+    durationMs: 500,
+    kind: 'other',
+    source: 'unknown',
+    engine: 'other',
+    transport: 'other',
+    appState: 'unknown',
+  });
+});
+
 it('tells the caller whether a health signal was accepted', () => {
   const signal = { code: 'MOBILE_LINK_TIMEOUT' as const, durationMs: 12000 };
   expect(recordMobileHealth(signal, 1)).toBe(false);

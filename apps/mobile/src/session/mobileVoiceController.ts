@@ -65,6 +65,7 @@ type StartRealtimeAudio = (options: {
   sampleRate: number;
   onChunk: (chunk: MobileRealtimeAudioChunk) => boolean | void;
   onError?: (error: Error) => void;
+  onCaptureInput?: (info: { inputPortTypes: string[] }) => void;
   signal?: AbortSignal;
 }) => Promise<(stoppedAt?: number) => Promise<void>>;
 
@@ -135,6 +136,8 @@ type MobileVoiceControllerOptions = {
   onTimelineEvent?: (event: VoiceTimelineEvent) => void;
   audioGate?: AudioGate | Promise<AudioGate | undefined>;
   requestedAt?: number;
+  getAppState?: () => string | null | undefined;
+  isReplay?: boolean;
 };
 
 type MobileVoiceInputHistorySource = readonly string[] | (() => readonly string[] | undefined);
@@ -247,15 +250,28 @@ export function createMobileVoiceControllerSession(
   let failedAudioRetainedEmitted = false;
   let speechLost = false;
   let failureReported = false;
+  let interruptedStop = false;
+  let captureInputPort: MobileVoiceInputSource | undefined;
+  let recoveryAttempts = 0;
   const reportFailure = (phase: 'microphone' | 'asr' | 'recognition', action: string): void => {
-    if (failureReported || currentRunPhase() === 'cancelled') return;
+    if (failureReported || currentRunPhase() === 'cancelled' || interruptedStop) return;
     if (action === 'permission' || action === 'cancelled') return;
     failureReported = true;
+    const levels = audioLevels.summary();
+    const appState = options.getAppState?.();
     recordMobileHealth({
       code: speechLost || action === 'empty_transcript' ? 'MOBILE_VOICE_RESULT_LOST' : 'MOBILE_VOICE_INPUT_FAILED',
       action,
       phase,
       durationMs: Date.now() - runStartedAt,
+      capturedAudioMs: levels.capturedAudioMs,
+      voicedMs: controller.totalVoicedMs,
+      kind: classifyAudioLoudness(levels),
+      ...(captureInputPort ? { source: captureInputPort } : {}),
+      engine: classifyAsrEngine(activeAsrProviderName(cloudAsr, options.credential.asr.provider)),
+      transport: classifyAsrTransport(hybridAsr, options.isReplay === true),
+      retryCount: recoveryAttempts,
+      ...(appState ? { appState } : {}),
     });
   };
   const emitRetainedFailedAudioIfEligible = (flags?: { captureFailed?: boolean; cancelled?: boolean }): void => {
@@ -263,7 +279,7 @@ export function createMobileVoiceControllerSession(
     const eligible = shouldRetainFailedVoiceAudio({
       hasSound: (soundDetected || soundDetector.hasSound) && failedAudioAccumulator.hasSound,
       transcriptLanded: Boolean(voiceInsertion),
-      cancelled: Boolean(flags?.cancelled || currentRunPhase() === 'cancelled'),
+      cancelled: Boolean(flags?.cancelled || currentRunPhase() === 'cancelled' || interruptedStop),
       captureFailed: Boolean(flags?.captureFailed || audioFailureError),
     });
     speechLost ||= eligible;
@@ -508,6 +524,7 @@ export function createMobileVoiceControllerSession(
     recoveryErrorMessage: mobileVoiceRateLimitMessage,
     audioGate: recordingGate,
     logger: new VoiceTimelineLogger((event) => {
+      if (event.type === 'asr_recovery_attempted') recoveryAttempts += 1;
       recordTimeline(event);
       options.onTimelineEvent?.(event);
     }),
@@ -620,7 +637,7 @@ export function createMobileVoiceControllerSession(
         controllerError = new Error(localizedMessage);
         emitRetainedFailedAudioIfEligible();
         if (code || asrReady) reportFailure('recognition', code ?? classifyMobileVoiceFailure(message));
-        options.onError?.(localizedMessage);
+        if (!interruptedStop) options.onError?.(localizedMessage);
       },
     },
   });
@@ -642,6 +659,9 @@ export function createMobileVoiceControllerSession(
       failedAudioRetainedEmitted = false;
       speechLost = false;
       failureReported = false;
+      interruptedStop = false;
+      captureInputPort = undefined;
+      recoveryAttempts = 0;
       audioStopping = null;
       captureStopRequestedAt = undefined;
       runStartedAt = options.requestedAt ?? Date.now();
@@ -670,6 +690,9 @@ export function createMobileVoiceControllerSession(
         audioOpening = startAudio({
           sampleRate: options.credential.asr.pcmSampleRate ?? 16_000,
           signal: startSignal,
+          onCaptureInput: ({ inputPortTypes }) => {
+            captureInputPort = classifyInputPort(inputPortTypes);
+          },
           onChunk: (chunk) => {
             if (captureTornDown() && !(runPhase === 'stopping' && chunk.drained)) return false;
             const firstLiveChunk = !captureLive && runPhase === 'running' && chunk.pcm16.byteLength > 0;
@@ -727,8 +750,8 @@ export function createMobileVoiceControllerSession(
         }).then((stop) => { stopAudio = stop; });
         await audioOpening;
       } catch (error) {
-        if (currentRunPhase() === 'cancelled' || startSignal.aborted) {
-          await controller.cancel().catch(() => undefined);
+        if (currentRunPhase() === 'cancelled' || startSignal.aborted || interruptedStop) {
+          if (!interruptedStop) await controller.cancel().catch(() => undefined);
           return;
         }
         runPhase = 'failed';
@@ -740,12 +763,12 @@ export function createMobileVoiceControllerSession(
       if (captureTornDown() && stopAudio) {
         await stopNativeCapture();
       }
-      if (currentRunPhase() === 'cancelled') {
-        await controller.cancel().catch(() => undefined);
+      if (currentRunPhase() === 'cancelled' || interruptedStop) {
+        if (!interruptedStop) await controller.cancel().catch(() => undefined);
         return;
       }
       await asrStartPromise;
-      if (currentRunPhase() === 'cancelled') {
+      if (currentRunPhase() === 'cancelled' || interruptedStop) {
         return;
       }
       if (asrStartError) {
@@ -772,11 +795,15 @@ export function createMobileVoiceControllerSession(
     },
     async stop(stopOptions?: MobileVoiceStopOptions) {
       if (runPhase === 'running') runPhase = 'stopping';
+      if (stopOptions?.interrupted) interruptedStop = true;
       if (stopOptions?.cloudFlushBudgetMs !== undefined && hybridAsr) {
         hybridAsr.setFlushBudget(stopOptions.cloudFlushBudgetMs);
       }
       const stopRequestedAt = Date.now();
       captureStopRequestedAt = stopRequestedAt;
+      if (interruptedStop && !captureLive && !stopAudio) {
+        captureAbort?.abort();
+      }
       logMobileVoice('debug', 'stop requested', {
         runId: runTag(),
         elapsedMs: stopRequestedAt - runStartedAt,
@@ -784,6 +811,7 @@ export function createMobileVoiceControllerSession(
         soundDetected,
         ...audioLevels.summary(),
         hasTranscript: Boolean(voiceInsertion),
+        ...(interruptedStop ? { interrupted: true } : {}),
       });
       if (runPhase === 'stopping' && voiceInsertion && stopOptions?.refinementDeadlineMs !== 0) {
         controller.prepareStopRefinement();
@@ -791,17 +819,27 @@ export function createMobileVoiceControllerSession(
       if (!stopAudio && !audioStopping) await audioOpening?.catch(() => undefined);
       await stopNativeCapture();
       if (leadingZeroPending && leadingZeroPcmMs > 0) finishLeadingZeroScan(false);
-      if (currentRunPhase() === 'stopping' && !soundDetected && !soundDetector.hasSound && !voiceInsertion) {
-        logMobileVoice('info', 'silent recording ended without ASR finalization', {
-          runId: runTag(),
-          elapsedMs: Date.now() - runStartedAt,
-          captureLive,
-        });
+      if (
+        (currentRunPhase() === 'stopping' || (interruptedStop && currentRunPhase() === 'failed'))
+        && !voiceInsertion
+        && ((!soundDetected && !soundDetector.hasSound) || (interruptedStop && !asrReady))
+      ) {
+        logMobileVoice(
+          'info',
+          interruptedStop && !asrReady
+            ? 'interrupted recording ended before ASR ready'
+            : 'silent recording ended without ASR finalization',
+          {
+            runId: runTag(),
+            elapsedMs: Date.now() - runStartedAt,
+            captureLive,
+          },
+        );
         runPhase = 'cancelled';
         failedAudioAccumulator.clear();
         cancelPendingDraftPublish();
         await controller.cancel().catch(() => undefined);
-        notifyReadyForEndCue();
+        if (!interruptedStop) notifyReadyForEndCue();
         return latestDraft;
       }
       const handshakeWaitStartedAt = Date.now();
@@ -812,19 +850,26 @@ export function createMobileVoiceControllerSession(
         runPhase = 'failed';
         emitRetainedFailedAudioIfEligible({ captureFailed: Boolean(audioFailureError) });
         await controller.cancel().catch(() => undefined);
+        if (interruptedStop) return latestDraft;
         throw redactMobileVoiceError(
           asrStartError ?? audioFailureError ?? new Error('Realtime voice capture was interrupted during startup.'),
           options.credential,
         );
       }
-      notifyReadyForEndCue();
+      if (!interruptedStop) notifyReadyForEndCue();
+      const flushTimeoutMs = stopOptions?.flushTimeoutMs
+        ?? (interruptedStop && !hybridAsr ? stopOptions?.cloudFlushBudgetMs : undefined);
       await controller.stop({
         refinementDeadlineMs: stopOptions?.refinementDeadlineMs,
         stableWaitMs: stopOptions?.stableWaitMs,
+        flushTimeoutMs,
+        retryEmptyTranscript: stopOptions?.retryEmptyTranscript ?? (interruptedStop ? false : undefined),
+        interrupted: interruptedStop,
       });
       if (state === 'error' || controllerError) {
         runPhase = 'failed';
         emitRetainedFailedAudioIfEligible();
+        if (interruptedStop) return latestDraft;
         throw controllerError ?? new Error(i18n.t('composer.voice.incomplete'));
       }
       if (state === 'submitting' || state === 'refining') await waitForDone(doneWaiters);
@@ -863,7 +908,7 @@ export function createMobileVoiceControllerSession(
     cancelPendingDraftPublish();
     state = 'error';
     options.onStateChanged?.('error');
-    options.onError?.(redactMobileVoiceCredentialText(error, options.credential));
+    if (!interruptedStop) options.onError?.(redactMobileVoiceCredentialText(error, options.credential));
     const stop = stopAudio;
     stopAudio = null;
     try {
@@ -956,6 +1001,54 @@ function replaceInsertionText(
   return `${draft.slice(0, insertion.start)}${text}${draft.slice(insertion.end)}`;
 }
 
+
+type MobileVoiceInputSource =
+  | 'built_in_mic'
+  | 'bluetooth_hfp'
+  | 'bluetooth_le'
+  | 'wired_mic'
+  | 'usb_audio'
+  | 'car_audio'
+  | 'unknown';
+
+function classifyAudioLoudness(levels: { capturedAudioMs: number; rmsDbfs?: number }): string {
+  if (levels.capturedAudioMs <= 0 || levels.rmsDbfs === undefined || levels.rmsDbfs <= -65) return 'silent';
+  if (levels.rmsDbfs <= -48) return 'very_quiet';
+  if (levels.rmsDbfs <= -34) return 'quiet';
+  if (levels.rmsDbfs <= -18) return 'normal';
+  return 'loud';
+}
+
+function classifyInputPort(ports: readonly string[]): MobileVoiceInputSource {
+  for (const port of ports) {
+    if (port === 'BluetoothHFP') return 'bluetooth_hfp';
+    if (port === 'BluetoothLE') return 'bluetooth_le';
+    if (port === 'MicrophoneWired' || port === 'HeadsetMic') return 'wired_mic';
+    if (port === 'USBAudio') return 'usb_audio';
+    if (port === 'CarAudio') return 'car_audio';
+  }
+  if (ports.includes('MicrophoneBuiltIn')) return 'built_in_mic';
+  return 'unknown';
+}
+
+function activeAsrProviderName(cloudAsr: AsrProvider, fallbackProvider: string): string {
+  const active = (cloudAsr as AsrProvider & { activeProviderKind?: unknown }).activeProviderKind;
+  return typeof active === 'string' && active.trim() ? active : fallbackProvider;
+}
+
+function classifyAsrEngine(provider: string): string {
+  const lower = provider.toLowerCase();
+  if (lower.includes('volcengine')) return 'volcengine';
+  if (lower.includes('qwen')) return 'qwen';
+  if (lower.includes('openai') || lower.includes('whisper')) return 'openai';
+  return 'other';
+}
+
+function classifyAsrTransport(hybridAsr: HybridAsrProvider | null, isReplay: boolean): string {
+  if (isReplay) return 'replay';
+  if (!hybridAsr) return 'cloud';
+  return hybridAsr.getStatus().localFailed ? 'hybrid_local_failed' : 'hybrid';
+}
 
 function logMobileVoiceFailure(message: string, stage: 'microphone' | 'asr', error: unknown): void {
   logMobileVoice('warn', message, {
@@ -1056,7 +1149,7 @@ function buildMobileAsrRecognitionHints(
 
 export type MobileVoiceReplayOptions = Omit<
   MobileVoiceControllerOptions,
-  'startAudio' | 'audioGate' | 'onRetainedFailedAudio' | 'onReadyForStartCue' | 'onReadyForEndCue'
+  'startAudio' | 'audioGate' | 'onRetainedFailedAudio' | 'onReadyForStartCue' | 'onReadyForEndCue' | 'isReplay'
 > & {
   audio: RetainedFailedVoiceAudio;
   signal?: AbortSignal;
@@ -1086,6 +1179,7 @@ export async function replayMobileVoiceAudio(
   const session = createMobileVoiceControllerSession({
     ...options,
     onDeviceAsr: null,
+    isReplay: true,
     startAudio,
     onStateChanged: (next) => {
       options.onStateChanged?.(next === 'listening' ? 'submitting' : next);

@@ -198,6 +198,7 @@ export async function startMobileRealtimeAudio(
   options: {
     onChunk: (chunk: MobileRealtimeAudioChunk) => boolean | void;
     onError?: (error: Error) => void;
+    onCaptureInput?: (info: { inputPortTypes: string[] }) => void;
     sampleRate?: number;
     bufferSize?: number;
     signal?: AbortSignal;
@@ -226,6 +227,7 @@ async function startCustomNativeRealtimeAudio(
   options: {
     onChunk: (chunk: MobileRealtimeAudioChunk) => boolean | void;
     onError?: (error: Error) => void;
+    onCaptureInput?: (info: { inputPortTypes: string[] }) => void;
     sampleRate?: number;
     bufferSize?: number;
     signal?: AbortSignal;
@@ -364,6 +366,14 @@ async function startCustomNativeRealtimeAudio(
   const logCaptureInput = (
     input: Awaited<ReturnType<NativeRealtimeAudioModule['start']>>,
   ) => tryMobileVoiceDiagnostics(() => {
+    const reportedPorts = Array.isArray(input?.inputPortTypes) && input.inputPortTypes.length > 0
+      ? input.inputPortTypes.filter((port): port is string => typeof port === 'string')
+      : Array.isArray(input?.routeInputs)
+        ? input.routeInputs
+          .map((port) => port?.portType)
+          .filter((port): port is string => typeof port === 'string')
+        : [];
+    options.onCaptureInput?.({ inputPortTypes: reportedPorts.length > 0 ? reportedPorts : ['unknown'] });
     const routeFields = {
       routeInputs: diagnosticPorts(input?.routeInputs),
       routeOutputs: diagnosticPorts(input?.routeOutputs),
@@ -453,6 +463,11 @@ async function startCustomNativeRealtimeAudio(
       subscriptions.push(binding.module.addListener('onCaptureRouteChange', event => {
         tryMobileVoiceDiagnostics(() => {
           if (stoppingRequested || event.captureId !== activeCaptureId) return;
+          if (Array.isArray(event.routeInputPortTypes) && event.routeInputPortTypes.length > 0) {
+            options.onCaptureInput?.({
+              inputPortTypes: event.routeInputPortTypes.filter((port): port is string => typeof port === 'string'),
+            });
+          }
           logMobileVoice('debug', 'capture route changed', {
             ...(event.reason === undefined ? {} : { reason: event.reason }),
             ...(event.previousInputPortTypes === undefined ? {} : { previousInputPortTypes: event.previousInputPortTypes }),
@@ -500,6 +515,7 @@ async function startExpoAudioRealtimeAudio(
   options: {
     onChunk: (chunk: MobileRealtimeAudioChunk) => boolean | void;
     onError?: (error: Error) => void;
+    onCaptureInput?: (info: { inputPortTypes: string[] }) => void;
     sampleRate?: number;
   },
 ): Promise<() => Promise<void>> {
@@ -582,6 +598,7 @@ async function startExpoAudioRealtimeAudio(
 
   try {
     await stream.start();
+    tryMobileVoiceDiagnostics(() => options.onCaptureInput?.({ inputPortTypes: ['unknown'] }));
     logMobileVoice('debug', 'capture input', {
       backend: 'expo-audio',
       inputPortTypes: ['unknown'],

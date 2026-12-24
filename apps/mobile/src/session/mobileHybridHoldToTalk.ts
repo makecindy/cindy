@@ -6,6 +6,7 @@ import type { ApiFetchOptions } from '@/api/client';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import { i18n } from '@/i18n';
+import { getEffectiveAppState } from '@/platform/appForegroundState';
 import {
   CINDY_MANAGED_REFINER_PROVIDER,
   createMobileCindyVoiceCredential,
@@ -291,6 +292,7 @@ export function createMobileHybridHoldToTalkDriver(
           credential,
           audioGate,
           requestedAt: Date.now(),
+          getAppState: getEffectiveAppState,
           ...(prewarmedVoice ? { asr: prewarmedVoice.asr } : {}),
           onDeviceAsr: createMobileOnDeviceAsrProvider({
             locale: onDeviceSpeechLocale,
@@ -499,6 +501,7 @@ export function createMobileHybridHoldToTalkDriver(
               cloudFlushBudgetMs: HOLD_INTERRUPT_CLOUD_FLUSH_BUDGET_MS,
               refinementDeadlineMs: 0,
               stableWaitMs: HOLD_INTERRUPT_STABLE_WAIT_MS,
+              interrupted: true,
             }
             : {
               cloudFlushBudgetMs: HOLD_EDIT_CLOUD_FLUSH_BUDGET_MS,

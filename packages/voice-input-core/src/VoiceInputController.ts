@@ -68,6 +68,9 @@ type PendingRefinement = {
 export type VoiceInputStopOptions = {
   refinementDeadlineMs?: number;
   stableWaitMs?: number;
+  flushTimeoutMs?: number;
+  retryEmptyTranscript?: boolean;
+  interrupted?: boolean;
 };
 
 type VoiceInputControllerOptions = {
@@ -148,6 +151,7 @@ export class VoiceInputController {
   private lastAsrSignalAt = 0;
   private audioMsSinceLastSignal = 0;
   private voicedAudioMsSinceLastSignal = 0;
+  private totalVoicedAudioMs = 0;
   private stallWarned = false;
   private stallCheckTimer?: ReturnType<typeof setInterval>;
   private networkRecoveryInFlight = false;
@@ -183,6 +187,10 @@ export class VoiceInputController {
     return this.state;
   }
 
+  get totalVoicedMs(): number {
+    return Math.round(this.totalVoicedAudioMs);
+  }
+
   async start(): Promise<string> {
     if (this.state !== 'idle' && this.state !== 'done' && this.state !== 'error') return this.runId;
 
@@ -206,6 +214,7 @@ export class VoiceInputController {
     this.lastAsrSignalAt = performance.now();
     this.audioMsSinceLastSignal = 0;
     this.voicedAudioMsSinceLastSignal = 0;
+    this.totalVoicedAudioMs = 0;
     this.stallWarned = false;
     this.networkRecoveryAttempts = 0;
     this.networkRecoveryInFlight = false;
@@ -268,9 +277,13 @@ export class VoiceInputController {
       sampleRate: trace?.sampleRate,
       startCueEchoWindow: trace?.startCueEchoWindow,
     });
+    const chunkDurationMs = typeof trace?.durationMs === 'number' && Number.isFinite(trace.durationMs) && trace.durationMs >= 0
+      ? trace.durationMs
+      : estimatePcm16DurationMs(chunk.byteLength, trace?.sampleRate ?? 16_000);
     if (voiced) {
       this.lastSoundAt = performance.now();
       this.speechActivitySeen = true;
+      this.totalVoicedAudioMs += chunkDurationMs;
     }
     if (typeof trace?.durationMs === 'number') {
       this.audioMsSinceLastSignal += trace.durationMs;
@@ -293,6 +306,9 @@ export class VoiceInputController {
     const stableWaitMs = options?.stableWaitMs ?? this.stableWaitMs;
     const refinementDeadlineMs = options?.refinementDeadlineMs;
     const skipRefinement = refinementDeadlineMs === 0;
+    const interruptedStop = options?.interrupted === true;
+    const retryEmptyTranscript = options?.retryEmptyTranscript ?? (interruptedStop ? false : this.retryEmptyTranscript);
+    const flushTimeoutMs = options?.flushTimeoutMs;
     this.stopStallWatchdog();
     this.setState('submitting');
     this.logger.record({ type: 'stop_clicked', runId, at: Date.now() });
@@ -310,12 +326,12 @@ export class VoiceInputController {
 
     let stable: string | undefined;
     try {
-      await this.asr.flushAudio();
+      await flushWithTimeout(() => this.asr.flushAudio(), flushTimeoutMs);
       if (interrupted()) return;
       if (!this.leftSubmittingState()) stable = await this.waitForStable(stableWaitMs);
       if (interrupted()) return;
       if (!this.leftSubmittingState() && !normalizeSubmittedText(stable || this.latestTranscript)
-        && this.speechActivitySeen && this.retryEmptyTranscript && this.asr.recover
+        && this.speechActivitySeen && retryEmptyTranscript && this.asr.recover
         && !this.networkRecoveryInFlight) {
         stable = await this.retryEmptyRecording(runId);
       }
@@ -343,10 +359,10 @@ export class VoiceInputController {
 
     if (!text) {
       this.discardRefinement(runId, optimisticRefinement, 'no_submitted_text');
-      if (this.speechActivitySeen) {
+      if (this.speechActivitySeen && !interruptedStop) {
         this.fail(EMPTY_TRANSCRIPT_ERROR, 'empty_transcript');
       } else {
-        this.setState('done', 'no_speech');
+        this.setState('done', interruptedStop ? 'cancelled' : 'no_speech');
       }
       return;
     }
@@ -1458,6 +1474,35 @@ function composeDeltaRefinementResult(
     sourceSegmentIds: segmentIds,
     basedOnText: fullRawText,
   };
+}
+
+function estimatePcm16DurationMs(byteLength: number, sampleRate: number): number {
+  if (byteLength <= 0 || !Number.isFinite(sampleRate) || sampleRate <= 0) return 0;
+  return (byteLength / 2 / sampleRate) * 1_000;
+}
+
+async function flushWithTimeout(
+  flush: () => Promise<void>,
+  timeoutMs: number | undefined,
+): Promise<void> {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    await flush();
+    return;
+  }
+  if (timeoutMs === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pending = flush();
+  void pending.catch(() => undefined);
+  try {
+    await Promise.race([
+      pending,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function normalizeSubmittedText(text: string): string {

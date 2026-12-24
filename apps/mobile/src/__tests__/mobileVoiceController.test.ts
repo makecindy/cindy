@@ -30,6 +30,7 @@ vi.mock('@/session/mobileRealtimeAudio', () => ({
 class FakeAsrProvider implements AsrProvider {
   private callback: (event: AsrEvent) => void = () => {};
   stopCalls = 0;
+  recover?: () => Promise<void>;
 
   async start(): Promise<void> {
     this.callback({ type: 'connected', at: Date.now() });
@@ -1862,6 +1863,302 @@ describe('mobileVoiceController', () => {
       const denied = record(new FakeAsrProvider(), async () => { throw new Error('Microphone permission denied'); });
       await expect(denied.start()).rejects.toThrow();
       expect(sink).not.toHaveBeenCalled();
+    });
+
+    it('bounds cloud-only flush, skips recovery, and stays silent on interrupted background stop', async () => {
+      vi.useFakeTimers();
+      try {
+        const asr = new EmptyTranscriptAsrProvider();
+        asr.flushAudio = () => new Promise<void>(() => undefined);
+        const recover = vi.fn(async () => undefined);
+        asr.recover = recover;
+        const onRetainedFailedAudio = vi.fn();
+        const onError = vi.fn();
+        const session = createMobileVoiceControllerSession({
+          credential: credential(),
+          initialDraft: '',
+          asr,
+          onDeviceAsr: null,
+          refiner: null,
+          startAudio: speech,
+          requestedAt: Date.now() - 1_200,
+          getAppState: () => 'background',
+          onDraftChanged: () => undefined,
+          onRetainedFailedAudio,
+          onError,
+        });
+        await session.start();
+        let settled = false;
+        const stopping = session.stop({
+          cloudFlushBudgetMs: 250,
+          refinementDeadlineMs: 0,
+          stableWaitMs: 50,
+          interrupted: true,
+        }).then((value) => {
+          settled = true;
+          return value;
+        });
+        await vi.advanceTimersByTimeAsync(310);
+        expect(settled).toBe(true);
+        await expect(stopping).resolves.toBe('');
+        expect(recover).not.toHaveBeenCalled();
+        expect(asr.stopCalls).toBeGreaterThan(0);
+        expect(onRetainedFailedAudio).not.toHaveBeenCalled();
+        expect(onError).not.toHaveBeenCalled();
+        expect(sink).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('cancels immediately without waiting for ASR connect when interrupted before handshake finishes', async () => {
+      const asr = new GatedStartAsrProvider();
+      const onRetainedFailedAudio = vi.fn();
+      const session = createMobileVoiceControllerSession({
+        credential: credential(),
+        initialDraft: '',
+        asr,
+        onDeviceAsr: null,
+        refiner: null,
+        startAudio: speech,
+        requestedAt: Date.now() - 1_200,
+        getAppState: () => 'background',
+        onDraftChanged: () => undefined,
+        onRetainedFailedAudio,
+      });
+      const starting = session.start();
+      await Promise.resolve();
+      await expect(session.stop({
+        cloudFlushBudgetMs: 250,
+        refinementDeadlineMs: 0,
+        stableWaitMs: 50,
+        interrupted: true,
+      })).resolves.toBe('');
+      asr.resolveStart();
+      await starting;
+      expect(onRetainedFailedAudio).not.toHaveBeenCalled();
+      expect(sink).not.toHaveBeenCalled();
+    });
+
+    it('settles start and stop cleanly without diagnostics when ASR handshake rejects during interrupted native stop', async () => {
+      const asr = new GatedStartAsrProvider();
+      let releaseNativeStop!: () => void;
+      let markStopEntered!: () => void;
+      const stopEntered = new Promise<void>((resolve) => { markStopEntered = resolve; });
+      const onRetainedFailedAudio = vi.fn();
+      const onError = vi.fn();
+      const session = createMobileVoiceControllerSession({
+        credential: credential(),
+        initialDraft: '',
+        asr,
+        onDeviceAsr: null,
+        refiner: null,
+        startAudio: async ({ onChunk }) => {
+          onChunk({
+            pcm16: new Int16Array(6_000).fill(2_000).buffer,
+            trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 1, sampleRate: 24_000, durationMs: 250 },
+          });
+          return () => new Promise<void>((resolve) => {
+            releaseNativeStop = resolve;
+            markStopEntered();
+          });
+        },
+        requestedAt: Date.now() - 1_200,
+        getAppState: () => 'background',
+        onDraftChanged: () => undefined,
+        onRetainedFailedAudio,
+        onError,
+      });
+      const starting = session.start();
+      for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      const stopping = session.stop({
+        cloudFlushBudgetMs: 250,
+        refinementDeadlineMs: 0,
+        stableWaitMs: 50,
+        interrupted: true,
+      });
+      await stopEntered;
+      asr.failStart(new Error('socket closed while backgrounding'));
+      await expect(starting).resolves.toBeUndefined();
+      releaseNativeStop();
+      await expect(stopping).resolves.toBe('');
+      expect(onRetainedFailedAudio).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+      expect(sink).not.toHaveBeenCalled();
+    });
+
+    it('does not wait on pending ASR handshake when interrupted native stop throws', async () => {
+      const asr = new GatedStartAsrProvider();
+      const onRetainedFailedAudio = vi.fn();
+      const onError = vi.fn();
+      const session = createMobileVoiceControllerSession({
+        credential: credential(),
+        initialDraft: '',
+        asr,
+        onDeviceAsr: null,
+        refiner: null,
+        startAudio: async ({ onChunk }) => {
+          onChunk({
+            pcm16: new Int16Array(6_000).fill(2_000).buffer,
+            trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 1, sampleRate: 24_000, durationMs: 250 },
+          });
+          return async () => { throw new Error('Realtime microphone delivery fell behind.'); };
+        },
+        requestedAt: Date.now() - 1_200,
+        getAppState: () => 'background',
+        onDraftChanged: () => undefined,
+        onRetainedFailedAudio,
+        onError,
+      });
+      const starting = session.start();
+      for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      await expect(session.stop({
+        cloudFlushBudgetMs: 250,
+        refinementDeadlineMs: 0,
+        stableWaitMs: 50,
+        interrupted: true,
+      })).resolves.toBe('');
+      asr.resolveStart();
+      await expect(starting).resolves.toBeUndefined();
+      expect(onRetainedFailedAudio).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+      expect(sink).not.toHaveBeenCalled();
+    });
+
+    it('attributes engine from activeProviderKind when ASR falls back to another provider', async () => {
+      const asr = Object.assign(new EmptyTranscriptAsrProvider(), {
+        activeProviderKind: 'litellm-qwen3-asr-flash-realtime',
+      });
+      const volcCred = credential();
+      volcCred.asr.provider = 'litellm-volcengine-sauc-asr';
+      const session = createMobileVoiceControllerSession({
+        credential: volcCred,
+        initialDraft: '',
+        asr,
+        onDeviceAsr: null,
+        refiner: null,
+        startAudio: speech,
+        requestedAt: Date.now() - 1_200,
+        getAppState: () => 'active',
+        onDraftChanged: () => undefined,
+      });
+      await session.start();
+      await expect(session.stop({ stableWaitMs: 0 })).rejects.toThrow(mobileVoiceEmptyTranscriptError());
+      expect(sink).toHaveBeenCalledOnce();
+      expect(sink.mock.calls[0]?.[0]).toMatchObject({
+        code: 'MOBILE_VOICE_RESULT_LOST',
+        meta: {
+          action: 'empty_transcript',
+          phase: 'recognition',
+          engine: 'qwen',
+          transport: 'cloud',
+          appState: 'active',
+        },
+      });
+    });
+
+    it('preserves recognized draft on interrupted stop and suppresses failure diagnostics on flush transport drop', async () => {
+      const asr = new FinalOnlyAsrProvider();
+      asr.flushAudio = async () => {
+        asr.emit({ type: 'error', message: 'socket closed in background', at: Date.now() });
+      };
+      const session = createMobileVoiceControllerSession({
+        credential: credential(),
+        initialDraft: '',
+        asr,
+        onDeviceAsr: null,
+        refiner: null,
+        startAudio: speech,
+        requestedAt: Date.now() - 1_200,
+        getAppState: () => 'background',
+        onDraftChanged: () => undefined,
+      });
+      await session.start();
+      asr.emit({ type: 'partial', text: 'saved before background', at: Date.now() });
+      await expect(session.stop({
+        cloudFlushBudgetMs: 250,
+        refinementDeadlineMs: 0,
+        stableWaitMs: 50,
+        interrupted: true,
+      })).resolves.toBe('saved before background');
+      expect(sink).not.toHaveBeenCalled();
+    });
+
+    it('attaches bounded audio, route, and retry context to foreground empty_transcript diagnostics', async () => {
+      const asr = new EmptyTranscriptAsrProvider();
+      const recover = vi.fn(async () => undefined);
+      asr.recover = recover;
+      const volcCred = credential();
+      volcCred.asr.provider = 'litellm-volcengine-sauc-asr';
+      const session = createMobileVoiceControllerSession({
+        credential: volcCred,
+        initialDraft: '',
+        asr,
+        onDeviceAsr: null,
+        refiner: null,
+        requestedAt: Date.now() - 1_200,
+        getAppState: () => 'active',
+        startAudio: async ({ onChunk, onCaptureInput }) => {
+          onCaptureInput?.({ inputPortTypes: ['BluetoothHFP'] });
+          onChunk({
+            pcm16: new Int16Array(6_000).fill(2_000).buffer,
+            trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 1, sampleRate: 24_000, durationMs: 250 },
+          });
+          return async () => undefined;
+        },
+        onDraftChanged: () => undefined,
+      });
+      await session.start();
+      await expect(session.stop({ stableWaitMs: 0 })).rejects.toThrow(mobileVoiceEmptyTranscriptError());
+      expect(recover).toHaveBeenCalledOnce();
+      expect(sink).toHaveBeenCalledOnce();
+      expect(sink.mock.calls[0]?.[0]).toMatchObject({
+        code: 'MOBILE_VOICE_RESULT_LOST',
+        meta: {
+          action: 'empty_transcript',
+          phase: 'recognition',
+          capturedAudioMs: 250,
+          voicedMs: 250,
+          kind: 'normal',
+          source: 'bluetooth_hfp',
+          engine: 'volcengine',
+          transport: 'cloud',
+          retryCount: 1,
+          appState: 'active',
+        },
+      });
+    });
+
+    it('tags failed replay runs with transport replay', async () => {
+      const asr = new EmptyTranscriptAsrProvider();
+      await expect(replayMobileVoiceAudio({
+        audio: {
+          id: 'failed-voice',
+          sampleRate: 16_000,
+          chunks: [new Uint8Array(new Int16Array(4_000).fill(2_000).buffer)],
+          totalBytes: 8_000,
+          durationMs: 250,
+          capturedAt: Date.now(),
+          expiresAt: Date.now() + 60_000,
+        },
+        credential: credential(),
+        initialDraft: '',
+        asr,
+        refiner: null,
+        getAppState: () => 'active',
+        onDraftChanged: () => undefined,
+      })).rejects.toThrow(mobileVoiceEmptyTranscriptError());
+      expect(sink).toHaveBeenCalledOnce();
+      expect(sink.mock.calls[0]?.[0]).toMatchObject({
+        code: 'MOBILE_VOICE_RESULT_LOST',
+        meta: {
+          action: 'empty_transcript',
+          phase: 'recognition',
+          transport: 'replay',
+          engine: 'openai',
+          appState: 'active',
+        },
+      });
     });
   });
 });
