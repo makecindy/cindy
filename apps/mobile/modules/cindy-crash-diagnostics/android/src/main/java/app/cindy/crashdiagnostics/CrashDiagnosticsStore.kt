@@ -105,8 +105,9 @@ object CrashDiagnosticsStore {
     val pending = pendingFiles(dir)
     val previous = readHistoryState(historyFile)
     val crashes = pending.take(CrashDiagnosticsLogic.MAX_STORED_RECORDS).mapNotNull(::readPendingJavaCrash)
+    val nowMs = System.currentTimeMillis()
     val exitSnapshots = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      Api30ExitReasonReader.readSnapshots(context, previous)
+      Api30ExitReasonReader.readSnapshots(context, previous, nowMs)
     } else {
       emptyList()
     }
@@ -114,7 +115,7 @@ object CrashDiagnosticsStore {
       previous = previous,
       pendingJava = crashes,
       exitSnapshots = exitSnapshots,
-      nowMs = System.currentTimeMillis(),
+      nowMs = nowMs,
     )
     val historyWritten = (merged == previous && pending.isEmpty()) || writeFileAtomically(
       historyFile,

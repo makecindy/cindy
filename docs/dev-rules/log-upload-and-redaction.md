@@ -48,8 +48,8 @@
 
 在 `cindy-diag-event` 查 `NATIVE_*`，解析 `msg`。同一退出用 `meta.code` 关联手动 `cindy-client-log` 里的 `exitId`。这是单次退出标识，不能据此识别反馈人。用事件 `ts` 判断退出时间，上传批次、客户端会话和版本可能来自后一次启动。
 
-- `meta.reason/status` 记录退出原因和系统状态，`signaled` 且状态为 9 表示 SIGKILL。单凭信号不能推断谁终止了进程。`foreground` 由系统进程重要性推断，`sizeBucket` 优先取 PSS，缺失时取 RSS。
-- `meta.kind` 区分 `java_frames`、`anr_frames`、`anr_native_frames`、`native_frames`、`native_tokens` 和 `unavailable`。查看 `stack` 中的类、方法、行号或信号、库、符号。原生符号仅为线索，没有调用顺序保证。`_truncated` 表示上传投影已截断，最多 16 行、1200 字符。缺少栈不能排除崩溃。
+- `meta.reason/status` 记录退出原因和系统状态，`signaled` 且状态为 9 表示 SIGKILL。单凭信号不能推断谁终止了进程。`foreground` 由系统进程重要性推断，`sizeBucket` 优先取 PSS，缺失时取 RSS。新原生包在 `low_memory`、`signaled` 与 `native_crash` 的 `meta.stage` 附带固定枚举的进程分类 `process=main|webview|other|unknown`（`signaled` 含信号名时拼为 `SIGSEGV|process=main` / `SIGKILL|process=webview`）。
+- `meta.kind` 区分 `java_frames`、`anr_frames`、`anr_native_frames`、`native_frames`、`native_tokens`、`unavailable` 以及原生 trace 状态 `native_trace_<state>`（`missing`、`failed`、`truncated`、`mismatch`、`no_frames`、旧包 `invalid` 及细分枚举 `invalid_gzip`/`invalid_text`/`invalid_wire`/`invalid_pid`/`invalid_tid`/`invalid_signal`）。查看 `stack` 中的类、方法、行号或信号、库、符号。原生符号仅为线索，没有调用顺序保证。`_truncated` 表示上传投影已截断，最多 16 行、1200 字符。缺少栈不能排除崩溃。首次读到 `native_trace_missing` 的 `native_crash`/`signaled(11)` 记录在 72 小时窗口内最多按 ≥60 秒间隔补读 3 次（每次刷新最多 4 条）；若退出已自动上报后补到有效 trace，只经 `level=info`、`code=NATIVE_EXIT_TRACE`、`message='android process exit trace'` 按同 `meta.code` 补报一次，不重复计为第二次崩溃。
 - `meta.action` 如 `active>background|home>session|heap=high|age=4s`，依次为最近三次应用状态、四个页面类别、Java 堆已用占上限比例和样本距退出秒数。内存分档 low、mid、high、critical 的下界分别为 0%、50%、75%、90%。状态和页面各自按时间排序，不能逐项配对。缺少字段表示无可用样本，不能用重启后的页面补齐。若墙钟回拨或时间无效，无法确定的年龄标为 age=u，无法确认的 start 或 sample 分别标 u；仍保留同一进程摘要中可验证的版本、OTA、现场和资源线索。
 - 自动诊断与隐私同意均开启后采样。前台每 30 秒刷新，页面变化合并到至少 5 秒一次，状态变化至少间隔 1 秒，后台停止周期采样，实际工作触发的刷新至少间隔 10 秒。Android 11 起通过系统进程摘要关联，Java 未捕获异常另随本进程待处理记录保存。系统查询与本地历史分别最多 24 条，本地保留 7 天，系统实际返回可能更少。
 

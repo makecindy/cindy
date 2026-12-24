@@ -256,4 +256,204 @@ class CrashDiagnosticsLogicTest {
     assertTrue(summary.contains("_ZN6hermes2vm11Interpreter24veryLongDiagnosticSymbolNameForChunkTest10Ev"))
     assertTrue(summary.contains("libsys1.so"))
   }
+
+  @Test
+  fun retriesMissingNativeTracesWithinBoundsWithoutDowngradingOrLosingMetadata() {
+    val t0 = 1_750_000_000_000L
+    val initial = HistoricalExitSnapshot(
+      timestampMs = t0 - 2_000L,
+      pid = 7001,
+      reasonCode = CrashDiagnosticsLogic.EXIT_REASON_SIGNALED,
+      status = 11,
+      importance = 100,
+      pssKb = 300_000L,
+      rssKb = 320_000L,
+      traceSummary = CrashDiagnosticsLogic.NATIVE_TRACE_MISSING,
+      scene = "active|session|heap=low|age=1s",
+      processClass = "main",
+    )
+    val s0 = CrashDiagnosticsLogic.mergeCrashHistory(CrashHistoryState(), emptyList(), listOf(initial), t0)
+    val r0 = s0.records.single()
+    assertEquals(CrashDiagnosticsLogic.NATIVE_TRACE_MISSING, r0.detailTrace)
+    assertEquals(0, r0.traceRetries)
+    assertEquals(t0, r0.lastTraceReadMs)
+    assertFalse(CrashDiagnosticsLogic.shouldRetryMissingTrace(r0, t0 + 59_999L))
+    assertFalse(CrashDiagnosticsLogic.shouldRetryMissingTrace(r0, t0 - 10_000L))
+    assertTrue(CrashDiagnosticsLogic.shouldRetryMissingTrace(r0, t0 + 60_000L))
+    assertFalse(CrashDiagnosticsLogic.shouldRetryMissingTrace(r0, initial.timestampMs + CrashDiagnosticsLogic.TRACE_RETRY_WINDOW_MS + 1L))
+
+    val retrySnapshot = HistoricalExitSnapshot(
+      timestampMs = initial.timestampMs,
+      pid = initial.pid,
+      reasonCode = initial.reasonCode,
+      status = initial.status,
+      importance = 0,
+      pssKb = 0L,
+      rssKb = 0L,
+      traceSummary = CrashDiagnosticsLogic.NATIVE_TRACE_MISSING,
+      traceRetry = true,
+    )
+    val s1 = CrashDiagnosticsLogic.mergeCrashHistory(s0, emptyList(), listOf(retrySnapshot), t0 + 60_000L)
+    val r1 = s1.records.single()
+    assertEquals(1, r1.traceRetries)
+    assertEquals(true, r1.foreground)
+    assertEquals("256m-512m", r1.pssBucket)
+    assertEquals("active|session|heap=low|age=1s", r1.scene)
+    assertEquals("main", r1.processClass)
+
+    val s2 = CrashDiagnosticsLogic.mergeCrashHistory(
+      s1, emptyList(), listOf(retrySnapshot.copy(traceSummary = CrashDiagnosticsLogic.NATIVE_TRACE_FAILED)), t0 + 120_000L,
+    )
+    assertEquals(2, s2.records.single().traceRetries)
+    assertEquals(CrashDiagnosticsLogic.NATIVE_TRACE_MISSING, s2.records.single().detailTrace)
+
+    val s3 = CrashDiagnosticsLogic.mergeCrashHistory(s2, emptyList(), listOf(retrySnapshot), t0 + 180_000L)
+    assertEquals(3, s3.records.single().traceRetries)
+    assertFalse(CrashDiagnosticsLogic.shouldRetryMissingTrace(s3.records.single(), t0 + 300_000L))
+
+    val frames = "native-fault: tid=7001 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)"
+    val resolved = CrashDiagnosticsLogic.mergeCrashHistory(
+      s1, emptyList(), listOf(retrySnapshot.copy(traceSummary = frames)), t0 + 120_000L,
+    )
+    val resolvedRecord = resolved.records.single()
+    assertEquals(frames, resolvedRecord.detailTrace)
+    assertEquals(true, resolvedRecord.foreground)
+    assertEquals("256m-512m", resolvedRecord.pssBucket)
+    assertFalse(resolvedRecord.tracePendingReport)
+    assertFalse(CrashDiagnosticsLogic.shouldRetryMissingTrace(resolvedRecord, t0 + 600_000L))
+
+    val noDowngrade = CrashDiagnosticsLogic.mergeCrashHistory(
+      resolved,
+      emptyList(),
+      listOf(
+        retrySnapshot.copy(traceSummary = CrashDiagnosticsLogic.NATIVE_TRACE_MISSING),
+        initial.copy(traceSummary = "native-trace: invalid_wire"),
+      ),
+      t0 + 240_000L,
+    )
+    assertEquals(frames, noDowngrade.records.single().detailTrace)
+
+    val orphanRetry = CrashDiagnosticsLogic.mergeCrashHistory(
+      CrashHistoryState(), emptyList(), listOf(retrySnapshot), t0 + 60_000L,
+    )
+    assertTrue(orphanRetry.records.isEmpty())
+  }
+
+  @Test
+  fun handlesLegacyMissingRecordsAndMonotonicThreeBitAcknowledgements() {
+    val t0 = 1_750_000_000_000L
+    val legacyJson = """
+      {"clearedBeforeMs":0,"records":[
+        {"id":"exit:${t0 - 10_000L}:8001","source":"exit_info","timestampMs":${t0 - 10_000L},"pid":8001,"reason":"signaled","status":11,"foreground":true,"summaryMs":$t0,"detailTrace":"native-trace: missing","autoReported":true},
+        {"id":"exit:${t0 - 90L * 3_600_000L}:8002","source":"exit_info","timestampMs":${t0 - 90L * 3_600_000L},"pid":8002,"reason":"signaled","status":11,"foreground":true,"summaryMs":${t0 - 89L * 3_600_000L},"detailTrace":"native-trace: missing","autoReported":true}
+      ]}
+    """.trimIndent()
+    val decoded = CrashDiagnosticsLogic.decodeCrashHistory(legacyJson)
+    val freshLegacy = decoded.records.first { it.pid == 8001 }
+    val staleLegacy = decoded.records.first { it.pid == 8002 }
+    assertTrue(CrashDiagnosticsLogic.shouldRetryMissingTrace(freshLegacy, t0 + 60_000L))
+    assertFalse(CrashDiagnosticsLogic.shouldRetryMissingTrace(staleLegacy, t0 + 60_000L))
+
+    val frames = "native-fault: tid=8001 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)"
+    val upgraded = CrashDiagnosticsLogic.mergeCrashHistory(
+      decoded,
+      emptyList(),
+      listOf(
+        HistoricalExitSnapshot(
+          timestampMs = freshLegacy.timestampMs,
+          pid = 8001,
+          reasonCode = CrashDiagnosticsLogic.EXIT_REASON_SIGNALED,
+          status = 11,
+          importance = 100,
+          pssKb = 0L,
+          rssKb = 0L,
+          traceSummary = frames,
+          processClass = "main",
+          traceRetry = true,
+        ),
+      ),
+      t0 + 60_000L,
+    )
+    val upRec = upgraded.records.first { it.pid == 8001 }
+    assertTrue(upRec.autoReported)
+    assertTrue(upRec.reportedMissingTrace)
+    assertTrue(upRec.tracePendingReport)
+    assertEquals("main", upRec.processClass)
+    assertTrue(CrashDiagnosticsLogic.encodeRecordsForBridge(upgraded.records).contains("\"tracePendingReport\":true"))
+
+    val ackedTrace = CrashDiagnosticsLogic.acknowledgeRecords(upgraded, setOf("trace:${upRec.id}"))
+    assertTrue(ackedTrace.records.first { it.pid == 8001 }.autoReported)
+    assertFalse(ackedTrace.records.first { it.pid == 8001 }.tracePendingReport)
+
+    val outOfOrderStart = CrashDiagnosticsLogic.mergeCrashHistory(
+      CrashHistoryState(),
+      emptyList(),
+      listOf(
+        HistoricalExitSnapshot(
+          timestampMs = t0 - 5_000L,
+          pid = 8003,
+          reasonCode = CrashDiagnosticsLogic.EXIT_REASON_SIGNALED,
+          status = 11,
+          importance = 100,
+          pssKb = 300_000L,
+          rssKb = 300_000L,
+          traceSummary = CrashDiagnosticsLogic.NATIVE_TRACE_MISSING,
+        ),
+      ),
+      t0,
+    )
+    val id3 = outOfOrderStart.records.single().id
+    val resolvedBeforeAck = CrashDiagnosticsLogic.mergeCrashHistory(
+      outOfOrderStart,
+      emptyList(),
+      listOf(
+        HistoricalExitSnapshot(
+          timestampMs = t0 - 5_000L,
+          pid = 8003,
+          reasonCode = CrashDiagnosticsLogic.EXIT_REASON_SIGNALED,
+          status = 11,
+          importance = 0,
+          pssKb = 0L,
+          rssKb = 0L,
+          traceSummary = frames,
+          traceRetry = true,
+        ),
+      ),
+      t0 + 60_000L,
+    )
+    val traceAckFirst = CrashDiagnosticsLogic.acknowledgeRecords(resolvedBeforeAck, setOf("trace:$id3"))
+    val mainAckLater = CrashDiagnosticsLogic.acknowledgeRecords(traceAckFirst, setOf(id3, "missing:$id3"))
+    assertTrue(mainAckLater.records.single().autoReported)
+    assertFalse(mainAckLater.records.single().tracePendingReport)
+  }
+
+  @Test
+  fun classifiesProcessClassForLowMemorySignaledAndNativeCrashOnly() {
+    val pkg = "app.cindy.mobile"
+    assertEquals("main", CrashDiagnosticsLogic.processClass(pkg, pkg))
+    assertEquals("webview", CrashDiagnosticsLogic.processClass("$pkg:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0", pkg))
+    assertEquals("webview", CrashDiagnosticsLogic.processClass("$pkg:privileged_process0", pkg))
+    assertEquals("webview", CrashDiagnosticsLogic.processClass("$pkg:WebViewHelper", pkg))
+    assertEquals("other", CrashDiagnosticsLogic.processClass("$pkg:remote", pkg))
+    assertEquals("unknown", CrashDiagnosticsLogic.processClass("", pkg))
+    assertEquals("unknown", CrashDiagnosticsLogic.processClass(null, pkg))
+
+    val now = 1_750_000_000_000L
+    val exits = listOf(
+      HistoricalExitSnapshot(now - 1000, 1, CrashDiagnosticsLogic.EXIT_REASON_LOW_MEMORY, 0, 400, 100_000, 100_000, null, processClass = "webview"),
+      HistoricalExitSnapshot(now - 2000, 2, CrashDiagnosticsLogic.EXIT_REASON_SIGNALED, 11, 100, 300_000, 300_000, null, processClass = "main"),
+      HistoricalExitSnapshot(now - 3000, 3, CrashDiagnosticsLogic.EXIT_REASON_CRASH_NATIVE, 11, 100, 300_000, 300_000, null, processClass = "other"),
+      HistoricalExitSnapshot(now - 4000, 4, CrashDiagnosticsLogic.EXIT_REASON_ANR, 0, 100, 300_000, 300_000, null, processClass = "main"),
+      HistoricalExitSnapshot(now - 5000, 5, CrashDiagnosticsLogic.EXIT_REASON_LOW_MEMORY, 0, 400, 100_000, 100_000, null, processClass = "Bearer secret"),
+    )
+    val merged = CrashDiagnosticsLogic.mergeCrashHistory(CrashHistoryState(), emptyList(), exits, now)
+    assertEquals("webview", merged.records.first { it.pid == 1 }.processClass)
+    assertEquals("main", merged.records.first { it.pid == 2 }.processClass)
+    assertEquals("other", merged.records.first { it.pid == 3 }.processClass)
+    assertNull(merged.records.first { it.pid == 4 }.processClass)
+    assertNull(merged.records.first { it.pid == 5 }.processClass)
+
+    val roundTrip = CrashDiagnosticsLogic.decodeCrashHistory(CrashDiagnosticsLogic.encodeCrashHistory(merged))
+    assertEquals(merged, roundTrip)
+  }
 }

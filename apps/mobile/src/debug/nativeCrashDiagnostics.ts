@@ -34,6 +34,14 @@ export const NATIVE_MEMORY_BUCKETS = [
 ] as const;
 export type NativeMemoryBucket = (typeof NATIVE_MEMORY_BUCKETS)[number];
 
+export const NATIVE_PROCESS_CLASSES = [
+  "main",
+  "webview",
+  "other",
+  "unknown",
+] as const;
+export type NativeProcessClass = (typeof NATIVE_PROCESS_CLASSES)[number];
+
 export interface NativeCrashRecord {
   id: string;
   source: NativeCrashSource;
@@ -47,12 +55,14 @@ export interface NativeCrashRecord {
   work?: string;
   anr?: string;
   resource?: string;
+  processClass?: NativeProcessClass;
   summaryMs?: number;
   pssBucket?: NativeMemoryBucket;
   exceptionClass?: string;
   threadName?: string;
   detailTrace?: string;
   autoReported: boolean;
+  tracePendingReport?: boolean;
 }
 
 export const LAUNCH_JS_CRASH_STAGES = ["launch", "runtime"] as const;
@@ -335,6 +345,7 @@ export function parseNativeCrashRecords(raw: unknown, now = Date.now()): NativeC
       ...(threadName ? { threadName } : {}),
       ...(detailTrace ? { detailTrace } : {}),
       autoReported: row.autoReported === true,
+      ...(row.tracePendingReport === true ? { tracePendingReport: true } : {}),
     });
     if (records.length >= MAX_NATIVE_RECORDS) break;
   }

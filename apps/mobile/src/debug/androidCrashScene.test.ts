@@ -246,3 +246,33 @@ it('preserves app, graphics and WebView modules without allowing arbitrary libra
   });
   expect(crashEvidence('native_crash', 'native-trace: private').kind).toBe('unavailable');
 });
+
+it('accepts granular native trace sub-reasons, allowlisted SIGSEGV fallback tokens, and reason-gated processClass', () => {
+  const tokens = 'native-tombstone-signals: SIGSEGV\nnative-tombstone-libs: libhermes.so, /private/user.so';
+  const expectedStack = 'native-tombstone-signals: SIGSEGV\nnative-tombstone-libs: libhermes.so';
+  for (const state of ['truncated', 'no_frames', 'invalid_wire', 'invalid_text', 'invalid_tid', 'invalid_signal']) {
+    expect(crashEvidence('signaled', `native-trace: ${state}\n${tokens}`, undefined, 11)).toEqual({
+      kind: `native_trace_${state}`,
+      stack: expectedStack,
+    });
+  }
+  for (const blocked of ['missing', 'failed', 'mismatch', 'invalid_pid', 'invalid_gzip', 'invalid']) {
+    expect(crashEvidence('signaled', `native-trace: ${blocked}\n${tokens}`, undefined, 11)).toEqual({
+      kind: `native_trace_${blocked}`,
+      stack: undefined,
+    });
+  }
+  expect(crashEvidence('signaled', tokens, undefined, 11)).toEqual({
+    kind: 'unavailable',
+    stack: undefined,
+  });
+  expect(crashEvidence('signaled', `native-trace: invalid_wire\n${tokens}`, undefined, 9)).toEqual({
+    kind: 'unavailable',
+    stack: undefined,
+  });
+  expect(safeProcessEvidence({ reason: 'low_memory', processClass: 'webview' })).toEqual({ processClass: 'webview' });
+  expect(safeProcessEvidence({ reason: 'signaled', processClass: 'main' })).toEqual({ processClass: 'main' });
+  expect(safeProcessEvidence({ reason: 'native_crash', processClass: 'other' })).toEqual({ processClass: 'other' });
+  expect(safeProcessEvidence({ reason: 'anr', processClass: 'main' })).toEqual({});
+  expect(safeProcessEvidence({ reason: 'low_memory', processClass: 'sandboxed' })).toEqual({});
+});

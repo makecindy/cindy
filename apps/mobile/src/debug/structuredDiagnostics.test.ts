@@ -1318,3 +1318,285 @@ it('still acknowledges and avoids duplicate upload when permission refreshes or 
   expect(signInEnv.bodies().flatMap(body => body.__logs__).filter(log => log.code === 'NATIVE_ANR')).toHaveLength(1);
   signInEnv.diagnostics.dispose();
 });
+
+it('attaches processClass into meta.stage within the 12-key budget for low_memory, signaled, and native_crash', async () => {
+  const timestampMs = 1_700_000_000_000 - 30_000;
+  const summaryMs = timestampMs + 2_000;
+  const origin = `1.2.3(98)@embedded|start=${timestampMs - 40_000}|sample=${timestampMs - 1_000}`;
+  const work = 'cpu=1000/5000|bg=0|svc=chat|link=online|win=5000|q=0/0|rc=0|retry=0|io=10|to=0';
+  const scene = 'active|session|heap=low|age=1s';
+  const base = {
+    source: 'exit_info' as const,
+    timestampMs,
+    foreground: true,
+    pssBucket: '256m-512m' as const,
+    origin,
+    work,
+    scene,
+    summaryMs,
+    autoReported: false,
+  };
+  const env = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({
+      launchJsCrashes: [],
+      nativeCrashes: [
+        { ...base, id: `exit:${timestampMs}:61001`, pid: 61001, reason: 'low_memory', status: 9, foreground: false, processClass: 'webview' },
+        { ...base, id: `exit:${timestampMs}:61002`, pid: 61002, reason: 'signaled', status: 11, processClass: 'main', detailTrace: 'native-trace: missing' },
+        { ...base, id: `exit:${timestampMs}:61003`, pid: 61003, reason: 'signaled', status: 9, processClass: 'webview' },
+        { ...base, id: `exit:${timestampMs}:61004`, pid: 61004, reason: 'native_crash', status: 11, processClass: 'other' },
+      ],
+    }),
+  });
+  await env.diagnostics.start();
+  env.diagnostics.setAuthScope('acct-1');
+  await env.diagnostics.sendSnapshot();
+  const logs = env.bodies()[0]!.__logs__.map(log => JSON.parse(log.msg)).filter(event => event.code.startsWith('NATIVE_'));
+  expect(logs).toHaveLength(4);
+  expect(logs[0].meta.stage).toBe('process=webview');
+  expect(logs[1].meta.stage).toBe('SIGSEGV|process=main');
+  expect(logs[2].meta.stage).toBe('SIGKILL|process=webview');
+  expect(logs[3].meta.stage).toBe('process=other');
+  for (const log of logs) expect(Object.keys(log.meta).length).toBeLessThanOrEqual(12);
+  env.diagnostics.dispose();
+});
+
+it('reports delayed trace backfill once as info NATIVE_EXIT_TRACE without double-counting the crash or losing traces across 503 slow-read races', async () => {
+  const timestampMs = 1_700_000_000_000 - 120_000;
+  const stack = 'native-fault: tid=62001 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: 1122334455667788)';
+  const id = `exit:${timestampMs}:62001`;
+  const missingRecord: StoredCrashDiagnosticsSnapshot['nativeCrashes'][number] = {
+    id,
+    source: 'exit_info',
+    timestampMs,
+    pid: 62001,
+    reason: 'signaled',
+    status: 11,
+    foreground: true,
+    processClass: 'main',
+    detailTrace: 'native-trace: missing',
+    autoReported: false,
+  };
+
+  const first = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({ nativeCrashes: [missingRecord], launchJsCrashes: [] }),
+  });
+  first.diagnostics.setAuthScope('acct-1');
+  await first.diagnostics.start();
+  await flushPromises();
+  first.fetchMock.mockResolvedValueOnce(response(503));
+  await first.scheduler.advance(2000);
+  const queue = first.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+  first.diagnostics.dispose();
+
+  let resolveSlowRead!: (value: StoredCrashDiagnosticsSnapshot) => void;
+  const ackCalls: string[][] = [];
+  const acknowledge = vi.fn(async (ids: { nativeIds?: string[] }) => {
+    ackCalls.push([...(ids.nativeIds ?? [])]);
+  });
+  const second = setup({
+    platform: 'android',
+    preference: true,
+    queue,
+    readStoredCrashes: () => new Promise(resolve => { resolveSlowRead = resolve; }),
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  second.diagnostics.setAuthScope('acct-1');
+  await second.diagnostics.start();
+  await flushPromises();
+  second.diagnostics.handleAppStateChange('background');
+  await flushPromises();
+  expect(ackCalls[0]).toEqual([id, `missing:${id}`]);
+
+  resolveSlowRead({
+    nativeCrashes: [{ ...missingRecord, detailTrace: stack, autoReported: false }],
+    launchJsCrashes: [],
+  });
+  await flushPromises();
+  await second.scheduler.advance(30_000);
+  await flushPromises();
+
+  const allLogs = second.bodies().flatMap(body => body.__logs__).map(log => JSON.parse(log.msg));
+  const crashEvents = allLogs.filter(event => event.message === 'android process exit');
+  const backfillEvents = allLogs.filter(event => event.code === 'NATIVE_EXIT_TRACE');
+  expect(crashEvents).toHaveLength(1);
+  expect(backfillEvents).toHaveLength(1);
+  expect(backfillEvents[0]).toMatchObject({
+    level: 'info',
+    code: 'NATIVE_EXIT_TRACE',
+    message: 'android process exit trace',
+    stack,
+    meta: {
+      reason: 'signaled',
+      status: 11,
+      code: id,
+      kind: 'native_frames',
+      stage: 'SIGSEGV|process=main',
+    },
+  });
+  expect(ackCalls.flat()).toContain(`trace:${id}`);
+  second.diagnostics.dispose();
+});
+
+it('does not double-emit NATIVE_EXIT_TRACE during manual uploadRecord when auto-diagnostics is enabled and acknowledges trace backfill', async () => {
+  const timestampMs = 1_700_000_000_000 - 180_000;
+  const stack = 'native-fault: tid=63001 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)';
+  const id = `exit:${timestampMs}:63001`;
+  let tracePending = false;
+  let detailTrace = 'native-trace: missing';
+  let reads = 0;
+  const acknowledge = vi.fn(async (ids: { nativeIds?: string[] }) => {
+    if (ids.nativeIds?.includes(`trace:${id}`)) tracePending = false;
+  });
+  const env = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => {
+      reads += 1;
+      if (reads === 2) {
+        detailTrace = stack;
+        tracePending = true;
+      }
+      return {
+        launchJsCrashes: [],
+        nativeCrashes: [{
+          id,
+          source: 'exit_info',
+          timestampMs,
+          pid: 63001,
+          reason: 'signaled',
+          status: 11,
+          foreground: true,
+          processClass: 'main',
+          detailTrace,
+          autoReported: true,
+          tracePendingReport: tracePending,
+        }],
+      };
+    },
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  env.diagnostics.setAuthScope('acct-1');
+  await env.diagnostics.start();
+  await flushPromises();
+  expect((await env.diagnostics.uploadRecord()).kind).toBe('uploaded');
+  await flushPromises();
+  const logs = env.bodies().flatMap(body => body.__logs__).map(log => JSON.parse(log.msg));
+  expect(logs.filter(event => event.code === 'NATIVE_EXIT_TRACE')).toHaveLength(0);
+  expect(logs.filter(event => event.code === 'NATIVE_SIGNALED')).toHaveLength(1);
+  expect(tracePending).toBe(false);
+  expect(acknowledge).toHaveBeenCalledWith({ nativeIds: [id, `trace:${id}`], jsIds: [] });
+  env.diagnostics.dispose();
+});
+
+it('acknowledges hydrated NATIVE_EXIT_TRACE without touching main crash autoReported ack', async () => {
+  const timestampMs = 1_700_000_000_000 - 90_000;
+  const stack = 'native-fault: tid=64001 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)';
+  const id = `exit:${timestampMs}:64001`;
+  const record: StoredCrashDiagnosticsSnapshot['nativeCrashes'][number] = {
+    id,
+    source: 'exit_info',
+    timestampMs,
+    pid: 64001,
+    reason: 'signaled',
+    status: 11,
+    foreground: true,
+    detailTrace: stack,
+    autoReported: true,
+    tracePendingReport: true,
+  };
+  const first = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({ nativeCrashes: [record], launchJsCrashes: [] }),
+  });
+  first.diagnostics.setAuthScope('acct-1');
+  await first.diagnostics.start();
+  await flushPromises();
+  first.fetchMock.mockResolvedValueOnce(response(503));
+  await first.scheduler.advance(30_000);
+  const queue = first.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+  first.diagnostics.dispose();
+
+  const acknowledge = vi.fn(async () => undefined);
+  const second = setup({
+    platform: 'android',
+    preference: true,
+    queue,
+    readStoredCrashes: async () => ({ nativeCrashes: [record], launchJsCrashes: [] }),
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  second.diagnostics.setAuthScope('acct-1');
+  await second.diagnostics.start();
+  await flushPromises();
+  second.diagnostics.handleAppStateChange('background');
+  await flushPromises();
+  expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ nativeIds: [`trace:${id}`], jsIds: [] });
+  const logs = second.bodies().flatMap(body => body.__logs__).map(log => JSON.parse(log.msg));
+  expect(logs.filter(event => event.code === 'NATIVE_EXIT_TRACE')).toHaveLength(1);
+  expect(logs.filter(event => event.code === 'NATIVE_SIGNALED')).toHaveLength(0);
+  second.diagnostics.dispose();
+});
+
+it('uploads NATIVE_EXIT_TRACE during manual uploadRecord when a queued missing-trace exit resolves on retry', async () => {
+  const timestampMs = 1_700_000_000_000 - 150_000;
+  const stack = 'native-fault: tid=65001 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)';
+  const id = `exit:${timestampMs}:65001`;
+  let detailTrace = 'native-trace: missing';
+  let reads = 0;
+  const ackCalls: string[][] = [];
+  const acknowledge = vi.fn(async (ids: { nativeIds?: string[] }) => {
+    ackCalls.push([...(ids.nativeIds ?? [])]);
+  });
+  const env = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => {
+      reads += 1;
+      if (reads >= 2) detailTrace = stack;
+      return {
+        launchJsCrashes: [],
+        nativeCrashes: [{
+          id,
+          source: 'exit_info',
+          timestampMs,
+          pid: 65001,
+          reason: 'signaled',
+          status: 11,
+          foreground: true,
+          processClass: 'main',
+          detailTrace,
+          autoReported: false,
+        }],
+      };
+    },
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  env.diagnostics.setAuthScope('acct-1');
+  await env.diagnostics.start();
+  await flushPromises();
+  env.fetchMock.mockResolvedValueOnce(response(503));
+  await env.scheduler.advance(2000);
+  await flushPromises();
+
+  expect((await env.diagnostics.uploadRecord()).kind).toBe('uploaded');
+  await flushPromises();
+
+  const logs = env.bodies().slice(1).flatMap(body => body.__logs__).map(log => JSON.parse(log.msg));
+  expect(logs.filter(event => event.code === 'NATIVE_SIGNALED')).toHaveLength(1);
+  expect(logs.filter(event => event.code === 'NATIVE_EXIT_TRACE')).toHaveLength(1);
+  expect(logs.find(event => event.code === 'NATIVE_EXIT_TRACE')).toMatchObject({
+    level: 'info',
+    message: 'android process exit trace',
+    stack,
+    meta: { code: id, kind: 'native_frames' },
+  });
+  const flatAcks = ackCalls.flat();
+  expect(flatAcks).toContain(id);
+  expect(flatAcks).toContain(`missing:${id}`);
+  expect(flatAcks).toContain(`trace:${id}`);
+  env.diagnostics.dispose();
+});

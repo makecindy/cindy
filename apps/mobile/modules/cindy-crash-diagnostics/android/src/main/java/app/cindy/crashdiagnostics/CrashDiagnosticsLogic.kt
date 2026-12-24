@@ -28,6 +28,8 @@ data class HistoricalExitSnapshot(
   val origin: String? = null,
   val work: String? = null,
   val resource: String? = null,
+  val processClass: String? = null,
+  val traceRetry: Boolean = false,
 )
 
 data class NativeCrashRecord(
@@ -49,7 +51,16 @@ data class NativeCrashRecord(
   val origin: String? = null,
   val work: String? = null,
   val resource: String? = null,
-)
+  val processClass: String? = null,
+  val traceRetries: Int = 0,
+  val lastTraceReadMs: Long? = null,
+  val reportedMissingTrace: Boolean = false,
+  val traceAutoReported: Boolean = false,
+) {
+  val tracePendingReport: Boolean
+    get() = autoReported && reportedMissingTrace && !traceAutoReported &&
+      CrashDiagnosticsLogic.isResolvedNativeTrace(detailTrace)
+}
 
 data class CrashHistoryState(
   val clearedBeforeMs: Long = 0L,
@@ -64,6 +75,12 @@ object CrashDiagnosticsLogic {
   const val MAX_TRACE_BYTES = 8192
   const val MAX_PENDING_FILE_BYTES = 16384
   const val MERGE_WINDOW_MS = 15_000L
+  const val NATIVE_TRACE_MISSING = "native-trace: missing"
+  const val NATIVE_TRACE_FAILED = "native-trace: failed"
+  const val MAX_TRACE_RETRIES = 3
+  const val TRACE_RETRY_MIN_INTERVAL_MS = 60_000L
+  const val TRACE_RETRY_WINDOW_MS = 72L * 60L * 60L * 1000L
+  const val MAX_RETRIES_PER_REFRESH = 4
 
   const val EXIT_REASON_SIGNALED = 2
   const val EXIT_REASON_LOW_MEMORY = 3
@@ -98,12 +115,32 @@ object CrashDiagnosticsLogic {
   private val NATIVE_SYMBOL_TOKEN = Regex("(_Z[A-Za-z0-9_$.]{4,120}|Java_[A-Za-z0-9_]{4,120})")
   private val EXCESSIVE_CPU = Regex("""^(?:\[EXCESSIVE CPU USAGE] )?excessive cpu (\d{1,12}) during (\d{1,12}) dur=(\d{1,13}) limit=(\d{1,3})$""")
   internal val RESOURCE_SUMMARY = Regex("""(?:main|webview|other|unknown)\|(?:cpu=\d{1,3}%\|win=\d{1,9}s\|bg=\d{1,9}s\|limit=\d{1,3}%|cpu|binder|other|none)""")
+  internal val PROCESS_CLASS = Regex("""^(?:main|webview|other|unknown)$""")
+  private val PROCESS_CLASS_REASONS = setOf("low_memory", "signaled", "native_crash")
 
   fun processClass(processName: String?, packageName: String): String = when {
     processName.isNullOrBlank() -> "unknown"
     processName == packageName -> "main"
-    processName.contains(":sandboxed_process") || processName.contains("webview", ignoreCase = true) -> "webview"
+    processName.contains(":sandboxed_process") ||
+      processName.contains(":privileged_process") ||
+      processName.contains("webview", ignoreCase = true) -> "webview"
     else -> "other"
+  }
+
+  fun sanitizeProcessClass(raw: String?, reason: String): String? =
+    if (reason in PROCESS_CLASS_REASONS) raw?.takeIf(PROCESS_CLASS::matches) else null
+
+  fun isResolvedNativeTrace(trace: String?): Boolean =
+    !trace.isNullOrBlank() && trace != NATIVE_TRACE_MISSING && trace != NATIVE_TRACE_FAILED
+
+  fun shouldRetryMissingTrace(record: NativeCrashRecord, nowMs: Long): Boolean {
+    if (record.source != "exit_info") return false
+    if (record.detailTrace != NATIVE_TRACE_MISSING) return false
+    if (!NativeTombstone.shouldReadReasonName(record.reason, record.status)) return false
+    if (record.traceRetries >= MAX_TRACE_RETRIES) return false
+    if (nowMs < record.timestampMs || nowMs - record.timestampMs > TRACE_RETRY_WINDOW_MS) return false
+    val lastAttempt = record.lastTraceReadMs ?: record.summaryMs ?: record.timestampMs
+    return nowMs >= lastAttempt && nowMs - lastAttempt >= TRACE_RETRY_MIN_INTERVAL_MS
   }
 
   fun summarizeExcessiveResource(description: String?, processName: String?, packageName: String): String {
@@ -252,7 +289,7 @@ object CrashDiagnosticsLogic {
     return null
   }
 
-  private fun isMostlyPrintableText(bytes: ByteArray): Boolean {
+  internal fun isMostlyPrintableText(bytes: ByteArray): Boolean {
     val sampleSize = minOf(bytes.size, 2048)
     if (sampleSize == 0) return false
     var nonTextBytes = 0
@@ -437,7 +474,33 @@ object CrashDiagnosticsLogic {
       val existing = byId.values.firstOrNull {
         it.source == "exit_info" && it.timestampMs == snapshot.timestampMs && it.pid == snapshot.pid
       }
+      val sanitizedProcessClass = sanitizeProcessClass(snapshot.processClass, reason)
+      if (snapshot.traceRetry) {
+        if (existing == null || existing.detailTrace != NATIVE_TRACE_MISSING) continue
+        val sanitizedTrace = sanitizeTraceSummary(snapshot.traceSummary)
+        val resolved = isResolvedNativeTrace(sanitizedTrace)
+        byId[existing.id] = existing.copy(
+          detailTrace = if (resolved) sanitizedTrace else existing.detailTrace,
+          processClass = existing.processClass ?: sanitizedProcessClass,
+          traceRetries = minOf(MAX_TRACE_RETRIES, existing.traceRetries + 1),
+          lastTraceReadMs = nowMs,
+          reportedMissingTrace = if (resolved) {
+            existing.reportedMissingTrace || existing.autoReported
+          } else {
+            existing.reportedMissingTrace
+          },
+        )
+        continue
+      }
       val id = existing?.id ?: "exit:${snapshot.timestampMs}:${snapshot.pid}"
+      val incomingTrace = sanitizeTraceSummary(snapshot.traceSummary)
+      val mergedTrace = when {
+        existing?.detailTrace != null && existing.detailTrace != NATIVE_TRACE_MISSING -> existing.detailTrace
+        incomingTrace != null -> incomingTrace
+        else -> existing?.detailTrace
+      }
+      val mergedLastTraceReadMs = existing?.lastTraceReadMs
+        ?: if (mergedTrace == NATIVE_TRACE_MISSING) nowMs else null
       byId[id] = NativeCrashRecord(
         id = id,
         source = "exit_info",
@@ -445,20 +508,25 @@ object CrashDiagnosticsLogic {
         pid = snapshot.pid,
         reason = reason,
         status = snapshot.status,
-        foreground = if (snapshot.importance > 0) isForegroundImportance(snapshot.importance) else null,
-        pssBucket = bucketMemoryKb(if (snapshot.pssKb > 0L) snapshot.pssKb else snapshot.rssKb),
+        foreground = if (snapshot.importance > 0) isForegroundImportance(snapshot.importance) else existing?.foreground,
+        pssBucket = bucketMemoryKb(if (snapshot.pssKb > 0L) snapshot.pssKb else snapshot.rssKb) ?: existing?.pssBucket,
         exceptionClass = existing?.exceptionClass ?: snapshot.traceSummary
           ?.takeIf { reason == "java_crash" && it.startsWith("description: ") }
           ?.removePrefix("description: ")?.takeIf { JAVA_DESCRIPTION_CLASS.matches(it) && ':' !in it },
         threadName = existing?.threadName,
-        detailTrace = existing?.detailTrace ?: sanitizeTraceSummary(snapshot.traceSummary),
+        detailTrace = mergedTrace,
         autoReported = existing?.autoReported == true,
         scene = snapshot.scene ?: existing?.scene,
         origin = snapshot.origin ?: existing?.origin,
         work = snapshot.work ?: existing?.work,
         anr = snapshot.anr ?: existing?.anr,
         resource = snapshot.resource ?: existing?.resource,
+        processClass = existing?.processClass ?: sanitizedProcessClass,
         summaryMs = existing?.summaryMs ?: nowMs,
+        traceRetries = existing?.traceRetries ?: 0,
+        lastTraceReadMs = mergedLastTraceReadMs,
+        reportedMissingTrace = existing?.reportedMissingTrace == true,
+        traceAutoReported = existing?.traceAutoReported == true,
       )
     }
 
@@ -500,7 +568,20 @@ object CrashDiagnosticsLogic {
     if (ids.isEmpty()) return state
     return state.copy(
       records = state.records.map { record ->
-        if (ids.contains(record.id)) record.copy(autoReported = true) else record
+        val nextAutoReported = record.autoReported || ids.contains(record.id)
+        val nextReportedMissing = record.reportedMissingTrace || ids.contains("missing:${record.id}")
+        val nextTraceAutoReported = record.traceAutoReported || ids.contains("trace:${record.id}")
+        if (nextAutoReported == record.autoReported &&
+          nextReportedMissing == record.reportedMissingTrace &&
+          nextTraceAutoReported == record.traceAutoReported) {
+          record
+        } else {
+          record.copy(
+            autoReported = nextAutoReported,
+            reportedMissingTrace = nextReportedMissing,
+            traceAutoReported = nextTraceAutoReported,
+          )
+        }
       },
     )
   }
@@ -594,12 +675,17 @@ object CrashDiagnosticsLogic {
             work = item.optString("work", "").ifEmpty { null },
             anr = item.optString("anr", "").ifEmpty { null },
             resource = item.optString("resource", "").takeIf(RESOURCE_SUMMARY::matches),
+            processClass = sanitizeProcessClass(item.optString("processClass", "").ifEmpty { null }, reason),
             scene = item.optString("scene", "").ifEmpty { null },
             pssBucket = item.optString("pssBucket", "").ifEmpty { null },
             exceptionClass = item.optString("exceptionClass", "").ifEmpty { null },
             threadName = item.optString("threadName", "").ifEmpty { null },
             detailTrace = item.optString("detailTrace", "").ifEmpty { null },
             autoReported = item.optBoolean("autoReported", false),
+            traceRetries = item.optInt("traceRetries", 0).coerceIn(0, MAX_TRACE_RETRIES),
+            lastTraceReadMs = item.optLong("lastTraceReadMs", 0L).takeIf { it > 0L },
+            reportedMissingTrace = item.optBoolean("reportedMissingTrace", false),
+            traceAutoReported = item.optBoolean("traceAutoReported", false),
           ),
         )
       }
@@ -612,12 +698,12 @@ object CrashDiagnosticsLogic {
   fun encodeRecordsForBridge(records: List<NativeCrashRecord>): String {
     val array = JSONArray()
     for (record in records.take(MAX_STORED_RECORDS)) {
-      array.put(recordToJson(record))
+      array.put(recordToJson(record, forBridge = true))
     }
     return array.toString()
   }
 
-  private fun recordToJson(record: NativeCrashRecord): JSONObject {
+  private fun recordToJson(record: NativeCrashRecord, forBridge: Boolean = false): JSONObject {
     val obj = JSONObject()
       .put("id", record.id)
       .put("source", record.source)
@@ -637,6 +723,15 @@ object CrashDiagnosticsLogic {
     if (record.threadName != null) obj.put("threadName", record.threadName)
     if (record.detailTrace != null) obj.put("detailTrace", record.detailTrace)
     if (record.resource != null) obj.put("resource", record.resource)
+    if (record.processClass != null) obj.put("processClass", record.processClass)
+    if (forBridge) {
+      if (record.tracePendingReport) obj.put("tracePendingReport", true)
+    } else {
+      if (record.traceRetries > 0) obj.put("traceRetries", record.traceRetries)
+      if (record.lastTraceReadMs != null) obj.put("lastTraceReadMs", record.lastTraceReadMs)
+      if (record.reportedMissingTrace) obj.put("reportedMissingTrace", true)
+      if (record.traceAutoReported) obj.put("traceAutoReported", true)
+    }
     return obj
   }
 }
