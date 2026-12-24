@@ -3116,6 +3116,8 @@
       "soundAria": "Töne für Agent Notch ein-/ausschalten",
       "soundSelectAria": "Ton für {{event}}",
       "soundPreviewAria": "Ton für {{event}} vorhören",
+      "soundVolume": "Lautstärke",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "Animationsvorschau für {{skin}} umschalten",
       "skins": {
         "cindy": {

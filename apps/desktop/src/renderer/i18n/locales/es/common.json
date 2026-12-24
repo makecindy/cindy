@@ -3164,6 +3164,8 @@
       "soundAria": "Alternar sonidos de Agent Notch",
       "soundSelectAria": "Sonido para {{event}}",
       "soundPreviewAria": "Vista previa del sonido {{event}}",
+      "soundVolume": "Volumen",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "Cambiar la vista previa de la animación de {{skin}}",
       "skins": {
         "cindy": {
