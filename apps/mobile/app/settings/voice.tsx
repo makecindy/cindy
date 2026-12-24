@@ -212,16 +212,17 @@ export default function VoiceSettingsScreen() {
   }, [activeDevice, selectedDeviceId]);
 
   const deviceId = activeDevice?.deviceId;
+  const online = activeDevice?.online;
   const data = loadedSettings?.deviceId === deviceId ? loadedSettings?.data : undefined;
   const draftSpeechSelection = speechDraft?.deviceId === deviceId ? speechDraft?.selection : undefined;
 
   const loadSettings = useCallback(async () => {
-    if (!activeDevice) {
+    if (!deviceId) {
       setLoadedSettings(null);
       setErrorKind('offline');
       return;
     }
-    if (!activeDevice.online) {
+    if (!online) {
       setErrorKind('offline');
       return;
     }
@@ -230,8 +231,8 @@ export default function VoiceSettingsScreen() {
     setErrorKind(null);
     setSaveError(false);
     try {
-      await openLink(activeDevice.deviceId);
-      const raw = await invoke(activeDevice.deviceId, DL_VOICE_CALL_CHANNEL, [
+      await openLink(deviceId);
+      const raw = await invoke(deviceId, DL_VOICE_CALL_CHANNEL, [
         { op: 'get-settings' },
       ]);
       if (epochRef.current !== epoch) return;
@@ -241,14 +242,14 @@ export default function VoiceSettingsScreen() {
         setErrorKind('unsupported_host');
         return;
       }
-      setLoadedSettings({ deviceId: activeDevice.deviceId, data: parsed });
+      setLoadedSettings({ deviceId, data: parsed });
     } catch (cause) {
       if (epochRef.current !== epoch) return;
       setErrorKind(classifyRemoteVoiceSettingsError(cause));
     } finally {
       if (epochRef.current === epoch) setLoading(false);
     }
-  }, [activeDevice, invoke, openLink]);
+  }, [deviceId, online, invoke, openLink]);
 
   useEffect(() => {
     setLoadedSettings(null);
@@ -256,14 +257,14 @@ export default function VoiceSettingsScreen() {
     setCustomTierOpen(false);
     setRealtimeManualOpen(false);
     setSpeechManualOpen(false);
-    if (activeDevice?.online) {
+    if (online) {
       void loadSettings();
     } else {
       setLoading(false);
       setErrorKind('offline');
     }
     return () => { ++epochRef.current; };
-  }, [activeDevice?.deviceId, activeDevice?.online, loadSettings]);
+  }, [accountGeneration, deviceId, online, loadSettings]);
 
   const persistGlobal = useCallback(
     async (patch: {
