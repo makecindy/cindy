@@ -162,6 +162,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
   isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import {
   insertPromptIntoEditor,
@@ -336,6 +337,8 @@ import {
   addPluginSkillSetupCommands,
   beginSlashCommandRosterLoad,
   buddySkillLabel,
+  canReuseSlashCommandRoster,
+  completeSlashCommandRosterLoad,
   EMPTY_SLASH_COMMANDS,
   failSlashCommandRosterLoad,
   filterSlashCommands,
@@ -773,6 +776,7 @@ interface ChatInputProps {
   readModelGroupDevices?(): void | (() => void);
   pluginEngines?: PluginEnginesPickerProps;
   pluginEngineSession?: PluginEngineSessionPickerProps;
+  sharedRemoteModelDisplay?: import('@cindy/maker-shared').SessionRemoteModelDisplay | null;
   onUnifiedDraftSelect?: (selection: {
     vendor: 'cc' | 'codex' | 'pi';
     providerId: string;
@@ -1074,6 +1078,7 @@ export function ChatInput({
   readModelGroupDevices,
   pluginEngines,
   pluginEngineSession,
+  sharedRemoteModelDisplay,
   selectedFavoriteUid = null,
 }: ChatInputProps) {
   const pluginEngineActive = !!pluginEngineSession || (!sessionId && !!pluginEngines?.active);
@@ -4168,7 +4173,13 @@ export function ChatInput({
   const slashContextReady = !awaitingCreation && (!sessionId || runtimeAgentKind != null || !!pluginEngineSession);
   const slashWorkingDir = sessionId ? initialWorkingDir : workingDir;
   const isRemoteSession = !!remoteHostId;
+  const slashOwnerGeneration = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
   const slashCommandContextKey = JSON.stringify([
+    slashOwnerGeneration.dataOwnerId,
+    slashOwnerGeneration.generation,
     slashWorkingDir ?? null,
     slashContextReady,
     paletteAgentKind,
@@ -4177,6 +4188,18 @@ export function ChatInput({
     deviceLinkDeviceId ?? null,
     ...(pluginEngineActive ? ['plugin-engine'] : []),
   ]);
+  const slashCommandReuseKey =
+    slashContextReady && !window.electronAPI?.hostClientMode
+      ? JSON.stringify([
+          slashOwnerGeneration.dataOwnerId,
+          slashOwnerGeneration.generation,
+          slashWorkingDir ?? null,
+          paletteAgentKind,
+          isRemoteSession,
+          deviceLinkDeviceId ?? null,
+          ...(pluginEngineActive ? ['plugin-engine'] : []),
+        ])
+      : undefined;
   const [slashCommandLoadState, setSlashCommandLoadState] = useState<SlashCommandRosterState>({
     contextKey: '',
     status: 'loading',
@@ -4184,14 +4207,19 @@ export function ChatInput({
   });
   const [piRuntimeCommandStatus, setPiRuntimeCommandStatus] =
     useState<PiPackageCommandRuntimeStatus | null>(null);
-  const slashCommandsReady = slashContextReady && isSlashCommandRosterReady(
+  const [piRuntimeLoadRevision, setPiRuntimeLoadRevision] = useState(0);
+  const reuseSlashCommandRoster = canReuseSlashCommandRoster(
     slashCommandLoadState,
-    slashCommandContextKey,
+    slashCommandReuseKey,
+  );
+  const slashCommandsReady = slashContextReady && (
+    isSlashCommandRosterReady(slashCommandLoadState, slashCommandContextKey)
+    || reuseSlashCommandRoster
   );
   const localClearConfirmed = slashContextReady &&
     isDesktopCommandConfirmed(slashCommandLoadState, slashCommandContextKey, 'clear');
   const mergedCommands =
-    slashCommandLoadState.contextKey === slashCommandContextKey
+    slashCommandLoadState.contextKey === slashCommandContextKey || reuseSlashCommandRoster
       ? slashCommandLoadState.commands
       : EMPTY_SLASH_COMMANDS;
   const planModeCommandAvailable = planModeEntry !== undefined;
@@ -4215,7 +4243,7 @@ export function ChatInput({
     (opts?: { forceReload?: boolean }) => {
       const seq = ++slashCommandLoadSeqRef.current;
       setSlashCommandLoadState((current) =>
-        beginSlashCommandRosterLoad(current, slashCommandContextKey),
+        beginSlashCommandRosterLoad(current, slashCommandContextKey, slashCommandReuseKey),
       );
       loadAllCommands(
         paletteAgentKind,
@@ -4235,11 +4263,15 @@ export function ChatInput({
       )
         .then((cmds) => {
           if (slashCommandLoadSeqRef.current === seq) {
-            setSlashCommandLoadState({
-              contextKey: slashCommandContextKey,
-              status: 'ready',
-              commands: cmds,
-            });
+            setSlashCommandLoadState((current) =>
+              completeSlashCommandRosterLoad(
+                current,
+                slashCommandContextKey,
+                cmds,
+                slashCommandReuseKey,
+              ),
+            );
+            if (paletteAgentKind === 'pi') setPiRuntimeLoadRevision((revision) => revision + 1);
           }
         })
         .catch(() => {
@@ -4247,6 +4279,7 @@ export function ChatInput({
             setSlashCommandLoadState((current) =>
               failSlashCommandRosterLoad(current, slashCommandContextKey),
             );
+            if (paletteAgentKind === 'pi') setPiRuntimeLoadRevision((revision) => revision + 1);
           }
         });
     },
@@ -4258,6 +4291,7 @@ export function ChatInput({
       sessionId,
       deviceLinkDeviceId,
       slashCommandContextKey,
+      slashCommandReuseKey,
       pluginEngineActive,
     ],
   );
@@ -4769,6 +4803,7 @@ export function ChatInput({
     mergedCommands,
     paletteAgentKind,
     piRuntimeCommandStatus,
+    piRuntimeLoadRevision,
     reloadSlashCommands,
     sessionId,
     slashOpen,
@@ -8788,6 +8823,19 @@ export function ChatInput({
       {...(unifiedPanelActive && pluginEngines && (!sessionId || sessionAgentSwitchSupported)
         ? { pluginEngines } : {})}
       {...(pluginEngineSession && !agentSwitchIntent ? { pluginEngineSession } : {})}
+      {...(sharedGuest && sharedRemoteModelDisplay?.modelName && !pluginEngineSession && !agentSwitchIntent
+        ? {
+            resolvedTriggerSource: {
+              modelName: sharedRemoteModelDisplay.modelName,
+              ...(sharedRemoteModelDisplay.effort ? { effort: sharedRemoteModelDisplay.effort } : {}),
+              ...(sharedRemoteModelDisplay.effortDisplayName ? { effortDisplayName: sharedRemoteModelDisplay.effortDisplayName } : {}),
+              ...(sharedRemoteModelDisplay.modelIcon ? { modelIcon: sharedRemoteModelDisplay.modelIcon } : {}),
+              ...(sharedRemoteModelDisplay.providerLogoKind
+                ? { providerLogoKind: sharedRemoteModelDisplay.providerLogoKind as import('@cindy/model-providers').ProviderView['logoKind'] }
+                : {}),
+            },
+          }
+        : {})}
       {...(pluginEnginePending ? { pluginEnginePending } : {})}
       selectedFavoriteUid={effectiveSelectedFavoriteUid}
       onSessionFavoriteAnchorChange={

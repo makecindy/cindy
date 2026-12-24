@@ -1053,9 +1053,9 @@ it('collects authorized shared quota into the overview for every consumer and dr
   await vi.advanceTimersByTimeAsync(0);
   expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
   expect(overview.latest()?.input.sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', providerId: 'anthropic' }));
-  expect(mocks.publish.mock.lastCall?.[0].sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', value: '82' }));
+  expect(mocks.publish.mock.lastCall?.[0].sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', value: '64', accountCount: 2 }));
   expect(mocks.publish.mock.lastCall?.[0].details['share:share-one']).toMatchObject({
-    plan: 'menubar.shared.highestWeekly', saySecondary: 'menubar.shared.highestWeeklyNote',
+    plan: 'menubar.routing.accounts_other', saySecondary: 'menubar.shared.note',
   });
   expect(buildUsageWidgetSnapshot(overview.latest()!.view, Date.now(), () => null)?.sources)
     .toContainEqual(expect.objectContaining({ id: 'share:share-one', logo: 'claude' }));

@@ -1,3 +1,5 @@
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { clearModelGroupCustomProviderDeletion, recordModelGroupCustomProviderDeletion } from '../model-groups/sourceStatus.js';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -877,6 +879,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           throw error;
         }
         assertProviderMutationOwner(ownerAtIngress);
+        clearModelGroupCustomProviderDeletion(activeOwnerScopeKey(), runtimeCustomProviderId(config.id));
         await afterChange(codexHostPrepared, commitRouteMutation);
         assertProviderMutationOwner(ownerAtIngress);
         return { ok: true };
@@ -1221,6 +1224,10 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
             const credentialSnapshots = env.withDeletionPrecondition
               ? await env.withDeletionPrecondition(providerId, commitDeletion)
               : await commitDeletion();
+            assertProviderMutationOwner(ownerAtIngress);
+            if (previous) {
+              recordModelGroupCustomProviderDeletion(activeOwnerScopeKey(), runtimeProviderId, previous.name, Object.keys(previous.runtimes));
+            }
             let stopped = false;
             const stoppedBy = (error: unknown): boolean => (stopped ||= env.holdStopsWrites?.refusedAfterWrite(error) === true);
             assertProviderMutationOwner(ownerAtIngress);

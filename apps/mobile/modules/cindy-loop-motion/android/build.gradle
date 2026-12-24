@@ -1,0 +1,13 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'app.cindy.loopmotion'
+version = '0.1.0'
+android {
+  namespace 'app.cindy.loopmotion'
+  defaultConfig { minSdkVersion 24 }
+}
+dependencies {
+  implementation 'androidx.core:core:1.15.0'
+}

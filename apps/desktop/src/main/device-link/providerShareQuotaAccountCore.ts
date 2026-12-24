@@ -2,6 +2,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { MetadataContinuityReader } from '@cindy/device-link';
 import { effectivePluginWindowMinutes } from '@cindy/maker-shared/plugin-engine-quota';
 import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
+import { capacityPlanTierKey } from '@cindy/maker-shared/subscription-capacity';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { ProviderShareCommand } from '../../shared/providerShare.js';
@@ -146,7 +147,9 @@ function pluginEngineQuotaAccount(
   };
 }
 
-function windowsAccount(value: ReturnType<typeof claudeSource>): ProviderShareQuotaAccount {
+function windowsAccount(
+  value: ReturnType<typeof claudeSource>, account?: Parameters<typeof capacityPlanTierKey>[1],
+): ProviderShareQuotaAccount {
   const windows = value.windows.filter((window) => window.kind !== 'period').map((window) => ({
     kind: window.kind as 'session' | 'week' | 'scoped',
     label: window.label ?? null,
@@ -154,9 +157,12 @@ function windowsAccount(value: ReturnType<typeof claudeSource>): ProviderShareQu
     resetsAt: window.resetsAtMs,
     windowMinutes: window.windowMinutes,
   }));
+  const capacityTier = windows.length
+    ? capacityPlanTierKey(value.family, account) ?? capacityPlanTierKey(value.family, { plan: value.capacityPlan ?? value.plan }) : null;
   return {
     state: windows.length ? 'ready' : 'unavailable',
     updatedAt: value.updatedAtMs,
+    ...(capacityTier ? { capacityTier } : {}),
     windows,
     balance: null,
   };
@@ -337,6 +343,7 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
         isClaude
           ? claudeSource(provider, entry.usage?.claudeUsage ?? null, now)
           : codexSource(provider, (entry.usage?.codexUsage ?? null) as unknown as CodexAccountUsagePayload | null, now),
+        entry.account,
       );
     });
   }
