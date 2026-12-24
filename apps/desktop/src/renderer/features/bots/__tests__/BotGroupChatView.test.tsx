@@ -26,7 +26,7 @@ import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGrou
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
 import { addSessionAttention, clearSessionAttention, getSessionAttentionKind } from '@/lib/sessionAttentionStore';
-import { makerChatStore } from '@/lib/makerChatStore';
+import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { acquirePageTextAccess } from '@/lib/pageTextAccess';
@@ -7723,6 +7723,55 @@ it('keeps completed process and expansion across collapse and remount with group
   view.rerender(tree);
   await screen.findByText('Verified stage note');
   expect(heading().getAttribute('aria-expanded')).toBe('true');
+});
+
+it('keeps explicit tool result status in reopened group process history', async () => {
+  const process = { groupId: 'g1', executionId: 'tool-status', sessionId: 'status-lane', clientId: 'source', deviceId: 'original-mac' };
+  const literal = 'prose containing <tool_use_error>example</tool_use_error>';
+  const call = (id: string) => ({ clientId: id, role: 'tool_use', content: { toolName: 'collab:wait', input: { targets: ['worker-1'] }, toolUseId: id } });
+  mocks.remoteInvoke.mockResolvedValue([{ clientId: 'source', role: 'user', content: 'Request' },
+    call('wait-1'), { clientId: 'wait-1-result', role: 'tool_result', content: literal, toolUseId: 'wait-1', agentMeta: { toolResultIsError: false } },
+    call('wait-2'), { clientId: 'wait-2-result', role: 'tool_result', content: literal, toolUseId: 'wait-2', agentMeta: { toolResultIsError: false } },
+    { clientId: 'final', role: 'assistant', content: 'Answer', agentMeta: { turnCompleted: true } }]);
+  const view = render(<Tooltip.Provider><BotGroupProcess process={process}
+    member={{ ...detail().members[0]!, isOwned: true, homeDeviceId: 'original-mac' }} /></Tooltip.Provider>);
+  const heading = () => view.container.querySelector('[data-teammate-process] > button');
+  await waitFor(() => expect(heading()).not.toBeNull());
+  fireEvent.click(heading()!);
+  const segment = await waitFor(() => {
+    const button = view.container.querySelector('[data-teammate-segment] > button');
+    expect(button).not.toBeNull();
+    return button!;
+  });
+  fireEvent.click(segment);
+  await waitFor(() => expect(view.container.querySelector('[data-agent-action-repeat-count="2"]')).not.toBeNull());
+  expect(view.container.querySelectorAll('[data-live-work-activity="tool"]')).toHaveLength(1);
+});
+
+it('keeps explicit tool result status in live group process notes', async () => {
+  const sessionId = 'live-status-lane';
+  const literal = 'prose containing <tool_use_error>example</tool_use_error>';
+  const original = makerChatStore.getSnapshot(sessionId);
+  const tool = (id: string, index: number): ChatMessage => ({ clientId: id, role: 'tool_use', content: '',
+    toolName: 'collab:wait', toolInput: { targets: ['worker-1'] }, toolUseId: id, createdAt: new Date(1000 * index).toISOString() } as ChatMessage);
+  const snapshot: typeof original = { ...original, messages: [
+    tool('wait-1', 1),
+    { clientId: 'wait-1-result', role: 'tool_result', content: literal, toolUseId: 'wait-1', toolResultIsError: false, createdAt: new Date(2000).toISOString() },
+    tool('wait-2', 3),
+    { clientId: 'wait-2-result', role: 'tool_result', content: literal, toolUseId: 'wait-2', toolResultIsError: false, createdAt: new Date(4000).toISOString() },
+  ] };
+  const read = vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue(snapshot);
+  try {
+    const view = render(<Tooltip.Provider><BotGroupProcessNotes sessionId={sessionId} executionId="live-status" since={0} /></Tooltip.Provider>);
+    const segment = await waitFor(() => {
+      const button = view.container.querySelector('[data-teammate-segment] > button');
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    fireEvent.click(segment);
+    await waitFor(() => expect(view.container.querySelector('[data-agent-action-repeat-count="2"]')).not.toBeNull());
+    expect(view.container.querySelectorAll('[data-live-work-activity="tool"]')).toHaveLength(1);
+  } finally { read.mockRestore(); }
 });
 
 it('keeps unavailable history retryable instead of treating it as an empty process', async () => {

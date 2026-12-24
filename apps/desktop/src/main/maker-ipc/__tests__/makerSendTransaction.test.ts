@@ -107,6 +107,7 @@ import { observeOfficialFeishuReply } from '../../hook-control/taskCards';
 import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
 import { FORWARDED_REQUEST_RECEIPT, formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
+import * as sendToSessionLock from '../sendToSessionLock.js';
 import {
   attachSessionReferenceReadNoteToWireMessage,
   createMakerSendTransaction,
@@ -10908,5 +10909,72 @@ describe('Orca roster notes at new turn dispatch', () => {
     expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
       onlyIfTrailingRefusal: true,
     });
+  });
+});
+
+describe('sendToAgentAccepted lock stage reporting', () => {
+  it('advances the lock stage from remote preparation through sending a lazily created session', async () => {
+    const stages: string[] = [];
+    const stageSpy = vi.spyOn(sendToSessionLock, 'setSendToSessionLockStage').mockImplementation((_sid, stage) => {
+      stages.push(stage);
+    });
+    try {
+      const { deps } = createDeps();
+      let remoteStageAtCall: string | undefined;
+      let workdirStageAtCall: string | undefined;
+      let reconcileStageAtCall: string | undefined;
+      let bootstrapStageAtCall: string | undefined;
+      let sendStageAtCall: string | undefined;
+      let lazyLogSeenBeforeBootstrap = false;
+      const lazySession = createSession({
+        send: vi.fn(async () => {
+          expect(sendToSessionLock.isSendToSessionLockHeldByCurrentCall('session-1')).toBe(true);
+          sendStageAtCall = stages.at(-1);
+          return { accepted: true } satisfies SessionSendResult;
+        }),
+      });
+      deps.getSession = vi.fn(() => undefined);
+      deps.ensureRemoteReadyForSessionStart = vi.fn(async () => {
+        remoteStageAtCall = stages.at(-1);
+      });
+      deps.checkWorkDirExists = vi.fn(async () => {
+        workdirStageAtCall = stages.at(-1);
+        return true;
+      });
+      deps.reconcileCreateOptsWithDb = vi.fn(async () => {
+        reconcileStageAtCall = stages.at(-1);
+      });
+      const origInfo = deps.log.info;
+      deps.log.info = vi.fn((message: string, meta?: Record<string, unknown>) => {
+        if (message === 'send: lazy create-session') lazyLogSeenBeforeBootstrap = true;
+        origInfo(message, meta);
+      });
+      deps.bootstrapSession = vi.fn(async () => {
+        expect(lazyLogSeenBeforeBootstrap).toBe(false);
+        bootstrapStageAtCall = stages.at(-1);
+        return {
+          session: lazySession,
+          didCreateSessionRow: true,
+          didInjectOrcaInstructions: false,
+          didInjectProjectContext: false,
+        };
+      });
+
+      const transaction = createMakerSendTransaction(deps);
+      await sendToSessionLock.withSendToSessionLock('session-1', () =>
+        transaction.sendToAgentAccepted('session-1', 'hello', {
+          agentKind: 'codex',
+          workingDir: '/tmp/work',
+        }),
+      );
+
+      expect(remoteStageAtCall).toBe('ensure-remote-ready');
+      expect(workdirStageAtCall).toBe('lazy-create-workdir-probe');
+      expect(reconcileStageAtCall).toBe('reconcile-create-opts');
+      expect(bootstrapStageAtCall).toBe('lazy-create-bootstrap-session');
+      expect(sendStageAtCall).toBe('send-to-provider');
+    } finally {
+      stageSpy.mockRestore();
+    }
   });
 });
