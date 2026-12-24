@@ -1,3 +1,4 @@
+import type { localTextPages, TextPreviewPages } from '@/session/textPreviewPages';
 import type { MobileNavIndexPageOptions } from '../session/mobileNavIndex';
 import type { DeviceLinkContextValue } from './DeviceLinkContext';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
@@ -255,6 +256,7 @@ export interface RemotePathStatResult {
 }
 
 export interface RemoteTextFilePreviewResult {
+  [localTextPages]?: TextPreviewPages;
   success: boolean;
   error?: string;
   reason?: "oversize" | "not_found" | "forbidden" | "read_failed";
@@ -272,6 +274,7 @@ export interface FileBrowserCapsResult {
 }
 
 export interface FileBrowserReadFileData {
+  [localTextPages]?: TextPreviewPages;
   relPath: string;
   content: string;
   size: number;

@@ -872,6 +872,7 @@
     "inputNotSupported": "Komputer ini tidak mendukung pengiriman jenis pesan ini ke tugas.",
     "invalidInput": "Komputer menolak pesan karena isinya tidak valid.",
     "taskClearedBeforeSend": "Tugas dibersihkan atau sedang dibersihkan. Pesan tetap tersimpan di perangkat ini.",
+    "pluginEngineLeadOnly": "Komputer tersebut hanya menerima pesan untuk tugas mesin plugin ini dari komputer Lead.",
     "taskCleared": "Tugas ini sudah dikosongkan setelah pesan dikirim. Pesan tetap tersimpan di ponsel; periksa dulu sebelum menindaklanjuti.",
     "restoreFailed": "Pesan tersimpan belum bisa dipulihkan, dan isinya tidak dihapus. Mulai ulang aplikasi lalu coba lagi.",
     "recoveryTarget": "Saat memulihkan tugas ini, pertahankan komputer aslinya; pesan berikutnya masih tersimpan di ponsel.",
