@@ -145,6 +145,8 @@ function RemoteDmThreadTabBody({
       rootClientId: state.rootClientId,
       title: dmEnsureTitle(rootMessage?.content),
       knownSessionId,
+      isCurrent: () => request === attemptRef.current && isDataOwnerGenerationCurrent(ownerSnapshot)
+        && visibleRef.current && capabilityRef.current === 'supported',
     }).then((resolved) => {
       if (request !== attemptRef.current || !isDataOwnerGenerationCurrent(ownerSnapshot)) return;
       if (!resolved.ok) {

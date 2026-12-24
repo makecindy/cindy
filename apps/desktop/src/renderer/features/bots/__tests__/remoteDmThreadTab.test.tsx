@@ -183,6 +183,21 @@ describe('remote companion topic tab', () => {
     expect(h.localAround).not.toHaveBeenCalled();
   });
 
+  it('does not recreate a missing topic if the tab hides during lookup', async () => {
+    let finishLookup!: () => void;
+    const lookup = new Promise<null>((resolve) => { finishLookup = () => resolve(null); });
+    const invoke = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation((device, channel, args) =>
+      channel === 'local-db:sessions:get' ? lookup : invoke(device, channel, args));
+    const state = { ...restoredState, threadSessionId: 'remote-topic' };
+    const context = ctx();
+    const view = render(<DmThreadTabBody state={state} ctx={context} active />);
+    await waitFor(() => expect(h.invoke).toHaveBeenCalledWith('home', 'local-db:sessions:get', ['remote-topic']));
+    view.rerender(<DmThreadTabBody state={state} ctx={context} active={false} />);
+    await act(async () => { finishLookup(); });
+    expect(invokeCalls('local-db:bots:dm-thread:ensure')).toHaveLength(0);
+  });
+
   it('waits for the capability query before creating a topic on the owning device', async () => {
     let resolveProfile!: (value: unknown) => void;
     profileResponse = new Promise((resolve) => { resolveProfile = resolve; });

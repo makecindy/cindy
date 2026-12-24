@@ -129,6 +129,7 @@ export async function resolveRemoteBotDmThreadSession(input: {
   rootSessionId: string;
   rootClientId: string;
   title?: string;
+  isCurrent: () => boolean;
   knownSessionId?: string | null;
 }): Promise<RemoteBotDmThreadResolveResult> {
   let sessionId = input.knownSessionId ?? null;
@@ -142,6 +143,7 @@ export async function resolveRemoteBotDmThreadSession(input: {
     }
   }
   if (!sessionId) {
+    if (!input.isCurrent()) return { ok: false, kind: 'failed' };
     let result: RemoteBotDmThreadEnsureResult;
     try {
       result = await ensureRemoteBotDmThread(input.deviceId, {
@@ -156,6 +158,7 @@ export async function resolveRemoteBotDmThreadSession(input: {
     if (!result.ok || !result.sessionId) {
       return { ok: false, kind: result.errorCode === 'ROOT_UNAVAILABLE' ? 'rootUnavailable' : 'failed' };
     }
+    if (!input.isCurrent()) return { ok: false, kind: 'failed' };
     sessionId = result.sessionId;
     try {
       session = await readRemoteBotDmThreadSession(input.deviceId, sessionId);

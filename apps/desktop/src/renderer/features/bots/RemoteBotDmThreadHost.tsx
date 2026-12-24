@@ -154,6 +154,7 @@ export function RemoteBotDmThreadHost({
         rootClientId,
         title: topicTitle(root?.content),
         knownSessionId,
+        isCurrent: () => request === attempt.current && isDataOwnerGenerationCurrent(owner),
       }).catch(() => ({ ok: false as const, kind: 'failed' as const }));
       if (request !== attempt.current || !isDataOwnerGenerationCurrent(owner)) return;
       if (!resolved.ok) {
