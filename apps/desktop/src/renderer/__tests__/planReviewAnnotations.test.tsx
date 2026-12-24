@@ -280,6 +280,35 @@ describe('计划审阅逐段批注', () => {
     expect(screen.queryByTestId('plan-selection-comment-entry')).toBeNull();
   });
 
+  it('半高预览中可用键盘聚焦多行引用并保存完整批注', () => {
+    const quote = Array.from({ length: 30 }, (_, index) => String(index + 1)).join('\n');
+    render(
+      <PlanViewerCard
+        pending={{ requestId: 'multiline', plan: quote, planFilePath: '/repo/plan.md' }}
+        viewerState="half"
+        workingDir="/repo"
+        lastExpandedState="half"
+        onStateChange={vi.fn()}
+      />,
+    );
+    const paragraph = within(screen.getByTestId('plan-markdown')).getByRole('paragraph');
+    selectElementText(paragraph);
+
+    const entry = screen.getByTestId('plan-selection-comment-entry');
+    const quotePreview = within(entry).getByRole('blockquote');
+    expect(quotePreview.tabIndex).toBe(0);
+    quotePreview.focus();
+    expect(document.activeElement).toBe(quotePreview);
+
+    fireEvent.click(within(entry).getByRole('button', { name: 'newChat.planReview.addComment' }));
+    fireEvent.change(within(entry).getByRole('textbox'), { target: { value: '检查每一行' } });
+    fireEvent.click(within(entry).getByRole('button', { name: 'newChat.planReview.saveComment' }));
+
+    const comments = screen.getByRole('region', { name: 'newChat.planReview.commentsLabel' });
+    expect(within(comments).getByRole('blockquote').textContent).toBe(quote);
+    expect(within(comments).getByText('检查每一行')).toBeTruthy();
+  });
+
   it('过长的选区片段按稳定规则截断', () => {
     const longPlan = `${'甲'.repeat(450)}乙`;
     render(
