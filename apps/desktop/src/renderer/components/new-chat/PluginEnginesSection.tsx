@@ -100,6 +100,9 @@ export interface PluginEngineSessionPickerProps {
   engine: PluginEngineChoice | null;
   engineName: string;
   modelId: string;
+  modelName?: string | null;
+  iconDataUrl?: string | null;
+  resolvedEffort?: PluginEngineEffort | null;
   effort?: string | null;
   readCatalogue?(): void;
   catalogueUnknown?: boolean;
