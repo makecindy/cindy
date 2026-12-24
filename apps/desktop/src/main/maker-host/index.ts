@@ -2578,7 +2578,7 @@ export function getMaker(): Maker {
           }
           const createOpts = opts as MakerSessionCreateOpts;
           markOrcaMcpHydratedIfNeeded(sessionId, createOpts);
-          if (createOpts.orcaRole === 'worker') {
+          if (createOpts.orcaRole === 'worker' || createOpts.vendorOptions?.orcaRemoteWorker === true) {
             markKnownOrcaWorkerSession(sessionId);
           }
           const snapshot = pendingBotRuntimeSnapshots.get(sessionId);
