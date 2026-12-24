@@ -144,6 +144,7 @@ function colorValue(value: string): number | null {
 export function useComposerHoldToTalk({
   enabled,
   tapEnabled = true,
+  tapStartsMinimized = false,
   onAction,
   onHoldStart,
   onHoldActiveChange,
@@ -506,14 +507,15 @@ export function useComposerHoldToTalk({
     const driver = hybridDriverRef.current;
     if (!driver) return false;
 
-    const useNative = nativeTapOverlayCapable;
+    const inline = tapStartsMinimized;
+    const useNative = !inline && nativeTapOverlayCapable;
     if (!useNative && isMobileVoiceOverlayActive()) return false;
 
     resetMinimized();
     const seq = ++externalRunSeqRef.current;
     const startedAtMs = Date.now();
     const limitSeconds = driver.limitSeconds ?? HYBRID_HOLD_LIMIT_SECONDS;
-    activeRunKindRef.current = useNative ? 'nativeTap' : 'fallbackTap';
+    activeRunKindRef.current = inline ? 'fallbackTap' : useNative ? 'nativeTap' : 'fallbackTap';
     runStartedAtRef.current = startedAtMs;
     runTargetDetachedRef.current = false;
     activeHold.current = onHoldActiveChangeRef.current;
@@ -556,8 +558,9 @@ export function useComposerHoldToTalk({
 
     const enter = () => enterMinimized({
       startedAtMs,
+      expandable: !inline,
       expand: () => {
-        if (externalRunSeqRef.current !== seq || finishingSeqRef.current === seq
+        if (inline || externalRunSeqRef.current !== seq || finishingSeqRef.current === seq
           || !minimizedRef.current || activeNativeSessionIdRef.current) return;
         if (present(true) && activeFallbackOverlayIdRef.current) {
           leaveMinimized();
@@ -643,7 +646,9 @@ export function useComposerHoldToTalk({
     };
 
     const initialUpdate = latestOverlayRef.current;
-    if (!present(false)) {
+    if (inline) {
+      enter();
+    } else if (!present(false)) {
       cleanupTap();
       endHold();
       return false;
@@ -664,7 +669,7 @@ export function useComposerHoldToTalk({
     return true;
   }, [clearNotice, clearTapOverlaySubscription, endHold, enterMinimized, finishHybridDriverRun,
     latestOverlayRef, leaveMinimized, minimizedRef, released, resetMinimized, startHybridDriverRun,
-    tapEnabled, updateMinimized]);
+    tapEnabled, tapStartsMinimized, updateMinimized]);
 
   const cancelActiveRun = useCallback((reason: 'unmount' | 'unavailable') => {
     if (activeRunKindRef.current !== null) {

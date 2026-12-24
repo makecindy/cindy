@@ -52,6 +52,7 @@ export interface HoldToTalkHybridDriver {
 export interface ComposerHoldToTalkOptions {
   enabled: boolean;
   tapEnabled?: boolean;
+  tapStartsMinimized?: boolean;
   inputFocused?: boolean;
   onAction(action: Exclude<HoldToTalkAction, { type: 'notice' } | { type: 'none' }>): void;
   onHoldStart?(input?: { tapMode: boolean }): void;

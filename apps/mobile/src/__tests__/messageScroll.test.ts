@@ -129,6 +129,44 @@ describe('messageScroll', () => {
     })).toBe(0);
   });
 
+  it('keeps the history reading offset stable and clears the last line when an inline transcript grows the composer', () => {
+    const viewportHeight = 800;
+    const bodyHeight = 2400;
+    const lineHeight = 22;
+    const singleLineComposerHeight = 120;
+    const multilineComposerHeight = singleLineComposerHeight + lineHeight * 4;
+    const historyOffsetY = 900;
+
+    for (const composerHeight of [singleLineComposerHeight, multilineComposerHeight]) {
+      const inset = resolveSessionContentBottomInset({
+        bottomOverlayHeight: composerHeight,
+        companionInlineInteraction: false,
+        inlineFeedbackInteraction: false,
+        shareSelectionActive: false,
+        composerSlot: 'editable',
+        nativeComposerFrameAvailable: true,
+        inlineGap: 12,
+      });
+      const padding = mobileMessageListBottomPadding(composerHeight, inset);
+      expect(padding).toBe(composerHeight);
+      const contentHeight = bodyHeight + padding;
+      expect(mobileMessageListEndOffset({
+        contentHeight, viewportHeight, offsetY: historyOffsetY,
+      })).toBe(contentHeight - viewportHeight);
+      const lastLineBottomAtEnd = contentHeight - padding
+        - mobileMessageListEndOffset({ contentHeight, viewportHeight, offsetY: 0 });
+      expect(lastLineBottomAtEnd).toBe(viewportHeight - composerHeight);
+      expect(isNearMobileMessageListBottom(
+        { contentHeight, viewportHeight, offsetY: historyOffsetY }, composerHeight,
+      )).toBe(false);
+    }
+
+    const grownContentHeight = bodyHeight + multilineComposerHeight;
+    expect(grownContentHeight - (bodyHeight + singleLineComposerHeight))
+      .toBe(multilineComposerHeight - singleLineComposerHeight);
+    expect(historyOffsetY).toBe(900);
+  });
+
   it('reserves composer height plus inline gap whenever a companion inline card coexists with a visible composer', async () => {
     const { pendingInteractionsBlockRemoteComposer } = await import('@/session/interactionModel');
     const { buildSessionOperationLayout } = await import('@/session/sessionOperationLayout');

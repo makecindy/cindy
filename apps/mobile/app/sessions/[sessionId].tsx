@@ -16633,6 +16633,7 @@ function SessionComposerInput({
       sending,
     }),
     tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending,
+    tapStartsMinimized: true,
     inputFocused: composerFocused,
     onHoldStart: () => {
       composerPillOpen.finishOpening();

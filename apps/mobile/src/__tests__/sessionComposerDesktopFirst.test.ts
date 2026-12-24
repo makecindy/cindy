@@ -98,6 +98,10 @@ describe('mobile session composer desktop-first surface', () => {
     }
     const resizeRow = readTextLf(resolve(process.cwd(), 'src/session/ResizableComposerInputRow.tsx'), 'utf8');
     expect(resizeRow).toContain('resizeHandle={props.cardActive && !recording ?');
+    expect(readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'))
+      .toContain('tapStartsMinimized: true');
+    expect(readTextLf(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8'))
+      .not.toContain('tapStartsMinimized');
   });
 
   it('uses icon controls for attachment quick actions near the composer', () => {
