@@ -6,7 +6,7 @@ import type { ViewInstance } from 'react-native';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps } from 'react';
 import { AccessibilityInfo, BackHandler, findNodeHandle, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
-  cancelAnimation, Easing, runOnJS, runOnUI, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue,
+  cancelAnimation, Easing, runOnJS, runOnUI, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -330,16 +330,27 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
     if (holdsOpening && attempt === openingAttemptRef.current) setOpeningSettled(true);
   });
   const openIntent = useSharedValue(open);
+  const gestureOpening = useSharedValue(0);
+  useAnimatedReaction(
+    () => !tracking.value && !settling.value,
+    (idle, wasIdle) => {
+      if (!idle || wasIdle || gestureOpening.value === 0) return;
+      const attempt = gestureOpening.value;
+      gestureOpening.value = 0;
+      runOnJS(settleOpening)(attempt);
+    },
+  );
   useLayoutEffect(() => {
     openIntent.value = open;
     if (!open || awaitsFloatingModal) return;
     const attempt = ++openingAttemptRef.current;
+    if (holdsOpening) setOpeningSettled(false);
     runOnUI((animate: boolean) => {
       'worklet';
       if (!openIntent.value) return;
       closeVelocity.value = null;
       if (tracking.value || settling.value) {
-        runOnJS(settleOpening)(attempt);
+        gestureOpening.value = attempt;
         return;
       }
       const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
@@ -361,7 +372,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
       openingAttemptRef.current += 1;
       clearTimeout(watchdog);
     };
-  }, [awaitsFloatingModal, closeVelocity, dragX, holdsOpening, open, openIntent, panelWidth, persistent, progress, reduceMotion, settleOpening, settling, tracking]);
+  }, [awaitsFloatingModal, closeVelocity, dragX, gestureOpening, holdsOpening, open, openIntent, panelWidth, persistent, progress, reduceMotion, settleOpening, settling, tracking]);
 
   useEffect(() => {
     if (open || !mountedRef.current) return;

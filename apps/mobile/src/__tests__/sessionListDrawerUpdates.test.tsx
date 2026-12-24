@@ -40,7 +40,7 @@ import { useHomePopupState } from '@/session/homePopupState';
 import { collectGarbage, treesThatReplaceAClosedPage } from './fixtures/collectGarbage';
 const native = vi.hoisted(() => ({ popup: null as null | readonly [string | null, (value: string | null) => void], uiQueue: null as null | (() => void)[], segments: ['sessions', '[sessionId]'], platform: 'ios', isPad: false, presentationEnabled: false, window: { width: 669, height: 951 }, home: null as MobileHomeProps | null, widths: [] as number[], mounts: 0, unmounts: 0, instances: 0, modalMounts: 0, modalUnmounts: 0, modalVisible: null as boolean | null, modalOnShow: null as (() => void) | null, modalOnDismiss: null as (() => void) | null, residentAvailable: true, sharedAvailable: true, handoffAvailable: false, dock: null as (() => void) | null, activeEffects: 0, reduceMotion: true,
   attachedGestures: new Set<unknown>(), routeFocused: true, routeListeners: {} as Record<string, Set<() => void>>,
-  timings: [] as { to: number; config: { duration: number }; done?: (finished: boolean) => void }[], values: [] as { value: any }[], divider: null as any, pans: {} as Record<string, Record<string, (...args: any[]) => void>>, gesture: {} as Record<string, (event?: any) => void>, cancel: vi.fn(), keptByNative: [] as unknown[] }));
+  timings: [] as { to: number; config: { duration: number }; done?: (finished: boolean) => void }[], values: [] as { value: any }[], divider: null as any, pans: {} as Record<string, Record<string, (...args: any[]) => void>>, gesture: {} as Record<string, (event?: any) => void>, cancel: vi.fn(), keptByNative: [] as unknown[], reactions: [] as WeakRef<{ prepare: () => unknown; react: (value: unknown, previous: unknown) => void; previous: unknown }>[] }));
 vi.mock('@/session/HomeSurface', async () => {
   const { useCallback, useContext, useEffect, useState, useSyncExternalStore } = await import('react');
   const { NavigationContext } = await import('expo-router/react-navigation');
@@ -180,7 +180,11 @@ vi.mock("react-native-reanimated", async () => {
     },
     useDerivedValue: (read: () => unknown) => ({ get value() { return read(); } }),
     useAnimatedStyle: () => ({}),
-    useAnimatedReaction: () => undefined,
+    useAnimatedReaction: (prepare: () => unknown, react: (value: unknown, previous: unknown) => void) => {
+      const entry = useRef({ prepare, react, previous: null as unknown }).current;
+      entry.prepare = prepare; entry.react = react;
+      if (!native.reactions.some(ref => ref.deref() === entry)) native.reactions.push(new WeakRef(entry));
+    },
     Easing: { bezier: () => undefined },
     cancelAnimation: native.cancel,
     runOnJS: (fn: unknown) => { native.keptByNative.push(fn); return fn; },
@@ -262,7 +266,7 @@ describe('shared Home drawer host', () => {
     native.platform = 'ios'; native.isPad = false; native.presentationEnabled = false; native.window = { width: 669, height: 951 };
     native.home = null; native.widths = []; native.mounts = 0; native.unmounts = 0; native.instances = 0; native.modalMounts = 0; native.modalUnmounts = 0; native.modalVisible = null; native.modalOnShow = null; native.modalOnDismiss = null; native.residentAvailable = true; native.sharedAvailable = true; native.handoffAvailable = false; native.dock = null; native.activeEffects = 0;
     native.attachedGestures = new Set(); native.routeFocused = true; native.routeListeners = {};
-    native.uiQueue = null; native.values = []; native.gesture = {}; native.divider = null; native.pans = {};
+    native.uiQueue = null; native.reactions = []; native.values = []; native.gesture = {}; native.divider = null; native.pans = {};
     native.reduceMotion = true; native.timings = [];
     vi.clearAllMocks();
     vi.useFakeTimers();
@@ -932,6 +936,42 @@ describe('shared Home drawer host', () => {
       await act(async () => native.modalOnShow?.());
       expect(openings()).toHaveLength(2);
       await act(async () => earlier.done!(true));
+      expect(native.activeEffects).toBe(0);
+      await act(async () => openings()[1]!.done!(true));
+      expect(native.activeEffects).toBe(1);
+    });
+    const runReactions = () => native.reactions.forEach(ref => {
+      const entry = ref.deref();
+      if (!entry) return;
+      const value = entry.prepare();
+      entry.react(value, entry.previous);
+      entry.previous = value;
+    });
+    it('keeps list work paused until a drag or fling that opened the drawer ends', async () => {
+      runReactions();
+      motion.tracking.value = true;
+      await render(true);
+      await act(async () => native.modalOnShow?.());
+      runReactions();
+      expect(openings()).toHaveLength(0);
+      expect(native.activeEffects).toBe(0);
+      motion.tracking.value = false;
+      motion.settling.value = true;
+      runReactions();
+      await act(async () => vi.advanceTimersByTime(0));
+      expect(native.activeEffects).toBe(0);
+      motion.settling.value = false;
+      await act(async () => runReactions());
+      expect(native.activeEffects).toBe(1);
+    });
+    it('pauses list work again when the drawer reopens during its close animation', async () => {
+      await render(true);
+      await act(async () => native.modalOnShow?.());
+      await act(async () => openings()[0]!.done!(true));
+      expect(native.activeEffects).toBe(1);
+      await render(false);
+      await render(true);
+      expect(openings()).toHaveLength(2);
       expect(native.activeEffects).toBe(0);
       await act(async () => openings()[1]!.done!(true));
       expect(native.activeEffects).toBe(1);
