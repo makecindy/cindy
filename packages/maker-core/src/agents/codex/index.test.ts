@@ -29692,6 +29692,7 @@ describe('CodexAgent turn lifecycle', () => {
         data: {
           message: expect.stringContaining(status === 407 ? 'https://example.invalid/apply' : '[MODEL_SELECTION_UNAVAILABLE]'),
           reason: status === 407 ? 'account_access_denied' : 'model_unavailable', isTerminal: true, willRetry: false,
+          ...(status === 403 ? { errorStatus: 403 } : {}),
         },
       });
       expect(await nextEvent(iterator)).toMatchObject({ type: 'status', data: { isRunning: false } });
