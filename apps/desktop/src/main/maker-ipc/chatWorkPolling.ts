@@ -39,8 +39,30 @@ export function createWorkRequestGate(errorInfo: (error: unknown) => WorkError) 
   };
 }
 
-type State = { revision: number; direct: boolean; available: boolean; wakeAt: number; next: number; misses: number;
+type State = { revision: number; direct: boolean; available: boolean; wakeAt: number; next: number; misses: number; recheckAt?: number;
   actionAfter: number; actionFailures: number; probeAfter: number; probeFailures: number; probedAt: number };
+
+type WorkChange = { type?: string; data?: { botId?: string; status?: string; message?: {
+  authorId?: string; author?: { kind?: string }; origin?: string; deleted?: boolean;
+  maskAttribution?: unknown; actingFor?: unknown; mentionAudience?: string; mentions?: string[];
+} } };
+
+function teammateMentionTargets(changes: readonly unknown[], assistantId: string | null) {
+  const targets = new Set<string>();
+  for (const change of changes as readonly WorkChange[]) {
+    if (change?.type !== 'message.created') continue;
+    const message = change.data?.message;
+    if (message?.origin !== 'bot' || message.author?.kind !== 'bot' || !message.authorId || message.deleted
+      || message.maskAttribution || message.actingFor || message.mentionAudience || !Array.isArray(message.mentions)) continue;
+    for (const id of message.mentions) if (id !== message.authorId && id !== assistantId) targets.add(id);
+  }
+  if (!targets.size) return targets;
+  for (const change of changes as readonly WorkChange[]) {
+    if (change?.type === 'execution.changed' && change.data?.status === 'queued' && change.data.botId)
+      targets.delete(change.data.botId);
+  }
+  return targets;
+}
 
 export function createChatWorkPolling<E>(deps: {
   current(): boolean;
@@ -118,7 +140,13 @@ export function createChatWorkPolling<E>(deps: {
   function probe(ids: string[]) {
     probes++;
     const attempt = transport;
-    const revisions = new Map(ids.map(id => { probing.add(id); state(id).probedAt = Date.now(); return [id, state(id).revision]; }));
+    const revisions = new Map(ids.map(id => {
+      probing.add(id);
+      const value = state(id);
+      value.probedAt = Date.now();
+      value.recheckAt = undefined;
+      return [id, value.revision] as const;
+    }));
     void (async () => {
       deps.gate.check();
       const items = await deps.probe(ids);
@@ -184,7 +212,8 @@ export function createChatWorkPolling<E>(deps: {
       if (value.direct && Date.now() < Math.max(value.wakeAt, value.actionAfter)) {
         nextWake = Math.min(nextWake, Math.max(value.wakeAt, value.actionAfter)); continue;
       }
-      if (Date.now() < value.actionAfter || (!value.direct && Date.now() < value.next)) continue;
+      const next = value.recheckAt !== undefined && !actor.busy && deps.canProbe() ? Math.min(value.next, value.recheckAt) : value.next;
+      if (Date.now() < value.actionAfter || (!value.direct && Date.now() < next)) continue;
       if (actor.busy || value.direct || value.available || !deps.canProbe()) act(actor);
       else if (!probing.has(actor.id) && Date.now() >= value.probeAfter) {
         if (Date.now() < transport.retryAt) nextWake = Math.min(nextWake, transport.retryAt);
@@ -197,10 +226,23 @@ export function createChatWorkPolling<E>(deps: {
   }
   return {
     tick: () => pump(),
+    recheckTeammateMentions(changes: readonly unknown[], assistantId: string | null, noteBusyRoom: (id: string) => void) {
+      if (!current()) return;
+      const targets = teammateMentionTargets(changes, assistantId);
+      if (!targets.size) return;
+      for (const actor of deps.actors()) {
+        if (!targets.has(actor.id)) continue;
+        if (actor.busy) noteBusyRoom(actor.id);
+        else if (deps.canProbe()) {
+          const value = state(actor.id);
+          if (!value.direct) value.recheckAt ??= Date.now() + 2_000;
+        }
+      }
+    },
     wake(ids?: string[]) {
       for (const id of ids ?? deps.actors().map(actor => actor.id)) {
         const value = state(id);
-        value.revision++; value.next = 0;
+        value.revision++; value.next = 0; value.recheckAt = undefined;
         if (!value.direct) value.wakeAt = Date.now() + 250;
         value.direct = true;
       }
@@ -209,7 +251,7 @@ export function createChatWorkPolling<E>(deps: {
     reset(connectionChanged = false) {
       if (connectionChanged) transport = { failures: 0, retryAt: 0 };
       for (const value of states.values()) {
-        value.revision++; value.misses = 0; value.available = false;
+        value.revision++; value.misses = 0; value.available = false; value.recheckAt = undefined;
         value.next = deps.canProbe() ? 0 : Date.now() + 250;
       }
       if (deps.canProbe()) schedule();

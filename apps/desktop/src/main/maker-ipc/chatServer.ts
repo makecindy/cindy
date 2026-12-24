@@ -1818,6 +1818,9 @@ function createChatServer(
               const targets = changes.filter(queuedForThisDevice).map(change => (change as { data?: { botId?: string } }).data?.botId);
               triggerClaim(targets.every((value): value is string => typeof value === 'string') ? targets : undefined);
             }
+            if (createdMessages.length && rooms.has(roomId) && !isKnownInactiveRoom(roomId)) {
+              workPolling.recheckTeammateMentions(changes, assistantActorId, actorId => executionCore.noteRoomWork(actorId, roomId));
+            }
           }
           else {
             const readChanges = new Map<string, unknown[]>();
