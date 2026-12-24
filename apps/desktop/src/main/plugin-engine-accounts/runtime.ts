@@ -1217,8 +1217,8 @@ function unpinnedSelectionError(candidates: SelectionMember[], now: number, repl
   }
   const reasons = [...new Set(candidates.flatMap(member => member.rejections))];
   if (replacingDisabledAccount) reasons.unshift('bound-disabled');
-  // A quota-only reason would cool the computer even when the pool contains other models.
-  if (!reasons.length || (hasModelMismatch && reasons.length === 1 && reasons[0] === 'quota')) {
+  const quotaOnlyWithModelMismatch = hasModelMismatch && reasons.length === 1 && reasons[0] === 'quota';
+  if (!reasons.length || quotaOnlyWithModelMismatch) {
     return new Error('No subscription account is available');
   }
   const times = candidates.filter(member => member.rejections.includes('quota') || member.rejections.includes('cooling'))
