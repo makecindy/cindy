@@ -328,6 +328,22 @@ describe('Claude Code translator unparsed tool input handling', () => {
     );
   });
 
+  it('keeps successful log reads after an interrupted call with the same ID', async () => {
+    const ctx = createCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    for (const input of [UNPARSED_INPUT, { file_path: 'log' }]) {
+      translateSdkMessage({
+        type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a', name: 'Read', input }] },
+      }, queue, ctx);
+      translateSdkMessage({
+        type: 'user', message: { content: [
+          { type: 'tool_result', tool_use_id: 'a', is_error: input === UNPARSED_INPUT, content: PARSE_FAILURE_RESULT },
+        ] },
+      }, queue, ctx);
+    }
+    expect((await drain(queue)).filter((event) => event.type === 'tool_result_full')).toHaveLength(1);
+  });
+
   it('classifies an error result after an unparsed block as a recoverable stream interruption', async () => {
     const ctx = createCtx();
     const queue = createAsyncQueue<AgentEvent>();

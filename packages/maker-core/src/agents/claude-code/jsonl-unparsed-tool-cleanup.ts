@@ -105,7 +105,7 @@ function isUnparsedToolUseBlock(block: unknown): boolean {
 
 function isUnparsedValidationResultBlock(block: unknown, unparsedIds: ReadonlySet<string>): boolean {
   if (!isToolResultBlock(block) || !unparsedIds.has(block.tool_use_id)) return false;
-  return UNPARSED_VALIDATION_RE.test(toolResultBlockText(block));
+  return block.is_error === true && UNPARSED_VALIDATION_RE.test(toolResultBlockText(block));
 }
 
 function collectUnparsedCalls(

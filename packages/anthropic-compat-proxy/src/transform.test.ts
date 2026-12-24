@@ -2463,6 +2463,19 @@ describe('stripUnparsedToolInputFromBody', () => {
   const schemaFailure = '<tool_use_error>InputValidationError: Bash failed due to the following issue:\n'
     + 'The parameter `command` type is expected as `string` but provided as `number`</tool_use_error>';
 
+  it('keeps earlier and later results when a tool ID is reused', () => {
+    const read = { role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: 'Read', input: { file_path: 'log' } }] };
+    const result = (is_error: boolean) => ({
+      role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', is_error, content: parseFailure }],
+    });
+    const broken = { role: 'assistant', content: [
+      { type: 'tool_use', id: 'a', name: 'Bash', input: { __unparsedToolInput: { raw: '{', len: 1 } } },
+    ] };
+    const messages = [read, result(false), broken, result(true), read, result(true)];
+    const cleaned = stripUnparsedToolInputFromBody(buf({ messages }));
+    expect(JSON.parse(cleaned!.toString()).messages).toEqual([read, result(false), read, result(true)]);
+  });
+
   it('removes the unparsed tool_use and its paired parse-failure result while keeping valid calls and schema errors', () => {
     const body = buf({
       model: 'claude-test',

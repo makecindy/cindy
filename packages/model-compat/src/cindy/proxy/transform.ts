@@ -725,14 +725,6 @@ function stripUnparsedToolInputFromParsed(body: Record<string, unknown>): Record
   const messages = body.messages;
   if (!Array.isArray(messages)) return null;
   const unparsedIds = new Set<string>();
-  for (const msg of messages) {
-    if (!isPlainObject(msg) || msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
-    for (const block of msg.content) {
-      if (isUnparsedToolUseBlock(block)) unparsedIds.add(block.id);
-    }
-  }
-  if (unparsedIds.size === 0) return null;
-
   let changed = false;
   const keptMessages: unknown[] = [];
   for (const msg of messages) {
@@ -742,13 +734,19 @@ function stripUnparsedToolInputFromParsed(body: Record<string, unknown>): Record
     }
     let keptContent: unknown[];
     if (msg.role === 'assistant') {
-      keptContent = msg.content.filter((block) => !isUnparsedToolUseBlock(block));
+      keptContent = msg.content.filter((block) => {
+        if (isUnparsedToolUseBlock(block)) {
+          unparsedIds.add(block.id);
+          return false;
+        }
+        if (isToolUseBlock(block)) unparsedIds.delete(block.id);
+        return true;
+      });
     } else if (msg.role === 'user') {
-      keptContent = msg.content.filter((block) => !(
-        isToolResultBlock(block) &&
-        unparsedIds.has(block.tool_use_id) &&
-        UNPARSED_TOOL_INPUT_VALIDATION_RE.test(toolResultBlockText(block))
-      ));
+      keptContent = msg.content.filter((block) => {
+        if (!isToolResultBlock(block) || !unparsedIds.delete(block.tool_use_id)) return true;
+        return block.is_error !== true || !UNPARSED_TOOL_INPUT_VALIDATION_RE.test(toolResultBlockText(block));
+      });
     } else {
       keptMessages.push(msg);
       continue;

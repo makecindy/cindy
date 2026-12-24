@@ -1542,8 +1542,8 @@ function unparsedToolInputRawLength(input: unknown): number | undefined {
 function isUnparsedToolInputValidationBlock(blockRaw: unknown, ctx: TranslateContext): boolean {
   const pair = readToolResultFullText(blockRaw);
   if (!pair) return false;
-  if (!ctx.turn.unparsedToolUseIds?.has(pair.toolUseId)) return false;
-  return UNPARSED_TOOL_INPUT_VALIDATION_RE.test(pair.fullText);
+  if (!ctx.turn.unparsedToolUseIds?.delete(pair.toolUseId)) return false;
+  return pair.isError && UNPARSED_TOOL_INPUT_VALIDATION_RE.test(pair.fullText);
 }
 
 export function assistantBlockHasSubstance(block: Record<string, unknown>): boolean {
@@ -1893,6 +1893,7 @@ function handleAssistant(
       ctx.turn.toolUses += 1;
       const toolUseId = rememberClaudeToolUseId(ctx, block.id, block.name);
       if (toolUseId) {
+        ctx.turn.unparsedToolUseIds?.delete(toolUseId);
         const streamingStart = ctx.rt.pendingStreamingToolStarts.get(toolUseId);
         if (streamingStart) {
           ctx.rt.pendingStreamingToolStarts.delete(toolUseId);

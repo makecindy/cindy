@@ -95,6 +95,19 @@ function contentOf(item: Record<string, unknown>): Array<Record<string, unknown>
 }
 
 describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
+  it('keeps a successful log read after a broken call with the same ID', () => {
+    const success = { ...parseFailureResult('a'), is_error: false };
+    const text = [
+      assistantLine('broken', [unparsedToolUse('a')]),
+      userLine('error', [parseFailureResult('a')]),
+      assistantLine('read', [validToolUse('a', 'Read', { file_path: 'log' })]),
+      userLine('result', [success]),
+    ].join('\n');
+    const kept = parseLines(cleanupClaudeJsonlUnparsedToolBlocksText(text).text);
+    expect(kept.map((line) => line.uuid)).toEqual(['read', 'result']);
+    expect(contentOf(kept[1]!)).toEqual([success]);
+  });
+
   it('removes the unparsed tool_use and its paired parse-failure result, relinks parentUuid, and stays idempotent', () => {
     const text = [
       userLine('u0', [{ type: 'text', text: 'run it' }]),
