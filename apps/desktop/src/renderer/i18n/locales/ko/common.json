@@ -11979,6 +11979,12 @@
       "subtitle": "직접 만든 원격 MCP 서버를 연결합니다. HTTP / Streamable HTTP 서버는 Claude와 Codex 모두에서 사용 가능하며, SSE는 Claude 전용입니다.",
       "cancel": "취소",
       "save": "저장",
+      "initialize": {
+        "oauth": "Bearer 인증이 필요합니다. OAuth 토큰을 확인하세요.",
+        "unauthorized": "인증에 실패했습니다. 자격 증명을 확인하세요.",
+        "server": "서버 오류입니다. 나중에 다시 시도하세요.",
+        "network": "연결에 실패했습니다. 네트워크와 URL을 확인하세요."
+      },
       "editAria": "편집",
       "deleteAria": "삭제",
       "addCustom": {
@@ -19913,6 +19919,7 @@
       "enablePlugin": "플러그인 켜기",
       "dismissTitle": "이전 실패 알림 닫기"
     },
+    "worktreeCheckoutPending": "체크아웃 대기 중입니다. 예약된 브랜치 {{branch}}는 작업 공간을 체크아웃할 때 생성됩니다. 그 전에는 플러그인 호출과 외부 접근이 제한됩니다. 이 상태에서 도구가 보이지 않아도 플러그인 설치, 권한 또는 게이트웨이 상태를 판단할 수 없습니다.",
     "worktreeRestoreBanner": {
       "text": "이 작업의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
       "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",
@@ -25311,6 +25318,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "역할 및 식별자",
         "customRole": "사용자 지정",
         "roleName": "사용자 지정 역할 이름",
         "customRoleRequired": "사용자 지정 역할 이름을 입력하세요",

@@ -12151,6 +12151,12 @@
       "subtitle": "Conecta tus propios servidores MCP remotos. Los servidores HTTP/Streamable HTTP funcionan con Claude y Codex; SSE solo funciona con Claude.",
       "cancel": "Cancelar",
       "save": "Guardar",
+      "initialize": {
+        "oauth": "Se requiere autorización Bearer. Revisa el token OAuth.",
+        "unauthorized": "Acceso denegado. Revisa las credenciales.",
+        "server": "Error del servidor. Inténtalo más tarde.",
+        "network": "Error de conexión. Revisa la red y la URL."
+      },
       "editAria": "Editar",
       "deleteAria": "Eliminar",
       "addCustom": {
@@ -20189,6 +20195,7 @@
       "enablePlugin": "Activar complemento",
       "dismissTitle": "Cerrar aviso de error anterior"
     },
+    "worktreeCheckoutPending": "Extracción pendiente. La rama reservada {{branch}} se creará al extraer el espacio de trabajo de la tarea. Hasta entonces, las llamadas a complementos y el acceso externo son limitados. La ausencia de una herramienta en este estado no permite diagnosticar la instalación, la autorización ni el estado de la puerta de enlace.",
     "worktreeRestoreBanner": {
       "text": "Se eliminó el worktree «{{name}}» de esta tarea (falta el directorio).",
       "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",
@@ -25744,6 +25751,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "Rol y etiqueta",
         "customRole": "Personalizado",
         "roleName": "Nombre del rol personalizado",
         "customRoleRequired": "Introduce un nombre de rol personalizado",

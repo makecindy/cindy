@@ -12151,6 +12151,12 @@
       "subtitle": "Conecte seus próprios servidores MCP remotos. Servidores HTTP/Streamable HTTP funcionam com Claude e Codex; SSE funciona apenas com Claude.",
       "cancel": "Cancelar",
       "save": "Salvar",
+      "initialize": {
+        "oauth": "Autorização Bearer necessária. Verifique o token OAuth.",
+        "unauthorized": "Acesso negado. Verifique as credenciais.",
+        "server": "Erro do servidor. Tente novamente mais tarde.",
+        "network": "Falha na conexão. Verifique a rede e a URL."
+      },
       "editAria": "Editar",
       "deleteAria": "Excluir",
       "addCustom": {
@@ -20189,6 +20195,7 @@
       "enablePlugin": "Ativar plugin",
       "dismissTitle": "Fechar aviso de falha anterior"
     },
+    "worktreeCheckoutPending": "Checkout pendente. O branch reservado {{branch}} será criado ao fazer checkout do espaço de trabalho da tarefa. Até lá, as chamadas de plugins e o acesso externo são limitados. A ausência de uma ferramenta nesse estado não permite diagnosticar a instalação do plugin, a autorização ou o estado do gateway.",
     "worktreeRestoreBanner": {
       "text": "O worktree “{{name}}” desta tarefa foi removido (diretório ausente).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
@@ -25744,6 +25751,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "Função e rótulo",
         "customRole": "Personalizado",
         "roleName": "Nome da função personalizada",
         "customRoleRequired": "Digite um nome de função personalizado",
