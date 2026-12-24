@@ -135,6 +135,17 @@ class UsageWidgetAllSubscriptionsTest {
     val both = grouped.arranged(listOf(claudeKey), listOf(codexKey), allSubscriptions = true)!!
     assertEquals(listOf("c1", "c3", "c5"), shown(both.first))
     assertEquals(3, both.second)
+
+    val aggregateKey = AccountKey(routed.snapshotOrNull!!.groupedSources()!![0]).encoded
+    val hiddenAll = routed.arranged(emptyList(), listOf(aggregateKey), allSubscriptions = true)!!
+    assertTrue(shown(hiddenAll.first).isEmpty())
+    assertTrue(values(hiddenAll.first).isEmpty())
+    assertEquals(0, hiddenAll.second)
+    val hiddenAllPinned = routed.arranged(listOf(key(3)), listOf(aggregateKey), allSubscriptions = true)!!
+    assertTrue(shown(hiddenAllPinned.first).isEmpty())
+    assertEquals(0, hiddenAllPinned.second)
+    val hiddenEach = routed.arranged(emptyList(), (0..4).map(::key), allSubscriptions = true)!!
+    assertTrue(shown(hiddenEach.first).isEmpty())
   }
 
   @Test

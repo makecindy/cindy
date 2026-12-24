@@ -234,7 +234,6 @@ sealed class WidgetState {
         AccountKey.leaves(encoded, tree, accounts) + AccountKey.leaves(encoded, flat, accounts)
       }.toSet()
       val shown = flat.filter { it.id !in hiddenLeaves && (it.sourceId ?: it.id) !in hiddenLeaves }
-        .ifEmpty { flat }
       val pinnedKeys = pinned.flatMap { AccountKey.matchingLeaves(it, flat, tree, accounts) }.map { it.id }.distinct()
       val first = pinnedKeys.mapNotNull { id -> shown.firstOrNull { it.id == id } }
       val firstIds = first.map { it.id }.toSet()

@@ -75,6 +75,18 @@ for page in 0..<3 {
   check(!shown.rows.contains(where: { $0.id == "c2" || $0.value == "22" }), "paging never reveals the hidden account")
 }
 
+let aggregateKey = AccountKey(source: routed.snapshot!.groupedSources![0]).encoded
+let hiddenAll = all(routed, hidden: [aggregateKey])
+check(ids(hiddenAll.state).isEmpty && values(hiddenAll.state).isEmpty,
+      "hiding the combined routing row hides every subscription in all mode, got \(ids(hiddenAll.state))")
+check(hiddenAll.pinnedCount == 0, "hiding every subscription leaves no pinned count")
+let hiddenAllPinned = all(routed, pinned: [key(3)], hidden: [aggregateKey])
+check(ids(hiddenAllPinned.state).isEmpty && hiddenAllPinned.pinnedCount == 0,
+      "a pinned account stays hidden when hiding covers every subscription, got \(ids(hiddenAllPinned.state))")
+let hiddenEach = all(routed, hidden: (0..<5).map { key($0) })
+check(ids(hiddenEach.state).isEmpty,
+      "hiding each subscription keeps them all hidden, got \(ids(hiddenEach.state))")
+
 let pinnedAccount = all(routed, pinned: [key(3)])
 check(ids(pinnedAccount.state) == ["c4", "c1", "c2", "c3", "c5"], "a pinned account comes first in all mode, got \(ids(pinnedAccount.state))")
 check(pinnedAccount.pinnedCount == 1, "a pinned account counts once")

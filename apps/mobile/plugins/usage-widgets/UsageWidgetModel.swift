@@ -255,12 +255,8 @@ enum WidgetState: Decodable {
           }
         }
       }
-      var hiddenLeaves = Set(hiddenKeys.flatMap { leaves($0, in: tree) + leaves($0, in: flat) })
-      var shown = flat.filter { !hiddenLeaves.contains($0.id) && !hiddenLeaves.contains($0.sourceId ?? $0.id) }
-      if shown.isEmpty {
-        hiddenLeaves = []
-        shown = flat
-      }
+      let hiddenLeaves = Set(hiddenKeys.flatMap { leaves($0, in: tree) + leaves($0, in: flat) })
+      let shown = flat.filter { !hiddenLeaves.contains($0.id) && !hiddenLeaves.contains($0.sourceId ?? $0.id) }
       var pinnedIDs: [String] = []
       for key in pinnedKeys {
         let ids = Set(leaves(key, in: tree) + leaves(key, in: flat))
