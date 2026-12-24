@@ -148,7 +148,6 @@ export class HostTerminalService {
   }
 
   private async waitForPid(scope: HostTerminalScope, entry: ScopeEntry, snapshot: PtySnapshot, signal?: AbortSignal): Promise<PtySnapshot> {
-    // ConPTY publishes the PID only after its output worker connects.
     const deadline = Date.now() + 5000;
     while (snapshot.pid === 0) {
       if (snapshot.status !== 'running' || Date.now() >= deadline) throw new Error('TERMINAL_START_FAILED');
