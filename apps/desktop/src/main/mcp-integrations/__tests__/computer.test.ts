@@ -57,6 +57,8 @@ const driverResolutionEnvKeys = [
   'XDT_CUA_DRIVER_PATH',
   'LOCALAPPDATA',
   'LocalAppData',
+  'CUA_DRIVER_RS_HOME',
+  'CUA_DRIVER_RS_INSTALL_DIR',
   'HTTPS_PROXY',
   'https_proxy',
   'HTTP_PROXY',
@@ -7512,16 +7514,226 @@ describe('review follow-ups: published-version discovery and Windows idle timeou
     expect(installHardTimeoutForPlatform('darwin', true)).toBe(1_800_000);
   });
 
-  it('keeps autostart out of Windows background update install commands via explicit install roots', () => {
+  it('keeps autostart out of Windows background update install commands via explicit install roots and -NoAutoStart', () => {
     setPlatform('win32');
-    const manual = getInstallCommand(false, false);
-    const background = getInstallCommand(false, true);
-    expect(manual).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
-    expect(manual).not.toContain('CUA_DRIVER_RS_HOME');
-    expect(background).toContain("Join-Path $env:LOCALAPPDATA 'Programs\\Cua\\cua-driver\\bin'");
-    expect(background).toContain("Join-Path $env:USERPROFILE '.cua-driver'");
-    expect(background.indexOf('CUA_DRIVER_RS_INSTALL_DIR')).toBeLessThan(background.indexOf('$cuaScript'));
-    setPlatform('darwin');
-    expect(getInstallCommand(false, true)).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+    try {
+      const manual = getInstallCommand(false, false);
+      const background = getInstallCommand(false, true);
+      expect(manual).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+      expect(manual).not.toContain('CUA_DRIVER_RS_HOME');
+      expect(manual).not.toContain('-NoAutoStart');
+      expect(background).toContain("Join-Path $env:LOCALAPPDATA 'Programs\\Cua\\cua-driver\\bin'");
+      expect(background).toContain("Join-Path $env:USERPROFILE '.cua-driver'");
+      expect(background.indexOf('CUA_DRIVER_RS_INSTALL_DIR')).toBeLessThan(background.indexOf('$cuaScript'));
+      expect(background).toMatch(/& \(\[ScriptBlock\]::Create\(\$cuaScript\)\) -NoAutoStart$/);
+      setPlatform('darwin');
+      expect(getInstallCommand(false, true)).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+      expect(getInstallCommand(false, true)).not.toContain('-NoAutoStart');
+    } finally {
+      setPlatform(originalPlatform);
+    }
+  });
+
+  it('skips Windows autostart registration and re-registration during background auto-update without changing status installCommand', async () => {
+    setPlatform('win32');
+    process.env.LOCALAPPDATA = 'C:\\Users\\tester\\AppData\\Local';
+    process.env.CUA_DRIVER_RS_HOME = 'D:\\custom-cua-home';
+    delete process.env.CUA_DRIVER_RS_INSTALL_DIR;
+    resetComputerDriverUpdateStateForTests();
+    resetComputerDriverPermissionProbeCacheForTests();
+    try {
+      mockDriverSpawn({ stdout: 'cua-driver 0.73.7\n' });
+      mockProcessSnapshotSpawn([]);
+      mockProcessSnapshotSpawn([]);
+      mockDriverSpawn({ stdout: 'installed\n' });
+      mockDriverSpawn({ stdout: 'cua-driver 0.84.1\n' });
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      const fetchImpl = vi.fn()
+        .mockResolvedValueOnce({ ok: true, status: 200, text: async () => '0.84.1\n' })
+        .mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers({ 'content-length': '1234' }) });
+
+      await expect(autoUpdateComputerDriver({
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })).resolves.toMatchObject({
+        kind: 'updated',
+        record: { fromVersion: '0.73.7', version: '0.84.1' },
+      });
+
+      const installerCall = spawnMock.mock.calls.find(
+        (call) => String(call[0]).toLowerCase() === 'powershell.exe' && Array.isArray(call[1]) && call[1].includes('-ExecutionPolicy'),
+      );
+      expect(installerCall).toBeDefined();
+      const commandArg = String(installerCall?.[1]?.at(-1) ?? '');
+      expect(commandArg).toContain("if (-not $env:CUA_DRIVER_RS_INSTALL_DIR)");
+      expect(commandArg).toContain("if (-not $env:CUA_DRIVER_RS_HOME)");
+      expect(commandArg).toMatch(/& \(\[ScriptBlock\]::Create\(\$cuaScript\)\) -NoAutoStart$/);
+      expect(installerCall?.[2]?.env?.CUA_DRIVER_RS_HOME).toBe('D:\\custom-cua-home');
+
+      mockDriverSpawn({ stdout: 'cua-driver 0.84.1\n' });
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      const status = await getComputerDriverStatus();
+      expect(status.installCommand).not.toContain('-NoAutoStart');
+      expect(status.installCommand).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+    } finally {
+      setPlatform(originalPlatform);
+      for (const key of driverResolutionEnvKeys) {
+        const value = originalDriverResolutionEnv.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('keeps default autostart behavior for interactive Windows install and manual update', async () => {
+    setPlatform('win32');
+    process.env.LOCALAPPDATA = 'C:\\Users\\tester\\AppData\\Local';
+    delete process.env.CUA_DRIVER_RS_HOME;
+    delete process.env.CUA_DRIVER_RS_INSTALL_DIR;
+    resetComputerDriverUpdateStateForTests();
+    resetComputerDriverPermissionProbeCacheForTests();
+    try {
+      mockDriverSpawn({ stdout: 'installed\n' });
+      mockDriverSpawn({ stdout: 'cua-driver 0.84.1\n' });
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      await expect(installComputerDriver()).resolves.toMatchObject({ ok: true });
+
+      const installCall = spawnMock.mock.calls.find(
+        (call) => String(call[0]).toLowerCase() === 'powershell.exe' && Array.isArray(call[1]) && call[1].includes('-ExecutionPolicy'),
+      );
+      expect(String(installCall?.[1]?.at(-1) ?? '')).not.toContain('-NoAutoStart');
+      expect(String(installCall?.[1]?.at(-1) ?? '')).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+
+      spawnMock.mockReset();
+      resetComputerDriverUpdateStateForTests();
+      const fetchImpl = vi.fn(async (url: string | URL) => (
+        String(url).includes('published-version')
+          ? publishedVersionResponse('0.84.1')
+          : assetHeadResponse()
+      ));
+      mockDriverSpawn({ stdout: 'cua-driver 0.73.7\n' });
+      await checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch);
+      mockDriverSpawn({ stdout: 'installed\n' });
+      mockDriverSpawn({ stdout: 'cua-driver 0.84.1\n' });
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      await expect(updateComputerDriver(undefined, {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })).resolves.toMatchObject({ ok: true });
+
+      const updateCall = spawnMock.mock.calls.find(
+        (call) => String(call[0]).toLowerCase() === 'powershell.exe' && Array.isArray(call[1]) && call[1].includes('-ExecutionPolicy'),
+      );
+      expect(String(updateCall?.[1]?.at(-1) ?? '')).not.toContain('-NoAutoStart');
+      expect(String(updateCall?.[1]?.at(-1) ?? '')).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+    } finally {
+      setPlatform(originalPlatform);
+      for (const key of driverResolutionEnvKeys) {
+        const value = originalDriverResolutionEnv.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  function mockHeldInstallChild(pid: number) {
+    const child = new EventEmitter() as EventEmitter & {
+      pid: number;
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+      kill: ReturnType<typeof vi.fn>;
+      unref: ReturnType<typeof vi.fn>;
+    };
+    child.pid = pid;
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = vi.fn();
+    child.unref = vi.fn();
+    spawnMock.mockImplementationOnce(() => child);
+    return child;
+  }
+
+  it('aborts runaway Windows installer recursion and terminates descendants leaf-first', async () => {
+    setPlatform('win32');
+    vi.useFakeTimers();
+    try {
+      const child = mockHeldInstallChild(9000);
+      const runawayTree = Array.from({ length: 17 }, (_, index) => ({
+        pid: 9001 + index,
+        parentPid: index === 0 ? 9000 : 9000 + index,
+        name: index % 2 === 0 ? 'cua-driver.exe' : 'powershell.exe',
+        command: index % 2 === 0 ? 'cua-driver.exe autostart enable' : 'powershell.exe -Verb RunAs',
+      }));
+      runawayTree.push(
+        { pid: 9000, parentPid: 9017, name: 'powershell.exe', command: 'install.ps1' },
+        { pid: 7777, parentPid: 100, name: 'CindyDev.exe', command: 'CindyDev.exe' },
+      );
+      mockProcessSnapshotSpawn(runawayTree);
+      mockDriverSpawn({ stdout: '' });
+
+      const install = installComputerDriver();
+      const assertion = expect(install).rejects.toThrow(/spawned 17 descendant processes \(limit 16\)/);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await assertion;
+
+      const taskkillCall = spawnMock.mock.calls.find((call) => call[0] === 'taskkill');
+      expect(taskkillCall).toBeDefined();
+      const taskkillArgs = taskkillCall?.[1] as string[];
+      expect(taskkillArgs.slice(0, 2)).toEqual(['/F', '/T']);
+      expect(taskkillCall?.[2]).toMatchObject({ stdio: 'ignore', windowsHide: true });
+      const killedPids: number[] = [];
+      for (let i = 2; i < taskkillArgs.length; i += 2) {
+        expect(taskkillArgs[i]).toBe('/PID');
+        killedPids.push(Number(taskkillArgs[i + 1]));
+      }
+      expect(killedPids[0]).toBe(9017);
+      expect(killedPids.at(-1)).toBe(9000);
+      expect(killedPids).toHaveLength(18);
+      expect(killedPids).not.toContain(7777);
+      expect(child.kill).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      setPlatform(originalPlatform);
+    }
+  });
+
+  it('does not abort when descendant count stays within limit or child exits before poll resolves', async () => {
+    vi.useFakeTimers();
+    try {
+      const healthyChild = mockHeldInstallChild(5000);
+      const runHealthy = runProcessWithActivityTimeout('powershell.exe', ['-Command', 'install'], {
+        idleTimeoutMs: 180_000,
+        hardTimeoutMs: 1_800_000,
+        pollIntervalMs: 15_000,
+        sampleTree: async () => null,
+        sampleDescendantPids: async () => [5001, 5002, 5003, 5004],
+        maxDescendantProcesses: 16,
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      healthyChild.stdout.emit('data', Buffer.from('done\n'));
+      healthyChild.emit('close', 0, null);
+      await expect(runHealthy).resolves.toMatchObject({ exitCode: 0 });
+      expect(healthyChild.kill).not.toHaveBeenCalled();
+
+      const lateChild = mockHeldInstallChild(6000);
+      let resolveSample!: (pids: number[] | null) => void;
+      const samplePromise = new Promise<number[] | null>((resolve) => {
+        resolveSample = resolve;
+      });
+      const runLate = runProcessWithActivityTimeout('powershell.exe', ['-Command', 'install'], {
+        idleTimeoutMs: 180_000,
+        hardTimeoutMs: 1_800_000,
+        pollIntervalMs: 15_000,
+        sampleTree: async () => null,
+        sampleDescendantPids: () => samplePromise,
+        maxDescendantProcesses: 2,
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      lateChild.stdout.emit('data', Buffer.from('done\n'));
+      lateChild.emit('close', 0, null);
+      resolveSample([6001, 6002, 6003, 6004]);
+      await expect(runLate).resolves.toMatchObject({ exitCode: 0 });
+      expect(lateChild.kill).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
