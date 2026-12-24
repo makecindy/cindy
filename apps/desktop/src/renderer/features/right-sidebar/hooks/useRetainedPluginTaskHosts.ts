@@ -26,7 +26,6 @@ function identity(host: TabBodyHostDescriptor) {
   const state = host.tab.state as PluginTaskTabState;
   const target = state.targetSessionId ?? host.sessionId;
   const device = state.targetSessionId ? state.targetDeviceId : host.deviceLinkDeviceId;
-  // The native panel lease is shared by all tabs for the same instance and task.
   const scope = JSON.stringify([state.instanceId, target, state.resourceViewId]);
   const hostKey = JSON.stringify([host.sessionId, host.tab.id, host.remoteHostId,
     host.deviceLinkDeviceId ?? null, device, scope]);
@@ -79,7 +78,6 @@ export function useRetainedPluginTaskHosts(
     ...current, ...identity(current), expires: Infinity,
     visit: Math.max(0, ...old.map(host => host.visit)) + 1,
   } : undefined;
-  // Keep DOM order stable. Moving a webview can disconnect its guest.
   const hosts: TaskHost[] = [];
   for (const host of old) {
     if (host.hostKey === active?.hostKey) {
