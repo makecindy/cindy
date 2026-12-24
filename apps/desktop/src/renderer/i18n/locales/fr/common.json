@@ -5182,6 +5182,8 @@
           "close": "Fermer",
           "saved": "Estimation du prix API enregistrée",
           "invalid": "Saisissez des prix d'entrée et de sortie valides et non négatifs",
+          "invalidFields": "{{fields}} : saisissez un prix valide et non négatif",
+          "invalidSeparator": "{{fields}} : utilisez un point décimal pour le prix, par exemple 0.8",
           "loadFailed": "Impossible de charger l'estimation de prix. Veuillez réessayer.",
           "saveFailed": "Impossible d'enregistrer l'estimation de prix. Veuillez réessayer.",
           "timeOfUse": "Tarification horaire (heures pleines/creuses)",

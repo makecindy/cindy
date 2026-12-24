@@ -5093,6 +5093,8 @@
           "close": "Tutup",
           "saved": "Estimasi harga API tersimpan",
           "invalid": "Masukkan harga input dan output yang valid dan tidak kurang dari 0",
+          "invalidFields": "{{fields}}: masukkan harga yang valid dan tidak kurang dari 0",
+          "invalidSeparator": "{{fields}}: gunakan titik desimal untuk harga, misalnya 0.8",
           "loadFailed": "Gagal memuat estimasi harga API, coba lagi",
           "saveFailed": "Gagal menyimpan estimasi harga API, coba lagi",
           "timeOfUse": "Harga berdasarkan waktu (puncak/luar puncak)",

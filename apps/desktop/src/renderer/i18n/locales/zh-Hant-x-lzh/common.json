@@ -5046,6 +5046,8 @@
           "close": "闔",
           "saved": "API 估價已存",
           "invalid": "請輸有效且不小於 0 之輸入、輸出價",
+          "invalidFields": "{{fields}}：請填有效且不小於 0 之價",
+          "invalidSeparator": "{{fields}}：請以小數點填價，如 0.8",
           "loadFailed": "API 估價載入未成，請再試",
           "saveFailed": "API 估價存之未成，請再試",
           "timeOfUse": "分時計價（峰谷單價）",

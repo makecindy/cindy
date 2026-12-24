@@ -5046,6 +5046,8 @@
           "close": "关闭",
           "saved": "API 估价已保存",
           "invalid": "请输入有效且不小于 0 的输入、输出价格",
+          "invalidFields": "{{fields}}：请填写有效且不小于 0 的价格",
+          "invalidSeparator": "{{fields}}：请用小数点填写价格，例如 0.8",
           "loadFailed": "API 估价加载失败，请重试",
           "saveFailed": "API 估价保存失败，请重试",
           "timeOfUse": "分时计价（峰谷单价）",

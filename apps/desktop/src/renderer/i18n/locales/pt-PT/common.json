@@ -5182,6 +5182,8 @@
           "close": "Fechar",
           "saved": "Estimativa de preços da API guardada",
           "invalid": "Introduza preços de entrada e saída válidos e não negativos",
+          "invalidFields": "{{fields}}: introduza um preço válido e não negativo",
+          "invalidSeparator": "{{fields}}: utilize ponto decimal no preço, por exemplo 0.8",
           "loadFailed": "Não foi possível carregar a estimativa de preços. Tente novamente.",
           "saveFailed": "Não foi possível guardar a estimativa de preços. Tente novamente.",
           "timeOfUse": "Tarifação por horário (ponta/vazio)",
