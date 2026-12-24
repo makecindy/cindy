@@ -225,6 +225,30 @@ enum IncomingShareOpenFileTest {
       precondition(FileManager.default.fileExists(atPath: kept.path), "Rejected private file must never be deleted")
     }
 
+    let linkedSandbox = root.appendingPathComponent("linked-sandbox", isDirectory: true)
+    let linkedTmp = linkedSandbox.appendingPathComponent("tmp", isDirectory: true)
+    let linkedDocs = linkedSandbox.appendingPathComponent("Documents", isDirectory: true)
+    for dir in [linkedTmp, linkedDocs] {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    let linkedTmpInbox = linkedTmp.appendingPathComponent("app.cindy-Inbox", isDirectory: true)
+    let linkedDocsInbox = linkedDocs.appendingPathComponent("Inbox", isDirectory: true)
+    try FileManager.default.createSymbolicLink(at: linkedTmpInbox, withDestinationURL: library)
+    try FileManager.default.createSymbolicLink(at: linkedDocsInbox, withDestinationURL: library)
+    precondition(IncomingShareOpenFileIntake.trustedInboxDir(linkedTmpInbox) == nil)
+    precondition(IncomingShareOpenFileIntake.trustedInboxDir(tmpInbox) != nil)
+    for source in [secretFile, linkedTmpInbox.appendingPathComponent("secret.plist"), linkedDocsInbox.appendingPathComponent("secret.plist")] {
+      let outcome = IncomingShareOpenFileIntake.importFile(
+        from: source,
+        containerDir: appGroup,
+        privateRoots: [sandbox, linkedSandbox, appGroup],
+        allowedInboxDir: linkedDocsInbox,
+        tempInboxDir: linkedTmpInbox
+      ) { _ in fatalError("Symlinked Inbox root must not widen the allowlist") }
+      precondition(outcome == .failed("disallowed_uri"), "Must reject \(source.path) through symlinked Inbox root")
+    }
+    precondition(FileManager.default.fileExists(atPath: secretFile.path), "Symlinked Inbox root must never delete private files")
+
     let externalOriginal = external.appendingPathComponent("in-place.pdf")
     try Data("%PDF in place".utf8).write(to: externalOriginal)
     guard case .success = importFromTmp(externalOriginal, write: { _ in }) else {

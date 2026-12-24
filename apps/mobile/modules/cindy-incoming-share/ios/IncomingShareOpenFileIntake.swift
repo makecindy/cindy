@@ -49,11 +49,18 @@ enum IncomingShareOpenFileIntake {
     return temporaryDirectory.appendingPathComponent(bundleIdentifier + "-Inbox", isDirectory: true)
   }
 
+  static func trustedInboxDir(_ inbox: URL) -> URL? {
+    let parent = inbox.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+    let expected = parent.appendingPathComponent(inbox.lastPathComponent, isDirectory: true).standardizedFileURL
+    let resolved = inbox.resolvingSymlinksInPath().standardizedFileURL
+    return resolved.path == expected.path ? resolved : nil
+  }
+
   static func isInsideSystemInbox(_ url: URL, allowedInboxDir: URL?, tempInboxDir: URL?) -> Bool {
     let resolved = url.resolvingSymlinksInPath().standardizedFileURL
     return [allowedInboxDir, tempInboxDir].contains { inbox in
-      guard let inbox else { return false }
-      return isInsideDirectory(resolved, directory: inbox)
+      guard let inbox, let trusted = trustedInboxDir(inbox) else { return false }
+      return isInsideDirectory(resolved, directory: trusted)
     }
   }
 
