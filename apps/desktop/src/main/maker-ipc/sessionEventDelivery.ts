@@ -37,7 +37,7 @@ export interface DeliverSessionEventDeps {
   > & Partial<Pick<AgentInputCoordinator, 'isExecutionPaused'>>) | null;
   readonly overflowSuppressedBroadcasts: Map<
     string,
-    { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown }
+    { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown; toolResultIsError?: boolean }
   >;
   readonly broadcastToAllWindows: (channel: string, payload: unknown) => void;
   readonly handleAgentIslandEventAfterBroadcast: (
@@ -91,7 +91,7 @@ export function deliverSessionEvent(
     isGatewayProxyTokenRecovery,
   } = prepared;
   let { persistId } = stream;
-  const { resolvedContent } = stream;
+  const { resolvedContent, toolResultIsError } = stream;
   if (isGatewayProxyTokenRecovery) deps.reportAgentCindyGatewayKeyRejected?.();
   const workerTerminalCapture =
     !isContinuationBoundary && (event.type === 'done' || isTerminalTurnErrorEvent(event))
@@ -141,6 +141,7 @@ export function deliverSessionEvent(
       event: broadcastEvent,
       persistId,
       resolvedContent,
+      ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
     });
   } else {
     deps.broadcastToAllWindows(MAKER_PUSH.EVENT, {
@@ -148,6 +149,7 @@ export function deliverSessionEvent(
       event: broadcastEvent,
       persistId,
       resolvedContent,
+      ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
     });
     deps.handleAgentIslandEventAfterBroadcast(session, broadcastEvent);
   }

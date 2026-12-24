@@ -130,7 +130,7 @@ export interface FinishSessionTerminalEventDeps {
   > | null;
   readonly overflowSuppressedBroadcasts: Map<
     string,
-    { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown }
+    { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown; toolResultIsError?: boolean }
   >;
   readonly broadcastToAllWindows: (channel: string, payload: unknown) => void;
   readonly handleAgentIslandEventAfterBroadcast: (
