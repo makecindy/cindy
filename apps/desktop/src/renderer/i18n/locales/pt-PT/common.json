@@ -2229,6 +2229,8 @@
       "tasks": "Tarefas",
       "tokenUnit": "tokens",
       "noTasksToday": "Ainda sem tarefas hoje",
+      "pinPanel": "Fixar cartão",
+      "unpinPanel": "Desafixar cartão",
       "tabUnread": "Não lida",
       "tabOngoing": "Em curso",
       "tabUsage": "Utilização de hoje",
@@ -3884,7 +3886,8 @@
             "hint": "Escolha o formato de mensagem implementado pelo serviço ASR.",
             "ariaLabel": "Protocolo ASR em tempo real personalizado",
             "openai": "Transcrição OpenAI",
-            "qwen": "ASR em tempo real Qwen"
+            "qwen": "ASR em tempo real Qwen",
+            "openaiHttpBatch": "Lote HTTP compatível com OpenAI"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3895,7 +3898,8 @@
           "model": {
             "label": "Modelo ASR",
             "hint": "O modelo exato de reconhecimento de voz aceite por este serviço.",
-            "placeholder": "ID do modelo de reconhecimento de voz"
+            "placeholder": "ID do modelo de reconhecimento de voz",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "Chave de API do ASR",
@@ -3906,7 +3910,25 @@
             "savedPlaceholder": "Chave guardada — introduza um novo valor para a substituir",
             "clear": "Remover chave"
           },
-          "save": "Guardar serviço de voz"
+          "save": "Guardar serviço de voz",
+          "httpBatchNotice": "Chama um endpoint compatível com OpenAI POST /v1/audio/transcriptions ao parar a gravação. Pode indicar um URL e chave dedicados ou reutilizar um fornecedor compatível já configurado.",
+          "providerSource": {
+            "label": "Origem da ligação",
+            "hint": "Introduza um URL HTTP e chave dedicados ou reutilize um fornecedor compatível com OpenAI configurado.",
+            "ariaLabel": "Origem da ligação de ASR em lote HTTP personalizada",
+            "standalone": "URL e chave API próprios",
+            "standaloneHint": "Usa o URL e a chave API encriptada localmente abaixo",
+            "unsupported": "Este fornecedor de modelos não suporta transcrição em lote HTTP.",
+            "missingKey": "Não existe chave API guardada para este fornecedor de modelos.",
+            "unavailable": "O fornecedor selecionado não está disponível ou já não está configurado.",
+            "activeEndpoint": "A reutilizar credenciais e endereço do fornecedor selecionado: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "URL base ou URL do endpoint",
+            "hint": "Introduza um URL base https:// (http:// apenas para loopback local) ou o URL completo /v1/audio/transcriptions. /v1 não é duplicado.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Introduza um URL https:// válido (http:// apenas para loopback local) sem credenciais, #fragmento ou parâmetros de consulta não suportados."
+          }
         },
         "credential": {
           "gatewayKey": "Requer que o seu gateway de IA suporte esta rota ASR em tempo real",
@@ -3920,7 +3942,8 @@
           "elevenlabsMissing": "Não foi configurada nenhuma chave ElevenLabs (variável de ambiente); este modelo está indisponível.",
           "customAsrConfigMissing": "Preencha e guarde as definições do serviço ASR em tempo real antes de iniciar a entrada de voz.",
           "customAsrKeyMissing": "Adicione e guarde uma chave de API para o serviço ASR em tempo real personalizado.",
-          "codexRealtimeUnsupported": "A sessão do Codex não pode ser usada para reconhecimento de voz em tempo real. Escolha um serviço ASR suportado."
+          "codexRealtimeUnsupported": "A sessão do Codex não pode ser usada para reconhecimento de voz em tempo real. Escolha um serviço ASR suportado.",
+          "customAsrProviderUnavailable": "O fornecedor de modelos selecionado não está disponível ou não suporta transcrição em lote HTTP."
         },
         "manageProviders": "Abrir fornecedores de modelos",
         "reset": "Repor predefinição",
@@ -5262,6 +5285,7 @@
             "defaultBadge": "Predefinido",
             "sliderAria": "Ajustar o limiar de compactação automática",
             "restoreAria": "Restaurar a proporção de compactação automática predefinida",
+            "codexCeiling": "O Codex limita o limiar de compactação automática a {{max}}% da janela de contexto total.",
             "nativeValue": "Nativo do motor"
           },
           "antigravityHydrogenDescription": "Concebido para programação diária e execução rápida.",
@@ -5771,7 +5795,13 @@
         "manualAdd": "Adicionar um modelo manualmente",
         "manualId": "ID do modelo",
         "saveProvider": "Guardar fornecedor",
-        "removeModel": "Remover modelo"
+        "removeModel": "Remover modelo",
+        "manualContextWindow": "Limite de contexto (opcional)",
+        "manualContextWindowHint": "Introduza tokens, K ou M consoante a capacidade real do modelo. Deixe em branco se não souber.",
+        "manualContextWindowUnverified": "Janela de contexto não verificada",
+        "manualContextWindowUnverifiedHint": "A janela de contexto não está verificada. Opcional aqui — também pode defini-la depois em “Definições avançadas” do modelo.",
+        "editContextWindow": "Definir limite",
+        "manualContextWindowValue": "Limite de contexto: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Gerido pela sua organização",
@@ -7175,6 +7205,7 @@
           "noAuthDb": "Não foram encontrados dados de início de sessão do navegador para copiar. Inicie sessão primeiro no seu navegador habitual ou desative «Usar os meus inícios de sessão do navegador» e inicie sessão no navegador do Agent.",
           "copyFailed": "Não foi possível copiar os seus inícios de sessão do navegador. Feche completamente o seu navegador habitual e tente novamente ou desative «Usar os meus inícios de sessão do navegador».",
           "headlessForbidden": "Os seus inícios de sessão do navegador não podem ser usados enquanto o navegador do Agent estiver a funcionar em modo headless.",
+          "statusUnavailable": "O serviço do navegador está indisponível. Tente novamente.",
           "stopFailed": "Feche completamente o navegador do Agent e tente novamente.",
           "appBoundEncryptionUnsupported": "O Windows protege estes inícios de sessão do navegador com App-Bound Encryption, pelo que a Cindy não os pode copiar. Desative «Usar os meus inícios de sessão do navegador», abra o navegador do Agent e inicie sessão aí uma vez."
         },
@@ -9348,6 +9379,10 @@
         "searchPlaceholderChannels": "Pesquisar pelo nome do canal",
         "emptyLocal": "Ainda não há grupos registados. Mencione o bot uma vez num grupo e ele aparece aqui.",
         "emptyChannels": "Ainda não há canais abertos. Ative primeiro em Canais do servidor os canais onde o bot trabalha.",
+        "topicVideos": {
+          "label": "Receber vídeos citados em conversas",
+          "hint": "Responda a um vídeo numa conversa deste grupo e mencione o bot com @ para dar prioridade ao vídeo em anexo (até 30 MB). Um vídeo por si só não inicia uma tarefa."
+        },
         "members": {
           "label": "Os membros também podem perguntar",
           "hint": "Ativado, os outros membros que mencionarem o bot também recebem resposta, com o projeto e o modelo deste grupo. As perguntas deles correm no máximo com revisão automática, por isso as ações continuam a precisar da sua aprovação; as suas perguntas usam as permissões do grupo.",
@@ -9388,7 +9423,7 @@
       },
       "sections": {
         "defaults": "Padrões de novas tarefas",
-        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa.",
+        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa. Se mudar o modelo, as tarefas existentes também mudam a partir da mensagem seguinte.",
         "chats": "Grupos e mensagens diretas",
         "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
         "more": "Mais configurações",
@@ -9402,6 +9437,40 @@
         "emptyDescription": "Ligue um agora. Pode adicionar mais depois.",
         "addTitle": "Adicionar bot",
         "officialBadge": "Oficial"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} tarefa existente não segue este modelo",
+        "notFollowing_other": "{{count}} tarefas existentes não seguem este modelo",
+        "notFollowing_many": "{{count}} tarefas existentes não seguem este modelo",
+        "follow": "Mudar também para este modelo",
+        "followed_one": "{{count}} tarefa usará este modelo a partir da mensagem seguinte",
+        "followed_other": "{{count}} tarefas usarão este modelo a partir da mensagem seguinte",
+        "followed_many": "{{count}} tarefas usarão este modelo a partir da mensagem seguinte",
+        "followFailed": "Não foi possível mudar o modelo das tarefas existentes. Tente novamente."
+      },
+      "changeAll": {
+        "title": "Mudar todos os modelos",
+        "hint": "Passe bots, projetos e tarefas existentes para um só modelo",
+        "model": "Novo modelo",
+        "bots": "Bots",
+        "none": "Nenhum",
+        "projects": "Projetos",
+        "projectsHint": "Os projetos sem modelo próprio seguem o predefinido e também mudam",
+        "projectsValue_one": "{{count}} com modelo próprio",
+        "projectsValue_other": "{{count}} com modelo próprio",
+        "projectsValue_many": "{{count}} com modelo próprio",
+        "tasks": "Tarefas existentes",
+        "tasksHint": "Usam o novo modelo a partir da mensagem seguinte",
+        "tasksValue_one": "{{count}} tarefa",
+        "tasksValue_other": "{{count}} tarefas",
+        "tasksValue_many": "{{count}} tarefas",
+        "unchanged": "Os modelos escolhidos para um grupo ou conversa privada específica não mudam, nem as permissões.",
+        "confirm": "Mudar tudo",
+        "done_one": "Tudo mudado. {{count}} tarefa existente usará o novo modelo a partir da mensagem seguinte.",
+        "done_other": "Tudo mudado. {{count}} tarefas existentes usarão o novo modelo a partir da mensagem seguinte.",
+        "done_many": "Tudo mudado. {{count}} tarefas existentes usarão o novo modelo a partir da mensagem seguinte.",
+        "partial": "Não foi possível mudar: {{names}}. As tarefas existentes ainda não mudaram. Tente novamente.",
+        "unsupported": "{{names}} não suporta este modelo e fica como estava."
       }
     },
     "shortcuts": {
@@ -9817,6 +9886,10 @@
         "globalOccupied": "Já está a ser utilizada por outra aplicação. Escolha uma combinação diferente."
       },
       "items": {
+        "show-main-window": {
+          "label": "Mostrar janela principal",
+          "description": "Traga o {{appName}} para primeiro plano a partir de qualquer aplicação"
+        },
         "away-guard": {
           "label": "Abrir ecrã de privacidade",
           "description": "Tapa de imediato todos os ecrãs enquanto a IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac"
@@ -10349,6 +10422,7 @@
         "rerecord": "Gravar novamente"
       },
       "yielded": {
+        "savedVoice": "A entrada de voz desta conta usa esta combinação de teclas. O seu atalho voltará a funcionar quando a combinação estiver livre.",
         "shortcut": "O atalho predefinido cedeu lugar à sua definição «{{name}}». Clique para atribuir outra tecla.",
         "voice": "O atalho predefinido cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
       },
@@ -12058,6 +12132,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Guardar e iniciar sessão com OAuth",
+      "oauthSignIn": "Iniciar sessão com OAuth",
+      "oauthConnected": "OAuth ligado",
+      "oauthFailed": "Configuração guardada. Falha ao iniciar sessão com OAuth. Verifique o endereço e tente de novo.",
+      "oauthRemote": "Para OAuth, inicie sessão neste computador em Definições → Ferramentas externas.",
       "title": "Ferramentas externas",
       "subtitle": "Ligue os seus próprios servidores MCP remotos. Os servidores HTTP/Streamable HTTP funcionam com Claude e Codex; SSE apenas com Claude.",
       "cancel": "Cancelar",
@@ -14684,6 +14763,7 @@
       "working": "A atualizar…",
       "actionFailed": "A ação não foi concluída. Tente novamente dentro de momentos.",
       "deleteFailed": "O amigo não foi eliminado.",
+      "localCopyDeleted": "Apenas a cópia do amigo neste computador foi eliminada.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Pare a execução atual e prepare um novo início. O histórico de conversas, as memórias e os ficheiros são mantidos.",
       "restarting": "A reiniciar…",
@@ -15005,7 +15085,10 @@
         "allBotsHint": "Apenas amigos",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Abrir conversa direta",
-        "copyName": "Copiar nome"
+        "copyName": "Copiar nome",
+        "myBuddyTag": "O meu amigo",
+        "inThreadHint": "Este tópico",
+        "recentHint": "Recente"
       },
       "composer": {
         "label": "Mensagem da conversa de grupo",
@@ -15559,10 +15642,9 @@
           "noTeammates": "Ainda não tem nenhum amigo",
           "createTeammate": "Criar amigo",
           "back": "Voltar às definições do grupo",
-          "about": "Sobre",
+          "about": "Informações do grupo",
           "edit": "Editar",
-          "add": "Adicionar",
-          "aboutEmpty": "Adicione um tema e uma descrição para que os novos membros saibam para que serve este grupo.",
+          "aboutEmpty": "Pode editar o nome, o tema e a descrição do grupo.",
           "showMore": "Mostrar mais",
           "showLess": "Mostrar menos",
           "you": "Eu",
@@ -15616,7 +15698,7 @@
           "unarchiveRowHint": "Retomar as mensagens e o trabalho dos amigos",
           "dissolveRowHint": "Não pode ser anulado; ninguém pode enviar mensagens",
           "editTitle": "Editar informações do grupo",
-          "topicHint": "Apresentado primeiro na secção Sobre",
+          "topicHint": "Apresentado primeiro na secção Informações do grupo",
           "descriptionHint": "Os amigos leem a descrição mais recente sempre que respondem.",
           "companionTitle": "{{name}} neste grupo",
           "yourTeammate": "O seu amigo",
@@ -15992,7 +16074,7 @@
       "learned": {
         "group": "Skills aprendidas",
         "loadFailed": "Não foi possível carregar as Skills aprendidas.",
-        "empty": "Ainda não há Skills aprendidas. A aprendizagem noturna transforma em Skills os métodos que se repetem, ou pode pedir-lhe na conversa que se lembre de um.",
+        "empty": "Ainda não há Skills aprendidas. Pode pedir-lhe na conversa que se lembre de um método como Skill.",
         "meta": "Aprendida · Atualizada a {{date}}",
         "metaUndated": "Aprendida",
         "missing": "Esta Skill já não existe.",
@@ -18403,6 +18485,7 @@
       "viewAvailableEngines": "Ver motores disponíveis para este modelo…",
       "effortStatus": {
         "unknown": "Esta ligação não forneceu níveis de esforço.",
+        "unknownManual": "Pode escolher manualmente o nível de esforço nas definições avançadas deste modelo.",
         "fixed": "Fixo",
         "none": "Sem níveis ajustáveis"
       },
@@ -18555,6 +18638,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantâneo só de leitura",
+      "readOnlySnapshotDescription": "O navegador só pode ler os sites de documentação autorizados e as ferramentas de ambiente de trabalho estão indisponíveis. O modo de permissões selecionado aplica-se após a criação de uma cópia isolada.",
       "triggerAria": "Selecionar modo de permissões: {{label}}",
       "listAria": "Modos de permissões",
       "autoFallback": "A revisão automática está temporariamente indisponível. Foi ativado o modo de permissões Predefinido e será pedida confirmação quando necessário.",
@@ -18946,7 +19031,20 @@
       "approve": "Aprovar o plano e começar a programar",
       "feedbackPlaceholder": "Indicar ao Agent o que fazer em alternativa",
       "cancel": "Dispensar este plano",
-      "submitFeedbackAria": "Enviar comentários"
+      "submitFeedbackAria": "Enviar comentários",
+      "selectionCommentRegion": "Comentar o texto selecionado",
+      "addComment": "Adicionar comentário",
+      "dismissSelection": "Descartar seleção",
+      "commentPlaceholder": "Escreva um comentário sobre o texto selecionado",
+      "commentInputAria": "Comentar o texto selecionado",
+      "saveComment": "Guardar comentário",
+      "cancelComment": "Cancelar",
+      "commentsLabel": "Comentários sobre o texto selecionado",
+      "editComment": "Editar comentário",
+      "deleteComment": "Eliminar comentário",
+      "editCommentPlaceholder": "Editar comentário",
+      "feedbackQuoteLabel": "Texto citado",
+      "feedbackCommentLabel": "Comentário"
     },
     "pastedText": {
       "pluginContextLabel": "Contexto anexado",
@@ -19500,6 +19598,7 @@
     "cindyServiceUnavailable": "O serviço de voz do Cindy está indisponível. Verifique a rede ou altere a origem do serviço.",
     "asrServiceUnavailable": "O serviço de reconhecimento de voz não conseguiu estabelecer ligação. Verifique a rede e tente novamente.",
     "emptyTranscript": "Foi detetada fala, mas não foi reconhecido texto. Tente novamente.",
+    "noSoundDetectedCheckMicrophone": "Não foi detetado som. Verifique se o microfone está ativado e se o microfone correto está selecionado e tente novamente.",
     "speakerFiltered": "Voz de outra pessoa ignorada",
     "connectionInterrupted": "A ligação de voz foi interrompida. Verifique a rede e tente novamente.",
     "recognitionStalled": "O reconhecimento de voz deixou de devolver resultados. Tente novamente.",
@@ -19834,6 +19933,8 @@
       "sharedTurnBusy": "A mensagem não foi enviada. O computador que executa o Agent ainda está a processar a mensagem anterior. Tente novamente dentro de momentos.",
       "sharedTurnStopped": "A mensagem não foi enviada. O computador que executa o Agent interrompeu-a antes do envio.",
       "acpPluginUpdateInterrupted": "O plugin do motor foi parado para uma atualização, interrompendo esta resposta. Podes continuar nesta tarefa depois de reiniciar.",
+      "acpInlineMediaLimit": "O tamanho total das imagens e de outros conteúdos multimédia desta conversa excede o limite do motor.",
+      "continueWithText": "Continuar só com texto",
       "acpExecutorStepInterrupted": "O motor do plugin encontrou um erro interno de estado de execução, interrompendo esta resposta. Tente novamente ou continue nesta tarefa para iniciar um novo processo do motor.",
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
@@ -19914,6 +20015,7 @@
       "overloadBusy": "O fornecedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Clica em «Tentar novamente» ou muda de modelo.",
       "overloadBusyNoRetry": "O fornecedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Tenta mais tarde ou muda de modelo.",
       "streamInterrupted": "A resposta do fornecedor de modelos foi interrompida a meio da transmissão. Clica em «Tentar novamente».",
+      "streamInterruptedSavedReply": "A resposta foi interrompida. O texto recebido até agora foi guardado.",
       "streamInterruptedNoRetry": "A resposta do fornecedor de modelos foi interrompida a meio da transmissão. Tenta novamente mais tarde.",
       "networkShowRaw": "Detalhes do erro",
       "networkHideRaw": "Ocultar detalhes",
@@ -21497,6 +21599,7 @@
     },
     "layout": {
       "new": "Novo",
+      "newHint": "As novas tarefas são tarefas normais e não são atribuídas automaticamente a um amigo",
       "automations": "Automatizações",
       "markAllAsRead": "Marcar tudo como lido",
       "markedAsRead_one": "{{count}} execução marcada como lida",
@@ -21708,6 +21811,7 @@
         "acp": "Motor de plugin"
       },
       "filterGroupBy": {
+        "worktree": "Worktree",
         "project": "Projeto",
         "flat": "Lista simples",
         "device": "Dispositivo",
@@ -21716,6 +21820,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Dentro de cada projeto por worktree",
         "device": "Nível exterior",
         "dialogue": "Tarefas sem projeto",
         "automation": "Execuções de automatizações",
@@ -21875,6 +21980,7 @@
       },
       "renameFailed": "Não foi possível mudar o nome",
       "pinFailed": "Falha na operação",
+      "projectPinSaveFailed": "Não foi possível guardar o estado de fixação do projeto. Se voltar a acontecer, envie os registos em Definições → Acerca de.",
       "muteNotificationsFailed": "Falha ao atualizar as definições de notificações",
       "deleteFailed": "Falha ao eliminar. Tente novamente.",
       "deleteUnconfirmed": "A eliminação ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
@@ -22172,6 +22278,7 @@
       },
       "railNavCount": "{{count}} tarefas",
       "groupSummary": {
+        "worktree": "Worktree",
         "project": "Projeto",
         "dialogue": "Conversa",
         "automation": "Automatização",
@@ -25714,6 +25821,8 @@
         "invalid": "Algumas definições precisam de atenção.",
         "conflict": "Esta equipa guardada foi atualizada noutro local.",
         "writeFailed": "Não foi possível guardar as alterações à equipa.",
+        "clearExecutionDevice": "Executar no anfitrião SSH",
+        "clearCompanion": "Remover amigo",
         "fix": {
           "executionDevice": "Verifique o computador onde este membro é executado.",
           "companion": "Verifique o amigo selecionado.",
@@ -28090,6 +28199,8 @@
     "reading": "A ler as definições de “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "O Cindy em “{{name}}” é demasiado antigo para transferir. Atualize o Cindy nesse computador e tente novamente",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Não foi possível ler as definições. Verifique a ligação deste computador e tente novamente.",
+      "SETUP_READ_FAILED": "Não foi possível ler as definições de «{{name}}». Tente novamente.",
       "SETUP_SOURCE_UNAVAILABLE": "Não foi possível ler as definições de “{{name}}”. Esse computador tem de estar online com “Permitir que dispositivos da mesma conta controlem este computador” ativado",
       "SETUP_SNAPSHOT_INVALID": "Não foi possível ler as definições de “{{name}}”. Isto acontece quando os dois computadores usam versões diferentes do Cindy; atualize ambos para a mesma versão e tente novamente",
       "SETUP_PLAN_EXPIRED": "Esta lista expirou. Volte a ler as definições de “{{name}}”",

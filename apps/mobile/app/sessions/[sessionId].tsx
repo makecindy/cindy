@@ -837,7 +837,8 @@ import {
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
 import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
-import { useModelPickerCapabilities, type ModelSelectionCapabilities } from '@/session/useModelPickerCapabilities';
+import { modelSelectionCapabilityReader, type ModelSelectionCapabilities } from '@/session/modelSelectionCapabilities';
+import { useModelPickerCapabilities } from '@/session/useModelPickerCapabilities';
 import {
   getCachedHostCapabilitiesForDevice,
   loadHostCapabilitiesWithFallback,
@@ -1134,7 +1135,7 @@ const COMPOSER_STACK_GAP_HEIGHT = 4;
 const COMPOSER_INPUT_ROW_CHROME_HEIGHT = composerRowChrome.collapsed;
 const COMPOSER_CARD_ROW_CHROME_HEIGHT = composerRowChrome.expanded;
 const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;
-const COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT = lineHeight.caption * COMPOSER_ATTACHMENT_ERROR_MAX_LINES + spacing.xs;
+const COMPOSER_COLLAPSED_ERROR_HEIGHT = lineHeight.caption + spacing.xs;
 const REOPEN_MESSAGE_WINDOW_LIMITS = [20, 10, 5, 1] as const;
 const TAIL_RETRY_HIDE_TIMEOUT_MS = 15_000;
 const nativeConversationShareAvailable = Platform.OS === 'ios';
@@ -1712,7 +1713,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setGoalError(null);
     }
   }, [sessionId]);
-  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [attachmentNotice, setAttachmentNotice] = useState<{ message: string; uploadLocalId?: string } | null>(null);
+  const setAttachmentError = useStableCallback((message: string | null, context?: { uploadLocalId?: string }) => {
+    setAttachmentNotice(message ? { message, uploadLocalId: context?.uploadLocalId } : null);
+  });
   const composerAnnotationsRef = useRef<UseComposerImageAnnotationsResult | null>(null);
   const {
     pendingUploads,
@@ -1756,15 +1760,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setAttachments((current) => insertUploadedAttachment(current, attachment));
       syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
     },
-    onError: (message) => {
-      setAttachmentError(message);
-    },
+    onError: setAttachmentError,
     onPickerSettled: () => { resumeHomeMoveIfIdle(); },
     onPicked: () => {
       setContextSheetOpen(false);
       requestAnimationFrame(() => composerInputRef.current?.focus());
     },
   });
+  const attachmentError = attachmentNotice?.uploadLocalId && !pendingUploads.some(
+    upload => upload.localId === attachmentNotice.uploadLocalId && upload.failed,
+  ) ? null : attachmentNotice?.message ?? null;
   useEffect(() => {
     outboxSessionAliveRef.current = sessionId;
     return () => { outboxSessionAliveRef.current = null; };
@@ -3096,6 +3101,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerPickerCapabilities = useModelPickerCapabilities(
     modelSheetOpen && canConfigureSessionModel, deviceId, loadComposerAgentCapabilities,
   );
+  const modelPickerAbortRef = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    if (!modelSheetOpen || !canConfigureSessionModel) return;
+    const controller = new AbortController();
+    modelPickerAbortRef.current = controller;
+    return () => {
+      modelPickerAbortRef.current = null;
+      controller.abort();
+    };
+  }, [modelSheetOpen, canConfigureSessionModel, deviceId, loadComposerAgentCapabilities]);
   const currentProviderId = currentSession?.providerId ?? null;
   const sessionProviderGroup = useSessionProviderGroup({
     enabled: agentLocationMovable && modelSheetOpen && !intentChangesAgentLocation(agentSwitchIntent),
@@ -3574,6 +3589,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     companionChat,
     Boolean(companionEntry.threadRootSessionId),
   );
+  const companionHeaderSingleLevelHome = Platform.OS === 'ios'
+    && companionChat
+    && !companionEntry.threadRootSessionId
+    && !companionEntry.threadRootClientId
+    && returnsToTaskList
+    && params.taskListEntry !== 'sidebar';
+  const companionHeaderBack = useTaskListBack({
+    singleLevelHomeBack: companionHeaderSingleLevelHome ? goBackOneLevel : undefined,
+  });
   const goBackToHome = returnsToTaskList ? backToTaskList : goBackOneLevel;
   const { beginSendHandoff, deferSendNavigation } = useSessionSendNavigation(
     JSON.stringify([auth.accountGeneration, sessionId]),
@@ -3585,8 +3609,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     };
   }, [deferSendNavigation, deferSendNavigationRef]);
   const deferredGoBackToHome = useCallback(() => {
-    if (!deferSendNavigation(goBackToHome)) goBackToHome();
-  }, [deferSendNavigation, goBackToHome]);
+    const back = companionHeaderSingleLevelHome ? companionHeaderBack : goBackToHome;
+    if (!deferSendNavigation(back)) back();
+  }, [companionHeaderBack, companionHeaderSingleLevelHome, deferSendNavigation, goBackToHome]);
   useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -11332,6 +11357,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const deviceAtStart = deviceId;
       const owner = getMobileAuthOwner();
       const isCurrent = () => deviceIdRef.current === deviceAtStart && isMobileAuthOwnerCurrent(owner);
+      const modelPickerSignal = modelPickerAbortRef.current?.signal;
       const group = sessionHostModelGroups?.find((item) => item.id === id);
       const sshHostId = currentSession.remoteHostId || undefined;
       const location = sshHostId
@@ -11370,7 +11396,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (!result || result.outcome !== 'routed') {
         throw new ModelSwitchFailure(
           t('models.modelGroups.picker.switchUnavailable', { name: result?.groupName || routeName }),
-          hostModelGroupUnavailableText(result, routeName, t, sourceDeviceName, true),
+          hostModelGroupUnavailableText(result, routeName, t, sourceDeviceName, i18nInstance.resolvedLanguage ?? i18nInstance.language, true),
         );
       }
       const currentRoute = {
@@ -11424,6 +11450,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               fast: route.fastMode ?? overrides?.fast ?? false,
             },
             { deviceId: route.agentDeviceId ?? null, preserveModelGroupBinding: true },
+            modelSelectionCapabilityReader(deviceAtStart, loadComposerAgentCapabilities, modelPickerSignal),
           );
       if (!applied || !isCurrent()) return false;
       const bindOptions = overrides?.taskEffort && overrides.effort
@@ -11447,7 +11474,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSafetySwitchSettledSeq((n) => n + 1);
     }
   }, [currentSession, canUseRemoteSessionControls, controlBusy, sessionHostModelGroups, deviceId, maker, refreshSessionGroupBinding, nextAgentDeviceId,
-    agentLocationMovable, currentPluginEngineIsRemote, noteSafetyRefusalModelSwitched, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t,
+    agentLocationMovable, currentPluginEngineIsRemote, loadComposerAgentCapabilities, noteSafetyRefusalModelSwitched, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t, i18nInstance,
     remoteAgentCatalogs, knownDevices, remotePluginEngines.engines]);
   const detachSessionModelGroup = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !deviceId || !canUseRemoteSessionControls || controlBusy) return false;
@@ -14780,6 +14807,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               {showMessageHistory || showSyncingShell ? (
                 <RecentMessageHistories
                   key={auth.accountGeneration}
+                  syncPaneWidth={paneLayout.canCollapseSidebar}
                   activeKey={JSON.stringify([deviceId, sessionId])}
                   ready={topOverlayHeight > 0 && (historyView.snapshot.ready || (!historyView.cacheRestoring && (messageListItems.length > 0 || (!loading && !syncingWhileEmpty))))}
                   topInset={Platform.OS === 'android' ? 0 : messageListTopOverlayHeight}
@@ -14997,6 +15025,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       </>
                           }
                     scrollResetKey={sessionId}
+                    sidebarCollapsed={paneLayout.canCollapseSidebar ? paneLayout.sidebarCollapsed : undefined}
                     isReadingPositionActive={isReadingPositionActive}
                     syncingWhileEmpty={syncingWhileEmpty || chasingHiddenHistory}
                     testID="session.messageList"
@@ -16678,7 +16707,7 @@ function SessionComposerInput({
     const rowChrome = composerCardActive
       ? COMPOSER_CARD_ROW_CHROME_HEIGHT
       : COMPOSER_INPUT_ROW_CHROME_HEIGHT;
-    const attachmentErrorReserve = attachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0;
+    const attachmentErrorReserve = attachmentError && !composerCardActive ? COMPOSER_COLLAPSED_ERROR_HEIGHT : 0;
     return (
       COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + attachmentErrorReserve + rowChrome + composerAttachmentTrayHeight
     );
@@ -16706,7 +16735,7 @@ function SessionComposerInput({
     || attachmentError !== null
     || composerTrigger.kind === 'slash'
     || composerTrigger.kind === 'at';
-  const composerShellScrolls = (nativeShellLayout.composerScrollEnabled || composerTrigger.kind !== 'none')
+  const composerShellScrolls = (nativeShellLayout.composerScrollEnabled || composerTrigger.kind !== 'none' || !!attachmentError)
     && composerShellHasScrollableContent;
   const composerResize = useComposerResize({
     autoMaxContentHeight: composerInputMaxContentHeight,
@@ -16851,6 +16880,11 @@ function SessionComposerInput({
     composerShowVoiceCallButton, composerSendDisabled: composerSendDisabled || holdToTalk.pendingSend != null, voiceIsListening, voiceIsProcessing,
     voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement,
   });
+  const attachmentStatus = attachmentError ? (
+    <Text numberOfLines={composerCardActive ? COMPOSER_ATTACHMENT_ERROR_MAX_LINES : 1} style={styles.attachmentErrorText} testID="session.attachmentStatus">
+      {attachmentError}
+    </Text>
+  ) : null;
   const suggestion = visibleRecommendation ? (
     <PromptRecommendation
       key={`${sessionId}:${visibleRecommendation}`}
@@ -16909,11 +16943,7 @@ function SessionComposerInput({
                     ) : null}
                   </View>
                 ) : null}
-                {attachmentError ? (
-                  <Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.attachmentErrorText} testID="session.attachmentStatus">
-                    {attachmentError}
-                  </Text>
-                ) : null}
+                {!composerCardActive && attachmentStatus}
                 {mountHeader ? (
                   <View
                     pointerEvents="box-none"
@@ -16973,7 +17003,7 @@ function SessionComposerInput({
                         onCollapsedPress={composerCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
                         accessibilityLabel={t('session.screen.composerPlaceholder')}
                         accessibilityHint={composerLayout.input.disabledReason ?? undefined}
-                        accessoryAbove={controls.attachmentTray}
+                        accessoryAbove={<>{controls.attachmentTray}{attachmentStatus}</>}
                         onAccessoryAboveHeightChange={setComposerAttachmentTrayHeight}
                         autoFocus={visualFocusComposer}
                         cardActive={composerCardActive}

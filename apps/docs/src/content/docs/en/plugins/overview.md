@@ -6,6 +6,7 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/components/sidebar/SidebarNavigationCustomize.tsx"
   - "apps/desktop/src/renderer/components/sidebar/SidebarTopNav.tsx"
+  - "apps/desktop/src/renderer/components/settings/McpServerDialog.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/PluginAudiencePicker.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/ImportAudienceEmails.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/audienceEmailImport.ts"
@@ -30,6 +31,10 @@ If the capability does not appear, check the extension type, current project, en
 3. To return a plugin to its original place, go back to **Customize**, select its pin icon again, then select **Done**. Select **Cancel** to leave the saved layout unchanged. **Reset to default**, followed by **Done**, clears all pins and restores the default sidebar layout.
 
 If a pinned plugin becomes unavailable, it keeps its pin unless you need its slot for a new pin.
+
+## Sign in to a custom MCP service
+
+On the computer that runs the tools, open **Settings → External tools**. Add or edit an HTTP or SSE service. Leave the token and headers blank and choose **Save and sign in with OAuth**. Complete authorization in your browser. The service must advertise OAuth resource metadata and support dynamic client registration. If access is revoked, repeat these steps.
 
 ## Import email addresses for an organization plugin
 

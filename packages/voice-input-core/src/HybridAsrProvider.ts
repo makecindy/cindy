@@ -38,6 +38,7 @@ export type HybridAsrProviderOptions = {
 const DEFAULT_CLOUD_FLUSH_BUDGET_MS = 4_000;
 const DEFAULT_LOCAL_FLUSH_BUDGET_MS = 1_200;
 const DEFAULT_CLOUD_RECOVER_TIMEOUT_MS = 3_000;
+const CLOUD_RECOVER_WINDOW_MS = 60_000;
 
 export class HybridAsrProvider implements AsrProvider {
   private readonly cloud: BufferedAsrProvider;
@@ -68,7 +69,7 @@ export class HybridAsrProvider implements AsrProvider {
   private lastEmittedStable = '';
   private cloudStartPromise: Promise<void> | null = null;
   private localStartPromise: Promise<void> | null = null;
-  private cloudRecoverAttempted = false;
+  private lastCloudRecoverAt = Number.NEGATIVE_INFINITY;
   private cloudRecovering: Promise<boolean> | null = null;
   private cloudTranscriptObservedForRun = false;
 
@@ -140,7 +141,7 @@ export class HybridAsrProvider implements AsrProvider {
     this.cloudLatest = null;
     this.localLatest = null;
     this.lastEmittedStable = '';
-    this.cloudRecoverAttempted = false;
+    this.lastCloudRecoverAt = Number.NEGATIVE_INFINITY;
     this.cloudRecovering = null;
     this.cloudTranscriptObservedForRun = false;
 
@@ -422,8 +423,13 @@ export class HybridAsrProvider implements AsrProvider {
       return;
     }
 
-    if (!this.cloudRecoverAttempted && typeof this.cloud.recover === 'function') {
-      this.cloudRecoverAttempted = true;
+    const now = performance.now();
+    if (
+      !this.fallbackActivated
+      && now - this.lastCloudRecoverAt >= CLOUD_RECOVER_WINDOW_MS
+      && typeof this.cloud.recover === 'function'
+    ) {
+      this.lastCloudRecoverAt = now;
       const recoverPromise = raceTimeout(
         this.cloud.recover().then(() => true, () => false),
         DEFAULT_CLOUD_RECOVER_TIMEOUT_MS,

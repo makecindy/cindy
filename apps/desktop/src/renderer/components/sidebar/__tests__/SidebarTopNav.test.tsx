@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createMemoryRouter, Outlet, RouterProvider, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MainViewHistoryProvider } from '@/contexts/MainViewHistoryContext';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SidebarRailNavigation, SidebarTopNav, type SidebarRailSearchOptions } from '../SidebarTopNav';
 import {
   __testing as navigationTesting,
@@ -63,7 +64,7 @@ vi.mock('@/features/cc-agent/sidebar/conversationSearchContext', () => ({
   useConversationSearchContext: () => ({ search: searchMock, allKnownProjects: [], openSignal: 0 }),
 }));
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); setDataOwnerGeneration(null); });
 
 function seedKnownPlugins(ids: string[]) {
   localStorage.setItem('sidebar-navigation:apps:v1', JSON.stringify({ [OWNER]: { known: ids, unseen: [] } }));
@@ -98,6 +99,7 @@ function NavigationHarness() {
       <SidebarTopNav section={isTask ? 'pinned' : 'all'} />
       {isTask && <SidebarTopNav section="scrollable" />}
       <output data-testid="location">{location.pathname + location.search + location.hash}</output>
+      <output data-testid="location-state">{JSON.stringify(location.state)}</output>
       <button onClick={() => navigate('/bots/teammate-2')}>Open teammate</button>
       <button onClick={() => navigate('/plugins')}>Open plugins</button>
       <button onClick={() => navigate('/cc-agent/new-owner-session?remoteHostId=new-host#message-3')}>Open task</button>
@@ -851,6 +853,44 @@ it.each(['disabled', 'archived', 'revoked', 'enabled', 'approved'])('uses the re
   expect([...entry.querySelectorAll('span')].some(span => span.className.includes(`--card-status-${tone}`))).toBe(true);
 });
 
+describe('generic New button from a buddy page', () => {
+  it('shows a visible localized explanation and accessible description while keeping the generic route', async () => {
+    render(<Harness initialPath="/bots/teammate-2" />);
+    const newButton = screen.getByRole('button', { name: 'ccAgent.layout.new' });
+    const hint = screen.getByText('ccAgent.layout.newHint');
+    expect(hint.id).toBeTruthy();
+    expect(newButton.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(newButton.getAttribute('aria-description')).toBe('ccAgent.layout.newHint');
+
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    fireEvent.focus(newButton);
+    expect((await screen.findByRole('tooltip')).textContent).toBe('ccAgent.layout.newHint');
+    expect(newButton.querySelector('span[aria-hidden="true"]')?.textContent).toBeTruthy();
+
+    fireEvent.click(newButton);
+    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/new');
+    const state = JSON.parse(screen.getByTestId('location-state').textContent!);
+    expect(state).toEqual({ workspacePrompt: 'generic' });
+    expect(JSON.stringify(state)).not.toMatch(/companion|buddy|botId|teammate-2/i);
+  });
+
+  it('keeps restoring the last created workspace without assigning the buddy', () => {
+    setDataOwnerGeneration('owner-1');
+    localStorage.setItem('cindy:lastCreatedTaskWorkspace:v1:owner-1', JSON.stringify({
+      deviceId: null,
+      deviceName: null,
+      remoteHostId: null,
+      workingDir: '/project',
+    }));
+    render(<Harness initialPath="/bots/teammate-2" />);
+    fireEvent.click(screen.getByRole('button', { name: 'ccAgent.layout.new' }));
+    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/new');
+    const state = JSON.parse(screen.getByTestId('location-state').textContent!);
+    expect(state).toEqual({ workspacePrompt: 'generic', restoreLastCreatedWorkspace: true });
+    expect(JSON.stringify(state)).not.toMatch(/companion|buddy|botId|teammate-2/i);
+  });
+});
+
 describe('left navigation New button open-in-new-window', () => {
   const stubDesktopApi = (
     platform: 'darwin' | 'win32' | 'linux',
@@ -928,6 +968,16 @@ describe('left navigation New button open-in-new-window', () => {
       expect(shortcut.getAttribute('aria-hidden')).toBe('true');
     },
   );
+  it('opens a new window on modifier-click from a buddy page without navigating', async () => {
+    const openSessionInNewWindow = stubDesktopApi('darwin');
+    render(<Harness initialPath="/bots/teammate-2" />);
+    const newButton = screen.getByRole('button', { name: 'ccAgent.layout.new' });
+    expect(newButton.getAttribute('aria-description')).toBe('ccAgent.layout.newHint');
+
+    fireEvent.click(newButton, { metaKey: true });
+    await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('/cc-agent/new', undefined));
+    expect(screen.getByTestId('location').textContent).toBe('/bots/teammate-2');
+  });
 });
 
 it.each([false, true])('shows default plugins at top (rail=%s), clears stale arrivals and respects opt-out', rail => {
