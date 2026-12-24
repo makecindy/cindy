@@ -1109,6 +1109,10 @@ describe('tasks another identity ran in this Cindy edition', () => {
       { type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: prompt } },
     ];
     await put('custom-pi-sessions/s1.jsonl', makeSession('pi-tilde-custom', 'from custom'));
+    const backslashDir = path.resolve(`${home}\\custom-pi-sessions`);
+    await mkdir(backslashDir, { recursive: true });
+    onTestFinished(() => rm(backslashDir, { recursive: true, force: true }));
+    await writeFile(path.join(backslashDir, 's1.jsonl'), makeSession('pi-tilde-custom', 'from custom').map((l) => JSON.stringify(l)).join('\n') + '\n');
     await put('root-tilde-session.jsonl', makeSession('pi-tilde-root', 'from home root'));
     await put('.pi/agent/~other/s2.jsonl', makeSession('pi-tilde-named', 'from named'));
 
