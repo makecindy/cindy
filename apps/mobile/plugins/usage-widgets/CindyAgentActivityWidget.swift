@@ -4,9 +4,8 @@ import WidgetKit
 
 private enum AgentActivityPalette {
   static let running = Color("agent-island-running")
-  static let attention = Color("agent-island-attention")
+  static let attention = Color("agent-island-pending-count")
   static let completed = Color("agent-island-completed")
-  static let pendingCount = Color("agent-island-pending-count")
   static let islandText = Color.white
 }
 
@@ -14,14 +13,12 @@ private struct AgentActivityTints {
   let running: Color
   let attention: Color
   let completed: Color
-  let pendingCount: Color
 
-  static let standard = Self(running: AgentActivityPalette.running, attention: AgentActivityPalette.attention, completed: AgentActivityPalette.completed, pendingCount: AgentActivityPalette.pendingCount)
+  static let standard = Self(running: AgentActivityPalette.running, attention: AgentActivityPalette.attention, completed: AgentActivityPalette.completed)
   static let lightBanner = Self(
     running: bannerInk(0x92400E),
-    attention: bannerInk(0x00685D),
-    completed: bannerInk(0x177C3C),
-    pendingCount: bannerInk(0x1D4ED8)
+    attention: bannerInk(0x1D4ED8),
+    completed: bannerInk(0x177C3C)
   )
 
   private static func bannerInk(_ value: UInt32) -> Color {
@@ -99,6 +96,7 @@ private struct AgentActivityMascot: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
   var showBadge = false
+  var attentionTint = AgentActivityTints.standard.attention
 
   var body: some View {
     identity
@@ -110,7 +108,7 @@ private struct AgentActivityMascot: View {
             .foregroundStyle(.primary)
             .background(.background, in: Circle())
         } else if showBadge || showsCompanion {
-          Circle().fill(state.tint)
+          Circle().fill(state.pose == "attention" ? attentionTint : state.tint)
             .frame(width: max(5, size * 0.3), height: max(5, size * 0.3))
             .overlay(Circle().stroke(.black, lineWidth: max(1, size * 0.06)))
         }
@@ -170,7 +168,7 @@ private struct AgentActivityCounts: View {
 
   var body: some View {
     let summary = AgentActivityCountSummary(state)
-    let entries = [(summary.pending, tints.pendingCount), (summary.unread, tints.completed), (summary.running, tints.running)]
+    let entries = [(summary.pending, tints.attention), (summary.unread, tints.completed), (summary.running, tints.running)]
       .filter { $0.0 > 0 }
     HStack(spacing: size == 13 ? 0.5 : size * 0.25) {
       ForEach(entries.indices, id: \.self) { index in
@@ -198,7 +196,7 @@ private struct AgentActivityBanner: View {
     let state = context.state.displayState(isStale: context.isStale)
     let tints = colorScheme == .dark ? AgentActivityTints.standard : .lightBanner
     HStack(spacing: 12) {
-      AgentActivityMascot(state: state, size: 38, showBadge: true)
+      AgentActivityMascot(state: state, size: 38, showBadge: true, attentionTint: tints.attention)
       VStack(alignment: .leading, spacing: 4) {
         Text(state.title).font(.headline).lineLimit(1).privacySensitive()
         Text(state.detail)
