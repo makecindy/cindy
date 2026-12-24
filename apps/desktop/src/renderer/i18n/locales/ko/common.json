@@ -3798,7 +3798,8 @@
             "hint": "ASR 서비스가 구현한 메시지 형식을 선택하세요.",
             "ariaLabel": "사용자 지정 실시간 ASR 프로토콜",
             "openai": "OpenAI 전사",
-            "qwen": "Qwen 실시간 ASR"
+            "qwen": "Qwen 실시간 ASR",
+            "openaiHttpBatch": "OpenAI 호환 HTTP 배치 전사"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3809,7 +3810,8 @@
           "model": {
             "label": "ASR 모델",
             "hint": "서비스가 허용하는 정확한 음성 인식 모델 ID를 입력하세요.",
-            "placeholder": "음성 인식 모델 ID"
+            "placeholder": "음성 인식 모델 ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API 키",
@@ -3820,7 +3822,25 @@
             "savedPlaceholder": "키 저장됨 — 새 값을 입력하면 교체됩니다",
             "clear": "키 삭제"
           },
-          "save": "음성 서비스 저장"
+          "save": "음성 서비스 저장",
+          "httpBatchNotice": "녹음이 끝나면 OpenAI 호환 POST /v1/audio/transcriptions 엔드포인트를 호출합니다. 전용 URL과 키를 입력하거나 설정된 OpenAI 호환 모델 제공자를 재사용할 수 있습니다.",
+          "providerSource": {
+            "label": "연결 소스",
+            "hint": "전용 HTTP URL과 키를 입력하거나 설정된 OpenAI 호환 모델 제공자를 재사용하세요.",
+            "ariaLabel": "사용자 지정 HTTP 배치 ASR 연결 소스",
+            "standalone": "사용자 지정 URL 및 API 키",
+            "standaloneHint": "아래에 입력한 URL과 로컬에 암호화 저장된 API 키 사용",
+            "unsupported": "이 모델 제공자는 HTTP 배치 전사를 지원하지 않습니다.",
+            "missingKey": "이 모델 제공자에 저장된 API 키가 없습니다.",
+            "unavailable": "선택한 모델 제공자를 사용할 수 없거나 더 이상 설정되어 있지 않습니다.",
+            "activeEndpoint": "선택한 모델 제공자의 자격 증명 및 주소 재사용: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "기본 URL 또는 엔드포인트 URL",
+            "hint": "https:// 기본 URL(로컬 루프백만 http:// 허용) 또는 전체 /v1/audio/transcriptions URL을 입력하세요. /v1은 중복되지 않습니다.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "자격 증명, #프래그먼트, 지원하지 않는 쿼리 매개변수 없이 유효한 https:// URL(로컬 루프백만 http:// 허용)을 입력하세요."
+          }
         },
         "credential": {
           "gatewayKey": "AI 게이트웨이가 선택한 실시간 ASR 경로를 지원해야 합니다",
@@ -3834,7 +3854,8 @@
           "elevenlabsMissing": "ElevenLabs 키(환경 변수)가 설정되지 않아 이 모델을 사용할 수 없습니다.",
           "customAsrConfigMissing": "음성 입력을 시작하기 전에 실시간 ASR 서비스 설정을 모두 입력하고 저장하세요.",
           "customAsrKeyMissing": "사용자 지정 실시간 ASR 서비스의 API 키를 입력하고 저장하세요.",
-          "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요."
+          "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요.",
+          "customAsrProviderUnavailable": "선택한 모델 제공자를 사용할 수 없거나 HTTP 배치 전사를 지원하지 않습니다."
         },
         "manageProviders": "모델 제공자 열기",
         "reset": "기본값으로 복원",

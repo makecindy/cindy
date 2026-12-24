@@ -3836,7 +3836,8 @@
             "hint": "Das vom ASR-Dienst implementierte Nachrichtenformat auswählen.",
             "ariaLabel": "Benutzerdefiniertes Echtzeit-ASR-Protokoll",
             "openai": "OpenAI-Transkription",
-            "qwen": "Qwen-Echtzeit-ASR"
+            "qwen": "Qwen-Echtzeit-ASR",
+            "openaiHttpBatch": "OpenAI-kompatibler HTTP-Batch"
           },
           "websocketUrl": {
             "label": "WebSocket-URL",
@@ -3847,7 +3848,8 @@
           "model": {
             "label": "ASR-Modell",
             "hint": "Das genaue Spracherkennungsmodell, das dieser Dienst akzeptiert.",
-            "placeholder": "Spracherkennungsmodell-ID"
+            "placeholder": "Spracherkennungsmodell-ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR-API-Schlüssel",
@@ -3858,7 +3860,25 @@
             "savedPlaceholder": "Schlüssel gespeichert – neuen Wert eingeben, um ihn zu ersetzen",
             "clear": "Schlüssel entfernen"
           },
-          "save": "Sprachdienst speichern"
+          "save": "Sprachdienst speichern",
+          "httpBatchNotice": "Sendet nach dem Aufnahmeende eine OpenAI-kompatible POST-/v1/audio/transcriptions-Anfrage. Nutze eine eigene Adresse und einen eigenen Schlüssel oder einen konfigurierten OpenAI-kompatiblen Anbieter.",
+          "providerSource": {
+            "label": "Verbindungsquelle",
+            "hint": "Gib eine eigene HTTP-Adresse und einen Schlüssel ein oder verwende einen konfigurierten OpenAI-kompatiblen Modellanbieter wieder.",
+            "ariaLabel": "Verbindungsquelle für benutzerdefinierte HTTP-Batch-ASR",
+            "standalone": "Eigene URL und API-Schlüssel",
+            "standaloneHint": "Nutzt die unten angegebene URL und den lokal verschlüsselten API-Schlüssel",
+            "unsupported": "Dieser Modellanbieter unterstützt keine HTTP-Batch-Transkription.",
+            "missingKey": "Für diesen Modellanbieter ist kein API-Schlüssel gespeichert.",
+            "unavailable": "Der ausgewählte Modellanbieter ist nicht verfügbar oder nicht mehr konfiguriert.",
+            "activeEndpoint": "Nutzt Zugangsdaten und Adresse des ausgewählten Modellanbieters: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "Base-URL oder Endpunkt-URL",
+            "hint": "Gib eine https://-Basis-URL (http:// nur für Loopback) oder die vollständige /v1/audio/transcriptions-URL ein. /v1 wird nicht doppelt angehängt.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Gib eine gültige https://-URL (http:// nur für lokalen Loopback) ohne Zugangsdaten, #Fragment oder nicht unterstützte Abfrageparameter ein."
+          }
         },
         "credential": {
           "gatewayKey": "Dein KI-Gateway muss diese Echtzeit-ASR-Route unterstützen",
@@ -3872,7 +3892,8 @@
           "elevenlabsMissing": "Kein ElevenLabs-Schlüssel konfiguriert (Umgebungsvariable); dieses Modell ist nicht verfügbar.",
           "customAsrConfigMissing": "Vervollständige und speichere die Einstellungen des Echtzeit-ASR-Dienstes, bevor du die Spracheingabe startest.",
           "customAsrKeyMissing": "Füge einen API-Schlüssel für den benutzerdefinierten Echtzeit-ASR-Dienst hinzu und speichere ihn.",
-          "codexRealtimeUnsupported": "Die Codex-Anmeldung kann nicht für die Echtzeit-Spracherkennung verwendet werden. Wähle einen unterstützten ASR-Dienst."
+          "codexRealtimeUnsupported": "Die Codex-Anmeldung kann nicht für die Echtzeit-Spracherkennung verwendet werden. Wähle einen unterstützten ASR-Dienst.",
+          "customAsrProviderUnavailable": "Der ausgewählte Modellanbieter ist nicht verfügbar oder unterstützt keine HTTP-Batch-Transkription."
         },
         "manageProviders": "Modellanbieter öffnen",
         "reset": "Auf Standard zurücksetzen",
