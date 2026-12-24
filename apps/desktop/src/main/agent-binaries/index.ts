@@ -209,6 +209,10 @@ function rememberReadyPath(kind: AgentBinaryKind, binary: string, downloaded?: b
   return { ready: true, path: binary, ...(downloaded === undefined ? {} : { downloaded }) };
 }
 
+export function invalidateCodexBinary(binary: string): void {
+  if (lastReadyPath.get('codex')?.binary === binary) lastReadyPath.delete('codex');
+}
+
 const hotUpdatedKinds = new Set<'claude-code' | 'codex'>();
 const readyBinaryChangeListeners = new Set<(event: ReadyBinaryChangeEvent) => void>();
 

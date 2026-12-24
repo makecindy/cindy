@@ -1,4 +1,4 @@
-import { getReadyBinaryPath } from '../agent-binaries/index.js';
+import { getReadyBinaryPath, invalidateCodexBinary } from '../agent-binaries/index.js';
 import { ensureCodexCliLauncher } from '../agent-binaries/codex-cli-launcher.js';
 import { usesCustomEngineRoot } from '../agent-binaries/managed-root.js';
 import { t } from '../i18n.desktop.js';
@@ -15,7 +15,11 @@ export function createLaunchBinaryResolver() {
       throw new Error(`${name} is not installed. Connect to the network, then open Settings → About to install it.`);
     }
     if (kind === 'codex' && (usesCustomEngineRoot() || codexLauncherFor !== binary)) {
-      ensureCodexCliLauncher(binary);
+      if (ensureCodexCliLauncher(binary) === 'failed' && usesCustomEngineRoot()) {
+        codexLauncherFor = undefined;
+        invalidateCodexBinary(binary);
+        throw new Error(`Codex — ${t('settings.about.storage.engineRootUnavailable')}`);
+      }
       codexLauncherFor = binary;
     }
     return binary;

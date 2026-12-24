@@ -4,7 +4,7 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { create } from 'tar';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ userData: '', version: '', archive: Buffer.alloc(0) as Buffer }));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
@@ -35,6 +35,11 @@ vi.mock('../binary-version-probe.js', async importOriginal => ({
   ...await importOriginal<typeof import('../binary-version-probe.js')>(),
   probeBinaryVersion: async (file: string) => fs.readFileSync(file, 'utf8'),
 }));
+
+beforeEach(() => {
+  // reset-modules: 每个临时用户目录独立加载进程级目录设置和就绪缓存。
+  vi.resetModules();
+});
 
 afterEach(() => {
   fs.rmSync(state.userData, { recursive: true, force: true });
@@ -85,7 +90,33 @@ it.each(['claude-code', 'codex'] as const)('keeps %s installs, updates and clean
     fs.writeFileSync(path.join(pkg, 'codex-package.json'), JSON.stringify({ pathDir: 'codex-path' }));
   }
   expect(launch(kind)).toBe(ready);
-  if (kind === 'codex' && process.platform !== 'win32') fs.unlinkSync(launcher);
+  if (kind === 'codex' && process.platform !== 'win32') {
+    fs.unlinkSync(launcher);
+    fs.mkdirSync(launcher);
+    expect(() => launch(kind)).toThrow('engineRootUnavailable');
+    expect(restarted.getReadyBinaryPath(kind)).toBeUndefined();
+    fs.rmdirSync(launcher);
+    expect(await restarted.prepare(kind, { localOnly: true })).toMatchObject({ path: ready });
+    fs.writeFileSync(launcher, 'unmanaged', { mode: 0o755 });
+    expect(() => launch(kind)).toThrow('engineRootUnavailable');
+    expect(fs.readFileSync(launcher, 'utf8')).toBe('unmanaged');
+    expect(restarted.getReadyBinaryPath(kind)).toBeUndefined();
+    fs.unlinkSync(launcher);
+    expect(await restarted.prepare(kind, { localOnly: true })).toMatchObject({ path: ready });
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('write denied'); });
+    try {
+      expect(() => launch(kind)).toThrow('engineRootUnavailable');
+      expect(rename).toHaveBeenCalledOnce();
+    } finally {
+      rename.mockRestore();
+    }
+    expect(fs.readdirSync(path.dirname(launcher))).toEqual([]);
+    expect(restarted.getReadyBinaryPath(kind)).toBeUndefined();
+    expect(await restarted.prepare(kind, { localOnly: true })).toMatchObject({ path: ready });
+    expect(launch(kind)).toBe(ready);
+    expect(fs.readFileSync(launcher, 'utf8')).toContain('../bin/codex');
+    fs.unlinkSync(launcher);
+  }
   const prepareAgain = async () => {
     expect(() => launch(kind)).toThrow('engineRootUnavailable');
     expect(restarted.getReadyBinaryPath(kind)).toBeUndefined();
