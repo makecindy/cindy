@@ -344,6 +344,8 @@ interface LeadEntry {
   unsubscribe: (() => void) | null;
   requestSeq: number;
   settingsSeq: number;
+  settingsEpoch: number;
+  settingsAppliedSeq: number;
   inFlight: Promise<WorkersRefreshResult> | null;
   queuedRefresh: QueuedRefresh | null;
   authoritativeWaiters: Set<(value: WorkersRefreshResult) => void>;
@@ -422,6 +424,8 @@ function getEntry(leadSessionId: string): LeadEntry {
       unsubscribe: null,
       requestSeq: 0,
       settingsSeq: 0,
+      settingsEpoch: 0,
+      settingsAppliedSeq: 0,
       inFlight: null,
       queuedRefresh: null,
       authoritativeWaiters: new Set(),
@@ -1083,13 +1087,16 @@ function requestWorkerSettings(
 
   const requestId = entry.settingsSeq + 1;
   entry.settingsSeq = requestId;
+  const epoch = entry.settingsEpoch;
   const workflows = projectionWorkflowsFor(leadSessionId, leadDeviceId);
   const request = readCollaborationSettingsForDevice(
     leadDeviceId,
     () => workflows.getCollaborationSettings(),
     { respectDenialCooldown },
   ).then((settings) => {
-      if (entry.settingsSeq !== requestId) return { status: 'failed' as const, hardLimit: null };
+      if (entry.settingsEpoch !== epoch || entry.settingsAppliedSeq > requestId) {
+        return { status: 'failed' as const, hardLimit: null };
+      }
       const raw = settings as Record<string, unknown> | null;
       const rawHardLimit = raw?.workerHardLimit;
       const rawSoftLimit = raw?.workerSoftLimit;
@@ -1103,6 +1110,7 @@ function requestWorkerSettings(
           : null;
       if (hardLimit === null) return { status: 'failed' as const, hardLimit: null };
       const nextSoftLimit = softLimit !== null ? softLimit : entry.snapshot.softLimit;
+      entry.settingsAppliedSeq = requestId;
       entry.settingsUpdatedAt = nowMs();
       if (
         entry.snapshot.hardLimit !== hardLimit ||
@@ -1166,7 +1174,8 @@ export function getActiveWorkerCount(workers: readonly WorkerInfo[]): number {
 export function clearWorkerProjectionStore(leadSessionId?: string): void {
   const clearEntry = (id: string, entry: LeadEntry) => {
     entry.requestSeq += 1;
-    entry.settingsSeq += 1;
+    entry.settingsEpoch += 1;
+    entry.settingsAppliedSeq = 0;
     entry.inFlight = null;
     entry.settingsInFlight = null;
     entry.settingsInFlightPassive = false;

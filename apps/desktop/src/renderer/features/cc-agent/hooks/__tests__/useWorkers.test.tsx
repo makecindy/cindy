@@ -1075,6 +1075,20 @@ describe('useWorkers / worker projection store', () => {
     await expect(passiveRead).resolves.toEqual({ status: 'failed', hardLimit: null });
   });
 
+  it('keeps an earlier successful passive settings read when a newer active creation read fails transiently', async () => {
+    const passive = deferred<unknown>();
+    mocks.getCollaborationSettings
+      .mockReturnValueOnce(passive.promise)
+      .mockRejectedValueOnce(new Error('transient'));
+
+    const passiveRead = revalidateActiveWorkerSettings('lead-1');
+    const creation = await refreshWorkerCreationState('lead-1');
+    expect(creation.status).toBe('failed');
+
+    passive.resolve({ workerSoftLimit: 2, workerHardLimit: 5 });
+    await expect(passiveRead).resolves.toMatchObject({ status: 'applied', hardLimit: 5, softLimit: 2 });
+  });
+
   it('keeps an in-flight settings read of an unrelated peer valid while other peers fill the bounded settlement table', async () => {
     const reopenListeners = new Set<(payload: { deviceId: string }) => void>();
     Object.assign((window as unknown as { electronAPI: Record<string, unknown> }).electronAPI, {
