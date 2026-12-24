@@ -18552,6 +18552,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantánea de solo lectura",
+      "readOnlySnapshotDescription": "El navegador solo puede leer los sitios de documentación autorizados y las herramientas de escritorio no están disponibles. El modo de permisos seleccionado se aplica tras crear una copia aislada.",
       "triggerAria": "Seleccionar modo de permisos: {{label}}",
       "listAria": "Modos de permisos",
       "autoFallback": "La revisión automática no está disponible temporalmente. Se cambió a los permisos predeterminados y se te pedirá autorización cuando sea necesario.",

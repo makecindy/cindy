@@ -18384,6 +18384,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Schreibgeschützter Snapshot",
+      "readOnlySnapshotDescription": "Der Browser kann nur freigegebene Dokumentationsseiten lesen. Desktop-Tools sind vorübergehend nicht verfügbar. Der gewählte Berechtigungsmodus gilt nach dem Auschecken einer isolierten Kopie.",
       "triggerAria": "Berechtigungsmodus auswählen: {{label}}",
       "listAria": "Berechtigungsmodi",
       "autoFallback": "Die automatische Prüfung ist vorübergehend nicht verfügbar. Auf Standardberechtigungen umgestellt; bei Bedarf wirst du gefragt.",

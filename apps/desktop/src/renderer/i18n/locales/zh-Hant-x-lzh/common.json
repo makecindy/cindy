@@ -18293,6 +18293,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "唯讀快照",
+      "readOnlySnapshotDescription": "瀏覽器惟可閱指定文檔網站，桌面操作之具暫不可用。檢出隔離副本後，所擇權限始生效。",
       "triggerAria": "擇權柄模式：{{label}}",
       "listAria": "權柄模式",
       "autoFallback": "自動審批暫不可用，已切換為預設權柄；需時將詢問君。",

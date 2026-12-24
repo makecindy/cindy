@@ -18552,6 +18552,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantâneo só de leitura",
+      "readOnlySnapshotDescription": "O navegador só pode ler os sites de documentação autorizados e as ferramentas de ambiente de trabalho estão indisponíveis. O modo de permissões selecionado aplica-se após a criação de uma cópia isolada.",
       "triggerAria": "Selecionar modo de permissões: {{label}}",
       "listAria": "Modos de permissões",
       "autoFallback": "A revisão automática está temporariamente indisponível. Foi ativado o modo de permissões Predefinido e será pedida confirmação quando necessário.",

@@ -18293,6 +18293,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "읽기 전용 스냅샷",
+      "readOnlySnapshotDescription": "브라우저는 지정된 문서 사이트만 읽을 수 있으며 데스크톱 도구는 사용할 수 없습니다. 격리된 사본을 체크아웃하면 선택한 권한 모드가 적용됩니다.",
       "triggerAria": "권한 모드 선택: {{label}}",
       "listAria": "권한 모드",
       "autoFallback": "자동 리뷰를 일시적으로 사용할 수 없어 기본 권한으로 전환했습니다. 필요한 작업은 확인을 요청합니다.",
