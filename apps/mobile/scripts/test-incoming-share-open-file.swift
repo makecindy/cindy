@@ -157,25 +157,33 @@ enum IncomingShareOpenFileTest {
 
     let failures = IncomingShareOpenFileFailureNotice()
     var updates = 0
-    IncomingShareOpenFileIntake.report(inboxOutcome, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(inboxOutcome, source: inboxPdf, to: failures) { updates += 1 }
     precondition(updates == 1, "A successful import must still notify the app")
     precondition(!failures.consume(), "A successful import must not raise the failure notice")
-    IncomingShareOpenFileIntake.report(inboxOutcome, backgroundTimeExpired: true, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(inboxOutcome, source: inboxPdf, backgroundTimeExpired: true, to: failures) { updates += 1 }
     precondition(!failures.consume(), "A successful import stays silent even if background time ends afterwards")
-    IncomingShareOpenFileIntake.report(slotCancelOutcome, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(slotCancelOutcome, source: externalBig, to: failures) { updates += 1 }
     precondition(!failures.consume(), "An explicitly cancelled import stays silent, like Android")
-    IncomingShareOpenFileIntake.report(slotCancelOutcome, backgroundTimeExpired: true, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(slotCancelOutcome, source: externalBig, backgroundTimeExpired: true, to: failures) { updates += 1 }
     precondition(failures.consume(), "An import stopped because iOS ended background time must be reported")
-    IncomingShareOpenFileIntake.report(privateOutcome, to: failures) { updates += 1 }
-    IncomingShareOpenFileIntake.report(slotFailOutcome, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(privateOutcome, source: secretFile, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(slotFailOutcome, source: slotFailInbox, to: failures) { updates += 1 }
     precondition(updates == 6, "A failed import must wake the app so it can show the notice")
     precondition(failures.consume(), "A failed import must be reported to the app")
     precondition(!failures.consume(), "One reported failure must be shown only once")
-    IncomingShareOpenFileIntake.report(privateOutcome, to: failures) { updates += 1 }
-    IncomingShareOpenFileIntake.report(inboxOutcome, to: failures) { updates += 1 }
-    precondition(!failures.consume(), "A later successful import clears an unshown earlier failure")
-    IncomingShareOpenFileIntake.report(privateOutcome, to: failures) { updates += 1 }
-    IncomingShareOpenFileIntake.report(slotCancelOutcome, to: failures) { updates += 1 }
+
+    IncomingShareOpenFileIntake.report(privateOutcome, source: secretFile, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(inboxOutcome, source: inboxPdf, to: failures) { updates += 1 }
+    precondition(failures.consume(), "Another file opening successfully must not hide an unshown failure")
+    IncomingShareOpenFileIntake.report(slotFailOutcome, source: externalBig, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(inboxOutcome, source: externalBig, to: failures) { updates += 1 }
+    precondition(!failures.consume(), "Opening the same file again successfully resolves its unshown failure")
+    IncomingShareOpenFileIntake.report(privateOutcome, source: secretFile, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(slotFailOutcome, source: externalBig, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(inboxOutcome, source: externalBig, to: failures) { updates += 1 }
+    precondition(failures.consume(), "Resolving one file keeps another file's unshown failure")
+    IncomingShareOpenFileIntake.report(privateOutcome, source: secretFile, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(slotCancelOutcome, source: secretFile, to: failures) { updates += 1 }
     precondition(failures.consume(), "A later explicit cancel keeps an unshown earlier failure")
 
     precondition(IncomingShareOpenFileIntake.sanitizeFileName("../a/b\u{0007}c.txt") == "b_c.txt")

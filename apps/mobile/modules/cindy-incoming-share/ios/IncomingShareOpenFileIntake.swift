@@ -5,26 +5,26 @@ import UniformTypeIdentifiers
 final class IncomingShareOpenFileFailureNotice: @unchecked Sendable {
   static let shared = IncomingShareOpenFileFailureNotice()
   private let lock = NSLock()
-  private var pending = false
+  private var pendingSources = Set<String>()
 
-  func record() {
+  func record(_ source: String) {
     lock.lock()
-    pending = true
+    pendingSources.insert(source)
     lock.unlock()
   }
 
-  func clear() {
+  func resolve(_ source: String) {
     lock.lock()
-    pending = false
+    pendingSources.remove(source)
     lock.unlock()
   }
 
   func consume() -> Bool {
     lock.lock()
-    let wasPending = pending
-    pending = false
+    let hadPending = !pendingSources.isEmpty
+    pendingSources.removeAll()
     lock.unlock()
-    return wasPending
+    return hadPending
   }
 }
 
@@ -41,15 +41,17 @@ enum IncomingShareOpenFileIntake {
 
   static func report(
     _ outcome: Outcome,
+    source: URL,
     backgroundTimeExpired: Bool = false,
     to failures: IncomingShareOpenFileFailureNotice,
     notifyUpdated: () -> Void
   ) {
+    let sourceKey = source.standardizedFileURL.path
     switch outcome {
     case .success:
-      failures.clear()
+      failures.resolve(sourceKey)
     case .failed(let reason) where reason != "cancelled" || backgroundTimeExpired:
-      failures.record()
+      failures.record(sourceKey)
     case .failed:
       break
     }
