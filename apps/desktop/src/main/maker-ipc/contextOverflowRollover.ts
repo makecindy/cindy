@@ -1000,7 +1000,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     if (!sessionRow || sessionRow.status === 'deleted' || !sessionRow.sdkSessionId) {
       return 'not-needed';
     }
-    if (sessionRow.agentKind === 'codex') return 'not-needed';
+    const forceMissingSourceRebuild =
+      target.forceRebuildWhenUsageUnknown === true &&
+      target.confirmedTargetPressure === true &&
+      !sessionRow.remoteHostId;
+    if (sessionRow.agentKind === 'codex' && !forceMissingSourceRebuild) return 'not-needed';
     const persistedContextTokens =
       typeof sessionRow.contextTokens === 'number' &&
       Number.isFinite(sessionRow.contextTokens) &&
@@ -1085,8 +1089,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             verifiedCurrentWindow,
           );
     const forceUnknownUsageRebuild =
-      allowPersistedColdPiHandoff &&
-      target.forceRebuildWhenUsageUnknown === true &&
+      forceMissingSourceRebuild &&
       contextTokens === 0 &&
       !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow);
     if (

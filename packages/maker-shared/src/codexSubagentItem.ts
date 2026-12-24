@@ -100,6 +100,10 @@ export function codexSubagentItem(
   }
   if (input === undefined && (output === undefined || output === '')) return;
   const exitCode = item.exitCode ?? item.exit_code;
+  const unsuccessfulOutcome = done && (
+    ((type === 'commandExecution' || type === 'fileChange') && item.status === 'declined')
+    || (type === 'dynamicToolCall' && item.success === false)
+  );
   return {
     ...base,
     role: 'tool',
@@ -109,6 +113,6 @@ export function codexSubagentItem(
     ...(input !== undefined ? { toolInputJson: clipped(JSON.stringify(input)) } : {}),
     content: done ? clipped(output) : name,
     isError:
-      Boolean(item.error) || item.status === 'failed' || (typeof exitCode === 'number' && exitCode !== 0),
+      unsuccessfulOutcome || Boolean(item.error) || item.status === 'failed' || (typeof exitCode === 'number' && exitCode !== 0),
   };
 }
