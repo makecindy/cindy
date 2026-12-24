@@ -16,6 +16,7 @@ import { useNavigate } from 'react-router-dom';
 
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   SETTINGS_DIVIDER,
@@ -497,7 +498,10 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   const { im, wechat, x: remoteX } = target.channels;
   const pluginBindingSupported = isLocal && botImPluginBindingSupported(im);
   const installedPlugins = useInstalledGhosts(pluginBindingSupported);
-  const { payload, loading, apply } = useBotImConnections(im, target, installedPlugins);
+  const { payload, loading, failed: imFailed, retry: retryIm, apply } = useBotImConnections(im, target, installedPlugins);
+  const [xFailed, setXFailed] = useState(false);
+  const [wechatFailed, setWechatFailed] = useState(false);
+  const [sharedAttempt, setSharedAttempt] = useState(0);
   const { confirm } = useConfirmDialog();
   const handover = useHandedOverSettingsApps(bot.id, isLocal);
   const [wechatExpanded, setWechatExpanded] = useState(false);
@@ -606,6 +610,8 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   const canAddBuiltIn = isLocal && target.channels.canEnterCredentials && typeof im?.add === 'function';
   const canAddLocal = canAddBuiltIn || candidates.length > 0;
   const hasRemoteExtra = Boolean(remoteX || wechat);
+  const sharedShown = Boolean((remoteX && !xFailed) || (wechat && !wechatFailed));
+  const readFailed = imFailed || Boolean(remoteX && xFailed) || Boolean(wechat && wechatFailed);
 
   return (
     <SettingsDrawerScope>
@@ -777,20 +783,32 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
               </>
             ) : (
               <>
+                {readFailed ? (
+                  <ErrorNotice
+                    role="alert"
+                    message={t('bots.remoteSettings.loadFailed')}
+                    actions={
+                      <Button variant="secondary" size="sm" onClick={() => { retryIm(); setSharedAttempt((value) => value + 1); }}>
+                        {t('bots.retry')}
+                      </Button>
+                    }
+                  />
+                ) : null}
                 {mine.length > 0 ? <SettingsCard>{renderLegacyRows()}</SettingsCard> : null}
                 {hasRemoteExtra ? (
-                  <SettingsSection title={mine.length > 0 ? t('bots.channels.remoteShared.title', { device: target.deviceName ?? '' }) : undefined}>
+                  <SettingsSection title={mine.length > 0 && sharedShown ? t('bots.channels.remoteShared.title', { device: target.deviceName ?? '' }) : undefined}>
                     <div className="flex flex-col gap-3">
-                      {remoteX ? <RemoteOfficialXCard bot={bot} api={remoteX} deviceName={target.deviceName ?? ''} /> : null}
+                      {remoteX ? <RemoteOfficialXCard key={`x-${sharedAttempt}`} bot={bot} api={remoteX} deviceName={target.deviceName ?? ''} onReadFailed={setXFailed} /> : null}
                       {wechat ? (
-                        <WechatBotSection companion={{ id: bot.id, name: bot.name }} expanded={wechatExpanded}
+                        <WechatBotSection key={`wechat-${sharedAttempt}`} companion={{ id: bot.id, name: bot.name }} expanded={wechatExpanded}
+                          onReadFailed={setWechatFailed}
                           host={{ name: target.deviceName ?? '', api: wechat }}
                           onToggle={() => setWechatExpanded((expanded) => !expanded)} />
                       ) : null}
                     </div>
                   </SettingsSection>
                 ) : null}
-                {mine.length === 0 && !hasRemoteExtra ? (
+                {mine.length === 0 && !hasRemoteExtra && !imFailed ? (
                   <SettingsCard>
                     <SettingsRow
                       title={t('bots.channels.emptyTitle')}

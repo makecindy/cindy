@@ -2191,6 +2191,8 @@
       "tasks": "Tugas",
       "tokenUnit": "token",
       "noTasksToday": "Belum ada tugas hari ini",
+      "pinPanel": "Sematkan kartu",
+      "unpinPanel": "Lepas sematan kartu",
       "tabUnread": "Belum dibaca",
       "tabOngoing": "Sedang berjalan",
       "tabUsage": "Penggunaan hari ini",
@@ -2724,19 +2726,6 @@
       },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
-      "limitedAppearance": {
-        "label": "Efek antarmuka",
-        "mascot": "Kucing liburan",
-        "options": {
-          "off": "Tidak ada",
-          "christmas": "Natal bersalju"
-        },
-        "menu": {
-          "hideMascot": "Sembunyikan kucing",
-          "closeAll": "Matikan semua",
-          "openSettings": "Buka pengaturan tampilan"
-        }
-      },
       "appIcon": {
         "label": "Ikon Dock",
         "description": "Pilih ikon yang dipakai aplikasi di Dock",
@@ -3068,6 +3057,12 @@
           "label": "Tutup layar setelah",
           "hint": "Berapa lama keyboard dan mouse tidak disentuh saat AI bekerja sebelum penutup layar muncul. Default sama dengan waktu mati layar sistem.",
           "system": "Waktu layar mati"
+        },
+        "appearance": {
+          "label": "Tampilan penutup layar",
+          "hint": "Default menampilkan ilustrasi, logo, dan status. Hitam pekat hanya menampilkan layar hitam.",
+          "default": "Default",
+          "black": "Hitam pekat"
         },
         "hintWindows": "Mencegah komputer tidur saat tidak dipakai. Layar tetap menyala saat tugas di komputer ini berjalan atau akan segera dimulai. Tanpa tugas, layar masih bisa mati atau terkunci. Saat kamu pergi, penutup layar menutupi layar dan AI bisa terus bekerja selama layar tidak terkunci; menekan tombol atau mengeklik akan menguncinya.",
         "hintLinux": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
@@ -3833,7 +3828,8 @@
             "hint": "Pilih format pesan yang benar-benar diterapkan layanan ASR.",
             "ariaLabel": "Protokol ASR real-time kustom",
             "openai": "Protokol transkripsi OpenAI",
-            "qwen": "ASR real-time Qwen"
+            "qwen": "ASR real-time Qwen",
+            "openaiHttpBatch": "Batch HTTP kompatibel OpenAI"
           },
           "websocketUrl": {
             "label": "Alamat WebSocket",
@@ -3844,7 +3840,8 @@
           "model": {
             "label": "Model ASR",
             "hint": "Isi ID model pengenalan suara yang benar-benar diterima layanan ini.",
-            "placeholder": "ID model pengenalan suara"
+            "placeholder": "ID model pengenalan suara",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API key",
@@ -3855,7 +3852,25 @@
             "savedPlaceholder": "Key tersimpan — isi nilai baru untuk menggantinya",
             "clear": "Hapus key"
           },
-          "save": "Simpan layanan suara"
+          "save": "Simpan layanan suara",
+          "httpBatchNotice": "Memanggil endpoint POST /v1/audio/transcriptions yang kompatibel dengan OpenAI setelah rekaman berhenti. Masukkan URL dan kunci khusus atau gunakan kembali penyedia model yang sudah dikonfigurasi.",
+          "providerSource": {
+            "label": "Sumber koneksi",
+            "hint": "Masukkan URL HTTP dan kunci khusus atau gunakan kembali penyedia model kompatibel OpenAI.",
+            "ariaLabel": "Sumber koneksi ASR batch HTTP kustom",
+            "standalone": "URL dan kunci API kustom",
+            "standaloneHint": "Menggunakan URL dan kunci API terenkripsi lokal di bawah",
+            "unsupported": "Penyedia model ini tidak mendukung transkripsi batch HTTP.",
+            "missingKey": "Belum ada kunci API yang tersimpan untuk penyedia model ini.",
+            "unavailable": "Penyedia model yang dipilih tidak tersedia atau sudah tidak dikonfigurasi.",
+            "activeEndpoint": "Menggunakan kembali kredensial dan alamat dari penyedia model: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "URL dasar atau URL endpoint",
+            "hint": "Masukkan URL dasar https:// (http:// hanya untuk loopback lokal) atau URL /v1/audio/transcriptions lengkap. /v1 tidak akan diduplikasi.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "Masukkan URL https:// yang valid (http:// hanya untuk loopback lokal) tanpa kredensial, #fragmen, atau parameter kueri yang tidak didukung."
+          }
         },
         "credential": {
           "gatewayKey": "Perlu gateway AI yang mendukung rute ASR real-time yang dipilih",
@@ -3869,7 +3884,8 @@
           "elevenlabsMissing": "ElevenLabs key (variabel lingkungan) belum dikonfigurasi; model ini tidak bisa dipakai.",
           "customAsrConfigMissing": "Lengkapi dan simpan pengaturan layanan ASR real-time dulu, baru mulai input suara.",
           "customAsrKeyMissing": "Isi dan simpan API key untuk layanan ASR real-time kustom.",
-          "codexRealtimeUnsupported": "Login Codex tidak bisa dipakai untuk pengenalan suara real-time. Pilih layanan ASR yang didukung."
+          "codexRealtimeUnsupported": "Login Codex tidak bisa dipakai untuk pengenalan suara real-time. Pilih layanan ASR yang didukung.",
+          "customAsrProviderUnavailable": "Penyedia model yang dipilih tidak tersedia atau tidak mendukung transkripsi batch HTTP."
         },
         "manageProviders": "Buka penyedia model",
         "reset": "Pulihkan default",
@@ -5173,6 +5189,7 @@
             "sliderAria": "Sesuaikan ambang pemadatan otomatis",
             "restoreAria": "Pulihkan rasio pemadatan otomatis default",
             "timing": "Berlaku untuk semua engine yang tersedia untuk model dan sumber ini pada pemakaian berikutnya, tanpa menghentikan balasan yang sedang berjalan.",
+            "codexCeiling": "Codex membatasi ambang pemadatan otomatis hingga {{max}}% dari total jendela konteks.",
             "nativeValue": "Bawaan mesin"
           },
           "antigravityHydrogenDescription": "Dirancang untuk pengkodean sehari-hari dan eksekusi cepat.",
@@ -5680,7 +5697,13 @@
         "manualAdd": "Tambah model secara manual",
         "manualId": "Model ID",
         "saveProvider": "Simpan penyedia",
-        "removeModel": "Hapus model"
+        "removeModel": "Hapus model",
+        "manualContextWindow": "Batas konteks (opsional)",
+        "manualContextWindowHint": "Masukkan jumlah token, K, atau M sesuai kapasitas asli model. Biarkan kosong jika tidak diketahui.",
+        "manualContextWindowUnverified": "Jendela konteks belum diverifikasi",
+        "manualContextWindowUnverifiedHint": "Jendela konteks belum diverifikasi. Opsional di sini — bisa juga diatur nanti di “Pengaturan lanjutan” model.",
+        "editContextWindow": "Atur batas",
+        "manualContextWindowValue": "Batas konteks: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Dikelola oleh organisasimu",
@@ -9239,6 +9262,10 @@
         "searchPlaceholderChannels": "Cari berdasarkan nama kanal",
         "emptyLocal": "Belum ada grup tercatat. @sebut bot sekali di grup dan grup akan muncul di sini.",
         "emptyChannels": "Belum ada kanal terbuka. Aktifkan kanal tempat bot bekerja di Kanal server dulu.",
+        "topicVideos": {
+          "label": "Terima video yang dikutip di utas",
+          "hint": "Balas video di utas grup ini dan sebut bot dengan @ agar video diutamakan sebagai lampiran (maksimal 30 MB). Mengirim video saja tidak memulai tugas."
+        },
         "members": {
           "label": "Anggota juga boleh bertanya",
           "hint": "Saat aktif, anggota lain yang @menyebut bot juga mendapat jawaban memakai proyek dan model grup ini. Pertanyaan mereka berjalan paling tinggi di Tinjauan otomatis, jadi tindakan tetap butuh persetujuanmu; pertanyaanmu sendiri memakai izin grup ini.",
@@ -9277,7 +9304,7 @@
       },
       "sections": {
         "defaults": "Pengaturan default untuk Tugas baru",
-        "defaultsHint": "Digunakan saat pesan memulai Tugas baru.",
+        "defaultsHint": "Digunakan saat pesan memulai Tugas baru. Jika Anda mengganti model, Tugas yang ada ikut berganti mulai pesan berikutnya.",
         "chats": "Grup dan pesan langsung",
         "chatsHint": "Buka baris untuk menetapkan proyek, model, dan izinnya sendiri. Pengaturan yang belum ditetapkan akan menggunakan pengaturan default di atas.",
         "more": "Pengaturan lainnya",
@@ -9291,6 +9318,35 @@
         "emptyDescription": "Hubungkan satu sekarang. Kamu bisa menambahkan lebih banyak nanti.",
         "addTitle": "Tambahkan bot",
         "officialBadge": "Resmi"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} Tugas yang ada tidak mengikuti model ini",
+        "notFollowing_other": "{{count}} Tugas yang ada tidak mengikuti model ini",
+        "follow": "Ganti juga ke model ini",
+        "followed_one": "{{count}} Tugas akan memakai model ini mulai pesan berikutnya",
+        "followed_other": "{{count}} Tugas akan memakai model ini mulai pesan berikutnya",
+        "followFailed": "Model Tugas yang ada tidak dapat diganti. Coba lagi."
+      },
+      "changeAll": {
+        "title": "Ganti semua model",
+        "hint": "Ganti bot, proyek, dan Tugas yang ada ke satu model",
+        "model": "Model baru",
+        "bots": "Bot",
+        "none": "Tidak ada",
+        "projects": "Proyek",
+        "projectsHint": "Proyek tanpa model sendiri mengikuti default dan ikut berganti",
+        "projectsValue_one": "{{count}} dengan model sendiri",
+        "projectsValue_other": "{{count}} dengan model sendiri",
+        "tasks": "Tugas yang ada",
+        "tasksHint": "Memakai model baru mulai pesan berikutnya",
+        "tasksValue_one": "{{count}} Tugas",
+        "tasksValue_other": "{{count}} Tugas",
+        "unchanged": "Model yang dipilih khusus untuk grup atau pesan pribadi tidak berubah, begitu pula semua izin.",
+        "confirm": "Ganti semua",
+        "done_one": "Semua sudah diganti. {{count}} Tugas yang ada akan memakai model baru mulai pesan berikutnya.",
+        "done_other": "Semua sudah diganti. {{count}} Tugas yang ada akan memakai model baru mulai pesan berikutnya.",
+        "partial": "Tidak dapat diganti: {{names}}. Tugas yang ada belum berganti. Coba lagi.",
+        "unsupported": "{{names}} tidak mendukung model ini dan tetap seperti semula."
       }
     },
     "shortcuts": {
@@ -9706,6 +9762,10 @@
         "globalOccupied": "Sudah dipakai aplikasi lain. Pilih kombinasi lain."
       },
       "items": {
+        "show-main-window": {
+          "label": "Tampilkan jendela utama",
+          "description": "Tampilkan {{appName}} di depan saat menggunakan aplikasi lain"
+        },
         "away-guard": {
           "label": "Buka Layar privasi",
           "description": "Langsung tutupi semua layar saat AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac"
@@ -10238,6 +10298,7 @@
         "rerecord": "Rekam lagi"
       },
       "yielded": {
+        "savedVoice": "Input suara akun ini memakai kombinasi tombol ini. Pintasan yang kamu simpan akan berfungsi lagi saat kombinasi ini tersedia.",
         "shortcut": "Tombol default mengalah pada pintasan “{{name}}” yang sudah kamu tetapkan. Klik untuk menetapkan tombol baru.",
         "voice": "Tombol default mengalah pada pintasan input suara kamu. Klik untuk menetapkan tombol baru."
       },
@@ -11939,6 +12000,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Simpan dan masuk dengan OAuth",
+      "oauthSignIn": "Masuk dengan OAuth",
+      "oauthConnected": "OAuth terhubung",
+      "oauthFailed": "Tersimpan. Gagal masuk dengan OAuth. Periksa alamat dan coba lagi.",
+      "oauthRemote": "Untuk OAuth, masuk di komputer ini melalui Pengaturan → Alat eksternal.",
       "title": "Alat eksternal",
       "subtitle": "Hubungkan server MCP jarak jauh milikmu sendiri. Server HTTP / Streamable HTTP bisa dipanggil oleh Claude maupun Codex; SSE hanya mendukung Claude.",
       "cancel": "Batal",
@@ -14541,6 +14607,7 @@
       "working": "Memperbarui…",
       "actionFailed": "Tindakan tidak selesai. Coba lagi nanti.",
       "deleteFailed": "Penghapusan tidak selesai.",
+      "localCopyDeleted": "Hanya salinan Rekan di komputer ini yang dihapus.",
       "restart": "Mulai ulang Rekan",
       "restartDescription": "Hentikan proses yang sedang berjalan dan siapkan awal baru. Riwayat obrolan, memori, dan berkas tetap disimpan.",
       "restarting": "Memulai ulang…",
@@ -14857,7 +14924,10 @@
         "allBotsHint": "Hanya Rekan",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Buka obrolan langsung",
-        "copyName": "Salin nama"
+        "copyName": "Salin nama",
+        "myBuddyTag": "Rekan saya",
+        "inThreadHint": "Topik ini",
+        "recentHint": "Terbaru"
       },
       "composer": {
         "label": "Pesan obrolan grup",
@@ -15412,10 +15482,9 @@
           "noTeammates": "Kamu belum punya Rekan",
           "createTeammate": "Buat Rekan",
           "back": "Kembali ke pengaturan grup",
-          "about": "Tentang",
+          "about": "Info grup",
           "edit": "Ubah",
-          "add": "Tambah",
-          "aboutEmpty": "Tambahkan topik dan deskripsi grup supaya anggota baru langsung tahu isi obrolannya.",
+          "aboutEmpty": "Kamu bisa mengubah nama, topik, dan deskripsi grup.",
           "showMore": "Bentangkan",
           "showLess": "Ciutkan",
           "you": "Kamu",
@@ -15469,7 +15538,7 @@
           "unarchiveRowHint": "Aktifkan lagi pesan baru dan kerja Rekan",
           "dissolveRowHint": "Tidak bisa dipulihkan, semua orang tidak bisa lagi mengirim pesan",
           "editTitle": "Ubah info grup",
-          "topicHint": "Tampil di baris pertama bagian Tentang",
+          "topicHint": "Tampil di baris pertama bagian Info grup",
           "descriptionHint": "Rekan membaca deskripsi terbaru setiap kali membalas.",
           "companionTitle": "{{name}} di grup ini",
           "yourTeammate": "Rekan-mu",
@@ -18209,6 +18278,7 @@
       "viewAvailableEngines": "Lihat engine yang tersedia untuk model ini…",
       "effortStatus": {
         "unknown": "Koneksi ini tidak menyediakan informasi tingkat penalaran.",
+        "unknownManual": "Anda dapat memilih tingkat penalaran secara manual di pengaturan lanjutan model ini.",
         "fixed": "Tetap",
         "none": "Tidak ada tingkat yang dapat diubah"
       },
@@ -19669,6 +19739,8 @@
       "sharedTurnBusy": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent masih memproses pesan sebelumnya. Coba lagi sebentar lagi.",
       "sharedTurnStopped": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent menghentikannya sebelum dikirim.",
       "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
+      "acpInlineMediaLimit": "Ukuran total gambar dan media lain dalam percakapan ini melebihi batas mesin.",
+      "continueWithText": "Lanjutkan dengan teks saja",
       "acpExecutorStepInterrupted": "Mesin Plugin mengalami kesalahan status eksekusi internal sehingga balasan ini terputus. Coba lagi atau lanjutkan di tugas ini untuk memulai proses mesin yang baru.",
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
@@ -19749,6 +19821,7 @@
       "overloadBusy": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Klik “Coba lagi”, atau ganti ke model lain.",
       "overloadBusyNoRetry": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Coba lagi nanti, atau ganti ke model lain.",
       "streamInterrupted": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara; klik “Coba lagi”.",
+      "streamInterruptedSavedReply": "Balasan terputus. Teks yang sudah diterima telah disimpan.",
       "streamInterruptedNoRetry": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara. Coba lagi nanti.",
       "networkShowRaw": "Detail error",
       "networkHideRaw": "Sembunyikan detail",
@@ -21268,6 +21341,7 @@
     },
     "layout": {
       "new": "Baru",
+      "newHint": "Tugas baru adalah tugas biasa dan tidak otomatis ditugaskan ke Rekan",
       "automations": "Otomasi",
       "markAllAsRead": "Tandai semua sudah dibaca",
       "markedAsRead_one": "{{count}} run ditandai sudah dibaca",
@@ -21474,6 +21548,7 @@
         "acp": "Mesin plugin"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "Proyek",
         "flat": "Daftar datar",
         "device": "Perangkat",
@@ -21482,6 +21557,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Di dalam setiap proyek menurut worktree",
         "device": "Paling luar",
         "dialogue": "Tugas tanpa proyek",
         "automation": "Jalan otomasi",
@@ -21641,6 +21717,7 @@
       },
       "renameFailed": "Gagal mengganti nama",
       "pinFailed": "Operasi gagal",
+      "projectPinSaveFailed": "Tidak dapat menyimpan status semat proyek. Jika ini terus terjadi, unggah log dari Pengaturan → Tentang.",
       "muteNotificationsFailed": "Gagal memperbarui pengaturan notifikasi",
       "deleteFailed": "Gagal menghapus. Coba lagi.",
       "deleteUnconfirmed": "Penghapusan belum terkonfirmasi. Segarkan daftar tugas nanti untuk memeriksa.",
@@ -21929,6 +22006,7 @@
       },
       "railNavCount": "{{count}} tugas",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "Proyek",
         "dialogue": "Obrolan",
         "automation": "Otomatisasi",
@@ -25763,6 +25841,7 @@
       "cleared": "Tujuan dihapus"
     },
     "wake": "Wake goal",
+    "wakeByMessage": "Kirim pesan untuk melanjutkan.",
     "networkResumeNotice": "Jaringan pulih — melanjutkan target"
   },
   "review": {
@@ -27755,6 +27834,8 @@
     "reading": "Membaca pengaturan di “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Versi Cindy di “{{name}}” terlalu lama dan tidak mendukung pemindahan. Perbarui Cindy di komputer itu, lalu coba lagi",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Pengaturan tidak dapat dibaca. Periksa koneksi komputer ini, lalu coba lagi.",
+      "SETUP_READ_FAILED": "Pengaturan dari “{{name}}” tidak dapat dibaca. Coba lagi.",
       "SETUP_SOURCE_UNAVAILABLE": "Pengaturan di “{{name}}” tidak bisa dibaca. Pemindahan memerlukan komputer itu online dan “Izinkan perangkat dengan akun sama mengendalikan komputer ini” menyala",
       "SETUP_SNAPSHOT_INVALID": "Pengaturan dari “{{name}}” tidak bisa dikenali. Ini terjadi jika versi Cindy di kedua komputer berbeda; perbarui keduanya ke versi yang sama, lalu coba lagi",
       "SETUP_PLAN_EXPIRED": "Daftar ini sudah kedaluwarsa. Baca lagi pengaturan di “{{name}}”",

@@ -1,5 +1,5 @@
 import { activeBotGroupSlowmodeSeconds, canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { botGroupRichAnswerMentions, canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupRichAnswerMentions, canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork, type BotGroupMentionContextInput } from '@cindy/maker-shared/botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { canResumeGroupMentionReading, claimGroupMentionPaneReading, invalidateGroupMentionReadingIntent, useGroupMentionPaneFocus, useGroupMentionReadingPreviewGuard } from './useGroupMentionPaneFocus';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
@@ -831,6 +831,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     () => (root ? [root, ...realReplies] : realReplies),
     [root, realReplies],
   );
+  const mentionContext = useMemo<BotGroupMentionContextInput>(() => ({
+    mode: 'thread',
+    messages: threadMessages,
+    rootMessage: root ?? null,
+    quoteMessageId: quoteDraft?.messageId ?? null,
+    quoteAuthorName: quoteDraft?.authorName ?? null,
+    activeSpeakerIds: speakers.map(speaker => speaker.member.botId),
+  }), [threadMessages, root, quoteDraft?.authorName, quoteDraft?.messageId, speakers]);
   const {
     editingMessageId,
     startEdit: startEditThreadMessage,
@@ -858,7 +866,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       mentions: botGroupRichAnswerMentions({ authorKind: sourceMessage.authorKind, authorBotId: sourceMessage.authorBotId, members }) };
     onSendStart({ ...input, attachments: [], quote: null });
     try {
-      const result = await api().reply({ groupId: group.id, rootId, ...input });
+      const result = await api().reply({ groupId: group.id, rootId, ...input, skipRootAuthorInference: true });
       if (!isDataOwnerGenerationCurrent(owner)) return false;
       onSendSettled(input.clientId, result.ok ? { ok: true, messageId: result.messageId } : { ok: false });
       if (result.ok) { richReplyAttempts.ids.delete(attemptKey); onSent(); }
@@ -1273,6 +1281,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
           ) : (
             <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
               mode="thread"
+              mentionContext={mentionContext}
               groupId={group.id}
               draftKey={attachmentScope}
               attachmentScope={attachmentScope}
