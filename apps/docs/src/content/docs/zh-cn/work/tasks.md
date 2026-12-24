@@ -4,6 +4,8 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
+  - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -125,6 +127,10 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 
 开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息或为任务切换引擎时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
 
+## 压缩插件引擎的上下文
+
+在桌面端，使用共享模型或另一台电脑插件引擎（ACP）的任务空闲时，可以点上下文圆环，或在输入框输入 `/compact`。引擎支持该命令时会压缩原会话的上下文。请勿附加指令。
+
 ## 在同一任务里切换模型
 
 在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
@@ -196,6 +202,12 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
 
 桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
+
+## 从一条消息开始话题
+
+在桌面端的伙伴私聊中，把鼠标移到自己或伙伴的消息上，点击 **创建话题**。已有回复时，点击 **查看话题** 回到原来的讨论。要并行讨论另一件事，在另一条消息上创建话题。
+
+点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
 
 ## 置顶伙伴
 

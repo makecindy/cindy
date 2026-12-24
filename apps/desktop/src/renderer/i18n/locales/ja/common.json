@@ -2159,6 +2159,8 @@
       "tasks": "タスク",
       "tokenUnit": "token",
       "noTasksToday": "今日のタスクはまだありません",
+      "pinPanel": "カードを固定",
+      "unpinPanel": "カードの固定を解除",
       "tabUnread": "未読",
       "tabOngoing": "進行中",
       "tabUsage": "今日の使用量",
@@ -2689,19 +2691,6 @@
       },
       "title": "外観",
       "modeLabel": "表示モード",
-      "limitedAppearance": {
-        "label": "画面エフェクト",
-        "mascot": "ホリデーの猫",
-        "options": {
-          "off": "なし",
-          "christmas": "ホワイトクリスマス"
-        },
-        "menu": {
-          "hideMascot": "猫を非表示",
-          "closeAll": "すべてオフ",
-          "openSettings": "外観設定を開く"
-        }
-      },
       "appIcon": {
         "label": "Dock アイコン",
         "description": "Dock に表示するアプリのアイコンを選択します",
@@ -3033,6 +3022,12 @@
           "label": "プライバシースクリーンを表示するまでの時間",
           "hint": "キーボードとマウスにこの時間触れなかったときにプライバシースクリーンを表示します。デフォルトはシステムの画面オフの時間です。",
           "system": "画面オフの時間"
+        },
+        "appearance": {
+          "label": "プライバシースクリーンの外観",
+          "hint": "デフォルトではイラスト、ロゴ、状態が表示されます。真っ黒では黒い画面だけを表示します。",
+          "default": "デフォルト",
+          "black": "真っ黒"
         },
         "hintWindows": "操作がなくてもパソコンがスリープしないようにします。このパソコンのタスクの実行中や開始直前は、画面をオンに保ちます。タスクがないときは、画面がオフになったりロックされたりすることがあります。離席中はプライバシースクリーンが画面を覆い、画面がロックされていない間は AI が作業を続けられます。キーを押すかクリックするとロックされます。",
         "hintLinux": "システムが自動で画面をオフにしたりロックしたりしなくなります。離席中はプライバシースクリーンが画面を覆い、AI は作業を続けます。キーを押すかクリックするとロックされます。",
@@ -3798,7 +3793,8 @@
             "hint": "ASR サービスが実装しているメッセージ形式を選択します。",
             "ariaLabel": "カスタムリアルタイム ASR プロトコル",
             "openai": "OpenAI 文字起こし",
-            "qwen": "Qwen リアルタイム ASR"
+            "qwen": "Qwen リアルタイム ASR",
+            "openaiHttpBatch": "OpenAI 互換 HTTP バッチ文字起こし"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3809,7 +3805,8 @@
           "model": {
             "label": "ASR モデル",
             "hint": "サービスが受け付ける音声認識モデル ID を入力します。",
-            "placeholder": "音声認識モデル ID"
+            "placeholder": "音声認識モデル ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API キー",
@@ -3820,7 +3817,25 @@
             "savedPlaceholder": "キーは保存済みです。新しい値で置き換えられます",
             "clear": "キーを削除"
           },
-          "save": "音声サービスを保存"
+          "save": "音声サービスを保存",
+          "httpBatchNotice": "録音終了後に OpenAI 互換の POST /v1/audio/transcriptions エンドポイントを呼び出します。専用の URL とキーを入力するか、設定済みの OpenAI 互換モデルプロバイダーを再利用できます。",
+          "providerSource": {
+            "label": "接続元",
+            "hint": "専用の HTTP URL とキーを入力するか、設定済みの OpenAI 互換モデルプロバイダーを再利用します。",
+            "ariaLabel": "カスタム HTTP バッチ ASR の接続元",
+            "standalone": "カスタム URL と API キー",
+            "standaloneHint": "下で設定した URL とローカル暗号化保存された API キーを使用",
+            "unsupported": "このモデルプロバイダーは HTTP バッチ文字起こしに対応していません。",
+            "missingKey": "このモデルプロバイダーには API キーが保存されていません。",
+            "unavailable": "選択したモデルプロバイダーは利用できないか、設定されていません。",
+            "activeEndpoint": "選択したモデルプロバイダーの認証情報とアドレスを再利用: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "ベース URL またはエンドポイント URL",
+            "hint": "https:// のベース URL（ローカルループバックのみ http:// 可）または /v1/audio/transcriptions の完全な URL を入力します。/v1 は重複しません。",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "認証情報・#フラグメント・未対応のクエリパラメーターを含まない有効な https:// URL（ローカルループバックのみ http:// 可）を入力してください。"
+          }
         },
         "credential": {
           "gatewayKey": "AI ゲートウェイが選択したリアルタイム ASR ルートに対応している必要があります",
@@ -3834,7 +3849,8 @@
           "elevenlabsMissing": "ElevenLabs キー（環境変数）が未設定のため、このモデルは使用できません。",
           "customAsrConfigMissing": "音声入力を開始する前に、リアルタイム ASR サービスの設定をすべて入力して保存してください。",
           "customAsrKeyMissing": "カスタムリアルタイム ASR サービスの API キーを入力して保存してください。",
-          "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。"
+          "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。",
+          "customAsrProviderUnavailable": "選択したモデルプロバイダーは利用できないか、HTTP バッチ文字起こしに対応していません。"
         },
         "manageProviders": "モデルプロバイダーを開く",
         "reset": "既定に戻す",
@@ -5126,6 +5142,7 @@
             "sliderAria": "自動圧縮のトリガー閾値を調整",
             "restoreAria": "自動圧縮の比率を既定値に戻す",
             "timing": "この提供元のモデルで利用可能なすべてのエンジンに適用します。以降の実行で有効になり、生成中の応答は中断しません。",
+            "codexCeiling": "Codex の自動圧縮のしきい値は、コンテキストウィンドウ全体の {{max}}% が上限です。",
             "nativeValue": "エンジン標準"
           },
           "antigravityHydrogenDescription": "日常のコーディングや素早い実行向け。",
@@ -5632,7 +5649,13 @@
         "manualAdd": "モデルを手動で追加",
         "manualId": "モデル ID",
         "saveProvider": "プロバイダーを保存",
-        "removeModel": "モデルを削除"
+        "removeModel": "モデルを削除",
+        "manualContextWindow": "コンテキスト上限（任意）",
+        "manualContextWindowHint": "モデルの実際の容量に応じてトークン数、または K・M を入力してください。不明な場合は空欄のままで構いません。",
+        "manualContextWindowUnverified": "コンテキストウィンドウ未確認",
+        "manualContextWindowUnverifiedHint": "コンテキストウィンドウは未確認です。ここで任意に入力するか、保存後にモデルの「詳細設定」から設定できます。",
+        "editContextWindow": "上限を設定",
+        "manualContextWindowValue": "コンテキスト上限: {{tokens}} tokens"
       },
       "byok": {
         "managed": "組織が接続とモデルを管理",
@@ -9192,6 +9215,10 @@
         "searchPlaceholderChannels": "チャンネル名で検索",
         "emptyLocal": "まだ記録されたグループがありません。グループでボットを一度 @ すると、ここに表示されます。",
         "emptyChannels": "まだ開いているチャンネルがありません。先に「サーバーのチャンネル」でボットが働くチャンネルをオンにしてください。",
+        "topicVideos": {
+          "label": "スレッドで引用した動画を受け取る",
+          "hint": "このグループのスレッドで動画に返信してボットを @メンションすると、その動画を優先して添付します（最大 30 MB）。動画だけではタスクは開始されません。"
+        },
         "members": {
           "label": "メンバーも質問できる",
           "hint": "オンにすると、ほかのメンバーがボットを @ しても回答し、このグループのプロジェクトとモデルを使います。メンバーの質問は最大でも「自動レビュー」で実行され、操作には引き続きあなたの確認が必要です。あなた自身の質問はこのグループの権限に従います。",
@@ -9230,7 +9257,7 @@
       },
       "sections": {
         "defaults": "新しいタスクの既定",
-        "defaultsHint": "メッセージから新しいタスクを開くときに使います。",
+        "defaultsHint": "メッセージから新しいタスクを開くときに使います。モデルを変えると、既存のタスクも次のメッセージから切り替わります。",
         "chats": "グループと DM",
         "chatsHint": "行を開くと、そのチャットだけのプロジェクト・モデル・権限を設定できます。設定していない項目は上の既定に従います。",
         "more": "その他の設定",
@@ -9244,6 +9271,35 @@
         "emptyDescription": "まず 1 つ接続しましょう。あとから追加できます。",
         "addTitle": "ボットを追加",
         "officialBadge": "公式"
+      },
+      "existing": {
+        "notFollowing_one": "既存のタスク {{count}} 件はこのモデルに連動していません",
+        "notFollowing_other": "既存のタスク {{count}} 件はこのモデルに連動していません",
+        "follow": "このモデルに切り替える",
+        "followed_one": "{{count}} 件のタスクは次のメッセージからこのモデルを使います",
+        "followed_other": "{{count}} 件のタスクは次のメッセージからこのモデルを使います",
+        "followFailed": "既存のタスクのモデルを切り替えられませんでした。もう一度お試しください。"
+      },
+      "changeAll": {
+        "title": "すべてのモデルを変更",
+        "hint": "ボット、プロジェクト、既存のタスクをまとめて同じモデルに切り替えます",
+        "model": "新しいモデル",
+        "bots": "ボット",
+        "none": "なし",
+        "projects": "プロジェクト",
+        "projectsHint": "個別に設定していないプロジェクトは既定に従い、一緒に切り替わります",
+        "projectsValue_one": "個別設定 {{count}} 件",
+        "projectsValue_other": "個別設定 {{count}} 件",
+        "tasks": "既存のタスク",
+        "tasksHint": "次のメッセージから新しいモデルを使います",
+        "tasksValue_one": "{{count}} 件",
+        "tasksValue_other": "{{count}} 件",
+        "unchanged": "グループや DM で個別に選んだモデルと、すべての権限は変わりません。",
+        "confirm": "すべて変更",
+        "done_one": "すべて変更しました。既存のタスク {{count}} 件は次のメッセージから新しいモデルを使います",
+        "done_other": "すべて変更しました。既存のタスク {{count}} 件は次のメッセージから新しいモデルを使います",
+        "partial": "変更できませんでした：{{names}}。既存のタスクはまだ切り替わっていません。もう一度お試しください。",
+        "unsupported": "{{names}} はこのモデルに対応していないため、変更していません。"
       }
     },
     "shortcuts": {
@@ -9659,6 +9715,10 @@
         "globalOccupied": "他のアプリで使用中です。別の組み合わせを選んでください"
       },
       "items": {
+        "show-main-window": {
+          "label": "メインウィンドウを表示",
+          "description": "ほかのアプリを使用中でも {{appName}} を最前面に表示します"
+        },
         "away-guard": {
           "label": "プライバシースクリーンを開く",
           "description": "すぐにすべての画面を覆って AI の作業を続け、キー入力かクリックで Mac をロックします"
@@ -10191,6 +10251,7 @@
         "rerecord": "やり直す"
       },
       "yielded": {
+        "savedVoice": "このアカウントでは音声入力がこのキーの組み合わせを使用しています。音声入力で使わなくなると、設定したショートカットが再び有効になります。",
         "shortcut": "既存の「{{name}}」と競合したため既定キーを譲りました。クリックして再設定できます。",
         "voice": "音声入力ショートカットと競合したため既定キーを譲りました。クリックして再設定できます。"
       },
@@ -11892,6 +11953,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "保存して OAuth でログイン",
+      "oauthSignIn": "OAuth でログイン",
+      "oauthConnected": "OAuth 接続済み",
+      "oauthFailed": "保存しました。OAuth ログインに失敗しました。URL を確認して再試行してください。",
+      "oauthRemote": "OAuth が必要な場合は、この端末の設定 → 外部ツールでログインしてください。",
       "title": "外部ツール",
       "subtitle": "独自のリモート MCP サーバーを接続します。HTTP / Streamable HTTP サーバーは Claude と Codex の両方で利用できます。SSE は Claude 専用です。",
       "cancel": "キャンセル",
@@ -14488,6 +14554,7 @@
       "working": "更新中…",
       "actionFailed": "操作が完了しませんでした。しばらくしてから再試行してください。",
       "deleteFailed": "削除は完了しませんでした。",
+      "localCopyDeleted": "このコンピューター上の仲間のコピーのみを削除しました。",
       "restart": "仲間を再起動",
       "restartDescription": "現在の実行を停止して再開の準備をします。会話履歴、メモリ、ファイルは保持されます。",
       "restarting": "再起動中…",
@@ -14804,7 +14871,10 @@
         "allBotsHint": "仲間のみ",
         "memberAction": "@ {{name}}",
         "openDirectChat": "ダイレクトチャットを開く",
-        "copyName": "名前をコピー"
+        "copyName": "名前をコピー",
+        "myBuddyTag": "自分の仲間",
+        "inThreadHint": "このスレッド",
+        "recentHint": "最近"
       },
       "composer": {
         "label": "グループチャットのメッセージ",
@@ -15359,10 +15429,9 @@
           "noTeammates": "まだ仲間がいません",
           "createTeammate": "仲間を作成",
           "back": "グループ設定に戻る",
-          "about": "グループについて",
+          "about": "グループ情報",
           "edit": "編集",
-          "add": "追加",
-          "aboutEmpty": "トピックと説明を追加すると、新しいメンバーがこのグループの目的をすぐに分かります。",
+          "aboutEmpty": "グループ名、トピック、説明を編集できます。",
           "showMore": "もっと見る",
           "showLess": "閉じる",
           "you": "あなた",
@@ -15416,7 +15485,7 @@
           "unarchiveRowHint": "メッセージと仲間の作業を再開します",
           "dissolveRowHint": "元に戻せません。誰もメッセージを送れなくなります",
           "editTitle": "グループ情報を編集",
-          "topicHint": "「グループについて」の最初に表示されます",
+          "topicHint": "「グループ情報」の最初に表示されます",
           "descriptionHint": "仲間は返信のたびに最新の説明を参照します。",
           "companionTitle": "このグループでの {{name}}",
           "yourTeammate": "あなたの仲間",
@@ -18141,6 +18210,7 @@
       "viewAvailableEngines": "このモデルで使えるエンジンを見る…",
       "effortStatus": {
         "unknown": "この接続では強度段階の情報が提供されていません",
+        "unknownManual": "このモデルの詳細設定で、強度段階を手動で選択できます。",
         "fixed": "固定",
         "none": "切替可能な段階なし"
       },
@@ -19585,6 +19655,8 @@
       "sharedTurnBusy": "メッセージは送信されませんでした。Agent を実行しているパソコンが前のメッセージをまだ処理しています。しばらくしてから再試行してください。",
       "sharedTurnStopped": "メッセージは送信されませんでした。Agent を実行しているパソコンが送信前に停止しました。",
       "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
+      "acpInlineMediaLimit": "この会話の画像などのメディアの合計サイズがエンジンの上限を超えています。",
+      "continueWithText": "テキストのみで続ける",
       "acpExecutorStepInterrupted": "プラグインエンジンで内部実行状態のエラーが発生し、この応答が中断されました。このタスクで再試行または続行すると、新しいエンジンプロセスで再開できます。",
       "byokModelRelayRevoked": "組織の BYOK モデルを利用する権限が無効になりました。引き続き利用できることを確認してから、もう一度お試しください。",
       "byokPluginBindingRemoved": "管理者がこのモデルでのプラグインエンジンを無効にしました。続けるには別のモデルを選んでください。",
@@ -19665,6 +19737,7 @@
       "overloadBusy": "モデルプロバイダーが一時的に混雑しており、空き容量がありません。「再試行」を押すか、別のモデルに切り替えてください。",
       "overloadBusyNoRetry": "モデルプロバイダーが一時的に混雑しており、空き容量がありません。しばらくしてから再試行するか、別のモデルに切り替えてください。",
       "streamInterrupted": "モデルプロバイダーからの応答ストリームが途中で中断されました。「再試行」を押してください。",
+      "streamInterruptedSavedReply": "応答が中断されました。受信済みの本文は保存されています。",
       "streamInterruptedNoRetry": "モデルプロバイダーからの応答ストリームが途中で中断されました。しばらくしてからもう一度お試しください。",
       "networkShowRaw": "エラーの詳細",
       "networkHideRaw": "詳細を閉じる",
@@ -21175,6 +21248,7 @@
     },
     "layout": {
       "new": "新規",
+      "newHint": "新規作成するのは通常のタスクで、仲間に自動で割り当てられることはありません",
       "automations": "自動化",
       "markAllAsRead": "すべて既読にする",
       "markedAsRead_one": "{{count}} 件の実行を既読にしました",
@@ -21381,6 +21455,7 @@
         "acp": "プラグインエンジン"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "flat": "フラット表示",
         "device": "デバイス",
@@ -21389,6 +21464,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "プロジェクト内で worktree ごとに表示",
         "device": "最上位",
         "dialogue": "プロジェクトのないタスク",
         "automation": "自動化の実行",
@@ -21548,6 +21624,7 @@
       },
       "renameFailed": "名前の変更に失敗しました",
       "pinFailed": "操作に失敗しました",
+      "projectPinSaveFailed": "プロジェクトの固定状態を保存できませんでした。繰り返し発生する場合は、設定の「情報」からログをアップロードしてください。",
       "muteNotificationsFailed": "通知設定の変更に失敗しました",
       "deleteFailed": "削除に失敗しました。再試行してください",
       "deleteUnconfirmed": "削除はまだ確認できていません。しばらくしてからタスク一覧を更新して確認してください。",
@@ -21836,6 +21913,7 @@
       },
       "railNavCount": "{{count}} 件のタスク",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "dialogue": "チャット",
         "automation": "自動化",
@@ -25662,6 +25740,7 @@
       "cleared": "目標をクリアしました"
     },
     "wake": "目標を起こす",
+    "wakeByMessage": "メッセージを送信すると続行できます。",
     "networkResumeNotice": "ネットワークが復旧しました。目標を再開します"
   },
   "review": {
@@ -27643,6 +27722,8 @@
     "reading": "「{{name}}」の設定を読み込んでいます…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "「{{name}}」の Cindy は古いため移行に対応していません。そのパソコンの Cindy を更新してから、もう一度お試しください",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "設定を読み取れませんでした。このコンピューターの接続を確認して、もう一度お試しください。",
+      "SETUP_READ_FAILED": "「{{name}}」の設定を読み取れませんでした。もう一度お試しください。",
       "SETUP_SOURCE_UNAVAILABLE": "「{{name}}」の設定を読み込めませんでした。移行にはそのパソコンがオンラインで、「同一アカウントのデバイスによる操作を許可」がオンである必要があります",
       "SETUP_SNAPSHOT_INVALID": "「{{name}}」から届いた設定を認識できませんでした。2 台の Cindy のバージョンが異なると起こります。同じバージョンに更新してから、もう一度お試しください",
       "SETUP_PLAN_EXPIRED": "移行リストの有効期限が切れました。「{{name}}」の設定をもう一度読み込んでください",

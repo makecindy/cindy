@@ -47,6 +47,20 @@ function connect() {
 
 afterEach(() => setDeepLinkMainWindow(null));
 
+it('keeps the same device target for a running instance and a cold start', () => {
+  const { received, deliver } = connect();
+  const target = { type: 'settings', tab: 'remote-control', focusDeviceId: 'guest-42' };
+  const url = 'cindy://devices/guest-42';
+  handleIncomingDeepLink(url, 'second-instance');
+  deliver({ ...target, focusDeviceId: 'guest&tab=other' });
+  deliver({ ...target, tab: 'providers' });
+  expect(received).toEqual([target]);
+  setDeepLinkMainWindow(null);
+  handleIncomingDeepLink(url, 'cold-start-argv');
+  expect(takePendingDeepLink()).toEqual(target);
+  expect(takePendingDeepLink()).toBeNull();
+});
+
 it('delivers the device management dialog through the live bridge and cold-start buffer', () => {
   const { received, deliver } = connect();
   openMainWindowDeviceManagement();

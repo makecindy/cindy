@@ -7,7 +7,9 @@ type Unsubscribe = () => void;
 
 export interface ScopedShareRuntime {
   current(): boolean;
-  receivedShares: Pick<HostProviderShareGuest, 'list' | 'accessEpoch' | 'onChanged' | 'requests' | 'snapshot' | 'reads' | 'removed'> & { state(): HostReceivedShareState };
+  receivedShares: Pick<HostProviderShareGuest, 'list' | 'accessEpoch' | 'onChanged' | 'requests' | 'snapshot' | 'reads' | 'removed'>
+    & Partial<Pick<HostProviderShareGuest, 'notifyCatalogChanged' | 'onCatalogChanged'>>
+    & { state(): HostReceivedShareState };
   shareDirectory: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
   owned: { loaded(): readonly ProviderShareOwned[] | null; onChanged(listener: () => void): Unsubscribe };
 }
@@ -25,6 +27,8 @@ export interface HostReceivedShareAccess {
   requests(): HostProviderShareGuest['requests'];
   snapshot: HostProviderShareGuest['snapshot'];
   reads(): HostProviderShareGuest['reads'];
+  notifyCatalogChanged?(agentDeviceId: string): void;
+  onCatalogChanged?(listener: (agentDeviceId: string) => void): Unsubscribe;
 }
 
 export type HostShareDirectoryAccess = Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
@@ -63,6 +67,20 @@ export function createHostShareAccess(sources: HostShareAccessSources) {
           resolveWhenReady(agentDeviceId, options) { check(); return shares.reads.resolveWhenReady(agentDeviceId, options); },
         };
       },
+      ...(shares.notifyCatalogChanged ? {
+        notifyCatalogChanged(agentDeviceId: string) {
+          check();
+          shares.notifyCatalogChanged!(agentDeviceId);
+        },
+      } : {}),
+      ...(shares.onCatalogChanged ? {
+        onCatalogChanged(listener: (agentDeviceId: string) => void) {
+          check();
+          return shares.onCatalogChanged!(deviceId => {
+            if (sources.live() === runtime && runtime.current()) listener(deviceId);
+          });
+        },
+      } : {}),
     };
   }
 

@@ -115,3 +115,9 @@ If your iPhone build includes the watch app, sign in on iPhone and connect a com
 - Review the request in the notification. You can pick an ordinary single choice or tap **Allow Once** for a low-risk read. For email, payments, deletion, or any request marked for iPhone review, open the task on iPhone to check the full details first.
 - Use **Computers** to check connections or switch devices. **Wake** appears only when a wake route is available. Offline results may be cached. Check your network and open Cindy on the paired iPhone to sync again.
 - Connect headphones to hear the result from the task detail view. In **Morning Briefing**, tap **Add Health Data** and choose what to share. Task counts still work without health access. Sleep, resting heart rate, and steps stay on your watch.
+
+## Sign in to a Linux Host by phone
+
+Use the Host edition for your account region. If the account service offers phone login, run `./cindy-host login --method=phone --no-open` in an interactive terminal and enter your phone number. If prompted, open the link in your phone browser and complete the challenge. Copy the full resulting address, including `#cindy-captcha=` and everything after it, into the verification prompt. Enter the SMS code when prompted. Input stays hidden. Press Ctrl+C to cancel. Keep the resulting address and code private.
+
+Run `./cindy-host serve`. In another terminal, check `./cindy-host remote status` and run `./cindy-host remote enable` if you want to enable remote control. Run `./cindy-host stop`, then restart `./cindy-host serve` with the same OS user and profile. Sign in to the same account on your phone, refresh the computer list, select this Host and send a simple task. Check that the result arrives on your phone.
