@@ -917,7 +917,12 @@
       "modelsEmpty": "They haven’t made any models available yet.",
       "pausedNote": "They’ve paused this share. You can use it again once they resume it.",
       "offlineNote": "Their computer is offline. You can use it again once it is back online.",
-      "needsUpdateNote": "They need to update Cindy before you can use this share."
+      "needsUpdateNote": "They need to update Cindy before you can use this share.",
+      "modelSettings": {
+        "configureAction": "Model settings",
+        "contextLimitHint": "Set your preferred default context window and auto-compaction threshold for this shared model on this computer.",
+        "localOnlyNote": "Applies only to sessions started from this computer using this shared provider; does not change the sharer’s settings."
+      }
     },
     "picker": {
       "unavailable": "Unavailable share",
@@ -937,7 +942,8 @@
     },
     "runLimits": {
       "title": "Remote session limits",
-      "description": "Applies to all providers on this computer, including your other computers and devices using shared providers. Idle sessions count until they are reclaimed. Sessions run directly on this computer do not count.",
+      "description": "Applies to all providers on this computer. Your other computers, invited devices, and group relays all share this limit until separate limits are set for your own devices. Idle sessions count until they are reclaimed. Sessions run locally on this computer do not count.",
+      "descriptionOwner": "Separate limits are set for your own devices. The default limits now apply only to invited devices and group relays; sessions run directly from your own account on other computers count against your separate own-device limits instead. Idle sessions count until they are reclaimed. Sessions run locally on this computer do not count.",
       "perDevice": "Maximum sessions per connected device",
       "total": "Maximum sessions across all connected devices",
       "invalid": "Enter whole numbers from 1 to {{max}}. The per-device limit cannot exceed the total limit.",
@@ -3110,6 +3116,8 @@
       "soundAria": "Toggle Agent Notch sounds",
       "soundSelectAria": "Sound for {{event}}",
       "soundPreviewAria": "Preview {{event}} sound",
+      "soundVolume": "Volume",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "Switch {{skin}} animation preview",
       "skins": {
         "cindy": {
@@ -3895,7 +3903,7 @@
       "shortcut": {
         "label": "Shortcut",
         "hint": "Use a key combo, a standalone F1-F24 key, or hold Left/Right Command, Option, Control, or Fn.",
-        "linuxUnsupported": "Global voice input shortcuts aren’t supported in Wayland sessions yet. Choose an X11 (Xorg) session at login, or use the in-app voice input button instead.",
+        "linuxUnsupported": "On Wayland, use this shortcut in a Cindy input field. Using it across apps requires an X11 (Xorg) session.",
         "ariaLabel": "Set shortcut",
         "recording": "Press a new shortcut",
         "none": "Not set",
@@ -5107,6 +5115,8 @@
           "close": "Close",
           "saved": "API price estimate saved",
           "invalid": "Enter valid non-negative input and output prices",
+          "invalidFields": "{{fields}}: enter a valid non-negative price",
+          "invalidSeparator": "{{fields}}: use a decimal point for the price, for example 0.8",
           "loadFailed": "Couldn’t load the price estimate. Try again.",
           "saveFailed": "Couldn’t save the price estimate. Try again.",
           "timeOfUse": "Time-of-use pricing",
@@ -5172,11 +5182,12 @@
           "contextLimitAria": "Context limit (tokens, K or M)",
           "compaction": {
             "title": "Automatic Compaction",
-            "hint": "Compact context at the selected usage percentage. Lower values compact earlier; engine limits still apply.",
+            "hint": "Defaults to the engine’s native compaction threshold without extra throttling. Drag to set a custom percentage.",
             "defaultBadge": "Default",
             "sliderAria": "Adjust the automatic compaction threshold",
             "restoreAria": "Restore the default automatic compaction ratio",
-            "timing": "Applies to all available engines for this model and source on subsequent runs, without interrupting a response."
+            "timing": "Applies to all available engines for this model and source on subsequent runs, without interrupting a response.",
+            "nativeValue": "Engine native"
           },
           "antigravityHydrogenDescription": "Designed for everyday coding and fast execution.",
           "contextLimitRoute": "Current {{tokens}} tokens",
@@ -7084,6 +7095,7 @@
           "noAuthDb": "No browser login data was found to copy. Sign in to your regular browser first, or turn off “Use my browser logins” and sign in to the agent browser.",
           "copyFailed": "Couldn’t copy your browser logins. Quit your regular browser completely and try again, or turn off “Use my browser logins.”",
           "headlessForbidden": "Your browser logins can’t be used while the agent browser is running in headless mode.",
+          "statusUnavailable": "The browser service is unavailable. Try again.",
           "stopFailed": "Close the agent browser completely, then try again.",
           "appBoundEncryptionUnsupported": "Windows protects these browser logins with App-Bound Encryption, so Cindy can’t copy them. Turn off “Use my browser logins,” open the agent browser, and sign in there once."
         },
@@ -8816,9 +8828,40 @@
         "disconnected": "Disconnected all remote connections",
         "disconnectFailed": "Failed to disconnect remote connection",
         "remoteSessionEnded": "The remote device ended this session",
-        "remotePowerControlToggleFailed": "Failed to update remote sleep and restart setting"
+        "remotePowerControlOn": "Remote sleep, restart, and shut down enabled.",
+        "remotePowerControlOff": "Remote sleep, restart, and shut down disabled.",
+        "remotePowerControlToggleFailed": "Failed to update remote sleep, restart, and shut down setting"
       },
-      "control": "Control",
+      "control": {
+        "showRemoteWindow": "Show remote window",
+        "localConnectedShort": "Connected here",
+        "beingControlledShort": "In control",
+        "controlledCount": "{{count}} active",
+        "runningTasksShort": "{{count}} running",
+        "runningTasksBanner": "Agent has {{count}} running sessions",
+        "controlledByThisDevice": "Controlled from this device",
+        "controlledByPeer": "Controlled by “{{name}}”",
+        "viewedByPeer": "Viewed by “{{name}}”",
+        "controlledByMultiple": "Connected from {{count}} devices",
+        "disconnectOne": "Disconnect",
+        "disconnectAll": "Disconnect",
+        "disconnectAllShort": "Disconnect all",
+        "disconnectAllConfirmTitle": "Disconnect remote desktop on “{{name}}”?",
+        "disconnectPeerConfirmTitle": "Disconnect “{{peer}}” from “{{name}}”?",
+        "disconnectAllConfirmDescription": "Active remote desktop connections will end immediately. Running sessions on this computer will continue.",
+        "disconnectAndLockConfirmDescription": "Active remote desktop connections will end immediately and “{{name}}” will lock its screen.",
+        "disconnectAllConfirmAction": "Disconnect",
+        "disconnectAndLockConfirmAction": "Disconnect & lock",
+        "lockAfterDisconnectOption": "Also lock the remote screen",
+        "disconnected": "Disconnected remote desktop on “{{name}}”.",
+        "disconnectedAndLocked": "Disconnected remote desktop and locked “{{name}}”.",
+        "disconnectFailed": "Could not disconnect remote desktop on “{{name}}”.",
+        "lockButton": "Lock screen",
+        "locked": "Locked “{{name}}”.",
+        "lockUnsupported": "Remote screen lock isn’t supported on “{{name}}” yet. Update {{appName}} on that device.",
+        "lockFailed": "Could not lock “{{name}}”.",
+        "upgradeRequired": "Update {{appName}} on “{{name}}” to manage remote desktop connections."
+      },
       "standbyHint": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
       "identityConflict": {
         "notice": "This computer and “{{name}}” are recognized as the same computer, so they keep pushing each other off remote connections and may get signed out. Giving one of them a new identity fixes it.",
@@ -8848,9 +8891,12 @@
       },
       "actions": {
         "settings": "Remote settings",
+        "settingsShort": "Settings",
         "settingsAria": "Open remote settings for {{name}}",
         "update": "Updates",
         "updateAria": "Check and manage updates for {{name}}",
+        "power": "Power",
+        "powerAria": "Lock and power actions for {{name}}",
         "offlineReason": "Device is offline",
         "controlOffReason": "Remote control for this device is turned off",
         "notReadyReason": "Unavailable in current state",
@@ -8924,14 +8970,15 @@
           "toastFailed": "Couldn’t request the update. Try again later."
         }
       },
-      "remotePowerControl": "Allow remote sleep and restart",
-      "remotePowerControlHint": "Other devices on your account can put this computer to sleep or restart it after confirmation. Wake-on-LAN doesn’t need this.",
+      "remotePowerControl": "Allow remote sleep, restart, and shutdown",
+      "remotePowerControlHint": "Other devices on your account can put this computer to sleep, restart it, or shut it down after confirmation. Wake-on-LAN doesn’t need this.",
       "wol": {
         "wakeButton": "Wake",
         "wakeAria": "Wake {{name}} over LAN",
         "waking": "Waking…",
         "waitingOnline": "Waiting…",
         "sent": "Sent Wake-on-LAN packet to “{{name}}”. Waiting for it to come online…",
+        "timeout": "Timed out waiting for “{{name}}” to come online. It may be powered off, Wake-on-LAN may be disabled, or {{appName}} may not start automatically.",
         "alreadyOnline": "“{{name}}” is already online.",
         "proxyUpdateRequired": "Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.",
         "rateLimited": "Too many wake requests. Wait a moment and try again.",
@@ -8947,7 +8994,25 @@
         "sleepFailed": "Could not put “{{name}}” to sleep.",
         "trustedProxy": "LAN wake helper",
         "trustedProxyAria": "Allow {{name}} to store this computer’s Wake-on-LAN network info",
-        "trustedProxyFailed": "Failed to update Wake-on-LAN helper authorization."
+        "trustedProxyFailed": "Failed to update Wake-on-LAN helper authorization.",
+        "powerDisabled": "Remote power controls are disabled on “{{name}}”.",
+        "powerUpdateRequired": "Update {{appName}} on “{{name}}” to use remote sleep, restart, and shut down.",
+        "powerOffMenuTitle": "Remote power controls off",
+        "powerOffMenuHint": "Turn on in This device on that computer",
+        "powerUpdateMenuTitle": "Remote power controls unavailable",
+        "powerUpdateMenuHint": "Update {{appName}} on that computer",
+        "restartButton": "Restart",
+        "restartConfirmTitle": "Restart “{{name}}”?",
+        "restartConfirmDescription": "“{{name}}” will restart immediately. Active remote connections and running sessions will be interrupted.",
+        "restartConfirmAction": "Restart",
+        "restartSent": "Sent restart command to “{{name}}”.",
+        "restartFailed": "Could not restart “{{name}}”.",
+        "shutdownButton": "Shut down",
+        "shutdownConfirmTitle": "Shut down “{{name}}”?",
+        "shutdownConfirmDescription": "“{{name}}” will power off immediately and unsaved work may be lost. After a full shutdown (S5), Wake-on-LAN might not wake it unless power-off wake is enabled in firmware.",
+        "shutdownConfirmAction": "Shut down",
+        "shutdownSent": "Sent shutdown command to “{{name}}”.",
+        "shutdownFailed": "Could not shut down “{{name}}”."
       }
     },
     "imBot": {
@@ -11015,6 +11080,7 @@
       "errors": {
         "fileInvalid": "Not a valid .cindy plugin file",
         "hostUnsupported": "This Cindy version cannot read this plugin's manifest format.",
+        "restartRequired": "Enabled but currently unavailable. Restart Cindy to use this plugin again.",
         "reinstallCleanupPending": "The previous uninstall didn’t finish. Try installing the plugin again later.",
         "reinstallStartupCleanupPending": "The previous uninstall didn’t finish. Cindy will resume cleanup the next time it starts. You can reinstall the plugin after cleanup is complete.",
         "alreadyInstalled": "This plugin is already installed",
@@ -11597,6 +11663,27 @@
         "versionUnknown": "Version Unknown",
         "noPendingVersion": "No Pending Review",
         "versionFacts": "Version Status",
+        "viewPlugin": "View plugin",
+        "previewMarket": "Market preview",
+        "updatedOn": "Updated {{date}}",
+        "viewSubmission": "View submission",
+        "trend": "Overview",
+        "trendHelp": "Reported successful actions by UTC day. New installs are identified on the installing device and exclude updates, reinstalls, restores and source changes.",
+        "weekChange": "{{metric}} over the last 7 days vs. the previous 7",
+        "statsUnavailable": "Data is temporarily unavailable.",
+        "noOperations": "No records for “{{metric}}” in the last 7 days.",
+        "allRatings": "All",
+        "currentRatings": "Current v{{release}}",
+        "lowRatings": "1–2 stars",
+        "noMatchingReviews": "No matching reviews yet",
+        "trendPeriod": "Last {{days}} days",
+        "installs": "New installs",
+        "updates": "Updates",
+        "uninstalls": "Uninstalls",
+        "missingDays": "A dash (—) means the figure is unavailable.",
+        "feedback": "User reviews",
+        "invite": "Invite to try",
+        "viewChanges": "View changes",
         "publishing": "Publishing",
         "latestSubmission": "Latest Submission",
         "noSubmission": "No submissions yet",
@@ -11750,8 +11837,8 @@
         "keepReview": "Keep review",
         "cancelledAt": "Cancelled at",
         "cancelled": "Cancelled",
-        "cancelReviewCompleted": "Review cancelled. The currently listed version is unchanged.",
-        "cancelReviewAlreadyFinal": "Review already finished, so it was not cancelled. The actual result is shown below.",
+        "cancelReviewCompleted": "Review cancelled for v{{version}}.",
+        "cancelReviewAlreadyFinal": "The review for v{{version}} was already complete and couldn’t be cancelled.",
         "submitFailed": "Submission failed",
         "viewDetails": "View details",
         "publishTo": "Publish to",
@@ -11836,6 +11923,16 @@
           "loadFailed": "Couldn't load",
           "noMembers": "No matching members",
           "addEmail": "Add by email {{email}}",
+          "importEmails": "Import emails",
+          "importHint": "Members who join the organization later with these addresses will also see the plugin.",
+          "pasteEmails": "Paste emails, one per line or separated by commas",
+          "chooseFile": "Choose file",
+          "fileHint": "CSV or XLSX (first sheet), up to 1 MB. For multiple columns, label the target column Email.",
+          "importError": "Could not import. Check the format, size and email column.",
+          "importSummary": "To add {{count}} · Duplicates skipped {{duplicates}}",
+          "invalidEmails": "Invalid addresses skipped ({{count}})",
+          "emailLimit": "The list would contain {{total}} addresses. Reduce it to {{max}} or fewer.",
+          "addEmails": "Add emails ({{count}})",
           "selected": "{{count}} selected",
           "clear": "Clear",
           "noneSelected": "Nothing selected yet",
@@ -12114,6 +12211,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (plugged in)",
+      "keepAwakeOnBattery": "Keep awake on battery power",
+      "batteryHint": "Turn this off to follow the system sleep settings on battery power.",
+      "batteryPrivacyHint": "The privacy screen keeps this computer awake on battery power.",
       "title": "When You're Away",
       "mode": {
         "system": {
@@ -12767,6 +12868,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Session {{cost}}",
     "sessionEstimateLabel": "Estimated session cost {{cost}}",
+    "sessionValueEstimateLabel": "Est. value {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19213,6 +19315,7 @@
     "cindyServiceUnavailable": "The Cindy voice service is unavailable. Check your network or switch the service source.",
     "asrServiceUnavailable": "Voice recognition service failed to connect. Check your network and try again.",
     "emptyTranscript": "Speech was detected, but no text was recognized. Try again.",
+    "noSoundDetectedCheckMicrophone": "No sound was detected. Check that your microphone is on and the right one is selected, then try again.",
     "speakerFiltered": "Ignored someone else’s voice",
     "connectionInterrupted": "The voice connection was interrupted. Check your network and try again.",
     "recognitionStalled": "Voice recognition stopped returning results. Try again.",
@@ -19551,6 +19654,12 @@
     "errorBanner": {
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
       "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing.",
+      "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
+      "requestStillTooLarge": "The request still exceeds the size limit after compaction or rebuild. Shorten the message or remove large attachments before trying again; nothing was resent.",
+      "compactAndRecoverCompanion": "Compact and resume buddy",
+      "compactAndRecoverCompanionTitle": "Compact or rebuild this buddy conversation with a text handoff while keeping its identity and pending queue",
+      "compactAndRecoverSuccess": "Buddy conversation compacted and resumed",
+      "compactAndRecoverFailed": "Could not compact or resume this buddy conversation. Try again later or shorten the content.",
       "codexHelperUnavailable": "cindy_helper is enabled but unavailable in this session. Session result reporting may be unavailable.",
       "codexHelperUnverified": "Could not verify cindy_helper for this session. Session result reporting may be unavailable.",
       "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",
@@ -19679,6 +19788,9 @@
       "attachmentSourceUnavailableNamed": "“{{name}}” is no longer available",
       "attachmentSourceUnavailable": "An attachment is no longer available",
       "attachmentSourceUnavailableRecovery": "Remove or re-add the attachment, then send the message.",
+      "workdirMissing": "This session’s working directory no longer exists, so your message was not sent.",
+      "workdirMissingQueuedRecovery": "Your message is still saved. Restore the directory, then select Retry to send it as is, or start a new session to continue.",
+      "workdirMissingRecovery": "Restore the directory before retrying, or start a new session to continue.",
       "attachmentAccessDeniedRecovery": "Save a copy to Downloads or another accessible folder, remove the original attachment, and add the copy using the attachment button before sending again.",
       "providerSafetyRefusalWithProvider": "{{provider}}'s safety policy blocked this reply. Adjust your request, or switch to another model and retry.",
       "overloadRetryingWithProvider": "{{provider}} is temporarily busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
@@ -21106,6 +21218,7 @@
       "loading": "Loading session…",
       "syncing": "Syncing session…",
       "suspectStall": "This turn hasn't updated in a while — the stream may have dropped",
+      "syncHalted": "Unable to sync this session — automatic retry is paused",
       "finalizeStuck": "End turn",
       "issue": {
         "auth-failed": "Sign-in has expired — sign in again to restore the remote connection",
@@ -21770,6 +21883,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Add folder as project",
         "menu": "Project menu for {{name}}",
         "previewFailed": "Could not load this project’s sessions. Try again.",
         "remotePreviewFailed": "Could not read the remote project’s sessions. Check the connection and make sure Cindy is up to date on the remote computer.",
@@ -23083,7 +23197,8 @@
         "finishSendToGroup": "Post to Cindy group",
         "groupPickerPlaceholder": "Select group",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computer"
+        "device": "Computer",
+        "timezone": "Time zone"
       },
       "runSession": {
         "label": "Run session",
@@ -23402,7 +23517,13 @@
       },
       "runSettings": "Run settings",
       "deviceOfflineWarning": "{{device}} is offline. Your draft is kept and can be saved once it reconnects.",
-      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)"
+      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)",
+      "timezone": {
+        "common": "Common time zones",
+        "all": "All time zones",
+        "searchPlaceholder": "Search time zones…",
+        "noResults": "No matching time zones"
+      }
     },
     "chips": {
       "selectProject": "Select project",
@@ -25304,6 +25425,8 @@
         "invalid": "Some settings need attention.",
         "conflict": "This saved team was updated elsewhere.",
         "writeFailed": "Could not save the team changes.",
+        "clearExecutionDevice": "Run on the SSH host",
+        "clearCompanion": "Remove buddy",
         "fix": {
           "executionDevice": "Check the computer that runs this member.",
           "companion": "Check this member’s buddy.",
@@ -28420,6 +28543,10 @@
     "loginSignedInElsewhere": "The command line is still signed in to another account, so signing in again won't switch it. Sign out in the command line first, then choose Sign in again. For an account you added separately, remove it and add it again.",
     "unassigned": "Account not assigned",
     "boundUnavailable": "Account unavailable",
+    "codexAuthModeApiKey": "Codex is using an API key. Sign in to Codex with ChatGPT, or use “Sign in to another account” for a separate configuration.",
+    "codexConfigInvalid": "Codex could not load its configuration. Fix the Codex configuration or sign in to another account, then try again.",
+    "codexCliExited": "The Codex process exited before it could read your account. Restart Cindy and try again.",
+    "codexRpcError": "Codex rejected the account request. Check your Codex configuration and ChatGPT sign-in, then try again.",
     "codexLoginUnconfirmed": "Couldn’t verify your ChatGPT sign-in. Check that you signed in to Codex with a ChatGPT account, then try again.",
     "providerManagedAuth": "The current Codex provider does not expose a ChatGPT account. When adding the provider, choose “$t(subscriptionAccounts.signIn.anotherAccount)” to use a separate folder.",
     "providerManagedAuthRow": "The current Codex provider does not expose a ChatGPT account. After you switch back to a setup that signs in with ChatGPT, you can sign in again.",
@@ -28769,6 +28896,7 @@
       "retiredStrategies": "No longer offered",
       "effort": "Reasoning effort",
       "effortHint": "Default for sources set to follow the route; if a model does not support a level, it uses the closest supported level.",
+      "autoEffortFollow": "Follow model",
       "weight": "Weight",
       "weightAria": "Weight for “{{name}}”",
       "invalidKey": "Invalid API key",

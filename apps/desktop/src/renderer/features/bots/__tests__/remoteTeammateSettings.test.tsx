@@ -80,16 +80,22 @@ it('opens a selected task without requiring it in the loaded profile projection'
   expect(screen.getByTestId('route').textContent).toBe('/cc-agent/channel-task?device=mac');
 });
 
-it('keeps the generic form page for a host that predates teammate settings', async () => {
+it('keeps the generic form page for a host that predates teammate settings or lacks profile.get', async () => {
   h.declares.mockResolvedValue(false);
   renderSettings(<RemoteTeammateSettings bot={bot} {...props} />);
   expect(await screen.findByTestId('generic-form')).toBeTruthy();
   h.declares.mockResolvedValue(true);
   cleanup();
-  h.caps.mockRejectedValue(createIpcError('UNSUPPORTED_CAPABILITY', 'old'));
+  h.caps.mockRejectedValueOnce(createIpcError('UNSUPPORTED_CAPABILITY', 'old'));
   renderSettings(<RemoteTeammateSettings bot={bot} {...props} />);
   expect(await screen.findByTestId('generic-form')).toBeTruthy();
   expect(screen.queryByTestId('pages')).toBeNull();
+  cleanup();
+  h.caps.mockResolvedValueOnce({ version: 1, ops: ['caps', 'groupSettings.get', 'groupSettings.set', 'groupSettings.resumeGuests'] });
+  renderSettings(<RemoteTeammateSettings bot={bot} initialPage="capabilities" {...props} />);
+  expect(await screen.findByTestId('generic-form')).toBeTruthy();
+  expect(screen.queryByTestId('pages')).toBeNull();
+  expect(h.call).not.toHaveBeenCalled();
 });
 
 it('asks nothing of an unreachable computer and says so', () => {

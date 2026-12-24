@@ -38,6 +38,7 @@ export interface ModelGroupSessionStartPorts {
   t: ModelGroupTranslate;
   locale(): string;
   locationName: ModelGroupLocationName;
+  harnessName?(route: { agentKind: ModelGroupAgentKind; providerId: string }): string | undefined;
   now(): number;
   createToken(): string;
   innerChoice?(sessionId: string, route: { providerId: string; model: string }): Promise<string | null>;
@@ -380,7 +381,14 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
           if (item.adopted) ports.commit(item.result.decisionId, item.adopted);
           else ports.commit(item.result.decisionId);
         }
-        const note = buildModelGroupRouteNote(result, item.keptModelName, ports.t, ports.locale(), ports.locationName);
+        const note = buildModelGroupRouteNote(
+          result,
+          item.keptModelName,
+          ports.t,
+          ports.locale(),
+          ports.locationName,
+          ports.harnessName,
+        );
         if (note) {
           const write = (body: ModelGroupRouteNoteBody) => ports.writeNote(sessionId, body, {
             clientId: `model-group-route:${sessionId}:${item.result.decisionId ?? item.at}`,

@@ -324,6 +324,41 @@ describe('message normalize shared model', () => {
     expect(pairing.hasResultFor(sorted[1], secondaryB)).toBe(true);
   });
 
+  it.each([
+    ['another tool', 'Bash', 'Read', 'exit code 0'],
+    ['a parallel command', 'Bash', 'Bash', 'ok'],
+    ['another image', 'Read', 'Read', '{"text":"","cindy_process_media":[]}'],
+    ['another file', 'Read', 'Read', 'line one\nline two'],
+  ])('leaves a waiting tool without a result when the next result belongs to %s', (_label, owner, waiting, content) => {
+    const sorted = sortMessagesByCreatedAt([
+      message({
+        id: 'use-owner',
+        role: 'tool_use',
+        content: { toolUseId: 'tu_owner', toolName: owner, input: {} },
+        createdAt: '2026-01-01T00:00:01.000Z',
+      }),
+      message({
+        id: 'use-waiting',
+        role: 'tool_use',
+        content: { toolUseId: 'tu_waiting', toolName: waiting, input: {} },
+        createdAt: '2026-01-01T00:00:02.000Z',
+      }),
+      message({
+        id: 'result-owner',
+        role: 'tool_result',
+        toolUseId: 'tu_owner',
+        content,
+        createdAt: '2026-01-01T00:00:03.000Z',
+      }),
+    ]);
+
+    const pairing = buildMessageToolResultPairing(sorted);
+
+    expect(pairing.resultContentFor(sorted[0], parseMessageToolUse(sorted[0]))).toBe(content);
+    expect(pairing.resultContentFor(sorted[1], parseMessageToolUse(sorted[1]))).toBeUndefined();
+    expect(pairing.hasResultFor(sorted[1], parseMessageToolUse(sorted[1]))).toBe(false);
+  });
+
   it('does not let adjacency override a tool already settled by id, including hidden results', () => {
     const sorted = sortMessagesByCreatedAt([
       message({

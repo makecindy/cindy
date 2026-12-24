@@ -7789,6 +7789,29 @@ describe('on-demand official project runner', () => {
     expect(projectAccess.prepare).not.toHaveBeenCalled();
   });
 
+  it('starts a shared-provider project query read only in scratch without preparing a worktree', async () => {
+    h.useActualDefaults = true;
+    h.readRemoteRoute.mockResolvedValue({ model: catalogModel('test-model') });
+    h.readImDefaultSettings.mockReturnValue({
+      agentKind: 'claude-code', agents: {
+        'claude-code': {
+          providerId: 'owner-provider', model: 'test-model', effort: 'high',
+          agentDeviceId: 'provider-share:owner',
+        },
+      },
+    });
+    const projectAccess = access();
+    querySession(false);
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentDeviceId: 'provider-share:owner',
+      workingDir: 'D:/dialogue/2026-01-01/sess-new', projectDir: 'D:/repo', extraDirs: ['D:/repo'], readOnlyTools: true,
+      imProjectQuery: expect.objectContaining({ imLazyWorktree: true }),
+    }));
+  });
+
   it('enables group history in project query only when groupHistoryAccess is provided', async () => {
     const projectAccess = access();
     querySession(false);

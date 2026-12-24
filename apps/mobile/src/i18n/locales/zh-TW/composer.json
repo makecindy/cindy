@@ -75,7 +75,8 @@
     "simulatorNoCamera": "模擬器沒有相機，請用「照片與影片」從相簿選擇。",
     "cameraPermission": "相機權限未開啟，請在系統設定裡允許 {{appName}} 使用相機。",
     "photoPermission": "照片權限未開啟，請在系統設定裡允許 {{appName}} 存取照片。",
-    "noFileRead": "沒有讀取到可上傳的檔案。"
+    "noFileRead": "沒有讀取到可上傳的檔案。",
+    "copyFailed": "附件複製失敗，請重新選擇檔案後再試。"
   },
   "voice": {
     "cancelled": "語音輸入已取消。",

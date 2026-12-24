@@ -208,7 +208,6 @@ test('every engine the Host assembles skips the Skills the user disabled and get
 test('every engine the Host assembles gets the desktop runtime config: product prompt, answer delivery, flags and live memory settings', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT } = await import('@cindy/maker-shared/rich-answer-guide');
-  const { DEFAULT_MODEL_COMPACTION_PCT } = await import('../../../desktop/src/shared/modelContextLimit.ts');
   const { writeMemorySetting } = await import('../../../desktop/src/main/maker-host/memory-settings-store.ts');
   const { commitHostMemorySettings } = await import('./memory-settings.ts');
   const { ownerScopedPath } = await import('../../../desktop/src/main/dataOwnerPath.ts');
@@ -257,8 +256,8 @@ test('every engine the Host assembles gets the desktop runtime config: product p
   assert.equal(claudeFlags.CLAUDE_CODE_ATTRIBUTION_HEADER, '0');
   assert.ok('ENABLE_TOOL_SEARCH' in claudeFlags);
   assert.equal(claudeFlags.CLAUDE_CODE_ENABLE_TODO_TOOLS, '1');
-  assert.equal(claude.autoCompactThresholdPct, DEFAULT_MODEL_COMPACTION_PCT);
-  assert.equal(pi.piAutoCompactThresholdPct, DEFAULT_MODEL_COMPACTION_PCT);
+  assert.equal(claude.autoCompactThresholdPct, undefined);
+  assert.equal(pi.piAutoCompactThresholdPct, undefined);
   assert.equal(typeof claude.shouldHandoffAfterContextAssessment, 'function');
   assert.equal(claude.endpoint, 'https://gateway.test/v1');
   assert.equal(pi.endpoint, 'https://gateway.test/v1');
