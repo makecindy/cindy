@@ -2689,6 +2689,18 @@
       },
       "title": "外觀",
       "modeLabel": "顯示模式",
+      "tarara": {
+        "title": "輸入框夥伴 Tarara",
+        "hint": "在輸入框上方顯示 Tarara 和朋友們。已啟用的寵物外掛優先顯示。",
+        "peek": "悄悄探頭",
+        "chin": "托腮撒嬌",
+        "pat": "摸摸頭",
+        "scarf": "雪天暖一暖",
+        "bump": "和貓碰拳",
+        "snow": "氣鼓鼓丟雪球",
+        "friends": "追毛線球",
+        "nap": "揉眼睛，打個盹"
+      },
       "limitedAppearance": {
         "label": "介面特效",
         "mascot": "節日貓咪",

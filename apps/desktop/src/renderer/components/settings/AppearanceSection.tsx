@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/select';
 
+import { setTararaEnabled, useTararaEnabled } from '@/hooks/useTararaEnabled';
 import { Switch } from '@/components/ui/switch';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import {
@@ -423,6 +424,7 @@ export function AppearanceSection() {
     preference: limitedAppearancePreference,
     setPreference: setLimitedAppearancePreference,
   } = useLimitedAppearancePreference();
+  const tararaEnabled = useTararaEnabled();
   const seasonalEffect = useSeasonalLimitedAppearance();
   const { shown: mascotShown, setShown: setMascotShown } = useLimitedAppearanceMascot();
   const { t } = useTranslation();
@@ -648,6 +650,19 @@ export function AppearanceSection() {
                   onKeyDown={handleKeyDown}
                 />
               </div>
+              }
+            />
+
+            <SettingsRow
+              title={t('settings.appearance.tarara.title')}
+              hint={<span id="tarara-hint">{t('settings.appearance.tarara.hint')}</span>}
+              trailing={
+                <Switch
+                  aria-label={t('settings.appearance.tarara.title')}
+                  aria-describedby="tarara-hint"
+                  checked={tararaEnabled}
+                  onCheckedChange={setTararaEnabled}
+                />
               }
             />
 

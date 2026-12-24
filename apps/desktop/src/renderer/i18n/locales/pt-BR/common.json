@@ -2775,6 +2775,18 @@
       },
       "title": "Aparência",
       "modeLabel": "Modo de aparência",
+      "tarara": {
+        "title": "Tarara no chat",
+        "hint": "Mostre Tarara e seus amigos acima da caixa de mensagem. Plugins de mascotes ativos têm prioridade.",
+        "peek": "Espiar",
+        "chin": "Apoiar o queixo",
+        "pat": "Fazer carinho na cabeça",
+        "scarf": "Aquecer na neve",
+        "bump": "Tocar o punho do gato",
+        "snow": "Jogar uma bola de neve",
+        "friends": "Perseguir o novelo",
+        "nap": "Esfregar os olhos e cochilar"
+      },
       "limitedAppearance": {
         "label": "Efeitos da interface",
         "mascot": "Gato festivo",

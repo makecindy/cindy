@@ -2775,6 +2775,18 @@
       },
       "title": "Aspeto",
       "modeLabel": "Modo de aspeto",
+      "tarara": {
+        "title": "Tarara na conversa",
+        "hint": "Mostrar Tarara e os amigos sobre a caixa de texto. Os plugins de mascotes ativos têm prioridade.",
+        "peek": "Espreitar",
+        "chin": "Apoiar o queixo",
+        "pat": "Dar uma festinha",
+        "scarf": "Aquecer na neve",
+        "bump": "Cumprimentar o gato",
+        "snow": "Atirar uma bola de neve",
+        "friends": "Perseguir o novelo",
+        "nap": "Esfregar os olhos e dormitar"
+      },
       "limitedAppearance": {
         "label": "Efeitos da interface",
         "mascot": "Gato festivo",

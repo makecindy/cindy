@@ -2727,6 +2727,18 @@
       },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
+      "tarara": {
+        "title": "Tarara chat companion",
+        "hint": "Show Tarara and friends above the message box. Active pet plugins take priority.",
+        "peek": "Peek out",
+        "chin": "Rest chin on hands",
+        "pat": "Head pat",
+        "scarf": "Warm up in the snow",
+        "bump": "Fist bump the cat",
+        "snow": "Throw a snowball",
+        "friends": "Chase the yarn",
+        "nap": "Rub eyes and nap"
+      },
       "limitedAppearance": {
         "label": "Interface effects",
         "mascot": "Holiday cat",
