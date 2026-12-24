@@ -180,7 +180,7 @@ function setupBudgetedSwitchFixture(options: {
 }
 
 describe('local non-Pi switch uses the configured target window', () => {
-  it('switches a budgeted task to an unverified custom model when the effective window fits', async () => {
+  it('switches a budgeted task to an unverified custom model on a manual send when the effective window fits', async () => {
     const f = setupBudgetedSwitchFixture({
       sessionBudget: 1_000_000,
       targetVerified: false,
@@ -192,12 +192,53 @@ describe('local non-Pi switch uses the configured target window', () => {
     expect(f.commitRebuild).not.toHaveBeenCalled();
   });
 
+  it('accepts the renderer-confirmed effective window on an Orca preselect send', async () => {
+    const f = setupBudgetedSwitchFixture({
+      sessionBudget: 1_000_000,
+      targetVerified: false,
+      targetWindow: 500_000,
+      contextTokens: 600_000,
+      orcaRole: 'worker',
+    });
+    await expect(f.apply(1_000_000)).resolves.toMatchObject({ deferred: false, superseded: false });
+    expect(f.row).toMatchObject({ model: 'custom-model', providerId: 'custom-source' });
+    expect(f.commitRebuild).not.toHaveBeenCalled();
+  });
+
+  it('uses the budgeted effective max for a verified default window on an Orca preselect send', async () => {
+    const f = setupBudgetedSwitchFixture({
+      sessionBudget: 1_000_000,
+      targetVerified: true,
+      targetWindow: 200_000,
+      targetMax: 1_000_000,
+      contextTokens: 600_000,
+      orcaRole: 'worker',
+    });
+    await expect(f.apply(1_000_000)).resolves.toMatchObject({ deferred: false, superseded: false });
+    expect(f.row).toMatchObject({ model: 'custom-model', providerId: 'custom-source' });
+    expect(f.commitRebuild).not.toHaveBeenCalled();
+  });
+
+  it('rejects a default-window confirmation that does not match the budgeted effective window', async () => {
+    const f = setupBudgetedSwitchFixture({
+      sessionBudget: 1_000_000,
+      targetVerified: true,
+      targetWindow: 200_000,
+      targetMax: 1_000_000,
+      contextTokens: 600_000,
+      orcaRole: 'worker',
+    });
+    await expect(f.apply(200_000)).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+    expect(f.row).toMatchObject({ model: 'old-model', providerId: 'old-source' });
+  });
+
   it('still rejects a confirmed window that does not match the verified target', async () => {
     const f = setupBudgetedSwitchFixture({
       sessionBudget: 1_000_000,
       targetVerified: false,
       targetWindow: 500_000,
       contextTokens: 600_000,
+      orcaRole: 'worker',
     });
     await expect(f.apply(500_000)).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
     expect(f.row).toMatchObject({ model: 'old-model', providerId: 'old-source' });

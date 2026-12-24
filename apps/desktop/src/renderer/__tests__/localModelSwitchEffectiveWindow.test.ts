@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { assessModelSwitchContext, MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
   shouldBlockLegacyRemotePiModelWindowSwitch } from '../../shared/modelSwitchAssessment';
+import { isAgentSwitchEchoConfigConsistent, resolveAgentSwitchAckAction } from '../components/new-chat/agentSwitchConfirmation';
 import { resolveProviderModelContextWindow } from '../lib/providerModels';
 
 const source = ts.createSourceFile('ChatInput.tsx', readFileSync(resolve(__dirname,
@@ -12,8 +13,8 @@ const source = ts.createSourceFile('ChatInput.tsx', readFileSync(resolve(__dirna
 const callbacks = new Map<string, string>();
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer) &&
-      node.name.getText(source) === 'confirmModelSwitchContextGuard') {
-    callbacks.set('guard', node.initializer.arguments[0].getText(source));
+      ['confirmModelSwitchContextGuard', 'performAgentSwitch'].includes(node.name.getText(source))) {
+    callbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
   }
   ts.forEachChild(node, visit);
 }
@@ -31,10 +32,27 @@ const verifiedSmall = {
   id: 'small-model', name: 'Small Model', contextWindow: 200_000,
   contextWindowVerified: true, efforts: [], defaultEffort: null,
 };
+const verifiedDefault = {
+  id: 'custom-model', name: 'Custom Model', contextWindow: 200_000, contextWindowMax: 1_000_000,
+  contextWindowVerified: true, efforts: [], defaultEffort: null,
+};
+const unverifiedOverride = {
+  id: 'custom-model', name: 'Custom Model', contextWindow: 500_000, contextWindowOverride: 300_000,
+  contextWindowVerified: false, efforts: [], defaultEffort: null,
+};
 const provider = (models: unknown[]) => ({
   id: 'custom-source', name: 'Custom Source', connected: true, agents: ['claude-code'],
   routing: { 'claude-code': {} }, models: { 'claude-code': models },
 });
+
+function boundsFor(overrides: Record<string, unknown> = {}) {
+  return {
+    providerId: 'custom-source', defaultWindow: 500_000, maxWindow: null, modelLimit: null,
+    budget: null, budgetCustomized: false, defaultEffectiveWindow: null,
+    maxEffectiveWindow: null, effectiveWindowsReported: true,
+    ...overrides,
+  };
+}
 
 function setup(options: {
   providers: unknown[];
@@ -43,19 +61,41 @@ function setup(options: {
   runtimeAgentKind?: string;
   currentModelAgentKind?: string;
   remoteHostId?: string | null;
+  orcaRole?: string | null;
 } = { providers: [provider([unverifiedPlaceholder])] }) {
   const toast = { error: vi.fn(), warning: vi.fn(), success: vi.fn() };
   const context = { contextTokens: options.used ?? 600_000, contextWindow: options.current ?? 1_000_000, isRunning: false };
+  const switchSessionAgent = vi.fn(async () => ({ deferred: true, switched: false }));
   const bindings = {
     sessionId: 's1',
     remoteHostId: options.remoteHostId ?? null,
+    sessionOrcaRole: options.orcaRole ?? null,
+    settingsLocked: false,
     runtimeAgentKind: options.runtimeAgentKind ?? 'claude-code',
     currentModelAgentKind: options.currentModelAgentKind ?? 'claude-code',
+    activeModel: 'old-model',
+    effectiveSourceId: 'old-provider',
+    activeEffort: 'high',
     deviceLinkDeviceId: undefined,
     hostSupportsRemoteModelWindowRebuild: false,
+    agentLocationAware: false,
+    agentDeviceId: null,
+    effectiveAgentDeviceId: null,
+    currentSessionIdRef: { current: 's1' },
     providers: options.providers,
+    remoteProviders: { providers: [] },
     piCaps: { capabilities: {} },
-    makerChatStore: { getSnapshot: () => ({ agentStatus: context }) },
+    ccCaps: { capabilities: {} },
+    codexCaps: { capabilities: {} },
+    modelMemory: null,
+    makerChatStore: {
+      getSnapshot: () => ({ agentStatus: context }),
+      getAgentSwitchIntent: (): unknown => null,
+      getAgentSwitchIntentRev: () => 0,
+      noteAgentSwitchIntent: vi.fn(),
+      noteAgentSwitched: vi.fn(),
+      clearAgentSwitchIntent: vi.fn(),
+    },
     getSessionDeviceId: () => undefined,
     effectiveSourceIdForModel: (_providers: unknown, id: string) => id,
     resolveProviderModelContextWindow,
@@ -63,29 +103,65 @@ function setup(options: {
     assessModelSwitchContext,
     MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
     shouldBlockLegacyRemotePiModelWindowSwitch,
+    resolveModelEfforts: () => ({ efforts: ['high'], defaultEffort: 'high' }),
+    resolveRequestedEffort: () => 'high',
+    getRememberedEffort: () => undefined,
+    resolveFastSupported: () => false,
+    hasPendingAgentSendDispatch: () => false,
+    nextAgentSwitchWriteSeq: () => 1,
+    getAgentSwitchWriteSeq: () => 1,
+    beginAgentSwitchOperation: () => vi.fn(),
+    reserveAgentSwitchExclusive: () => ({ ready: Promise.resolve(), release: vi.fn() }),
+    isSessionScopeCurrent: (a: string, b: string) => a === b,
+    makerApiFor: () => ({ switchSessionAgent }),
+    makerApiForDevice: () => ({ switchSessionAgent }),
+    resolveAgentSwitchAckAction,
+    isAgentSwitchEchoConfigConsistent,
+    syncSessionDraftModelPrefs: vi.fn(),
+    syncRelocatedModelPrefs: vi.fn(),
+    rememberCatalogModelPrefs: vi.fn(),
+    taskComputerModelMemory: null,
+    mapIpcErrorToI18nKey: (error: unknown) => {
+      throw error;
+    },
     t: (key: string) => key,
     toast,
   };
-  const compiled = ts.transpileModule(`const guard = ${callbacks.get('guard')}; return guard;`, {
+  const compiled = ts.transpileModule(`const confirmModelSwitchContextGuard = ${callbacks.get('confirmModelSwitchContextGuard')};
+    return { guard: confirmModelSwitchContextGuard,
+      performAgentSwitch: ${callbacks.get('performAgentSwitch')} };`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const guard = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings)) as (
-    modelId: string,
-    sourceRemoteDeviceId?: string,
-    targetProviderId?: string | null,
-    verifiedTargetContextWindow?: number,
-    verifiedContextTokens?: number,
-    requireDestructiveConfirmation?: boolean,
-    stagingSameAgentSelection?: boolean,
-  ) => Promise<boolean | number>;
-  return { guard, toast };
+  const picked = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings)) as {
+    guard: (
+      modelId: string,
+      sourceRemoteDeviceId?: string,
+      targetProviderId?: string | null,
+      verifiedTargetContextWindow?: number,
+      verifiedContextTokens?: number,
+      requireDestructiveConfirmation?: boolean,
+      stagingSameAgentSelection?: boolean,
+    ) => Promise<boolean | number>;
+    performAgentSwitch: (
+      targetAgentKind: 'claude-code' | 'codex' | 'pi',
+      newModelId: string,
+      providerId?: string | null,
+    ) => Promise<boolean>;
+  };
+  return {
+    guard: picked.guard,
+    performAgentSwitch: picked.performAgentSwitch,
+    switchSessionAgent,
+    bindings,
+    toast,
+  };
 }
 
-async function withBounds<T>(
-  bounds: Record<string, unknown> | null,
+async function withBoundsLookup<T>(
+  lookup: () => Promise<Record<string, unknown> | null>,
   run: (getBounds: ReturnType<typeof vi.fn>) => Promise<T>,
 ): Promise<T> {
-  const getBounds = vi.fn(async () => bounds);
+  const getBounds = vi.fn(lookup);
   const original = (globalThis as { window?: unknown }).window;
   (globalThis as { window?: unknown }).window = {
     electronAPI: { maker: { getSessionContextWindowBounds: getBounds } },
@@ -98,6 +174,13 @@ async function withBounds<T>(
   }
 }
 
+async function withBounds<T>(
+  bounds: Record<string, unknown> | null,
+  run: (getBounds: ReturnType<typeof vi.fn>) => Promise<T>,
+): Promise<T> {
+  return withBoundsLookup(async () => bounds, run);
+}
+
 afterEach(() => {
   const global = globalThis as { window?: unknown };
   if (global.window === undefined) delete global.window;
@@ -106,24 +189,28 @@ afterEach(() => {
 describe('local non-Pi model switch confirmation window', () => {
   it('does not pre-confirm the unverified 500K placeholder on a manual local switch', async () => {
     const h = setup({ providers: [provider([unverifiedPlaceholder])], used: 600_000 });
-    await expect(h.guard('custom-model', undefined, 'custom-source')).resolves.toBe(true);
+    await withBounds(boundsFor(), async (getBounds) => {
+      await expect(h.guard('custom-model', undefined, 'custom-source')).resolves.toBe(true);
+      expect(getBounds).toHaveBeenCalledWith('s1', {
+        agent: 'claude-code', providerId: 'custom-source', model: 'custom-model',
+      });
+    });
   });
 
   it('lets the main process decide when the effective target window cannot be determined yet', async () => {
     const h = setup({ providers: [provider([unverifiedPlaceholder])], used: 600_000 });
-    await expect(
-      h.guard('custom-model', undefined, 'custom-source', undefined, undefined, false, true),
-    ).resolves.toBe(true);
+    await withBounds(boundsFor(), async () => {
+      await expect(
+        h.guard('custom-model', undefined, 'custom-source', undefined, undefined, false, true),
+      ).resolves.toBe(true);
+    });
   });
 
   it('uses the session budget window for a same-engine staged local switch', async () => {
     const h = setup({ providers: [provider([unverifiedPlaceholder])], used: 600_000 });
-    const bounds = {
-      providerId: 'custom-source', defaultWindow: 500_000, maxWindow: null, modelLimit: null,
-      budget: 1_000_000, budgetCustomized: true, defaultEffectiveWindow: null,
-      maxEffectiveWindow: null, effectiveWindowsReported: true,
-    };
-    await withBounds(bounds, async (getBounds) => {
+    await withBounds(boundsFor({
+      defaultWindow: 500_000, budget: 1_000_000, budgetCustomized: true,
+    }), async (getBounds) => {
       await expect(
         h.guard('custom-model', undefined, 'custom-source', undefined, undefined, false, true),
       ).resolves.toBe(1_000_000);
@@ -133,14 +220,73 @@ describe('local non-Pi model switch confirmation window', () => {
     });
   });
 
+  it('uses the effective session budget window for an Orca same-engine preselect', async () => {
+    const h = setup({
+      providers: [provider([verifiedDefault])], used: 600_000, current: 1_000_000, orcaRole: 'worker',
+    });
+    await withBounds(boundsFor({
+      defaultWindow: 200_000, maxWindow: 1_000_000, defaultEffectiveWindow: 200_000,
+      maxEffectiveWindow: 1_000_000, budget: 1_000_000, budgetCustomized: true,
+    }), async () => {
+      await expect(
+        h.performAgentSwitch('claude-code', 'custom-model', 'custom-source'),
+      ).resolves.toBe(true);
+    });
+    expect(h.switchSessionAgent).toHaveBeenCalledWith(
+      's1', 'claude-code', 'custom-model', 'custom-source', 'high', false,
+      { confirmedContextWindow: 1_000_000 }, undefined,
+    );
+  });
+
+  it('does not pre-confirm a verified default window when bounds lookup rejects', async () => {
+    const h = setup({ providers: [provider([verifiedDefault])], used: 600_000 });
+    await withBoundsLookup(async () => {
+      throw new Error('bounds unavailable');
+    }, async (getBounds) => {
+      await expect(
+        h.guard('custom-model', undefined, 'custom-source', undefined, undefined, false, true),
+      ).resolves.toBe(true);
+      expect(getBounds).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('does not pre-confirm a verified default window when bounds lookup returns null', async () => {
+    const h = setup({ providers: [provider([verifiedDefault])], used: 600_000 });
+    await withBounds(null, async () => {
+      await expect(
+        h.guard('custom-model', undefined, 'custom-source', undefined, undefined, false, true),
+      ).resolves.toBe(true);
+    });
+  });
+
+  it('does not pre-confirm an unverified model override when bounds lookup fails', async () => {
+    const h = setup({ providers: [provider([unverifiedOverride])], used: 150_000 });
+    await withBoundsLookup(async () => {
+      throw new Error('bounds unavailable');
+    }, async () => {
+      await expect(
+        h.guard('custom-model', undefined, 'custom-source', undefined, undefined, false, true),
+      ).resolves.toBe(true);
+    });
+  });
+
+  it('uses the smaller session budget for an unverified model override when bounds are available', async () => {
+    const h = setup({ providers: [provider([unverifiedOverride])], used: 150_000 });
+    await withBounds(boundsFor({
+      defaultWindow: 500_000, modelLimit: 300_000, budget: 200_000, budgetCustomized: true,
+    }), async () => {
+      await expect(
+        h.guard('custom-model', undefined, 'custom-source', undefined, undefined, false, true),
+      ).resolves.toBe(200_000);
+    });
+  });
+
   it('keeps an explicit verified 500K window', async () => {
     const h = setup({ providers: [provider([explicit500k])], used: 600_000 });
-    const bounds = {
-      providerId: 'custom-source', defaultWindow: 500_000, maxWindow: 500_000, modelLimit: null,
-      budget: 1_000_000, budgetCustomized: true, defaultEffectiveWindow: 500_000,
-      maxEffectiveWindow: 500_000, effectiveWindowsReported: true,
-    };
-    await withBounds(bounds, async () => {
+    await withBounds(boundsFor({
+      defaultWindow: 500_000, maxWindow: 500_000, defaultEffectiveWindow: 500_000,
+      maxEffectiveWindow: 500_000, budget: 1_000_000, budgetCustomized: true,
+    }), async () => {
       await expect(
         h.guard('custom-model', undefined, 'custom-source'),
       ).resolves.toBe(500_000);
@@ -149,9 +295,14 @@ describe('local non-Pi model switch confirmation window', () => {
 
   it('still confirms a smaller verified window', async () => {
     const h = setup({ providers: [provider([verifiedSmall])], used: 240_000 });
-    await expect(
-      h.guard('small-model', undefined, 'custom-source', undefined, undefined, false, true),
-    ).resolves.toBe(200_000);
+    await withBounds(boundsFor({
+      defaultWindow: 200_000, maxWindow: 200_000, defaultEffectiveWindow: 200_000,
+      maxEffectiveWindow: 200_000, budget: 1_000_000, budgetCustomized: true,
+    }), async () => {
+      await expect(
+        h.guard('small-model', undefined, 'custom-source', undefined, undefined, false, true),
+      ).resolves.toBe(200_000);
+    });
     expect(h.toast.warning).toHaveBeenCalledWith(
       'newChat.chatInput.modelSwitchContextGuard.condensedToast', { duration: 4000 },
     );
