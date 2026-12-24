@@ -22,7 +22,7 @@ function numberedRows() {
   });
 }
 
-async function fixture(customRows?: unknown[]) {
+async function fixture(customRows?: unknown[], sessionRevision?: () => string) {
   vi.clearAllMocks();
   const rows = (customRows as ReturnType<typeof numberedRows> | undefined) ?? numberedRows();
   const reader = createHistoryViewReader<(typeof rows)[number]>({
@@ -30,6 +30,12 @@ async function fixture(customRows?: unknown[]) {
       rows.slice(0, before ? rows.findIndex(row => row.id === before) : rows.length).slice(-limit).reverse(),
     anchor: async (_session, id) => rows.find(row => row.id === id)!,
     running: () => false,
+    ...(sessionRevision ? {
+      revision: async () => sessionRevision(),
+      outline: async (_session: string, { limit, before }: { limit: number; before?: string }) =>
+        rows.slice(0, before ? rows.findIndex(row => row.id === before) : rows.length).slice(-limit).reverse(),
+      hydrate: async (_session: string, ids: string[]) => rows.filter(row => ids.includes(row.id)),
+    } : {}),
   });
   const page = vi.fn((before?: string) => reader.page('s', before, true));
   const tail = new HistoryViewController<HistoryChatMessage>({
@@ -75,7 +81,7 @@ it.each([34, 36])('displays target %i from a bounded projected page with indepen
   expect(makerChatStore.loadAroundMessageClientId).not.toHaveBeenCalled();
 });
 
-it('keeps extending turn by turn through tool-heavy turns instead of joining the whole tail', async () => {
+it.each(['unchanged', 'written'] as const)('keeps extending turn by turn through tool-heavy turns instead of joining the whole tail (session %s)', async session => {
   const rows: (HistoryChatMessage & { sessionId: string; agentMeta: null; toolUseId: string | null })[] = [];
   const push = (role: string, content: unknown, toolUseId: string | null = null) => {
     const suffix = String(rows.length + 1).padStart(5, '0');
@@ -91,7 +97,8 @@ it('keeps extending turn by turn through tool-heavy turns instead of joining the
     }
     push('assistant', `answer ${turn}`);
   }
-  const { page } = await fixture(rows);
+  let revision = 1;
+  const { page } = await fixture(rows, () => String(revision));
   const target = rows.filter(row => row.role === 'user')[3];
   const reading = (await locateSessionNavTarget('s', target.clientId, undefined, null, () => true))?.location;
   if (!reading) throw new Error('Missing direct history section');
@@ -99,6 +106,7 @@ it('keeps extending turn by turn through tool-heavy turns instead of joining the
     .flatMap(item => item.type === 'messages' ? item.messages : []);
   for (let round = 0; round < 5; round++) {
     const last = messages().at(-1)!;
+    if (session === 'written') revision += 1;
     page.mockClear();
     expect(await extendSessionHistoryLocation(reading, last, () => true)).toBe('extended');
     expect(page).toHaveBeenCalledTimes(1);
