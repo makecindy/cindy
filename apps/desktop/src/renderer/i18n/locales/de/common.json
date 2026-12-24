@@ -19805,6 +19805,7 @@
       "networkReconnecting": "Verbindung unterbrochen — wird wiederhergestellt ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "Der Modellanbieter ist vorübergehend ausgelastet. Automatischer Neuversuch ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Anfragelimit erreicht — automatischer Neuversuch ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Anfragelimit erreicht — automatischer Neuversuch ({{attempt}}/{{maxAttempts}})… Voraussichtlich wieder verfügbar ab {{resetAt}}.",
       "overloadBusy": "Der Modellanbieter ist vorübergehend ausgelastet und hat keine freie Kapazität. Klicke auf „Erneut versuchen“ oder wechsle das Modell.",
       "overloadBusyNoRetry": "Der Modellanbieter ist vorübergehend ausgelastet und hat keine freie Kapazität. Versuche es später erneut oder wechsle das Modell.",
       "streamInterrupted": "Die Antwortübertragung des Modellanbieters wurde unterbrochen. Klicke auf „Erneut versuchen“.",

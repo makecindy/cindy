@@ -19735,6 +19735,7 @@
       "networkReconnecting": "网络连接中断，正在重新连接（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "模型供应商暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}），预计 {{resetAt}} 后可重试…",
       "overloadBusy": "模型供应商暂时繁忙，当前没有可用容量。可点击「重试」，或换一个模型。",
       "overloadBusyNoRetry": "模型供应商暂时繁忙，当前没有可用容量。可稍后重试，或换一个模型。",
       "streamInterrupted": "模型供应商返回回复时中途中断，可点击「重试」。",

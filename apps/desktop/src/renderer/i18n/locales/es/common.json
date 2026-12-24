@@ -20002,6 +20002,7 @@
       "networkReconnecting": "Conexión interrumpida: reconectando ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "El proveedor de modelos está ocupado temporalmente. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Límite de solicitudes alcanzado: reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Límite de solicitudes alcanzado: reintentando automáticamente ({{attempt}}/{{maxAttempts}})… Se espera poder reintentar después de {{resetAt}}.",
       "overloadBusy": "El proveedor de modelos está ocupado temporalmente y sin capacidad disponible. Pulsa «Reintentar» o cambia de modelo.",
       "overloadBusyNoRetry": "El proveedor de modelos está ocupado temporalmente y sin capacidad disponible. Vuelve a intentarlo más tarde o cambia de modelo.",
       "streamInterrupted": "La respuesta del proveedor de modelos se interrumpió a mitad de transmisión. Pulsa «Reintentar».",

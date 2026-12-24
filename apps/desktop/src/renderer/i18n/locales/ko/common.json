@@ -19735,6 +19735,7 @@
       "networkReconnecting": "연결이 끊어졌습니다. 다시 연결하는 중({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "모델 프로바이더가 일시적으로 혼잡합니다. 자동 재시도 중({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "요청이 속도 제한에 걸렸습니다. 자동으로 다시 시도하는 중({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "요청이 속도 제한에 걸렸습니다. 자동으로 다시 시도하는 중({{attempt}}/{{maxAttempts}}). {{resetAt}} 이후 다시 시도할 수 있을 것으로 예상됩니다.",
       "overloadBusy": "모델 프로바이더가 일시적으로 혼잡해 가용 용량이 없습니다. 「다시 시도」를 누르거나 다른 모델로 전환하세요.",
       "overloadBusyNoRetry": "모델 프로바이더가 일시적으로 혼잡해 가용 용량이 없습니다. 잠시 후 다시 시도하거나 다른 모델로 전환하세요.",
       "streamInterrupted": "모델 프로바이더의 응답 스트림이 도중에 중단되었습니다. 「다시 시도」를 누르세요.",
