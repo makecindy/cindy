@@ -4450,6 +4450,8 @@
         "modelFilterAll": "All models",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Next turn → {{target}}",
+        "nextTurnDisabledSource": "Source disabled · Switches automatically on next turn",
+        "nextTurnDisabledModel": "Model disabled · Switches automatically on next turn",
         "count": {
           "running_one": "{{count}} running",
           "running_other": "{{count}} running",
@@ -28946,8 +28948,10 @@
     "turnSwitch": {
       "alignment": "Switched from {{from}} to {{to}} to match the route ratio",
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
-      "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
-      "sourceDisabledCredits": "You turned off {{source}} in Smart routing; switched to another source automatically. This session is using credits",
+      "sourceDisabled": "{{source}} is disabled. Switched to another source automatically",
+      "sourceDisabledCredits": "{{source}} is disabled. Switched to another source automatically. This session is using credits",
+      "modelDisabled": "The model {{source}} is disabled. Switched to another source automatically",
+      "modelDisabledCredits": "The model {{source}} is disabled. Switched to another source automatically. This session is using credits",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Session resumed after a long break; re-selected source by route"
     },

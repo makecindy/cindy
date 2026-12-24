@@ -4401,6 +4401,8 @@
         "modelFilterAll": "すべてのモデル",
         "modelFilterTotal": "{{shown}} / {{total}} 件",
         "nextTurnTarget": "次のターン → {{target}}",
+        "nextTurnDisabledSource": "ソースが無効です · 次のターンで自動的に切り替わります",
+        "nextTurnDisabledModel": "モデルが無効です · 次のターンで自動的にソースが切り替わります",
         "count": {
           "running_other": "{{count}} 件実行中",
           "awaiting_other": "{{count}} 件対応待ち",
@@ -28772,8 +28774,10 @@
     "turnSwitch": {
       "alignment": "ルートの比率に合わせて {{from}} から {{to}} に切り替えました",
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
-      "sourceDisabled": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました",
-      "sourceDisabledCredits": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました。今回は credits を使っています",
+      "sourceDisabled": "{{source}} が無効なため、別のソースに自動で切り替えました",
+      "sourceDisabledCredits": "{{source}} が無効なため、別のソースに自動で切り替えました。今回は credits を使っています",
+      "modelDisabled": "モデル {{source}} が無効なため、別のソースに自動で切り替えました",
+      "modelDisabledCredits": "モデル {{source}} が無効なため、別のソースに自動で切り替えました。今回は credits を使っています",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
     },

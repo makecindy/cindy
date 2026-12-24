@@ -4401,6 +4401,8 @@
         "modelFilterAll": "诸模型",
         "modelFilterTotal": "{{shown}} / {{total}} 项",
         "nextTurnTarget": "次轮 → {{target}}",
+        "nextTurnDisabledSource": "所出已停 · 次轮自易其源",
+        "nextTurnDisabledModel": "模型已停 · 次轮自易其源",
         "count": {
           "running_other": "{{count}} 件方行",
           "awaiting_other": "{{count}} 件待君",
@@ -28772,8 +28774,10 @@
     "turnSwitch": {
       "alignment": "依路由之比，自 {{from}} 易至 {{to}}",
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",
-      "sourceDisabled": "君于智能路由闭 {{source}}，已自易他源",
-      "sourceDisabledCredits": "君于智能路由闭 {{source}}，已自易他源，今用 credits",
+      "sourceDisabled": "{{source}} 已停，遂自易其源",
+      "sourceDisabledCredits": "{{source}} 已停，遂自易其源，今用 credits",
+      "modelDisabled": "模型 {{source}} 已停，遂自易其源",
+      "modelDisabledCredits": "模型 {{source}} 已停，遂自易其源，今用 credits",
       "imageInput": "此轮夹图，自易善观图之源",
       "cacheExpired": "久置复续，依路法重择其源"
     },

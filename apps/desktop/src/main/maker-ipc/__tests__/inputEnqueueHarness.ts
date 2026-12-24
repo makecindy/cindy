@@ -16,6 +16,7 @@ import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.j
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
+import { readStructuredUsageResetAt } from '../../goal-host/usageLimit.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines.js';
@@ -100,6 +101,7 @@ export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unkn
     mixedProviderCanRetryTurn: () => true,
     workerInputs: new WeakSet<object>(),
     modelGroupInputs: new WeakMap<object, string>(),
+    readStructuredUsageResetAt,
     ...bindings,
     waitForUsageLimitAfterGroup: fallback,
   };
