@@ -2056,6 +2056,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const branchEvents = [];
   const remoteBranchPushes = [];
   let branchFenceSeen = false;
+  let branchPluginFenceSeen = false;
   const offBranchHub = hub.subscribe(event => {
     if (event?.type === 'new_maker_worktree_branch_changed') branchEvents.push(event);
   });
@@ -2066,6 +2067,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (frame.kind === 'push' && frame.src === 'host' && frame.payload?.channel === 'local-db:session:error-persisted'
       && frame.payload?.payload?.persistId === 'branch-owner-fence') {
       branchFenceSeen = true;
+    }
+    if (frame.kind === 'push' && frame.src === 'host' && frame.payload?.channel === 'local-db:session:error-persisted'
+      && frame.payload?.payload?.persistId === 'branch-plugin-owner-fence') {
+      branchPluginFenceSeen = true;
     }
   });
   let branch;
@@ -2088,6 +2093,23 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     hub.publish({ type: 'error_persisted', sessionId: 'task', persistId: 'branch-owner-fence' });
     await waitFor(() => branchFenceSeen);
     assert.deepEqual(remoteBranchPushes, [branch.result]);
+    const localRelease = { baseRepo: '/project', sourceBranch: 'release/v2', revision: 2 };
+    const localMain = { baseRepo: '/project', sourceBranch: 'main', revision: 3 };
+    const staleBranchOwner = { ...expectedBranchOwner, ownerGeneration: expectedBranchOwner.ownerGeneration + 99 };
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/project', sourceBranch: 'missing-stamp-branch', revision: 97 } });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/project', sourceBranch: 'stale-owner-branch', revision: 98 }, ownerStamp: staleBranchOwner });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: localRelease, ownerStamp: expectedBranchOwner });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/project', sourceBranch: 'other-account-branch', revision: 99 },
+      ownerStamp: { dataOwnerId: 'another-account', ownerGeneration: expectedBranchOwner.ownerGeneration } });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: localMain, ownerStamp: expectedBranchOwner });
+    hub.publish({ type: 'error_persisted', sessionId: 'task', persistId: 'branch-plugin-owner-fence' });
+    await waitFor(() => branchPluginFenceSeen);
+    assert.deepEqual(remoteBranchPushes, [branch.result, localRelease, localMain]);
   } finally {
     offBranchHub();
     offRemoteBranch();
