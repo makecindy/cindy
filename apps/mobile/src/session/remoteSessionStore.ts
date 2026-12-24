@@ -112,6 +112,7 @@ import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 import { clampLiveRowCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
 import { projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
+import { timedStallWork } from '@/debug/stallWork';
 import { setRemoteSessionStoreSizeSource } from '@/debug/jankMetrics';
 import {
   projectSessionWithOfflineInboxIntent,
@@ -2148,6 +2149,9 @@ let conversationSearchDeviceModels: readonly {
 }[] = [];
 
 const HOME_LIST_BACKGROUND_WINDOW_MS = 200;
+const HOME_LIST_RESUME_WINDOW_MS = 800;
+const HOME_LIST_RESUME_SETTLE_MS = 4_000;
+let homeListSettlesAt = 0;
 const homeListSubs = new Set<() => void>();
 let homeListUpdates: (() => void)[] = [];
 let homeListPublishTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2155,7 +2159,7 @@ let publishedHomeSessions = homeSessions;
 let publishedHomeStatusVersion = homeStatusVersion;
 let backgroundUpdateDepth = 0;
 
-function publishHomeList(): void {
+const publishHomeList = timedStallWork('storeNotifyMs', () => {
   if (homeListPublishTimer !== null) {
     clearTimeout(homeListPublishTimer);
     homeListPublishTimer = null;
@@ -2166,10 +2170,11 @@ function publishHomeList(): void {
   homeListUpdates = [];
   for (const update of updates) update();
   for (const sub of homeListSubs) sub();
-}
+});
 
 function publishHomeListSoon(): void {
-  homeListPublishTimer ??= setTimeout(publishHomeList, HOME_LIST_BACKGROUND_WINDOW_MS);
+  homeListPublishTimer ??= setTimeout(publishHomeList,
+    Date.now() < homeListSettlesAt ? HOME_LIST_RESUME_WINDOW_MS : HOME_LIST_BACKGROUND_WINDOW_MS);
 }
 
 function updateInBackground<T>(work: () => T): T {
@@ -2181,7 +2186,7 @@ function updateInBackground<T>(work: () => T): T {
   }
 }
 
-function emitNow(): void {
+const emitNow = timedStallWork('storeNotifyMs', () => {
   if (runningActivityEmitTimer !== null) {
     clearTimeout(runningActivityEmitTimer);
     runningActivityEmitTimer = null;
@@ -2282,7 +2287,7 @@ function emitNow(): void {
     }
   }
   for (const sub of previewCallbacks) sub();
-}
+});
 
 function emit(): void {
   if (emitBatchDepth > 0) {
@@ -2522,7 +2527,7 @@ function mergeSessionSource(
   return { merged, same };
 }
 
-function recomputeSessions(): void {
+const recomputeSessions = timedStallWork('storeRebuildMs', () => {
   const previousRetention = new Map(
     mergedSessions.map((session) => [session.id, retentionForSession(session.id)] as const),
   );
@@ -2667,7 +2672,7 @@ function recomputeSessions(): void {
   }
   if (liveRowsReanchored) bumpMessageVersion();
   emit();
-}
+});
 
 function sameElementRefs<T>(a: readonly T[], b: readonly T[]): boolean {
   if (a.length !== b.length) return false;
@@ -4257,6 +4262,10 @@ export const remoteSessionStore = {
   updateWithHomeList(update: () => void): void {
     homeListUpdates.push(update);
     publishHomeListSoon();
+  },
+
+  settleHomeListAfterResume(): void {
+    homeListSettlesAt = Date.now() + HOME_LIST_RESUME_SETTLE_MS;
   },
 
   flushHomeList(): void {
@@ -7256,6 +7265,7 @@ export const remoteSessionStore = {
     deviceList = null;
     deviceDirectory = null;
     pinnedLegacyHistorySessions.clear();
+    homeListSettlesAt = 0;
     lastSessionPatchEmitAt = Number.NEGATIVE_INFINITY;
     bumpMessageVersion();
     emit();

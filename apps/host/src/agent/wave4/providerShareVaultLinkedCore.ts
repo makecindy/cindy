@@ -169,6 +169,8 @@ function createRetry(session: ShareVaultSession, sources: VaultLinkedSources, re
 }
 
 export function createVaultLinked(session: ShareVaultSession, store: VaultFile, sources: VaultLinkedSources) {
+  let awaitingRoster = session.afterHandover;
+  let refreshing = false;
   let active: Action | undefined;
   let revision = 0;
   let cipher: string | null | undefined;
@@ -328,6 +330,7 @@ export function createVaultLinked(session: ShareVaultSession, store: VaultFile, 
   async function withGuest<T>(controller: string, check: VaultCheck, work: (request: Action) => Promise<T>, view?: ShareWriteView) {
     const peer = parseProviderSharePeer(controller);
     if (peer?.role !== 'guest') vaultUnavailable();
+    if (awaitingRoster) vaultUnavailable();
     const permit = sources.authorizeGuest(controller);
     const guard = captureRoster(session, sources).guest(controller, peer.shareId, peer.memberId);
     const pending = { controller, cancelled: false };
@@ -403,7 +406,32 @@ export function createVaultLinked(session: ShareVaultSession, store: VaultFile, 
     });
   }
 
+  async function refreshAfterHandover(refresh: () => Promise<ShareVaultRoster>, check: VaultCheck) {
+    if (!awaitingRoster || refreshing) vaultUnavailable();
+    refreshing = true;
+    try {
+      const grant = session.capture(check);
+      const previous = sources.roster();
+      const snapshot = await refresh();
+      const current = () => {
+        check();
+        grant.check();
+        session.current();
+        if (!snapshot || snapshot === previous || sources.roster() !== snapshot || snapshot.epoch !== session.epoch) vaultUnavailable();
+        snapshot.check();
+      };
+      current();
+      const roster = captureRoster(session, sources);
+      await reconcile(roster.owned, current);
+      roster.check();
+      current();
+      awaitingRoster = false;
+    } finally { refreshing = false; }
+  }
+
   return {
+    awaitingRoster: () => awaitingRoster,
+    refreshAfterHandover,
     link,
     admission,
     revokeGuests,
