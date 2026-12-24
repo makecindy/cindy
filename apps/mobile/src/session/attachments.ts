@@ -82,14 +82,15 @@ const KNOWN_TEXT_FILENAMES = new Set([
 ]);
 
 export function mergeAttachmentsWithinLimit(
-  preferred: readonly RemoteSerializedAttachment[],
+  preferred: readonly (RemoteSerializedAttachment | null)[],
   extra: readonly RemoteSerializedAttachment[],
 ): { merged: RemoteSerializedAttachment[]; dropped: RemoteSerializedAttachment[] } {
-  const merged = [...preferred];
+  const merged = preferred.filter((file) => file !== null);
+  const reservedSlots = preferred.length - merged.length;
   const dropped: RemoteSerializedAttachment[] = [];
   for (const attachment of extra) {
     if (merged.some((item) => item.id === attachment.id)) continue;
-    if (merged.length >= MOBILE_MAX_ATTACHMENTS) {
+    if (merged.length + reservedSlots >= MOBILE_MAX_ATTACHMENTS) {
       dropped.push(attachment);
       continue;
     }
