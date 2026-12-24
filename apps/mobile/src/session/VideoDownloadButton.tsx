@@ -9,6 +9,7 @@ import { Text } from '@/components/AppText';
 import { useTheme } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { shareMimeForFileName } from './fileBrowserActions';
+import { isMediaTransferCancelled, mediaTransferFailureKey, withMediaTransferStage } from './attachmentFailure';
 import { extOfMime } from './remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { createTransferProgressMeter, formatTransferProgress } from './transferProgress';
@@ -67,12 +68,14 @@ export function useVideoDownload({ source, mimeType, active = true, resolveOrigi
       const shared = peerVideoDownload(downloadUrl);
       const local = await (shared ? shared(controller.signal, progress, copy) : copy(downloadUrl));
       if (controller.signal.aborted) return;
-      if (!local) throw new Error('DOWNLOAD_FAILED');
+      if (!local) throw withMediaTransferStage(new Error('DOWNLOAD_FAILED'), 'download');
       const Sharing = await import('expo-sharing');
       if (controller.signal.aborted) return;
       await Sharing.shareAsync(local, { mimeType: mime });
-    } catch {
-      if (!controller.signal.aborted) Alert.alert(t('files.preview.downloadFailed'));
+    } catch (error) {
+      if (!controller.signal.aborted && !isMediaTransferCancelled(error)) {
+        Alert.alert(t(mediaTransferFailureKey(error, 'files.preview.downloadFailed')));
+      }
     } finally {
       release?.();
       if (pending.current === controller) { pending.current = null; setBusy(false); setProgress(''); }

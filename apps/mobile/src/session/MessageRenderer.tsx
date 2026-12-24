@@ -91,7 +91,8 @@ import { useAuth } from '@/auth/AuthContext';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isScopedPeer } from '@cindy/device-link';
 import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
-import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
+import { exportMessageFile } from './exportMessageFile';
+import { isMediaTransferCancelled, mediaTransferFailureKey } from './attachmentFailure';
 import { usePluginResultCard } from './usePluginResultCard';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
@@ -10001,7 +10002,7 @@ export function messageAttachmentPages(
       resolve: (signal, force) => entry.preparedAudioSource && !force
         ? Promise.resolve(entry.preparedAudioSource)
         : resolveAttachmentPreviewSource(entry, resolve, signal, force, videoCompat),
-      resolveForShare: videoCompat ? signal => resolveAttachmentPreviewSource(entry, resolve, signal) : attachmentFileForShare(entry, resolve),
+      resolveForShare: videoCompat || kind === 'video' ? signal => resolveAttachmentPreviewSource(entry, resolve, signal, false, undefined, { stream: false }) : attachmentFileForShare(entry, resolve),
     })];
   });
 }
@@ -10191,7 +10192,7 @@ function MessagePayloadModalContent({
           );
         }}
         resolveForShare={
-          videoCompat
+          videoCompat || attachmentPreviewKind(payload.title) === 'video'
             ? (signal) =>
                 resolveAttachmentPreviewSource(
                   payload,
@@ -10199,6 +10200,7 @@ function MessagePayloadModalContent({
                   signal,
                   false,
                   undefined,
+                  { stream: false },
                 )
             : attachmentFileForShare(payload, onResolveRemoteMedia)
         }
@@ -10780,32 +10782,41 @@ function FilePayloadBody({
   const exportIdentity = JSON.stringify([accountGeneration, fileContext?.deviceId, fileContext?.sessionId, sourcePath]);
   const exportCurrent = useRef(exportIdentity); exportCurrent.current = exportIdentity;
   const exportBusy = useRef(false);
+  const exportAbort = useRef<AbortController | null>(null);
   const exportGeneration = useRef(0);
   useLayoutEffect(() => {
     exportCurrent.current = exportIdentity;
     exportGeneration.current += 1;
+    exportAbort.current?.abort();
+    exportAbort.current = null;
     exportBusy.current = false;
     setExporting(false);
-    return () => { exportGeneration.current += 1; exportCurrent.current = ''; };
+    return () => {
+      exportGeneration.current += 1;
+      exportCurrent.current = '';
+      exportAbort.current?.abort();
+      exportAbort.current = null;
+    };
   }, [exportIdentity, onResolveRemoteMedia]);
   const exportFile = async () => {
     if (!onResolveRemoteMedia || exportBusy.current) return;
     const identity = exportIdentity;
     const generation = exportGeneration.current;
-    const valid = () => exportCurrent.current === identity && exportGeneration.current === generation;
+    const controller = new AbortController();
+    const valid = () => !controller.signal.aborted && exportCurrent.current === identity && exportGeneration.current === generation;
+    exportAbort.current = controller;
     exportBusy.current = true; setExporting(true);
     try {
-      const resolved = await onResolveRemoteMedia({ kind: 'file', url: sourcePath, previewable: false }, { front: true });
-      if (!valid()) return;
-      const release = resolved.protectLocalFile?.();
-      const localUri = await downloadRemoteMediaShareTemp(resolved.url, resolved.mimeType, payload.title).finally(() => release?.());
-      if (!valid()) return;
-      if (!localUri) throw new Error('download failed');
-      const sharing = await import('expo-sharing');
-      if (valid()) await sharing.shareAsync(localUri, { mimeType: resolved.mimeType });
-    } catch {
-      if (valid()) Alert.alert(t('files.browser.shareFailed'));
+      await exportMessageFile(payload, onResolveRemoteMedia, controller.signal, valid, async (uri, mimeType) => {
+        const sharing = await import('expo-sharing');
+        if (valid()) await sharing.shareAsync(uri, { mimeType });
+      });
+    } catch (error) {
+      if (valid() && !isMediaTransferCancelled(error)) {
+        Alert.alert(t(mediaTransferFailureKey(error, 'files.browser.shareFailed')));
+      }
     } finally {
+      if (exportAbort.current === controller) exportAbort.current = null;
       if (valid()) { exportBusy.current = false; setExporting(false); }
     }
   };
