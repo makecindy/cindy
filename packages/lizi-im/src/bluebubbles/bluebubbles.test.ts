@@ -1847,6 +1847,56 @@ describe('BlueBubbles local ingress', () => {
     expect(f.send).toHaveBeenLastCalledWith(f.chat.guid, 'hello', expect.any(String), { selectedMessageGuid: 'target' });
   });
 
+  it('serializes typing stop after a delayed start and clears it on disconnect', async () => {
+    const typingCalls: Array<{ method: string; afterPost: boolean }> = [];
+    let postHandled = false;
+    let releasePost!: () => void;
+    let startedPost!: () => void;
+    const postStarted = new Promise<void>(resolve => { startedPost = resolve; });
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      if (url.pathname.endsWith('/typing')) {
+        if (method === 'POST') {
+          startedPost();
+          await new Promise<void>(resolve => { releasePost = resolve; });
+          postHandled = true;
+        }
+        typingCalls.push({ method, afterPost: postHandled });
+        return Response.json({ status: 200, message: 'ok' });
+      }
+      return Response.json({ status: 200, data: {} });
+    });
+    const api = new BlueBubblesApi('http://127.0.0.1:1', 'test-only', fetcher);
+    const f = await fixture(null, undefined, false, undefined, false, api);
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    const start = f.im.setTyping(f.chat.guid, true);
+    await postStarted;
+    const stop = f.im.setTyping(f.chat.guid, false);
+    const disposing = f.im.dispose();
+    await Promise.resolve();
+    expect(typingCalls).toEqual([]);
+    releasePost();
+    await Promise.all([start, stop, disposing]);
+    expect(typingCalls).toEqual([
+      { method: 'POST', afterPost: true },
+      { method: 'DELETE', afterPost: true },
+    ]);
+  });
+
+  it('keeps a chat tracked for disconnect cleanup when the stop request fails', async () => {
+    const f = await fixture();
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    const setTyping = vi.spyOn(f.api, 'setTyping')
+      .mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(true);
+    await f.im.setTyping(f.chat.guid, true);
+    await f.im.setTyping(f.chat.guid, false);
+    await f.im.dispose();
+    expect(setTyping.mock.calls).toEqual([[f.chat.guid, true], [f.chat.guid, false], [f.chat.guid, false]]);
+  });
+
   it('clears typing on disconnect when Private API is available', async () => {
     const f = await fixture();
     vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
@@ -1922,13 +1972,15 @@ it('gates typing, reactions and quoted replies on Private API availability', asy
   await expect(api.react(chat, 'target', 'love')).resolves.toBe(true);
   await expect(api.react(chat, 'target', 'love', true)).resolves.toBe(true);
   await api.sendText(chat, 'hello', 'temp', { selectedMessageGuid: 'target' });
+  await api.sendText(chat, 'plain', 'temp2');
   expect(calls).toEqual([
     { method: 'GET', path: '/api/v1/server/info' },
     { method: 'POST', path: typingPath },
     { method: 'DELETE', path: typingPath },
     { method: 'POST', path: '/api/v1/message/react', body: { chatGuid: chat, messageGuid: 'target', reaction: 'love' } },
     { method: 'POST', path: '/api/v1/message/react', body: { chatGuid: chat, messageGuid: 'target', reaction: '-love' } },
-    { method: 'POST', path: '/api/v1/message/text', body: { chatGuid: chat, message: 'hello', tempGuid: 'temp', method: 'apple-script', selectedMessageGuid: 'target' } },
+    { method: 'POST', path: '/api/v1/message/text', body: { chatGuid: chat, message: 'hello', tempGuid: 'temp', method: 'private-api', selectedMessageGuid: 'target' } },
+    { method: 'POST', path: '/api/v1/message/text', body: { chatGuid: chat, message: 'plain', tempGuid: 'temp2', method: 'apple-script' } },
   ]);
 });
 

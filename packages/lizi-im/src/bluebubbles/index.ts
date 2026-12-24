@@ -49,6 +49,12 @@ interface InboundReaction {
   emoji: string;
   removed: boolean;
 }
+interface TypingState {
+  api: BlueBubblesApi;
+  want: boolean;
+  on: boolean;
+  task: Promise<void> | null;
+}
 const TAPBACKS: Record<number, { reaction: BlueBubblesReaction; emoji: string; removed: boolean }> = {
   2000: { reaction: 'love', emoji: '❤️', removed: false },
   2001: { reaction: 'like', emoji: '👍', removed: false },
@@ -191,6 +197,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
   private readonly activeDispatches = new Set<string>();
   private readonly activeSends = new Set<string>();
   private readonly typingChats = new Set<string>();
+  private readonly typingStates = new Map<string, TypingState>();
   private readonly deferredEvents = new Map<string, IMMessageEvent>();
   private readonly pendingInputs = new Map<string, IMMessageEvent>();
   private readonly cancelledEvents = new WeakSet<IMMessageEvent>();
@@ -463,11 +470,11 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     this.listener = null;
     await listener?.close();
     const api = this.api;
-    if (api && this.typingChats.size) {
-      await Promise.allSettled([...this.typingChats].map(chat => api.setTyping(chat, false)));
-    }
+    this.api = null;
+    if (api) await Promise.allSettled([...this.typingChats].map(chat => this.queueTyping(api, chat, false)));
     this.typingChats.clear();
-    this.api = null; this.config = null; this.receipts = null; this.chats.clear();
+    this.typingStates.clear();
+    this.config = null; this.receipts = null; this.chats.clear();
     this.setStatus({ kind: 'idle' });
   }
 
@@ -1156,12 +1163,54 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
       : api.sendText(chatId, text, id));
   }
   async setTyping(chatId: string, typing: boolean): Promise<void> {
-    if (!typing) this.typingChats.delete(chatId);
     const api = this.api;
-    if (!api || !api.capabilities?.enhanced || !this.config?.chatGuids.includes(chatId)) return;
+    if (!api || !this.config?.chatGuids.includes(chatId)) return;
+    const enhanced = api.capabilities?.enhanced === true;
+    if (!enhanced && (typing || (!this.typingChats.has(chatId) && !this.typingStates.get(chatId)?.task))) return;
+    await this.queueTyping(api, chatId, typing);
+  }
+  private queueTyping(api: BlueBubblesApi, chatId: string, typing: boolean): Promise<void> {
+    let state = this.typingStates.get(chatId);
+    if (!state || state.api !== api) {
+      state = { api, want: false, on: false, task: null };
+      this.typingStates.set(chatId, state);
+    }
+    const current = state;
+    current.want = typing;
     if (typing) this.typingChats.add(chatId);
-    try { await api.setTyping(chatId, typing); }
-    catch { this.log.warn('iMessage typing indicator update failed'); }
+    if (current.task) return current.task;
+    const task = this.flushTyping(chatId, current).finally(() => {
+      if (current.task !== task) return;
+      current.task = null;
+      if (current.want === current.on && !this.typingChats.has(chatId)) this.typingStates.delete(chatId);
+    });
+    current.task = task;
+    return task;
+  }
+  private async flushTyping(chatId: string, state: TypingState): Promise<void> {
+    while (state.want !== state.on) {
+      if (state.want) {
+        state.on = true;
+        try {
+          if (!await state.api.setTyping(chatId, true)) {
+            state.on = false;
+            this.typingChats.delete(chatId);
+            return;
+          }
+        } catch {
+          this.log.warn('iMessage typing indicator update failed');
+          if (state.want) return;
+        }
+      } else {
+        try { await state.api.setTyping(chatId, false); }
+        catch {
+          this.log.warn('iMessage typing indicator update failed');
+          return;
+        }
+        state.on = false;
+        this.typingChats.delete(chatId);
+      }
+    }
   }
   async react(chatId: string, messageId: string, reaction: BlueBubblesReaction, remove = false): Promise<boolean> {
     if (!BLUEBUBBLES_REACTIONS.includes(reaction)) throw new Error('BLUEBUBBLES_INVALID_REACTION');

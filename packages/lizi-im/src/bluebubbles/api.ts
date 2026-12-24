@@ -199,9 +199,10 @@ export class BlueBubblesApi {
   sendText(chatGuid: string, message: string, tempGuid: string, opts?: { selectedMessageGuid?: string }): Promise<{ guid: string }> {
     const selectedMessageGuid = this.capabilities.enhanced && typeof opts?.selectedMessageGuid === 'string' && opts.selectedMessageGuid
       ? opts.selectedMessageGuid : undefined;
+    const group = chatGuid.split(';')[1] === '+';
     return this.request('POST', '/api/v1/message/text', {
       chatGuid, message, tempGuid,
-      method: chatGuid.split(';')[1] === '+' ? this.groupSendMethod : 'apple-script',
+      method: selectedMessageGuid ? 'private-api' : group ? this.groupSendMethod : 'apple-script',
       ...(selectedMessageGuid ? { selectedMessageGuid } : {}),
     });
   }
