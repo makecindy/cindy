@@ -2355,7 +2355,7 @@ export class DeviceLinkClient {
     ))
       .catch(logAdmissionError)
       .finally(() => {
-        this.listingReadCoalescer.onInvokeSettled(dst, payload.channel);
+        this.listingReadCoalescer.onInvokeSettled(dst, payload.channel, payload.args);
         this.maybeFinishSupersededInboundPeerRetirement(dst);
       });
   }
@@ -3548,16 +3548,26 @@ export class DeviceLinkClient {
       this.pingTimer = null;
     }
     this.pongMisses = 0;
-    this.lastInboundAt = this.monotonicNow();
+    const startedAt = this.monotonicNow();
+    this.lastInboundAt = startedAt;
+    let expectedNextTickAt = startedAt + this.timing.pingIntervalMs;
+    let lastTickWallAt = Date.now();
     this.pingTimer = setInterval(() => {
       if (this.status !== 'online') return;
       const now = this.monotonicNow();
-      if (now - this.lastInboundAt <= this.timing.pingIntervalMs) {
+      const wallNow = Date.now();
+      const intervalMs = this.timing.pingIntervalMs;
+      const driftMs = Math.max(0, now - expectedNextTickAt);
+      const wallDriftMs = Math.max(0, wallNow - lastTickWallAt - intervalMs);
+      expectedNextTickAt = now + intervalMs;
+      lastTickWallAt = wallNow;
+      this.relayHeartbeat?.recordTimerDrift(driftMs, wallDriftMs, intervalMs);
+      if (now - this.lastInboundAt <= intervalMs) {
         this.pongMisses = 0;
       }
       this.pongMisses++;
       const effectiveMissLimit = this.effectivePongMissLimit();
-      const idleBudgetMs = this.timing.pingIntervalMs * (effectiveMissLimit + 1);
+      const idleBudgetMs = intervalMs * (effectiveMissLimit + 1);
       if (this.pongMisses > effectiveMissLimit && now - this.lastInboundAt >= idleBudgetMs) {
         this.log.warn(
           `heartbeat lost, forcing reconnect (misses=${this.pongMisses}, limit=${effectiveMissLimit}, idleForMs=${now - this.lastInboundAt})`,

@@ -667,7 +667,11 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         (ctx) => executeWire(ctx.payload, ctx.timeoutMs, () => {}, ctx.recheckBeforeRetry,
           () => ctx.recheckBeforeRetry({ preSendOnly: true }), ctx.setUnderlyingControls),
       );
-      if (coalesced) return coalesced.catch(logAdmissionError);
+      if (coalesced) {
+        return coalesced
+          .catch(logAdmissionError)
+          .finally(() => this.listingReadCoalescer.onInvokeSettled(dst, payload.channel, payload.args));
+      }
     }
     const directGuards = () => {
       options?.preSend?.();
@@ -676,7 +680,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const send = () => executeWire(payload, timeoutMs, directGuards, directGuards, () => options?.preSend?.());
     return (bypassInvokeScheduling(payload) ? send() : this.scheduler.run(dst, priority, slotBudgetMs, send,
       { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), playbackRead: isMediaPlaybackRead(payload), request: diagnosticRequest, source: options?.diagnosticSource ?? 'client' },
-      options?.cancelWhileQueued, typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined)).catch(logAdmissionError);
+      options?.cancelWhileQueued, typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined))
+      .catch(logAdmissionError)
+      .finally(() => this.listingReadCoalescer.onInvokeSettled(dst, payload.channel, payload.args));
   }
 
   isLinkReady(dst: string): boolean { return this.peers.get(dst)?.outbound === 'open' && !!this.live(dst); }

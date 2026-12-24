@@ -37,6 +37,8 @@ export const RETURN_TO_RELAY_WAITS_MS = [30_000, 60_000, 120_000, 300_000, 600_0
 export const RETURN_TO_RELAY_RESET_MS = 120_000;
 export const RELAY_LEG_STABLE_MS = 30_000;
 export const DIRECT_STALL_RELAY_HOLD_MS = 30_000;
+export const DIRECT_STALL_RELAY_HOLD_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000] as const;
+export const DIRECT_STALL_STREAK_RESET_MS = 300_000;
 const RTT_SAMPLE_MIN_GAP_MS = 1_000;
 
 export function autoRelaySwitchMarginMs(relayRttMs: number): number {
@@ -155,7 +157,11 @@ export class PathRouter<R> {
   private onRelaySince: number | null = null;
   private returnAttempts = 0;
   private relayLegChangedAt = Number.NEGATIVE_INFINITY;
+  private relayUdpStableSince = Number.NEGATIVE_INFINITY;
+  private lastRelayDegradeAt = Number.NEGATIVE_INFINITY;
   private directStallUntil = Number.NEGATIVE_INFINITY;
+  private directStallStreak = 0;
+  private lastDirectStallAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     private readonly port: PathRoutePort<R>,
@@ -301,12 +307,20 @@ export class PathRouter<R> {
 
   private onRelayDegradedToWebSocket(): boolean {
     if (this.port.closed()) return false;
+    const now = this.now();
+    const stableUdp = this.relayUdpStableSince === Number.NEGATIVE_INFINITY
+      || now - this.relayUdpStableSince >= RELAY_LEG_STABLE_MS;
+    const repeatDegrade = now - this.lastRelayDegradeAt < AUTO_SWITCH_STREAK_RESET_MS;
+    const recentAutoSwitch = now - this.lastAutoSwitchAt < AUTO_SWITCH_COOLDOWN_MS;
+    this.lastRelayDegradeAt = now;
+    this.relayUdpStableSince = Number.NEGATIVE_INFINITY;
     this.reprobeStep = 0;
-    this.lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
-    this.autoSwitchStreak = 0;
+    if (stableUdp && !repeatDegrade && !recentAutoSwitch) {
+      this.lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
+      this.autoSwitchStreak = 0;
+    }
     if (this.running) this.scheduleReprobe();
     if (this.port.path() !== 'relay') return false;
-    const now = this.now();
     if (now - this.lastRelayDegradeProbeAt < this.reprobeMs) return false;
     if (this.effectivePreferRelay()) {
       this.lastRelayDegradeProbeAt = now;
@@ -362,7 +376,11 @@ export class PathRouter<R> {
     if (!isPeerRelayVia(message.relayVia)) return;
     const previous = this.peerRelayVia;
     this.peerRelayVia = message.relayVia;
-    if (previous !== message.relayVia) this.relayLegChangedAt = this.now();
+    const now = this.now();
+    if (previous !== message.relayVia) {
+      this.relayLegChangedAt = now;
+      if (message.relayVia === 'udp') this.relayUdpStableSince = now;
+    }
     if (previous === 'udp' && message.relayVia === 'websocket') this.onRelayDegradedToWebSocket();
   }
 
@@ -372,7 +390,9 @@ export class PathRouter<R> {
     if (via === null || via === this.announcedRelayVia) return false;
     const previous = this.announcedRelayVia;
     this.announcedRelayVia = via;
-    this.relayLegChangedAt = this.now();
+    const now = this.now();
+    this.relayLegChangedAt = now;
+    if (via === 'udp') this.relayUdpStableSince = now;
     this.port.writeControl(`${JSON.stringify({ relayVia: via })}\n`);
     if (previous === 'udp' && via === 'websocket') return this.onRelayDegradedToWebSocket();
     return false;
@@ -397,7 +417,19 @@ export class PathRouter<R> {
     if (this.effectivePreferDirect()) return false;
     const relay = this.port.relayAddress();
     if (!relay) return false;
-    this.directStallUntil = Math.max(this.directStallUntil, this.now() + DIRECT_STALL_RELAY_HOLD_MS);
+    const now = this.now();
+    if (
+      now - this.lastDirectStallAt >= DIRECT_STALL_STREAK_RESET_MS
+      || now - this.directSince >= DIRECT_STALL_STREAK_RESET_MS
+    ) {
+      this.directStallStreak = 0;
+    }
+    const holdMs = DIRECT_STALL_RELAY_HOLD_BACKOFF_MS[
+      Math.min(this.directStallStreak, DIRECT_STALL_RELAY_HOLD_BACKOFF_MS.length - 1)
+    ];
+    this.directStallStreak = Math.min(this.directStallStreak + 1, DIRECT_STALL_RELAY_HOLD_BACKOFF_MS.length - 1);
+    this.lastDirectStallAt = now;
+    this.directStallUntil = Math.max(this.directStallUntil, now + holdMs);
     this.cancelFallbackReprobe();
     this.reprobeStep = 0;
     if (this.running) this.scheduleReprobe();
@@ -546,6 +578,9 @@ export class PathRouter<R> {
     this.pendingPeerReleaseSince = null;
     this.returnAttempts = 0;
     this.offRelaySince = null;
+    this.directStallStreak = 0;
+    this.lastDirectStallAt = Number.NEGATIVE_INFINITY;
+    this.lastRelayDegradeAt = Number.NEGATIVE_INFINITY;
     this.clearDirectStallHold('none');
     if (preference !== 'auto') {
       this.autoPreferRelay = false;
@@ -577,7 +612,12 @@ export class PathRouter<R> {
       this.port.path() === 'direct'
       && this.now() < this.directStallUntil
       && this.effectivePreferRelay();
-    if (!keepDirectStallHold) this.clearDirectStallHold('sync');
+    if (!keepDirectStallHold) {
+      this.directStallStreak = 0;
+      this.lastDirectStallAt = Number.NEGATIVE_INFINITY;
+      this.clearDirectStallHold('sync');
+    }
+    this.lastRelayDegradeAt = Number.NEGATIVE_INFINITY;
     this.nextCandidate = 0;
     this.resetRelayDiagnostics();
     this.reprobeStep = 0;

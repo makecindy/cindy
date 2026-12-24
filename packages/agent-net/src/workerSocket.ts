@@ -54,6 +54,7 @@ export interface AgentNetUplinkKeepalive {
 }
 export const AGENT_NET_UPLINK_KEEPALIVE: AgentNetUplinkKeepalive = { intervalMs: 15_000, timeoutMs: 45_000 };
 export const AGENT_NET_NETWORK_CHANGE_PROBE_MS = 15_000;
+export const AGENT_NET_SEND_QUEUE_STALL_RECONNECT_MS = 6_000;
 export const PATH_MOVE_LOG_INTERVAL_MS = 30_000;
 export const AGENT_NET_RELAY_STUCK_MS = 90_000;
 const DELEGATION_CLOCK_SKEW_MS = 30_000;
@@ -77,6 +78,7 @@ export type AgentNetWorkerSocketOptions = AgentNetSocketOptions & {
   log?: AgentNetSocketLog;
   uplinkKeepalive?: AgentNetUplinkKeepalive;
   uplinkMaxQueueDelayMs?: number;
+  uplinkStallReconnectMs?: number;
   networkChangeProbeMs?: number;
   pathMoveLogIntervalMs?: number;
   relayStuckMs?: number;
@@ -738,18 +740,50 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       this.sendToRelay(ws, message.data);
     }
   }
+  private readonly relayStallTimers = new WeakMap<WebSocket, ReturnType<typeof setTimeout>>();
+
+  private clearRelayStallTimer(ws: WebSocket): void {
+    const timer = this.relayStallTimers.get(ws);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.relayStallTimers.delete(ws);
+    }
+  }
+
+  private armRelayStallWatchdog(ws: WebSocket): void {
+    if (this.relayStallTimers.has(ws)) return;
+    const stallReconnectMs = this.options.uplinkStallReconnectMs ?? AGENT_NET_SEND_QUEUE_STALL_RECONNECT_MS;
+    if (!Number.isFinite(stallReconnectMs) || stallReconnectMs <= 0) return;
+    const timer = setTimeout(() => {
+      this.relayStallTimers.delete(ws);
+      if (this.closed || ws.readyState !== WebSocket.OPEN) return;
+      this.options.log?.warn(
+        `agent-net relay send queue remained stalled for ${Math.round(stallReconnectMs)}ms (${ws.bufferedAmount} bytes waiting); reconnecting`,
+      );
+      ws.terminate();
+    }, stallReconnectMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.relayStallTimers.set(ws, timer);
+  }
+
   private sendToRelay(ws: WebSocket, data: string | Uint8Array): void {
     let queue = this.relayQueues.get(ws);
     if (!queue) {
       queue = new DatagramSendQueue(ws, {
-        stalled: (waitedMs, bufferedBytes) => this.options.log?.warn(`agent-net relay send queue has not moved for ${Math.round(waitedMs)}ms`
-          + ` (${bufferedBytes} bytes waiting); dropping new datagrams until it does, the transport resends them`),
+        stalled: (waitedMs, bufferedBytes) => {
+          this.options.log?.warn(`agent-net relay send queue has not moved for ${Math.round(waitedMs)}ms`
+            + ` (${bufferedBytes} bytes waiting); dropping new datagrams until it does, the transport resends them`);
+          this.probeRelayConnection(ws, 'a stalled relay send queue');
+          this.armRelayStallWatchdog(ws);
+        },
         moving: (dropped, droppedBytes, bufferedBytes) => {
+          this.clearRelayStallTimer(ws);
           if (!this.closed) this.options.log?.info(`agent-net relay send queue moving again; dropped ${dropped} datagrams`
             + ` (${Math.round(droppedBytes / 1024)} KiB, ${bufferedBytes} bytes still waiting)`);
         },
       }, this.options.uplinkMaxQueueDelayMs);
       this.relayQueues.set(ws, queue);
+      ws.once('close', () => this.clearRelayStallTimer(ws));
     }
     if (typeof data === 'string') queue.sendControl(data);
     else queue.sendDatagram(Buffer.from(data));
@@ -850,7 +884,11 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (this.closeTimer) clearTimeout(this.closeTimer);
     this.stopRelayWatch();
     for (const request of this.http.values()) request.abort(); this.http.clear();
-    for (const ws of this.network.values()) closeWebSocketGracefully(ws); this.network.clear();
+    for (const ws of this.network.values()) {
+      this.clearRelayStallTimer(ws);
+      closeWebSocketGracefully(ws);
+    }
+    this.network.clear();
     const refusal = this.renewalRefusal;
     this.renewalRefusal = null;
     for (const [id, request] of this.renewals) {
