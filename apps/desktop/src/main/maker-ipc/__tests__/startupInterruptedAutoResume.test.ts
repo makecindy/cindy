@@ -660,4 +660,159 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     expect(h.runner.isCovering('parked')).toBe(true);
     expect(h.runner.isCovering('park-failed')).toBe(false);
   });
+
+  it('retries a deferred scheduled run every 15s without blocking whenDispatchesSettled', async () => {
+    const onDispatchSettled = vi.fn();
+    let retryCalls = 0;
+    const h = createHarness({
+      listCandidates: vi.fn(async () => [
+        { sessionId: 'sched-deferred', interruptedAt: 200 },
+        { sessionId: 'ordinary', interruptedAt: 100 },
+      ]),
+      resumeSessionNow: vi.fn(async (id) => (id === 'sched-deferred' ? 'deferred' : true)),
+      retryScheduledRun: vi.fn(async () => {
+        retryCalls += 1;
+        return retryCalls < 4 ? 'deferred' : true;
+      }),
+      onDispatchSettled,
+    });
+
+    expect(await h.runner.run()).toEqual({ mode: 'resumed', count: 2 });
+    let settled = false;
+    void h.runner.whenDispatchesSettled().then(() => { settled = true; });
+
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+    expect(settled).toBe(true);
+    expect(h.runner.isCovering('sched-deferred')).toBe(true);
+    expect(h.runner.isCovering('ordinary')).toBe(true);
+    expect(onDispatchSettled.mock.calls).toEqual([['ordinary', true]]);
+
+    await h.advanceBy(45_000);
+    expect(retryCalls).toBe(3);
+    expect(h.runner.isCovering('sched-deferred')).toBe(true);
+    expect(onDispatchSettled.mock.calls).toEqual([['ordinary', true]]);
+
+    await h.advanceBy(15_000);
+    expect(retryCalls).toBe(4);
+    expect(h.runner.isCovering('sched-deferred')).toBe(true);
+    expect(onDispatchSettled.mock.calls).toEqual([
+      ['ordinary', true],
+      ['sched-deferred', true],
+    ]);
+    expect(h.timers.filter((t) => !t.cleared)).toEqual([]);
+  });
+
+  it('stops retrying a deferred scheduled run after reaching the max retry cap', async () => {
+    const onDispatchSettled = vi.fn();
+    const retryScheduledRun = vi.fn(async () => 'deferred' as const);
+    const h = createHarness({
+      listCandidates: vi.fn(async () => [{ sessionId: 'live-peer', interruptedAt: 200 }]),
+      resumeSessionNow: vi.fn(async () => 'deferred' as const),
+      retryScheduledRun,
+      onDispatchSettled,
+    });
+
+    expect(await h.runner.run()).toEqual({ mode: 'resumed', count: 1 });
+    await h.advanceBy(0);
+    await h.runner.whenDispatchesSettled();
+    expect(h.runner.isCovering('live-peer')).toBe(true);
+
+    await h.advanceBy(15_000 * 12);
+    expect(retryScheduledRun).toHaveBeenCalledTimes(8);
+    expect(h.runner.isCovering('live-peer')).toBe(false);
+    expect(onDispatchSettled.mock.calls).toEqual([['live-peer', false]]);
+    expect(h.timers.filter((t) => !t.cleared)).toEqual([]);
+  });
+
+  it('stops deferred retries on cancelSession, cancel, and auto-resume toggle off', async () => {
+    const onDispatchSettled = vi.fn();
+    const retryA = vi.fn(async () => 'deferred' as const);
+    const a = createHarness({
+      listCandidates: vi.fn(async () => [
+        { sessionId: 's-cancel', interruptedAt: 200 },
+        { sessionId: 's-keep', interruptedAt: 100 },
+      ]),
+      resumeSessionNow: vi.fn(async (id) => (id === 's-cancel' ? 'deferred' : true)),
+      retryScheduledRun: retryA,
+      onDispatchSettled,
+    });
+    await a.runner.run();
+    await a.advanceBy(0);
+    a.runner.cancelSession('s-cancel');
+    expect(a.runner.isCovering('s-cancel')).toBe(false);
+    expect(onDispatchSettled.mock.calls).toEqual([['s-cancel', false]]);
+    await a.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS + 60_000);
+    await a.runner.whenDispatchesSettled();
+    expect(retryA).not.toHaveBeenCalled();
+    expect(onDispatchSettled.mock.calls).toEqual([
+      ['s-cancel', false],
+      ['s-keep', true],
+    ]);
+
+    const retryB = vi.fn(async () => 'deferred' as const);
+    const onSettledB = vi.fn();
+    const b = createHarness({
+      listCandidates: vi.fn(async () => [{ sessionId: 's-close', interruptedAt: 200 }]),
+      resumeSessionNow: vi.fn(async () => 'deferred' as const),
+      retryScheduledRun: retryB,
+      onDispatchSettled: onSettledB,
+    });
+    await b.runner.run();
+    await b.advanceBy(0);
+    b.runner.cancel();
+    await b.advanceBy(60_000);
+    expect(retryB).not.toHaveBeenCalled();
+    expect(onSettledB).not.toHaveBeenCalled();
+    expect(b.timers.filter((t) => !t.cleared)).toEqual([]);
+
+    let enabled = true;
+    let releaseEligible!: (ok: boolean) => void;
+    const retryC = vi.fn(async () => true);
+    const onSettledC = vi.fn();
+    const c = createHarness({
+      isAutoResumeEnabled: () => enabled,
+      listCandidates: vi.fn(async () => [{ sessionId: 's-toggle', interruptedAt: 200 }]),
+      isStillEligible: vi.fn(async () => {
+        if (c.deps.resumeSessionNow && (c.deps.resumeSessionNow as ReturnType<typeof vi.fn>).mock.calls.length === 0) {
+          return true;
+        }
+        return new Promise<boolean>((resolve) => { releaseEligible = resolve; });
+      }),
+      resumeSessionNow: vi.fn(async () => 'deferred' as const),
+      retryScheduledRun: retryC,
+      onDispatchSettled: onSettledC,
+    });
+    await c.runner.run();
+    await c.advanceBy(0);
+    await c.advanceBy(15_000);
+    enabled = false;
+    releaseEligible(true);
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    expect(retryC).not.toHaveBeenCalled();
+    expect(c.runner.isCovering('s-toggle')).toBe(false);
+    expect(onSettledC.mock.calls).toEqual([['s-toggle', false]]);
+    expect(c.timers.filter((t) => !t.cleared)).toEqual([]);
+
+    let enabledDuringDefer = true;
+    let releaseDefer!: (v: 'deferred') => void;
+    const retryD = vi.fn(async () => true);
+    const onSettledD = vi.fn();
+    const d = createHarness({
+      isAutoResumeEnabled: () => enabledDuringDefer,
+      listCandidates: vi.fn(async () => [{ sessionId: 's-defer-off', interruptedAt: 200 }]),
+      resumeSessionNow: vi.fn(() => new Promise<'deferred'>((resolve) => { releaseDefer = resolve; })),
+      retryScheduledRun: retryD,
+      onDispatchSettled: onSettledD,
+    });
+    await d.runner.run();
+    await d.advanceBy(0);
+    enabledDuringDefer = false;
+    releaseDefer('deferred');
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    await d.runner.whenDispatchesSettled();
+    expect(retryD).not.toHaveBeenCalled();
+    expect(d.runner.isCovering('s-defer-off')).toBe(false);
+    expect(onSettledD.mock.calls).toEqual([['s-defer-off', false]]);
+    expect(d.timers.filter((t) => !t.cleared)).toEqual([]);
+  });
 });

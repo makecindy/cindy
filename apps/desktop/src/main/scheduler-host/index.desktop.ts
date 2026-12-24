@@ -288,6 +288,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
 });
 
 export const startScheduler = desktop.startScheduler;
+export const hasRunningScheduleRunForSession = desktop.hasRunningScheduleRunForSession;
 export const resumeInterruptedScheduleRun = desktop.resumeInterruptedScheduleRun;
 export const getSchedulerIfInitialized = desktop.getSchedulerIfInitialized;
 export const canPrecheckBusyPrWatch = desktop.canPrecheckBusyPrWatch;

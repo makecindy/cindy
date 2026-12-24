@@ -875,6 +875,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       ...(ports.provisionDedicatedSession ? { provisionDedicatedSession: ports.provisionDedicatedSession } : {}),
     } satisfies
       Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>,
+    hasRunningScheduleRunForSession(sessionId: string): Promise<boolean> {
+      if (stopping || ports.profileHold() || !host.getSchedulerIfInitialized()) return Promise.resolve(false);
+      return host.hasRunningScheduleRunForSession(sessionId);
+    },
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
       if (stopping || !host.getSchedulerIfInitialized()) return null;
       assertActive();

@@ -3022,6 +3022,10 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
         heartbeatAt: now,
       });
       expect((await harness.storage.listRunningRunSessionIds()).sort()).toEqual(['sched-sess', null].sort());
+      expect(await harness.storage.hasRunningRunForSession('sched-sess')).toBe(true);
+      expect(await harness.storage.hasRunningRunForSession('other-sess')).toBe(false);
+      await harness.storage.updateRun('run-session', { status: 'interrupted' });
+      expect(await harness.storage.hasRunningRunForSession('sched-sess')).toBe(false);
     } finally {
       harness.close();
     }

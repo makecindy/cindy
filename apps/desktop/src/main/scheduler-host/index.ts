@@ -393,6 +393,10 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     return scheduler;
   }
 
+  async function hasRunningScheduleRunForSession(sessionId: string): Promise<boolean> {
+    return (await _scheduler?.hasRunningRunForSession(sessionId)) ?? false;
+  }
+
   async function resumeInterruptedScheduleRun(
     sessionId: string,
     enqueuePrompt: SchedulerQueueDeps['enqueuePrompt'],
@@ -458,5 +462,5 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _storage = null;
     _loader = null;
   }
-  return { startScheduler, resumeInterruptedScheduleRun, canPrecheckBusyPrWatch, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
+  return { startScheduler, hasRunningScheduleRunForSession, resumeInterruptedScheduleRun, canPrecheckBusyPrWatch, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
 }

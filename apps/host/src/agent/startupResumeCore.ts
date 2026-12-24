@@ -16,7 +16,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/startupInterruptedAutoResume.ts';
 
 export type StartupResumeSummary = StartupInterruptedAutoResumeSummary;
-export type StartupResumeOutcome = 'accepted' | 'rejected' | 'superseded';
+export type StartupResumeOutcome = 'accepted' | 'deferred' | 'rejected' | 'superseded';
 export type StartupRestoredReleaseOutcome = 'released' | 'refused' | 'ineligible' | 'superseded';
 export interface StartupResumeReceipt { kind: 'queued' | 'waiting'; id: string }
 export interface StartupResumeCandidate { sessionId: string; interruptedAt: number; activity: string | null }
@@ -28,7 +28,7 @@ export interface StartupResumeDispatcher {
   isStopped(sessionId: string): Promise<boolean>;
   probeConnectivity(): Promise<boolean>;
   resume(
-    sessionId: string, itemId: string, isCurrent: () => boolean, onAbandoned?: () => void,
+    sessionId: string, itemId: string, isCurrent: () => boolean, onAbandoned?: () => void, scheduledOnly?: boolean,
   ): Promise<StartupResumeOutcome>;
   park(sessionId: string, itemId: string, isCurrent: () => boolean): Promise<StartupResumeOutcome>;
   releaseRestored(sessionId: string, isCurrent: () => boolean): Promise<StartupRestoredReleaseOutcome>;
@@ -234,13 +234,14 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
     b.rechecks.set(sessionId, ports.setTimer(() => { void recheck(b, sessionId); }, STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS));
   };
 
-  const attempt = async (b: Batch, sessionId: string, kind: Kind): Promise<boolean> => {
+  const attempt = async (b: Batch, sessionId: string, kind: Kind, scheduledOnly = false): Promise<boolean | 'deferred'> => {
+    const canAttempt = () => canResume(b, sessionId) && (!scheduledOnly || enabled());
     let itemId = b.itemIds.get(sessionId);
     if (!itemId) b.itemIds.set(sessionId, itemId = randomUUID());
-    while (await writable(b) && canResume(b, sessionId)) {
+    while (await writable(b) && canAttempt()) {
       if (kind === 'online') {
         const startedAt = await ports.readInterruption(sessionId);
-        if (startedAt !== null && canResume(b, sessionId)) markers.noteDispatchStarting(sessionId, startedAt);
+        if (startedAt !== null && canAttempt()) markers.noteDispatchStarting(sessionId, startedAt);
       }
       const generation = ports.holdGeneration();
       let outcome: StartupResumeOutcome;
@@ -254,14 +255,14 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       };
       try {
         outcome = kind === 'online'
-          ? await dispatcher!.resume(sessionId, itemId, () => canResume(b, sessionId) && !ports.isHeld(), abandon)
-          : await dispatcher!.park(sessionId, itemId, () => canResume(b, sessionId) && !ports.isHeld());
+          ? await dispatcher!.resume(sessionId, itemId, () => canAttempt() && !ports.isHeld(), abandon, scheduledOnly)
+          : await dispatcher!.park(sessionId, itemId, () => canAttempt() && !ports.isHeld());
       } catch (error) {
         markUnknown(b, sessionId);
         ports.log('startup resume receipt unknown', { sessionId, error: errorText(error) });
         return false;
       }
-      if (!canResume(b, sessionId)) return false;
+      if (!canAttempt()) return false;
       if (outcome === 'accepted') {
         b.covered.set(sessionId, itemId);
         if (abandoned) {
@@ -271,6 +272,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
         if (kind === 'offline') b.kinds.set(sessionId, 'offline');
         return true;
       }
+      if (outcome === 'deferred') return outcome;
       if (outcome === 'rejected' || ports.holdGeneration() === generation) return false;
     }
     return false;
@@ -362,7 +364,8 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       probeConnectivity: () => dispatcher!.probeConnectivity(),
       isStillEligible: async sessionId => (await writable(b)) && dispatcher!.isEligible(sessionId),
       resumeSessionNow: sessionId => attempt(b, sessionId, 'online'),
-      parkForNetworkRecovery: sessionId => attempt(b, sessionId, 'offline'),
+      retryScheduledRun: sessionId => attempt(b, sessionId, 'online', true),
+      parkForNetworkRecovery: async sessionId => (await attempt(b, sessionId, 'offline')) === true,
       onBatchScheduled: sessionIds => {
         for (const sessionId of sessionIds) b.kinds.set(sessionId, 'online');
         decide(sessionIds);
