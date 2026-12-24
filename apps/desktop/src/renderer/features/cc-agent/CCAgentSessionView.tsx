@@ -2310,11 +2310,14 @@ function CCAgentSessionContent({
     remoteDeviceId,
   );
   const compactChannel = useMemo(
-    () => (pluginEngineTask
-      ? (!session?.remoteHostId && !session?.agentDeviceId ? 'compact-session' as const : null)
-      : resolveManualCompactChannel(realAgentKind, realSessionCaps)),
+    () => resolveManualCompactChannel(realAgentKind, realSessionCaps, pluginEngineTask
+      ? { remoteHostId: session?.remoteHostId, agentDeviceId: session?.agentDeviceId }
+      : undefined),
     [pluginEngineTask, session?.remoteHostId, session?.agentDeviceId, realAgentKind, realSessionCaps],
   );
+  const compactWriteBlocked = pluginEngineTask && (readOnly || remoteWritesBlocked);
+  const compactWriteBlockedRef = useRef(compactWriteBlocked);
+  compactWriteBlockedRef.current = compactWriteBlocked;
   const compactChannelRef = useRef(compactChannel);
   compactChannelRef.current = compactChannel;
   const sessionRef = useRef(session);
@@ -5880,7 +5883,7 @@ function CCAgentSessionContent({
         confirmText: t('ccAgent.layout.contextRing.confirmAction'),
         cancelText: t('ccAgent.layout.contextRing.confirmCancel'),
       });
-      if (!ok || !compactRequestGuard.isCurrent(sourceSessionId, begun.epoch)) return;
+      if (!ok || compactWriteBlockedRef.current || !compactRequestGuard.isCurrent(sourceSessionId, begun.epoch)) return;
       const channelNow = compactChannelRef.current;
       if (channelNow === null) return;
       if (channelNow === 'compact-session' && isRunningRef.current) return;
@@ -8284,6 +8287,7 @@ function CCAgentSessionContent({
                       remoteHostId={session?.remoteHostId ?? null}
                       onCompact={
                         !readOnly &&
+                        !compactWriteBlocked &&
                         compactChannel !== null &&
                         !(compactChannel === 'compact-session' && !!session?.remoteHostId) &&
                         session != null &&

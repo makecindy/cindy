@@ -2502,7 +2502,7 @@ describe('a plugin engine of another computer', () => {
   const ENGINE = 'acp-plugin:dsh-acp:dsh';
   const ENGINE_CAPABILITIES = { availableModels: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }] };
 
-  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string; hostToolsOnly?: boolean; failStart?: () => never } = {}) {
+  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string; hostToolsOnly?: boolean; failStart?: () => never; decorate?: (handle: AgentSessionHandle) => AgentSessionHandle } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
@@ -2520,11 +2520,12 @@ describe('a plugin engine of another computer', () => {
             options.failStart?.();
             started.push(input);
             await connectStartupTools(input.tunnel, input.options.localApplication?.mcpName);
-            return {
+            const handle = {
               ...fakeHostedAgent({ ...input, kind: 'pi' }),
               agentKind: 'acp' as const,
               negotiatedCapabilities: ENGINE_CAPABILITIES as unknown as AgentSessionHandle['negotiatedCapabilities'],
             };
+            return options.decorate?.(handle) ?? handle;
           },
         },
       }),
@@ -2540,6 +2541,80 @@ describe('a plugin engine of another computer', () => {
   const start = (host: ReturnType<typeof createRemoteAgentHost>) => startRemoteAgentSession('acp', {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
+
+  it.each([false, true])('guards and forwards native ACP compaction (guest=%s)', async guest => {
+    let current = true;
+    let compactSupported = true;
+    let compactCount = 0;
+    const { host } = createPluginEngineHost({ guest, hostToolsOnly: true, decorate: handle => {
+      const events = queue();
+      return {
+        ...handle,
+        events: () => events,
+        close: async () => { events.end(); await handle.close(); },
+        async compactSession(instructions, beforeDispatch) {
+          await beforeDispatch?.();
+          if (!compactSupported) {
+            throw Object.assign(new Error("Capability 'manualCompact' not supported"), {
+              name: 'NotSupportedError', capability: 'manualCompact',
+            });
+          }
+          if (instructions) throw Object.assign(new Error('No focus instructions'), { code: 'UNSUPPORTED_CAPABILITY' });
+          compactCount += 1;
+          events.push({ type: 'compact_boundary', turnScope: 'background',
+            data: { boundaryId: `native-boundary-${compactCount}`, trigger: 'manual' } });
+          return { tokensBefore: 100 };
+        },
+      };
+    } });
+    const deps = makeDeps(host);
+    const invoke = deps.invoke;
+    const sent = vi.fn();
+    deps.invoke = async (args, options) => {
+      if ((args[0] as { method?: string }).method === 'compactSession') {
+        await Promise.resolve();
+        options?.beforeDispatch?.();
+        sent();
+      }
+      return invoke(args, options);
+    };
+    let handle: AgentSessionHandle | undefined;
+    const open = (resumeSessionId?: string) => startRemoteAgentSession('acp', {
+      sessionId: 'compact-task', workingDir: project, model: 'deepseek-v4', providerId: ENGINE,
+      ...(resumeSessionId && { resumeSessionId, vendorOptions: { _cindyRequireNativeResume: true } }),
+    }, deps);
+    const assertCurrent = () => { if (!current) throw new Error('write access changed'); };
+    const beforeDispatch = Object.assign(async () => { current = false; }, { assertCurrent });
+    try {
+      handle = await open();
+      const nativeId = handle.id;
+      await expect(handle.compactSession!(undefined, beforeDispatch)).rejects.toThrow('write access changed');
+      expect(sent).not.toHaveBeenCalled();
+      expect(compactCount).toBe(0);
+
+      current = true;
+      const warmBoundary = handle.events()[Symbol.asyncIterator]().next();
+      await expect(handle.compactSession!()).resolves.toEqual({ tokensBefore: 100 });
+      await expect(warmBoundary).resolves.toMatchObject({ value: { type: 'compact_boundary',
+        data: { boundaryId: 'native-boundary-1' } } });
+
+      await handle.close();
+      handle = await open(nativeId);
+      const coldBoundary = handle.events()[Symbol.asyncIterator]().next();
+      await expect(handle.compactSession!()).resolves.toEqual({ tokensBefore: 100 });
+      await expect(coldBoundary).resolves.toMatchObject({ value: { type: 'compact_boundary',
+        data: { boundaryId: 'native-boundary-2' } } });
+      expect(handle.id).toBe(nativeId);
+      await expect(handle.compactSession!('keep decisions')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      compactSupported = false;
+      await expect(handle.compactSession!()).rejects.toMatchObject({
+        code: 'UNSUPPORTED_CAPABILITY', capability: 'manualCompact',
+      });
+    } finally {
+      await handle?.close();
+      await host.dispose();
+    }
+  });
 
   it('starts an ordinary ACP task even if its stale builtin group binding cannot be cleared', async () => {
     const { host, started } = createPluginEngineHost();
