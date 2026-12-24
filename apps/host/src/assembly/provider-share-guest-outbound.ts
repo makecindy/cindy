@@ -30,7 +30,7 @@ function unavailable(): never {
   });
 }
 
-export function createHostProviderShareGuestOutbound(deps: HostShareGuestOutboundDeps) {
+export function createHostShareGuestOutbound(deps: HostShareGuestOutboundDeps) {
   return createProviderShareGuestOutboundCore({
     current: () => deps.writable(),
     capture(shareId) {

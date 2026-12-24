@@ -8,7 +8,7 @@ import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionSt
 import { owner } from '../test-support/provider-group-fixture.ts';
 import { shareDirectoryFixture, until } from '../test-support/share-directory-fixture.ts';
 import { shareOutboundOwner, waitFor } from '../test-support/share-guest-outbound-owner.ts';
-import { createHostProviderShareGuestOutbound, type HostShareGuestOutboundLink } from './provider-share-guest-outbound.ts';
+import { createHostShareGuestOutbound, type HostShareGuestOutboundLink } from './provider-share-guest-outbound.ts';
 
 const WIRE = providerShareHostPeer('a', 'desk');
 const refused = /PROVIDER_SHARE_OUTBOUND_UNAVAILABLE|REMOTE_AGENT_UNAVAILABLE|REMOTE_AGENT_SHARE_UNAVAILABLE|NOT_CONNECTED|revoked|changed/i;
@@ -38,7 +38,7 @@ async function joint(t: TestContext) {
     }
     return port;
   };
-  const outbound = createHostProviderShareGuestOutbound({
+  const outbound = createHostShareGuestOutbound({
     writable: () => !f.received.profileHold.held,
     shareDirectory: () => f.directory,
     link: () => { const live = f.current(); return live ? portFor(live) : null; },
@@ -52,13 +52,13 @@ test('guest outbound stays dormant without production imports or registration', 
   const root = path.join(import.meta.dirname, '..');
   const files = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
-    /provider-share-guest-outbound|providerShareGuestOutboundCore|createProviderShareGuestOutboundCore|createHostProviderShareGuestOutbound/.test(
+    /provider-share-guest-outbound|providerShareGuestOutboundCore|createProviderShareGuestOutboundCore|createHostShareGuestOutbound/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(files.sort(), ['agent/wave4/providerShareGuestOutboundCore.ts', 'assembly/provider-share-guest-outbound.ts']
     .map(file => path.normalize(file)));
   for (const file of files) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
     /setInterval|registerHost|hostIpcEntries|hostIpcDomains|REMOTE_AGENT_CHANNEL|device-link\.js'/);
-  assert.doesNotThrow(() => createHostProviderShareGuestOutbound({
+  assert.doesNotThrow(() => createHostShareGuestOutbound({
     writable: () => { throw new Error('eager'); }, shareDirectory: () => { throw new Error('eager'); },
     link: () => { throw new Error('eager'); }, changes: [],
   }));
