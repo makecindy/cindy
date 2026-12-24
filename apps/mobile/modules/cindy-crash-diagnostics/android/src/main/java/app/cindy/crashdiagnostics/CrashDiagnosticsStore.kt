@@ -138,6 +138,7 @@ object CrashDiagnosticsStore {
       val historyFile = File(dir, HISTORY_FILE)
       val previous = readHistoryState(historyFile)
       val updated = CrashDiagnosticsLogic.acknowledgeRecords(previous, ids.toSet())
+      if (updated == previous) return
       writeFileAtomically(
         historyFile,
         CrashDiagnosticsLogic.encodeCrashHistory(updated).toByteArray(Charsets.UTF_8),

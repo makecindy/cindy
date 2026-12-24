@@ -2717,6 +2717,7 @@ function messageDelete(
       }
       return target;
     });
+    const effectiveWindow = scoped ? proof?.roundWindow ?? null : subagentTurnWindow;
     const evidence = proof?.evidence ?? planMessageDelete(db, sessionId, clientIds, hashTool, UI_ACTION_TRIGGER_PREFIX);
 
     for (const target of targets) {
@@ -2762,9 +2763,9 @@ function messageDelete(
         const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId) as Array<{ id: string }>;
         for (const row of linkedRows) subagentRunIds.add(row.id);
       }
-      if (subagentTurnWindow) {
+      if (effectiveWindow) {
         const parentlessRows = (
-          subagentTurnWindow.startedAtExclusive === undefined
+          effectiveWindow.startedAtExclusive === undefined
             ? db.prepare(
                 `SELECT id
                    FROM subagent_runs
@@ -2773,7 +2774,7 @@ function messageDelete(
                     AND rewind_at IS NULL
                     AND deleted_at IS NULL
                     AND started_at >= ?`,
-              ).all(sessionId, subagentTurnWindow.startedAtInclusive)
+              ).all(sessionId, effectiveWindow.startedAtInclusive)
             : db.prepare(
                 `SELECT id
                    FROM subagent_runs
@@ -2785,8 +2786,8 @@ function messageDelete(
                     AND started_at < ?`,
               ).all(
                 sessionId,
-                subagentTurnWindow.startedAtInclusive,
-                subagentTurnWindow.startedAtExclusive,
+                effectiveWindow.startedAtInclusive,
+                effectiveWindow.startedAtExclusive,
               )
         ) as Array<{ id: string }>;
         for (const row of parentlessRows) subagentRunIds.add(row.id);
