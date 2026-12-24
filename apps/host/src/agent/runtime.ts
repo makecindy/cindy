@@ -533,10 +533,11 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
 
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
-  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory'> & {
+  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory' | 'profileHoldGeneration'> & {
     modelContext?: Pick<ReturnType<typeof createHostModelContext>, 'getSelectableCatalog' | 'resolveContextProviderId'>;
   },
 ) {
+  const pendingSharedMemoryStarts = new WeakMap<object, () => Promise<void>>();
   return explicitPorts<MakerDeps['lifecycleHooks']>({
     beforeTurn: async (session, signal) => {
       if (checkSshDispatch(session.id, session)) return;
@@ -555,6 +556,14 @@ export function createHostMakerLifecycleHooks(
       });
     },
     prepareStartOptions: async (id, opts) => {
+      const ownerGeneration = getActiveAppSession().generation;
+      const holdGeneration = options.profileHoldGeneration?.();
+      const isCurrent = () => !isAppSessionBoundaryPending()
+        && getActiveAppSession().generation === ownerGeneration
+        && options.profileHoldGeneration?.() === holdGeneration;
+      const assertCurrent = () => {
+        if (!isCurrent()) throw new Error('Host profile changed during session start');
+      };
       const row = await options.readSessionForRun?.(id, { allowInactive: true });
       const privateReviewer = consumeHostReviewerStart(id, opts, row);
       const ssh = checkSshDispatch(id, opts);
@@ -569,16 +578,24 @@ export function createHostMakerLifecycleHooks(
           && options.makerMemory.isEnabled();
       }
       if (options.makerMemory) {
-        await withholdAccountMemoryIndexInSharedConversation(id, opts, {
+        const noteSharedMemoryStart = await withholdAccountMemoryIndexInSharedConversation(id, opts, {
           isSharedSession: (sessionId) => isSharedChannelSession(sessionId) || isSessionSharedTaskActive(sessionId),
-          noteStart: noteSessionStartAccountIndex,
+          noteStart: (sessionId, included, state) => noteSessionStartAccountIndex(sessionId, included, state, assertCurrent),
           manager: options.makerMemory,
           warn: (message, fields) => LOGGER.warn(message, fields),
         });
+        if (noteSharedMemoryStart) {
+          pendingSharedMemoryStarts.set(opts, async () => {
+            if (isCurrent()) await noteSharedMemoryStart();
+          });
+        }
       }
     },
     onBeforeStart: startOptions.onBeforeStart,
-    onStartFailed: startOptions.onStartFailed,
+    onStartFailed: async (failure) => {
+      pendingSharedMemoryStarts.delete(failure.options);
+      await startOptions.onStartFailed(failure);
+    },
     onStartCleanupSucceeded: startOptions.onStartCleanupSucceeded,
     getCodexHistoryHasProductPrompt: sessionId => readCodexHistoryHasProductPrompt(sessionId),
     onCodexProductPromptDelivery: async ({ sessionId, historyHasProductPrompt }) => {
@@ -590,10 +607,13 @@ export function createHostMakerLifecycleHooks(
       try { await options.codexRuntime?.closeSession(id); }
       finally { await options.onSessionClose?.(id, close); }
     },
-    onStartSucceeded: options.orca || options.companion ? async (id, opts) => {
+    onStartSucceeded: async (id, opts) => {
+      const noteSharedMemoryStart = pendingSharedMemoryStarts.get(opts);
+      pendingSharedMemoryStarts.delete(opts);
+      await noteSharedMemoryStart?.();
       await options.companion?.started(id);
       await options.orca?.started(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
-    } : undefined,
+    },
     isTransientCloseRequest: undefined,
   });
 }
