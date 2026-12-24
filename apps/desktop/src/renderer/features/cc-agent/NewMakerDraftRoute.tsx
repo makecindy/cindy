@@ -43,12 +43,18 @@ import { isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup 
 import {
   attachedSourceRouteForPluginEngine,
   implicitSourceRouteSelection,
+  isLocalCustomModelGroupSelection,
   resolveDraftPluginSourceRoute,
   userDefinedModelGroupRoutes,
 } from '../model-groups/sourceRouteProviders';
 import { bindDeviceModelGroupSession, commitDeviceModelGroupDecision, prebindDeviceModelGroupSession, useDeviceModelGroups, useDevicesModelGroups, writeDeviceModelGroupRouteNote } from '../model-groups/remoteModelGroups';
 import { findModelGroupRoute, isBelowReserveUnavailable, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
-import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../shared/pluginEngines';
+import {
+  isPluginEngineEffort,
+  isPluginEnginePermissionModeId,
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+} from '../../../shared/pluginEngines';
 import type { GhostModelRoute, GhostPickerModel } from '../../../shared/ghost';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { selfDeviceName } from '@/components/settings/deviceLabels';
@@ -316,6 +322,7 @@ import {
   consumeNewMakerFolderPickerRequest,
   consumeNewMakerWorkspaceTargetRequest,
   isSameNewMakerDevice,
+  newTaskTargetWorkingDir,
   readNewMakerDialogueTargetRequest,
   readNewMakerFolderPickerRequest,
   readNewMakerWorkspaceTargetRequest,
@@ -1327,6 +1334,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const controlledPluginEnginesAllowed =
     isDeviceLinkDraft && !isSharedTaskPeer(effectiveDeviceLinkDeviceId) && !effectiveRemoteHostId;
   const pluginEngineList = usePluginEngines(pluginEnginesAllowed);
+  const modelGroupHarnessName = useCallback(
+    (route: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string }) => {
+      if (route.agentKind !== 'acp' || !pluginEngineHostProviderIdFromProviderId(route.providerId)) return undefined;
+      const key = pluginEngineKeyFromProviderId(route.providerId);
+      return key ? pluginEngineList.find((engine) => engine.key === key)?.name : undefined;
+    },
+    [pluginEngineList],
+  );
   const pluginEnginesSettled = usePluginEnginesSettled(pluginEnginesAllowed);
   const controlledPluginCatalogue = useRemotePluginEngines(
     controlledPluginEnginesAllowed ? effectiveDeviceLinkDeviceId : undefined,
@@ -1902,6 +1917,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const activeModelGroup = useMemo(() => {
     const selection = activeDraftModelGroupSelection;
     if (!modelGroupsAllowed || activePluginModel || !selection) return null;
+    if (isLocalCustomModelGroupSelection(modelGroupsConfig, selection, isDeviceLinkDraft)) {
+      return selection;
+    }
     if (unresolvedDraftPluginEngine) return null;
     if (activePluginEngine) {
       return sourceRoutesImplicit
@@ -3571,7 +3589,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (isDeviceLinkDraft || usesDeviceCatalog || localModelIssue) return null;
     if ((effectiveWtEnabledForDraft && wtConfirmedIneligible !== true) || wtExistingWorktree) return null;
     if (activePluginEngine || unresolvedDraftPluginEngine) return null;
-    const workingDir = effectiveWorkingDir?.trim() || undefined;
+    const workingDir = newTaskTargetWorkingDir(effectiveWorkingDir ?? '', effectiveRemoteHostId) || undefined;
     return {
       id: localDraftSessionIdRef.current,
       agentKind: persistedAgentKind,
@@ -5844,10 +5862,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return false;
       }
       let selectedWorktree = { ...wtRef.current };
-      const selectedWorkingDir =
-        ((effectiveWorkingDir && !effectiveRemoteHostId
+      const selectedWorkingDir = newTaskTargetWorkingDir(
+        (effectiveWorkingDir && !effectiveRemoteHostId
           ? selectedWorktree.existingWorktreePath
-          : null) || effectiveWorkingDir)?.trim() || undefined;
+          : null) || effectiveWorkingDir || '',
+        effectiveRemoteHostId,
+      ) || undefined;
       let wantsWorktree =
         !!selectedWorkingDir && selectedWorktree.enabled && selectedWorktree.confirmedIneligible !== true;
       if (wantsWorktree && effectiveRemoteHostId) {
@@ -6843,7 +6863,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         toast.warning(localModelIssueText);
         return false;
       }
-      const pluginSourceRoute = resolveDraftPluginSourceRoute(modelGroupsConfig, {
+      const activeCustomModelGroup = isLocalCustomModelGroupSelection(modelGroupsConfig, activeModelGroup, isDeviceLinkDraft);
+      const pluginSourceRoute = activeCustomModelGroup ? null : resolveDraftPluginSourceRoute(modelGroupsConfig, {
         activeModelGroup,
         sourceRoutesImplicit,
         pluginEngine: activePluginEngine
@@ -6859,10 +6880,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setCreateWorkerOpen(true);
         return false;
       }
-      if (activePluginEngine && !pluginSourceRoute && !effectiveCollab.enabled) {
+      if (activePluginEngine && !pluginSourceRoute && !activeCustomModelGroup && !effectiveCollab.enabled) {
         return sendWithPluginEngine(activePluginEngine, message, permissionMode, files, mentions, opts);
       }
-      if (!activePluginEngine && !pluginSourceRoute && (rememberedPluginEngineDeviceId || dlPluginEngine)) {
+      if (!activePluginEngine && !pluginSourceRoute && !activeCustomModelGroup && (rememberedPluginEngineDeviceId || dlPluginEngine)) {
         toast.warning(t('newChat.pluginEngines.unavailable'));
         return false;
       }
@@ -6898,7 +6919,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const collabRequested = effectiveCollab.enabled && collabPolicyEligible && policyEnabled;
       const pluginModelAtSend = collabRequested ? null : activePluginModel;
-      const chosenModelGroupAtSend = pluginModelAtSend ? null : pluginSourceRoute ?? (activePluginEngine ? null : activeModelGroup);
+      const chosenModelGroupAtSend = pluginModelAtSend
+        ? null
+        : activeCustomModelGroup
+          ? activeModelGroup
+          : pluginSourceRoute ?? (activePluginEngine ? null : activeModelGroup);
       const draftCatalogReady = () => {
         if (usesDeviceCatalog && remoteModelListStatus !== 'ready') {
           if (remoteModelListStatus === 'error') {
@@ -6936,10 +6961,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
 
       let selectedWorktree = { ...wtRef.current };
-      const selectedWorkingDir =
-        ((effectiveWorkingDir && !isRemoteProjectDraft
+      const selectedWorkingDir = newTaskTargetWorkingDir(
+        (effectiveWorkingDir && !isRemoteProjectDraft
           ? selectedWorktree.existingWorktreePath
-          : null) || effectiveWorkingDir)?.trim() || undefined;
+          : null) || effectiveWorkingDir || '',
+        effectiveRemoteHostId,
+      ) || undefined;
       if (
         selectedWorktree.confirmedIneligible !== true &&
         (wtCheckoutBusyRef.current ||
@@ -7145,7 +7172,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 })
               : null;
           if (modelGroupAtSend && !isCurrentDataOwner()) return;
-          const keptPluginRoute: ModelGroupResolvedRoute | null = activePluginEngine ? {
+          const keptPluginRoute: ModelGroupResolvedRoute | null = activePluginEngine && !activeCustomModelGroup ? {
             agentKind: 'acp',
             providerId: activePluginEngine.engine.providerId,
             model: activePluginEngine.modelId,
@@ -7163,6 +7190,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             (modelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
             || (!modelGroupOwner && isExcludedDraftFallback(providers, { ...sendBaseRoute, agentDeviceId: catalogDeviceId }, modelGroupRoute))
           )) {
+            toast.error(t('newChat.modelSelector.source.emptyTitle'));
+            return;
+          }
+          if (activeCustomModelGroup && draft.pluginEngine && !effectiveRemoteHostId && modelGroupAtSend && !routedTo) {
             toast.error(t('newChat.modelSelector.source.emptyTitle'));
             return;
           }
@@ -7205,7 +7236,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (routeTaskEffortAtSend) setRouteTaskEffort(null);
             writePluginModelRouteNote(sessionId, pluginRoute);
             if (bindLocalGroupBeforeSend && !bindingConfirmed) return;
-            writeModelGroupRouteNote(sessionId, modelGroupRoute, keptModelNameForGroupNote(sendBaseRoute.persistedAgentKind, sendBaseRoute.providerId, sendBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName);
+            writeModelGroupRouteNote(sessionId, modelGroupRoute, keptModelNameForGroupNote(sendBaseRoute.persistedAgentKind, sendBaseRoute.providerId, sendBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName, modelGroupHarnessName);
             if (bindLocalGroupBeforeSend) commitModelGroupDecision(modelGroupRoute);
             else if (modelGroupOwner && modelGroupAtSend) commitDeviceModelGroupDecision(modelGroupOwner, modelGroupRoute);
             else if (modelGroupAtSend && pluginRoute?.outcome !== 'routed') void bindModelGroupSession(sessionId, modelGroupAtSend, modelGroupRoute, ...routeTaskBinding);
@@ -7561,7 +7592,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 writeDeviceModelGroupRouteNote(modelGroupOwner, remoteSessionId, buildModelGroupRouteNote(
                   modelGroupRoute,
                   keptModelNameForGroupNote(sendBaseRoute.persistedAgentKind, sendBaseRoute.providerId, sendBaseRoute.model),
-                  t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName,
+                  t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName, modelGroupHarnessName,
                 ));
               } else toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
             }
@@ -8629,12 +8660,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       localAlternate,
       rememberedPluginEngineDeviceId,
       sendWithPluginEngine,
+      draft.pluginEngine,
       resolveDetectedProjectWorktreeMode,
       sourceRoutesImplicit,
       modelGroupsConfig,
       activePluginModel,
       activeModelGroup,
       modelGroupLocationName,
+      modelGroupHarnessName,
       providers,
       deviceProvidersUnsupported,
       effectiveWorkingDir,
@@ -8705,7 +8738,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         throw new Error(t('settings.remote.startSession.modelCatalogLoading'));
       }
       if (localModelIssueText) throw new Error(localModelIssueText);
-      if (rememberedPluginEngineDeviceId) {
+      const activeCustomModelGroup = isLocalCustomModelGroupSelection(modelGroupsConfig, activeModelGroup, isDeviceLinkDraft);
+      if (rememberedPluginEngineDeviceId && !activeCustomModelGroup) {
         throw new Error(t('newChat.pluginEngines.unavailable'));
       }
       const goalBaseRoute = {
@@ -8742,10 +8776,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let releaseFirstInputHandoff: (() => void) | undefined;
       try {
         let selectedWorktree = { ...wtRef.current };
-        const selectedWorkingDir =
-          ((effectiveWorkingDir && !isRemoteProjectDraft
+        const selectedWorkingDir = newTaskTargetWorkingDir(
+          (effectiveWorkingDir && !isRemoteProjectDraft
             ? selectedWorktree.existingWorktreePath
-            : null) || effectiveWorkingDir)?.trim() || undefined;
+            : null) || effectiveWorkingDir || '',
+          effectiveRemoteHostId,
+        ) || undefined;
         if (
           selectedWorktree.confirmedIneligible !== true &&
           (wtCheckoutBusyRef.current ||
@@ -8920,6 +8956,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           (goalModelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
           || (!goalModelGroupOwner && isExcludedDraftFallback(providers, { ...goalBaseRoute, agentDeviceId: catalogDeviceId }, modelGroupRoute))
         )) {
+          throw new Error(t('newChat.modelSelector.source.emptyTitle'));
+        }
+        if (activeCustomModelGroup && draft.pluginEngine && !effectiveRemoteHostId && goalModelGroup && !routedTo) {
           throw new Error(t('newChat.modelSelector.source.emptyTitle'));
         }
         if ((activeModelGroup || activePluginModel) && !routedTo) {
@@ -9208,7 +9247,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               writeDeviceModelGroupRouteNote(goalModelGroupOwner, remoteSessionId, buildModelGroupRouteNote(
                 modelGroupRoute,
                 keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model),
-                t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName,
+                t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName, modelGroupHarnessName,
               ));
             } else toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
           }
@@ -9485,7 +9524,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           acceptTeamLeadInput?.();
           writePluginModelRouteNote(newSession.id, pluginRoute);
           if (!goalModelGroup || goalModelGroupOwner || modelGroupRoute?.outcome !== 'routed' || goalBindingConfirmed) {
-            writeModelGroupRouteNote(newSession.id, modelGroupRoute, keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName);
+            writeModelGroupRouteNote(newSession.id, modelGroupRoute, keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName, modelGroupHarnessName);
             if (goalModelGroup && goalModelGroupOwner) commitDeviceModelGroupDecision(goalModelGroupOwner, modelGroupRoute);
             else if (goalModelGroup && pluginRoute?.outcome !== 'routed') commitModelGroupDecision(modelGroupRoute);
           }
@@ -9552,6 +9591,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       isDeviceLinkDraft,
       NEW_MAKER_DRAFT_KEY,
       rememberedPluginEngineDeviceId,
+      draft.pluginEngine,
       usesDeviceCatalog,
       isAgentDeviceDraft,
       catalogDeviceId,
@@ -9573,6 +9613,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       providers,
       deviceProvidersUnsupported,
       modelGroupLocationName,
+      modelGroupHarnessName,
       authVendor,
       effectiveDeviceLinkDeviceId,
       effectiveDeviceLinkDeviceName,

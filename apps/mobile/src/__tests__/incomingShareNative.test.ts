@@ -16,6 +16,7 @@ const native = vi.hoisted(() => ({
   completeDiscardSnapshotAsync: vi.fn(),
   rejectUnreadableSnapshot: vi.fn(),
   getShareContainerUri: vi.fn(),
+  addListener: vi.fn(),
 }));
 const storage = vi.hoisted(() => new Map<string, string>());
 const onStorageWrite = vi.hoisted(() => vi.fn<(value: string) => void>());
@@ -53,6 +54,7 @@ vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => native 
 vi.mock('expo-file-system', () => ({ Directory: fs.Directory }));
 import {
   getShareContainerUri,
+  subscribeIncomingShareUpdates,
   getSharedPayloads,
   getSharedPayloadsAsync,
   getSharedPayloadCreatedAt,
@@ -276,6 +278,25 @@ it('returns only valid file:// share container URIs from the native module', () 
   expect(getShareContainerUri()).toBeNull();
   native.getShareContainerUri.mockImplementationOnce(() => { throw new Error('unavailable'); });
   expect(getShareContainerUri()).toBeNull();
+});
+
+it('subscribes to native incoming share update events and degrades cleanly when unsupported', () => {
+  const remove = vi.fn();
+  let captured: (() => void) | undefined;
+  native.addListener.mockImplementationOnce((_name: string, listener: () => void) => {
+    captured = listener;
+    return { remove };
+  });
+  const onUpdate = vi.fn();
+  const unsubscribe = subscribeIncomingShareUpdates(onUpdate);
+  expect(native.addListener).toHaveBeenCalledWith('onIncomingShareUpdated', onUpdate);
+  captured?.();
+  expect(onUpdate).toHaveBeenCalledOnce();
+  unsubscribe();
+  expect(remove).toHaveBeenCalledOnce();
+
+  native.addListener.mockImplementationOnce(() => { throw new Error('unsupported'); });
+  expect(() => subscribeIncomingShareUpdates(onUpdate)()).not.toThrow();
 });
 
 it('rejects acknowledgement or discard of a non-empty array with no captured native snapshot', () => {
