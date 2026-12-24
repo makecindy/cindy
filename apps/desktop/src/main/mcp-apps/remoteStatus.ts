@@ -1,4 +1,3 @@
-// Device Link and the plugin runtime initialize independently. Deny until both are ready.
 let available: ((deviceId: string) => boolean) | undefined;
 let refresh: (() => void) | undefined;
 

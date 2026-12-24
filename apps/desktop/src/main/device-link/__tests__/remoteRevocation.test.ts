@@ -57,7 +57,7 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     deviceName: () => 'test', app: { getVersion: () => '1' }, linkOpenCapabilities: () => [], CONTROLLER_CAPABILITIES: [],
     invalidateProviderMetadataContinuity() {}, remoteControlConsent: { peerRevoked() {} },
     remotePluginCallService: { onPeerRevoked() {} }, linkedShareUpgrade: null,
-    sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, broadcast: vi.fn(),
+    sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, refreshRemoteStatus: vi.fn(), broadcast: vi.fn(),
     DEVICE_LINK_PUSH: { PEER_LINK_REOPENED: 'device-link:peer-link-reopened' }, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
   };
   const api = new Function(...Object.keys(deps), compiled + ';return { remoteBackgroundInvoke, remoteInvoke, remoteSubscribe, openRemoteLink, hasOutboundControlIntent, handleInboundControlFrame };')(...Object.values(deps));

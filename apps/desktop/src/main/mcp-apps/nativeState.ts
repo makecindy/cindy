@@ -95,7 +95,6 @@ export class NativePluginUiState {
     return [...group.interests].flatMap(([key, entry]) => {
       const snapshot = this.latest.get(key);
       if (snapshot?.owner === group.owner && snapshot.authority === entry.authority) return [snapshot.change];
-      // The renderer hides remote defaults until the host confirms access.
       return entry.deviceId ? [{ key, revision: ++this.revision, state: {} }] : [];
     });
   }
