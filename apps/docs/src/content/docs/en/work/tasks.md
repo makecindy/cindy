@@ -6,6 +6,8 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
+  - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
+  - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -208,3 +210,9 @@ Click a thread reply link in a message to open the thread at that reply. Send yo
 ## Pin a buddy
 
 Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.
+
+## Adjust Buddy main chat rotation
+
+Open Settings → General → Collaboration → Buddy main chat rotation. Enter a current context token limit and save. Leave it blank to disable this condition. When the underlying session has no current reading, message count, size and age still apply. Rotation preserves the chat, history, schedules and bindings.
+
+Choose Reset chat rotation to restore just these defaults. Checks run every 60 minutes. After 30 idle minutes, the chat qualifies at 800 messages, 8 MiB, or 30 days with at least 40 messages. At 2000 messages or 16 MiB the idle wait is waived.

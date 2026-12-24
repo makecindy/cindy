@@ -6923,6 +6923,19 @@
       "toggleAria": "Toggle suggestions for the next message"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Buddy main chat rotation",
+        "hint": "Renew the model context after idle time. Hard limits skip the wait. Leave tokens blank to disable.",
+        "softMessages": "Messages",
+        "hardMessages": "Hard limit (messages)",
+        "softBytes": "Bytes",
+        "hardBytes": "Hard limit (bytes)",
+        "idleMinutes": "Idle time (min)",
+        "intervalMinutes": "Check interval (min)",
+        "contextTokens": "Current context (tokens)",
+        "invalid": "Use positive integers. Hard limits must be at least the normal limits. Maximum interval is 35791 minutes.",
+        "reset": "Reset chat rotation"
+      },
       "loading": "Loading collaboration settings…",
       "title": "Collaboration",
       "remoteWorkerModel": "Default model for remote Workers",

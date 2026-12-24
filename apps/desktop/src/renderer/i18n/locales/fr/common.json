@@ -7003,6 +7003,19 @@
       "toggleAria": "Activer ou désactiver les suggestions pour le prochain message"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Renouvellement du chat principal de l’ami",
+        "hint": "Le contexte du modèle se renouvelle après inactivité. Les limites strictes sont immédiates. Laissez les jetons vides pour les ignorer.",
+        "softMessages": "Messages",
+        "hardMessages": "Limite stricte (messages)",
+        "softBytes": "Octets",
+        "hardBytes": "Limite stricte (octets)",
+        "idleMinutes": "Inactivité (min)",
+        "intervalMinutes": "Intervalle de contrôle (min)",
+        "contextTokens": "Contexte actuel (jetons)",
+        "invalid": "Saisissez des entiers positifs. Les limites strictes doivent être au moins égales aux limites normales. Intervalle maximal de 35791 minutes.",
+        "reset": "Réinitialiser le renouvellement"
+      },
       "loading": "Chargement des paramètres de collaboration…",
       "title": "Collaboration",
       "remoteWorkerModel": "Modèle par défaut des Workers distants",

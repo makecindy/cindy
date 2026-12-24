@@ -1,3 +1,5 @@
+import { BotRotationSettingsCard } from './BotRotationSettingsCard';
+import type { BotRotationSettings } from '../../../shared/botRotationSettings';
 import { collaborationSettings } from './CollaborationSection.settings-search';
 
 import { useState, useEffect, useId, useRef, useCallback } from 'react';
@@ -12,6 +14,7 @@ import { SettingsTextInput } from './SettingsTextInput';
 
 interface CollaborationSettings extends OrcaCollaborationSettings {
   isCustomized?: boolean;
+  botRotation?: BotRotationSettings;
 }
 
 type WorkerLimitKey = 'workerSoftLimit' | 'workerHardLimit';
@@ -74,7 +77,7 @@ export function CollaborationSection() {
   const [settings, setSettings] = useState<CollaborationSettings | null>(null);
   const revision = useRef(0);
   const mounted = useRef(false);
-  const latestKeyRequest = useRef<Partial<Record<CollaborationSettingKey | 'remoteWorkerModel', number>>>({});
+  const latestKeyRequest = useRef<Partial<Record<CollaborationSettingKey | 'remoteWorkerModel' | 'botRotation', number>>>({});
   const lastResetRequest = useRef(0);
   const lastFailedRequest = useRef(0);
   const unreportedFailures = useRef(new Set<number>());
@@ -138,7 +141,7 @@ export function CollaborationSection() {
     };
   }, [confirm]);
 
-  const beginSave = (key: CollaborationSettingKey | 'remoteWorkerModel') => {
+  const beginSave = (key: CollaborationSettingKey | 'remoteWorkerModel' | 'botRotation') => {
     const previous = latestKeyRequest.current[key];
     if (previous !== undefined) unreportedFailures.current.delete(previous);
     const request = ++revision.current;
@@ -183,6 +186,20 @@ export function CollaborationSection() {
     <CollaborationSectionView
       settings={settings}
       persist={persist}
+      rotationField={
+        <BotRotationSettingsCard value={settings.botRotation} save={async (limits) => {
+          const { request, owner, fail } = beginSave('botRotation');
+          try {
+            const next = await window.electronAPI.localDb.orcaWorkflows.setCollaborationSetting('botRotation', limits);
+            if (!isDataOwnerGenerationCurrent(owner)) return false;
+            confirm(request, next as CollaborationSettings);
+            return true;
+          } catch {
+            await fail();
+            return false;
+          }
+        }} />
+      }
       modelField={
         <RemoteWorkerModelField
           value={settings.remoteWorkerModel}
@@ -230,12 +247,14 @@ export function CollaborationSectionView({
   persist,
   reset,
   headingStatus,
+  rotationField,
   modelField,
 }: {
   settings: CollaborationSettings;
   persist: (key: CollaborationSettingKey, value: number) => void;
   reset: () => void;
   headingStatus?: React.ReactNode;
+  rotationField?: React.ReactNode;
   modelField?: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -324,6 +343,7 @@ export function CollaborationSectionView({
           }
         />
       </SettingsCard>
+      {rotationField}
     </SettingsSection>
   );
 }

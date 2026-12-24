@@ -6862,6 +6862,19 @@
       "toggleAria": "次のメッセージの入力候補を切り替え"
     },
     "collaboration": {
+      "rotation": {
+        "title": "仲間のメインチャット更新",
+        "hint": "待機後にモデルのコンテキストを更新します。強制上限では待機しません。トークンは空欄で無効です。",
+        "softMessages": "メッセージ数",
+        "hardMessages": "強制上限（件）",
+        "softBytes": "バイト数",
+        "hardBytes": "強制上限（バイト）",
+        "idleMinutes": "待機時間（分）",
+        "intervalMinutes": "確認間隔（分）",
+        "contextTokens": "現在のコンテキスト（トークン）",
+        "invalid": "正の整数を入力してください。強制上限は通常以上、確認間隔は35791分以内です。",
+        "reset": "更新設定をリセット"
+      },
       "loading": "協同設定を読み込み中…",
       "title": "協同",
       "remoteWorkerModel": "リモート Worker の既定のモデル",

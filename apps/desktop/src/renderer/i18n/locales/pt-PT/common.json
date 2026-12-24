@@ -7003,6 +7003,19 @@
       "toggleAria": "Ativar/desativar sugestões para a próxima mensagem"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Renovação do chat principal do amigo",
+        "hint": "O contexto do modelo é renovado após inatividade. Limites rígidos são imediatos. Deixe os tokens em branco para desativar.",
+        "softMessages": "Mensagens",
+        "hardMessages": "Limite rígido (mensagens)",
+        "softBytes": "Bytes",
+        "hardBytes": "Limite rígido (bytes)",
+        "idleMinutes": "Inatividade (min)",
+        "intervalMinutes": "Intervalo de verificação (min)",
+        "contextTokens": "Contexto atual (tokens)",
+        "invalid": "Use inteiros positivos. Os limites rígidos não podem ser inferiores aos normais. Intervalo máximo de 35791 minutos.",
+        "reset": "Repor renovação"
+      },
       "loading": "A carregar definições de colaboração…",
       "title": "Colaboração",
       "remoteWorkerModel": "Modelo predefinido para Workers remotos",
