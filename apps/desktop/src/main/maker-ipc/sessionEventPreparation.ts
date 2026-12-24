@@ -126,7 +126,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly agentInputCoordinatorHolder: Pick<
     AgentInputCoordinator,
     'onTurnEvent' | 'noteSuppressedTerminalError' | 'getActiveInputClientId' | 'getActiveInputClientIds' | 'getAcceptedInputProvenance' | 'isActiveTaskCoordination'
-  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers'>> | null;
+  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers' | 'noteDirectAcpLeadToolEvent'>> | null;
   readonly handleSilentStopTurnEnd: (
     session: Session,
     doneAt: number,
@@ -492,6 +492,7 @@ export function prepareSessionEvent(
   const eventAgentMeta = (attributedEvent as { agentMeta?: AgentMeta | null }).agentMeta ?? null;
   if (eventAgentMeta && event.turnScope !== 'background') noteAgentMeta(session.id, eventAgentMeta);
 
+  deps.agentInputCoordinatorHolder?.noteDirectAcpLeadToolEvent?.(session.id, event);
   noteAutoResumeProgress(deps, session, event);
   return {
     event,

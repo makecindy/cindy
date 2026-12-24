@@ -17,6 +17,7 @@ import { ExecServerRelay } from '../controller/execServerRelay';
 import { RemoteAgentRunClient } from '../controller/runClient';
 import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy';
 import { holdsContextRecoveryBroadcast, isContextOverflowErrorData } from '../../maker-ipc/contextOverflowRollover';
+import { classifyNetworkRecoveryReason } from '../../maker-ipc/networkRecoveryAutoResume';
 import { RemoteExecutor } from '../executor/executor';
 import { newRecoveryArchiveRunId } from '../archiveIdentity';
 import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS } from '../workspaceNames';
@@ -624,6 +625,80 @@ afterEach(async () => {
 });
 
 describe('remote connection pool with a real host', () => {
+  it.each(['ACCESS_REVOKED', 'REMOTE_DISABLED'])('requires manual retry when a shared poll ends with %s', async code => {
+    const message = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
+    let refused = false;
+    intercept = request => request.op !== 'poll' ? undefined : host.handle(CONTROLLER, request).then(result => {
+      if (refused) throw Object.assign(new Error(message), { code });
+      return result;
+    });
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId: randomUUID(), workingDir: project, model: 'm1',
+    }, { ...deps(), remoteRunRecovery: true });
+    opened.push(handle);
+    const watcher = watch(handle);
+    const sending = handle.send({ type: 'user', content: 'hold' });
+    await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+    refused = true;
+    await host.abortAll();
+    await sending;
+    const failure = await watcher.until(event => event.type === 'error');
+    expect(failure.data).toMatchObject({
+      message, isTerminal: true, remoteCloseReason: 'read-failed', reason: REMOTE_RUN_MANUAL_RECOVERY_REASON,
+    });
+    expect(classifyNetworkRecoveryReason(failure.data as { message: string; reason: string })).toBeNull();
+    expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      code: 'REMOTE_AGENT_SHARE_UNAVAILABLE',
+      message: '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now',
+      terminalReason: REMOTE_RUN_MANUAL_RECOVERY_REASON,
+      recovery: null,
+    },
+    {
+      code: 'DEVICE_OFFLINE',
+      message: '[REMOTE_AGENT_UNAVAILABLE] target device offline',
+      terminalReason: 'remote_agent_lost',
+      recovery: 'remote-device',
+    },
+  ])('requires manual retry after a prolonged outage only for $code', async ({ code, message, terminalReason, recovery }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    let unavailable = false;
+    intercept = request => {
+      if (request.op !== 'poll' || !unavailable) return undefined;
+      throw Object.assign(new Error(message), { code });
+    };
+    try {
+      const handle = await startRemoteAgentSession('claude-code', {
+        sessionId: randomUUID(), workingDir: project, model: 'm1',
+      }, { ...deps(), remoteRunRecovery: true });
+      opened.push(handle);
+      const watcher = watch(handle);
+      const sending = handle.send({ type: 'user', content: 'hold' }).catch(() => undefined);
+      await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+      unavailable = true;
+      await vi.advanceTimersByTimeAsync(200_000);
+      const failure = await watcher.until(event => event.type === 'error');
+      expect(failure.data).toMatchObject({
+        message, isTerminal: true, remoteCloseReason: 'unreachable', reason: terminalReason,
+      });
+      expect(classifyNetworkRecoveryReason(failure.data as { message: string; reason: string })).toBe(recovery);
+      unavailable = false;
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(watcher.seen.filter(event => event.type === 'error')).toHaveLength(1);
+      expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+      expect(opens).toBe(1);
+      scenario.releaseHold?.();
+      await sending;
+    } finally {
+      unavailable = false;
+      intercept = null;
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['eof', 'closed', 'detached', 'ended', 'superseded'] as const)(
     'preserves %s closing an unfinished turn without replaying the send', async close => {
       let interrupt = false;
@@ -961,6 +1036,8 @@ describe('remote connection pool with a real host', () => {
     { reason: 'missing', authorization: true },
     { reason: 'controller-gone', authorization: true },
     { reason: 'missing', authorization: false },
+    { reason: 'missing', authorization: 'unclaimed' as const },
+    { reason: 'controller-gone', authorization: 'unclaimed' as const },
     { reason: 'aborted' },
     { reason: 'provider-restarting' },
     { reason: 'provider-restarting', message: 'provider is shutting down' },
@@ -986,7 +1063,7 @@ describe('remote connection pool with a real host', () => {
         return { ...run, cursor: run.cursor + data.length, data: data.toString('base64'), done: true };
       }) };
     });
-    const onRunEnded = vi.fn(() => authorization === true);
+    const onRunEnded = vi.fn(() => authorization ?? false);
     const handle = authorization === undefined ? await start(undefined, { planMode: true })
       : await startRemoteAgentSession('claude-code', {
         sessionId: randomUUID(), workingDir: project, model: 'm1', planMode: true,
@@ -1011,15 +1088,15 @@ describe('remote connection pool with a real host', () => {
       expect(isContextOverflowErrorData(interruption.data)).toBe(false);
       expect(holdsContextRecoveryBroadcast({ remoteHostId: null }, interruption)).toBe(false);
       expect(decideProviderGroupFailure(providerGroupFailureSignals(interruption.data), 'run')).toMatchObject(
-        authorization === undefined ? { action: 'switch', connection: 'lost', cool: false } : { action: 'stay' },
+        typeof authorization === 'boolean' ? { action: 'stay' } : { action: 'switch', connection: 'lost', cool: false },
       );
       expect(interruption.data).toMatchObject({
-        reason: authorization === undefined ? 'remote_agent_restarted'
+        reason: typeof authorization !== 'boolean' ? 'remote_agent_restarted'
           : authorization ? REMOTE_RUN_ENDED_REASON : REMOTE_RUN_MANUAL_RECOVERY_REASON,
         isTerminal: true,
         remoteCloseReason: reason, remoteRunId: closedRunId,
         sdkError: `Remote agent stream closed (${reason}); runId: ${closedRunId}`,
-        message: authorization === false
+        message: authorization === false || authorization === 'unclaimed'
           ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
           : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
       });

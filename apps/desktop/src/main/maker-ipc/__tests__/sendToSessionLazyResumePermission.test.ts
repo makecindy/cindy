@@ -69,6 +69,7 @@ import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta
 import { prependNoteToWireUserMessage } from '../agentHandoff.js';
 import { buildWireMessageSourceNote } from '../messageSourceNote.js';
 import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.js';
+import { resolveDispatchGroupOrigin } from '../../../shared/sessionOrigin.js';
 import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
 import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import Database from 'better-sqlite3';
@@ -331,6 +332,7 @@ function botTaskDispatchHarness(
     assertBotDmThreadInputAllowed: asyncNoop,
     buildSessionCreatedBy,
     parseSessionCreatedBy,
+    resolveDispatchGroupOrigin,
     readGroupToolSource: () => undefined,
     serializeSessionCreatedBy,
     normalizeAutoTitle,
@@ -1971,16 +1973,21 @@ it.each([
   expect(result).not.toHaveProperty('providerDeviceInherited');
 });
 
-it('creates a plugin-engine standalone task through sendToSessionInternal and rejects invalid config before worktree allocation', async () => {
-  const providerId = 'acp-plugin:antigravity:antigravity';
+it.each([
+  { kind: 'standalone', hostRouted: false, model: 'gemini-4-neon', effort: 'xhigh' },
+  { kind: 'host-routed', hostRouted: true, model: 'xai/grok-4', effort: 'high' },
+] as const)('creates a $kind ACP task and rejects invalid config before worktree allocation', async ({ hostRouted, model, effort }) => {
+  const standaloneId = 'acp-plugin:antigravity:antigravity';
+  const providerId = hostRouted ? `${standaloneId}@xai` : standaloneId;
   const engine = {
     key: 'antigravity:antigravity',
-    providerId,
+    providerId: standaloneId,
     ghostId: 'antigravity',
     harnessId: 'antigravity',
     name: 'Antigravity',
     availability: { state: 'available' },
-    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' }],
+    ...(hostRouted ? { hostModelRouting: { protocols: ['openai-responses'] } } : {}),
+    models: hostRouted ? [] : [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' }],
     permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Full access' }],
     defaultPermissionMode: 'default',
   };
@@ -1991,6 +1998,17 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
   });
   const h = botTaskDispatchHarness({}, {}, {
     listPluginEngineViews: () => [engine],
+    readLocalPluginHostCatalog: async () => ({
+      providers: [{
+        id: 'xai', name: 'xAI', source: 'builtin', connected: true,
+        auth: { method: 'oauth', native: 'xai' }, agents: ['pi'],
+        routing: { pi: { upstream: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', authStrategy: 'oauth-passthrough' } },
+        models: { pi: [{
+          id: 'xai/grok-4', name: 'Grok 4', status: 'active', contextWindow: 128000,
+          piApi: 'openai-responses', efforts: ['high'], defaultEffort: 'high',
+        }] },
+      }],
+    }),
     openSession: open,
     broadcastSessionCreated: vi.fn(),
     worktreeManager: {},
@@ -2002,7 +2020,7 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
     dispatcherSessionId: 'source',
     message: 'Fix bug',
     useWorktree: true,
-    execution: { agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'ultra' },
+    execution: { agentKind: 'acp', providerId, model, effort: 'ultra' },
   });
   expect(rejected).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   expect(prepareWorktree).not.toHaveBeenCalled();
@@ -2011,31 +2029,31 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
   const created = await h.sendToSessionInternal({
     dispatcherSessionId: 'source',
     message: 'Fix mobile QA ordering',
-    execution: { agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh' },
+    execution: { agentKind: 'acp', providerId, model, effort },
   });
   expect(created).toMatchObject({
     ok: true,
     wakeKind: 'created',
     agentKind: 'acp',
     providerId,
-    model: 'gemini-4-neon',
-    effort: 'xhigh',
+    model,
+    effort,
     fastMode: false,
   });
   expect(open).toHaveBeenCalledWith(expect.objectContaining({
     body: expect.objectContaining({
       agentKind: 'acp',
       providerId,
-      model: 'gemini-4-neon',
-      effort: 'xhigh',
+      model,
+      effort,
       fastMode: false,
     }),
   }), expect.any(Function));
   expect(h.bootstrapped[0]).toMatchObject({
     agentKind: 'acp',
     providerId,
-    model: 'gemini-4-neon',
-    effort: 'xhigh',
+    model,
+    effort,
     fastMode: false,
   });
 });
@@ -2219,7 +2237,7 @@ describe('idle forwarded request authorization', () => {
     ).outputText;
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const tagDirectSessionModelGroupInput = new Function(
-      'getSessionRowSnapshot', 'isModelGroupRecoverySource', 'activeModelGroupBinding',
+      'getSessionRowSnapshot', 'isModelGroupRecoverySource', 'recoveryModelGroupBinding',
       'modelGroupInputs', 'modelGroupAutoSwitchFor', 'readModelGroupsConfigForSelected',
       'findModelGroupRoute', 'refreshAutoModelGroupRoutes', compiledTag,
     )(

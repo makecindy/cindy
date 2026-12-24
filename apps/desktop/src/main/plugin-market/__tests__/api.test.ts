@@ -147,12 +147,29 @@ it('probes once per owner and leaves old servers on legacy usage', async () => {
     .mockRejectedValueOnce(Object.assign(new Error('unavailable'), { statusCode: oldServer.status }));
   const api = new PluginMarketApi(fetcher);
   const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'test-account', assertCurrent: () => {} };
-  await expect(api.usageCapabilities(context)).resolves.toEqual(supported.body);
-  await expect(api.usageCapabilities(context)).resolves.toEqual(supported.body);
+  const { authorUsageSchemaVersion, ...legacy } = supported.body;
+  expect(authorUsageSchemaVersion).toBe(1);
+  await expect(api.usageCapabilities(context)).resolves.toEqual(legacy);
+  await expect(api.usageCapabilities(context)).resolves.toEqual(legacy);
+  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toBeNull();
   await expect(api.usageCapabilities({ ...context, ownerScope: 'different-account' })).resolves.toBeUndefined();
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
     '/api/plugins/usage/capabilities', '/api/plugins/usage/capabilities',
   ]);
+});
+
+it('skips a withdrawn author capability and distinguishes a cached 404 from a temporary error', async () => {
+  const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'test-account', assertCurrent: () => {} };
+  const fetcher = vi.fn().mockResolvedValueOnce({ schemaVersion: 1, operationsSchemaVersion: 1 })
+    .mockResolvedValueOnce(opsFixture.capabilities)
+    .mockRejectedValueOnce(Object.assign(new Error('withdrawn'), { statusCode: 404 }))
+    .mockRejectedValueOnce(Object.assign(new Error('unavailable'), { statusCode: 503 }));
+  const api = new PluginMarketApi(fetcher);
+  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await api.usageCapabilities(context, true);
+  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toBeNull();
+  await expect(api.authorUsage(PLUGIN_A, context)).rejects.toThrow('unavailable');
 });
 
 it.each([
