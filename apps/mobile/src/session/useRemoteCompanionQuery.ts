@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { remotePrStatuses, prStatusKey, type PrStatusResult } from '@cindy/maker-shared';
-import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useAuth } from '@/auth/AuthContext';
 import {
   getMobileAuthOwner,
@@ -270,7 +270,7 @@ export function useRemoteCompanionQuery<T>(
       let timer: ReturnType<typeof setTimeout> | undefined;
       let generation = 0;
       const load = () => {
-        if (AppState.currentState !== 'active') return;
+        if (getEffectiveAppState() !== 'active') return;
         const expected = ++generation;
         const ownerAtStart = getMobileAuthOwner();
         const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
@@ -316,7 +316,7 @@ export function useRemoteCompanionQuery<T>(
             })
             .catch(() => undefined);
         }
-        entry.consumers.add(() => !disposed && currentBinding.current === binding && AppState.currentState === 'active');
+        entry.consumers.add(() => !disposed && currentBinding.current === binding && getEffectiveAppState() === 'active');
         void entry.promise
           .then((value) => {
             if (!disposed && generation === expected && currentBinding.current === binding) {
@@ -418,7 +418,7 @@ export function useRemoteCompanionQuery<T>(
           load();
         }, 300);
       });
-      const appState = AppState.addEventListener('change', (state) => {
+      const appState = subscribeAppForegroundState((state) => {
         generation += 1;
         if (state === 'active') load();
       });

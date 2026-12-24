@@ -31,9 +31,18 @@ sources:
   - "apps/desktop/src/renderer/lib/makerChatStore.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/mobile/src/session/useSessionListActions.ts"
+  - "packages/maker-shared/src/liveTaskPriority.ts"
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
+  - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/AgentActionRow.tsx"
+  - "apps/desktop/src/renderer/components/chat/TurnChangesCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/UserMessageImageLink.tsx"
+  - "apps/desktop/src/main/cindy-brain/fileOpenerSlot.ts"
+  - "apps/desktop/src/main/bootstrap-electron.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
@@ -42,8 +51,12 @@ sources:
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
+  - "apps/host/src/agent/wave4/taskSendCore.ts"
+  - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
+  - "apps/host/src/agent/wave4/taskCopyCore.ts"
+  - "apps/host/src/agent/wave4/taskWaitingCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
@@ -51,11 +64,14 @@ sources:
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
+  - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-20
-verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
+  - "apps/mobile/src/session/ComposerPalettePanel.tsx"
+  - "apps/mobile/src/session/useAtResourcePalette.ts"
+verified: 2026-12-23
+verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -80,6 +96,8 @@ verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
 打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
 
 普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。
+
+任务绑定的自动化如果 10 分钟内还会再次运行，新结果会先留在收件箱的 **进行中**。到时间后没有开始运行，任务才会移到 **待处理**。运行失败或需要你回答时，任务会立即移到 **待处理**。
 
 在手机收件箱里左滑置顶、仍绑定聊天或有自动化跟进的任务，点 **完成**。如果电脑上已有新进展，Cindy 会刷新列表，保留任务和新回复的未读标记，并在列表底部短暂提示。查看最新内容后，仍想标为已处理时，再点一次 **完成**。
 
@@ -118,7 +136,8 @@ verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
 在手机上，切换智能路由失败时，可以留在选择器里展开错误详情，查看各个来源不可用的原因。自动继续期间，如果后续消息已暂停，点 **继续发送队列** 可以恢复排队消息的发送。
 
 - 新建任务或发送失败时，按提示重试、换模型或返回编辑。已保留的消息可以从更多菜单删除。短暂断线后，Cindy 会尝试自动恢复发送。如果仍显示「发送结果未确认」，点一次 **重试**。Cindy 会核对送达状态，必要时补发原消息。
-- 输入 `/` 或 `@` 时，列表只加载了一部分也可以选择已有选项。点 **重试** 可重新加载。附件预览失败时，先按提示检查电脑连接、文件位置或访问权限，再重试取回。
+- 输入 `/` 或 `@` 时，即使列表只加载了一部分，也可以选择已有选项。遇到临时故障，点 **重试** 重新加载。如果手机提示无法搜索此文件夹，请在已添加的项目文件夹中打开任务，再输入 `@`。
+- 附件预览失败时，先按提示检查电脑连接、文件位置或访问权限，再重试取回。
 - 自动化报错时，点 **查看自动化** 核对最近的运行记录。如果上一次点 **立即运行** 后没有收到回执，确认任务没有启动后再试，以免重复执行。
 
 如果 Claude Code 提示当前登录无法继续任务，请在运行任务的电脑上切回创建任务时用的账号或 API 密钥，再重试。如果任务是换过电脑后才出现提示，也可以在桌面端点**换回**按钮，回到原来的电脑继续。要保留当前登录，请点**用当前账号在副本里继续**，确认后副本会用当前账号发送此前的对话，原任务不变；也可以新建任务。Cindy 不会把这条消息自动转发给其他账号。
@@ -126,6 +145,12 @@ verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
 ## 恢复已归档任务的 worktree
 
 打开已归档的任务，在回收提示中点 **恢复 worktree**。如果另一个任务仍在使用此 worktree，或无法核实是否有任务在用，恢复会暂停，归档时保存的草稿仍在快照中。如果 worktree 文件夹在保存快照后有了变化，Cindy 会保持原样、不覆盖其中内容，并在提示中说明。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
+
+## 用插件打开文件
+
+在桌面端，右键点击消息中的本地文件链接，选择**用「插件名」打开**。如果多个插件支持同一扩展名，你可以每次单独选择。这个选择不会改变默认打开方式或左键点击行为。
+
+菜单只列出已启用且获准打开该类型文件的插件。如果所选插件未能打开文件，可以重新右键选择其他方式。其他电脑上的文件和缓存的附件不显示插件选项。
 
 ## 回到之前的一轮提问
 
@@ -148,13 +173,23 @@ verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
 - 默认到达后自动继续。不需要时，在弹窗里取消勾选 **到达后自动继续**，Cindy 会记住这个选择。
 - 如果 Pi 任务提示模型来源已断开，在新电脑上打开该任务，从模型选择器换到已连接的来源，再点 **重试**。队首保留着原来的续跑消息，无需重新输入。
 - 任务正在运行时，可以选择等这一轮结束再移，或立即停止并移走。等待期间发了新消息，任务会留在原电脑。
+- 如果这一轮结束或停止后，任务顶部提示移动中断，请按提示处理。另一台电脑离线或 Cindy 正在维护时，等它恢复后点 **重试**，也可以点 **留在这里** 取消移动。若提示控制权限已失效，任务仍在原电脑，重新授权后再发起移动。
 - 模型、推理强度和权限模式沿用原任务。那台电脑上没有同一模型时，会改用可用的模型，并在对话里的分隔线上注明。
 - 绑定在任务上的自动化和目标会跟着移过去，在新电脑上继续生效；原电脑上的这些自动化会删除，目标会停止。脚本自动化，以及配置了预运行命令、自定义 Webhook 或将结果发到指定 Cindy 群聊的自动化，会留在原电脑并暂停。伙伴的例行任务也留在原电脑，运行时会跳过已移走的任务。弹窗会分别列出跟着移走和留在原处的内容。
 - 其他任务发给原任务的消息会自动转发到新电脑上的任务，并告诉发送方新地址。通过 IM 对话、官方机器人或飞书卡片发给原任务的消息，会收到任务已移到哪台电脑的回复。分享链接在移走后关闭。
 - 项目是有远程仓库的 Git 仓库时，只传代码改动：还没推送的提交、暂存和未暂存的修改、新文件，以及 `.worktreeinclude` 里列出的被忽略文件（例如 `.env`）。那台电脑上已有同一个仓库，任务会在里面新建一个 worktree；没有就先克隆一份。依赖、构建产物等其他被 Git 忽略的文件不带，任务到了那边会按需重新安装。那台电脑拿不到这个仓库（例如没有访问权限）时，会自动改为带上整个项目文件夹。
 - 项目文件夹以外的内容、正在运行的进程和服务，以及原电脑上的登录状态和设置都不会带走。
 - 两台电脑都需要开启远程控制，并更新到支持此功能的 Cindy 版本。来自飞书对话的任务暂不能移动。
-- 移动失败时，任务仍留在原电脑，可以照常使用或重试。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
+- 如果目标电脑拒绝接收，先在那台电脑上检查远程控制权限。提示空间不足时，在目标电脑上腾出空间。提示版本不支持时，更新两台电脑上的 Cindy。处理后再重试。
+- 如果自建中转设置阻止了附件传输，请检查中转配置，确认使用的连接支持附件后再试。Cindy 不会自动改走其他线路。
+- 如果无法确认是否送达，请等目标电脑上线，先在那台电脑上查看任务，再回到原电脑点 **重试**。Cindy 会先核对接收记录。确认之前，原任务可能暂时锁定。
+- 取消移动后，可以继续在原电脑使用任务。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
+
+## 用键盘听写消息
+
+在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
+
+桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
 
 ## 置顶伙伴
 

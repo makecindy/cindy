@@ -1,19 +1,78 @@
 import type { BrowserWindow } from 'electron';
+import { onPowerMonitorEvent, type PowerMonitorEventSource } from './powerMonitorHub.js';
 import { isAwayCoverActive, onAwayCoverChange } from './remote-desktop/privacyScreenPresence';
 
 export const WINDOW_HIDDEN_CHANGE_CHANNEL = 'window-hidden-change';
 
+let systemScreenLocked = false;
+let systemSuspended = false;
+let installedWindowCount = 0;
+
+export function isSystemDisplayInactive(): boolean {
+  return systemScreenLocked || systemSuspended;
+}
+
+export function resetSystemDisplayInactiveForTests(): void {
+  systemScreenLocked = false;
+  systemSuspended = false;
+  installedWindowCount = 0;
+}
+
 export function broadcastWindowHiddenState(win: BrowserWindow): void {
   if (win.isDestroyed() || win.webContents.isDestroyed()) return;
   const hidden = !win.isVisible() || win.isMinimized();
-  if (!hidden && isAwayCoverActive()) win.webContents.send(WINDOW_HIDDEN_CHANGE_CHANNEL, true, false);
-  else win.webContents.send(WINDOW_HIDDEN_CHANGE_CHANNEL, hidden);
+  if (!hidden && (isAwayCoverActive() || isSystemDisplayInactive())) {
+    win.webContents.send(WINDOW_HIDDEN_CHANGE_CHANNEL, true, false);
+  } else {
+    win.webContents.send(WINDOW_HIDDEN_CHANGE_CHANNEL, hidden);
+  }
 }
 
-export function installWindowHiddenBroadcast(win: BrowserWindow): void {
-  const emit = (): void => broadcastWindowHiddenState(win);
+export interface InstallWindowHiddenBroadcastOptions {
+  powerMonitorSource?: PowerMonitorEventSource | null;
+}
 
-  win.on('closed', onAwayCoverChange(emit));
+export function installWindowHiddenBroadcast(
+  win: BrowserWindow,
+  options?: InstallWindowHiddenBroadcastOptions,
+): void {
+  const emit = (): void => broadcastWindowHiddenState(win);
+  const powerOpts = options && 'powerMonitorSource' in options
+    ? { source: options.powerMonitorSource }
+    : undefined;
+
+  const disposers = [
+    onAwayCoverChange(emit),
+    onPowerMonitorEvent('lock-screen', () => {
+      systemScreenLocked = true;
+      emit();
+    }, powerOpts),
+    onPowerMonitorEvent('unlock-screen', () => {
+      systemScreenLocked = false;
+      emit();
+    }, powerOpts),
+    onPowerMonitorEvent('suspend', () => {
+      systemSuspended = true;
+      emit();
+    }, powerOpts),
+    onPowerMonitorEvent('resume', () => {
+      systemSuspended = false;
+      emit();
+    }, powerOpts),
+  ];
+
+  installedWindowCount += 1;
+  let disposed = false;
+  win.on('closed', () => {
+    if (disposed) return;
+    disposed = true;
+    for (const dispose of disposers.splice(0)) dispose();
+    installedWindowCount = Math.max(0, installedWindowCount - 1);
+    if (installedWindowCount === 0) {
+      systemScreenLocked = false;
+      systemSuspended = false;
+    }
+  });
   win.on('hide', emit);
   win.on('show', emit);
   win.on('minimize', emit);

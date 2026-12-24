@@ -15,6 +15,10 @@
     "removeFailed": "失敗した添付ファイル {{name}} を削除",
     "cancelUpload": "{{name}} のアップロードをキャンセル",
     "uploadFailed": "{{name}} · アップロード失敗",
+    "preparing": "準備中…",
+    "uploadingPercent": "アップロード中 {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "処理中…",
     "collapsedBadge": "添付ファイル {{count}} 件、タップして展開",
     "imageNotAnnotatable": "この画像は注釈や転送に対応していません。",
     "downloadOriginalFailed": "元の画像をダウンロードできませんでした。しばらくしてからもう一度お試しください（HTTP {{status}}）。",
@@ -71,7 +75,8 @@
     "simulatorNoCamera": "シミュレーターにはカメラがありません。「写真と動画」を使ってライブラリから選択してください。",
     "cameraPermission": "カメラのアクセスがオフです。システム設定で {{appName}} にカメラの使用を許可してください。",
     "photoPermission": "写真のアクセスがオフです。システム設定で {{appName}} に写真へのアクセスを許可してください。",
-    "noFileRead": "アップロードできるファイルを読み取れませんでした。"
+    "noFileRead": "アップロードできるファイルを読み取れませんでした。",
+    "copyFailed": "添付ファイルをコピーできませんでした。ファイルを選び直して再試行してください。"
   },
   "voice": {
     "cancelled": "音声入力をキャンセルしました。",

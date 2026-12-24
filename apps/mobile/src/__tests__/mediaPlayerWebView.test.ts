@@ -5,8 +5,10 @@ import {
   buildMediaPlayerWebViewHtml,
   parseMediaPlayerWebViewMessage,
   resolveMediaPlayerBaseUrl,
+  type MobileMediaPlayerStatus,
 } from '@/session/mediaPlayerWebViewHtml';
 import { createMediaPlayerWebViewLifecycle } from '@/session/mediaPlayerWebViewLifecycle';
+import { SEEK_PREVIEW_TIMEOUT_MS, settleSeekPreview } from '@/session/mediaPlayerSeekPreview';
 
 describe('mediaPlayerWebView', () => {
   it('reloads only when backgrounding interrupted an unfinished load', () => {
@@ -24,6 +26,18 @@ describe('mediaPlayerWebView', () => {
     lifecycle.onLoadStart();
     lifecycle.onBackground();
     expect(lifecycle.consumeReloadOnActive()).toBe(true);
+  });
+
+  it('keeps an optimistic seek position until the player reports a position near the target', () => {
+    const now = Date.now();
+    const stale: MobileMediaPlayerStatus = { type: 'xdt-media-player/status', state: 'paused', currentTime: 22 };
+    expect(settleSeekPreview(75, stale, now)).toBe(false);
+    expect(settleSeekPreview(75, { type: 'xdt-media-player/status', state: 'waiting', paused: false }, now)).toBe(false);
+    expect(settleSeekPreview(75, { ...stale, currentTime: 74 }, now)).toBe(false);
+    expect(settleSeekPreview(75, { ...stale, state: 'playing', currentTime: 75.5 }, now)).toBe(true);
+    expect(settleSeekPreview(75, { ...stale, state: 'ended', currentTime: 75 }, now)).toBe(true);
+    expect(settleSeekPreview(75, { type: 'xdt-media-player/status', state: 'error' }, now)).toBe(true);
+    expect(settleSeekPreview(75, stale, now - SEEK_PREVIEW_TIMEOUT_MS)).toBe(true);
   });
 
   it('pauses when its page becomes inactive and never auto-resumes on return', () => {

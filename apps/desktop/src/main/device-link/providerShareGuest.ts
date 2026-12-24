@@ -37,7 +37,12 @@ import {
   startProviderShareCrossRegion,
   stopProviderShareCrossRegion,
 } from './providerShareCrossRegion.js';
-import { forgetProviderShareGuestPrefs, isProviderShareCredentialConsentSkipped, retryProviderShareGuestPrefsRemovals } from './providerShareGuestPrefs.js';
+import {
+  forgetProviderShareGuestPrefs,
+  isProviderShareCredentialConsentSkipped,
+  retryProviderShareGuestPrefsRemovals,
+  withProviderShareGuestLeave,
+} from './providerShareGuestPrefs.js';
 import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import { invalidateProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { resetStandbyCatalogBackoff } from './providerShareAvailabilityBackoff.js';
@@ -115,6 +120,7 @@ export const {
   getConfirmedReceivedShareIds,
   assertReceivedShareNotRemoved,
   isReceivedShareExplicitlyLeft,
+  receivedShareRemoved,
   findReceivedShare,
   receivedShareCredentialTrustInfo,
   skipsReceivedShareCredentialConsent,
@@ -183,6 +189,7 @@ const requests = createProviderShareGuestRequests({
   refreshReceived: reason => refreshReceivedShares(reason),
   refreshReceivedAfterCurrent: reason => refreshReceivedSharesAfterCurrent(reason),
   prefs: {
+    withLeave: (shareId, leave) => withProviderShareGuestLeave(shareId, leave),
     forget: shareId => forgetProviderShareGuestPrefs(shareId),
     setCredentialConsent: (shareId, region, skip) => setProviderShareCredentialConsentFromIpc(shareId, region, skip),
     credentialConsentSkipped: shareId => isProviderShareCredentialConsentSkipped(shareId),
@@ -195,6 +202,8 @@ const requests = createProviderShareGuestRequests({
 export function previewProviderShare(link: string | ProviderShareInvitationIntent): Promise<ProviderShareLinkPreview> {
   return requests.preview(link);
 }
+
+export const receiveRemoteProviderShare = requests.receiveRemote;
 
 export function sendProviderShareRequest(link: string | ProviderShareInvitationIntent): Promise<ProviderShareRequestState> {
   return requests.send(link);

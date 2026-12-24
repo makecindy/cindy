@@ -1,6 +1,6 @@
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { BOT_GROUP_ASSISTANT_SESSION_LINK_REL, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
-import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import type { AutoRunTiming, TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { isSessionProjectNotificationsMuted, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { getActiveOrcaWorkersForLead, indexActiveOrcaWorkersByLead, orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
 import {
@@ -17,6 +17,8 @@ import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-sh
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { MobileHomePresentation } from '@cindy/maker-shared/mobile-home';
+import { useStableValue } from '@/utils/useStableValue';
+import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
 import { isTeammateTask, taskTeammateId, taskTeammateKey } from './teammateTaskSource';
 import type { RemoteSession } from './types';
 
@@ -31,6 +33,7 @@ export interface MobileTeammateTaskSignals {
   hasPendingInteraction?(sessionId: string): boolean;
   isDeviceOnline?(deviceId: string): boolean;
   isFollowing?(session: RemoteSession): boolean;
+  getAutoRuns?(session: RemoteSession): readonly AutoRunTiming[] | undefined;
   isQuietRun?(session: RemoteSession): boolean;
   inboxContext?: MobileTaskInboxContext;
 }
@@ -38,13 +41,15 @@ export interface MobileTeammateTaskSignals {
 export function collectMobileOrcaLeadFollowingKeys(
   sessions: readonly RemoteSession[],
   hasActiveFollowUp: (sessionId: string, deviceId?: string | null) => boolean,
+  isLeadHeldFollowing: (sessionId: string) => boolean = () => false,
 ): ReadonlySet<string> {
   const keys = new Set<string>();
   const workerIndex = indexActiveOrcaWorkersByLead(sessions);
   for (const session of sessions) {
     if (session.status !== 'active' || session.orcaRole !== 'lead') continue;
     const workers = getActiveOrcaWorkersForLead(workerIndex, session);
-    if (!workers.some(worker => hasActiveFollowUp(worker.sessionId, worker.deviceId))) continue;
+    if (!isLeadHeldFollowing(session.id)
+      && !workers.some(worker => hasActiveFollowUp(worker.sessionId, worker.deviceId))) continue;
     keys.add(orcaLeadSessionKey(session.id, session.deviceLinkDeviceId));
     if (session.canonicalDeviceId) keys.add(orcaLeadSessionKey(session.id, session.canonicalDeviceId));
   }
@@ -117,6 +122,7 @@ export function classifyMobileTeammateTasks(
         quietRun: signals.isQuietRun?.(session),
         groupAssistant: options?.groupAssistant,
         turnInboxPolicy: activity?.turnInboxPolicy,
+        autoRuns: signals.getAutoRuns?.(session),
       },
     };
   });
@@ -356,6 +362,90 @@ export function groupHomeTeammateTasks(input: {
   }
 
   return { byTeammateKey, byGroupId, claimedSessionKeys, groupAssistantSessionKeys: claimedByGroup };
+}
+
+type FieldEquality<T extends object> = { [K in keyof T]-?: (a: T[K], b: T[K]) => boolean };
+
+function sameValue(a: unknown, b: unknown): boolean {
+  return a === b;
+}
+
+function sameOwnFields<T extends object>(
+  a: T | null | undefined,
+  b: T | null | undefined,
+  fields: FieldEquality<T>,
+): boolean {
+  if (!a || !b) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(fields).length || keys.length !== Object.keys(b).length) return false;
+  const rules = fields as Record<string, ((x: unknown, y: unknown) => boolean) | undefined>;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  for (const key of keys) {
+    const rule = rules[key];
+    if (!rule || !Object.prototype.hasOwnProperty.call(right, key) || !rule(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+const TASK_ITEM_EQUALITY: FieldEquality<MobileTeammateTaskItem> = {
+  session: sameValue,
+  status: sameValue,
+  bucket: sameValue,
+  inboxSection: sameValue,
+  unreadDone: sameValue,
+  isRunning: sameValue,
+  isSidebarTask: sameValue,
+  activityAtMs: sameValue,
+};
+
+function sameTaskItems(a: readonly MobileTeammateTaskItem[], b: readonly MobileTeammateTaskItem[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (!sameOwnFields(a[index], b[index], TASK_ITEM_EQUALITY)) return false;
+  }
+  return true;
+}
+
+const SUMMARY_EQUALITY: FieldEquality<MobileTeammateTasksSummary> = {
+  allTasks: sameTaskItems,
+  sidebarTasks: sameTaskItems,
+  inbox: sameTaskItems,
+  working: sameTaskItems,
+  snoozed: sameTaskItems,
+  archived: sameTaskItems,
+  inboxCount: sameValue,
+  workingCount: sameValue,
+  snoozedCount: sameValue,
+  archivedCount: sameValue,
+  awaitingCount: sameValue,
+  errorCount: sameValue,
+  unreadDoneCount: sameValue,
+  unreadDoneKeys: sameArrayIdentity,
+};
+
+function sameTeammateTasksSummary(
+  a: MobileTeammateTasksSummary | null | undefined,
+  b: MobileTeammateTasksSummary | null | undefined,
+): boolean {
+  return sameOwnFields(a, b, SUMMARY_EQUALITY);
+}
+
+export function sameTeammateTaskGroupingMaps(
+  a: ReadonlyMap<string, MobileTeammateTasksSummary> | undefined,
+  b: ReadonlyMap<string, MobileTeammateTasksSummary> | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+  return mapContentEqual(a, b, sameTeammateTasksSummary);
+}
+
+export function useStableTeammateTaskGrouping(grouping: MobileHomeTeammateTasksGrouping): MobileHomeTeammateTasksGrouping {
+  const byTeammateKey = useStableValue(grouping.byTeammateKey, sameTeammateTaskGroupingMaps);
+  const byGroupId = useStableValue(grouping.byGroupId, sameTeammateTaskGroupingMaps);
+  return byTeammateKey === grouping.byTeammateKey && byGroupId === grouping.byGroupId
+    ? grouping
+    : { ...grouping, byTeammateKey, byGroupId };
 }
 
 export function omitClaimedTeammateTasks(

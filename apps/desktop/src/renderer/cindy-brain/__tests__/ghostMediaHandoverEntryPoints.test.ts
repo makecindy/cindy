@@ -31,15 +31,37 @@ function loadDropBranch(filename: string, attach: ReturnType<typeof vi.fn>, paus
   const compiled = ts.transpileModule(statements, {}).outputText;
   return (dataTransfer: DataTransfer) => new Function(
     'e', 'event', 'storageKey', 'sessionId', 'attachmentScope', 'NEW_MAKER_DRAFT_KEY', 't',
-    'getGhostMediaHandoverFromDataTransfer', 'attachGhostMediaToSession', 'pauseMentionReading', compiled,
-  )({ dataTransfer, preventDefault: vi.fn(), stopPropagation: vi.fn() }, { dataTransfer }, 'draft', 'session', 'group', 'maker-draft', vi.fn(), getGhostMediaHandoverFromDataTransfer, attach, pauseMentionReading);
+    'getGhostMediaHandoverFromDataTransfer', 'attachGhostMediaToSession', 'pauseMentionReading', 'onBeforeAttachRef', 'isCurrent',
+    'setDropRejections', 'getAttachmentsCountRef', 'attachmentsCountRef', 'getPendingDropSlots', 'pendingScopeKey',
+    'BOT_GROUP_ATTACHMENTS_MAX', 'runWithReservedDropSlots', compiled,
+  )(
+    { dataTransfer, preventDefault: vi.fn(), stopPropagation: vi.fn() },
+    { dataTransfer },
+    'draft',
+    'session',
+    'group',
+    'maker-draft',
+    vi.fn(),
+    getGhostMediaHandoverFromDataTransfer,
+    attach,
+    pauseMentionReading,
+    { current: pauseMentionReading },
+    () => true,
+    vi.fn(),
+    { current: undefined },
+    { current: 0 },
+    () => 0,
+    'scope-key',
+    20,
+    (_key: string, _count: number, run: (onBeforeCommit: () => void) => unknown) => run(vi.fn()),
+  );
 }
 
 describe.each([
   ['../../components/new-chat/ChatInput.tsx', 'draft'],
   ['../../features/cc-agent/CCAgentSessionView.tsx', 'session'],
   ['../../features/cc-agent/NewMakerDraftRoute.tsx', 'maker-draft'],
-  ['../../features/bots/BotGroupChatView.tsx', 'group'],
+  ['../../hooks/useGroupAttachmentDrop.ts', 'group'],
 ])('%s Ghost drop branch', (filename, session) => {
   it.each(['media', 'preview'])('hands the %s source token intact to the shared attachment chain', (shape) => {
     const uri = 'cindy-ghost://helper/' + shape + '/' + 'a'.repeat(64) + '.png';
@@ -52,11 +74,17 @@ describe.each([
     loadDropBranch(filename, attach, pauseMentionReading)({
       types: Object.keys(values), getData: (type: string) => values[type] ?? '',
     } as unknown as DataTransfer);
-    expect(attach).toHaveBeenCalledExactlyOnceWith({ uri, sourceToken: 'opaque-source' }, session, expect.any(Function));
     if (session === 'group') {
+      expect(attach).toHaveBeenCalledExactlyOnceWith(
+        { uri, sourceToken: 'opaque-source' },
+        session,
+        expect.any(Function),
+        { isCurrent: expect.any(Function), onBeforeCommit: expect.any(Function) },
+      );
       expect(pauseMentionReading).toHaveBeenCalledOnce();
       expect(pauseMentionReading.mock.invocationCallOrder[0]).toBeLessThan(attach.mock.invocationCallOrder[0]!);
     } else {
+      expect(attach).toHaveBeenCalledExactlyOnceWith({ uri, sourceToken: 'opaque-source' }, session, expect.any(Function));
       expect(pauseMentionReading).not.toHaveBeenCalled();
     }
   });

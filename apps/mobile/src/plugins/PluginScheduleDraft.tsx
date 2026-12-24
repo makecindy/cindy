@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -43,6 +43,7 @@ import {
   useHostModelGroupPickerOptions,
   useHostModelGroupsPayload,
 } from "@/session/hostModelGroups";
+import type { MobileModelConfiguration } from "@/session/unifiedMobileModels";
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   findPluginEngine,
@@ -50,9 +51,11 @@ import {
   pluginEngineModelName,
   useControlledRemotePluginEngines,
   usePluginEngines,
+  type MobilePluginEngineSelection,
 } from "@/session/pluginEngines";
 import { useRemoteAgentCatalogs } from "@/session/useRemoteAgentCatalogs";
 import { SheetModal } from "@/session/SheetModal";
+import { ALL_PLUGIN_PICKER_AGENTS } from "@/plugins/usePluginPickerEngines";
 import {
   fontWeight,
   lineHeight,
@@ -186,10 +189,13 @@ export function PluginScheduleDraft({
     keepDeviceIds: draft.modelAgentDeviceId ? [draft.modelAgentDeviceId] : [],
     connectionEpoch: link.connectionEpoch,
   });
-  const allPluginEngines = [
-    ...pluginEngines.engines,
-    ...(remoteSupported ? remotePluginEngines.engines : []),
-  ];
+  const allPluginEngines = useMemo(
+    () => [
+      ...pluginEngines.engines,
+      ...(remoteSupported ? remotePluginEngines.engines : []),
+    ],
+    [pluginEngines.engines, remotePluginEngines.engines, remoteSupported],
+  );
   const onPluginEnginesOpen = useCallback(() => {
     pluginEngines.refresh();
     if (remoteSupported) remotePluginEngines.refresh();
@@ -281,7 +287,9 @@ export function PluginScheduleDraft({
     picker || Boolean(draft.modelGroup),
     link.connectionEpoch,
   );
-  const selectScheduleModelGroup = async (
+  const assertCurrentRef = useRef(assertCurrent);
+  assertCurrentRef.current = assertCurrent;
+  const selectScheduleModelGroup = useCallback(async (
     id: string,
     overrides?: { effort?: string; fastMode?: boolean | "ultrafast" },
   ): Promise<boolean> => {
@@ -291,7 +299,7 @@ export function PluginScheduleDraft({
       overrides ? { effort: overrides.effort || undefined, fastMode: overrides.fastMode } : undefined,
       remoteSupported ? undefined : { agentDeviceId: null },
     );
-    assertCurrent();
+    assertCurrentRef.current();
     if (!resolved || resolved.outcome !== "routed") return false;
     const { route } = resolved;
     const mappedAgent = route.agentKind === "cc" ? "claude-code" : route.agentKind;
@@ -309,31 +317,66 @@ export function PluginScheduleDraft({
     }));
     setPickerVisible(false);
     return true;
-  };
+  }, [maker, remoteSupported]);
+  const scheduleModelGroupExtras = useMemo(
+    () => ({
+      sourceRoutesPayload: hostModelGroupsPayload,
+      activeRouteId: draft.modelGroup ?? null,
+      onPickMerged: (routeId: string, value: MobileModelConfiguration) =>
+        selectScheduleModelGroup(routeId, { effort: value.effort, fastMode: value.fast }),
+    }),
+    [draft.modelGroup, hostModelGroupsPayload, selectScheduleModelGroup],
+  );
   const scheduleModelGroupOptions = useHostModelGroupPickerOptions(
     hostModelGroupsPayload?.groups ?? null,
     draft.modelGroup ?? null,
-    (id) => selectScheduleModelGroup(id),
+    selectScheduleModelGroup,
     t,
-    {
-      sourceRoutesPayload: hostModelGroupsPayload,
-      activeRouteId: draft.modelGroup ?? null,
-      onPickMerged: (routeId, value) =>
-        selectScheduleModelGroup(routeId, { effort: value.effort, fastMode: value.fast }),
-    },
+    scheduleModelGroupExtras,
   );
   const remoteCatalog = draft.modelAgentDeviceId
     ? remoteCatalogs.find((catalog) => catalog.deviceId === draft.modelAgentDeviceId)
     : undefined;
   const draftIsPluginEngine = draft.agentKind === "acp";
-  const activePluginEngine = draftIsPluginEngine && draft.providerId
-    ? {
-        providerId: draft.providerId,
-        ...(draft.modelAgentDeviceId ? { deviceId: draft.modelAgentDeviceId } : {}),
-        modelId: draft.model || PLUGIN_ENGINE_DEFAULT_MODEL,
-        ...(isPluginEngineEffort(draft.effort) ? { effort: draft.effort } : {}),
-      }
-    : null;
+  const activePluginEngine = useMemo(
+    () =>
+      draftIsPluginEngine && draft.providerId
+        ? {
+            providerId: draft.providerId,
+            ...(draft.modelAgentDeviceId ? { deviceId: draft.modelAgentDeviceId } : {}),
+            modelId: draft.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+            ...(isPluginEngineEffort(draft.effort) ? { effort: draft.effort } : {}),
+          }
+        : null,
+    [draft.effort, draft.model, draft.modelAgentDeviceId, draft.providerId, draftIsPluginEngine],
+  );
+  const selectPluginEngine = useCallback(async (selection: MobilePluginEngineSelection) => {
+    assertCurrentRef.current();
+    setDraft((d) => ({
+      ...d,
+      agentKind: "acp",
+      modelAgentKind: "acp",
+      modelAgentDeviceId: selection.deviceId || undefined,
+      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+      providerId: selection.providerId,
+      effort: selection.effort || "",
+      fastMode: false,
+      modelGroup: undefined,
+    }));
+    setPickerVisible(false);
+    return true;
+  }, []);
+  const pluginEngineOptions = useMemo(
+    () => (allPluginEngines.length > 0 || activePluginEngine
+      ? {
+          engines: allPluginEngines,
+          active: activePluginEngine,
+          onOpen: onPluginEnginesOpen,
+          onSelect: selectPluginEngine,
+        }
+      : undefined),
+    [activePluginEngine, allPluginEngines, onPluginEnginesOpen, selectPluginEngine],
+  );
   const activeEngine = draftIsPluginEngine
     ? findPluginEngine(allPluginEngines, draft.providerId, draft.modelAgentDeviceId || null)
     : null;
@@ -585,7 +628,7 @@ export function PluginScheduleDraft({
               }
             : undefined,
           scope: JSON.stringify([owner.accountKey, deviceId]),
-          agents: ["claude-code", "codex", "pi"],
+          agents: ALL_PLUGIN_PICKER_AGENTS,
           ...(scheduleModelGroupOptions ? { modelGroups: scheduleModelGroupOptions } : {}),
           loadCapabilities: (kind, isOpen) => loadMobileAgentCapabilities({
             deviceId,
@@ -594,31 +637,7 @@ export function PluginScheduleDraft({
             openLink: link.openLink,
             getCapabilities: (targetKind) => maker.getCapabilities(targetKind as typeof kind),
           }),
-          ...(allPluginEngines.length > 0 || activePluginEngine
-            ? {
-                pluginEngines: {
-                  engines: allPluginEngines,
-                  active: activePluginEngine,
-                  onOpen: onPluginEnginesOpen,
-                  onSelect: async (selection) => {
-                    assertCurrent();
-                    setDraft((d) => ({
-                      ...d,
-                      agentKind: "acp",
-                      modelAgentKind: "acp",
-                      modelAgentDeviceId: selection.deviceId || undefined,
-                      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                      providerId: selection.providerId,
-                      effort: selection.effort || "",
-                      fastMode: false,
-                      modelGroup: undefined,
-                    }));
-                    setPickerVisible(false);
-                    return true;
-                  },
-                },
-              }
-            : {}),
+          ...(pluginEngineOptions ? { pluginEngines: pluginEngineOptions } : {}),
           onSelect: async (value, source) => {
             assertCurrent();
             setDraft((d) => ({

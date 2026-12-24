@@ -1,7 +1,12 @@
+import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
+
 const FAILURE_KEYS: ReadonlyArray<readonly [marker: string, key: string]> = [
   ['FILE_PEER_CANCELLED', 'composer.upload.interrupted'],
   ['FILE_PEER_TIMEOUT', 'composer.upload.timeout'],
   ['FILE_PEER_UNAVAILABLE', 'composer.upload.peerUnavailable'],
+  ['E_FILE_NOT_COPIED', 'composer.upload.copyFailed'],
+  ['OUTBOX_FILE_COPY_FAILED', 'composer.upload.copyFailed'],
+  ['OUTBOX_STORAGE_UNAVAILABLE', 'composer.upload.copyFailed'],
 ];
 
 const PEER_FAMILY_MARKER = 'FILE_PEER_';
@@ -22,6 +27,11 @@ export function attachmentUploadFailureKey(error: unknown): string | null {
   }
   if (text.includes(PEER_FAMILY_MARKER)) return 'composer.upload.interrupted';
   return null;
+}
+
+export function attachmentFailureMessage(error: unknown, translate: (key: string) => string): string {
+  const key = attachmentUploadFailureKey(error);
+  return key ? translate(key) : formatRemoteError(error);
 }
 
 const SILENT_ATTACHMENT_FAILURE_KEYS = [

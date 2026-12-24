@@ -3,6 +3,7 @@ import { createLogger } from '../../../../desktop/src/main/logger.js';
 import type {
   OwnedShareGuestAccessCheck, OwnedShareMemberRef,
 } from '../../../../desktop/src/main/device-link/providerShareOwnedSnapshotCore.js';
+import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import type { ProviderShareMemberCommit } from '../../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import type { ProviderShareUsageStore } from '../../../../desktop/src/main/device-link/providerShareUsageStore.js';
 import { createShareMembership, matchesShareMember, type ShareMemberEffects, type ScopedShareSnapshotEvents } from './providerShareMembershipCore.js';
@@ -36,27 +37,35 @@ interface Snapshot {
   guestAccess(controller: string): OwnedShareGuestAccessCheck;
   onChanged(listener: () => void): Unsubscribe;
   revision(): number;
-  markActive(): void;
+  markActive(durationMs?: number): void;
   applyLinkRevocation(linkId: string): void;
   applyRequestDecision(requestId: string): void;
   applyMemberChange(memberId: string, status: MemberStatus, proof?: ProviderShareMemberCommit): void;
-  captureMemberCommit?(memberId: string): (status: MemberStatus) => ProviderShareMemberCommit;
+  captureMemberCommit?(memberId: string, route: AgentNetSharingRoute | null): (status: MemberStatus) => ProviderShareMemberCommit;
   stop(): void;
 }
+
+export type ShareUsageReader = Pick<ProviderShareUsageStore, 'preload' | 'query' | 'history' | 'memberTokenSnapshot'>;
 
 export interface ShareOwnerHandle {
   running(): boolean;
   refresh(reason: string): Promise<void>;
   complete(): readonly ProviderShareOwned[] | null;
   captureMemberWrite(memberId: string, providerId: string): () => void;
-  captureMemberCommit(memberId: string): (status: MemberStatus) => ProviderShareMemberCommit;
-  markActive(): void;
+  captureMemberCommit(memberId: string, route?: AgentNetSharingRoute | null): (status: MemberStatus) => ProviderShareMemberCommit;
+  markActive(durationMs?: number): void;
+  usage(): ShareUsageReader | null;
   applyLinkRevocation(linkId: string): void;
   applyRequestDecision(requestId: string): void;
   applyMemberChange(memberId: string, status: MemberStatus, proof?: ProviderShareMemberCommit): void;
 }
 
+function memberKey({ shareId, memberId }: OwnedShareMemberRef) {
+  return JSON.stringify([shareId, memberId]);
+}
+
 interface Runtime {
+  executions: Map<string, { providerId: string; hostDeviceId: string; joinedAt: string }>;
   current(): boolean;
   snapshot: Snapshot;
   membership: ReturnType<typeof createShareMembership>;
@@ -167,11 +176,28 @@ export function createShareLifecycleCore(input: ShareLifecycleSources & {
       userDataDir: input.userDataDir, openUsage: input.openUsage,
       invalidate() { revision++; publish(null); },
     });
+    const executions: Runtime['executions'] = new Map();
     const snapshot = input.openSnapshot({
-      events: membership.events, current,
+      events: {
+        ...membership.events,
+        revoked(member, purge) {
+          executions.delete(memberKey(member));
+          membership.events.revoked(member, purge);
+        },
+      }, current,
       schedule(delay, reset) { if (current()) schedule(delay, reset); },
     });
-    const runtime: Runtime = { snapshot, current, membership, controller, detach: snapshot.onChanged(() => {
+    const runtime: Runtime = { snapshot, current, membership, controller, executions, detach: snapshot.onChanged(() => {
+      if (executions.size) {
+        const stale = new Set(executions.keys());
+        for (const share of snapshot.loaded() ?? []) for (const member of share.members) {
+          const key = memberKey({ shareId: share.shareId, memberId: member.memberId });
+          const active = executions.get(key);
+          if (active && active.providerId === share.providerId && active.hostDeviceId === share.hostDeviceId &&
+            member.status === 'active' && member.joinedAt === active.joinedAt) stale.delete(key);
+        }
+        for (const key of stale) executions.delete(key);
+      }
       if (current() && !snapshot.complete()) publish(null);
     }) };
     return runtime;
@@ -324,16 +350,54 @@ export function createShareLifecycleCore(input: ShareLifecycleSources & {
         if (live !== rt) throw new Error('Share member unavailable');
         return captureMemberWrite(memberId, providerId);
       },
-      captureMemberCommit: memberId => bound()?.captureMemberCommit?.(memberId) ?? unbound(),
-      markActive: () => bound()?.markActive(),
+      captureMemberCommit: (memberId, route) => bound()?.captureMemberCommit?.(memberId, route ?? null) ?? unbound(),
+      markActive: durationMs => bound()?.markActive(durationMs),
+      usage() {
+        const store = live === rt && rt.current() ? rt.membership.usage() : null;
+        if (!store) return null;
+        const check = () => {
+          if (live !== rt || !rt.current()) throw new Error('Share usage expired');
+        };
+        return {
+          async preload() { check(); await store.preload(); check(); },
+          query(shareIds, range) { check(); return store.query(shareIds, range); },
+          history(shareIds, options) { check(); return store.history(shareIds, options); },
+          memberTokenSnapshot(...args) { check(); return store.memberTokenSnapshot(...args); },
+        };
+      },
       applyLinkRevocation: linkId => bound()?.applyLinkRevocation(linkId),
       applyRequestDecision: requestId => bound()?.applyRequestDecision(requestId),
       applyMemberChange: (memberId, status, proof) => bound()?.applyMemberChange(memberId, status, proof),
     };
   }
 
+  function captureExecutionGuest(peer: string) {
+    const runtime = live;
+    const { access } = captureGuest(peer);
+    const key = memberKey(access);
+    const share = runtime?.snapshot.loaded()?.find(row => row.shareId === access.shareId);
+    const member = share?.members.find(row => row.memberId === access.memberId);
+    if (!runtime || !share || !member || member.status !== 'active' || share.providerId !== access.providerId) {
+      throw new Error('Share member unavailable');
+    }
+    const token = runtime.executions.get(key) ?? {
+      providerId: share.providerId, hostDeviceId: share.hostDeviceId, joinedAt: member.joinedAt,
+    };
+    runtime.executions.set(key, token);
+    const assertCurrent = () => {
+      if (live !== runtime || runtime.executions.get(key) !== token || !('access' in guestAccess(peer))) {
+        throw new Error('Share execution authorization expired');
+      }
+    };
+    return { access, assertCurrent };
+  }
+
   return {
-    start, stop, refresh, guestAccess, captureGuest, owner, captureMemberWrite,
+    start, stop, refresh, guestAccess, captureGuest, captureExecutionGuest, owner, captureMemberWrite,
+    accessStamp() {
+      const snapshot = readable();
+      return snapshot ? `${revision}:${snapshot.revision()}` : null;
+    },
     memberExists(providerId: string, memberId: string) {
       const snapshot = readable();
       return !!snapshot?.complete()?.some(row => row.providerId === providerId && !snapshot.memberBlocked(row.shareId, memberId)

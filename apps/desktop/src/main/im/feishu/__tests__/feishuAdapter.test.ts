@@ -332,11 +332,16 @@ describe('feishu group lane adapter hooks', () => {
     ).toBe('飞书 · 567890');
   });
 
-  it('群轮次(speaker 存在)挂 channel 强确认策略; DM 不挂', () => {
-    const policy = adapter.turnPermissionPolicyFor?.(groupEvent());
-    expect(policy).toBeDefined();
-    expect(policy?.origin).toEqual({ kind: 'im', channel: 'feishu', taskId: 'om_trigger' });
-    expect(policy?.confirmationSurface).toBe('channel');
+  it('群轮次: 访客挂 channel 强确认策略; 本人轮次与 DM 均不挂额外策略', () => {
+    const ownerPolicy = adapter.turnPermissionPolicyFor?.(groupEvent());
+    expect(ownerPolicy).toBeUndefined();
+
+    const guestPolicy = adapter.turnPermissionPolicyFor?.(
+      groupEvent({ messageId: 'om_guest_trigger', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
+    );
+    expect(guestPolicy).toBeDefined();
+    expect(guestPolicy?.origin).toEqual({ kind: 'im', channel: 'feishu', taskId: 'om_guest_trigger' });
+    expect(guestPolicy?.confirmationSurface).toBe('channel');
 
     const dmPolicy = adapter.turnPermissionPolicyFor?.(
       groupEvent({ senderId: 'ou_owner', speaker: undefined }),
@@ -457,12 +462,9 @@ describe('feishu group lane adapter hooks', () => {
     }
   });
 
-  it('turnPolicyOptionalForMode: 仅本人轮次在完全访问档可选(护栏取缔), 群成员与其余档保持挂策略', () => {
+  it('turnPolicyOptionalForMode: 本人轮次直接走自用区不挂策略, 群成员在非伙伴 bot 下保持挂策略', () => {
     const policy = adapter.turnPermissionPolicyFor?.(groupEvent({ speaker: { id: 'ou_owner', name: 'Owner', isOwner: true } }));
-    expect(policy).toBeDefined();
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', policy!)).toBe(true);
-    expect(adapter.turnPolicyOptionalForMode?.('auto', policy!)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('acceptEdits', policy!)).toBe(false);
+    expect(policy).toBeUndefined();
     const guest = adapter.turnPermissionPolicyFor?.(
       groupEvent({ messageId: 'om_guest', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
     );
@@ -487,8 +489,10 @@ describe('feishu group lane adapter hooks', () => {
     });
     expect(guestPolicy!.forceConfirmToolCall('Bash', { command: 'rm -rf dist' })).toBe(true);
     expect(guestPolicy!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(false);
-    const personal = adapter.turnPermissionPolicyFor?.(groupEvent());
-    expect(personal!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(true);
+    const personalGuest = adapter.turnPermissionPolicyFor?.(
+      groupEvent({ messageId: 'om_personal_guest', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
+    );
+    expect(personalGuest!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(true);
     expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(true);
     expect(teammate.turnPolicyOptionalForMode?.('auto', guestPolicy!)).toBe(false);
   });

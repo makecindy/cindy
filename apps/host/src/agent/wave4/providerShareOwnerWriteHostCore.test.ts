@@ -140,3 +140,32 @@ test('member writes resolve the provider from the complete snapshot and report v
   complete = null;
   assert.throws(() => runtime.requireComplete(), (error: { code?: string }) => error.code === 'DEVICE_LINK_NOT_CONNECTED');
 });
+
+test('the owner runtime finds the owning share of a member, request or link and captures member commits per route', () => {
+  const complete: ReturnType<ShareOwnerHandle['complete']> = [{ shareId: 'share-a', providerId: 'anthropic', providerLabel: 'A',
+    hostDeviceId: 'device-1', createdAt: '2026-12-01T00:00:00.000Z',
+    requests: [{ requestId: 'request-a', linkId: 'link-r' }] as unknown as NonNullable<ReturnType<ShareOwnerHandle['complete']>>[number]['requests'],
+    links: [{ linkId: 'link-a' }] as unknown as NonNullable<ReturnType<ShareOwnerHandle['complete']>>[number]['links'],
+    members: [{ memberId: 'member-a', status: 'active', joinedAt: '2026-12-01T00:00:00.000Z', displayName: 'G', avatarUrl: null, region: 'global' }] }];
+  const commits: string[] = [];
+  let listed: ReturnType<ShareOwnerHandle['complete']> = complete;
+  const owner = {
+    complete: () => listed,
+    captureMemberCommit: (memberId: string, route?: { resourceId: string } | null) => {
+      commits.push(`${memberId}:${route?.resourceId ?? 'legacy'}`);
+      return () => ({ member: undefined, isCurrent: () => true, allowsResume: () => true });
+    },
+  } as unknown as ShareOwnerHandle;
+  const runtime = hostProviderShareOwnerRuntime(owner);
+  assert.equal(runtime.ownedShareOf('members', 'member-a'), 'share-a');
+  assert.equal(runtime.ownedShareOf('requests', 'request-a'), 'share-a');
+  assert.equal(runtime.ownedShareOf('invitations', 'link-a'), 'share-a');
+  assert.equal(runtime.ownedShareOf('invitations', 'link-r'), 'share-a');
+  assert.equal(runtime.ownedShareOf('members', 'member-x'), null);
+  listed = null;
+  assert.equal(runtime.ownedShareOf('invitations', 'link-a'), undefined);
+  listed = complete;
+  runtime.captureMemberCommit('member-a', { v: 2, kind: 'provider-share', resourceId: 'share-a', server: 'https://relay.example' } as never);
+  runtime.captureMemberCommit('member-a', null);
+  assert.deepEqual(commits, ['member-a:share-a', 'member-a:legacy']);
+});

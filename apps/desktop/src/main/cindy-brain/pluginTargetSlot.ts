@@ -12,6 +12,7 @@ import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { validPluginMessageContext } from '../../shared/pluginMessage.js';
 import { getActiveDataOwnerPushStamp, activeOwnerScopeKey } from '../appSessionState.js';
 import { withParsedPluginMessageAttachments, type PluginMessageItem } from '../cindy-media/pluginMessageAttachments.js';
+import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 
 export interface PluginTargetTerminal {
   instanceId: string;
@@ -58,6 +59,7 @@ export interface PluginTargetAdapter {
     guard: () => void,
     autoTitle?: boolean,
     permissionMode?: PluginTaskPermissionMode,
+    worktree?: { useWorktree: true; baseRef?: string },
   ): Promise<void>;
   session(kind: 'task' | 'bot', id: string): Promise<string>;
   send(
@@ -195,9 +197,17 @@ export class PluginTargetSlot {
         (request.target.kind !== 'project' || !isPluginTaskPermissionMode(request.permissionMode))) ||
       (request.delivery !== undefined && !['queue', 'steer'].includes(request.delivery)) ||
       (request.invocationId !== undefined && !keyString(request.invocationId)) ||
-      (request.title !== undefined && (typeof request.title !== 'string' || request.title.length > 200))
+      (request.title !== undefined && (typeof request.title !== 'string' || request.title.length > 200)) ||
+      (request.useWorktree !== undefined && typeof request.useWorktree !== 'boolean') ||
+      (request.baseRef !== undefined && typeof request.baseRef !== 'string') ||
+      (request.target.kind !== 'project' && (request.useWorktree === true || request.baseRef !== undefined))
     ) return fail('INVALID_PARAMS');
     const target = request.target;
+    const baseRefCheck = checkWorktreeBaseRefArg(request.baseRef, request.useWorktree);
+    if (!baseRefCheck.ok) return fail('INVALID_PARAMS');
+    const useWorktree = request.useWorktree === true;
+    const baseRef = baseRefCheck.value;
+    const worktree = useWorktree ? { useWorktree: true as const, ...(baseRef !== undefined ? { baseRef } : {}) } : undefined;
     const delivery = request.delivery ?? 'queue';
     const delegation = request.delegation;
     if (delegation !== undefined) {
@@ -237,7 +247,8 @@ export class PluginTargetSlot {
         ...(request.context ? [{ context: request.context }] : []),
         ...(delegation ? [{ delegation: { task: delegationTask } }] : []),
         ...(request.autoTitle ? [{ autoTitle: true }] : []),
-        ...(request.permissionMode !== undefined ? [{ permissionMode: request.permissionMode }] : [])];
+        ...(request.permissionMode !== undefined ? [{ permissionMode: request.permissionMode }] : []),
+        ...(useWorktree ? [{ useWorktree: true }, ...(baseRef !== undefined ? [{ baseRef }] : [])] : [])];
       const fingerprint = (identity: unknown[]) => createHash('sha256')
         .update(JSON.stringify(request.invocationId === undefined ? identity : [...identity, request.invocationId]))
         .digest('hex');
@@ -297,7 +308,10 @@ export class PluginTargetSlot {
           await this.assertTargetReceipt(taskId, receipt.id, 'create');
           guard();
           const title = request.autoTitle ? DEFAULT_DRAFT_SESSION_TITLE : request.title || candidate.label;
-          if (request.permissionMode !== undefined)
+          if (worktree)
+            await adapter.create(pluginId, target.id, taskId, title, route, guard,
+              request.autoTitle || undefined, request.permissionMode, worktree);
+          else if (request.permissionMode !== undefined)
             await adapter.create(pluginId, target.id, taskId, title, route, guard, request.autoTitle || undefined, request.permissionMode);
           else if (request.autoTitle) await adapter.create(pluginId, target.id, taskId, title, route, guard, true);
           else await adapter.create(pluginId, target.id, taskId, title, route, guard);

@@ -5,7 +5,7 @@ export { extractDisplayName } from '../../../../shared/projectDisplayName';
 
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
 import { resolveProjectAliasForSessions, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
-import { isArchivedOrcaWorkerSession, isOrcaLeadSession, isTaskListSession } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, isOrcaWorkerHistory, isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { normalizeWorkingDirForGrouping } from '../../../../shared/workingDir';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import {
@@ -62,10 +62,8 @@ export function attachArchivedWorkerSearchSessionIds(
   if (projects.length === 0 || sessions.length === 0) return projects as ProjectNode[];
   const extraIdsByComparisonKey = new Map<string, string[]>();
   for (const session of sessions) {
-    const isArchivedSearchOnlyWorker = isArchivedOrcaWorkerSession(session) ||
-      (session.orcaRemoteLead != null && (session.status === 'archived' || session.orcaRemoteLead.releasedAt != null));
     if (
-      !isArchivedSearchOnlyWorker ||
+      !isOrcaWorkerHistory(session) ||
       session.deviceLinkDeviceId != null ||
       (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir)
     ) {
@@ -345,7 +343,7 @@ function getRequiredMapValue<K, V>(map: ReadonlyMap<K, V>, key: K, label: string
 
 const toMs = (iso: string | null | undefined): number => {
   if (!iso) return 0;
-  const t = new Date(iso).getTime();
+  const t = Date.parse(iso);
   return Number.isFinite(t) ? t : 0;
 };
 

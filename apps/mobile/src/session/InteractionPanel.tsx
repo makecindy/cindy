@@ -1400,13 +1400,13 @@ function AskUserQuestionForm({
   }, mobilePresentationLocalizer), [currentIndex, i18nInstance.language, questions]);
   const current = presentation.current;
   const isWithdrawn = typeof item.request.withdrawalReason === 'string';
-  const isLiveAsync = item.request.delivery === 'async' && !isWithdrawn;
+  const allowCombinedSingleAnswer = !isWithdrawn;
   const restoreSelection = useCallback((question: AskQuestion, answer: string | undefined) => {
     const options = isWithdrawn ? [] : askQuestionOptions(question);
     return selectionFromAnswer({ ...question, options }, answer, {
-      allowSingleSelectSupplement: isLiveAsync && !question.answerConstraints,
+      allowSingleSelectSupplement: allowCombinedSingleAnswer && !question.answerConstraints,
     });
-  }, [isLiveAsync, isWithdrawn]);
+  }, [allowCombinedSingleAnswer, isWithdrawn]);
   const freeTextOnly = !!current && (isWithdrawn || askQuestionOptions(current).length === 0);
   const reportTrailingInset = useContext(PendingAnswerTrailingInsetContext);
   const answerLayoutRef = useRef({ cardHeight: 0, composerBottom: 0 });
@@ -1494,7 +1494,7 @@ function AskUserQuestionForm({
   const options = isWithdrawn ? [] : askQuestionOptions(current);
   optionsLengthRef.current = options.length;
   const isMulti = !isWithdrawn && current.multiSelect === true;
-  const canCombineSingleAnswer = isLiveAsync && !isMulti && options.length > 0 && !current.answerConstraints;
+  const canCombineSingleAnswer = allowCombinedSingleAnswer && !isMulti && options.length > 0 && !current.answerConstraints;
   const currentAnswerKey = answerKey(current);
   const existingAnswer = answers[currentAnswerKey];
   const trimmedCustomInput = customInput.trim();
@@ -1692,7 +1692,13 @@ function AskUserQuestionForm({
     const answer = choices[matches[0]]?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
     if (answer) {
       onStartAnswer();
-      advance(isMulti ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput) : answer);
+      advance(
+        isMulti
+          ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput)
+          : canCombineSingleAnswer
+            ? encodeSingleSelectAnswer(answer, customInput.trim())
+            : answer,
+      );
     }
   };
   useEffect(() => {

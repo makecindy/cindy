@@ -12,12 +12,21 @@ import { createSetupMigrationService } from '../../../desktop/src/main/setup-mig
 import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
 import {
   setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  type SetupPreviewSkill,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
 import { runSetupHostExecution } from '../agent/wave4/setupHostExecutionCore.js';
+import {
+  createSetupPluginWriter, setupGhostFacts, setupPluginCatalog, type SetupPluginCatalogPorts, type SetupPluginPorts,
+} from '../agent/wave4/setupPluginsCore.js';
+import { createSetupSecretWriter, setupSecretFacts, type SetupSecretPorts } from '../agent/wave4/setupSecretsCore.js';
+import { createSetupSshHostWriter, type SetupSshHostPorts } from '../agent/wave4/setupSshHostsCore.js';
+import { SETUP_HOST_EXECUTION_VERSION } from '../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import { createSetupMarketSkillInstall, type SetupSkillNetwork } from '../agent/wave4/setupSkillInstallCore.js';
-import { hostSetupProfileSettingsGroups, hostSetupSettingsGroups, type SetupOwnerExecution, type SetupProfileServices } from './setup-settings-groups.js';
+import {
+  hostSetupProfileSettingsGroups, hostSetupSettingsGroups, hostSetupV8SettingsGroups, type SetupOwnerExecution, type SetupProfileServices,
+} from './setup-settings-groups.js';
 import { hostSetupSkillNetwork } from './setup-skill-network.js';
 import type { SetupHostExecutor, SetupLink } from '../agent/wave4/setupMigrationCore.js';
 import type { SharedWiringServices } from './wiring/services.js';
@@ -29,20 +38,22 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
   managedRoots(): readonly string[];
   prepare?(): Promise<void> | undefined;
 }, network: SetupSkillNetwork = hostSetupSkillNetwork(s.skillhubMarketFetch)): SetupHostExecutionSources {
+  async function scanSkills(requireComplete = false) {
+    const maker = skills.maker() ?? unsupported();
+    await joinSharedSkillPreparation(skills.prepare && (async () => { await skills.prepare?.(); }), 'setup-migration');
+    const scanned = await runWithManagedSkillsRequestScope(() => scanAllSkills({ projects: [], requireComplete }, maker, skills.managedRoots(),
+      builtInSkillDescriptors(getUserDataDir(), getAppDataDir())), { passiveListing: true });
+    return scanned.skills;
+  }
   return {
     platform: process.platform,
     network,
     settingsGroups: (ports, source, writer) => [...hostSetupSettingsGroups(s, ports, source, writer),
-      ...hostSetupProfileSettingsGroups(s.profileDir, s.hostLog)],
+      ...hostSetupProfileSettingsGroups(s.profileDir, s.hostLog), ...hostSetupV8SettingsGroups(s, s.hostLog, ports, writer)],
     userDataDir: getUserDataDir,
     setSkillEnabled: setCindySkillEnabled,
-    async scanSkills() {
-      const maker = skills.maker() ?? unsupported();
-      await joinSharedSkillPreparation(skills.prepare && (async () => { await skills.prepare?.(); }), 'setup-migration');
-      const scanned = await runWithManagedSkillsRequestScope(() => scanAllSkills({ projects: [] }, maker, skills.managedRoots(),
-        builtInSkillDescriptors(getUserDataDir(), getAppDataDir())), { passiveListing: true });
-      return scanned.skills;
-    },
+    scanSkills,
+    previewSkills: setupLocalSkillState(() => scanSkills(true)),
     identity: () => ({
       userId: s.account.authenticated ? s.accountUser?.id ?? null : null,
       dataOwnerId: s.taskWriteAdmission.readOwnerStamp().dataOwnerId,
@@ -54,10 +65,18 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
   };
 }
 
+export interface SetupHostTransferPorts {
+  plugins: SetupPluginPorts & SetupPluginCatalogPorts & { setupMissing(instanceKey: string): string[] | null };
+  secrets: SetupSecretPorts & { providerIds(): Promise<Iterable<string>>; mcpIds(): Promise<Iterable<string>> };
+  ssh: SetupSshHostPorts;
+}
+
 export interface SetupHostExecutionSources {
+  transfer?(source: Parameters<SetupHostExecutor>[1], admission: () => void): SetupHostTransferPorts | null;
   platform: string;
   userDataDir(): string;
   scanSkills(): Promise<readonly Skill[]>;
+  previewSkills(wanted: readonly SetupPreviewSkill[]): Promise<ReadonlyMap<string, { enabled: boolean }>>;
   network?: SetupSkillNetwork;
   settingsGroups(ports: Parameters<SetupHostExecutor>[0], source: Parameters<SetupHostExecutor>[1], writer: () => void): readonly SetupSettingsGroup[];
   ownerSettingsGroups?(execution: SetupOwnerExecution): readonly SetupSettingsGroup[];
@@ -87,15 +106,30 @@ function transferCall(link: SetupLink, peer: string, admission: () => void) {
 
 export function createSetupHostExecution(sources: SetupHostExecutionSources): SetupHostExecutor {
   const list = async (requireUnique?: string) => setupGlobalSkills(await sources.scanSkills(), requireUnique);
+  const findSkill = setupSkillLookup(list, getSkillInstallLockOwner);
   const setSkillEnabled = setupSkillEnabledSetter({
     acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
     setEnabled: sources.setSkillEnabled,
     changed: sources.changed,
   });
-  return (ports, source) => runSetupHostExecution({
-    ...ports,
+  return (ports, source) => {
+    const transfer = sources.transfer?.(source, ports.admission) ?? null;
+    return runSetupHostExecution({
+    ...ports, findSkill,
+    maxVersion: transfer ? SETUP_HOST_EXECUTION_VERSION : 6,
     service(writer) {
       const { link, peer, owner } = source;
+      const check = () => { ports.admission(); writer(); };
+      const plugins = transfer && createSetupPluginWriter(transfer.plugins, check);
+      const secrets = transfer && createSetupSecretWriter(transfer.secrets, check);
+      const facts = transfer && setupSecretFacts(transfer.secrets, check);
+      const ssh = transfer && createSetupSshHostWriter(transfer.ssh, check);
+      const ids = (read?: () => Promise<Iterable<string>>) => async () => {
+        check();
+        const value = new Set(read ? await read() : []);
+        check();
+        return value;
+      };
       const store = setupMigrationStateStore(ports.root);
       const ownerKey = () => {
         ports.admission();
@@ -103,11 +137,14 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
       };
       return createSetupMigrationService({
         platform: sources.platform, now: Date.now, ownerKey, executionRoot: () => ports.root, executionWriter: writer,
-        listDevices: unsupported, invokeRemote: unsupported, targetGhosts: () => [], catalog: async () => new Map(),
-        marketNames: async () => new Set(), localSkills: setupLocalSkillState(() => list()),
-        mcpIds: async () => new Set(), providerIds: async () => new Set(), builtinTools: async () => new Map(),
-        access: () => ({ remoteControlEnabled: false, keepAwake: false }), builtinKeys: () => new Set(),
-        sshHostIds: async () => new Set(), settingsGroups: [...sources.settingsGroups(ports, source, writer),
+        listDevices: unsupported, invokeRemote: unsupported,
+        targetGhosts: () => transfer ? (check(), setupGhostFacts(transfer.plugins.roster())) : [],
+        catalog: async items => transfer ? setupPluginCatalog(transfer.plugins, items, check) : new Map(),
+        marketNames: plugins ? () => plugins.marketNames() : async () => new Set(), localSkills: setupLocalSkillState(() => sources.scanSkills()),
+        mcpIds: ids(transfer?.secrets.mcpIds), providerIds: ids(transfer?.secrets.providerIds), builtinTools: async () => new Map(),
+        access: () => ({ remoteControlEnabled: false, keepAwake: false }), builtinKeys: facts ? facts.builtinKeys : () => new Set(),
+        ...(facts ? { pluginSecretsComplete: facts.pluginSecretsComplete } : {}),
+        sshHostIds: ssh ? () => ssh.sshHostIds() : async () => new Set(), settingsGroups: [...sources.settingsGroups(ports, source, writer),
           ...sources.ownerSettingsGroups?.({ root: ports.root, owner, admission: ports.admission, writer }) ?? []],
         readState: () => store.readStrict(), writeState: unsupported,
         updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value), {
@@ -129,20 +166,28 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
               getCurrentUserId: () => sources.identity().userId }, params),
           }),
           setSkillEnabled,
-          createProvider: unsupported, createMcpServer: unsupported, hasBuiltinKey: unsupported,
-          storeBuiltinKey: unsupported, pluginInstanceKey: unsupported, storePluginSecrets: unsupported,
-          generateSshKey: unsupported, addSshHost: unsupported,
+          ...(secrets ?? {
+            createProvider: unsupported, createMcpServer: unsupported, hasBuiltinKey: unsupported,
+            storeBuiltinKey: unsupported, pluginInstanceKey: unsupported, storePluginSecrets: unsupported,
+          }),
+          generateSshKey: ssh ? () => ssh.generateSshKey() : unsupported,
+          addSshHost: ssh ? (host, identityFile) => ssh.addSshHost(host, identityFile) : unsupported,
         }),
         apply: {
-          marketNames: unsupported, addMarketSource: unsupported, pluginDetail: unsupported, installPlugin: unsupported,
-          findGhost: () => null, setPluginEnabled: unsupported, setSkillEnabled,
+          ...(plugins ?? {
+            marketNames: unsupported, addMarketSource: unsupported, pluginDetail: unsupported, installPlugin: unsupported,
+            findGhost: () => null, setPluginEnabled: unsupported,
+          }),
+          setSkillEnabled,
           installSkill: sources.network ? createSetupMarketSkillInstall({
             network: sources.network, userDataDir: sources.userDataDir, identity: sources.identity,
             admission: ports.admission, changed: sources.changed,
           }) : unsupported,
-          pluginSetupMissing: unsupported, findSkill: setupSkillLookup(list, getSkillInstallLockOwner),
+          pluginSetupMissing: transfer ? instanceKey => { check(); return transfer.plugins.setupMissing(instanceKey); } : unsupported,
+          findSkill,
         },
       });
     },
-  });
+    });
+  };
 }

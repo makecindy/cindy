@@ -241,11 +241,18 @@ export class HomeDevices {
         const phase = ['running', 'needs-interaction', 'completed', 'error'].includes(s.activityPhase) ? s.activityPhase : undefined;
         const attention = s.activityAttention === true;
         const previous = peer.signals.get(s.sessionId);
+        const rawKind = typeof s.interactionKind === 'string' && s.interactionKind
+          ? s.interactionKind
+          : typeof s.activityInteractionKind === 'string' && s.activityInteractionKind ? s.activityInteractionKind : undefined;
+        const interactionKind = phase === 'needs-interaction'
+          ? rawKind ?? (previous?.activityPhase === 'needs-interaction' ? previous.interactionKind : undefined)
+          : undefined;
         const turnInboxPolicy = phase === 'completed' && (s.turnInboxPolicy === 'silent' || s.turnInboxPolicy === 'notify')
           ? s.turnInboxPolicy
           : phase === 'completed' && previous?.activityPhase === 'completed' ? previous.turnInboxPolicy : undefined;
         if (running || phase === 'running' || phase === 'needs-interaction' || (phase && (attention || turnInboxPolicy))) {
           signals.set(s.sessionId, { ...s, isTurnRunning: running, activityPhase: phase, activityAttention: attention,
+            ...(interactionKind ? { interactionKind } : {}),
             ...(turnInboxPolicy ? { turnInboxPolicy } : {}) });
         }
       }
@@ -343,6 +350,8 @@ export class HomeDevices {
       }, 250);
     } else if (channel === 'local-db:sessions:activity' && id && ['running','needs-interaction','completed','error','idle'].includes(payload.phase)) {
       const phase = payload.phase;
+      const interactionKind = phase === 'needs-interaction' && typeof payload.interactionKind === 'string' && payload.interactionKind
+        ? payload.interactionKind : undefined;
       const turnInboxPolicy = phase === 'completed' && (payload.turnInboxPolicy === 'silent' || payload.turnInboxPolicy === 'notify')
         ? payload.turnInboxPolicy : undefined;
       const keep = phase === 'running' || phase === 'needs-interaction' || (phase !== 'idle' && (payload.attention === true || turnInboxPolicy !== undefined));
@@ -350,6 +359,7 @@ export class HomeDevices {
         activityPhase: phase,
         activityAttention: payload.attention === true,
         isTurnRunning: ['running', 'needs-interaction'].includes(phase),
+        ...(interactionKind ? { interactionKind } : {}),
         ...(turnInboxPolicy ? { turnInboxPolicy } : {}),
       } : null;
       const previous = peer.signals.get(id);
@@ -506,13 +516,20 @@ export class HomeDevices {
       if (current() && label!==entry.label) { entry.label=label; this.publishRow(peer,id); }
     }).catch(()=>{}).finally(()=>{ entry.flight=undefined; if (!current()) entry.checked=0; });
   }
-  isActionableRemoteWorker(peer, row) {
-    if (!row || isExcludedHomeRow(row) || row.status !== 'active') return false;
-    if (row.orcaRole === 'worker' || !row.orcaRemoteLead || row.orcaRemoteLead.releasedAt != null) return false;
+  remoteWorkerVisibility(peer, row) {
+    if (!row || isExcludedHomeRow(row) || row.status !== 'active') return 'hidden';
+    if (row.orcaRole === 'worker' || !row.orcaRemoteLead || row.orcaRemoteLead.releasedAt != null) return 'hidden';
     const signal = peer.signals?.get(row.id);
-    if (signal?.activityPhase === 'needs-interaction') return true;
-    if (signal?.activityPhase === 'error' && signal.activityAttention === true) return true;
-    return (!signal || signal.activityPhase === 'idle') && row.orcaHasPendingQuestion === true;
+    if (signal?.activityPhase === 'error') return signal.activityAttention === true ? 'always' : 'hidden';
+    if (signal?.activityPhase === 'needs-interaction') {
+      if (signal.interactionKind === 'permission' || signal.interactionKind === 'plan_review' || signal.interactionKind === 'input_handoff') {
+        return 'always';
+      }
+      if (signal.interactionKind === 'ask_user_question' || !signal.interactionKind) return 'when-lead-unreachable';
+      return 'hidden';
+    }
+    return (!signal || signal.activityPhase === 'idle') && row.orcaHasPendingQuestion === true
+      ? 'when-lead-unreachable' : 'hidden';
   }
   isRemoteLeadReachable(remoteLead) {
     const leadDeviceId = remoteLead?.leadDeviceId;
@@ -531,7 +548,16 @@ export class HomeDevices {
   isHiddenRow(peer, row) {
     if (!row || isExcludedHomeRow(row)) return true;
     if (isHomeTaskListSession(row)) return false;
-    return !(this.isActionableRemoteWorker(peer, row) && !this.isRemoteLeadReachable(row.orcaRemoteLead));
+    const visibility = this.remoteWorkerVisibility(peer, row);
+    if (visibility === 'always') return false;
+    return !(visibility === 'when-lead-unreachable' && !this.isRemoteLeadReachable(row.orcaRemoteLead));
+  }
+  canOpenRow(host, id) {
+    if (!host || !id) return false;
+    const peer = this.peers.get(host);
+    if (!peer || peer.owner !== this.app.session?.id) return false;
+    const row = peer.rows.get(id);
+    return !!row && !isExcludedHomeRow(row);
   }
   refreshRemoteWorkersForLeadDevice(leadDeviceId, leadSessionId) {
     for (const peer of this.peers.values()) {

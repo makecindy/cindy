@@ -7,6 +7,8 @@ export interface ModelGroupStartBridge {
   refresh?(): Promise<void>;
   prepare: ModelGroupSessionStart['prepare'];
   retrySharedAcp: ModelGroupSessionStart['retrySharedAcp'];
+  retryNext?: ModelGroupSessionStart['retryNext'];
+  isBound?: ModelGroupSessionStart['isBound'];
   discard: ModelGroupSessionStart['discard'];
   attach: ModelGroupSessionStart['attach'];
   dispatched: ModelGroupSessionStart['dispatched'];
