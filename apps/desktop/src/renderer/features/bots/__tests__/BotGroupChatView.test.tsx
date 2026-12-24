@@ -11203,6 +11203,81 @@ describe('sidebar topic reply navigation', () => {
             .map(code => [code, 'thrown', (): ForwardReply => { throw ipcFailure(code); }] as const),
         ];
 
+        it('hides a failed quoted send until a fresh read succeeds after earlier history was refused', async () => {
+          window.electronAPI.maker.chatServer.manage = vi.fn().mockResolvedValue({ ok: true });
+          const group = latest({ readSequence: '1200', serverUnread: { count: 0, mentioned: false } });
+          const read = (): ForwardReply => ({ ok: true, group });
+          live = read;
+          forward = timedOut;
+          await openWithEarlier(group);
+          const original = screen.getByText('Latest 1101').closest<HTMLElement>('[data-bot-group-message-id]')!;
+          fireEvent.click(within(original).getByRole('button', { name: 'bots.groupChat.server.quoteReply' }));
+          const send = Promise.withResolvers<{ ok: false; errorCode: string }>();
+          mocks.sendBotGroupMessage.mockReturnValueOnce(send.promise);
+          const input = screen.getByRole('textbox');
+          fireEvent.change(input, { target: { value: 'Failed reply' } });
+          fireEvent.keyDown(input, { key: 'Enter' });
+          await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce());
+          fireEvent.change(input, { target: { value: 'Next draft' } });
+          await act(async () => send.resolve({ ok: false, errorCode: 'SERVICE_ERROR' }));
+          const expectFailedReply = () => {
+            const row = within(screen.getByTestId('bot-group-outbox'));
+            expect(row.getByText('Failed reply')).toBeTruthy();
+            expect(row.getByTestId('bot-group-quote').textContent).toContain('Latest 1101');
+            expect(row.getByRole('button', { name: 'bots.groupChat.outbox.edit' })).toBeTruthy();
+            expect(row.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
+          };
+          const expectRefused = () => {
+            expect(screen.queryByTestId('bot-group-outbox')).toBeNull();
+            expectHidden();
+            expect(screen.queryByText('Failed reply')).toBeNull();
+            expect(screen.queryByTestId('bot-group-quote')).toBeNull();
+            expect(screen.queryByRole('button', { name: 'bots.groupChat.outbox.edit' })).toBeNull();
+            expect(screen.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
+          };
+          earlier = timedOut;
+          await loadEarlier();
+          expectFailedReply();
+          const stale = Promise.withResolvers<ForwardReply>();
+          live = vi.fn(() => stale.promise);
+          await push();
+          expect(live).toHaveBeenCalledOnce();
+          earlier = () => failure('FORBIDDEN');
+          await loadEarlier();
+          expectRefused();
+          live = vi.fn(timedOut);
+          await act(async () => stale.resolve(read()));
+          await flush();
+          expectRefused();
+          await retry();
+          expect(live).toHaveBeenCalledOnce();
+          expectRefused();
+          live = read;
+          await retry();
+          expect(screen.getByText('Latest 1200')).toBeTruthy();
+          expectFailedReply();
+          expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce();
+        });
+
+        it.each(['group', 'unread', 'direct'] as const)('respects the %s timeline while a send is in flight and history is refused', async kind => {
+          if (kind === 'direct') mocks.locationSearch = '?conversationKind=direct';
+          const input = { groupId: 'g1', clientId: 'pending', text: 'Sending reply', mentions: { all: false, botIds: [] },
+            ...(kind === 'direct' ? { conversationKind: 'direct' as const } : {}) };
+          mocks.sendBotGroupMessage.mockReturnValueOnce(new Promise(() => {}));
+          await enqueueBotGroupSend({ input, signature: botGroupSendSignature(input, '[]'), draft: input.text,
+            tracked: [], files: [], attachmentScope: botGroupAttachmentScope('g1') });
+          const group = kind === 'unread' ? latest() : latest({ readSequence: '1200', serverUnread: { count: 0, mentioned: false } });
+          live = () => ({ ok: true, group });
+          forward = () => forwardPage();
+          earlier = () => failure('FORBIDDEN');
+          await openWithEarlier(group);
+          expect(screen.getByText(kind === 'unread' ? 'First unread 201' : 'Latest 1200')).toBeTruthy();
+          expect(screen.queryAllByTestId('bot-group-outbox')).toHaveLength(kind === 'unread' ? 0 : 1);
+          await loadEarlier();
+          expect(screen.queryAllByTestId('bot-group-outbox')).toHaveLength(kind === 'direct' ? 1 : 0);
+          expect(getBotGroupOutbox('g1')[0]?.status).toBe('sending');
+        });
+
         it.each(refusals)('drops the fallback after %s is %s and keeps it hidden across timeouts and reopening', async (_code, _shape, refused) => {
           const view = await showFallback();
           live = timedOut;

@@ -1233,7 +1233,7 @@ describeMigrationReplay('migration replay', () => {
         CREATE TABLE daily_model_usage (input_tokens INTEGER, cost_amount REAL${alreadyPresent ? ', acp_missing_price INTEGER' : ''});
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
-      const replay = replaySparseFixture(db, 164, 184);
+      const replay = replaySparseFixture(db, 164);
       expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
@@ -1347,7 +1347,7 @@ describeMigrationReplay('migration replay', () => {
       insertSession.run('deleted-slack', 'desktop', 'deleted');
       insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
-      const replay = replaySparseFixture(db, 171, 184);
+      const replay = replaySparseFixture(db, 171);
       expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184]);
       expect(columnNames(db, 'sessions')).toContain('im_channel');
 
@@ -1395,7 +1395,7 @@ describeMigrationReplay('migration replay', () => {
         } else {
           db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
         }
-        const replay = replaySparseFixture(db, 174, 184);
+        const replay = replaySparseFixture(db, 174);
         expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177, 178, 179, 180, 181, 182, 183, 184]);
         expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
           Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))

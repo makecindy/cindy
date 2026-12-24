@@ -90,15 +90,27 @@ export interface LocalPeerMedia {
 const localUris = new WeakMap<object, { uri: string; expiresAt: string }>();
 const owned = new Map<
   string,
-  { size: number; dispose(): void; timer: ReturnType<typeof setTimeout> }
+  { size: number; dispose(): void; timer: ReturnType<typeof setTimeout>; readers: number }
 >();
 let ownedBytes = 0;
 export const peerMediaUri = (value: object) => localUris.get(value)?.uri;
 export const peerMediaExpiry = (value: object) =>
   localUris.get(value)?.expiresAt;
-export function releasePeerMedia(uri: string) {
+export function protectPeerMedia(uri: string): () => void {
   const entry = owned.get(uri);
-  if (!entry) return;
+  if (!entry) return () => undefined;
+  entry.readers += 1;
+  let reading = true;
+  return () => {
+    if (!reading) return;
+    reading = false;
+    entry.readers -= 1;
+    if (owned.get(uri) === entry) releasePeerMedia(uri);
+  };
+}
+export function releasePeerMedia(uri: string, force = false) {
+  const entry = owned.get(uri);
+  if (!entry || (entry.readers > 0 && !force)) return;
   owned.delete(uri);
   ownedBytes -= entry.size;
   clearTimeout(entry.timer);
@@ -108,7 +120,7 @@ export function releasePeerMedia(uri: string) {
   }
 }
 export function clearPeerMedia() {
-  for (const uri of owned.keys()) releasePeerMedia(uri);
+  for (const uri of owned.keys()) releasePeerMedia(uri, true);
 }
 export function recordPeerMedia(
   value: LocalPeerMedia,
@@ -117,7 +129,7 @@ export function recordPeerMedia(
 ) {
   if (!canStagePeerMedia(value.size)) return false;
   const timer = setTimeout(() => releasePeerMedia(uri), 5 * 60_000);
-  owned.set(uri, { size: value.size, dispose, timer });
+  owned.set(uri, { size: value.size, dispose, timer, readers: 0 });
   ownedBytes += value.size;
   localUris.set(value, {
     uri,

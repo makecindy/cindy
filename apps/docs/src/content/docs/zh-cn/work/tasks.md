@@ -64,6 +64,7 @@ sources:
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
+  - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
@@ -180,6 +181,12 @@ verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
 - 如果自建中转设置阻止了附件传输，请检查中转配置，确认使用的连接支持附件后再试。Cindy 不会自动改走其他线路。
 - 如果无法确认是否送达，请等目标电脑上线，先在那台电脑上查看任务，再回到原电脑点 **重试**。Cindy 会先核对接收记录。确认之前，原任务可能暂时锁定。
 - 取消移动后，可以继续在原电脑使用任务。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
+
+## 用键盘听写消息
+
+在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
+
+桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
 
 ## 置顶伙伴
 

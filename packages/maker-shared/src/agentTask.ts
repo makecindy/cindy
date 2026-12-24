@@ -374,7 +374,7 @@ export function normalizeAgentTaskUpdate(
     status,
     ...(typeof raw.title === 'string' && raw.title ? { title: raw.title } : {}),
     ...(typeof raw.description === 'string' && raw.description ? { description: raw.description } : {}),
-    ...(typeof raw.summary === 'string' && raw.summary ? { summary: raw.summary } : {}),
+    ...(typeof raw.summary === 'string' && (raw.summary || provider === 'acp') ? { summary: raw.summary } : {}),
     ...(typeof raw.outputFile === 'string' && raw.outputFile ? { outputFile: raw.outputFile } : {}),
     ...(usage && Object.keys(usage).length > 0 ? { usage } : {}),
     ...(typeof raw.lastToolName === 'string' && raw.lastToolName ? { lastToolName: raw.lastToolName } : {}),

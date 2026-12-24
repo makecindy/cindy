@@ -5,6 +5,7 @@ import type { AgentRuntimeConfig } from '../../../interfaces/runtime-config.js';
 import {
   EXPLORE_INHERIT_CAP_DISABLE_ENV,
   SENSITIVE_ANTHROPIC_ENV_KEYS,
+  applyClaudeContextWindow,
   applyClaudeEntrypoint,
   applyExploreInheritCapEnv,
   applySubagentModelEnv,
@@ -1053,5 +1054,38 @@ describe('applySubagentModelEnv', () => {
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBe('xai/grok-4.5');
     applySubagentModelEnv(env, null);
     expect('CLAUDE_CODE_SUBAGENT_MODEL' in env).toBe(false);
+  });
+});
+
+describe('applyClaudeContextWindow', () => {
+  it('omits CLAUDE_AUTOCOMPACT_PCT_OVERRIDE for engine-native default on windows >= 100K', () => {
+    const env: Record<string, string> = { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80' };
+    applyClaudeContextWindow(env, 400_000, undefined);
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('400000');
+    expect(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBeUndefined();
+
+    const env1m: Record<string, string> = { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '90' };
+    applyClaudeContextWindow(env1m, 1_000_000, undefined);
+    expect(env1m.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('1000000');
+    expect(env1m.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBeUndefined();
+  });
+
+  it('scales CLAUDE_AUTOCOMPACT_PCT_OVERRIDE below Claude 100K floor even in engine-native mode', () => {
+    const env: Record<string, string> = {};
+    applyClaudeContextWindow(env, 50_000, undefined);
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('50000');
+    expect(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('50');
+  });
+
+  it('applies explicit custom percentage on >= 100K windows and scales it below 100K', () => {
+    const env400k: Record<string, string> = {};
+    applyClaudeContextWindow(env400k, 400_000, 80);
+    expect(env400k.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('400000');
+    expect(env400k.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('80');
+
+    const env50k: Record<string, string> = {};
+    applyClaudeContextWindow(env50k, 50_000, 80);
+    expect(env50k.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('50000');
+    expect(env50k.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('40');
   });
 });
