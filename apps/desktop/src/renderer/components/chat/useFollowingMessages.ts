@@ -20,6 +20,12 @@ export type JumpAlignment =
 
 type PendingAlignment = JumpAlignment & { rounds: number; growths: number; writes: number };
 
+interface Flight {
+  section: object;
+  generation: number;
+  run: Promise<FollowingMessagesResult>;
+}
+
 export interface FollowingMessagesOptions {
   section: object | null;
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -43,7 +49,7 @@ export function useFollowingMessages(options: FollowingMessagesOptions) {
   stoppedRef.current = stopped;
   const alignmentRef = useRef<PendingAlignment | null>(null);
   const generationRef = useRef(0);
-  const inFlightRef = useRef<Promise<FollowingMessagesResult> | null>(null);
+  const inFlightRef = useRef<Flight | null>(null);
   const frameRef = useRef(0);
   const stepRef = useRef<() => void>(() => {});
 
@@ -62,8 +68,15 @@ export function useFollowingMessages(options: FollowingMessagesOptions) {
     setStopped(stoppedRef.current);
   }, []);
 
+  const currentFlight = useCallback(() => {
+    const flight = inFlightRef.current;
+    return flight && flight.section === latest.current.section && flight.generation === generationRef.current
+      ? flight : null;
+  }, []);
+
   const loadFollowing = useCallback((): Promise<FollowingMessagesResult> => {
-    if (inFlightRef.current) return inFlightRef.current;
+    const pending = currentFlight();
+    if (pending) return pending.run;
     const { section, load, holdWindow } = latest.current;
     if (!section || !load) return Promise.resolve('stale');
     const generation = generationRef.current;
@@ -73,6 +86,7 @@ export function useFollowingMessages(options: FollowingMessagesOptions) {
       isCurrent: () => generation === generationRef.current,
       beforeExit: () => latest.current.beforeExit(),
     }).catch((): FollowingMessagesResult => 'failed').then((result) => {
+      if (inFlightRef.current?.run !== run) return result;
       inFlightRef.current = null;
       setLoading(false);
       if (result === 'failed') stop(section, 'failed');
@@ -82,17 +96,18 @@ export function useFollowingMessages(options: FollowingMessagesOptions) {
       }
       return result;
     });
-    inFlightRef.current = run;
+    inFlightRef.current = { section, generation, run };
     return run;
-  }, [stop]);
+  }, [currentFlight, stop]);
 
   stepRef.current = () => {
     const alignment = alignmentRef.current;
     const { section, scrollRef, windowCoversEnd, findTarget, syncViewport, growWindow, writeScrollTop } = latest.current;
     const root = scrollRef.current;
     if (!alignment || !root) return;
-    if (inFlightRef.current) {
-      void inFlightRef.current.then(schedule);
+    const flight = currentFlight();
+    if (flight) {
+      void flight.run.then(schedule);
       return;
     }
     syncViewport();
@@ -158,15 +173,16 @@ export function useFollowingMessages(options: FollowingMessagesOptions) {
   const loadOnScrollDown = useCallback(() => {
     const { section, scrollRef, windowCoversEnd } = latest.current;
     const root = scrollRef.current;
-    if (!section || !root || !windowCoversEnd || alignmentRef.current || inFlightRef.current) return;
+    if (!section || !root || !windowCoversEnd || alignmentRef.current || currentFlight()) return;
     if (stoppedRef.current?.section === section && stoppedRef.current.reason === 'failed') return;
     if (root.scrollHeight - root.scrollTop - root.clientHeight >= historyPrefetchThreshold(root.clientHeight)) return;
     void loadFollowing();
-  }, [loadFollowing]);
+  }, [currentFlight, loadFollowing]);
 
   return {
     needsManualLoad: Boolean(options.section) && stopped?.section === options.section,
-    loading,
+    loading: loading && inFlightRef.current?.section === options.section
+      && inFlightRef.current?.generation === generationRef.current,
     loadFollowing,
     loadOnScrollDown,
     alignJump,

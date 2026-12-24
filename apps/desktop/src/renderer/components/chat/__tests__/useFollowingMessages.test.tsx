@@ -68,7 +68,7 @@ function stream({ targetAt = 900, height = 1000, rowHeight = 200, section = {} a
       hook.rerender(props());
     }
   };
-  return { hook, root, content, load, settle, append };
+  return { hook, root, content, load, settle, append, props };
 }
 
 const top = { clientId: 'target', place: 'top', offset: 12 } as const;
@@ -145,6 +145,21 @@ it('loads once per approach to the bottom and marks a superseded load as stale',
   await act(async () => release('stale'));
   expect(hook.result.current.needsManualLoad).toBe(false);
 });
+
+it.each(['another section', 'a newer jump'] as const)(
+  'is not blocked by a request that never returns after moving to %s', async change => {
+    const { hook, root, load, props } = stream({ height: 3000, targetAt: 100 });
+    load.mockImplementationOnce(() => new Promise(() => {}));
+    root.scrollTop = 10_000;
+    act(() => hook.result.current.loadOnScrollDown());
+    act(() => hook.result.current.loadOnScrollDown());
+    expect(load).toHaveBeenCalledTimes(1);
+    if (change === 'another section') hook.rerender({ ...props(), section: {} });
+    else act(() => hook.result.current.cancelJump());
+    await act(async () => { hook.result.current.loadOnScrollDown(); });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.loading).toBe(false);
+  });
 
 it('does nothing outside a reading section beyond settling on the latest message', async () => {
   const { hook, root, load, settle } = stream({ section: null });
