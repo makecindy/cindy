@@ -3905,7 +3905,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const rawArgs = Array.isArray(raw) ? raw : [];
       const args = method === 'send' ? rawArgs : takeGroupNewRound(run, callId, method, rawArgs);
       const target = (handle as unknown as Record<string, unknown>)[method];
-      if (typeof target !== 'function') fail('REMOTE_AGENT_UNSUPPORTED', `${method} is not supported by this agent`);
+      if (typeof target !== 'function') {
+        fail(method === 'compactSession' ? 'UNSUPPORTED_CAPABILITY' : 'REMOTE_AGENT_UNSUPPORTED',
+          `${method} is not supported by this agent`);
+      }
       let callArgs: unknown[] = args;
       if (run.trust === 'guest') {
         if (method === 'setVendorOptions') callArgs = [sanitizeGuestVendorOptions(args[0])];
@@ -4085,6 +4088,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             applied = snapshotAppliedSelection(handle);
           }
           value = await confirmRuntimeSelection(run, handle, applied, model, nextProviderId, runtimeAxes, runtimeDeviceId);
+        } else if (method === 'compactSession' && run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+          const assertCurrent = () => {
+            if (run.closing || run.handle !== handle || !deps.isOwnerCurrent(run.owner)) {
+              fail('REMOTE_AGENT_EXPIRED', 'task has ended');
+            }
+            if (!deps.isControllerAuthorized(run.controller) || !delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
+          };
+          const beforeDispatch = Object.assign(async () => assertCurrent(), { assertCurrent });
+          assertCurrent();
+          value = await handle.compactSession!(callArgs[0] as string | undefined, beforeDispatch);
         } else if (method === 'requiresModelSwitchRebuild' && windowRequiresRebuild) {
           value = true;
         } else {
@@ -4124,7 +4137,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (runtimeSelectionMutated) run.runtimeSelectionPending = false;
     } catch (error) {
       const info = remoteAgentErrorInfo(error);
-      if (error instanceof TurnDispatchRejectedError) info.code = error.code;
+      if (error instanceof TurnDispatchRejectedError) {
+        info.code = error.code;
+        if ((method === 'send' || method === 'steer') && error.diagnostic === 'acp-image-prompt-too-large') {
+          info.dispatchDiagnostic = error.diagnostic;
+        }
+      }
       if (method === 'send' && run.lastSendCallId === callId) {
         const pluginSendFailure = run.pluginAccountSwitch ? pluginAccountSendFailureOf(error, info) : null;
         const sendFailure = isAccountSendFailure(info) ? info : pluginSendFailure;

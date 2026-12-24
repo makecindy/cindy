@@ -133,11 +133,11 @@ export function createBotModelRouteReconciler(deps: {
   ): Promise<RuntimeRoute | null> => {
     const groupId = chain[0]?.modelGroup;
     if (!route || !groupId || !deps.pickModelGroup) return route;
-    const savedEffort = isExpandedModelGroupId(groupId) && route.effort === state.current.effort ? route.effort : null;
+    const sessionEffort = isExpandedModelGroupId(groupId) ? state.current.effort : null;
     const pick = await deps.pickModelGroup(groupId, route, {
       dryRun: !picked,
       ...(state.localOnly ? { localOnly: true } : {}),
-      ...(savedEffort ? { context: { effort: savedEffort } } : {}),
+      ...(sessionEffort ? { context: { effort: sessionEffort } } : {}),
     });
     if (!pick) return route;
     picked?.(pick);

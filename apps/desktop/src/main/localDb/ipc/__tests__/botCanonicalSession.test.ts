@@ -3080,6 +3080,33 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
+  it.each([
+    { name: 'the chosen effort is used', supported: true, first: 'max', changed: 'low', second: 'low' },
+    { name: 'the source does not offer the chosen effort', supported: false, first: 'high', changed: 'low', second: 'high' },
+  ])('keeps one group lane across messages when $name on a source route', async ({ supported, first, changed, second }) => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    modelSettings.setBotModelGroupPreview(async (_groupId, pick) => (
+      { harness: 'codex', model: 'gpt', providerId: 'openai', effort: supported ? pick?.savedEffort ?? '' : '', fastMode: false }));
+    const effort = (id: string) => (h.sqlite!.prepare('SELECT effort FROM sessions WHERE id = ?').get(id) as { effort: string | null }).effort;
+    const ensure = (chosen: string) => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 },
+      modelRoute: { agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: chosen, modelGroup: 'src:openai' },
+    });
+    try {
+      const lane = await ensure('max');
+      if (!lane.ok) throw new Error(lane.message);
+      expect(effort(lane.sessionId)).toBe(first);
+      expect(await ensure('max')).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      expect(await ensure('max')).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      const next = await ensure(changed);
+      if (!next.ok) throw new Error(next.message);
+      expect(next.created).toBe(supported);
+      expect(effort(next.sessionId)).toBe(second);
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
   it('refuses a read-only guest lane on an engine that cannot open the project read-only, before creating a session', async () => {
     h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
