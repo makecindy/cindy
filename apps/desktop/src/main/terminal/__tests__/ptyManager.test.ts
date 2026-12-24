@@ -376,7 +376,7 @@ describe('HostTerminalService caller ownership', () => {
     expect(() => host.restart(a, jobs[1].id)).toThrow(/still running/);
     expect(() => host.restart(a, 'missing')).toThrow('TERMINAL_NOT_FOUND');
     allSpawns[1].__triggerExit({ exitCode: 0 });
-    expect(host.restart(a, jobs[0].id)).toMatchObject({ id: jobs[0].id, status: 'running' });
+    expect(await host.restart(a, jobs[0].id)).toMatchObject({ id: jobs[0].id, status: 'running' });
     host.disposeScoped();
   });
   it('counts pending starts before restarting an exited job', async () => {
@@ -1253,6 +1253,229 @@ describe('terminal resources after shell exit', () => {
     expect(emitExit).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps Windows ConPTY lifecycle hooks active for node-pty agents without the removed _useConpty flag', async () => {
+    vi.useFakeTimers();
+    try {
+      const dispose = vi.fn();
+      const terminate = vi.fn(() => Promise.resolve(0));
+      const inDestroy = vi.fn();
+      const outDestroy = vi.fn();
+      const deferredRun = vi.fn();
+      const agent = {
+        _useConptyDll: true,
+        _innerPid: 4321,
+        _connectionTimeout: setTimeout(() => {}, 60_000),
+        exitCode: undefined as number | undefined,
+        _$onProcessExit(code: number) {
+          this.exitCode = code;
+        },
+        inSocket: { destroy: inDestroy },
+        outSocket: {
+          destroy: outDestroy,
+          listenerCount: () => 0,
+          on: vi.fn(),
+          once: vi.fn(),
+        },
+        _conoutSocketWorker: {
+          dispose,
+          _worker: { terminate, once: vi.fn() },
+        },
+      };
+      const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+        _isReady: false,
+        _deferreds: [{ run: deferredRun }],
+        _agent: agent,
+        emit(event: string, exitCode?: number) {
+          if (event === 'exit') pty.__triggerExit({ exitCode: exitCode ?? 1 });
+          return true;
+        },
+      });
+      const emitExit = vi.fn();
+      const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit } });
+      const owner = makeFakeWebContents();
+      manager.create({ id: 'conpty-1.2', owner, cwd: tmpdir() });
+
+      manager.stop('conpty-1.2');
+      expect(pty._isReady).toBe(true);
+      expect(pty._deferreds).toHaveLength(0);
+      expect(deferredRun).not.toHaveBeenCalled();
+      expect(pty.kill).toHaveBeenCalledExactlyOnceWith();
+      expect(emitExit).not.toHaveBeenCalled();
+
+      agent._$onProcessExit(1);
+      expect(emitExit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(250);
+
+      expect(inDestroy).toHaveBeenCalledTimes(1);
+      expect(outDestroy).toHaveBeenCalledTimes(1);
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(terminate).toHaveBeenCalledTimes(1);
+      expect(emitExit).toHaveBeenCalledTimes(1);
+      expect(agent._connectionTimeout).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+
+      manager.dispose('conpty-1.2');
+      expect(emitExit).toHaveBeenCalledTimes(1);
+      expect(inDestroy).toHaveBeenCalledTimes(1);
+      expect(outDestroy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['stop', 1],
+    ['dispose', 0],
+  ] as const)('defers Windows ConPTY kill until the deferred connection starts the process (%s)', async (action, expectedSinkExits) => {
+    vi.useFakeTimers();
+    try {
+      const dispose = vi.fn();
+      const terminate = vi.fn(() => Promise.resolve(0));
+      const inDestroy = vi.fn();
+      const deferredRun = vi.fn();
+      let readyDatapipeHandler: (() => void) | undefined;
+      const outDestroy = vi.fn(() => {
+        pty.__triggerExit({ exitCode: agent.exitCode ?? 0 });
+      });
+      const agent = {
+        _useConptyDll: true,
+        _innerPid: 0,
+        _connectionTimeout: setTimeout(() => {}, 60_000),
+        exitCode: undefined as number | undefined,
+        _$onProcessExit(code: number) {
+          this.exitCode = code;
+        },
+        inSocket: { destroy: inDestroy },
+        outSocket: {
+          destroy: outDestroy,
+          listenerCount: () => 0,
+          on: vi.fn(),
+          once: vi.fn((event: string, listener: () => void) => {
+            if (event === 'ready_datapipe') readyDatapipeHandler = listener;
+          }),
+        },
+        _conoutSocketWorker: {
+          dispose,
+          _worker: { terminate, once: vi.fn() },
+        },
+      };
+      const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+        _isReady: false,
+        _deferreds: [{ run: deferredRun }],
+        _agent: agent,
+        emit(event: string, exitCode?: number) {
+          if (event === 'exit') pty.__triggerExit({ exitCode: exitCode ?? 0 });
+          return true;
+        },
+      });
+      const emitExit = vi.fn();
+      const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit } });
+      const owner = makeFakeWebContents();
+      manager.create({ id: 'deferred-connect', owner, cwd: tmpdir() });
+
+      if (action === 'stop') manager.stop('deferred-connect');
+      else manager.dispose('deferred-connect');
+      expect(pty._isReady).toBe(true);
+      expect(pty._deferreds).toHaveLength(0);
+      expect(deferredRun).not.toHaveBeenCalled();
+      expect(pty.kill).not.toHaveBeenCalled();
+      expect(emitExit).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(pty.kill).not.toHaveBeenCalled();
+      expect(emitExit).not.toHaveBeenCalled();
+      expect(inDestroy).not.toHaveBeenCalled();
+      expect(outDestroy).not.toHaveBeenCalled();
+
+      agent._innerPid = 4321;
+      readyDatapipeHandler?.();
+      expect(pty.kill).toHaveBeenCalledExactlyOnceWith();
+      expect(emitExit).not.toHaveBeenCalled();
+
+      agent._$onProcessExit(1);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(inDestroy).toHaveBeenCalledTimes(1);
+      expect(outDestroy).toHaveBeenCalledTimes(1);
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(terminate).toHaveBeenCalledTimes(1);
+      expect(emitExit).toHaveBeenCalledTimes(expectedSinkExits);
+      expect(agent._connectionTimeout).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+
+      manager.dispose('deferred-connect');
+      expect(emitExit).toHaveBeenCalledTimes(expectedSinkExits);
+      expect(pty.kill).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to releasing a deferred-connect ConPTY when the connection never becomes ready', async () => {
+    vi.useFakeTimers();
+    try {
+      const dispose = vi.fn();
+      const terminate = vi.fn(() => Promise.resolve(0));
+      const inDestroy = vi.fn();
+      const outDestroy = vi.fn();
+      const deferredRun = vi.fn();
+      const agent = {
+        _useConptyDll: true,
+        _innerPid: 0,
+        _connectionTimeout: setTimeout(() => {}, 60_000),
+        exitCode: undefined as number | undefined,
+        _$onProcessExit(code: number) {
+          this.exitCode = code;
+        },
+        inSocket: { destroy: inDestroy },
+        outSocket: {
+          destroy: outDestroy,
+          listenerCount: () => 0,
+          on: vi.fn(),
+          once: vi.fn(),
+        },
+        _conoutSocketWorker: {
+          dispose,
+          _worker: { terminate, once: vi.fn() },
+        },
+      };
+      const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+        _isReady: false,
+        _deferreds: [{ run: deferredRun }],
+        _agent: agent,
+        emit(event: string, exitCode?: number) {
+          if (event === 'exit') pty.__triggerExit({ exitCode: exitCode ?? 0 });
+          return true;
+        },
+      });
+      const emitExit = vi.fn();
+      const manager = new PtyManager({ platform: 'win32', spawn: () => pty, sink: { emitData: vi.fn(), emitExit } });
+      const owner = makeFakeWebContents();
+      manager.create({ id: 'stalled-connect', owner, cwd: tmpdir() });
+
+      manager.stop('stalled-connect');
+      expect(pty.kill).not.toHaveBeenCalled();
+      expect(emitExit).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(pty.kill).not.toHaveBeenCalled();
+      expect(emitExit).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pty.kill).toHaveBeenCalledExactlyOnceWith();
+      expect(inDestroy).toHaveBeenCalledTimes(1);
+      expect(outDestroy).toHaveBeenCalledTimes(1);
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(terminate).toHaveBeenCalledTimes(1);
+      expect(emitExit).toHaveBeenCalledTimes(1);
+      expect(agent._connectionTimeout).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('falls back to releasing resources and emitting exit when ready_datapipe never arrives after process exit', async () => {
     vi.useFakeTimers();
     try {
@@ -1382,6 +1605,13 @@ describe('terminal resources after shell exit', () => {
       encoding: 'utf8', timeout: 20_000, windowsHide: true,
     });
   }, 22_000);
+
+  it.skipIf(process.platform !== 'win32')('keeps the host alive with single exits and a usable retained terminal under concurrent create and stop stress', async () => {
+    const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
+    await execFileAsync(process.execPath, ['--import', 'tsx', fixture, '--concurrent-stress'], {
+      encoding: 'utf8', timeout: 60_000, windowsHide: true,
+    });
+  }, 65_000);
 });
 
 describe('PtyManager.disposeOwner (webContents destroyed)', () => {
