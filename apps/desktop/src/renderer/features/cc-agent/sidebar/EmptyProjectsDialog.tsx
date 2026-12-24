@@ -21,7 +21,6 @@ function localProject(project: ProjectNode) {
       session.deviceLinkDeviceId == null && session.remoteHostId == null);
 }
 
-// Both previews query the whole project, including pinned and running tasks.
 async function hasMembers(project: ProjectNode, action: 'archiveOnRemoval' | 'unarchive') {
   const result = await window.electronAPI.localDb.sessions.projectArchive({
     operation: 'preview', action, directory: project.workingDir, remoteHostId: null,
@@ -111,7 +110,7 @@ export function EmptyProjectsDialog({ projects, finish, onClose }: {
     <Dialog.Root open onOpenChange={open => { if (!open && !saving) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
-        <Dialog.Content className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[90vh] w-[calc(100%_-_32px)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-3 p-4">
+        <Dialog.Content onInteractOutside={(event) => event.preventDefault()} className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[90vh] w-[calc(100%_-_32px)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-3 p-4">
           <Dialog.Title className="text-20 font-medium">{label('emptyProjects')}</Dialog.Title>
           <Dialog.Description className="text-sm text-[var(--text-secondary)]">
             {label('emptyEffects')}

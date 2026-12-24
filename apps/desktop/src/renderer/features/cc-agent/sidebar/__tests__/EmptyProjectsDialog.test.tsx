@@ -47,7 +47,7 @@ const select = (index: number) => fireEvent.click(screen.getAllByRole('checkbox'
 
 it('distinguishes archived tasks and confirms only selected local projects', async () => {
   expect(screen.getAllByRole('checkbox')).toHaveLength(3);
-  expect(screen.getByText('Archived tasks only')).toBeTruthy();
+  expect(screen.getByText('Archived sessions only')).toBeTruthy();
   select(0);
   select(2);
   click('Review selection');

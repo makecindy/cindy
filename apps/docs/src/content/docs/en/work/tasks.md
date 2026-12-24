@@ -200,6 +200,6 @@ Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddi
 
 ## Remove empty local projects
 
-Open any local project’s settings in the sidebar and choose **Remove empty local projects**. Each entry shows **No tasks** or **Archived tasks only**. Active tasks hidden by filters still count.
+Open any local project’s settings in the sidebar and choose **Remove empty local projects**. Each entry shows **No sessions** or **Archived sessions only**. Active sessions hidden by filters still count.
 
-Select projects and choose **Review selection**. Check the folder paths and choose **Remove project**. This clears each selected project’s alias, icon, pin and recent folder entry. Tasks and files are kept. If any projects remain listed after removal, check them for new active tasks and review their settings before trying again.
+Select projects and choose **Review selection**. Check the folder paths and choose **Remove project**. This clears each selected project’s alias, icon, pin and recent folder entry. Sessions and files are kept. If any projects remain listed after removal, check them for new active sessions and review their settings before trying again.

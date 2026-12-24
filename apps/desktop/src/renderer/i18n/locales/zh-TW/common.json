@@ -21805,7 +21805,7 @@
         "hideProjectFailed": "無法隱藏專案。",
         "emptyProjects": "批次移除本機空白專案",
         "noProjectTasks": "無任務",
-        "onlyArchived": "只有已封存任務",
+        "onlyArchived": "只有已歸檔任務",
         "reviewEmpty": "核對所選專案",
         "checkingProjects": "正在檢查任務…",
         "noneEmpty": "找不到可移除的本機空白專案。",
