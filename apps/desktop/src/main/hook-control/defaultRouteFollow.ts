@@ -7,6 +7,7 @@ import { buildImDefaultRouteRecord, parseImDefaultRouteRecord } from '../im/shar
 import type { SessionRouteRow } from '../im/shared/channelDefaultRouteSync.js';
 
 const HOOK_FINGERPRINT_PREFIX = '["hook",';
+export const HOOK_REFOLLOW_FINGERPRINT = JSON.stringify(['hook', 'refollow']);
 
 function isHookFingerprint(fp: string): boolean {
   if (fp.startsWith(HOOK_FINGERPRINT_PREFIX)) return true;
