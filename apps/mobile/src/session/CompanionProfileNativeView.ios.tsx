@@ -70,11 +70,13 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
     {target.action.fields?.map(field => <Field key={field.id} field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online || !!target.action?.disabled} />)}
     {headerSavePanel !== target ? <Section>{action(tr('save'), () => p.onSubmit(target), !p.online || !p.dirty || p.conflict || !!target.action.disabled)}</Section> : null}
   </> : note(target?.text || tr('hostUpgrade'));
-  const automationsView = p.page === 'editor' && p.panel?.id === 'automations' && p.automations?.rows?.length ? <Section footer={p.panel.text ? <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>{p.panel.text}</Text> : undefined}>{p.automations.rows.map(row => <Toggle key={row.id} isOn={row.on}
+  const automationsView = p.page === 'editor' && p.panel?.id === 'automations' && p.automations?.rows?.length ? <>
+    {p.automations.error ? note(tr('readFailed'), true) : null}
+    <Section footer={p.panel.text ? <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>{p.panel.text}</Text> : undefined}>{p.automations.rows.map(row => <Toggle key={row.id} isOn={row.on}
       onIsOnChange={on => p.automations!.toggle(row.id, on)} testID={`companionProfile.automation.${row.id}`}
       modifiers={[tint(colors.inputCaret), disabled(!p.online || !!p.automations!.pending), accessibilityLabel(label(row.title))]}>
       <VStack alignment="leading" spacing={2}><Text modifiers={[lineLimit(2)]}>{label(row.title)}</Text>{row.subtitle ? <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary), lineLimit(2)]}>{label(row.subtitle)}</Text> : null}</VStack>
-    </Toggle>)}</Section> : null;
+    </Toggle>)}</Section></> : null;
   const home = <>
     <Section><HStack spacing={12} modifiers={[frame({ maxWidth: Infinity })]}>
       <RNHostView matchContents><View style={{ width: AVATAR_SIZE, height: AVATAR_SIZE }}><RemoteCompanionAvatar avatar={p.data?.resource.display.avatar ?? p.resource?.display.avatar} name={p.name} deviceId={p.deviceId} online={p.online} size={AVATAR_SIZE} /></View></RNHostView>

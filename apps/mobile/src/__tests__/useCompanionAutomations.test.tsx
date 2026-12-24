@@ -77,3 +77,110 @@ describe('companion automation confirm labels', () => {
     expect(buttons[0]!.text).not.toBe('Cancel');
   });
 });
+
+describe('companion automation toggle failure', () => {
+  beforeEach(vi.clearAllMocks);
+  afterEach(cleanup);
+
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  const offProfile = (): CompanionProfileData => { const base = profile(); return { ...base, panels: [{ ...base.panels[0]!, values: { x: false } }] }; };
+  const mountWith = async (props: Input) => {
+    const view = renderHook((next: Input) => useCompanionAutomations(next), { initialProps: props });
+    await settle();
+    return view;
+  };
+  const shown = async () => {
+    h.read.mockResolvedValue(offProfile());
+    const props = input();
+    const view = await mountWith(props);
+    expect(view.result.current.rows).toEqual([{ id: 'x', title: 'Daily report', on: false }]);
+    return { ...view, props };
+  };
+  const failedToggle = async () => {
+    const view = await shown();
+    h.apply.mockRejectedValueOnce(new Error('host rejected'));
+    act(() => view.result.current.toggle('x', true));
+    await settle();
+    expect(h.apply).toHaveBeenCalledOnce();
+    return view;
+  };
+
+  it('keeps error true after a failed toggle when the resync load succeeds', async () => {
+    const { result } = await failedToggle();
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(result.current.pending).toBeNull();
+    expect(result.current.rows).toEqual([{ id: 'x', title: 'Daily report', on: false }]);
+    expect(result.current.error).toBe(true);
+  });
+
+  it('raises the flag on failure and keeps it when the resync lands later', async () => {
+    const { result } = await shown();
+    let finish!: (value: CompanionProfileData) => void;
+    h.apply.mockRejectedValueOnce(new Error('host rejected'));
+    h.read.mockImplementationOnce(() => new Promise<CompanionProfileData>(resolve => { finish = resolve; }));
+    act(() => result.current.toggle('x', true));
+    await settle();
+    expect(result.current.pending).toBeNull();
+    expect(result.current.error).toBe(true);
+    await act(async () => { finish(offProfile()); });
+    expect(result.current.error).toBe(true);
+  });
+
+  it('keeps the flag when the resync load fails too', async () => {
+    const { result } = await shown();
+    h.apply.mockRejectedValueOnce(new Error('host rejected'));
+    h.read.mockRejectedValueOnce(new Error('link dropped'));
+    act(() => result.current.toggle('x', true));
+    await settle();
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(result.current.error).toBe(true);
+  });
+
+  it('clears the flag when the next toggle starts and keeps it clear when that toggle succeeds', async () => {
+    const { result } = await failedToggle();
+    expect(result.current.error).toBe(true);
+    let finish!: (value: unknown) => void;
+    h.apply.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    act(() => result.current.toggle('x', true));
+    expect(result.current.error).toBe(false);
+    expect(result.current.pending).toBe('x');
+    await settle();
+    expect(h.apply).toHaveBeenCalledTimes(2);
+    expect(result.current.pending).toBe('x');
+    await act(async () => { finish({ effects: [] }); });
+    await settle();
+    expect(result.current.pending).toBeNull();
+    expect(result.current.error).toBe(false);
+  });
+
+  it('clears the flag when the binding changes', async () => {
+    const { result, rerender, props } = await failedToggle();
+    expect(result.current.error).toBe(true);
+    rerender({ ...props, binding: 'owner/mac/buddy/again' });
+    await settle();
+    expect(h.read).toHaveBeenCalledTimes(3);
+    expect(result.current.error).toBe(false);
+    expect(result.current.rows).toEqual([{ id: 'x', title: 'Daily report', on: false }]);
+  });
+
+  it('keeps the flag while offline and clears it once a regular reload succeeds', async () => {
+    const { result, rerender, props } = await failedToggle();
+    expect(result.current.error).toBe(true);
+    rerender({ ...props, online: false });
+    await settle();
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(result.current.error).toBe(true);
+    rerender(props);
+    await settle();
+    expect(h.read).toHaveBeenCalledTimes(3);
+    expect(result.current.error).toBe(false);
+  });
+
+  it('flags a failed first read', async () => {
+    h.read.mockRejectedValueOnce(new Error('offline'));
+    const { result } = await mountWith(input());
+    expect(h.read).toHaveBeenCalledOnce();
+    expect(result.current.rows).toBeNull();
+    expect(result.current.error).toBe(true);
+  });
+});
