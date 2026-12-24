@@ -66,6 +66,8 @@ function harness(t: TestContext, dir = profile(t)) {
   const party = createSharePartyUsage({
     writer: host,
     account: grant.writes(host),
+    holdGeneration: () => state.hold,
+    isProfileHeld: () => state.held,
     scope: () => { const now = account(); return now && { ...now, self: state.self }; },
     open(file, options) {
       opened.push(file);
@@ -155,11 +157,13 @@ test('revoking the writer or the caller before the write changes neither memory 
   const h = harness(t);
   await h.party.recorder().local(usage(10));
   const before = h.disk();
-  const view = h.party.views.partyUsage();
+  const old = h.party.views.partyUsage();
   h.hold();
   await assert.rejects(h.party.recorder().local(usage(5)), held);
-  assert.deepEqual(tokensOf(view), [{ model: 'gpt', tokens: 10 }]);
+  assert.throws(() => tokensOf(old), changed);
   h.releaseHold();
+  assert.throws(() => tokensOf(old), changed);
+  const view = h.party.views.partyUsage();
   let revoked = false;
   const admitted = h.party.recorder(() => { if (revoked) throw new Error('caller revoked'); });
   revoked = true;
@@ -176,9 +180,9 @@ test('revoking the writer or the caller before the write changes neither memory 
   h.hooks.flush = async () => { throw new Error('disk full'); };
   await assert.rejects(h.party.recorder().local(usage(4)), (error: Error & { code?: string }) => error.code === 'INTERNAL' && /disk full/.test(String((error.cause as Error).message)));
   h.hooks.flush = null;
-  assert.equal(h.opened.length, 1);
-  assert.deepEqual(tokensOf(view), [{ model: 'gpt', tokens: 14 }]);
   assert.equal(h.opened.length, 2);
+  assert.deepEqual(tokensOf(view), [{ model: 'gpt', tokens: 14 }]);
+  assert.equal(h.opened.length, 3);
   assert.equal(h.rows().length, 1);
 });
 
@@ -312,6 +316,30 @@ test('hold grants no new account writes and a handover stops the account lane wi
   await h.party.recorder().local(usage(2));
   assert.deepEqual(tokensOf(h.party.views.partyUsage()), [{ model: 'gpt', tokens: 17 }]);
   assert.deepEqual(tokensOf(h.restart().party.views.partyUsage()), [{ model: 'gpt', tokens: 17 }]);
+});
+
+test('a hold stops reads and writes, and once it is released the next access reloads what the desktop wrote meanwhile, so no row from either side is lost', async t => {
+  const h = harness(t);
+  h.disconnect();
+  const recorder = h.party.recorder();
+  await recorder.local(usage(10));
+  const view = h.party.views.partyUsage();
+  assert.deepEqual(tokensOf(view), [{ model: 'gpt', tokens: 10 }]);
+  h.hold();
+  assert.throws(() => view.tokenSnapshot('openai', 30), changed);
+  assert.throws(() => h.party.views.partyUsage().groupOwners(), changed);
+  assert.equal(h.party.views.current(), null);
+  await assert.rejects(recorder.local(usage(1)), held);
+  const desktop = createProviderPartyUsageStore(h.fileOf());
+  desktop.record({ kind: 'device', deviceId: 'phone-1' }, usage(20));
+  await desktop.flush();
+  h.releaseHold();
+  assert.throws(() => view.tokenSnapshot('openai', 30), changed);
+  assert.match((await recorder.local(usage(5)))!, /^\d{4}-/);
+  const booked = () => h.rows().map(row => [row.party, row.deviceId, row.inputTokens]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  assert.deepEqual(booked(), [['device', 'phone-1', 20], ['local', null, 15]]);
+  assert.deepEqual(tokensOf(h.party.views.partyUsage()), [{ model: 'gpt', tokens: 35 }]);
+  assert.deepEqual(tokensOf(h.restart().party.views.partyUsage()), [{ model: 'gpt', tokens: 35 }]);
 });
 
 test('revoking between the finished temporary file and the replace never lets the old grant or generation write back', async t => {

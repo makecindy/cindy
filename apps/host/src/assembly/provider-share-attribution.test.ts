@@ -50,12 +50,12 @@ function harness(t: TestContext) {
   commitVolatileAppSession('cloud', 'attribution-' + ++sequence, true);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const lease: ShareWriteLease = { profile: dir, assertCurrent() {}, assertDeliveryCurrent() {} };
-  const state = { owner: 'u1', generation: 1, held: false, boundary: false, connected: true, activeHost: true, counts: { total: 3, devices: 2, largestDevice: 2 } };
+  const state = { owner: 'u1', generation: 1, held: false, boundary: false, connected: true, authenticated: true, activeHost: true, counts: { total: 3, devices: 2, largestDevice: 2 } };
   const sources = {
     lease: () => lease, leaseProfile: () => dir,
     ownerStamp: () => ({ dataOwnerId: state.owner, ownerGeneration: state.generation }),
     shareScope: () => (state.held || !state.connected ? null : `scope-${state.owner}`), holdGeneration: () => 0, policyGeneration: () => 0,
-    isAuthenticated: () => true, isBoundaryPending: () => false, isProfileHeld: () => state.held,
+    isAuthenticated: () => state.authenticated, isBoundaryPending: () => false, isProfileHeld: () => state.held,
     deliveryScope: () => state.owner,
   };
   const fileOf = (owner = state.owner) => path.join(dir, 'owners', owner, FILE);
@@ -97,7 +97,7 @@ function harness(t: TestContext) {
     enterpriseQuota: { readSnapshot: () => null, readQuotaClear: () => null, triggerRefresh: noNetwork },
   };
   const attribution = createHostShareAttribution({
-    writer, grant, usage: ledger, selfDeviceId: () => SELF,
+    writer, grant, usage: ledger, selfDeviceId: () => SELF, holdGeneration: () => 0, isProfileHeld: () => state.held,
     session: { providerOf: id => (id.startsWith('engine') ? engine : id.startsWith('claude') ? 'anthropic' : 'openai'), bindingOf: id => bindings.get(id) ?? null },
     account,
     groupUsageChanged: (owner, day) => notified.push([owner, day]),
@@ -397,6 +397,31 @@ test('an ordinary signed-in account with no share lifecycle or relay keeps booki
   assert.deepEqual(party(h.rows()).filter(row => row[0] === 'device' || row[0] === 'relay').map(row => [row[0], row[1], row[4]]),
     [['device', 'phone-1', 10], ['relay', 'relay-1', 20]]);
   assert.equal(bundle.execution.readOwnerTokenLimitStatus(engine).usedTokens, 110);
+});
+
+test('a local profile with no cloud sign-in keeps booking its own usage and usage from its own devices and stops reading it during a hold, while relayed guest usage and a signed-out profile stay refused', async t => {
+  const h = harness(t);
+  h.state.authenticated = false;
+  commitVolatileAppSession('local', null, true);
+  const recorder = h.attribution.session();
+  recorder.record(session('local-1'), done(100));
+  await recorder.settled();
+  assert.deepEqual(h.failures, []);
+  const usageOf = (tokens: number) => ({ kind: 'codex', providerId: 'openai', memberKey: 'local', samples: [{ model: 'gpt', turns: 1, inputTokens: tokens, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 }] });
+  await h.attribution.party.captureDevice('phone-1', 'device').record('phone-1', usageOf(10));
+  await assert.rejects(h.attribution.party.captureDevice('relay-1', 'relay').record('relay-1', usageOf(20)), changed);
+  assert.deepEqual(party(h.rows()).map(row => [row[0], row[1], row[4]]), [['local', null, 100], ['device', 'phone-1', 10]]);
+  h.state.held = true;
+  assert.throws(() => h.attribution.party.views.partyUsage().groupOwners(), changed);
+  h.state.held = false;
+  const before = fs.readFileSync(h.fileOf(), 'utf8');
+  commitVolatileAppSession('signed-out', null, true);
+  recorder.record(session('local-2'), done(5, 'e2'));
+  await recorder.settled();
+  assert.equal(h.failures.length, 1);
+  assert.equal((h.failures[0] as { code?: string }).code, 'PRECONDITION_FAILED');
+  await assert.rejects(h.attribution.party.captureDevice('phone-1', 'device').record('phone-1', usageOf(1)), changed);
+  assert.equal(fs.readFileSync(h.fileOf(), 'utf8'), before);
 });
 
 test('a share guest run is booked once as member usage on the share ledger and never as party usage, while runs for devices on this account and for relayed guests stay with the device that ran them', async t => {

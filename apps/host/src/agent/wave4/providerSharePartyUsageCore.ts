@@ -10,7 +10,8 @@ import type { SharePartyWrites } from './providerSharePartyGrantCore.js';
 import type { ShareUsageLedgerWriter } from './providerShareUsageLedgerCore.js';
 
 export const PROVIDER_SHARE_PARTY_USAGE_NOTES = {
-  single: '同一写闸代次、同一账号作用域（作用域键、O 下的 party 文件、本机设备号）内只有一个 party store 实例；本人、分组、设备、中继与报量的写入，属主视图、insights、属主额度和分组上报的读取都落到它，不再各自调用 currentProviderPartyUsageStore。写闸换代或换号即换实例，旧实例的读口立即拒绝。',
+  single: '同一写闸代次、同一 hold 代次、同一账号作用域（作用域键、O 下的 party 文件、本机设备号）内只有一个 party store 实例；本人、分组、设备、中继与报量的写入，属主视图、insights、属主额度和分组上报的读取都落到它，不再各自调用 currentProviderPartyUsageStore。写闸换代、进入 hold 或换号即换实例，旧实例的读口立即拒绝。',
+  hold: 'hold 期间桌面接管 profile，会照常写同一个 party 文件：这期间读写都停；hold 只增 hold 代次、不让写闸换代，所以 hold 代次进实例键，解除后下次访问换新实例从磁盘重读，不会用旧内存整表覆盖桌面在 hold 期间写入的行。',
   gate: '写入只在注入的写闸事务里进行（与分享用量台账同一个写闸实例）：先核写闸检查、调用方准入和作用域，再同步改内存并立刻 flush；落盘完成后才 committed。store 用 transactionCheck 打开：不挂计时器，只在事务内 flush 时写，写临时文件前和替换前一刻同步再核本事务的检查，失权、换号、hold 或换代后旧事务不会写回；写盘失败 flush 会拒绝。改内存前失权则内存和磁盘都不动；改内存后出错（含替换前失权和写盘失败）就作废实例并拒绝，下次从磁盘重载。',
   grants: '本人、本机分组（local、group）、本账号设备遥控本机的用量（device，对应桌面 recordOwnerUsage）与同账号分组报量（acceptReport）走账号级窄入口 account.transact：不依赖分享运行时或中继，没开分享也照常累计；替分享来宾转发的中继用量（relay）走 writer.transact，保留分享授权。两条路径是同一个写闸、同一文件队列和同一个实例。',
   lane: '写闸队列外的读口只复用已有实例；同一文件有写入尚未落盘时不在队列外新建实例（否则会读到改写前的字节，后续写入再整表覆盖已提交的行），读口暂时拒绝，落盘后再读即可。',
@@ -50,6 +51,8 @@ export interface SharePartyUsageSources {
   writer: ShareUsageLedgerWriter;
   account: SharePartyWrites;
   scope(): PartyUsageScope | null;
+  holdGeneration(): number;
+  isProfileHeld(): boolean;
   open(file: string, options: { transactionCheck(): void }): Store;
   inspect(file: string): void;
   groupUsageChanged?(ownerDeviceId: string, day: string): void;
@@ -111,7 +114,7 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
   let recoveries = 0;
   const saves = new Map<string, number>();
 
-  const keyOf = (scope: PartyUsageScope) => JSON.stringify([writer.state().generation, accountOf(scope)]);
+  const keyOf = (scope: PartyUsageScope) => JSON.stringify([writer.state().generation, sources.holdGeneration(), accountOf(scope)]);
 
   function drop(instance: Instance) {
     instance.dropped = true;
@@ -151,7 +154,7 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
 
   function currentKey(): string | null {
     const scope = sources.scope();
-    return scope && writer.state().phase === 'open' ? keyOf(scope) : null;
+    return scope && writer.state().phase === 'open' && !sources.isProfileHeld() ? keyOf(scope) : null;
   }
 
   const dead: Store = Object.freeze({
