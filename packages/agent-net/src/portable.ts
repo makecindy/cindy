@@ -14,7 +14,10 @@ export { PortableAgentNetClient, type AgentNetSigner, type PortableClientOptions
 export { uploadNativeMedia, readNativeMedia, type NativeMediaApi, type NativeMediaOptions } from './nativeMedia.js';
 export { openNativeMediaStream, openNativeByteStream, type NativeMediaStream } from './nativeMediaStream.js';
 export { AgentNetSharingClient, AgentNetSharingError, type SharingClientOptions, type SharingRequestOptions } from './sharingClient.js';
-export { AgentNetSharingTransport, type SharingTransportScope, type SharingTransportOptions } from './sharingTransport.js';
+export {
+  AgentNetSharingTransport, isAgentNetGuestAuthRejection, isAgentNetDelegationExpired,
+  type SharingTransportScope, type SharingTransportOptions,
+} from './sharingTransport.js';
 export { syncAgentNetSharingOrigins } from './sharingOrigins.js';
 export { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, buildAgentNetSharingInvitation, parseAgentNetSharingInvitation,
   type AgentNetSharingInvitation, type AgentNetSharingInvitationIntent } from './sharingInvitation.js';
@@ -55,6 +58,7 @@ export {
   type AgentNetIceServer,
   type AgentNetRtcOpenInfo,
   type AgentNetRtcPeerPort,
+  type AgentNetRtcRetryMemory,
   type AgentNetRtcRoute,
   type AgentNetRtcRuntime,
   type AgentNetRtcSession,

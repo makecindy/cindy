@@ -444,6 +444,10 @@ function isAcpInputTokenOverflow(message: string): boolean {
   return Number.isSafeInteger(input) && input > limit;
 }
 
+function isAcpUnreadableMediaRejection(message: string): boolean {
+  return /^(?:agent executor error: )?(?:generating and executing: )?INVALID_ARGUMENT \(code 400\): Unable to process input: the file or media data is empty, corrupted, or malformed\.?$/i.test(message);
+}
+
 function resumeRpcReason(error: AcpRpcError): string {
   if (error.code === ACP_ERROR_RESOURCE_NOT_FOUND) return 'resource-not-found';
   if (error.code === JSONRPC_METHOD_NOT_FOUND) return 'method-not-found';
@@ -1918,6 +1922,7 @@ export class AcpSession {
       type: 'compact_boundary',
       turnScope: 'background',
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'manual',
         ...(tokensBefore !== undefined ? { preTokens: tokensBefore } : {}),
         ...(tokensAfter !== undefined ? { postTokens: tokensAfter } : {}),
@@ -2687,6 +2692,9 @@ export class AcpSession {
           signals: { sdkError: 'invalid_request', usageLimit: false },
         };
       }
+      if (isAcpUnreadableMediaRejection(error.peerMessage)) {
+        return { error: error.message, reason: 'acp-request-failed', signals: { errorStatus: 400, usageLimit: false } };
+      }
       if (isAcpInputTokenOverflow(error.peerMessage)) {
         return { error: error.message, reason: CONTEXT_OVERFLOW_REASON, signals: { usageLimit: false } };
       }
@@ -2798,14 +2806,22 @@ export class AcpSession {
     const before = this.autoCompactBaseline;
     const dropped = reading > 0 && reading < before;
     if (latest === null && before > 0 && this.contextSelectionPending === 0 && !this.closing && !this.ended) {
-      this.emitAutoCompactBoundary(reading === 0 || dropped ? before : undefined, dropped ? reading : undefined);
+      this.emitAutoCompactBoundary(
+        reading === 0 || dropped ? before : undefined,
+        dropped ? reading : undefined,
+        !this.turn && dropped && Number.isSafeInteger(used) ? this.reportedContextWindow : undefined,
+      );
     }
     this.latestCompactedContext = latest === null || latest === 0 ? Math.max(reading, 0)
       : reading > 0 ? Math.min(latest, reading) : latest;
     this.autoCompactBaseline = dropped ? reading : 0;
   }
 
-  private emitAutoCompactBoundary(preTokens: number | undefined, postTokens: number | undefined): void {
+  private emitAutoCompactBoundary(
+    preTokens: number | undefined,
+    postTokens: number | undefined,
+    contextWindow: number | undefined,
+  ): void {
     this.logger?.info('acp: the agent compacted its context; showing an automatic compaction divider', {
       sessionId: this.id,
       preTokens: preTokens ?? null,
@@ -2817,9 +2833,11 @@ export class AcpSession {
       type: 'compact_boundary',
       ...(this.turn ? {} : { turnScope: 'background' as const }),
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'auto',
         ...(preTokens !== undefined ? { preTokens } : {}),
         ...(postTokens !== undefined ? { postTokens } : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
       },
     });
   }

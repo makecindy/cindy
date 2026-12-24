@@ -77,6 +77,9 @@ If the task is already waiting for the network to return, Cindy rechecks any unc
 
 - **Codex component unavailable**: Restart Cindy, then try again in **Settings → Model Providers → OpenAI**.
 - **ChatGPT sign-in could not be verified**: Check that Codex is signed in with the intended ChatGPT account. An API key alone does not confirm a ChatGPT sign-in. This message does not mean your subscription has expired.
+- **Codex is using an API key**: Sign in to Codex with ChatGPT, or choose **Sign in to another account** to use a separate configuration.
+- **Codex configuration or account request error**: Check the Codex configuration and your ChatGPT sign-in, then try again. If the Codex process exited, restart Cindy and retry.
+- **Account service unreachable**: Check your network connection and try again.
 
 ## Reuse an existing Codex login
 

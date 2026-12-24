@@ -495,7 +495,8 @@ export function decideChannelFallbackRecovery(input: {
   const resumeReason = autoResumeReasonForSignals(signals);
   const catalogRecovery = resumeReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
   const forceContinuation =
-    input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(resumeReason));
+    input.hasOutput || (!input.fromStartupFailure
+      && (resumeReason === 'remote_agent_restarted' || isContinuationOnlyAutoResumeReason(resumeReason)));
 
   if (!catalogRecovery && !input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
     const overloadDecision = decideChannelOverloadRecovery(input);

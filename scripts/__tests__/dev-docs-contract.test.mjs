@@ -453,19 +453,29 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 		"linux-mobile-unit",
 		"linux-packages-unit",
 		"host-regressions",
+		"host-regressions-targeted",
 	]) {
 		assert.match(gate, new RegExp(`^      - ${dep}$`, "m"));
 	}
 	assert.match(gate, /^          CHANGES_RESULT: \$\{\{ needs\.changes\.result \}\}$/m);
+	assert.match(gate, /^          HOST_MODE: \$\{\{ needs\.changes\.outputs\.host_mode \}\}$/m);
+	assert.match(gate, /^          HOST_REGRESSIONS_TARGETED_RESULT: \$\{\{ needs\.host-regressions-targeted\.result \}\}$/m);
 	assert.match(gate, /^          test "\$CHANGES_RESULT" = "success"$/m);
 	assert.match(gate, /true:success\|false:skipped/);
 	assert.match(gate, /full:success:skipped\|scoped:success:skipped/);
 	assert.match(gate, /targeted:skipped:success/);
 	assert.match(gate, /none:skipped:skipped/);
+	assert.match(gate, /check_host_gate "\$HOST_MODE" "\$HOST_REGRESSIONS_RESULT" "\$HOST_REGRESSIONS_TARGETED_RESULT"/);
 	const host = workflowJob(workflow, "host-regressions");
 	assert.match(host, /^    needs: changes$/m);
-	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
+	assert.match(host, /^    if: needs\.changes\.outputs\.host_mode == 'full'$/m);
 	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 6$/m);
+	const hostTargeted = workflowJob(workflow, "host-regressions-targeted");
+	assert.ok(hostTargeted, "client CI must define targeted Host regression job");
+	assert.match(hostTargeted, /^    needs: changes$/m);
+	assert.match(hostTargeted, /^    if: needs\.changes\.outputs\.host_mode == 'targeted'$/m);
+	assert.match(hostTargeted, /^        run: pnpm --filter @cindy\/host test:files$/m);
+	assert.match(hostTargeted, /^        run: pnpm --filter @cindy\/host typecheck$/m);
 });
 
 test("ci-changes runner classification covers the packaged native ABI smoke entries", () => {

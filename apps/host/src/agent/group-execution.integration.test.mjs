@@ -30,6 +30,7 @@ import { chatServerTaskCards, chatServerWorkspaces } from '../../../desktop/src/
 import { createChatExecutionCore } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { readHostDeviceName } from '../platform/machine-status.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { inspectWaitingGroupSession } from './group-handoff-inspection.ts';
@@ -1203,6 +1204,28 @@ test('retries the directory and availability after reconnect with no new work no
   assert.equal(reads('/executions/claim'), 1);
 });
 
+test('refreshes group assistant availability while the Host stays idle', async t => {
+  const f = await fixture(t);
+  const probes = () => f.requests.filter(request => request.route === '/executions/availability');
+  await until(() => probes().length >= 1, 'the initial availability probe');
+  const initial = probes().length;
+  for (let cycle = 1; cycle <= 3; cycle++) {
+    await f.advance(30_000);
+    await f.advance();
+    await until(() => probes().length >= initial + cycle, `availability probe ${cycle} while idle`);
+  }
+  const idle = probes().slice(initial);
+  for (const probe of idle) {
+    assert.equal(probe.method, 'POST');
+    assert.ok(probe.body.botIds.includes(f.assistantId), 'availability includes the bound group assistant');
+    assert.equal(probe.body.deviceName, readHostDeviceName(), 'availability includes the Host device name');
+  }
+  f.stopExecution();
+  const stopped = probes().length;
+  await f.advance(90_000);
+  assert.equal(probes().length, stopped, 'a disposed executor stops probing availability');
+});
+
 test('recovers group executor startup after identity and directory failures', async t => {
   const f = await fixture(t, { startupLosses: { identity: 1, directory: 2 } });
   const reads = route => f.requests.filter(request => request.route === route).length;
@@ -1490,7 +1513,7 @@ test('runs an authorized group handoff and retries task card updates after the l
     .map(warning => warning.fields.code);
   assert.deepEqual(cardWarnings(), ['REQUEST_TIMEOUT']);
   await f.advance(1_000);
-  f.loss('profile-generation', 2);
+  f.loss('profile-generation', 3);
   for (let attempt = 0; attempt < 2; attempt++) {
     await f.advance(15_000);
     assert.equal(edits().length, 0);
