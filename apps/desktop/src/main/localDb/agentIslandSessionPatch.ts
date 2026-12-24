@@ -54,7 +54,7 @@ function toNullableString(value: unknown): string | null | undefined {
 export interface AgentIslandCompanionChangeSink {
   companionChanged: (botId: string) => void;
   groupChanged: (groupId: string) => void;
-  inboxFactsChanged: (sessionId: string) => void;
+  inboxFactsChanged: (sessionId: string, turnInboxPolicy?: 'silent' | 'notify' | null) => void;
 }
 
 let companionChangeSink: AgentIslandCompanionChangeSink | null = null;
@@ -67,7 +67,14 @@ export function notifyAgentIslandBotGroupChanged(groupId: string): void {
   companionChangeSink?.groupChanged(groupId);
 }
 
-export function notifyAgentIslandInboxFactsChanged(sessionId: string): void {
+export function notifyAgentIslandInboxFactsChanged(
+  sessionId: string,
+  turnInboxPolicy?: 'silent' | 'notify' | null,
+): void {
+  if (turnInboxPolicy !== undefined) {
+    companionChangeSink?.inboxFactsChanged(sessionId, turnInboxPolicy);
+    return;
+  }
   companionChangeSink?.inboxFactsChanged(sessionId);
 }
 
