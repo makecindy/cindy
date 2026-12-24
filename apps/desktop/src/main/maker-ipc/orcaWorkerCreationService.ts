@@ -1258,6 +1258,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       return { ok: false, errorCode: 'NOT_FOUND', message: `lead session ${workingParams.leadSessionId} not found` };
     }
     const workerLead: OrcaLeadSessionSnapshot = lead;
+    if (lead.remoteHostId && workingParams.botId !== undefined) {
+      return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Companion Workers are not supported for SSH Lead Workers' };
+    }
+    if (lead.remoteHostId && workingParams.modelGroup !== undefined) {
+      return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Model groups are not supported for SSH Lead Workers' };
+    }
     if (workingParams.workerPermissionMode === undefined) {
       workingParams = {
         ...workingParams,

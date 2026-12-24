@@ -43,12 +43,15 @@ import {
   createPiSubscriptionConnectionReader,
   buildPiNativeProvidersFromConfigs,
   buildPiSubscriptionNativeProviders,
+  getCachedPiGoogleAiUltraModels,
   mergePiNativeProviderResults,
+  parsePiBundledGoogleAiUltraModel,
   parsePiListModels,
   PI_XAI_COMPAT_FORWARD_PORT,
   piNativeKeyEnvVar,
   piNativeModelId,
   readPiBundledModels,
+  readPiGoogleAiUltraModels,
   resolvePiBundledApiByModelId,
   resolvePiBundledModelById,
   resolvePiCindyGatewayModelApi,
@@ -192,6 +195,60 @@ it.each([false, true])('projects only same-protocol discovered capabilities into
     thinkingLevelMap: { high: same ? 'high' : null },
   });
   expect(native.providers[0]?.models[1].input).toEqual(same ? ['text'] : undefined);
+});
+
+it('sends the selected DeepSeek Flash effort through the MiniMax China subscription proxy', async () => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+  const runtime = providerPresetOAuthRuntimes(preset).pi!;
+  const id = 'DeepSeek-Flash';
+  const config = {
+    id: 'flash-subscription', name: preset.name,
+    auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+    runtimes: { pi: { ...runtime, models: [{ id, name: id }] } },
+  };
+  const projected = buildUserProvider(config, BUNDLED_CATALOG);
+  const proxy = 'http://127.0.0.1:18765';
+  const provider = buildPiNativeProvidersFromConfigs([config], () => 'fixture', undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [projected] }, proxy).providers[0];
+  const native = provider.models[0];
+  expect(native.baseUrl ?? provider.baseUrl).toBe(proxy);
+  expect(native.api ?? provider.api).toBe('anthropic-messages');
+  expect(native.requiredThinkingDefault).toBeUndefined();
+  const model: Model<'anthropic-messages'> = {
+    ...native, name: id, api: 'anthropic-messages', provider: provider.id, baseUrl: proxy,
+    reasoning: native.reasoning!, input: native.input ?? ['text'], contextWindow: native.contextWindow!,
+    maxTokens: native.maxTokens ?? 4096, cost: native.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  for (const reasoning of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+    const requests: unknown[] = [];
+    await streamSimple(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+      reasoning, apiKey: 'fixture', fetch: async (input, init) => {
+        requests.push(await new Request(input, init).json());
+        return new Response('{}', { status: 400 });
+      },
+    }).result();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ model: id, thinking: { type: 'adaptive' }, output_config: { effort: reasoning } });
+    expect(requests[0]).not.toHaveProperty('thinking.budget_tokens');
+  }
+});
+
+it('keeps custom DeepSeek Flash routes on their configured thinking format', () => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+  const runtime = providerPresetOAuthRuntimes(preset).pi!;
+  const config = {
+    id: 'custom-flash', name: preset.name,
+    auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+    runtimes: { pi: {
+      ...runtime, baseUrl: 'https://relay.example/anthropic',
+      models: [{ id: 'DeepSeek-Flash', name: 'Flash', reasoning: true, reasoningEfforts: ['high' as const] }],
+    } },
+  };
+  const projected = buildUserProvider(config, BUNDLED_CATALOG);
+  const provider = buildPiNativeProvidersFromConfigs([config], () => 'fixture', undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [projected] }, 'http://127.0.0.1:18765').providers[0];
+  expect(provider.models[0].reasoning).toBe(true);
+  expect(provider.models[0].compat?.forceAdaptiveThinking).toBeUndefined();
 });
 
 it.each([
@@ -2003,10 +2060,48 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     }
   });
 
+  it('parses google-ai-ultra google-interactions models without accepting unrelated providers', () => {
+    expect(parsePiBundledGoogleAiUltraModel({
+      id: 'gemini-helium',
+      name: 'Gemini Helium',
+      provider: 'google-ai-ultra',
+      api: 'google-interactions',
+      reasoning: true,
+      thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      input: ['text', 'image'],
+      contextWindow: 1_048_576,
+      maxTokens: 65_536,
+    })).toEqual({
+      id: 'gemini-helium',
+      name: 'Gemini Helium',
+      reasoning: true,
+      thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      input: ['text', 'image'],
+      contextWindow: 1_048_576,
+      maxTokens: 65_536,
+    });
+    expect(parsePiBundledGoogleAiUltraModel({
+      id: 'gemini-helium',
+      provider: 'google',
+      api: 'google-generative-ai',
+    })).toBeNull();
+    expect(parsePiBundledGoogleAiUltraModel({
+      id: 'gemini-helium',
+      provider: 'google-ai-ultra',
+      api: 'google-generative-ai',
+    })).toBeNull();
+  });
+
   it.skipIf(
     process.platform !== 'darwin' || process.arch !== 'arm64' || !existsSync(bundledPiPath),
   )('reads full APIs from the exact bundled PI binary without network access', async () => {
     const catalog = await readPiBundledModels(bundledPiPath);
+    expect(catalog?.has('google-ai-ultra')).toBe(false);
+    const ultraModels = await readPiGoogleAiUltraModels(bundledPiPath, { cachedOnly: true });
+    expect(getCachedPiGoogleAiUltraModels(bundledPiPath)).toEqual(ultraModels);
+    if (ultraModels?.length) {
+      expect(ultraModels.some((model) => model.id === 'gemini-4-neon')).toBe(true);
+    }
     expect(catalog?.get('openai-codex')?.get('gpt-5.6-sol')?.api).toBe('openai-codex-responses');
     expect(catalog?.get('xai')?.get('grok-4.5')?.api).toBe('openai-responses');
     expect(catalog?.get('xai')?.get('grok-build-0.1')?.api).toBe('openai-responses');

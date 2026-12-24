@@ -1194,7 +1194,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     started(id: string, opts: MakerSessionCreateOpts) {
       markOrcaMcpHydratedIfNeeded(id, opts);
-      if (opts.orcaRole === 'worker') markKnownOrcaWorkerSession(id);
+      if (opts.orcaRole === 'worker' || opts.vendorOptions?.orcaRemoteWorker === true) markKnownOrcaWorkerSession(id);
     },
     maintenanceStarts: () => workerCreations.size + [...pendingTeamStarts.values()].reduce((n, scope) => n + scope.count, 0),
     async approveSavedTeamBatch(batch: SavedTeamBatchApproval) {
