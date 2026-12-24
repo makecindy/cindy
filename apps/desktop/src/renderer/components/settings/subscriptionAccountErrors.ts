@@ -1,17 +1,16 @@
 import { extractIpcError } from '@/utils/ipcError';
-import { pluginLoginErrorKeys } from '../../../shared/subscriptionAccounts';
+import { codexAccountErrorKeys, pluginLoginErrorKeys } from '../../../shared/subscriptionAccounts';
 
 export function subscriptionAccountErrorKey(error: unknown): string | null {
   const ipc = extractIpcError(error);
   switch (ipc?.code) {
     case 'SUBSCRIPTION_ACCOUNT_FAILED': {
       const detail = ipc.message.replace(/^\[SUBSCRIPTION_ACCOUNT_FAILED\] /, '');
-      if (detail === 'codex_binary_missing') return 'settings.connections.codex.toast.binaryMissing';
       if (detail === 'codex_login_unconfirmed') return 'subscriptionAccounts.codexLoginUnconfirmed';
       if (detail === 'codex_login_failed') return 'settings.connections.codex.toast.loginFailed';
       if (detail === 'plugin_login_failed') return 'subscriptionAccounts.pluginLoginFailed';
       if (detail === 'plugin_login_unconfirmed') return 'subscriptionAccounts.pluginLoginUnconfirmed';
-      return pluginLoginErrorKeys.get(detail) ?? 'subscriptionAccounts.failed';
+      return codexAccountErrorKeys.get(detail) ?? pluginLoginErrorKeys.get(detail) ?? 'subscriptionAccounts.failed';
     }
     case 'PRECONDITION_FAILED':
       return ipc.message === 'target_remote_access_confirmation_required'

@@ -1279,6 +1279,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     cancelBeforeWrite?: AbortSignal,
     beforeDispatch?: () => void,
     onRequestWritten?: () => void,
+    background = true,
   ) {
     deps.maintenance?.assertAccepting();
     const assertOutbound = captureSameAccountDeviceAccess(peer, forRemoteAgent);
@@ -1343,7 +1344,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     } else await openReceiptLink(peer);
     check();
     const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-      { preSend: check, background: true, noResultCache, cancelBeforeWrite, beforeDispatch, onRequestWritten });
+      { preSend: check, background, noResultCache, cancelBeforeWrite, beforeDispatch, onRequestWritten });
     if (forRemoteAgent && channel === REMOTE_AGENT_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'poll') check();
     return result;
   }
@@ -2362,7 +2363,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     },
     invokePeerWol: async (peer, request) => {
-      const res = await invokeSameAccountDevice(peer, WOL_WAKE_CHANNEL, [request], true, undefined, true);
+      const background = request.op === 'profile' || request.op === 'probe';
+      const res = await invokeSameAccountDevice(
+        peer,
+        WOL_WAKE_CHANNEL,
+        [request],
+        true,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        background,
+      );
       if (res.ok) return res.result;
       throw Object.assign(new Error(res.error.message || res.error.code), { code: res.error.code });
     },

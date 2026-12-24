@@ -83,6 +83,39 @@ function makePorts(overrides: Partial<SessionCreateAndEnqueuePorts> = {}): Sessi
 }
 
 describe('runSessionCreateAndEnqueue', () => {
+  it('looks up the local harness only for a host-routed plugin note and rechecks ownership', async () => {
+    const dispatchLocal = vi.fn(async (channel: string, _args: unknown[]) =>
+      channel === 'maker:list-plugin-engines' ? [{ key: 'ghost:harness', name: 'Harness' }] : undefined);
+    const assertOwnerCurrent = vi.fn();
+    const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText, assertOwnerCurrent, getExistingSession: async () => null,
+      dispatchLocal, getWorktreeProvisioning: () => null, hasAcceptedInput: async () => false,
+    });
+    const resolved = {
+      outcome: 'routed', groupName: 'Group', modelName: 'Model', sourceName: 'Provider', why: 'order',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:ghost:harness@custom:test', model: 'm' },
+    };
+    await ports.writeModelGroupRouteNote('s', resolved);
+    expect(dispatchLocal).toHaveBeenLastCalledWith('model-groups:route-note', [
+      { sessionId: 's', note: expect.objectContaining({ modelName: 'Model · Provider · Harness' }) },
+    ]);
+    dispatchLocal.mockClear();
+    await ports.writeModelGroupRouteNote('s', { ...resolved, route: { ...resolved.route, providerId: 'acp-plugin:ghost:harness' } });
+    expect(dispatchLocal).toHaveBeenCalledTimes(1);
+    dispatchLocal.mockClear();
+    warn.mockClear();
+    dispatchLocal.mockRejectedValueOnce(Object.assign(new Error('private details'), { code: 'ECONNRESET' }));
+    await ports.writeModelGroupRouteNote('s', resolved);
+    expect(warn.mock.calls).toEqual([['session create model group harness lookup failed %j', { code: 'ECONNRESET' }]]);
+    expect(dispatchLocal).toHaveBeenLastCalledWith('model-groups:route-note', [
+      { sessionId: 's', note: expect.objectContaining({ modelName: 'Model · Provider' }) },
+    ]);
+    dispatchLocal.mockClear();
+    assertOwnerCurrent.mockImplementationOnce(() => { throw new Error('owner changed'); });
+    await expect(ports.writeModelGroupRouteNote('s', resolved)).rejects.toThrow('owner changed');
+    expect(dispatchLocal).toHaveBeenCalledTimes(1);
+  });
+
   it('creates a session via deferred DB path and enqueues atomically with accepted receipt', async () => {
     const ports = makePorts();
     const result = await runSessionCreateAndEnqueue(baseRequest(), ports);

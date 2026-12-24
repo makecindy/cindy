@@ -123,6 +123,15 @@ export interface SubscriptionAccountUsage {
     credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null;
   };
 }
+export const codexAccountErrorKeys = new Map([
+  ['codex_auth_mode_apikey', 'subscriptionAccounts.codexAuthModeApiKey'],
+  ['codex_config_invalid', 'subscriptionAccounts.codexConfigInvalid'],
+  ['codex_cli_exited', 'subscriptionAccounts.codexCliExited'],
+  ['codex_rpc_error', 'subscriptionAccounts.codexRpcError'],
+  ['codex_binary_missing', 'settings.connections.codex.toast.binaryMissing'],
+  ['codex_unreachable', 'subscriptionAccounts.unreachable'],
+]);
+
 export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig, 'lastConfirmedIdentity' | 'reloginIdentity' | 'linkedLogin' | 'longLivedToken'> {
   apiKey?: { connectionId: string; checks: NonNullable<OpenAiGroupAccount['checks']> };
   accountKey?: string;
@@ -141,6 +150,7 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   authIssue?: 'codex-provider-managed-auth' | 'claude-account-mismatch' | 'account-mismatch'
     | 'claude-token-account-mismatch'
     | 'verification-required';
+  codexErrorReason?: string;
   verificationUrl?: string;
   signedInIdentity?: string;
   running: number;

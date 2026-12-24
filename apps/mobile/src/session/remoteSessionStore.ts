@@ -102,7 +102,7 @@ import {
   type OfflineInboxSignals,
 } from '@/session/offlineInboxSignals';
 import { clearRemoteHistoryViews, findRemoteHistoryView, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
-import { observeMessageDeletion, trackMessageDeletion, type MessageDeletionReceipt } from '@/session/messageDeletionReceipt';
+import { claimMessageDeletionReadingPosition, observeMessageDeletion, trackMessageDeletion, type MessageDeletionReceipt } from '@/session/messageDeletionReceipt';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { contentToPreview } from '@/utils/contentPreview';
@@ -2148,6 +2148,9 @@ let conversationSearchDeviceModels: readonly {
 }[] = [];
 
 const HOME_LIST_BACKGROUND_WINDOW_MS = 200;
+const HOME_LIST_RESUME_WINDOW_MS = 800;
+const HOME_LIST_RESUME_SETTLE_MS = 4_000;
+let homeListSettlesAt = 0;
 const homeListSubs = new Set<() => void>();
 let homeListUpdates: (() => void)[] = [];
 let homeListPublishTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2169,7 +2172,8 @@ function publishHomeList(): void {
 }
 
 function publishHomeListSoon(): void {
-  homeListPublishTimer ??= setTimeout(publishHomeList, HOME_LIST_BACKGROUND_WINDOW_MS);
+  homeListPublishTimer ??= setTimeout(publishHomeList,
+    Date.now() < homeListSettlesAt ? HOME_LIST_RESUME_WINDOW_MS : HOME_LIST_BACKGROUND_WINDOW_MS);
 }
 
 function updateInBackground<T>(work: () => T): T {
@@ -4259,6 +4263,10 @@ export const remoteSessionStore = {
     publishHomeListSoon();
   },
 
+  settleHomeListAfterResume(): void {
+    homeListSettlesAt = Date.now() + HOME_LIST_RESUME_SETTLE_MS;
+  },
+
   flushHomeList(): void {
     if (homeListPublishTimer !== null) publishHomeList();
   },
@@ -5638,6 +5646,7 @@ export const remoteSessionStore = {
     return trackMessageDeletion({
       deviceId, sessionId, clientId,
       isPageCurrent: () => sessionMessageLifecycle.canCommit(authority),
+      subscribePage: listener => sessionMessageLifecycle.subscribe(listener),
       getMessages: () => messages.get(sessionId) ?? emptyMessages,
       subscribeMessages: listener => this.subscribeSessionMessages(sessionId, listener),
     });
@@ -6357,7 +6366,13 @@ export const remoteSessionStore = {
           ? [clientId]
           : [];
       if (sessionId && clientIds.length > 0) {
-        this.removeMessages(sessionId, clientIds, deviceId);
+        const keepReadingPosition = claimMessageDeletionReadingPosition(deviceId, sessionId, payload);
+        this.removeMessages(
+          sessionId,
+          clientIds,
+          deviceId,
+          ...(keepReadingPosition ? [{ keepReadingPosition: true }] : []),
+        );
         observeMessageDeletion(deviceId, sessionId, payload);
       }
       return;
@@ -7249,6 +7264,7 @@ export const remoteSessionStore = {
     deviceList = null;
     deviceDirectory = null;
     pinnedLegacyHistorySessions.clear();
+    homeListSettlesAt = 0;
     lastSessionPatchEmitAt = Number.NEGATIVE_INFINITY;
     bumpMessageVersion();
     emit();

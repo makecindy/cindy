@@ -75,7 +75,7 @@ import { useAccountsRoute } from '@/features/model-groups/modelGroupsClient';
 import { RouteStrategyControl } from './RouteStrategyControl';
 import { SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingDefinition } from './useSettingDefinition';
-import { codexResetScope } from '../../../shared/subscriptionAccounts';
+import { codexAccountErrorKeys, codexResetScope } from '../../../shared/subscriptionAccounts';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { CodexResetCredits } from '../status/CodexResetCredits';
@@ -279,9 +279,10 @@ export function SubscriptionAccountsSection({
         setView(next);
         setFailed(false);
         const refreshedAccount = manual?.refreshUsageAccountId ? next.accounts.find(account => account.id === manual.refreshUsageAccountId) : undefined;
-        if (retryStatus && next.accounts.some(account =>
-          (retryStatus === true || retryStatus === account.id) && account.status === 'unavailable')) {
-          onError?.('subscriptionAccounts.unavailable');
+        const unavailable = retryStatus && next.accounts.find(account =>
+          (retryStatus === true || retryStatus === account.id) && account.status === 'unavailable');
+        if (unavailable) {
+          onError?.(codexAccountErrorKeys.get(unavailable.codexErrorReason ?? '') ?? 'subscriptionAccounts.unavailable');
         } else if (manual?.refreshUsageAccountId && !refreshedAccount?.usageRefreshTimedOut && !hasPluginQuotaReading(refreshedAccount, Date.now())) {
           onError?.('providerShare.insights.usageUnavailable');
         }
@@ -672,6 +673,7 @@ export function SubscriptionAccountsSection({
                     locale,
                   );
                 const running = t('providerGroup.member.runningCount', { count: account.running });
+                const codexErrorKey = account.codexErrorReason && codexAccountErrorKeys.get(account.codexErrorReason);
                 const state = account.authIssue === 'account-mismatch' && account.signedInIdentity
                   ? t('subscriptionAccounts.loginSignedInAs', { identity: account.signedInIdentity })
                   : account.authIssue === 'claude-account-mismatch' || account.authIssue === 'account-mismatch'
@@ -903,6 +905,9 @@ export function SubscriptionAccountsSection({
                               </Button>
                             )}
                           </div>
+                          {localHost && codexErrorKey && (
+                            <p className="mt-0.5 text-12 text-[var(--text-secondary)]">{t(codexErrorKey)}</p>
+                          )}
                           {localHost && account.status === 'signed-out' && account.authIssue === 'codex-provider-managed-auth' && (
                             <p className="mt-0.5 text-12 text-[var(--text-secondary)]">
                               {t('subscriptionAccounts.providerManagedAuthRow')}

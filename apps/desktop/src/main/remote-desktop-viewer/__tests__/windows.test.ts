@@ -20,7 +20,7 @@ const fixture = vi.hoisted(() => ({
   },
 }));
 vi.mock('electron', () => ({
-  BrowserWindow: { fromWebContents: () => null },
+  BrowserWindow: { fromWebContents: () => null, getAllWindows: () => fixture.windows },
   powerMonitor: new EventEmitter(),
   screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
   clipboard: { readText: () => '', writeText: vi.fn() },
@@ -1726,6 +1726,34 @@ it('aborts display transfer and rolls back ownership when source switch or close
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('exposes active desktop target deviceIds via ACTIVE_TARGETS and emits changes on open and close', async () => {
+  const pushed: string[][] = [];
+  const sender: any = {
+    id: 109,
+    isDestroyed: () => false,
+    send: vi.fn((channel: string, ids: string[]) => {
+      if (channel === REMOTE_VIEWER.ACTIVE_TARGETS_CHANGED) pushed.push(ids);
+    }),
+  };
+  const mainWin: any = { isDestroyed: () => false, webContents: sender };
+  fixture.windows.push(mainWin);
+  manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, undefined, false);
+  manager.register();
+  expect(call(REMOTE_VIEWER.ACTIVE_TARGETS, { webContents: sender })).toEqual([]);
+
+  manager.open(sender, { deviceId: 'host-active', name: 'Office Mac' });
+  const win = fixture.windows[1];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  expect(call(REMOTE_VIEWER.ACTIVE_TARGETS, { webContents: sender })).toEqual(['host-active']);
+  expect(pushed).toEqual([['host-active']]);
+
+  const state = call(REMOTE_VIEWER.STATE, win);
+  await call(REMOTE_VIEWER.CLOSE, win, state.generation);
+  expect(call(REMOTE_VIEWER.ACTIVE_TARGETS, { webContents: sender })).toEqual([]);
+  expect(pushed).toEqual([['host-active'], []]);
 });
 
 it('resets shortcutCapture status via SHORTCUT_PERMISSION IPC and propagates keyboard preference patches across peer windows', async () => {
