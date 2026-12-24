@@ -167,7 +167,7 @@ private struct AgentActivityCounts: View {
   let size: CGFloat
   var showLabels = false
   var tints = AgentActivityTints.standard
-  var abbreviates = false
+  var compact = false
 
   var body: some View {
     let summary = AgentActivityCountSummary(state)
@@ -186,13 +186,21 @@ private struct AgentActivityCounts: View {
             labeledCounts(running, label: "activity.inProgress")
           }
         }
+      } else if compact {
+        let priorityNotice = Array(notices.prefix(1))
+        ViewThatFits(in: .horizontal) {
+          countRow(notices + running)
+          countRow(notices + running, abbreviates: true)
+          countRow(priorityNotice + running, abbreviates: true)
+          countRow(priorityNotice.isEmpty ? running : priorityNotice, abbreviates: true)
+        }
       } else {
         countRow(notices + running)
       }
     }
     .font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit()
     .lineLimit(1)
-    .fixedSize(horizontal: true, vertical: false)
+    .fixedSize(horizontal: !compact, vertical: false)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(summary.accessibilityLabel)
     .accessibilityHidden(summary.isEmpty)
@@ -209,7 +217,7 @@ private struct AgentActivityCounts: View {
     }
   }
 
-  private func countRow(_ entries: [(Int, Color)]) -> some View {
+  private func countRow(_ entries: [(Int, Color)], abbreviates: Bool = false) -> some View {
     HStack(spacing: size == 13 ? 0.5 : size * 0.25) {
       ForEach(entries.indices, id: \.self) { index in
         if index > 0 { separator }
@@ -219,6 +227,7 @@ private struct AgentActivityCounts: View {
           .foregroundStyle(entries[index].1)
       }
     }
+    .fixedSize(horizontal: true, vertical: false)
   }
 }
 
@@ -364,12 +373,8 @@ private enum AgentActivityPresentation {
         if state.status == "stale" {
           Image(systemName: "clock").foregroundStyle(.secondary).accessibilityHidden(true)
         } else {
-          ViewThatFits(in: .horizontal) {
-            AgentActivityCounts(state: state, size: 13)
-            AgentActivityCounts(state: state, size: 13, abbreviates: true)
-          }
-          .frame(maxWidth: 90, alignment: .trailing)
-          .fixedSize(horizontal: true, vertical: false)
+          AgentActivityCounts(state: state, size: 13, compact: true)
+            .frame(maxWidth: 90, alignment: .trailing)
         }
       } minimal: {
         let summary = AgentActivityCountSummary(state)

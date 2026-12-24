@@ -731,7 +731,7 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(counts).toContain('.filter { $0.0 > 0 }');
     expect(counts).toContain('if index > 0 { separator }');
     expect(counts).toContain('.accessibilityLabel(summary.accessibilityLabel)');
-    expect(counts).toContain('var abbreviates = false');
+    expect(counts).toContain('abbreviates: Bool = false');
     expect(counts).toContain('abbreviates && count > 99');
     expect(summary).toContain('activity.pendingCount');
     expect(summary).toContain('activity.unreadCount');
@@ -758,10 +758,25 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(island).toContain('AgentActivityCounts(state: state, size: 20, showLabels: true)');
     expect(island).toContain('.dynamicIsland(verticalPlacement: .belowIfTooWide)');
     const compact = between('} compactTrailing: {', '} minimal: {');
-    expect(compact).toMatch(/ViewThatFits\(in: \.horizontal\) \{\s+AgentActivityCounts\(state: state, size: 13\)\s+AgentActivityCounts\(state: state, size: 13, abbreviates: true\)/);
-    expect(island.match(/abbreviates: true/g)).toHaveLength(1);
+    expect(compact).toContain('AgentActivityCounts(state: state, size: 13, compact: true)');
+    expect(compact).not.toContain('.fixedSize');
+    expect(island.match(/compact: true/g)).toHaveLength(1);
     expect(island).not.toContain('tints:');
     expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.banner');
+  });
+
+  it('tries compact count rows in order and keeps the full accessibility label', () => {
+    const counts = between('private struct AgentActivityCounts', 'private struct AgentActivityAttentionBreakdown');
+    const fit = between('ViewThatFits(in: .horizontal)', '      } else {');
+    expect(counts).toContain('let priorityNotice = Array(notices.prefix(1))');
+    expect(fit.match(/countRow\([^\n]+/g)).toEqual([
+      'countRow(notices + running)',
+      'countRow(notices + running, abbreviates: true)',
+      'countRow(priorityNotice + running, abbreviates: true)',
+      'countRow(priorityNotice.isEmpty ? running : priorityNotice, abbreviates: true)',
+    ]);
+    expect(counts).toContain('.fixedSize(horizontal: !compact, vertical: false)');
+    expect(counts).toContain('.accessibilityLabel(summary.accessibilityLabel)');
   });
 
   it('shows expanded labels and the per-status notification breakdown', () => {
