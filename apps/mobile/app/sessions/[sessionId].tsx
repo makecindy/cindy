@@ -9132,8 +9132,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         onPressIn={handleVoiceButtonPressIn}
         onLongPress={() => {
           if (voiceOverlayAvailableRef.current) {
-            openVoiceOverlayRef.current?.({ startsMinimized: false });
-            voiceSuppressNextPressRef.current = true;
+            openVoiceOverlayRef.current?.({ startsMinimized: true });
             return;
           }
           voiceLongPressActiveRef.current = true;
@@ -9151,7 +9150,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             return;
           }
           if (!voiceRecordingActiveRef.current && voiceState !== 'listening' && voiceOverlayAvailableRef.current) {
-            openVoiceOverlayRef.current?.({ startsMinimized: true });
+            openVoiceOverlayRef.current?.({ startsMinimized: false });
             return;
           }
           toggleVoiceRecording();

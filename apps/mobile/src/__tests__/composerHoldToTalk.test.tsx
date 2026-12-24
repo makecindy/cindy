@@ -923,7 +923,7 @@ it('returns to the minimized composer if a native overlay cannot reopen', async 
   expect(run.state.current?.minimized).toBeNull();
 });
 
-async function mountInlineTap(capability: 'native' | 'fallback') {
+async function mountSessionVoice(capability: 'native' | 'fallback') {
   bridge.platform = 'ios';
   const present = vi.fn(async () => true);
   const updateNative = vi.fn();
@@ -992,8 +992,8 @@ async function mountInlineTap(capability: 'native' | 'fallback') {
   };
 }
 
-it.each(['native', 'fallback'] as const)('starts an iOS session tap recording inline in the composer with the %s overlay capability', async capability => {
-  const run = await mountInlineTap(capability);
+it.each(['native', 'fallback'] as const)('starts an iOS session long-press recording inline in the composer with the %s overlay capability', async capability => {
+  const run = await mountSessionVoice(capability);
   await run.open();
   expect(run.onHoldStart).toHaveBeenCalledWith({ tapMode: true });
   expect(run.present).not.toHaveBeenCalled();
@@ -1022,16 +1022,16 @@ it.each(['native', 'fallback'] as const)('starts an iOS session tap recording in
   expect(run.cancel).not.toHaveBeenCalled();
 });
 
-it.each(['native', 'fallback'] as const)('keeps the overlay for a long press with the %s overlay capability', async capability => {
-  const run = await mountInlineTap(capability);
+it.each(['native', 'fallback'] as const)('opens the overlay for a session tap with the %s overlay capability', async capability => {
+  const run = await mountSessionVoice(capability);
   await run.openOverlay();
   expect(run.start).toHaveBeenCalledTimes(1);
   expect(run.state.current?.minimized).toBeNull();
   if (capability === 'native') {
     expect(run.present).toHaveBeenCalledTimes(1);
     expect(run.store.getMobileVoiceOverlaySnapshot()).toBeNull();
-    await run.update({ settled: '长按第一句。', pending: '', level: 0.5, phase: 'listening' });
-    expect(run.updateNative).toHaveBeenCalledWith('长按第一句。', '', 0.5, 'listening', expect.any(String));
+    await run.update({ settled: '点按第一句。', pending: '', level: 0.5, phase: 'listening' });
+    expect(run.updateNative).toHaveBeenCalledWith('点按第一句。', '', 0.5, 'listening', expect.any(String));
   } else {
     expect(run.present).not.toHaveBeenCalled();
     expect(run.store.getMobileVoiceOverlaySnapshot()).toMatchObject({ tapMode: true });
@@ -1039,7 +1039,7 @@ it.each(['native', 'fallback'] as const)('keeps the overlay for a long press wit
 });
 
 it('sends two merged inline sentences exactly once', async () => {
-  const run = await mountInlineTap('native');
+  const run = await mountSessionVoice('native');
   await run.open();
   await run.update({ settled: '第一句。', pending: '', level: 0.4, phase: 'listening' });
   await run.update({ settled: '第一句。第二句', pending: '', level: 0.6, phase: 'listening' });
@@ -1052,7 +1052,7 @@ it('sends two merged inline sentences exactly once', async () => {
 });
 
 it('edits an inline recording into the composer exactly once', async () => {
-  const run = await mountInlineTap('fallback');
+  const run = await mountSessionVoice('fallback');
   await run.open();
   await run.update({ settled: '第一句。第二句', pending: '', level: 0.5, phase: 'listening' });
   const edit = run.state.current!.minimized!.edit;
@@ -1063,7 +1063,7 @@ it('edits an inline recording into the composer exactly once', async () => {
 });
 
 it('cancels an inline recording without sending', async () => {
-  const run = await mountInlineTap('native');
+  const run = await mountSessionVoice('native');
   await run.open();
   await run.update({ settled: '第一句。第二句', pending: '', level: 0.5, phase: 'listening' });
   const cancelRecording = run.state.current!.minimized!.cancel;
@@ -1073,7 +1073,7 @@ it('cancels an inline recording without sending', async () => {
   expect(run.state.current?.minimized).toBeNull();
 });
 
-it('keeps the Android tap overlay even when a tap asks to start minimized', async () => {
+it('keeps the Android overlay even when a long press asks to start minimized', async () => {
   bridge.platform = 'android';
   // reset-modules: the platform hook module is selected once at import
   vi.resetModules();

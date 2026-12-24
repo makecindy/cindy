@@ -99,9 +99,17 @@ describe('mobile session composer desktop-first surface', () => {
     const resizeRow = readTextLf(resolve(process.cwd(), 'src/session/ResizableComposerInputRow.tsx'), 'utf8');
     expect(resizeRow).toContain('resizeHandle={props.cardActive && !recording ?');
     const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
-    expect(sessionSource).toContain('openVoiceOverlayRef.current?.({ startsMinimized: true })');
-    expect(sessionSource).toContain('openVoiceOverlayRef.current?.({ startsMinimized: false })');
-    expect(sessionSource).not.toContain('tapStartsMinimized');
+    const voiceButton = sessionSource.slice(sessionSource.indexOf('const renderComposerVoiceButton ='));
+    const longPress = voiceButton.slice(voiceButton.indexOf('onLongPress={'), voiceButton.indexOf('onPress={'));
+    const tap = voiceButton.slice(voiceButton.indexOf('onPress={'), voiceButton.indexOf('onPressOut={'));
+    expect(tap).toContain('openVoiceOverlayRef.current?.({ startsMinimized: false })');
+    expect(tap).not.toContain('startsMinimized: true');
+    expect(longPress).toContain('openVoiceOverlayRef.current?.({ startsMinimized: true })');
+    expect(longPress).not.toContain('startsMinimized: false');
+    expect(
+      longPress.slice(0, longPress.indexOf('return;')),
+      'onPress never follows onLongPress, so a leftover suppress flag would swallow the next tap',
+    ).not.toContain('voiceSuppressNextPressRef');
     expect(readTextLf(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8'))
       .not.toContain('startsMinimized');
   });
