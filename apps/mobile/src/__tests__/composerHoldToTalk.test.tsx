@@ -727,6 +727,37 @@ it('buffers early updates until native tap overlay is presented and dismisses on
   expect(dismissExternalOverlay).toHaveBeenCalledTimes(2);
 });
 
+it.each(['send', 'edit'] as const)('shows the existing draft while recording and lets %s use it without speech', async kind => {
+  bridge.module = { supported: true, availability: vi.fn(async () => 'ready') };
+  // reset-modules: native capability flags are read once at module load
+  vi.resetModules();
+  const overlayStore = await import('@/session/mobileVoiceOverlayStore');
+  let say!: (settled: string, pending: string) => void;
+  let complete!: () => void;
+  const { state, onAction } = await mountHook({
+    draftSnapshotRef: { current: { initialDraft: '整理周报，', initialSelection: { start: 5, end: 5 } } },
+    hybridDriver: {
+      limitSeconds: 180,
+      start: async overlay => {
+        say = (settled, pending) => overlay.update({ settled, pending, level: 0.3, phase: 'listening' });
+        return null;
+      },
+      finish: () => new Promise(resolve => { complete = () => resolve({ kind: 'empty' }); }),
+      cancel: vi.fn(),
+    },
+  });
+  await act(async () => { state.current?.openTapOverlay(); });
+  const overlay = () => overlayStore.getMobileVoiceOverlaySnapshot();
+  expect(overlay()).toMatchObject({ settled: '整理周报，', pending: '' });
+  act(() => say('附上', '结果'));
+  expect(overlay()).toMatchObject({ settled: '整理周报，附上', pending: '结果' });
+  act(() => overlayStore.chooseMobileVoiceOverlayAction(overlay()!.sessionId, kind));
+  expect(state.current?.finishingEdit).toBe(kind === 'edit');
+  await act(async () => complete());
+  expect(onAction.mock.calls).toEqual([[{ type: kind, text: '' }]]);
+  expect(state.current?.finishingEdit).toBe(false);
+});
+
 async function mountMinimizableTap(platform: 'ios' | 'android') {
   bridge.platform = platform;
   const present = vi.fn(async (_id: string, _limit: number, _strings: object, _palette: object, _elapsed?: number) => true);

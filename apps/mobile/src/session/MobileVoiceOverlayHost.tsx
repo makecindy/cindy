@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   AppState,
   BackHandler,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -37,6 +38,9 @@ const ROW_MAX_WIDTH = 520;
 const BUBBLE_MAX_WIDTH = 640;
 const BUBBLE_MAX_HEIGHT = 240;
 const PANEL_HEIGHT_ESTIMATE = 184;
+const BUBBLE_MARGIN_BOTTOM = 6;
+const BUBBLE_OVERLAP = 24;
+const MINIMIZE_DISTANCE = 20;
 
 function resolveOverlayHint(state: MobileVoiceOverlayState, elapsedSeconds: number): string {
   const total = Math.max(1, Math.round(state.limitSeconds));
@@ -72,7 +76,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const reduceMotion = useReduceMotionEnabled();
-  const { width: windowWidth } = useWindowDimensions();
+  const { height: windowHeight, width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const fadeGradientId = `mobileVoiceOverlayFade-${useId().replace(/:/g, '')}`;
   const [panelHeight, setPanelHeight] = useState(PANEL_HEIGHT_ESTIMATE + insets.bottom);
@@ -83,6 +87,11 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const cancelRef = useRef<ViewInstance | null>(null);
   const editRef = useRef<ViewInstance | null>(null);
+  const panelHeightRef = useRef(panelHeight);
+  panelHeightRef.current = panelHeight;
+  const [bubbleHeight, setBubbleHeight] = useState(0);
+  const bubbleHeightRef = useRef(bubbleHeight);
+  bubbleHeightRef.current = bubbleHeight;
 
   const measureZones = useCallback(() => {
     cancelRef.current?.measureInWindow((x, y, width, height) => {
@@ -162,12 +171,26 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
     chooseMobileVoiceOverlayAction(state.sessionId, action);
   }, [interactiveTap, state.sessionId]);
 
+  const minimize = useCallback(() => handleChoose('minimize'), [handleChoose]);
+
+  const minimizeSwipe = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponderCapture: (_event, { dx, dy, y0 }) => {
+      if (!canMinimize || Math.hypot(dx, dy) < MINIMIZE_DISTANCE) return false;
+      const panelTop = windowHeight - panelHeightRef.current;
+      if (y0 >= panelTop) return dy > Math.abs(dx);
+      return bubbleHeightRef.current < BUBBLE_MAX_HEIGHT || y0 < panelTop - bubbleHeightRef.current;
+    },
+    onPanResponderGrant: minimize,
+  }), [canMinimize, minimize, windowHeight]);
+
   const handlePanelLayout = useCallback((event: LayoutChangeEvent) => {
     const next = Math.round(event.nativeEvent.layout.height);
     if (next > 0) setPanelHeight(next);
   }, []);
 
   const arcTotalHeight = ARC_HEIGHT + insets.bottom;
+  const solidHeight = panelHeight + (state.tapMode && state.minimizeSupported && !transcriptEmpty
+    ? Math.max(0, bubbleHeight + BUBBLE_MARGIN_BOTTOM - BUBBLE_OVERLAP) : 0);
   const veilOpacity = mode === 'dark' ? 0.6 : 0.5;
   const listeningHint = transcriptEmpty
     ? `${state.phase === 'preparing' ? state.strings.preparing : state.strings.listening} ${hint}`
@@ -181,7 +204,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
       testID="mobileVoiceOverlay.root"
     >
       <View pointerEvents="none" style={[styles.veil, { opacity: veilOpacity }]} />
-      <View pointerEvents="none" style={[styles.fade, { bottom: panelHeight }]}>
+      <View pointerEvents="none" style={[styles.fade, { bottom: solidHeight }]}>
         <Svg height={FADE_HEIGHT} width="100%">
           <Defs>
             <LinearGradient id={fadeGradientId} x1="0" x2="0" y1="0" y2="1">
@@ -194,36 +217,33 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
           <Rect fill={`url(#${fadeGradientId})`} height={FADE_HEIGHT} width="100%" x={0} y={0} />
         </Svg>
       </View>
-      <View pointerEvents="none" style={[styles.panelBackground, { height: panelHeight }]} />
-      <View style={styles.content}>
+      <View pointerEvents="none" style={[styles.panelBackground, { height: solidHeight }]} />
+      <View {...minimizeSwipe.panHandlers} style={styles.content}>
         {canMinimize ? (
           <Pressable
             accessible={false}
-            onPress={() => handleChoose('minimize')}
+            onPress={minimize}
             style={styles.spacer}
             testID="mobileVoiceOverlay.minimizeBackdrop"
           />
         ) : <View style={styles.spacer} />}
         {canMinimize ? (
-          <View style={styles.minimizeRow}>
-            <Pressable
-              accessible={false}
-              onPress={() => handleChoose('minimize')}
-              style={StyleSheet.absoluteFill}
-            />
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => handleChoose('minimize')}
-              style={styles.minimize}
-              testID="mobileVoiceOverlay.minimize"
-            >
-              <ChevronDown color={colors.textPrimary} size={iconSize.sm} />
-              <Text style={styles.minimizeLabel}>{state.strings.minimize}</Text>
-            </Pressable>
-          </View>
+          <Pressable
+            accessibilityLabel={state.strings.minimize}
+            accessibilityRole="button"
+            onPress={minimize}
+            style={styles.minimize}
+            testID="mobileVoiceOverlay.minimize"
+          >
+            <ChevronDown color={colors.textTertiary} opacity={0.6} size={iconSize.xl} strokeWidth={iconStroke.regular} />
+          </Pressable>
         ) : null}
         {!transcriptEmpty ? (
-          <View
+          <Pressable
+            accessible={false}
+            disabled={!canMinimize}
+            onLayout={(event) => setBubbleHeight(Math.round(event.nativeEvent.layout.height))}
+            onPress={minimize}
             style={[styles.bubble, cancelling && styles.bubbleCancelling]}
             testID="mobileVoiceOverlay.bubble"
           >
@@ -247,7 +267,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
                 </View>
               ) : null}
             </View>
-          </View>
+          </Pressable>
         ) : null}
 
         <View onLayout={handlePanelLayout} testID="mobileVoiceOverlay.panel">
@@ -418,30 +438,10 @@ function makeStyles(colors: ThemeColors) {
       flex: 1,
       minHeight: 80,
     },
-    minimizeRow: {
-      alignItems: 'center',
-      alignSelf: 'stretch',
-      position: 'relative',
-    },
     minimize: {
       alignItems: 'center',
-      alignSelf: 'center',
-      backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.pill,
-      borderWidth: 0.5,
-      boxShadow: [{ offsetX: 0, offsetY: 6, blurRadius: 18, color: colors.voiceOverlayShadow }],
-      flexDirection: 'row',
-      gap: 4,
-      marginBottom: 10,
-      minHeight: 34,
-      paddingHorizontal: 12,
-    },
-    minimizeLabel: {
-      color: colors.textPrimary,
-      fontSize: typeScale.footnote,
-      fontWeight: fontWeight.medium,
-      lineHeight: lineHeight.caption,
+      justifyContent: 'center',
+      minHeight: 44,
     },
     bubble: {
       alignSelf: 'stretch',
@@ -449,7 +449,7 @@ function makeStyles(colors: ThemeColors) {
       borderColor: colors.border,
       borderRadius: radius.container,
       borderWidth: StyleSheet.hairlineWidth,
-      marginBottom: 6,
+      marginBottom: BUBBLE_MARGIN_BOTTOM,
       marginHorizontal: 16,
       maxWidth: BUBBLE_MAX_WIDTH,
       overflow: 'hidden',

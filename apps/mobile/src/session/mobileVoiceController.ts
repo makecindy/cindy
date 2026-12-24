@@ -38,7 +38,6 @@ import {
 } from '@/session/mobileCindyVoiceSession';
 import {
   appendVoiceTranscriptDraftWithRange,
-  insertVoiceTranscriptDraftWithRange,
   type MobileVoiceSelection,
   buildMobileVoiceRefinementContext,
   makeMobileRefinerPromptCacheKey,
@@ -49,8 +48,10 @@ import {
   mobileVoiceTranscriptKeptError,
   type MobileVoiceDraftInsertion,
 } from '@/session/mobileVoiceInput';
+import { insertVoiceTranscriptDraftWithRange } from '@/session/voiceDraftText';
 import { startMobileRealtimeAudio, type MobileRealtimeAudioChunk } from '@/session/mobileRealtimeAudio';
 import { MobileVoiceAudioLevels } from '@/session/mobileVoiceAudioLevels';
+import { publishVoiceRecordingLevel } from '@/session/voiceRecordingLevel';
 import { MobilePendingAudioGate } from '@/session/mobilePendingAudioGate';
 import { readCachedMobileVoiceDictionary } from '@/session/mobileVoiceDictionaryCache';
 import {
@@ -678,11 +679,13 @@ export function createMobileVoiceControllerSession(
               && chunk.trace.capturedAt < cueStartedAt + START_CUE_DURATION_MS + START_CUE_ECHO_TAIL_MS;
             const trace = inCueEchoWindow ? { ...chunk.trace, startCueEchoWindow: true } : chunk.trace;
             audioLevels.append(chunk.pcm16, trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000);
-            if (options.onAudioLevel && runPhase === 'running') {
+            if (runPhase === 'running') {
               const now = Date.now();
               if (now - lastAudioLevelAt >= 50) {
                 lastAudioLevelAt = now;
-                options.onAudioLevel(computePcm16AudioLevel(chunk.pcm16));
+                const level = computePcm16AudioLevel(chunk.pcm16);
+                publishVoiceRecordingLevel(level);
+                options.onAudioLevel?.(level);
               }
             }
             if (!recordingGate) failedAudioAccumulator.append(chunk.pcm16);
@@ -1026,7 +1029,7 @@ function waitForDone(waiters: Array<() => void>): Promise<void> {
 }
 
 function computePcm16AudioLevel(pcm16: ArrayBuffer): number {
-  const samples = new Int16Array(pcm16);
+  const samples = new Int16Array(pcm16, 0, Math.floor(pcm16.byteLength / Int16Array.BYTES_PER_ELEMENT));
   if (samples.length === 0) return 0;
   let sumSq = 0;
   for (let index = 0; index < samples.length; index += 1) {

@@ -562,7 +562,8 @@ import { useComposerDock } from '@/session/composerMorph';
 import { DockKeyboardLift, DockKeyboardViewportSpacer } from '@/session/ComposerDockKeyboardFollow';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { getLocales } from 'expo-localization';
-import { VoiceSendPreview } from '@/session/VoiceSendPreview';
+import { useVoiceSendBubble } from '@/session/useVoiceSendBubble';
+import { buildVoiceSendPreviewItem, withVoiceSendPreview } from '@/session/voiceSendPreviewItem';
 import { canHoldToTalk } from '@/session/composerHoldToTalk';
 import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
 import { trackLateVoiceRefinement, type LateVoiceRefinement } from '@/session/lateVoiceRefinement';
@@ -575,7 +576,8 @@ import {
   recordObservedSpokenText,
   resolveMobileOnDeviceSpeechLocale,
 } from '@/session/mobileSpokenLocaleStore';
-import { MinimizedVoiceToolbar, MinimizedVoiceTranscript, type VoiceDraftSnapshot } from '@/session/MinimizedVoiceComposer';
+import { MinimizedVoiceToolbar, MinimizedVoiceTranscript } from '@/session/MinimizedVoiceComposer';
+import type { VoiceDraftSnapshot } from '@/session/voiceDraftText';
 import {
   useComposerHoldToTalk,
   type ComposerHoldToTalkOptions,
@@ -2352,6 +2354,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     draftOverride?: string;
     documentOverride?: ComposerDocument;
     lateRefinement?: LateVoiceRefinement;
+    clientId?: string;
   }) => Promise<boolean | void>) | null>(null);
   const sendButtonRef = useRef<ViewInstance>(null);
   const composerSendTargetEnabledRef = useRef(false);
@@ -3891,6 +3894,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       },
     };
   }, [clearVoiceSpeakerFiltered, failedVoiceRetry, getPendingUploadCount, deviceId, sessionId]);
+  const voiceSendBubble = useVoiceSendBubble({
+    scope: `${deviceId}:${sessionId}`,
+    buildItem: (input) => {
+      const snapshot = holdToTalkDraftSnapshotRef.current;
+      if (!snapshot || !canUseComposer || !currentSession
+        || queueEditingRef.current || messageEditingRef.current) return null;
+      return buildVoiceSendPreviewItem({
+        ...input, sessionId, snapshot, attachments: attachmentsRef.current, attachmentPreviews, pendingUploads,
+        replyQuote: snapshot.initialReply,
+      });
+    },
+    onShown: (clientId) => {
+      exitQuestionReading();
+      requestMessageListFollowLatest({ mode: 'send', sendClientId: clientId });
+    },
+  });
+  const sendVoiceBubble = voiceSendBubble.send;
   const handleHoldToTalkAction = useCallback<SessionVoiceActionHandler>((action, openForEdit) => {
     const snapshot = holdToTalkDraftSnapshotRef.current;
     if (!snapshot) return;
@@ -3905,7 +3925,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     );
     if (!merged.insertion) {
       if (merged.shouldSend) {
-        void sendLatestRef.current?.({ documentOverride: composerDocumentRef.current });
+        sendVoiceBubble(action.text, async (clientId) => sendLatestRef.current?.({
+          documentOverride: composerDocumentRef.current, clientId,
+        }));
       } else if (action.type === 'edit') {
         const isCurrent = () => holdToTalkDraftSnapshotRef.current === snapshot
           && outboxSessionAliveRef.current === sessionId && navigation.isFocused();
@@ -3928,10 +3950,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyTypedComposerChange(mergedDocument);
     voiceDictationMarks.mark(voiceDictationScope());
     if (merged.shouldSend) {
-      void sendLatestRef.current?.({
-        documentOverride: mergedDocument,
+      sendVoiceBubble(action.text, async (clientId) => sendLatestRef.current?.({
+        documentOverride: mergedDocument, clientId,
         ...(action.type === 'send' && action.lateRefinement ? { lateRefinement: action.lateRefinement } : {}),
-      });
+      }));
       return;
     }
     if (action.type !== 'edit') return;
@@ -3945,7 +3967,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         input.applyDocumentAndFocusSelection(composerDocumentRef.current, result.insertedRange.end, { showKeyboardIf: isCurrent });
       }
     });
-  }, [applyTypedComposerChange, deviceId, getPendingUploadCount, navigation, sessionId, voiceDictationMarks, voiceDictationScope]);
+  }, [applyTypedComposerChange, deviceId, getPendingUploadCount, navigation, sendVoiceBubble, sessionId, voiceDictationMarks, voiceDictationScope]);
   const renderItemsForHoldToTalkRef = useRef<Parameters<typeof buildMobileVoiceSessionRefinementContext>[1]>([]);
   const holdToTalkDriverDepsRef = useRef({
     auth,
@@ -7191,7 +7213,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   const pendingSendGroupKeys = useMemo(() => new Set([...livePendingSendClientIds].map(pendingSendItemKey)),
     [livePendingSendClientIds]);
-  const pendingSendItems = useMemo(
+  const projectedSendItems = useMemo(
     () => {
       pruneSentMessageImagePreviews(sentImagePreviewsRef.current, sessionId, livePendingSendClientIds, liveImagePreviewClientIdsRef.current);
       liveImagePreviewClientIdsRef.current = livePendingSendClientIds;
@@ -7259,6 +7281,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       connectionEpoch,
       settlingItemsForRender,
     ],
+  );
+  const pendingSendItems = useMemo(
+    () => withVoiceSendPreview(projectedSendItems, voiceSendBubble.item),
+    [projectedSendItems, voiceSendBubble.item],
   );
   const confirmedViewUserClientIds = historyView.snapshot.ready ? confirmedUserClientIds : undefined;
   const messageListItems = useMemo(
@@ -7698,6 +7724,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     messageEditResend?: boolean;
     voiceDictation?: boolean;
     lateRefinement?: LateVoiceRefinement;
+    clientId?: string;
   } = {}) {
     const clickedAt = Date.now();
     const independent = options.independentText !== undefined;
@@ -7770,10 +7797,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       Alert.alert(t('session.screen.operationFailed'), t('session.screen.inputSyncFailed'));
       return;
     }
-    let reservedClientId: string | undefined;
+    let reservedClientId = options.clientId;
     if (finishHandoff && canUseComposer && currentSession && deviceId
       && status !== 'stopped' && holdBackgroundConnection && !queueEditingRef.current) {
-      reservedClientId = createOutboxClientId();
+      reservedClientId ??= createOutboxClientId();
       releaseEarlyBackgroundSend = beginOutboxBackgroundSend({
         accountId: ownerAtSend.accountKey, deviceId, item: { sessionId, clientId: reservedClientId },
       }, holdBackgroundConnection, beginBackgroundWork);
@@ -8657,7 +8684,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       let queued: QueuedRemoteMessage;
       try {
-        const queuedDraft = await buildQueuedMessageForEngine(maker, sessionAtSend, text, new Date(), undefined, {
+        const queuedDraft = await buildQueuedMessageForEngine(maker, sessionAtSend, text, new Date(), options.clientId, {
           attachments: sendAttachments,
           quotesEncoded: quotesEncodedAtSend,
           agentReferences: agentReferencesAtSend,
@@ -8885,7 +8912,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   const splitComposer = nativeComposerFrameAvailable && !companionChat && !sessionResourceCards.blocked
     && sessionOperationLayout.composerSlot === 'editable';
-  const renderComposerControls = ({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerShowVoiceCallButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement }: SessionComposerControlState): SessionComposerControls => {
+  const renderComposerControls = ({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerShowVoiceCallButton, composerSendDisabled, voiceSendPending, voiceSendProcessing, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement }: SessionComposerControlState): SessionComposerControls => {
     composerSendTargetEnabledRef.current = composerShowSendButton && !composerSendDisabled;
     if (!composerShowSendButton) sendButtonFrameRef.current = null;
   const renderSessionPermissionButton = () => {
@@ -9077,9 +9104,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         accessibilityLabel={voiceIsListening ? t('session.common.voiceStopRecording') : t('session.screen.voiceStartInput')}
         accessibilityHint={composerLayout.voice.disabledReason ?? composerSendUnavailableReason ?? undefined}
         active={composerLayout.voice.active}
-        busy={voiceIsProcessing}
-        disabled={composerLayout.voice.disabled || (!canUseComposer && !voiceIsBusy)}
-        disabledStyle={voiceProcessingIndicator.stopping && !sending ? null : undefined}
+        busy={voiceIsProcessing || voiceSendProcessing}
+        disabled={composerLayout.voice.disabled || voiceSendPending || (!canUseComposer && !voiceIsBusy)}
+        disabledStyle={(voiceProcessingIndicator.stopping && !sending) || voiceSendPending ? null : undefined}
         delayLongPress={320}
         hitSlop={COMPOSER_CONTROL_HIT_SLOP}
         pointerEvents={Platform.OS === 'ios' || Platform.OS === 'android' ? 'box-only' : undefined}
@@ -9141,7 +9168,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ]}
         testID="session.voiceButton"
       >
-        {voiceProcessingIndicator.showProcessing ? (
+        {voiceProcessingIndicator.showProcessing || voiceSendProcessing ? (
           <ActivityIndicator color={colors.textSecondary} size="small" />
         ) : voiceRecordingTimer.label !== null ? (
           <VoiceRecordingPillContent label={voiceRecordingTimer.label} testID="session.voiceRecordingPill" />
@@ -15755,6 +15782,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onHoldToTalkStart={handleHoldToTalkStart}
                 onHoldToTalkAction={handleHoldToTalkAction}
                 voiceDraftSnapshotRef={holdToTalkDraftSnapshotRef}
+                voiceBubbleShown={voiceSendBubble.item !== null}
+                onVoiceSendPending={voiceSendBubble.update}
                 onHoldToTalkActiveChange={handleHoldToTalkActiveChange}
                 beginSendHandoff={beginSendHandoff}
                 openVoiceOverlayRef={openVoiceOverlayRef}
@@ -16506,6 +16535,8 @@ interface SessionComposerControlState {
   composerShowSendButton: boolean;
   composerShowVoiceCallButton: boolean;
   composerSendDisabled: boolean;
+  voiceSendPending: boolean;
+  voiceSendProcessing: boolean;
   voiceIsListening: boolean;
   voiceIsProcessing: boolean;
   voiceProcessingIndicator: ReturnType<typeof useMobileVoiceProcessingIndicator>;
@@ -16577,6 +16608,8 @@ interface SessionComposerInputProps {
   renderControls: (state: SessionComposerControlState) => SessionComposerControls;
   onHoldToTalkStart: () => void;
   voiceDraftSnapshotRef: RefObject<VoiceDraftSnapshot | null>;
+  voiceBubbleShown: boolean;
+  onVoiceSendPending: (transcript: string | null) => void;
   onHoldToTalkAction: SessionVoiceActionHandler;
   onHoldToTalkActiveChange: (active: boolean) => void;
   beginSendHandoff: ReturnType<typeof useSessionSendNavigation>['beginSendHandoff'];
@@ -16594,7 +16627,7 @@ function SessionComposerInput({
   preserveEditsBeforeSendClear,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, onKeyboardVoice, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, voiceBubbleShown, onVoiceSendPending, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const usesNativeComposer = nativeComposerAvailable && (nativeComposerEarlyEditsAvailable || !preserveEditsBeforeSendClear);
@@ -16626,16 +16659,19 @@ function SessionComposerInput({
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
   const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
   const composerQuoteCount = composerDocumentQuotes(composerDocument).length;
+  const draftMovedToBubble = voiceBubbleShown && !composerFocused;
+  const visibleDraft = draftMovedToBubble ? '' : draft;
+  const composerSending = sending && !draftMovedToBubble;
   const composerLayout = useMemo(() => buildSessionComposerLayout({
     attachmentBusy: false,
-    attachmentCount: attachmentCount + pendingUploadCount,
+    attachmentCount: draftMovedToBubble ? 0 : attachmentCount + pendingUploadCount,
     attachmentPickerOpen: false,
     canStop: canStopComposer,
-    draftText: draft,
+    draftText: visibleDraft,
     queueBusy,
-    quoteCount: composerQuoteCount,
+    quoteCount: draftMovedToBubble ? 0 : composerQuoteCount,
     sendUnavailableReason: composerSendUnavailableReason,
-    sending,
+    sending: composerSending,
     voiceState,
   }), [
     attachmentCount,
@@ -16644,10 +16680,11 @@ function SessionComposerInput({
     canUseComposer,
     composerQuoteCount,
     composerSendUnavailableReason,
-    draft,
+    composerSending,
+    draftMovedToBubble,
     i18nInstance.language,
     queueBusy,
-    sending,
+    visibleDraft,
     voiceState,
   ]);
   const composerImagePasteHandlers = useMemo(() => ({
@@ -16658,7 +16695,7 @@ function SessionComposerInput({
   const compactComposer = composerLayout.density === 'compact';
   const composerSendSlotIsStop = composerLayout.stop.visible
     && composerLayout.send.disabled
-    && !sending
+    && !composerSending
     && !voiceIsBusy
     && !voiceStartPending;
   const composerSendDisabled = composerLayout.send.disabled
@@ -16667,7 +16704,7 @@ function SessionComposerInput({
   const composerStopDisabledReason = !canUseRemoteSessionControls
     ? (remoteUnavailableReason ?? t('session.menu.aiRenameOffline'))
     : composerLayout.stop.disabledReason;
-  const composerShowInlineStop = composerLayout.stop.visible && !composerSendSlotIsStop && !sending;
+  const composerShowInlineStop = composerLayout.stop.visible && !composerSendSlotIsStop && !composerSending;
   const composerShowSendButton = composerLayout.send.visible || voiceStartPending;
   const composerShowVoiceCallButton = canShowVoiceCallButton
     && !composerSendSlotIsStop
@@ -16684,7 +16721,8 @@ function SessionComposerInput({
     expanded: voiceIsListening || voiceStartPending || voiceProcessingIndicator.stopping,
     counting: voiceIsListening,
   });
-  const composerEffectiveContentHeight = composerInputContentHeight;
+  const composerEffectiveContentHeight = draftMovedToBubble
+    ? COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT : composerInputContentHeight;
   const voiceDraftShowsListeningPrompt = voiceIsListening && draft.length === 0;
   const holdToTalk = useComposerHoldToTalk({
     enabled: canHoldToTalk({
@@ -16704,11 +16742,17 @@ function SessionComposerInput({
     onHoldActiveChange: onHoldToTalkActiveChange,
     onShortPress: composerCollapsedPress ?? focusComposer,
     hybridDriver: holdToTalkHybridDriver,
+    draftSnapshotRef: voiceDraftSnapshotRef,
     testID: 'session.holdToTalk',
   });
   openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
   voiceOverlayAvailableRef.current = holdToTalk.tapOverlayAvailable;
   useVoiceSendHandoff(holdToTalk.pendingSend !== null, beginSendHandoff);
+  useLayoutEffect(() => onVoiceSendPending(holdToTalk.pendingSend), [holdToTalk.pendingSend, onVoiceSendPending]);
+  const voiceSendPending = voiceBubbleShown || holdToTalk.pendingSend !== null || holdToTalk.finishingEdit;
+  const voiceSendProcessing = useMobileVoiceProcessingIndicator(
+    voiceSendPending && !voiceBubbleShown ? 'submitting' : 'idle',
+  ).showProcessing;
   const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
     ? t('session.screen.holdToTalkPlaceholder')
     : composerLayout.input.placeholder;
@@ -16722,7 +16766,7 @@ function SessionComposerInput({
 
   const composerVoiceHoldActive = resolveComposerVoiceHoldActive({
     armed: composerVoiceHoldArmed,
-    draftText: draft,
+    draftText: visibleDraft,
   });
   const composerCardActive = (canUseComposer && (composerFocused || composerPillOpen.opening || composerDragOpen))
     || modelSheetOpen
@@ -16731,12 +16775,12 @@ function SessionComposerInput({
     || voiceIsBusy
     || composerVoiceHoldActive
     || holdToTalk.minimized !== null
-    || (holdToTalk.keepCardOpen && draft.length > 0);
+    || (holdToTalk.keepCardOpen && visibleDraft.length > 0);
   const recommendationPresentation = usePromptRecommendationVisibility(sessionId, draft, composerCardActive, keyboardState.visible);
   const visibleRecommendation = promptRecommendation && recommendationPresentation.visible
     && !composerQuoteCount && !attachmentCount && !pendingUploadCount
     && canUseComposer && !canStopComposer && !sending && !queueBusy
-    && !voiceIsBusy && !voiceStartPending && !modelSheetOpen && !permissionSheetOpen
+    && !voiceIsBusy && !voiceStartPending && !voiceBubbleShown && !modelSheetOpen && !permissionSheetOpen
     ? promptRecommendation : null;
   const acceptRecommendation = useCallback(() => {
     if (!visibleRecommendation || source.getSnapshot().document !== composerDocument) return;
@@ -16817,9 +16861,9 @@ function SessionComposerInput({
   }, [draft, composerResizeReset]);
   const composerInputIsMultiline = composerResize.dragging
     || composerResize.mode === 'manual'
-    || (draft.length > 0
+    || (visibleDraft.length > 0
       && (draft.includes('\n') || composerEffectiveContentHeight > COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD));
-  const collapsedDraftPreview = split && usesNativeComposer && !composerCardActive && composerInputIsMultiline
+  const collapsedDraftPreview = draftMovedToBubble && draft.length > 0 ? composerPlaceholder : split && usesNativeComposer && !composerCardActive && composerInputIsMultiline
     && canUseComposer && !composerLayout.input.disabled && composerDocument.nodes.every(node => node.type === 'text')
     ? draft.trimStart().replace(/[\r\n]+/g, ' ') : undefined;
   const composerInputVisibleHeight = composerResize.visibleContentHeight;
@@ -16932,7 +16976,7 @@ function SessionComposerInput({
     composerShowInlineStop: composerShowInlineStop && !stopInHeader,
     composerSendSlotIsStop: composerSendSlotIsStop && !stopInHeader,
     composerShowSendButton: composerShowSendButton || stopInHeader,
-    composerShowVoiceCallButton, composerSendDisabled: composerSendDisabled || holdToTalk.pendingSend != null, voiceIsListening, voiceIsProcessing,
+    composerShowVoiceCallButton, composerSendDisabled: composerSendDisabled || voiceSendPending, voiceSendPending, voiceSendProcessing, voiceIsListening, voiceIsProcessing,
     voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement,
   });
   const suggestion = visibleRecommendation ? (
@@ -16950,7 +16994,6 @@ function SessionComposerInput({
       {!split && suggestion ? (
         <View style={{ paddingHorizontal: composerTouchLayout.composerPaddingHorizontal }}>{suggestion}</View>
       ) : null}
-      {holdToTalk.pendingSend != null && <VoiceSendPreview text={holdToTalk.pendingSend} />}
       <View onLayout={onInputTopLayout} pointerEvents="none" testID="session.composerInputTop" />
               <Reanimated.View
                 style={[
@@ -17054,6 +17097,7 @@ function SessionComposerInput({
                         bodyScrollEnabled={composerScrollEnabled}
                         collapsedHeight={composerDock.enabled ? composerDock.pillHeight : undefined}
                         collapsedOverflowText={collapsedDraftPreview}
+                        collapsedOverflowMuted={draftMovedToBubble}
                         onCollapsedPress={composerCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
                         accessibilityLabel={t('session.screen.composerPlaceholder')}
                         accessibilityHint={composerLayout.input.disabledReason ?? undefined}
@@ -17114,7 +17158,7 @@ function SessionComposerInput({
                           />
                         }
                         recordingContent={holdToTalk.minimized ? (
-                          <MinimizedVoiceTranscript recording={holdToTalk.minimized} draft={draft} snapshot={voiceDraftSnapshotRef.current} />
+                          <MinimizedVoiceTranscript recording={holdToTalk.minimized} draft={draft} snapshot={voiceDraftSnapshotRef.current} nativeInput={usesNativeComposer} />
                         ) : null}
                         inputOverlay={renderComposerInputOverlay()}
                         holdToTalk={holdToTalk.element}
@@ -17145,7 +17189,7 @@ function SessionComposerInput({
                         selectionColor={colors.inputCaret}
                         testID="session.composerInputRow"
                         toolbar={holdToTalk.minimized
-                          ? <MinimizedVoiceToolbar recording={holdToTalk.minimized} draft={draft} />
+                          ? <MinimizedVoiceToolbar recording={holdToTalk.minimized} draft={draft} plain={split} />
                           : controls.toolbar}
                         trailing={composerCardActive ? null : controls.trailing}
                         value={draft}
