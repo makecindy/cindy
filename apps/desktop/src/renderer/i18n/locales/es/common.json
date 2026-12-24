@@ -5292,6 +5292,7 @@
             "defaultBadge": "Predeterminado",
             "sliderAria": "Ajustar el umbral de compactación automática",
             "restoreAria": "Restaurar la proporción de compactación automática predeterminada",
+            "codexCeiling": "Codex limita el umbral de compactación automática al {{max}} % de la ventana de contexto total.",
             "nativeValue": "Nativo del motor"
           },
           "antigravityHydrogenDescription": "Diseñado para la programación diaria y la ejecución rápida.",
@@ -9379,6 +9380,10 @@
         "searchPlaceholderChannels": "Buscar por nombre de canal",
         "emptyLocal": "Aún no hay grupos registrados. Menciona al bot una vez en un grupo y aparecerá aquí.",
         "emptyChannels": "Aún no hay canales abiertos. Activa primero en Canales del servidor los canales donde trabaja el bot.",
+        "topicVideos": {
+          "label": "Recibir vídeos citados en hilos",
+          "hint": "Responde a un vídeo en un hilo de este grupo y menciona al bot con @ para darle prioridad como adjunto (hasta 30 MB). Un vídeo por sí solo no inicia una tarea."
+        },
         "members": {
           "label": "Los miembros también pueden preguntar",
           "hint": "Si está activado, los demás miembros que mencionen al bot también reciben respuesta, con el proyecto y el modelo de este grupo. Sus preguntas se ejecutan como máximo con revisión automática, así que las acciones siguen necesitando tu aprobación; tus preguntas usan los permisos del grupo.",
@@ -14711,6 +14716,7 @@
       "working": "Actualizando…",
       "actionFailed": "La acción no se completó. Inténtalo de nuevo en unos momentos.",
       "deleteFailed": "El amigo no fue eliminado.",
+      "localCopyDeleted": "Solo se eliminó la copia del amigo en este equipo.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Detén la ejecución actual y prepara un nuevo inicio. Se conservan el historial de conversaciones, los recuerdos y los archivos.",
       "restarting": "Reiniciando…",
@@ -15586,10 +15592,9 @@
           "noTeammates": "Aún no tienes ningún amigo",
           "createTeammate": "Crear amigo",
           "back": "Volver a la configuración del grupo",
-          "about": "Acerca de",
+          "about": "Información del grupo",
           "edit": "Editar",
-          "add": "Agregar",
-          "aboutEmpty": "Agrega un tema y una descripción para que los nuevos miembros sepan para qué es este grupo.",
+          "aboutEmpty": "Puedes editar el nombre, el tema y la descripción del grupo.",
           "showMore": "Mostrar más",
           "showLess": "Mostrar menos",
           "you": "Tú",
@@ -15643,7 +15648,7 @@
           "unarchiveRowHint": "Reanudar los mensajes y el trabajo de los amigos",
           "dissolveRowHint": "No se puede deshacer; nadie podrá enviar mensajes",
           "editTitle": "Editar información del grupo",
-          "topicHint": "Se muestra primero en la sección Acerca de",
+          "topicHint": "Se muestra primero en la sección Información del grupo",
           "descriptionHint": "Los amigos leen la descripción más reciente cada vez que responden.",
           "companionTitle": "{{name}} en este grupo",
           "yourTeammate": "Tu amigo",
@@ -16019,7 +16024,7 @@
       "learned": {
         "group": "Habilidades aprendidas",
         "loadFailed": "No se pudieron cargar las habilidades aprendidas.",
-        "empty": "Aún no hay habilidades aprendidas. El aprendizaje nocturno convierte en habilidades los métodos que se repiten, o puedes pedirle en el chat que recuerde uno.",
+        "empty": "Aún no hay habilidades aprendidas. Puedes pedirle en el chat que recuerde un método como habilidad.",
         "meta": "Aprendida · Actualizada el {{date}}",
         "metaUndated": "Aprendida",
         "missing": "Esta habilidad ya no existe.",
@@ -18582,6 +18587,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantánea de solo lectura",
+      "readOnlySnapshotDescription": "El navegador solo puede leer los sitios de documentación autorizados y las herramientas de escritorio no están disponibles. El modo de permisos seleccionado se aplica tras crear una copia aislada.",
       "triggerAria": "Seleccionar modo de permisos: {{label}}",
       "listAria": "Modos de permisos",
       "autoFallback": "La revisión automática no está disponible temporalmente. Se cambió a los permisos predeterminados y se te pedirá autorización cuando sea necesario.",
@@ -18973,7 +18980,20 @@
       "approve": "Aprobar el plan y empezar a programar",
       "feedbackPlaceholder": "Dile al Agent qué hacer en su lugar",
       "cancel": "Descartar este plan",
-      "submitFeedbackAria": "Enviar comentarios"
+      "submitFeedbackAria": "Enviar comentarios",
+      "selectionCommentRegion": "Comentar el texto seleccionado",
+      "addComment": "Añadir comentario",
+      "dismissSelection": "Descartar selección",
+      "commentPlaceholder": "Escribe un comentario sobre el texto seleccionado",
+      "commentInputAria": "Comentar el texto seleccionado",
+      "saveComment": "Guardar comentario",
+      "cancelComment": "Cancelar",
+      "commentsLabel": "Comentarios sobre el texto seleccionado",
+      "editComment": "Editar comentario",
+      "deleteComment": "Eliminar comentario",
+      "editCommentPlaceholder": "Editar comentario",
+      "feedbackQuoteLabel": "Texto citado",
+      "feedbackCommentLabel": "Comentario"
     },
     "pastedText": {
       "pluginContextLabel": "Contexto adjunto",
@@ -19942,6 +19962,7 @@
       "overloadBusy": "El proveedor de modelos está ocupado temporalmente y sin capacidad disponible. Pulsa «Reintentar» o cambia de modelo.",
       "overloadBusyNoRetry": "El proveedor de modelos está ocupado temporalmente y sin capacidad disponible. Vuelve a intentarlo más tarde o cambia de modelo.",
       "streamInterrupted": "La respuesta del proveedor de modelos se interrumpió a mitad de transmisión. Pulsa «Reintentar».",
+      "streamInterruptedSavedReply": "La respuesta se interrumpió. Se ha guardado el texto recibido hasta ahora.",
       "streamInterruptedNoRetry": "La respuesta del proveedor de modelos se interrumpió a mitad de transmisión. Inténtalo de nuevo más tarde.",
       "networkShowRaw": "Detalles del error",
       "networkHideRaw": "Ocultar detalles",
@@ -21903,6 +21924,7 @@
       },
       "renameFailed": "Error al cambiar el nombre",
       "pinFailed": "Operación fallida",
+      "projectPinSaveFailed": "No se pudo guardar el estado de fijación del proyecto. Si vuelve a ocurrir, carga los registros en Configuración → Acerca de.",
       "muteNotificationsFailed": "No se pudo actualizar la configuración de notificaciones",
       "deleteFailed": "No se pudo eliminar. Vuelve a intentarlo",
       "deleteUnconfirmed": "Aún no se ha confirmado la eliminación. Actualiza la lista de tareas más tarde para comprobarlo.",
@@ -28120,6 +28142,8 @@
     "reading": "Leyendo los ajustes de «{{name}}»…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Cindy en «{{name}}» es demasiado antiguo para transferir. Actualiza Cindy en esa computadora y vuelve a intentarlo",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "No se pudo leer la configuración. Comprueba la conexión de este equipo e inténtalo de nuevo.",
+      "SETUP_READ_FAILED": "No se pudo leer la configuración de «{{name}}». Inténtalo de nuevo.",
       "SETUP_SOURCE_UNAVAILABLE": "No se pudieron leer los ajustes de «{{name}}». Esa computadora debe estar en línea y tener activado «Permitir que los dispositivos de la misma cuenta controlen este equipo»",
       "SETUP_SNAPSHOT_INVALID": "No se pudieron leer los ajustes de «{{name}}». Esto ocurre cuando las dos computadoras usan versiones distintas de Cindy; actualiza ambas a la misma versión y vuelve a intentarlo",
       "SETUP_PLAN_EXPIRED": "Esta lista ha caducado. Vuelve a leer los ajustes de «{{name}}»",
