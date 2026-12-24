@@ -262,6 +262,36 @@ describe('shared task invitation handoff', () => {
 });
 
 describe('user-initiated main-window focus', () => {
+  it.each([false, true])('routes Windows tray links once with main frame loading=%s', mainLoading => {
+    const win = {
+      isDestroyed: () => false, isVisible: () => false, isMinimized: () => true,
+      show: vi.fn(), restore: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(),
+      webContents: { isLoading: () => true, isLoadingMainFrame: () => mainLoading, send: vi.fn() },
+    };
+    setDeepLinkMainWindow(win as unknown as BrowserWindow);
+    try {
+      const action = resolveDesktopLaunchAction([
+        'C:\\Program Files\\Cindy\\Cindy.exe', '--', 'cindy://session/task-1?device=pc&message=m%20%26%202',
+      ]);
+      if (action?.type !== 'deep-link') throw new Error('Expected a deep link');
+      handleIncomingDeepLink(action.url, 'second-instance');
+      const target = { type: 'session', id: 'task-1', deviceId: 'pc', messageClientId: 'm & 2' };
+      expect(win.show).toHaveBeenCalledOnce();
+      expect(win.restore).toHaveBeenCalledOnce();
+      expect(win.focus).toHaveBeenCalledOnce();
+      if (mainLoading) {
+        expect(win.webContents.send).not.toHaveBeenCalled();
+        expect(takePendingDeepLink()).toEqual(target);
+      } else {
+        expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate', target);
+      }
+      expect(takePendingDeepLink()).toBeNull();
+    } finally {
+      setDeepLinkMainWindow(null);
+      takePendingDeepLink();
+    }
+  });
+
   it('activates and raises the target window before focusing on Windows', () => {
     const calls: string[] = [];
     const mainWindow = {
