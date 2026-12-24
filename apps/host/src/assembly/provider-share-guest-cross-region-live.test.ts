@@ -11,6 +11,10 @@ import {
   type InvokeResultPayload,
   type ProviderShareReceived,
 } from '@cindy/device-link';
+import {
+  crossRegionAccountKey,
+  type CrossRegionMarkerFs,
+} from '../../../desktop/src/main/device-link/providerShareCrossRegionCore.ts';
 import { crossRegionParityShare } from '../../../desktop/src/main/device-link/__tests__/providerShareCrossRegionParity.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import type { HostCrossRegionClientConfig, HostCrossRegionLinkClient } from '../agent/wave4/providerShareCrossRegionLiveCore.ts';
@@ -292,7 +296,170 @@ test('live assembly invoke ports enforce delivery safety, preserve 409 on availa
   console.log(`# slowfs-exit-trace role=cross-region-live pid=${process.pid} seed=${trace?.seed ?? 'none'} recorded=${first.length} positive=${positive.length} maxMs=${positive.length ? Math.max(...positive) : 0}`);
 });
 
-test('dormancy source contract: cross-region live module has zero production importers and does not modify B8 core', () => {
+test('real assembly serializes concurrent B8 and live full marker read-modify-writes without losing updates or colliding within the same millisecond', async t => {
+  const disk = new Map<string, string>();
+  const ops: string[] = [];
+  const otherAccount = 'b'.repeat(64);
+  let activeTemp: string | null = null;
+  let pauseFirstWrite = true;
+  let releaseFirstWrite: (() => void) | null = null;
+  const firstWriteEntered = Promise.withResolvers<void>();
+  const markerFs: CrossRegionMarkerFs = {
+    readText(file) {
+      ops.push('read');
+      return disk.get(file) ?? null;
+    },
+    async mkdirp() {},
+    async writeFile(file, text) {
+      assert.equal(activeTemp, null, `concurrent temp file collision: ${file} vs ${activeTemp}`);
+      activeTemp = file;
+      ops.push('write');
+      if (pauseFirstWrite) {
+        pauseFirstWrite = false;
+        firstWriteEntered.resolve();
+        await new Promise<void>(resolve => { releaseFirstWrite = resolve; });
+      }
+      disk.set(file, text);
+    },
+    async rename(from, to) {
+      assert.ok(disk.has(from), `missing temp file before rename: ${from}`);
+      ops.push('rename');
+      disk.set(to, disk.get(from)!);
+      disk.delete(from);
+    },
+    async remove(file) {
+      ops.push('remove');
+      disk.delete(file);
+      if (activeTemp === file) activeTemp = null;
+    },
+  };
+
+  const f = createAssemblyFixture(t, { markerFs });
+  const markerPath = path.join(f.userDataDir, 'remote-agent', 'provider-share-regions.json');
+  disk.set(markerPath, JSON.stringify({
+    version: 1,
+    accounts: { [otherAccount]: ['global'] },
+    emptyAccounts: {},
+    legacyField: 'keep-me',
+  }));
+  f.liveAssembly.guestCrossRegion.start({ changed: () => {}, catalogChanged: () => {}, peerRestart: () => {} }, { userDataDir: f.userDataDir });
+  pauseFirstWrite = false;
+  await f.liveAssembly.guestCrossRegion.waitForReceived();
+  disk.set(markerPath, JSON.stringify({
+    version: 1,
+    accounts: { [otherAccount]: ['global'] },
+    emptyAccounts: {},
+    legacyField: 'keep-me',
+  }));
+  ops.length = 0;
+  pauseFirstWrite = true;
+
+  const accountKey = crossRegionAccountKey('global', 'user-1');
+  const realNow = Date.now;
+  Date.now = () => 1710000000000;
+  try {
+    const b8Write = f.liveAssembly.local.requests(() => {}, () => {}).sendRequest('cn', INVITATION);
+    await firstWriteEntered.promise;
+    const liveWrite = f.liveAssembly.live.markPresentAndRefresh('global');
+    await Promise.resolve();
+    await Promise.resolve();
+    releaseFirstWrite!();
+    await Promise.all([b8Write, liveWrite]);
+  } finally {
+    Date.now = realNow;
+  }
+
+  const saved = JSON.parse(disk.get(markerPath)!) as {
+    version: number;
+    accounts: Record<string, string[]>;
+    legacyField?: string;
+  };
+  assert.equal(saved.version, 1);
+  assert.equal(saved.legacyField, 'keep-me');
+  assert.deepEqual(saved.accounts[otherAccount], ['global']);
+  assert.deepEqual([...(saved.accounts[accountKey] ?? [])].sort(), ['cn', 'global']);
+  assert.deepEqual(ops.slice(0, 8), ['read', 'write', 'rename', 'remove', 'read', 'write', 'rename', 'remove']);
+});
+
+test('shared marker queue re-checks scope and write authority before queued writes and recovers after a write failure', async t => {
+  const disk = new Map<string, string>();
+  let failNextWrite = false;
+  let pauseWrite = false;
+  let releaseWrite: (() => void) | null = null;
+  let writeEntered = Promise.withResolvers<void>();
+  let writesAttempted = 0;
+  const markerFs: CrossRegionMarkerFs = {
+    readText: file => disk.get(file) ?? null,
+    async mkdirp() {},
+    async writeFile(file, text) {
+      writesAttempted += 1;
+      if (pauseWrite) {
+        pauseWrite = false;
+        writeEntered.resolve();
+        await new Promise<void>(resolve => { releaseWrite = resolve; });
+      }
+      if (failNextWrite) {
+        failNextWrite = false;
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      }
+      disk.set(file, text);
+    },
+    async rename(from, to) {
+      assert.ok(disk.has(from));
+      disk.set(to, disk.get(from)!);
+      disk.delete(from);
+    },
+    async remove(file) {
+      disk.delete(file);
+    },
+  };
+
+  const f = createAssemblyFixture(t, { markerFs });
+  const markerPath = path.join(f.userDataDir, 'remote-agent', 'provider-share-regions.json');
+  const accountKey = crossRegionAccountKey('global', 'user-1');
+  f.liveAssembly.guestCrossRegion.start({ changed: () => {}, catalogChanged: () => {}, peerRestart: () => {} }, { userDataDir: f.userDataDir });
+  await f.liveAssembly.guestCrossRegion.waitForReceived();
+
+  disk.set(markerPath, JSON.stringify({ version: 1, accounts: {}, emptyAccounts: {}, keep: 42 }));
+  writesAttempted = 0;
+  pauseWrite = true;
+  failNextWrite = true;
+  const failingB8 = f.liveAssembly.b8.received.markPresent('cn');
+  await writeEntered.promise;
+  const queuedLive = f.liveAssembly.live.markPresentAndRefresh('global');
+  await Promise.resolve();
+  releaseWrite!();
+  await assert.rejects(failingB8, (err: { code?: string }) => err.code === 'ENOSPC');
+  await queuedLive;
+
+  const afterFailure = JSON.parse(disk.get(markerPath)!) as { accounts: Record<string, string[]>; keep?: number };
+  assert.equal(afterFailure.keep, 42);
+  assert.deepEqual(afterFailure.accounts[accountKey], ['global']);
+
+  writeEntered = Promise.withResolvers<void>();
+  pauseWrite = true;
+  const b8InFlight = f.liveAssembly.b8.received.markPresent('cn');
+  await writeEntered.promise;
+  const liveQueuedHold = f.liveAssembly.live.markPresentAndRefresh('global');
+  await Promise.resolve();
+  const attemptsBeforeHold = writesAttempted;
+  f.state.writable = false;
+  f.state.hold += 1;
+  f.invalidate();
+  releaseWrite!();
+  await Promise.allSettled([b8InFlight, liveQueuedHold]);
+  assert.equal(writesAttempted, attemptsBeforeHold);
+
+  f.state.writable = true;
+  f.state.epoch = 'epoch-2';
+  f.liveAssembly.guestCrossRegion.start({ changed: () => {}, catalogChanged: () => {}, peerRestart: () => {} }, { userDataDir: f.userDataDir });
+  await f.liveAssembly.guestCrossRegion.waitForReceived();
+  const recovered = JSON.parse(disk.get(markerPath)!) as { accounts: Record<string, string[]>; keep?: number };
+  assert.equal(recovered.keep, 42);
+  assert.deepEqual([...(recovered.accounts[accountKey] ?? [])].sort(), ['cn', 'global']);
+});
+
+test('dormancy source contract: cross-region live module has zero production importers and no production wiring', () => {
   const repoRoot = path.resolve(import.meta.dirname, '../../../..');
   const scanRoots = [
     path.join(repoRoot, 'apps/host/src'),
@@ -308,7 +475,7 @@ test('dormancy source contract: cross-region live module has zero production imp
       if (entry.isDirectory()) {
         walk(full);
       } else if (/\.(ts|tsx|mjs|js)$/.test(entry.name) && !/\.test\./.test(entry.name)) {
-        const rel = path.relative(repoRoot, full);
+        const rel = path.relative(repoRoot, full).replaceAll('\\', '/');
         if (rel === 'apps/host/src/assembly/provider-share-guest-cross-region-live.ts'
           || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionLiveCore.ts'
           || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionInvokeCore.ts') continue;

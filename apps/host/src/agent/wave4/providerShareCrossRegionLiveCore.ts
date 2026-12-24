@@ -5,7 +5,7 @@ import {
 } from '@cindy/device-link';
 import { createPeerRestartClientObserver } from '../../../../desktop/src/main/device-link/peerRestartNotice.js';
 import {
-  applyCrossRegionListFailure, applyCrossRegionListSuccess, createCrossRegionMarkerStore, createCrossRegionViewAnchors,
+  applyCrossRegionListFailure, applyCrossRegionListSuccess, createCrossRegionViewAnchors,
   fullRegionConfirmedShareIds, hasUnconfirmedCrossRegionList, isAuthoritativeCrossRegionListDenial,
   loadedCrossRegions, membershipConfirmedCrossRegions, nodeCrossRegionMarkerFs, unavailableCrossRegionShareIds,
   type CrossRegion, type CrossRegionListState, type CrossRegionMarkerFs,
@@ -13,6 +13,10 @@ import {
 import type { ProviderShareGuestCrossRegion, ProviderSharePeerRestartEvent } from '../../../../desktop/src/main/device-link/providerShareGuestCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { ProviderShareRegionBudget } from '../../../../desktop/src/shared/providerShare.js';
+import {
+  createSerializedCrossRegionMarkerStore,
+  type HostCrossRegionMarkerWriteSerializer,
+} from './providerShareCrossRegionHostCore.js';
 
 export const HOST_CROSS_REGION_LIVE_NOTES = {
   dormant: '休眠核心：仅提供工厂，无生产导入者、不注册通道、不启动定时器和网络连接。',
@@ -101,6 +105,7 @@ export interface HostCrossRegionLivePorts {
   sha256Hex(value: string): string;
   markerFile(userDataDir: string | null): string | null;
   markerFs?: CrossRegionMarkerFs;
+  serializeMarkerWrite?: HostCrossRegionMarkerWriteSerializer;
   createWebSocket?: DeviceLinkClientOptions['createWebSocket'];
   createClient?(config: HostCrossRegionClientConfig): HostCrossRegionLinkClient;
   clock?: { wall(): number; mono(): number };
@@ -228,12 +233,12 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
   const shareHostOnline = new WeakMap<ProviderShareReceived, { sequence: number; online: boolean }>();
   const rateLimitCooldowns = new Map<string, RateLimitCooldown>();
 
-  const markers = createCrossRegionMarkerStore({
+  const markers = createSerializedCrossRegionMarkerStore({
     file: () => ports.markerFile(activeUserDataDir),
     fs: ports.markerFs ?? nodeCrossRegionMarkerFs,
     preserve: true,
     assertWritable: () => ports.assertWritable(),
-  });
+  }, ports.serializeMarkerWrite);
 
   const randomJitterMs = (spanMs: number): number =>
     spanMs <= 0 ? 0 : Math.floor(Math.min(Math.max(random(), 0), 1) * spanMs);

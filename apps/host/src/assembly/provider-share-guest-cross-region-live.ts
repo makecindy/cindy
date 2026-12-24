@@ -3,13 +3,12 @@ import type { DeviceLinkClientOptions } from '@cindy/device-link';
 import {
   crossRegionAccountKey,
   crossRegionMarkerPath,
-  nodeCrossRegionMarkerFs,
   type CrossRegion,
-  type CrossRegionMarkerFs,
 } from '../../../desktop/src/main/device-link/providerShareCrossRegionCore.js';
 import { rethrowProviderShareError } from '../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
+import { createHostCrossRegionMarkerWriteSerializer } from '../agent/wave4/providerShareCrossRegionHostCore.js';
 import {
   createHostCrossRegionInvokePorts,
   type HostCrossRegionAvailabilityOptions,
@@ -33,9 +32,9 @@ import {
 } from './provider-share-guest-cross-region.js';
 
 export const HOST_CROSS_REGION_GUEST_LIVE_ASSEMBLY_NOTES = {
-  dormant: '休眠装配壳：不进 hostIpcEntries、不被生产模块导入、不注册通道、不改 B8 核心与 main.ts / device-link.ts / 桌面。',
+  dormant: '休眠装配壳：不进 hostIpcEntries、不被生产模块导入、不注册通道、不改 main.ts / device-link.ts / 桌面。',
   wrapB8: '通过装配层包装 B8 createHostProviderShareGuestCrossRegion：复用 B8 的链接解析与申请/查询/撤回，长连、定时刷新、退避、目录推送、实时在线态、对端重启和退出清连统一由 live 核心管理。',
-  markerQueue: 'B8 与 live 共享同一串行标记写入队列，避免并发 markPresent 与 refresh 交错落盘。',
+  markerQueue: 'B8 与 live 对同一标记路径共享完整读改写串行边界（读取、合并、临时文件写入、重命名与清理全程串行），各自保留独立的 scope/hold/失权复核与失败后可续。',
 } as const;
 
 const API_PREFIX = '/api/device-link/provider-shares/x';
@@ -99,31 +98,19 @@ function alreadyMember(error: unknown): boolean {
   return !!error && typeof error === 'object' && (error as { code?: unknown }).code === 'PROVIDER_SHARE_ALREADY_MEMBER';
 }
 
-function serializeMarkerFs(base: CrossRegionMarkerFs): CrossRegionMarkerFs {
-  let tail = Promise.resolve();
-  const enqueue = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = tail.then(work, work);
-    tail = run.then(() => undefined, () => undefined);
-    return run;
-  };
-  return {
-    readText: file => base.readText(file),
-    mkdirp: dir => enqueue(() => base.mkdirp(dir)),
-    writeFile: (file, text) => enqueue(() => base.writeFile(file, text)),
-    rename: (from, to) => enqueue(() => base.rename(from, to)),
-    remove: file => enqueue(() => base.remove(file)),
-  };
-}
-
 export function createHostProviderShareGuestCrossRegionLive(deps: HostCrossRegionGuestLiveDeps) {
   const endpoints = deps.endpoints ?? readAuthEndpoints;
   const peerRegion = (): CrossRegion => deps.authRealm() === 'cn' ? 'global' : 'cn';
-  const sharedMarkerFs = serializeMarkerFs(deps.markerFs ?? nodeCrossRegionMarkerFs);
+  const serializeMarkerWrite = createHostCrossRegionMarkerWriteSerializer();
+
+  const assertWritable = (): void => {
+    if (deps.isWritable && !deps.isWritable()) refused();
+    deps.writable();
+  };
 
   const isWritable = (): boolean => {
-    if (deps.isWritable && !deps.isWritable()) return false;
     try {
-      deps.writable();
+      assertWritable();
       return true;
     } catch {
       return false;
@@ -133,8 +120,7 @@ export function createHostProviderShareGuestCrossRegionLive(deps: HostCrossRegio
   const admitted = (beforeDispatch: () => void) => {
     const generation = deps.holdGeneration();
     return () => {
-      if (deps.isWritable && !deps.isWritable()) refused();
-      deps.writable();
+      assertWritable();
       if (deps.holdGeneration() !== generation) refused();
       beforeDispatch();
     };
@@ -142,7 +128,8 @@ export function createHostProviderShareGuestCrossRegionLive(deps: HostCrossRegio
 
   const b8 = createHostProviderShareGuestCrossRegion({
     ...deps,
-    markerFs: sharedMarkerFs,
+    writable: assertWritable,
+    serializeMarkerWrite,
   });
 
   const live = createHostCrossRegionLiveCore({
@@ -156,10 +143,7 @@ export function createHostProviderShareGuestCrossRegionLive(deps: HostCrossRegio
     },
     peerRegion,
     isWritable,
-    assertWritable: () => {
-      if (deps.isWritable && !deps.isWritable()) refused();
-      deps.writable();
-    },
+    assertWritable,
     ...(deps.onScopeChange ? { onInvalidated: deps.onScopeChange } : {}),
     async peerBase(region) {
       const peer = origin(endpoints(region).deviceLinkApiBaseUrl);
@@ -210,7 +194,8 @@ export function createHostProviderShareGuestCrossRegionLive(deps: HostCrossRegio
     appVersion: () => deps.appVersion(),
     sha256Hex: value => createHash('sha256').update(value).digest('hex'),
     markerFile: dir => crossRegionMarkerPath(dir ?? deps.userDataDir),
-    markerFs: sharedMarkerFs,
+    ...(deps.markerFs ? { markerFs: deps.markerFs } : {}),
+    serializeMarkerWrite,
     ...(deps.createWebSocket ? { createWebSocket: deps.createWebSocket } : {}),
     ...(deps.createClient ? { createClient: deps.createClient } : {}),
     ...(deps.clock ? { clock: deps.clock } : {}),
