@@ -21033,6 +21033,7 @@
       "loading": "方讀差事…",
       "syncing": "方同步差事…",
       "suspectStall": "此輪久無更新，或已斷流",
+      "syncHalted": "此差事暫難同步，自動再試已止",
       "finalizeStuck": "終此輪",
       "issue": {
         "auth-failed": "登門已失效，須再登門方能復遠端連線",

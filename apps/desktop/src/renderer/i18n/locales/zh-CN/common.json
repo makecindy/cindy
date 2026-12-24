@@ -21033,6 +21033,7 @@
       "loading": "正在读取任务…",
       "syncing": "正在同步任务…",
       "suspectStall": "本轮长时间无更新，可能已断流",
+      "syncHalted": "暂时无法同步该任务，已暂停自动重试",
       "finalizeStuck": "结束本轮",
       "issue": {
         "auth-failed": "登录已失效，重新登录后才能恢复远程连接",

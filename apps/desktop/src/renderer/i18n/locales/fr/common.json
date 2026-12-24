@@ -21368,6 +21368,7 @@
       "loading": "Chargement de la tâche…",
       "syncing": "Synchronisation de la tâche…",
       "suspectStall": "Ce tour n'a pas été mis à jour depuis un moment : le flux a peut-être été interrompu",
+      "syncHalted": "Impossible de synchroniser cette tâche — la nouvelle tentative automatique est en pause",
       "finalizeStuck": "Terminer le tour",
       "issue": {
         "auth-failed": "La connexion a expiré : reconnectez-vous pour rétablir la connexion à distance",
