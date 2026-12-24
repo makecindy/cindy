@@ -1701,6 +1701,7 @@ import { registerModelGroupDecisionIpc } from './model-groups/decisionIpc.js';
 import { registerDesktopSshCodexProvidersReader } from './model-groups/desktopResolver.js';
 import { registerModelGroupsIpc } from './model-groups/ipc.js';
 import { registerImChatSettingsIpc } from './im/shared/chatSettingsIpc.js';
+import { registerImExistingTasksIpc } from './im/shared/existingTasksIpc.js';
 import { wireFeishuGroupProjectPorts } from './im/feishu/groupProjectPortsWiring.js';
 import { isGhostInstanceId } from '../shared/pluginIdentity.js';
 import { requireObject, requireString, throwIpcError } from './utils/ipcValidate.js';
@@ -7434,6 +7435,7 @@ const registerIpcHandlers = () => {
   });
   wireFeishuGroupProjectPorts();
   registerImChatSettingsIpc();
+  registerImExistingTasksIpc();
   if (!hostClientMode) {
     registerDesktopSshCodexProvidersReader(listSshCodexProviders);
     registerModelGroupsIpc();

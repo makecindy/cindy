@@ -9298,7 +9298,7 @@
       },
       "sections": {
         "defaults": "Standards für neue Aufgaben",
-        "defaultsHint": "Gilt, wenn eine Nachricht eine neue Aufgabe startet.",
+        "defaultsHint": "Gilt, wenn eine Nachricht eine neue Aufgabe startet. Wenn du das Modell änderst, wechseln bestehende Aufgaben ab der nächsten Nachricht mit.",
         "chats": "Gruppen und DMs",
         "chatsHint": "Öffne eine Zeile, um Projekt, Modell und Berechtigungen eigens festzulegen. Alles andere folgt den Standards oben.",
         "more": "Weitere Einstellungen",
@@ -9312,6 +9312,35 @@
         "emptyDescription": "Verbinde jetzt einen. Weitere kannst du später hinzufügen.",
         "addTitle": "Bot hinzufügen",
         "officialBadge": "Offiziell"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} bestehende Aufgabe folgt diesem Modell nicht",
+        "notFollowing_other": "{{count}} bestehende Aufgaben folgen diesem Modell nicht",
+        "follow": "Auch auf dieses Modell umstellen",
+        "followed_one": "{{count}} Aufgabe nutzt ab der nächsten Nachricht dieses Modell",
+        "followed_other": "{{count}} Aufgaben nutzen ab der nächsten Nachricht dieses Modell",
+        "followFailed": "Die bestehenden Aufgaben konnten nicht umgestellt werden. Versuche es erneut."
+      },
+      "changeAll": {
+        "title": "Alle Modelle ändern",
+        "hint": "Bots, Projekte und bestehende Aufgaben auf ein Modell umstellen",
+        "model": "Neues Modell",
+        "bots": "Bots",
+        "none": "Keine",
+        "projects": "Projekte",
+        "projectsHint": "Projekte ohne eigenes Modell folgen dem Standard und wechseln mit",
+        "projectsValue_one": "{{count}} mit eigenem Modell",
+        "projectsValue_other": "{{count}} mit eigenem Modell",
+        "tasks": "Bestehende Aufgaben",
+        "tasksHint": "Nutzen ab der nächsten Nachricht das neue Modell",
+        "tasksValue_one": "{{count}} Aufgabe",
+        "tasksValue_other": "{{count}} Aufgaben",
+        "unchanged": "Eigene Modelle einzelner Gruppen oder Direktnachrichten bleiben gleich, ebenso alle Berechtigungen.",
+        "confirm": "Alle ändern",
+        "done_one": "Alles geändert. {{count}} bestehende Aufgabe nutzt ab der nächsten Nachricht das neue Modell.",
+        "done_other": "Alles geändert. {{count}} bestehende Aufgaben nutzen ab der nächsten Nachricht das neue Modell.",
+        "partial": "Nicht geändert: {{names}}. Bestehende Aufgaben wurden noch nicht umgestellt. Versuche es erneut.",
+        "unsupported": "{{names}}: Dieses Modell wird nicht unterstützt, nichts geändert."
       }
     },
     "shortcuts": {
