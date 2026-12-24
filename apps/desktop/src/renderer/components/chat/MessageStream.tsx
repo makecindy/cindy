@@ -2,6 +2,7 @@ import { canReuseSyntax } from './remarkMessageSnapshot';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
+import { hasSavedPiInterruptedReply } from '@/lib/errorTailMessage';
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -481,6 +482,7 @@ type MessageStreamProps = {
   retryErrorClientId?: string | null;
   onRetryError?: () => Promise<void>;
   onReselectFailedModel?: () => void;
+  showSavedPiInterruptedReplies?: boolean;
   activeVoiceCallId?: string | null;
   cindyMakeSessionId?: string;
   cindyMakeCompletionInComposer?: boolean;
@@ -3114,6 +3116,7 @@ export function MessageStream({
   retryErrorClientId = null,
   onRetryError,
   onReselectFailedModel,
+  showSavedPiInterruptedReplies = false,
   activeVoiceCallId = null,
   cindyMakeSessionId,
   cindyMakeCompletionInComposer,
@@ -7659,6 +7662,8 @@ export function MessageStream({
                         onRetryError={
                           msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
                         }
+                        savedInterruptedReply={showSavedPiInterruptedReplies && msg.role === 'error'
+                          && hasSavedPiInterruptedReply(messages, msg)}
                         localFileRefs={localFileRefs}
                         assistantAvatar={botAvatarFor(item.key)}
                         simplifiedBotConversation={simplifiedBotConversation}
@@ -7874,6 +7879,7 @@ const MessageItem = memo(function MessageItem({
   isActiveError,
   onRetryError,
   onReselectFailedModel,
+  savedInterruptedReply,
   localFileRefs,
   assistantAvatar,
   simplifiedBotConversation,
@@ -7912,6 +7918,7 @@ const MessageItem = memo(function MessageItem({
   isActiveError?: boolean;
   onRetryError?: () => Promise<void>;
   onReselectFailedModel?: () => void;
+  savedInterruptedReply?: boolean;
   localFileRefs: readonly KnownLocalFileRef[];
   assistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
@@ -8124,6 +8131,7 @@ const MessageItem = memo(function MessageItem({
       return (
         <ErrorMessageCard
           message={message.content}
+          savedInterruptedReply={savedInterruptedReply}
           reason={message.errorReason}
           providerId={message.errorProviderId}
           usageResetAt={message.errorUsageResetAt}
