@@ -342,6 +342,7 @@ describe('device-link IPC diagnostics', () => {
       const cases = [
         new Error('Metadata scope changed'),
         Object.assign(new Error('Provider metadata trust budget expired'), { code: 'MODEL_VISIBILITY_NOT_READY' }),
+        new Error('[MODEL_VISIBILITY_NOT_READY] remote visibility not ready on private-host'),
         new Error('[DEVICE_LINK_CONTROL_DISABLED] device control is disabled locally for private-peer'),
         new Error('[DEVICE_LINK_STANDBY] device-link is owned by another instance on private-host'),
         Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] metadata live-read fence is full'), { code: 'REMOTE_AGENT_UNAVAILABLE' }),

@@ -9,6 +9,7 @@ function errorCode(error: unknown): string {
   if (error instanceof Error) {
     if (error.message.startsWith('[DEVICE_LINK_NOT_CONNECTED]')) return 'MAPPED_NOT_CONNECTED';
     if (error.message === 'Metadata scope changed') return 'METADATA_SCOPE_CHANGED';
+    if (error.message.startsWith('[MODEL_VISIBILITY_NOT_READY]')) return 'MODEL_VISIBILITY_NOT_READY';
     if (error.message.startsWith('[DEVICE_LINK_CONTROL_DISABLED]')) return 'DEVICE_LINK_CONTROL_DISABLED';
     if (error.message.startsWith('[DEVICE_LINK_STANDBY]')) return 'DEVICE_LINK_STANDBY';
     if (error.message.startsWith('[REMOTE_AGENT_UNAVAILABLE]')) return 'REMOTE_AGENT_UNAVAILABLE';

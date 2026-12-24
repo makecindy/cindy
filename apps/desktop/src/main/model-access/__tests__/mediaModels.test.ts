@@ -1357,6 +1357,26 @@ describe('listAvailableMediaModels', () => {
     });
     expect(failedWarm.refreshError).toBeInstanceOf(Error);
     expect(failedWarm.models.map((m) => m.id)).toEqual(['prune-image-b']);
+    expect(failedWarm.unavailable).toEqual([
+      expect.objectContaining({
+        modelId: 'prune-image-c',
+        errorCode: 'GUIDE_SERVICE_UNAVAILABLE',
+        retryable: true,
+      }),
+    ]);
+
+    const backoffWarm = await listExecutableMediaModels(['image.generate'], {
+      includeSharedImages: false,
+    });
+    expect(backoffWarm.refreshError).toBeInstanceOf(Error);
+    expect(backoffWarm.models.map((m) => m.id)).toEqual(['prune-image-b']);
+    expect(backoffWarm.unavailable).toEqual([
+      expect.objectContaining({
+        modelId: 'prune-image-c',
+        errorCode: 'GUIDE_SERVICE_UNAVAILABLE',
+        retryable: true,
+      }),
+    ]);
 
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
     let guideCallsAfterBackoff = 0;
@@ -1391,5 +1411,300 @@ describe('listAvailableMediaModels', () => {
       nowSpy.mockRestore();
       resetExecutableMediaModelCache();
     }
+  });
+
+  it('awaits a newer inflight refresh instead of returning an unrefreshed reconciled snapshot', async () => {
+    resetExecutableMediaModelCache();
+    activeDataOwnerIdMock.mockReturnValue('owner-a');
+    getClientEndpointMock.mockReturnValue('https://model-access.example.com');
+    const guide = {
+      schemaVersion: 1 as const,
+      guideId: 'inflight-image-v1',
+      revision: '2026-08-20.1',
+      connection: { providerId: 'xd' },
+      operations: [
+        {
+          capability: 'image.generate' as const,
+          request: {
+            method: 'POST' as const,
+            path: '/images/generations',
+            bodyEncoding: 'json' as const,
+            bodyModelPath: ['model'],
+            timeoutMs: 1_000,
+            maxRequestBytes: 1_024,
+            maxResponseBytes: 1_024,
+          },
+          response: {
+            mode: 'sync' as const,
+            media: [
+              {
+                path: ['data', '*', 'url'],
+                encoding: 'url' as const,
+                kind: 'image' as const,
+                allowedUrlHosts: ['example.com'],
+              },
+            ],
+          },
+          instructions: '按协议组装请求。',
+          exampleBody: { prompt: 'hello' },
+          inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+          officialDocs: 'https://example.com/images-api',
+        },
+      ],
+    };
+    const modelA = { ...payload.models[1], id: 'race-image-a', name: 'Race Image A' };
+    const modelB = { ...payload.models[1], id: 'race-image-b', name: 'Race Image B' };
+
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path === '/api/model-access/invocation-guides') {
+        return Promise.resolve({ guides: [{ modelId: 'race-image-a', guide }] });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+    await listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [modelA],
+    });
+    expect(isMediaModelExecutable('race-image-a', 'image.generate')).toBe(true);
+
+    let resolveFlight2!: (value: unknown) => void;
+    let resolveFlight3!: (value: unknown) => void;
+    let guideCalls = 0;
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path === '/api/model-access/invocation-guides') {
+        guideCalls += 1;
+        if (guideCalls === 1) return new Promise((resolve) => { resolveFlight2 = resolve; });
+        return new Promise((resolve) => { resolveFlight3 = resolve; });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+
+    reconcileExecutableMediaModelCache([modelA, modelB]);
+    const flight2 = listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [modelA, modelB],
+    });
+    await vi.waitFor(() => expect(resolveFlight2).toBeDefined());
+
+    const flight3 = listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [modelA, modelB],
+    });
+    await vi.waitFor(() => expect(resolveFlight3).toBeDefined());
+
+    resolveFlight2({ guides: [{ modelId: 'race-image-a', guide }] });
+    await Promise.resolve();
+    resolveFlight3({
+      guides: [
+        { modelId: 'race-image-a', guide },
+        { modelId: 'race-image-b', guide },
+      ],
+    });
+
+    const [res2, res3] = await Promise.all([flight2, flight3]);
+    expect(res2.models.map((m) => m.id)).toEqual(['race-image-a', 'race-image-b']);
+    expect(res3.models.map((m) => m.id)).toEqual(['race-image-a', 'race-image-b']);
+    expect(isMediaModelExecutable('race-image-b', 'image.generate')).toBe(true);
+
+    let resolveOldFlight!: (value: unknown) => void;
+    let resolveReplacementFlight!: (value: unknown) => void;
+    let replaceCalls = 0;
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path === '/api/model-access/invocation-guides') {
+        replaceCalls += 1;
+        if (replaceCalls === 1) return new Promise((resolve) => { resolveOldFlight = resolve; });
+        return new Promise((resolve) => { resolveReplacementFlight = resolve; });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+
+    const oldFlight = listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [modelA],
+    });
+    await vi.waitFor(() => expect(resolveOldFlight).toBeDefined());
+
+    const modelC = { ...payload.models[1], id: 'race-image-c', name: 'Race Image C' };
+    reconcileExecutableMediaModelCache([modelA, modelC]);
+    const replacementFlight = listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [modelA, modelC],
+    });
+    await vi.waitFor(() => expect(resolveReplacementFlight).toBeDefined());
+
+    resolveOldFlight({ guides: [{ modelId: 'race-image-a', guide }] });
+    await Promise.resolve();
+    resolveReplacementFlight({
+      guides: [
+        { modelId: 'race-image-a', guide },
+        { modelId: 'race-image-c', guide },
+      ],
+    });
+
+    const [oldRes, replaceRes] = await Promise.all([oldFlight, replacementFlight]);
+    expect(oldRes.models.map((m) => m.id)).toEqual(['race-image-a', 'race-image-c']);
+    expect(replaceRes.models.map((m) => m.id)).toEqual(['race-image-a', 'race-image-c']);
+
+    let rejectFailingOldFlight!: (error: unknown) => void;
+    let resolveNewerSuccessFlight!: (value: unknown) => void;
+    let catchRaceCalls = 0;
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path === '/api/model-access/invocation-guides') {
+        catchRaceCalls += 1;
+        if (catchRaceCalls === 1) {
+          return new Promise((_resolve, reject) => {
+            rejectFailingOldFlight = reject;
+          });
+        }
+        return new Promise((resolve) => {
+          resolveNewerSuccessFlight = resolve;
+        });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+
+    const failingOldFlight = listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [modelA, modelC],
+    });
+    await vi.waitFor(() => expect(rejectFailingOldFlight).toBeDefined());
+
+    const modelD = { ...payload.models[1], id: 'race-image-d', name: 'Race Image D' };
+    reconcileExecutableMediaModelCache([modelA, modelD]);
+    const newerSuccessFlight = listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [modelA, modelD],
+    });
+    await vi.waitFor(() => expect(resolveNewerSuccessFlight).toBeDefined());
+
+    rejectFailingOldFlight(new Error('stale guides 503'));
+    await Promise.resolve();
+    resolveNewerSuccessFlight({
+      guides: [
+        { modelId: 'race-image-a', guide },
+        { modelId: 'race-image-d', guide },
+      ],
+    });
+
+    const [failedOldRes, newerSuccessRes] = await Promise.all([failingOldFlight, newerSuccessFlight]);
+    expect(failedOldRes.refreshError).toBeUndefined();
+    expect(failedOldRes.models.map((m) => m.id)).toEqual(['race-image-a', 'race-image-d']);
+    expect(newerSuccessRes.models.map((m) => m.id)).toEqual(['race-image-a', 'race-image-d']);
+    resetExecutableMediaModelCache();
+  });
+
+  it('clears the cache on full model replacement or mode change so 503 errors reject instead of returning empty snapshots', async () => {
+    resetExecutableMediaModelCache();
+    activeDataOwnerIdMock.mockReturnValue('owner-a');
+    getClientEndpointMock.mockReturnValue('https://model-access.example.com');
+    const guide = {
+      schemaVersion: 1 as const,
+      guideId: 'replace-image-v1',
+      revision: '2026-08-20.1',
+      connection: { providerId: 'xd' },
+      operations: [
+        {
+          capability: 'image.generate' as const,
+          request: {
+            method: 'POST' as const,
+            path: '/images/generations',
+            bodyEncoding: 'json' as const,
+            bodyModelPath: ['model'],
+            timeoutMs: 1_000,
+            maxRequestBytes: 1_024,
+            maxResponseBytes: 1_024,
+          },
+          response: {
+            mode: 'sync' as const,
+            media: [
+              {
+                path: ['data', '*', 'url'],
+                encoding: 'url' as const,
+                kind: 'image' as const,
+                allowedUrlHosts: ['example.com'],
+              },
+            ],
+          },
+          instructions: '按协议组装请求。',
+          exampleBody: { prompt: 'hello' },
+          inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+          officialDocs: 'https://example.com/images-api',
+        },
+      ],
+    };
+    const modelA = { ...payload.models[1], id: 'full-replace-a', name: 'Full Replace A' };
+    const modelB = { ...payload.models[1], id: 'full-replace-b', name: 'Full Replace B' };
+
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path === '/api/model-access/invocation-guides') {
+        return Promise.resolve({ guides: [{ modelId: 'full-replace-a', guide }] });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+    await listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [modelA],
+    });
+    expect(isMediaModelExecutable('full-replace-a', 'image.generate')).toBe(true);
+
+    reconcileExecutableMediaModelCache([modelB]);
+    expect(isMediaModelExecutable('full-replace-a', 'image.generate')).toBe(false);
+    serverApiFetchMock.mockReset().mockRejectedValue(new Error('guides 503'));
+    await expect(
+      listExecutableMediaModels([], {
+        includeDisabled: true,
+        forceRefresh: true,
+        includeSharedImages: false,
+        gatewayModels: [modelB],
+      }),
+    ).rejects.toThrow('guides 503');
+
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path === '/api/model-access/invocation-guides') {
+        return Promise.resolve({ guides: [{ modelId: 'full-replace-a', guide }] });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+    await listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [modelA],
+    });
+    expect(isMediaModelExecutable('full-replace-a', 'image.generate')).toBe(true);
+
+    const modeChangedA = {
+      ...modelA,
+      mode: 'video_generation' as const,
+      modalities: { input: ['text'], output: ['video'] },
+    };
+    reconcileExecutableMediaModelCache([modeChangedA]);
+    expect(isMediaModelExecutable('full-replace-a', 'image.generate')).toBe(false);
+    serverApiFetchMock.mockReset().mockRejectedValue(new Error('guides 503 after mode change'));
+    await expect(
+      listExecutableMediaModels([], {
+        includeDisabled: true,
+        forceRefresh: true,
+        includeSharedImages: false,
+        gatewayModels: [modeChangedA],
+      }),
+    ).rejects.toThrow('guides 503 after mode change');
+    resetExecutableMediaModelCache();
   });
 });

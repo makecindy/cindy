@@ -252,11 +252,15 @@ export function reconcileExecutableMediaModelCache(
 
   for (const model of candidates) {
     const prevModel = previousModelsById.get(model.id);
+    const modeChanged = !prevModel || prevModel.mode !== model.mode;
     if (
-      !prevModel ||
+      modeChanged ||
       JSON.stringify(prevModel.modalities ?? null) !== JSON.stringify(model.modalities ?? null)
     ) {
       needsRefresh = true;
+    }
+    if (modeChanged) {
+      continue;
     }
     const prevCapabilities = previous.capabilitiesByModel.get(model.id);
     if (prevCapabilities) {
@@ -281,6 +285,11 @@ export function reconcileExecutableMediaModelCache(
     } else {
       needsRefresh = true;
     }
+  }
+
+  if (candidates.length > 0 && capabilitiesByModel.size === 0 && unavailableByModel.size === 0) {
+    executableMediaSnapshotEntry = null;
+    return;
   }
 
   executableMediaSnapshotEntry = {
@@ -776,10 +785,6 @@ async function getExecutableMediaSnapshot(
         throw new MediaCatalogIdentityChangedError();
       }
       if (generation !== executableMediaCacheGeneration) {
-        const currentSnapshot = getScopedExecutableMediaSnapshot(afterScope);
-        if (currentSnapshot) {
-          return { snapshot: currentSnapshot };
-        }
         const newerFlightKey = mediaCatalogFlightKey(executableMediaCacheGeneration, afterScope);
         if (
           newerFlightKey !== flightKey &&
@@ -797,8 +802,24 @@ async function getExecutableMediaSnapshot(
                 ? newerError
                 : new MediaCatalogIdentityChangedError();
             }
+            const currentEntry = getScopedExecutableMediaSnapshotEntry(currentMediaCatalogScope());
+            if (currentEntry) {
+              return currentEntry.needsRefresh
+                ? { snapshot: currentEntry.snapshot, refreshError: newerError }
+                : { snapshot: currentEntry.snapshot };
+            }
             return { snapshot };
           }
+        }
+        const currentEntry = getScopedExecutableMediaSnapshotEntry(afterScope);
+        if (currentEntry) {
+          if (currentEntry.needsRefresh) {
+            const scopedBackoff = getScopedRefreshBackoff(afterScope);
+            if (scopedBackoff && Date.now() < scopedBackoff.nextRefreshAt) {
+              return { snapshot: currentEntry.snapshot, refreshError: scopedBackoff.lastError };
+            }
+          }
+          return { snapshot: currentEntry.snapshot };
         }
         return { snapshot };
       }
@@ -826,6 +847,29 @@ async function getExecutableMediaSnapshot(
             ),
           lastError: error,
         };
+      } else {
+        const newerFlightKey = mediaCatalogFlightKey(executableMediaCacheGeneration, afterScope);
+        if (
+          newerFlightKey !== flightKey &&
+          executableMediaRefreshInflight &&
+          executableMediaRefreshInflightKey === newerFlightKey
+        ) {
+          return await executableMediaRefreshInflight;
+        }
+        const currentEntry = getScopedExecutableMediaSnapshotEntry(afterScope);
+        if (currentEntry) {
+          if (!currentEntry.needsRefresh) {
+            return { snapshot: currentEntry.snapshot };
+          }
+          const scopedBackoff = getScopedRefreshBackoff(afterScope);
+          if (scopedBackoff && Date.now() < scopedBackoff.nextRefreshAt) {
+            return {
+              snapshot: currentEntry.snapshot,
+              refreshError: scopedBackoff.lastError ?? error,
+            };
+          }
+          return { snapshot: currentEntry.snapshot, refreshError: error };
+        }
       }
       const currentSnapshot = getScopedExecutableMediaSnapshot(afterScope);
       if (currentSnapshot) {
@@ -897,14 +941,21 @@ export async function listExecutableMediaModels(
       gatewayModels.push({ ...model, providerId: CINDY_AI_PROVIDER_ID });
       continue;
     }
-    unavailable.push(
-      snapshot.unavailableByModel.get(model.id) ?? {
-        modelId: model.id,
-        errorCode: 'CAPABILITY_NOT_SUPPORTED',
-        message: '该模型的调用协议不包含请求的媒体能力。',
-        retryable: false,
-      },
-    );
+    const knownUnavailable = snapshot.unavailableByModel.get(model.id);
+    if (knownUnavailable) {
+      unavailable.push(knownUnavailable);
+      continue;
+    }
+    if (refreshError !== undefined) {
+      unavailable.push(unavailableFromGuideError(model.id, refreshError));
+      continue;
+    }
+    unavailable.push({
+      modelId: model.id,
+      errorCode: 'CAPABILITY_NOT_SUPPORTED',
+      message: '该模型的调用协议不包含请求的媒体能力。',
+      retryable: false,
+    });
   }
   const models = mergeMediaModels(gatewayModels, providerModels);
   return {

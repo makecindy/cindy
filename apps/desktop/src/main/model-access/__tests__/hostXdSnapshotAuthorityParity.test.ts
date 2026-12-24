@@ -263,38 +263,48 @@ describe('Host XD snapshot authority matches the desktop', () => {
 
   it('preserves same-owner media cache and avoids redundant catalog broadcast when executable media capabilities are unchanged', async () => {
     const revisions: number[] = [];
-    setActiveCatalogChangedListener((rev) => revisions.push(rev));
+    const order: string[] = [];
+    setActiveCatalogChangedListener((rev) => {
+      revisions.push(rev);
+      order.push('catalog-changed');
+    });
     try {
       await desktopRun(async () => {
         h.state.mediaSignature = '[]';
         h.state.syncStatusState = 'ok';
-        h.reconcileExecutableMediaModelCacheSpy.mockClear();
+        h.reconcileExecutableMediaModelCacheSpy.mockReset().mockImplementation(() => {
+          order.push('reconcile');
+        });
         h.resetExecutableMediaModelCacheSpy.mockClear();
         h.listExecutableMediaModelsSpy.mockImplementationOnce(async () => {
           h.state.mediaSignature = '[["image-a",["image.generate"],["image.generate"]]]';
           return { unavailable: [] };
         });
         revisions.length = 0;
+        order.length = 0;
 
         await credentialsReady();
         answer('ok');
         await settle();
 
         expect(h.reconcileExecutableMediaModelCacheSpy).toHaveBeenCalledTimes(1);
+        expect(order).toEqual(['reconcile', 'catalog-changed', 'catalog-changed']);
         expect(h.resetExecutableMediaModelCacheSpy).not.toHaveBeenCalled();
         expect(revisions).toHaveLength(2);
 
         h.listExecutableMediaModelsSpy.mockImplementationOnce(async () => ({
-          unavailable: [],
+          unavailable: [{ modelId: 'image-new', errorCode: 'GUIDE_SERVICE_UNAVAILABLE', message: 'retry', retryable: true }],
           refreshError: new Error('transient guides 503'),
         }));
         revisions.length = 0;
+        order.length = 0;
 
         await credentialsReady();
         answer('ok');
         await settle();
 
         expect(h.reconcileExecutableMediaModelCacheSpy).toHaveBeenCalledTimes(2);
+        expect(order).toEqual(['reconcile', 'catalog-changed']);
         expect(h.resetExecutableMediaModelCacheSpy).not.toHaveBeenCalled();
         expect(revisions).toHaveLength(1);
 

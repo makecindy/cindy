@@ -370,7 +370,7 @@ async function runModelsSync(
     if (getExecutableMediaCapabilitiesSignature() !== prevMediaSig) {
       setXdGatewayModels(models);
     }
-    if (availability.unavailable.length > 0) {
+    if (availability.refreshError === undefined && availability.unavailable.length > 0) {
       log.warn('xd media Guide preflight isolated unavailable models', {
         unavailableModelCount: availability.unavailable.length,
       });
