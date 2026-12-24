@@ -2774,6 +2774,7 @@ export function ProviderConnectionDialog({
                     hint={t('settings.providers.connection.manualModelTypeHint')}>
                     {(control) => (
                       <Select {...control} label={t('settings.providers.custom.fields.modelType')}
+                        data-settings-search-action="Choose the type for manually entered models in the current provider draft"
                         value={manualModelMode} onValueChange={setManualModelMode}
                         options={[
                           { value: 'inherit', label: t('settings.providers.connection.modelTypeAutomatic') },
@@ -2787,7 +2788,8 @@ export function ProviderConnectionDialog({
                         ]} />
                     )}
                   </FormField>
-                  <Button variant="secondary" disabled={!manualModel.trim()} onClick={() => {
+                  <Button data-settings-search-action="Add or update manually entered models in the current provider draft"
+                    variant="secondary" disabled={!manualModel.trim()} onClick={() => {
                     const ids = [...new Set(manualModel.split(/[,\n]/).map((id) => id.trim()).filter(Boolean))];
                     patch(activeTab, (runtime) => ({ ...runtime, models: [
                       ...runtime.models.filter((model) => model.id.trim()).map(model =>
