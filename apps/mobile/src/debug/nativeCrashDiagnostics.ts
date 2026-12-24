@@ -100,6 +100,26 @@ const MAX_NATIVE_RECORDS = 24;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const NATIVE_TOMBSTONE_MERGE_BEFORE_MS = 15_000;
 const NATIVE_TOMBSTONE_MERGE_AFTER_MS = 2_000;
+const NATIVE_ORIGIN_START_SKEW_MS = 1_000;
+const FAULT_HEADER_RE = /^native-fault: tid=([1-9]\d{0,9}) signal=([1-9]|[1-5]\d|6[0-4]) code=(-?\d{1,10})$/;
+const ORIGIN_START_RE = /\|start=(\d{1,14})\|/;
+const NATIVE_SIGNAL_BY_NAME: Readonly<Record<string, number>> = {
+  SIGILL: 4,
+  SIGTRAP: 5,
+  SIGABRT: 6,
+  SIGBUS: 7,
+  SIGFPE: 8,
+  SIGKILL: 9,
+  SIGSEGV: 11,
+  SIGPIPE: 13,
+  SIGSYS: 31,
+};
+const NATIVE_SIGNAL_BY_PREFIX: readonly (readonly [string, number])[] = [
+  ["ILL_", 4],
+  ["BUS_", 7],
+  ["FPE_", 8],
+  ["SEGV_", 11],
+];
 const MAX_DETAIL_TRACE_CHARS = 8192;
 const LAUNCH_JS_CRASH_FILE = "launch-js-crashes.json";
 const SAFE_CLASS_RE = /^[A-Za-z0-9_.$]{1,120}$/;
@@ -346,7 +366,19 @@ export function parseNativeCrashRecords(raw: unknown, now = Date.now()): NativeC
 export interface CoalescedNativeCrashRecords {
   records: NativeCrashRecord[];
   duplicateIdsByRecordId: Map<string, string[]>;
+  foldedIdsByRecordId: Map<string, string[]>;
   alreadyReportedDuplicateIds: string[];
+}
+
+interface NativeFaultIdentity {
+  tid: number;
+  signal: number;
+  code: number;
+}
+
+interface NativeCrashEvidenceSignature {
+  fault?: NativeFaultIdentity;
+  signals: Set<number>;
 }
 
 function isBareNativeTombstoneRecord(record: NativeCrashRecord): boolean {
@@ -365,6 +397,74 @@ function isBareNativeTombstoneRecord(record: NativeCrashRecord): boolean {
     record.exceptionClass === undefined &&
     record.threadName === undefined
   );
+}
+
+function parseOriginStartMs(origin?: string): number | undefined {
+  if (!origin) return undefined;
+  const match = ORIGIN_START_RE.exec(origin);
+  if (!match) return undefined;
+  const value = Number(match[1]);
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function extractNativeEvidenceSignature(record: NativeCrashRecord): NativeCrashEvidenceSignature {
+  const signals = new Set<number>();
+  if (record.status >= 1 && record.status <= 64) {
+    signals.add(record.status);
+  }
+  const verified = crashEvidence("native_crash", record.detailTrace);
+  let fault: NativeFaultIdentity | undefined;
+  if (verified.stack) {
+    const lines = verified.stack.split("\n");
+    const header = FAULT_HEADER_RE.exec(lines[0] ?? "");
+    if (header) {
+      fault = {
+        tid: Number(header[1]),
+        signal: Number(header[2]),
+        code: Number(header[3]),
+      };
+      signals.add(fault.signal);
+    }
+    for (const line of lines) {
+      if (!line.startsWith("native-tombstone-signals: ")) continue;
+      for (const token of line.slice("native-tombstone-signals: ".length).split(", ")) {
+        const direct = NATIVE_SIGNAL_BY_NAME[token];
+        if (direct !== undefined) {
+          signals.add(direct);
+          continue;
+        }
+        for (const [prefix, signal] of NATIVE_SIGNAL_BY_PREFIX) {
+          if (token.startsWith(prefix)) {
+            signals.add(signal);
+            break;
+          }
+        }
+      }
+    }
+  }
+  return { ...(fault ? { fault } : {}), signals };
+}
+
+function areCrashSignaturesCompatible(
+  left: NativeCrashEvidenceSignature,
+  right: NativeCrashEvidenceSignature,
+): boolean {
+  if (left.fault && right.fault) {
+    if (
+      left.fault.signal !== right.fault.signal ||
+      left.fault.tid !== right.fault.tid ||
+      left.fault.code !== right.fault.code
+    ) {
+      return false;
+    }
+  }
+  if (left.signals.size > 0 && right.signals.size > 0) {
+    for (const signal of left.signals) {
+      if (right.signals.has(signal)) return true;
+    }
+    return false;
+  }
+  return true;
 }
 
 function nativeEvidenceRank(kind: unknown, stack: unknown): readonly [number, number] {
@@ -386,60 +486,126 @@ export function isStrongerNativeCrashEvidence(
   return candTier > currTier || (candTier === currTier && candLen > currLen);
 }
 
+function compareTracePreference(
+  candidate: { id: string; trace: string; evidence: { kind?: unknown; stack?: unknown } },
+  current: { id: string; trace?: string; evidence: { kind?: unknown; stack?: unknown } },
+): boolean {
+  const [candTier, candLen] = nativeEvidenceRank(candidate.evidence.kind, candidate.evidence.stack);
+  const [currTier, currLen] = nativeEvidenceRank(current.evidence.kind, current.evidence.stack);
+  if (candTier !== currTier) return candTier > currTier;
+  if (candLen !== currLen) return candLen > currLen;
+  if (candTier === 0) return false;
+  return current.trace !== undefined && candidate.id < current.id;
+}
+
 export function coalesceNativeCrashRecords(
   records: readonly NativeCrashRecord[],
 ): CoalescedNativeCrashRecords {
-  const primaries: NativeCrashRecord[] = [];
+  const primaries: Array<{
+    record: NativeCrashRecord;
+    startMs?: number;
+    signature: NativeCrashEvidenceSignature;
+  }> = [];
   for (const record of records) {
     if (record.source === "exit_info" && record.reason === "native_crash" && record.pid > 0 && !isBareNativeTombstoneRecord(record)) {
-      primaries.push(record);
+      primaries.push({
+        record,
+        startMs: parseOriginStartMs(record.origin),
+        signature: extractNativeEvidenceSignature(record),
+      });
     }
   }
-  const mergedTraceByPrimaryId = new Map<string, string>();
-  const duplicateIdsByRecordId = new Map<string, string[]>();
-  const alreadyReportedDuplicateIds: string[] = [];
-  const foldedIds = new Set<string>();
+
+  const candidatesByPrimaryId = new Map<
+    string,
+    Array<{ record: NativeCrashRecord; signature: NativeCrashEvidenceSignature }>
+  >();
 
   for (const record of records) {
     if (!isBareNativeTombstoneRecord(record)) continue;
-    let bestPrimary: NativeCrashRecord | null = null;
-    let bestDistance = Number.POSITIVE_INFINITY;
+    const candidateSig = extractNativeEvidenceSignature(record);
+    let matchedPrimaryId: string | null = null;
+    let ambiguous = false;
     for (const primary of primaries) {
-      if (primary.pid !== record.pid || primary.id === record.id) continue;
-      const delta = primary.timestampMs - record.timestampMs;
+      if (primary.record.pid !== record.pid || primary.record.id === record.id) continue;
+      const delta = primary.record.timestampMs - record.timestampMs;
       if (delta < -NATIVE_TOMBSTONE_MERGE_AFTER_MS || delta > NATIVE_TOMBSTONE_MERGE_BEFORE_MS) continue;
-      const distance = Math.abs(delta);
-      if (
-        distance < bestDistance ||
-        (distance === bestDistance && bestPrimary !== null && (
-          primary.timestampMs > bestPrimary.timestampMs ||
-          (primary.timestampMs === bestPrimary.timestampMs && primary.id < bestPrimary.id)
-        ))
-      ) {
-        bestPrimary = primary;
-        bestDistance = distance;
+      if (primary.startMs !== undefined && record.timestampMs < primary.startMs - NATIVE_ORIGIN_START_SKEW_MS) {
+        continue;
+      }
+      if (!areCrashSignaturesCompatible(primary.signature, candidateSig)) continue;
+      if (matchedPrimaryId !== null) {
+        ambiguous = true;
+        break;
+      }
+      matchedPrimaryId = primary.record.id;
+    }
+    if (!matchedPrimaryId || ambiguous) continue;
+    const list = candidatesByPrimaryId.get(matchedPrimaryId) ?? [];
+    list.push({ record, signature: candidateSig });
+    candidatesByPrimaryId.set(matchedPrimaryId, list);
+  }
+
+  const mergedTraceByPrimaryId = new Map<string, string>();
+  const mergedAutoReportedByPrimaryId = new Map<string, boolean>();
+  const duplicateIdsByRecordId = new Map<string, string[]>();
+  const foldedIdsByRecordId = new Map<string, string[]>();
+  const alreadyReportedDuplicateIds: string[] = [];
+  const foldedIds = new Set<string>();
+
+  for (const primary of primaries) {
+    const matched = candidatesByPrimaryId.get(primary.record.id);
+    if (!matched || matched.length === 0) continue;
+    let twinsConsistent = true;
+    for (let left = 0; left < matched.length && twinsConsistent; left += 1) {
+      for (let right = left + 1; right < matched.length; right += 1) {
+        if (!areCrashSignaturesCompatible(matched[left]!.signature, matched[right]!.signature)) {
+          twinsConsistent = false;
+          break;
+        }
       }
     }
-    if (!bestPrimary) continue;
-    foldedIds.add(record.id);
-    const currentTrace = mergedTraceByPrimaryId.get(bestPrimary.id) ?? bestPrimary.detailTrace;
-    if (
-      record.detailTrace &&
-      isStrongerNativeCrashEvidence(
-        crashEvidence("native_crash", record.detailTrace),
-        crashEvidence("native_crash", currentTrace),
-      )
-    ) {
-      mergedTraceByPrimaryId.set(bestPrimary.id, record.detailTrace);
-    }
-    if (!record.autoReported) {
-      if (bestPrimary.autoReported) {
-        alreadyReportedDuplicateIds.push(record.id);
-      } else {
-        const list = duplicateIdsByRecordId.get(bestPrimary.id) ?? [];
-        list.push(record.id);
-        duplicateIdsByRecordId.set(bestPrimary.id, list);
+    if (!twinsConsistent) continue;
+
+    let bestTrace: { id: string; trace?: string; evidence: { kind?: unknown; stack?: unknown } } = {
+      id: primary.record.id,
+      trace: primary.record.detailTrace,
+      evidence: crashEvidence("native_crash", primary.record.detailTrace),
+    };
+    const twinIds: string[] = [];
+    let anyReported = primary.record.autoReported;
+    for (const item of matched) {
+      foldedIds.add(item.record.id);
+      twinIds.push(item.record.id);
+      if (item.record.autoReported) anyReported = true;
+      if (item.record.detailTrace) {
+        const candidateEvidence = crashEvidence("native_crash", item.record.detailTrace);
+        if (
+          compareTracePreference(
+            { id: item.record.id, trace: item.record.detailTrace, evidence: candidateEvidence },
+            bestTrace,
+          )
+        ) {
+          bestTrace = { id: item.record.id, trace: item.record.detailTrace, evidence: candidateEvidence };
+        }
       }
+    }
+    foldedIdsByRecordId.set(primary.record.id, twinIds);
+    if (bestTrace.trace !== primary.record.detailTrace && bestTrace.trace !== undefined) {
+      mergedTraceByPrimaryId.set(primary.record.id, bestTrace.trace);
+    }
+    if (anyReported) {
+      mergedAutoReportedByPrimaryId.set(primary.record.id, true);
+      if (!primary.record.autoReported) {
+        alreadyReportedDuplicateIds.push(primary.record.id);
+      }
+      for (const item of matched) {
+        if (!item.record.autoReported) {
+          alreadyReportedDuplicateIds.push(item.record.id);
+        }
+      }
+    } else {
+      duplicateIdsByRecordId.set(primary.record.id, twinIds);
     }
   }
 
@@ -447,11 +613,21 @@ export function coalesceNativeCrashRecords(
   for (const record of records) {
     if (foldedIds.has(record.id)) continue;
     const upgradedTrace = mergedTraceByPrimaryId.get(record.id);
-    output.push(upgradedTrace !== undefined ? { ...record, detailTrace: upgradedTrace } : record);
+    const mergedReported = mergedAutoReportedByPrimaryId.get(record.id);
+    if (upgradedTrace !== undefined || mergedReported !== undefined) {
+      output.push({
+        ...record,
+        ...(upgradedTrace !== undefined ? { detailTrace: upgradedTrace } : {}),
+        ...(mergedReported !== undefined ? { autoReported: mergedReported } : {}),
+      });
+    } else {
+      output.push(record);
+    }
   }
   return {
     records: output,
     duplicateIdsByRecordId,
+    foldedIdsByRecordId,
     alreadyReportedDuplicateIds,
   };
 }

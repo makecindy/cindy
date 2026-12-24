@@ -79,6 +79,7 @@ export interface StructuredDiagnosticsReporterDeps {
   getLocale(): string | null | undefined;
   getPlatformMeta(): Record<string, unknown> | null | undefined;
   canUpload?(): DiagnosticUploadPermission | Promise<DiagnosticUploadPermission>;
+  beforeFlush?(): boolean | void | Promise<boolean | void>;
   now(): number;
   randomId(): string;
   scheduleTimer(callback: () => void, delayMs: number): DiagnosticTimerCancel;
@@ -372,6 +373,56 @@ export class StructuredDiagnosticsReporter {
     return this.queue.map((entry) => ({ ...entry, event: { ...entry.event, ...(entry.event.meta ? { meta: { ...entry.event.meta } } : {}) } }));
   }
 
+  reconcileQueue(
+    transform: (entry: StructuredDiagnosticQueueEntry) => StructuredDiagnosticEventInput | null | undefined,
+  ): boolean {
+    if (this.disposed || this.queue.length === 0) return false;
+    let changed = false;
+    const next: StructuredDiagnosticQueueEntry[] = [];
+    for (const entry of this.queue) {
+      if (this.inFlightEntryIds.has(entry.id)) {
+        next.push(entry);
+        continue;
+      }
+      const snapshot: StructuredDiagnosticQueueEntry = {
+        ...entry,
+        event: { ...entry.event, ...(entry.event.meta ? { meta: { ...entry.event.meta } } : {}) },
+      };
+      const decision = transform(snapshot);
+      if (decision === undefined) {
+        next.push(entry);
+        continue;
+      }
+      if (decision === null) {
+        changed = true;
+        continue;
+      }
+      const raw: StructuredDiagnosticEventInput = { ...decision, ts: decision.ts ?? entry.event.ts };
+      if (raw.meta && typeof raw.meta === 'object' && !Array.isArray(raw.meta)) {
+        raw.meta = withoutKey(raw.meta as Record<string, unknown>, REPEAT_COUNT_META_KEY);
+      }
+      const sanitized = sanitizeStructuredDiagnosticEvent(raw, {
+        fallbackTs: entry.event.ts,
+        maxMetaKeys: MAX_META_KEYS - 1,
+      });
+      if (!sanitized) {
+        next.push(entry);
+        continue;
+      }
+      const previousRepeat = entry.event.meta?.[REPEAT_COUNT_META_KEY];
+      const finalEvent = typeof previousRepeat === 'number' && Number.isFinite(previousRepeat) && previousRepeat > 1
+        ? { ...sanitized, meta: withRepeatCount(sanitized.meta, previousRepeat) }
+        : sanitized;
+      next.push({ ...entry, event: finalEvent });
+      changed = true;
+    }
+    if (!changed) return false;
+    this.queue = next;
+    this.persist();
+    this.emit();
+    return true;
+  }
+
   record(input: StructuredDiagnosticEventInput, options: RecordStructuredDiagnosticOptions = {}): boolean {
     if (!this.enabled || this.disposed) return false;
     const now = this.deps.now();
@@ -495,6 +546,11 @@ export class StructuredDiagnosticsReporter {
     }
     if (permission !== 'allowed') return { kind: 'unknown' };
     if (this.reconcileScope() === PENDING_DIAGNOSTIC_SCOPE) return { kind: 'auth-pending' };
+    if (this.deps.beforeFlush && this.queue.some((entry) => !this.inFlightEntryIds.has(entry.id))) {
+      const proceed = await this.deps.beforeFlush();
+      if (proceed === false || generation !== this.queueGeneration || !this.enabled) return { kind: 'cancelled' };
+      if (this.reconcileScope() === PENDING_DIAGNOSTIC_SCOPE) return { kind: 'auth-pending' };
+    }
     const selection = selectBoundedBatch(this.queue, { maxEvents: this.batchEventLimit, excludeIds: this.inFlightEntryIds });
     if (!selection || selection.events.length === 0) return { kind: 'empty' };
     const captureGen = this.queueGeneration;

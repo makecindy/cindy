@@ -990,6 +990,59 @@ describe('StructuredDiagnosticsReporter storage and lifecycle', () => {
     expect(hanging.reporter.getStatus()).toMatchObject({ uploading: false, pendingCount: 1 });
     expect(sent).toHaveLength(1);
   });
+
+  it('reconciles queued entries in place, preserves repeatCount and in-flight entries, and runs beforeFlush before batch selection', async () => {
+    const order: string[] = [];
+    let releaseSend!: (result: StructuredDiagnosticSendResult) => void;
+    const { reporter, state, sent, stored } = createHarness({
+      beforeFlush: async () => {
+        order.push('beforeFlush');
+        reporter.reconcileQueue((entry) => {
+          if (entry.event.code === 'DROP_ME') return null;
+          if (entry.event.code === 'UPGRADE_ME') {
+            return {
+              ...entry.event,
+              stack: 'upgraded stack',
+              meta: { ...(entry.event.meta ?? {}), kind: 'native_frames' },
+            };
+          }
+          return undefined;
+        });
+        return true;
+      },
+    });
+    await reporter.start();
+    reporter.record({ level: 'error', category: 'runtime-error', code: 'KEEP_ME', message: 'keep' });
+    reporter.record({ level: 'error', category: 'runtime-error', code: 'DROP_ME', message: 'drop' });
+    reporter.record({ level: 'error', category: 'runtime-error', code: 'UPGRADE_ME', message: 'up', meta: { kind: 'native_trace_missing' } });
+    reporter.record({ level: 'error', category: 'runtime-error', code: 'UPGRADE_ME', message: 'up', meta: { kind: 'native_trace_missing' } });
+    expect(reporter.getStatus().pendingCount).toBe(3);
+
+    state.responders.push(() => new Promise<StructuredDiagnosticSendResult>((resolve) => {
+      order.push('sendBatch');
+      releaseSend = resolve;
+    }));
+    const pendingFlush = reporter.flush({ force: true, reason: 'manual' });
+    await settle();
+    expect(order).toEqual(['beforeFlush', 'sendBatch']);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.events.map((e) => e.code)).toEqual(['KEEP_ME', 'UPGRADE_ME']);
+    expect(sent[0]!.events[1]).toMatchObject({
+      stack: 'upgraded stack',
+      meta: { kind: 'native_frames', repeatCount: 2 },
+    });
+    expect(reporter.reconcileQueue(() => null)).toBe(false);
+    releaseSend({ ok: true });
+    expect(await pendingFlush).toMatchObject({ kind: 'uploaded', count: 2 });
+    expect(reporter.getStatus().pendingCount).toBe(0);
+    expect(stored.size).toBe(0);
+
+    const cancelled = createHarness({ beforeFlush: async () => false });
+    await cancelled.reporter.start();
+    cancelled.reporter.record({ level: 'error', category: 'runtime-error', code: 'HOLD', message: 'hold' });
+    expect(await cancelled.reporter.flush({ force: true })).toEqual({ kind: 'cancelled' });
+    expect(cancelled.sent).toHaveLength(0);
+  });
 });
 
 describe('SLS encoding', () => {

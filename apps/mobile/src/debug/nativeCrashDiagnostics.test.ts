@@ -634,4 +634,255 @@ describe("native crash diagnostics parsing and storage", () => {
       [`exit:${base}:503`, longFrames],
     ]);
   });
+
+  it("keeps bare records standalone when pid reuse, incompatible fault signals, ambiguous primaries, or conflicting twins prevent safe attribution", () => {
+    const base = 1_750_000_000_000;
+    const trapStack = "native-fault: tid=10630 signal=5 code=1\n#0 pc 100 libmonochrome_64.so (BuildId: d015e4a38cd2eefc8c8d853b2972bb0d599114d1)";
+    const segvStack = "native-fault: tid=10630 signal=11 code=1\n#0 pc 200 libhermes.so (BuildId: 112233445566778899aabbccddeeff0011223344)";
+    const startOrigin = (startMs: number) => `0.1.81(89)@embedded|start=${startMs}|sample=${startMs + 2_000}`;
+
+    const pidReuse = coalesceNativeCrashRecords([
+      {
+        id: `exit:${base}:10630`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 10630,
+        reason: "native_crash",
+        status: 5,
+        foreground: true,
+        origin: startOrigin(base - 4_000),
+        detailTrace: trapStack,
+        autoReported: true,
+      },
+      {
+        id: `exit:${base - 9_000}:10630`,
+        source: "exit_info",
+        timestampMs: base - 9_000,
+        pid: 10630,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: segvStack,
+        autoReported: false,
+      },
+    ]);
+    expect(pidReuse.records.map((item) => item.id)).toEqual([
+      `exit:${base}:10630`,
+      `exit:${base - 9_000}:10630`,
+    ]);
+    expect(pidReuse.alreadyReportedDuplicateIds).toEqual([]);
+
+    const signalMismatchOnly = coalesceNativeCrashRecords([
+      {
+        id: `exit:${base}:20001`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 20001,
+        reason: "native_crash",
+        status: 5,
+        foreground: true,
+        autoReported: true,
+      },
+      {
+        id: `exit:${base - 300}:20001`,
+        source: "exit_info",
+        timestampMs: base - 300,
+        pid: 20001,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: segvStack,
+        autoReported: false,
+      },
+    ]);
+    expect(signalMismatchOnly.records).toHaveLength(2);
+    expect(signalMismatchOnly.alreadyReportedDuplicateIds).toEqual([]);
+
+    const ambiguousPrimaries = coalesceNativeCrashRecords([
+      {
+        id: `exit:${base}:30001`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 30001,
+        reason: "native_crash",
+        status: 5,
+        foreground: true,
+        autoReported: false,
+      },
+      {
+        id: `exit:${base + 4_000}:30001`,
+        source: "exit_info",
+        timestampMs: base + 4_000,
+        pid: 30001,
+        reason: "native_crash",
+        status: 5,
+        foreground: true,
+        autoReported: false,
+      },
+      {
+        id: `exit:${base - 400}:30001`,
+        source: "exit_info",
+        timestampMs: base - 400,
+        pid: 30001,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: trapStack,
+        autoReported: false,
+      },
+    ]);
+    expect(ambiguousPrimaries.records).toHaveLength(3);
+
+    const longerTrapStack = `${trapStack}\n#1 pc 200 libart.so (BuildId: 298539d9daaea83188522f66332f547a)`;
+    const consistentTwinA = {
+      id: `exit:${base - 200}:30003`,
+      source: "exit_info" as const,
+      timestampMs: base - 200,
+      pid: 30003,
+      reason: "native_crash" as const,
+      status: 0,
+      foreground: false,
+      detailTrace: trapStack,
+      autoReported: false,
+    };
+    const consistentTwinB = {
+      id: `exit:${base - 350}:30003`,
+      source: "exit_info" as const,
+      timestampMs: base - 350,
+      pid: 30003,
+      reason: "native_crash" as const,
+      status: 0,
+      foreground: false,
+      detailTrace: longerTrapStack,
+      autoReported: false,
+    };
+    const consistentPrimary = {
+      id: `exit:${base}:30003`,
+      source: "exit_info" as const,
+      timestampMs: base,
+      pid: 30003,
+      reason: "native_crash" as const,
+      status: 5,
+      foreground: true,
+      pssBucket: "256m-512m" as const,
+      autoReported: false,
+    };
+    const forwardOrder = coalesceNativeCrashRecords([consistentTwinA, consistentPrimary, consistentTwinB]);
+    const reverseOrder = coalesceNativeCrashRecords([consistentTwinB, consistentTwinA, consistentPrimary]);
+    expect(forwardOrder.records).toEqual(reverseOrder.records);
+    expect(forwardOrder.records[0]!.detailTrace).toBe(longerTrapStack);
+    expect(new Set(forwardOrder.duplicateIdsByRecordId.get(consistentPrimary.id))).toEqual(
+      new Set([consistentTwinA.id, consistentTwinB.id]),
+    );
+
+    const disambiguatedPrimaries = coalesceNativeCrashRecords([
+      {
+        id: `exit:${base - 400}:30002`,
+        source: "exit_info",
+        timestampMs: base - 400,
+        pid: 30002,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: segvStack,
+        autoReported: false,
+      },
+      {
+        id: `exit:${base}:30002`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 30002,
+        reason: "native_crash",
+        status: 5,
+        foreground: true,
+        origin: startOrigin(base - 2_000),
+        autoReported: false,
+      },
+      {
+        id: `exit:${base - 300}:30002`,
+        source: "exit_info",
+        timestampMs: base - 300,
+        pid: 30002,
+        reason: "native_crash",
+        status: 11,
+        foreground: true,
+        origin: startOrigin(base - 10_000),
+        autoReported: false,
+      },
+    ]);
+    expect(disambiguatedPrimaries.records.map((item) => [item.id, item.detailTrace])).toEqual([
+      [`exit:${base}:30002`, undefined],
+      [`exit:${base - 300}:30002`, segvStack],
+    ]);
+
+    const conflictingTwins = coalesceNativeCrashRecords([
+      {
+        id: `exit:${base}:40001`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 40001,
+        reason: "native_crash",
+        status: 0,
+        foreground: true,
+        pssBucket: "512m-1g",
+        autoReported: false,
+      },
+      {
+        id: `exit:${base - 200}:40001`,
+        source: "exit_info",
+        timestampMs: base - 200,
+        pid: 40001,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: trapStack,
+        autoReported: false,
+      },
+      {
+        id: `exit:${base - 300}:40001`,
+        source: "exit_info",
+        timestampMs: base - 300,
+        pid: 40001,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: segvStack,
+        autoReported: false,
+      },
+    ]);
+    expect(conflictingTwins.records).toHaveLength(3);
+
+    const twinAlreadyReported = coalesceNativeCrashRecords([
+      {
+        id: `exit:${base}:50001`,
+        source: "exit_info",
+        timestampMs: base,
+        pid: 50001,
+        reason: "native_crash",
+        status: 5,
+        foreground: true,
+        pssBucket: "256m-512m",
+        autoReported: false,
+      },
+      {
+        id: `exit:${base - 250}:50001`,
+        source: "exit_info",
+        timestampMs: base - 250,
+        pid: 50001,
+        reason: "native_crash",
+        status: 0,
+        foreground: false,
+        detailTrace: trapStack,
+        autoReported: true,
+      },
+    ]);
+    expect(twinAlreadyReported.records).toHaveLength(1);
+    expect(twinAlreadyReported.records[0]).toMatchObject({
+      id: `exit:${base}:50001`,
+      autoReported: true,
+      detailTrace: trapStack,
+    });
+    expect(twinAlreadyReported.alreadyReportedDuplicateIds).toEqual([`exit:${base}:50001`]);
+    expect(twinAlreadyReported.foldedIdsByRecordId.get(`exit:${base}:50001`)).toEqual([`exit:${base - 250}:50001`]);
+  });
 });

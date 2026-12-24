@@ -1296,3 +1296,332 @@ it('upgrades an already-queued unreported native crash with stronger frames from
   expect(new Set(acknowledge.mock.calls[0]![0].nativeIds)).toEqual(new Set([primary.id, twin.id]));
   second.diagnostics.dispose();
 });
+
+it('keeps an incompatible earlier bare crash with the same pid independent instead of swallowing or acknowledging it', async () => {
+  const crashAt = 1_699_999_975_000;
+  const trapStack = 'native-fault: tid=10630 signal=5 code=1\n#0 pc 31118f8 libmonochrome_64.so (BuildId: d015e4a38cd2eefc8c8d853b2972bb0d599114d1)';
+  const segvStack = 'native-fault: tid=10630 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: 112233445566778899aabbccddeeff0011223344)';
+  const acknowledge = vi.fn();
+  const env = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({
+      nativeCrashes: [
+        {
+          id: `exit:${crashAt}:10630`,
+          source: 'exit_info',
+          timestampMs: crashAt,
+          pid: 10630,
+          reason: 'native_crash',
+          status: 5,
+          foreground: true,
+          origin: `0.1.81(89)@embedded|start=${crashAt - 4_000}|sample=${crashAt - 1_000}`,
+          detailTrace: trapStack,
+          autoReported: true,
+        },
+        {
+          id: `exit:${crashAt - 9_000}:10630`,
+          source: 'exit_info',
+          timestampMs: crashAt - 9_000,
+          pid: 10630,
+          reason: 'native_crash',
+          status: 0,
+          foreground: false,
+          detailTrace: segvStack,
+          autoReported: false,
+        },
+      ],
+      launchJsCrashes: [],
+    }),
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  env.diagnostics.setAuthScope('acct-1');
+  await env.diagnostics.start();
+  await flushPromises();
+  expect(env.diagnostics.getState().pendingCount).toBe(1);
+  expect(acknowledge).not.toHaveBeenCalled();
+
+  await env.diagnostics.sendSnapshot();
+  const crashLogs = env.bodies().flatMap((body) => body.__logs__).filter((log) => log.code === 'NATIVE_PROCESS_CRASH');
+  expect(crashLogs).toHaveLength(1);
+  expect(JSON.parse(crashLogs[0]!.msg)).toMatchObject({
+    ts: crashAt - 9_000,
+    stack: segvStack,
+    meta: { code: `exit:${crashAt - 9_000}:10630`, foreground: false },
+  });
+  expect(acknowledge).toHaveBeenCalledExactlyOnceWith({
+    nativeIds: [`exit:${crashAt - 9_000}:10630`],
+    jsIds: [],
+  });
+  env.diagnostics.dispose();
+});
+
+it('reconciles persisted 503 queues across restarts for already-reported primary, bare-twin-first, and twin-already-reported cases', async () => {
+  const crashAt = 1_699_999_980_000;
+  const stack = 'native-fault: tid=17348 signal=5 code=1\n#0 pc 31118f8 libmonochrome_64.so (BuildId: d015e4a38cd2eefc8c8d853b2972bb0d599114d1)';
+  const primary = {
+    id: `exit:${crashAt}:17348`,
+    source: 'exit_info' as const,
+    timestampMs: crashAt,
+    pid: 17348,
+    reason: 'native_crash' as const,
+    status: 5,
+    foreground: true,
+    pssBucket: '512m-1g' as const,
+    detailTrace: 'native-trace: missing',
+    autoReported: false,
+  };
+  const twin = {
+    id: `exit:${crashAt - 248}:17348`,
+    source: 'exit_info' as const,
+    timestampMs: crashAt - 248,
+    pid: 17348,
+    reason: 'native_crash' as const,
+    status: 0,
+    foreground: false,
+    detailTrace: stack,
+    autoReported: false,
+  };
+
+  const seed = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({ nativeCrashes: [{ ...twin }], launchJsCrashes: [] }),
+  });
+  seed.diagnostics.setAuthScope('acct-1');
+  await seed.diagnostics.start();
+  await flushPromises();
+  seed.diagnostics.record(runtimeError());
+  seed.fetchMock.mockResolvedValueOnce(response(503));
+  await seed.scheduler.advance(2_000);
+  const persistedTwinQueue = seed.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+  seed.diagnostics.dispose();
+
+  const ackCaseA = vi.fn();
+  const caseA = setup({
+    platform: 'android',
+    preference: true,
+    queue: persistedTwinQueue,
+    readStoredCrashes: async () => ({
+      nativeCrashes: [{ ...primary, autoReported: true }, { ...twin, autoReported: false }],
+      launchJsCrashes: [],
+    }),
+    acknowledgeStoredCrashes: ackCaseA,
+  });
+  caseA.diagnostics.setAuthScope('acct-1');
+  await caseA.diagnostics.start();
+  await flushPromises();
+  expect(caseA.diagnostics.getState().pendingCount).toBe(1);
+  expect(ackCaseA).toHaveBeenCalledExactlyOnceWith({ nativeIds: [twin.id] });
+  caseA.diagnostics.handleAppStateChange('background');
+  await flushPromises();
+  const caseALogs = caseA.bodies().flatMap((body) => body.__logs__);
+  expect(caseALogs.filter((log) => log.code === 'NATIVE_PROCESS_CRASH')).toHaveLength(0);
+  expect(caseALogs.filter((log) => log.code === 'JS_UNCAUGHT_ERROR')).toHaveLength(1);
+  caseA.diagnostics.dispose();
+
+  const ackCaseB = vi.fn();
+  const caseB = setup({
+    platform: 'android',
+    preference: true,
+    queue: persistedTwinQueue,
+    readStoredCrashes: async () => ({
+      nativeCrashes: [{ ...primary, autoReported: false }, { ...twin, autoReported: false }],
+      launchJsCrashes: [],
+    }),
+    acknowledgeStoredCrashes: ackCaseB,
+  });
+  caseB.diagnostics.setAuthScope('acct-1');
+  await caseB.diagnostics.start();
+  await flushPromises();
+  expect(caseB.diagnostics.getState().pendingCount).toBe(2);
+  expect(ackCaseB).not.toHaveBeenCalled();
+  caseB.diagnostics.handleAppStateChange('background');
+  await flushPromises();
+  const caseBCrashes = caseB.bodies().flatMap((body) => body.__logs__).filter((log) => log.code === 'NATIVE_PROCESS_CRASH');
+  expect(caseBCrashes).toHaveLength(1);
+  expect(JSON.parse(caseBCrashes[0]!.msg)).toMatchObject({
+    ts: crashAt,
+    stack,
+    meta: { code: primary.id, foreground: true, status: 5, kind: 'native_frames', sizeBucket: '512m-1g' },
+  });
+  expect(ackCaseB).toHaveBeenCalledOnce();
+  expect(new Set(ackCaseB.mock.calls[0]![0].nativeIds)).toEqual(new Set([primary.id, twin.id]));
+  caseB.diagnostics.dispose();
+
+  const ackCaseC = vi.fn();
+  const caseC = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({
+      nativeCrashes: [{ ...primary, autoReported: false }, { ...twin, autoReported: true }],
+      launchJsCrashes: [],
+    }),
+    acknowledgeStoredCrashes: ackCaseC,
+  });
+  caseC.diagnostics.setAuthScope('acct-1');
+  await caseC.diagnostics.start();
+  await flushPromises();
+  expect(caseC.diagnostics.getState().pendingCount).toBe(0);
+  expect(caseC.fetchMock).not.toHaveBeenCalled();
+  expect(ackCaseC).toHaveBeenCalledExactlyOnceWith({ nativeIds: [primary.id] });
+  caseC.diagnostics.dispose();
+});
+
+it.each(['background', 'online'] as const)('waits for slow readStoredCrashes reconciliation before flushing a restored crash on %s', async (trigger) => {
+  const crashAt = 1_699_999_985_000;
+  const stack = 'native-fault: tid=29075 signal=5 code=1\n#0 pc 31118f8 libmonochrome_64.so (BuildId: d015e4a38cd2eefc8c8d853b2972bb0d599114d1)';
+  const primary = {
+    id: `exit:${crashAt}:29075`,
+    source: 'exit_info' as const,
+    timestampMs: crashAt,
+    pid: 29075,
+    reason: 'native_crash' as const,
+    status: 5,
+    foreground: true,
+    pssBucket: '512m-1g' as const,
+    detailTrace: 'native-trace: missing',
+    autoReported: false,
+  };
+  const twin = {
+    id: `exit:${crashAt - 350}:29075`,
+    source: 'exit_info' as const,
+    timestampMs: crashAt - 350,
+    pid: 29075,
+    reason: 'native_crash' as const,
+    status: 0,
+    foreground: false,
+    detailTrace: stack,
+    autoReported: false,
+  };
+
+  const first = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({ nativeCrashes: [{ ...primary }], launchJsCrashes: [] }),
+  });
+  first.diagnostics.setAuthScope('acct-1');
+  await first.diagnostics.start();
+  await flushPromises();
+  first.fetchMock.mockResolvedValueOnce(response(503));
+  await first.scheduler.advance(2_000);
+  const savedQueue = first.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+  first.diagnostics.dispose();
+
+  let releaseRead!: (stored: StoredCrashDiagnosticsSnapshot) => void;
+  const acknowledge = vi.fn();
+  const second = setup({
+    platform: 'android',
+    preference: true,
+    queue: savedQueue,
+    readStoredCrashes: () => new Promise((resolve) => { releaseRead = resolve; }),
+    acknowledgeStoredCrashes: acknowledge,
+  });
+  if (trigger === 'online') second.diagnostics.setOnline(false);
+  second.diagnostics.setAuthScope('acct-1');
+  await second.diagnostics.start();
+  await flushPromises();
+  expect(second.diagnostics.getState().pendingCount).toBe(1);
+
+  if (trigger === 'background') {
+    second.diagnostics.handleAppStateChange('background');
+    await flushPromises();
+  } else {
+    second.diagnostics.setOnline(true);
+    await second.scheduler.advance(0);
+    await flushPromises();
+  }
+  expect(second.fetchMock).not.toHaveBeenCalled();
+
+  releaseRead({ nativeCrashes: [{ ...primary }, { ...twin }], launchJsCrashes: [] });
+  await flushPromises();
+
+  const crashLogs = second.bodies().flatMap((body) => body.__logs__).filter((log) => log.code === 'NATIVE_PROCESS_CRASH');
+  expect(crashLogs).toHaveLength(1);
+  expect(JSON.parse(crashLogs[0]!.msg)).toMatchObject({
+    ts: crashAt,
+    stack,
+    meta: { code: primary.id, foreground: true, status: 5, kind: 'native_frames' },
+  });
+  expect(acknowledge).toHaveBeenCalledOnce();
+  expect(new Set(acknowledge.mock.calls[0]![0].nativeIds)).toEqual(new Set([primary.id, twin.id]));
+  second.diagnostics.dispose();
+});
+
+it('isolates one-shot manual uploadRecord from automatic crash ack tracking and drops late 200 acks after consent revocation', async () => {
+  const crashAt = 1_699_999_990_000;
+  const primary = {
+    id: `exit:${crashAt}:31348`,
+    source: 'exit_info' as const,
+    timestampMs: crashAt,
+    pid: 31348,
+    reason: 'native_crash' as const,
+    status: 5,
+    foreground: true,
+    pssBucket: '512m-1g' as const,
+    autoReported: false,
+  };
+  const twin = {
+    id: `exit:${crashAt - 369}:31348`,
+    source: 'exit_info' as const,
+    timestampMs: crashAt - 369,
+    pid: 31348,
+    reason: 'native_crash' as const,
+    status: 0,
+    foreground: false,
+    autoReported: false,
+  };
+
+  let resolveOneShot!: (res: DiagnosticFetchResponse) => void;
+  const ackOneShot = vi.fn();
+  const envA = setup({
+    platform: 'android',
+    preference: false,
+    readStoredCrashes: async () => ({ nativeCrashes: [{ ...primary }, { ...twin }], launchJsCrashes: [] }),
+    acknowledgeStoredCrashes: ackOneShot,
+  });
+  await envA.diagnostics.start();
+  envA.fetchMock.mockImplementationOnce(() => new Promise((resolve) => { resolveOneShot = resolve; }));
+  const manualPromise = envA.diagnostics.uploadRecord();
+  await flushPromises();
+
+  envA.diagnostics.setAuthScope('acct-1');
+  await envA.diagnostics.setUserEnabled(true);
+  await flushPromises();
+  expect(envA.diagnostics.getState().pendingCount).toBe(1);
+
+  resolveOneShot(response(200));
+  expect((await manualPromise).kind).toBe('uploaded');
+  expect(ackOneShot).not.toHaveBeenCalled();
+  expect(envA.diagnostics.getState().pendingCount).toBe(1);
+
+  envA.diagnostics.handleAppStateChange('background');
+  await flushPromises();
+  expect(ackOneShot).toHaveBeenCalledOnce();
+  expect(new Set(ackOneShot.mock.calls[0]![0].nativeIds)).toEqual(new Set([primary.id, twin.id]));
+  envA.diagnostics.dispose();
+
+  let resolveLateAuto!: (res: DiagnosticFetchResponse) => void;
+  const ackLate = vi.fn();
+  const envB = setup({
+    platform: 'android',
+    preference: true,
+    readStoredCrashes: async () => ({ nativeCrashes: [{ ...primary }, { ...twin }], launchJsCrashes: [] }),
+    acknowledgeStoredCrashes: ackLate,
+  });
+  envB.diagnostics.setAuthScope('acct-1');
+  await envB.diagnostics.start();
+  await flushPromises();
+  expect(envB.diagnostics.getState().pendingCount).toBe(1);
+
+  envB.fetchMock.mockImplementationOnce(() => new Promise((resolve) => { resolveLateAuto = resolve; }));
+  envB.diagnostics.handleAppStateChange('background');
+  await flushPromises();
+
+  envB.setPermission('denied');
+  envB.diagnostics.refreshCrashPermission(false);
+  resolveLateAuto(response(200));
+  await flushPromises();
+  expect(ackLate).not.toHaveBeenCalled();
+  envB.diagnostics.dispose();
+});
