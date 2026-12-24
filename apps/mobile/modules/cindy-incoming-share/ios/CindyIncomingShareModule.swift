@@ -267,6 +267,9 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
     let tempURL = FileManager.default.temporaryDirectory
     let inboxURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
       .appendingPathComponent("Inbox", isDirectory: true)
+    let tempInboxURL = IncomingShareOpenFileIntake.systemTempInboxDir(
+      temporaryDirectory: tempURL, bundleIdentifier: Bundle.main.bundleIdentifier
+    )
     let privateRoots = [homeURL, tempURL, containerURL]
 
     Self.openFileQueue.async {
@@ -278,6 +281,7 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
         from: url,
         containerDir: containerURL,
         privateRoots: privateRoots,
+        tempInboxDir: tempInboxURL,
         allowedInboxDir: inboxURL,
         isCancelled: lifetime.isExpired,
         onCoordinatorChange: lifetime.setCoordinator
