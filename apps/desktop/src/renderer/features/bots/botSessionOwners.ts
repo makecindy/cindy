@@ -20,6 +20,7 @@ export interface BotSessionEntryTarget {
   route: string;
   consumesAlert: boolean;
   gateConsumesAlert?: boolean;
+  dmThread?: boolean;
 }
 
 export function botRouteForOwnedSession(
@@ -32,6 +33,12 @@ export function botRouteForOwnedSession(
   if (!bot) return null;
   const botRoute = `/bots/${encodeURIComponent(bot.id)}`;
   const canonicalSessionId = canonicalBotSession(bot)?.id;
+  const topic = bot.sessions.find(session => session.id === sessionId && session.role === 'thread'
+    && session.status === 'active' && !session.threadLinkArchived);
+  if (canonicalSessionId && topic?.threadRoot?.rootClientId && topic.threadRoot.rootSessionId === canonicalSessionId) {
+    const query = new URLSearchParams({ thread: sessionId });
+    return { route: `${botRoute}/session/${encodeURIComponent(canonicalSessionId)}?${query}`, consumesAlert: false, dmThread: true };
+  }
   if (canonicalSessionId === sessionId) return { route: `${botRoute}/session/${encodeURIComponent(sessionId)}`, consumesAlert: false };
   return { route: `/cc-agent/${encodeURIComponent(sessionId)}`, consumesAlert: false };
 }

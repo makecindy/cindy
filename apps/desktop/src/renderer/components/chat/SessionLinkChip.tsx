@@ -10,13 +10,13 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { parseSessionDeepLinkHref } from '@/lib/deepLink';
+import { parseGroupThreadLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { getSessionRouteOwnerId, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { resolveSessionMessageText } from '@/lib/sessionMessageText';
 import { ApiError } from '@/lib/httpClient';
 import * as sessionService from '@/lib/sessionService';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
-import { remoteBotRouteForSession } from '@/features/bots/botSessionOwners';
+import { remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import {
   useSessionNavigationIntent,
@@ -122,6 +122,15 @@ export function useSessionLinkTarget(href: string) {
         await window.electronAPI.maker.openSessionInNewWindow(sessionId, deviceId, messageClientId);
         return null;
       }
+      if (!deviceId && localSession?.source === 'bot') {
+        const { getBotProfiles, ensureBotProfilesLoaded } = await import('@/features/bots/botStore');
+        if (!active()) return null;
+        const entry = await resolveBotRouteForSessionEntry(sessionId, {
+          readProfiles: getBotProfiles, loadProfiles: ensureBotProfilesLoaded,
+        });
+        if (!active()) return null;
+        if (entry?.dmThread) return entry.route;
+      }
       return resolveSessionRoute(sessionId, localSession ?? remoteSession, { remote: !!deviceId });
     };
     await resolveTargetRoute().then((route) => {
@@ -148,7 +157,20 @@ export function useSessionLinkTarget(href: string) {
   return { openTarget, navigationMode };
 }
 
-export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
+export function SessionLinkChip(props: SessionLinkChipProps) {
+  const navigate = useNavigate();
+  const target = parseGroupThreadLink(props.href);
+  if (!target) return <SessionTargetChip {...props} />;
+  const search = new URLSearchParams({ messageId: target.messageId, threadRootId: target.threadRootId });
+  return <button type="button" className="inline-flex max-w-full align-middle" onClick={event => {
+    event.stopPropagation();
+    navigate(`/bots/groups/${target.groupId}?${search}`);
+  }}>
+    <QuoteChip quote={{ text: props.label || props.href }} className="underline underline-offset-2" />
+  </button>;
+}
+
+function SessionTargetChip({ href, label }: SessionLinkChipProps) {
   const { openTarget, navigationMode } = useSessionLinkTarget(href);
   const { t } = useTranslation();
   const localDeviceId = useOptionalAuthDeviceId();
