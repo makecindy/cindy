@@ -6937,7 +6937,11 @@ it('requires a default model before copying it to a buddy', () => {
 });
 
 describe('another computer in background service mode', () => {
-  function renderRemoteDevice(capabilities: readonly string[] | null, purpose: 'chat' | 'task-config' = 'chat') {
+  function renderRemoteDevice(
+    capabilities: readonly string[] | null,
+    purpose: 'chat' | 'task-config' = 'chat',
+    extra: { homeDeviceId?: string; currentAgentDeviceId?: string } = {},
+  ) {
     const baseOpenAi = providersRef.providers.find((provider) => (provider as ProviderView).id === 'openai') as ProviderView;
     const sibling = { ...baseOpenAi.models.codex![0]!, id: 'gpt-5.7', name: 'GPT-5.7', defaultEnabled: true };
     remoteProvidersRef.providers = [{ ...baseOpenAi, remoteInvocationEnabled: true, models: { codex: [sibling] } }];
@@ -6966,7 +6970,7 @@ describe('another computer in background service mode', () => {
     const onUnifiedSelect = vi.fn();
     render(<ModelSelectorContent
       purpose={purpose}
-      remoteAgent={{ devices: [{ deviceId: 'desk-2', name: 'Studio Mac' }], selectedDeviceId: 'desk-2' }}
+      remoteAgent={{ devices: [{ deviceId: 'desk-2', name: 'Studio Mac' }], selectedDeviceId: 'desk-2', ...extra }}
       modelId="gpt-5.6" currentProviderId="openai" vendorKey="codex" effort="medium"
       onModelChange={vi.fn()} onEffortChange={vi.fn()} onProviderChange={onProviderChange}
       onFastModeChange={vi.fn()} onUnifiedSelect={onUnifiedSelect}
@@ -7009,6 +7013,23 @@ describe('another computer in background service mode', () => {
     expect(document.querySelector('[data-rail-item="remote:desk-2:openai"]')?.hasAttribute('data-blocked')).toBe(false);
     expect(document.querySelector('[data-remote-target-blocked]')).toBeNull();
     expect(row.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('keeps a scheduled run on its own computer able to stay there', async () => {
+    renderRemoteDevice([], 'chat', { currentAgentDeviceId: 'desk-2' });
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    const row = rowFor('GPT-5.7');
+    expect(document.querySelector('[data-rail-item="remote:desk-2:openai"]')?.hasAttribute('data-blocked')).toBe(false);
+    expect(document.querySelector('[data-remote-target-blocked]')).toBeNull();
+    expect(row.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('leaves tasks on a computer this desktop controls to that computer', async () => {
+    renderRemoteDevice([], 'chat', { homeDeviceId: 'office' });
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    expect(document.querySelector('[data-blocked="true"]')).toBeNull();
+    expect(document.querySelector('[data-remote-target-blocked]')).toBeNull();
+    expect(rowFor('GPT-5.7').getAttribute('aria-disabled')).toBeNull();
   });
 
   it('leaves the standalone desktop unchanged', async () => {

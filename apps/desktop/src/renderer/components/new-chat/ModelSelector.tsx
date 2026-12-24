@@ -713,6 +713,7 @@ export interface RemoteAgentSelectorOptions {
   catalogHostDeviceId?: string;
   homeDeviceName?: string;
   selfDeviceId?: string | null;
+  currentAgentDeviceId?: string | null;
   localModelMemory?: ModelMemoryAccessors;
   deviceModelMemory?: (deviceId: string) => ModelMemoryAccessors;
   onRelocate?: (selection: RemoteAgentRelocation) => Promise<boolean>;
@@ -1869,11 +1870,13 @@ function ModelSelectorContentView({
     [remoteAgentDevices, remoteAgentGroups, remoteProviderGroups, t],
   );
   const selfDeviceId = remoteAgent?.selfDeviceId ?? null;
+  const currentAgentDeviceId = remoteAgent?.currentAgentDeviceId ?? null;
   const { clientMode: hostClientMode, agentDeviceUnavailable, providerGroupsUnavailable } = useHostClientTargets();
   const sourceBlockedReason = useCallback(
     (targetDeviceId: string | null, providerId: string): string | undefined => {
+      if (homeDeviceId) return undefined;
       if (targetDeviceId) {
-        return targetDeviceId === selfDeviceId || targetDeviceId === homeDeviceId
+        return targetDeviceId === selfDeviceId || targetDeviceId === currentAgentDeviceId
           ? undefined
           : agentDeviceUnavailable(targetDeviceId) ?? undefined;
       }
@@ -1881,7 +1884,7 @@ function ModelSelectorContentView({
         ? providerGroupsUnavailable
         : undefined;
     },
-    [selfDeviceId, homeDeviceId, agentDeviceUnavailable, providerGroupsUnavailable, localGroupsApply, localProviderGroups],
+    [selfDeviceId, homeDeviceId, currentAgentDeviceId, agentDeviceUnavailable, providerGroupsUnavailable, localGroupsApply, localProviderGroups],
   );
   const providerGroupUsage = useCallback<ProviderGroupUsageOf>(
     (directoryDeviceId, providerId) => {

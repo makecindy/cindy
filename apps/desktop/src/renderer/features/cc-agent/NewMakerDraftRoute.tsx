@@ -3461,6 +3461,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       })
     : null;
   const hostTargetIssueText = hostDraftTargetIssue(hostTargets, {
+    deviceLinkDeviceId: effectiveDeviceLinkDeviceId,
     remoteHostId: effectiveRemoteHostId,
     agentDeviceId: effectiveAgentDeviceId,
     providerGroupSelected: !activePluginEngine && !effectiveDisplayModelGroup

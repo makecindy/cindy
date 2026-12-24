@@ -78,8 +78,9 @@ export function useHostClientTargets(): HostClientTargets {
 
 export function hostDraftTargetIssue(
   targets: HostClientTargets,
-  draft: { remoteHostId?: string | null; agentDeviceId?: string | null; providerGroupSelected?: boolean },
+  draft: { deviceLinkDeviceId?: string | null; remoteHostId?: string | null; agentDeviceId?: string | null; providerGroupSelected?: boolean },
 ): string | null {
+  if (draft.deviceLinkDeviceId) return null;
   if (draft.remoteHostId) return targets.targetUnavailable('ssh');
   if (draft.agentDeviceId) return targets.agentDeviceUnavailable(draft.agentDeviceId);
   return draft.providerGroupSelected ? targets.providerGroupsUnavailable : null;

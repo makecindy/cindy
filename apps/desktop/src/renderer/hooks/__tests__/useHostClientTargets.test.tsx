@@ -96,5 +96,8 @@ describe('saved draft target in background service mode', () => {
     expect(hostDraftTargetIssue(targets, { agentDeviceId: 'share:near' })).toBe('hostClient.remoteTarget.share');
     expect(hostDraftTargetIssue(targets, { providerGroupSelected: true })).toBe('hostClient.providerGroup');
     expect(hostDraftTargetIssue(targets, {})).toBeNull();
+    expect(hostDraftTargetIssue(targets, {
+      deviceLinkDeviceId: 'office', agentDeviceId: 'desk-2', remoteHostId: 'audit', providerGroupSelected: true,
+    })).toBeNull();
   });
 });
