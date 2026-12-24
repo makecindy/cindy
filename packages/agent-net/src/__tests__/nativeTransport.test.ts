@@ -6141,6 +6141,7 @@ it.each([
   { publicCandidatesOnly: false, pathRouting: true },
   { publicCandidatesOnly: true, pathRouting: true },
   { publicCandidatesOnly: true, pathRouting: false },
+  { publicCandidatesOnly: false, pathRouting: false },
 ])('publishes bounded relay supplements after prioritizing VPN interfaces (public only $publicCandidatesOnly, path routing $pathRouting)', async ({ publicCandidatesOnly, pathRouting }) => {
   vi.useFakeTimers();
   const local = generateIdentity('local'), remote = generateIdentity('remote');
@@ -6155,7 +6156,7 @@ it.each([
   const initial = { candidates: peerTargets(bridges.slice(0, 4)) };
   const supplement = { additionalCandidates: peerTargets(['10.0.0.17', ula[6], '203.0.113.2']) };
   const control = Buffer.from(`C${JSON.stringify(initial)}\n${JSON.stringify(supplement)}\n`).toString('base64url');
-  const chunks = pathRouting ? [control] : [
+  const chunks = pathRouting || !publicCandidatesOnly ? [control] : [
     Buffer.from(`C${JSON.stringify(initial)}\n`).toString('base64url'),
     Buffer.from(`${JSON.stringify(supplement)}\n`).toString('base64url'),
   ];
@@ -6212,5 +6213,30 @@ it.each([
     expect(batches()).toHaveLength(publicCandidatesOnly ? 1 : 2);
     expect(batches().every(batch => batch.length <= 16)).toBe(true);
     expect(batches().flat().sort()).toEqual(publicCandidatesOnly ? [addresses[0]] : [...addresses, '10.1.1.1', '10.1.1.2'].sort());
+
+    if (!pathRouting && !publicCandidatesOnly) {
+      expect(attempts).toHaveLength(8);
+      attempts.length = 0;
+      const send = (...messages: object[]) => chunks.push(Buffer.from(
+        messages.map(message => JSON.stringify(message) + '\n').join(''),
+      ).toString('base64url'));
+      const extra = supplement.additionalCandidates.map(item => item.address);
+      const first = [...vpn, ...bridges.slice(0, 2)];
+      const reset = { candidates: peerTargets([...bridges.slice(0, 2), ...vpn]) };
+      send(reset, supplement);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(attempts.splice(0)).toEqual(first);
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(attempts.splice(0)).toEqual([...extra, first[0]]);
+
+      for (const tail of [[bridges[2]], []]) {
+        send({ candidates: peerTargets([...first, ...tail]) });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(attempts.splice(0)).toEqual(first);
+        send(supplement);
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(attempts.splice(0)).toEqual([...tail, ...extra, first[0]].slice(0, 4));
+      }
+    }
   } finally { await transport?.close(); vi.useRealTimers(); }
 });

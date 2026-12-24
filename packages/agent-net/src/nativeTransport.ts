@@ -1782,7 +1782,7 @@ class NativeChannel implements PeerChannel {
         if (append) this.router.appendCandidates(candidates);
         else this.router.setCandidates(candidates);
       } else if (append) {
-        if (this.candidateCursor === 0) this.candidateCursor = this.candidates.length;
+        if (this.nextProbe !== 0 && this.candidateCursor === 0) this.candidateCursor = this.candidates.length;
         this.candidates.push(...candidates);
       } else {
         this.candidates = prioritizeVpn(candidates);
