@@ -447,7 +447,7 @@ describe('git-review stageOps', () => {
     }
   });
 
-  it.skipIf(process.platform !== 'win32')('rejects untracked discard when an intermediate directory is replaced with a Windows junction', async () => {
+  it('rejects untracked discard when an intermediate directory is replaced with a junction', async () => {
     const nestedDir = path.join(repoPath, 'junc-dir');
     await fs.mkdir(nestedDir);
     await fs.writeFile(path.join(nestedDir, 'file.txt'), 'inside\n');
