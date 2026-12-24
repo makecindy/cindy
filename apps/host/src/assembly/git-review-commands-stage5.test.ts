@@ -305,8 +305,8 @@ echo background; touch .git/hook-finished) &
   await f.writes.write('git-review:commit', { sessionId: 'task', message: 'background hook' });
   const returnedFirst = !fs.existsSync(finished);
   fs.writeFileSync(release, '');
+  // real-wait: the hook's background shell touches hook-finished only after the release file appears; poll that real file.
   while (!fs.existsSync(finished)) await new Promise((resolve) => setTimeout(resolve, 50));
-  await new Promise((resolve) => setTimeout(resolve, 200));
   assert.equal(returnedFirst, true);
   assert.equal(git(f.repo, 'log', '-1', '--format=%s'), 'background hook');
 });
