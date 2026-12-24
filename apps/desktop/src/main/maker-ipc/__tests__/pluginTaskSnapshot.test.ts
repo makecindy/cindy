@@ -272,6 +272,14 @@ it('binds a deferred plugin task switch to the remote ACP route using its defaul
   expect(bind).toHaveBeenCalledWith('task', { type: 'route', id: groupId }, pickedKey);
   expect(pending.get('task')).toMatchObject({ model: picked.model, modelGroupPickedKey: pickedKey });
   expect(pending.get('task')?.effort).toBeUndefined();
+  const adapted = { ...picked, effort: 'low' };
+  prepare.mockResolvedValueOnce({ route: adapted, token: 'adapted' });
+  const requested = await api.resolveRoute('plugin', { ...fallback, routeTaskEffort: 'xhigh' }, undefined, 'switch');
+  await expect(api.setModel('custom', requested, async () => {})).resolves.toEqual({ status: 'deferred' });
+  expect(bind).toHaveBeenLastCalledWith('custom', { type: 'route', id: groupId }, pickedKey, expect.any(Number), {
+    taskEffort: true, taskEffortLevel: 'xhigh',
+  });
+  expect(pending.get('custom')).toMatchObject({ model: picked.model, modelGroupPickedKey: pickedKey, effort: 'low' });
   expect(await api.resolveRoute('plugin')).toEqual({ ...picked, effort: '', fastMode: false });
   prepare.mockRejectedValueOnce(new Error('route unavailable'));
   const { modelGroup: _group, ...concreteFallback } = fallback;

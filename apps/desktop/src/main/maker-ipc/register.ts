@@ -19410,8 +19410,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (route.modelGroup) {
           assertCurrent();
           const pickedKey = modelGroupCandidateKey(route);
-          const effortBinding = route.routeTaskEffort ? { taskEffort: true, taskEffortLevel: route.routeTaskEffort } : undefined;
-          if (bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, pickedKey, Date.now(), effortBinding)) {
+          const selection = { type: 'route' as const, id: route.modelGroup };
+          const bound = route.routeTaskEffort
+            ? bindModelGroupSession(taskId, selection, pickedKey, Date.now(), {
+                taskEffort: true, taskEffortLevel: route.routeTaskEffort,
+              })
+            : bindModelGroupSession(taskId, selection, pickedKey);
+          if (bound) {
             agentSwitchPending.markModelGroupPick(taskId, pickedKey);
           }
         } else if (options?.detachModelGroup && peekModelGroupSessionBinding(taskId)) {
