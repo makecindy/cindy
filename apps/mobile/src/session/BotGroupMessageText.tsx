@@ -449,9 +449,10 @@ function SelectionQuotes({ quotes, styles, selectable, followed }: { quotes: rea
   </View>;
 }
 
-export function BotGroupMarkdownText({ content: source, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, inlineAttachmentIds, onOpenInlineAttachment, onOpenDiagram, messageKey, messageId, readOnly = false }: {
+export function BotGroupMarkdownText({ content: source, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, inlineAttachmentIds, onOpenInlineAttachment, onOpenDiagram, messageKey, messageId, readOnly = false, onRichSend }: {
   content: string; authorKind?: BotGroupAuthorKind; mentionContext?: BotGroupMentionContext;
   messageKey?: string; messageId?: string; readOnly?: boolean;
+  onRichSend?: (text: string) => Promise<boolean>;
 } & BodyOptions) {
   const { quotes, body: content } = useMemo(() => authorKind === 'user'
     ? parseBotGroupSelectionQuotes(source) : { quotes: [], body: source }, [authorKind, source]);
@@ -526,7 +527,7 @@ export function BotGroupMarkdownText({ content: source, authorKind, mentionConte
   );
   if (rich) return (
     <BotGroupLinkLongPressContext.Provider value={interactive ? handleRichLinkLongPress : null}>
-      <SessionQuickSendProvider value={readOnly || !interactive ? null : sender}>
+      <SessionQuickSendProvider value={readOnly || !interactive ? null : onRichSend && sender ? onRichSend : sender}>
         <MessageHeavyContentVisibilityContext.Provider value={active && !payload && (!visibility || visible)}>
           <ChatFilePathContext.Provider value={null}>
             <MarkdownBody renderRichAnswers publicMediaOnly richStateKey={messageKey ?? instanceKey}

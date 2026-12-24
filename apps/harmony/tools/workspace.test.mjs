@@ -18,7 +18,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -2656,8 +2656,8 @@ test('route a notification, accept a share and recover one attachment-only messa
   app.startVoice();await app.back();complete('迟到的语音','');assert.equal(app.state.draft,'');
 });
 
-async function roomFixture(tag, request) {
-  globalThis.harmonyPorts = { request };
+async function roomFixture(tag, request, ports) {
+  globalThis.harmonyPorts = { request, ...ports };
   const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + tag);
   const app = new Workspace(() => {}, true);
   const values = new Map();
@@ -2838,6 +2838,172 @@ test('cold group appears while actors and local order are pending, and late resu
   await refresh;
   assert.deepEqual(app.state.companions, []);
   assert.deepEqual(writes, []);
+});
+
+test('topic group main list shows the latest two snapshot replies per topic without extra reads or deleted text', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(30), bot = roomUuid(31);
+  const topic = { id: roomUuid(32), kind: 'group', state: 'joined', name: 'Topics', head: '7', revision: 1, created_at: '2026-01-01' };
+  const plain = { ...topic, id: roomUuid(33), name: 'Plain', head: '3' };
+  const members = [{ id: bot, kind: 'bot', state: 'joined', name: 'Editor' }, { id: self, kind: 'human', state: 'joined', name: 'Me', role: 'owner' }];
+  const rootA = { ...roomMessage(1, bot, 0), replyCount: 4 }, rootC = { ...roomMessage(5, bot, 5), replyCount: 2 }, rootD = roomMessage(9, bot, 9);
+  const reply = (n, author, text, extra) => ({ ...roomMessage(n, author, n, [{ type: 'text', text }]), threadRootId: rootA.id, ...extra });
+  let topicMessages = [rootA, reply(4, self, 'r4\nnext line'), reply(2, bot, 'r2'), reply(3, bot, 'r3'), reply(6, bot, 'secret', { deleted: true }), reply(7, bot, 'joined', { origin: 'system' }), rootC];
+  let mode = 'topic';
+  const reads = new Map();
+  let threadPage = [reply(8, bot, 'r8', { deleted: true }), reply(4, self, 'edited'), reply(3, bot, 'r3')];
+  const app = await roomFixture('topic-replies', async url => {
+    const path = url.split('/v1')[1];
+    reads.set(path, (reads.get(path) || 0) + 1);
+    if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true } };
+    if (path === '/actors') return [];
+    if (path === '/conversations?limit=100') return [topic, plain];
+    if (path === '/conversations/' + topic.id + '/snapshot') return { room: { ...topic, chat_mode: mode }, members, messages: topicMessages };
+    if (path === '/conversations/' + plain.id + '/snapshot') return { room: plain, members, messages: [{ ...roomMessage(2, bot, 1), replyCount: 1 }, reply(3, bot, 'plain reply')] };
+    if (path === '/conversations/' + topic.id + '/messages?limit=100') return [rootD, rootC, rootA];
+    if (path === '/conversations/' + topic.id + '/messages?limit=100&threadRootId=' + rootA.id) return threadPage;
+    if (path === '/conversations/' + plain.id + '/messages?limit=100') return [{ ...roomMessage(2, bot, 1), replyCount: 1 }];
+    if (path.endsWith('/executions')) return [];
+    assert.fail('Unexpected path ' + path);
+  });
+  await app.refreshCompanions();
+  const c = app.companions, key = id => JSON.stringify(['group', '', id]);
+  const me = c.groups.rows.get(topic.id).memberNames.get(self);
+  assert.ok(app.state.companions.every(row => !('topicReplies' in row)));
+  await app.openCompanion(key(plain.id));
+  assert.ok(app.state.cloudMessages.every(row => !row.topicReplies));
+  await app.openCompanion(key(topic.id));
+  const shown = () => app.state.cloudMessages.map(row => [row.id, row.replyCount, row.topicReplies?.map(r => r.author + ':' + r.text)]);
+  assert.deepEqual(shown(), [[rootA.id, 4, ['Editor:r3', me + ':r4 next line']], [rootC.id, 2, []], [rootD.id, 0, undefined]]);
+  assert.deepEqual(app.state.cloudMessages[0].topicReplies.map(r => r.authorId), [bot, self]);
+  assert.ok(app.state.cloudMessages[0].topicReplies.every(r => /\d{2}:\d{2}/.test(r.time)));
+  assert.ok(!JSON.stringify(app.state).includes('secret'));
+  const messageReads = reads.get('/conversations/' + topic.id + '/messages?limit=100');
+  topic.head = '8';
+  topicMessages = [...topicMessages, reply(8, bot, 'r8', { createdAt: undefined })];
+  await app.refreshCompanions();
+  assert.deepEqual(shown()[0][2], [me + ':r4 next line', 'Editor:r8']);
+  assert.deepEqual(app.state.cloudMessages[0].topicReplies.map(r => 'time' in r), [true, false]);
+  assert.equal(reads.get('/conversations/' + topic.id + '/messages?limit=100'), messageReads);
+  const snapshots = reads.get('/conversations/' + topic.id + '/snapshot'), before = app.state.cloudMessages;
+  await app.refreshCompanions();
+  assert.equal(reads.get('/conversations/' + topic.id + '/snapshot'), snapshots);
+  assert.equal(app.state.cloudMessages, before);
+  await app.openRoomThread(rootA.id);
+  assert.ok(app.closeRoomThread());
+  await until(() => !app.state.cloudLoading);
+  assert.deepEqual(shown()[0][2], ['Editor:r3', me + ':edited']);
+  threadPage = [];
+  await app.openRoomThread(rootA.id);
+  assert.ok(app.closeRoomThread());
+  await until(() => !app.state.cloudLoading);
+  assert.deepEqual(shown()[0][2], []);
+  assert.equal(reads.get('/conversations/' + topic.id + '/snapshot'), snapshots);
+  topic.head = '9'; mode = 'standard';
+  await app.refreshCompanions();
+  assert.deepEqual(shown(), [[rootA.id, 4, undefined], [rootC.id, 2, undefined], [rootD.id, 0, undefined]]);
+});
+
+test('topic reply previews drop only the topics changed elsewhere and recover from existing reads', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(60), bot = roomUuid(61);
+  const members = [{ id: bot, kind: 'bot', state: 'joined', name: 'Editor' }, { id: self, kind: 'human', state: 'joined', name: 'Me', role: 'owner' }];
+  const reply = (n, root) => ({ ...roomMessage(n, bot, n, [{ type: 'text', text: 'r' + n }]), threadRootId: roomUuid(root) });
+  const neighbor = [2, ['r6', 'r7']];
+  for (const [tag, dropped, added, revision, expected] of [
+    ['deleted', 5, 0, 1, [2, ['r3', 'r4']]],
+    ['added', 0, 8, 1, [4, ['r5', 'r8']]],
+    ['swapped', 5, 8, 2, [3, ['r4', 'r8']]],
+    ['unchanged', 0, 0, 1, [3, ['r4', 'r5']]],
+    ['unversioned', 0, 0, undefined, [3, ['r4', 'r5']]],
+  ]) for (const recovery of ['snapshot', 'thread']) {
+    const room = { id: roomUuid(62), kind: 'group', state: 'joined', name: 'Topics', head: '7', revision: 1, created_at: '2026-01-01' };
+    const base = '/conversations/' + room.id, reads = [];
+    let replies = [reply(3, 1), reply(4, 1), reply(5, 1), reply(6, 2), reply(7, 2)], rootRevision = 1;
+    const roots = () => [2, 1].map(n => ({ ...roomMessage(n, bot, n), revision: n === 1 ? rootRevision : 1,
+      replyCount: replies.filter(r => r.threadRootId === roomUuid(n)).length }));
+    const app = await roomFixture('topic-resume-' + tag + '-' + recovery, async url => {
+      const path = url.split('/v1')[1];
+      reads.push(path);
+      if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true } };
+      if (path === '/actors') return [];
+      if (path === '/conversations?limit=100') return [room];
+      if (path === base + '/snapshot') return { room: { ...room, chat_mode: 'topic' }, members, messages: [...roots(), ...replies] };
+      if (path === base + '/messages?limit=100') return roots();
+      if (path === base + '/messages?limit=100&threadRootId=' + roomUuid(1)) return replies.filter(r => r.threadRootId === roomUuid(1)).reverse();
+      if (path.endsWith('/executions')) return [];
+      assert.fail('Unexpected path ' + path);
+    });
+    const settled = async () => { await new Promise(setImmediate); await until(() => !app.state.cloudLoading); };
+    const shown = () => app.state.cloudMessages.map(row => [row.replyCount, row.topicReplies.map(r => r.text)]);
+    await app.refreshCompanions();
+    await app.openCompanion(JSON.stringify(['group', '', room.id]));
+    assert.deepEqual(shown(), [[3, ['r4', 'r5']], neighbor], tag);
+    replies = replies.filter(r => r.id !== roomUuid(dropped));
+    if (added) replies.push(reply(added, 1));
+    rootRevision = revision;
+    reads.length = 0;
+    app.background();
+    app.foreground();
+    await settled();
+    const changed = dropped || added;
+    assert.deepEqual(shown(), [changed ? [expected[0], []] : expected, neighbor], tag);
+    assert.deepEqual(reads.toSorted(), [base + '/executions', base + '/messages?limit=100'], tag);
+    if (recovery === 'snapshot') {
+      if (changed) room.head = '8';
+      await app.refreshCompanions();
+    } else {
+      await app.openRoomThread(roomUuid(1));
+      assert.ok(app.closeRoomThread());
+      await settled();
+    }
+    assert.deepEqual(shown(), [expected, neighbor], tag + ' ' + recovery);
+    await app.cloudHistory(false);
+    assert.deepEqual(shown(), [expected, neighbor], tag + ' ' + recovery);
+  }
+});
+
+test('topic reply previews skip quote cards and keep the new reply body', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { topicReplies } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#topic-quote');
+  const root = roomUuid(40), author = roomUuid(42), old = 'old words '.repeat(25);
+  const quote = { type: 'card', namespace: 'cindy.quote', schemaRevision: 1, fallback: '> Editor: ' + old,
+    data: { messageId: roomUuid(41), authorName: 'Editor', authorKind: 'bot', excerpt: old, attachmentCount: 0, attachmentName: null } };
+  const replies = [
+    { ...roomMessage(2, author, 1, [quote, { type: 'text', text: 'new reply\nsecond line' }]), threadRootId: root },
+    { ...roomMessage(3, author, 2, [quote]), threadRootId: root },
+  ];
+  assert.ok(quote.fallback.length > 160);
+  assert.deepEqual(topicReplies(replies, new Map([[author, 'Me']])).get(root).map(r => r.author + ':' + r.text), ['Me:new reply second line']);
+});
+
+test('topic reply avatars read only the cached portrait and leave other avatar loads untouched', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=', 'base64');
+  const image = 'data:image/png;base64,' + png.toString('base64');
+  const gate = Promise.withResolvers(), started = Promise.withResolvers();
+  let requests = 0, downloads = 0;
+  const app = await roomFixture('topic-avatar-cache', async () => { requests++; throw new Error('No network expected'); },
+    { downloadAvatarBytes: async () => { downloads++; started.resolve(); await gate.promise; return png; } });
+  const cached = { key: 'cached', host: '', id: roomUuid(50), title: 'Cached', avatar: 'C', cloudImage: 'https://unit.invalid/cached.png' };
+  const missing = { ...cached, key: 'missing', id: roomUuid(51), cloudImage: 'https://unit.invalid/missing.png' };
+  app.show({ cloudProfile: { title: 'Topics', members: [cached, missing] } });
+  await app.cache.write([app.session.id, '', cached.cloudImage, 'companion-avatar'], image);
+  assert.equal(await app.companionAvatar(cached, () => true, true), image);
+  assert.equal(await app.companionAvatar(missing, () => true, true), '');
+  assert.equal(await app.companionAvatar({ ...cached, key: 'unlisted' }, () => true, true), '');
+  assert.equal(await app.companionAvatar(cached, () => false, true), '');
+  assert.deepEqual([requests, downloads], [0, 0]);
+  const normal = app.companionAvatar(missing, () => true);
+  await started.promise;
+  assert.equal(await app.companionAvatar(missing, () => true, true), '');
+  gate.resolve();
+  assert.equal(await normal, image);
+  assert.equal(await app.companionAvatar(missing, () => true, true), image);
+  app.session = { id: 'other-user' };
+  assert.equal(await app.companionAvatar(cached, () => true, true), '');
+  assert.deepEqual([requests, downloads], [0, 1]);
 });
 
 test('direct preview paging yields between home refreshes and restarts when the head changes', async t => {
@@ -3628,6 +3794,556 @@ test('scope slash, resource and plugin completion to the active task without per
   assert.equal(actions.pluginTrigger('try'),'try $');
   assert.match((await actions.palette('try $ar'))[0].id,/^\$art try\s*$/);
   ws.version++;await assert.rejects(actions.palette('/'));
+});
+
+async function chatNotificationFixture(t, openDirect = false) {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#push-route');
+  const app = new Workspace(() => {}, true);
+  const [self, bot, group, thread, message, other] = [1,2,3,4,5,6].map(i => '00000000-0000-4000-a000-00000000000' + i);
+  const hash = createHash('sha256').update('companion-direct:' + self + ':' + bot).digest('hex');
+  const direct = [hash.slice(0,8), hash.slice(8,12), '4'+hash.slice(13,16), 'a'+hash.slice(17,20), hash.slice(20,32)].join('-');
+  const target = { chatActorId: self, conversation: openDirect ? direct : group, message, thread: '' };
+  app.external({ target });
+  assert.equal(app.notification, target);
+  app.session = { id: 'membership' };
+  app.cache = { read: async () => undefined, write: async () => {} };
+  const hub = app.companions = new Companions(app);
+  const receipts = [], writes = [];
+  const row = { id: message, seq: '15', authorId: bot, author: { kind: 'bot', name: 'Cindy' }, content: [{ type: 'text', text: 'test' }] };
+  const room = { kind: 'group', id: group, state: 'joined', name: 'Group', head: '15' };
+  hub.api = async (path, body) => {
+    if (body) writes.push(path);
+    if (path === '/me') return { actor:{id:self, kind:'human'}, capabilities:{companionHome:true} };
+    if (path === '/actors') return [{ id:bot, kind:'bot', name:'Cindy', externalId:'buddy', homeDeviceId:'host' }];
+    if (path === '/conversations?limit=100') return [room, {id:direct, kind:'direct', state:'joined', head:'15'}];
+    if (path.endsWith('/snapshot')) return { room, members:[], messages:[row] };
+    if (path.endsWith('/read')) { receipts.push([path, body.readSeq]); return { readSeq:body.readSeq }; }
+    if (path.endsWith('/messages/' + thread)) return { ...row, id:thread, conversationId:group };
+    if (path.endsWith('&threadRootId=' + thread)) return [{ ...row, threadRootId:thread }];
+    if (path.includes('/messages?')) return [row];
+    return [];
+  };
+  t.after(() => hub.close());
+  return { app, hub, self, bot, group, thread, message, other, direct, target, room, receipts, writes };
+}
+
+test('Harmony chat clicks wait for the signed-in actor, select joined rooms and acknowledge only visible messages', async t => {
+  const { app, hub, self, bot, group, thread, message, other, direct, target, room, receipts, writes } = await chatNotificationFixture(t);
+  await app.openNotification();
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.notificationRevision, 1);
+  assert.equal(app.takeRoomFocus('stale', ''), '');
+  assert.equal(app.takeRoomFocus(hub.open.key, ''), message);
+  assert.equal(app.takeRoomFocus(hub.open.key, ''), '');
+  app.external({ target:{ ...target, thread } });
+  await app.openNotification();
+  assert.equal(app.state.cloudThread, thread);
+  assert.equal(app.takeRoomFocus(hub.open.key, thread), message);
+  app.external({ target:{ ...target, conversation:direct } });
+  await app.openNotification();
+  assert.equal(hub.open.id, direct);
+  assert.equal(app.state.cloudCompanion.actor, bot);
+  assert.deepEqual(writes, []);
+  app.seenCompanionMessage(message, 'wrong', '');
+  assert.equal(hub.open.readTimer, undefined);
+  app.seenCompanionMessage(message, hub.open.key, '');
+  await until(() => hub.open.acknowledged === '15');
+  app.seenCompanionMessage(message, hub.open.key, '');
+  assert.equal(hub.open.readTimer, undefined);
+  assert.deepEqual(receipts, [['/conversations/' + direct + '/read','15']]);
+  await app.routeChatNotification({ ...target, chatActorId:other });
+  assert.match(app.state.error, /账号/);
+  assert.equal(hub.open.id, direct);
+  await assert.rejects(app.routeChatNotification({ ...target, conversation:other }), { feedbackKey:'room_unavailable' });
+  room.state = 'left';
+  await assert.rejects(app.routeChatNotification(target), { feedbackKey:'room_unavailable' });
+  assert.equal(app.state.notificationRevision, 3);
+  app.closeCloudCompanion();
+  hub.refresh = async () => { app.companions = null; return self; };
+  await app.routeChatNotification({ ...target, conversation:direct });
+  assert.equal(app.state.cloudCompanion, undefined);
+});
+
+async function linkedNotificationFixture(t) {
+  const fixture = await chatNotificationFixture(t);
+  const { app } = fixture;
+  app.notification = null;
+  app.directoryReady = true;
+  app.devices = async () => true;
+  const host = 'host', id = 'bot/1', sessionId = 'buddy-session';
+  const manual = { id: 'manual', source: 'local', status: 'active', title: 'Manual', agentKind: 'codex' };
+  const session = { ...manual, id: sessionId, source: 'bot', title: 'Buddy' };
+  const buddy = { id, key: JSON.stringify([host, id]), host, title: 'Cindy', sessionId };
+  const bots = { rows: [buddy], refresh: async () => {} };
+  const binding = { kind: 'session', sessionId };
+  const calls = [];
+  Object.assign(app.state, { relay: 'online', devices: [{ id: host }], device: host, linked: true, tasks: [manual] });
+  app.home.peers.set(host, { id: host, opened: true, rows: new Map(), signals: new Map(), schedules: new Map(), truncated: new Set(), bots });
+  app.client = { invoke: async (device, { channel, args }) => {
+    calls.push({ device, channel, args });
+    if (channel === 'local-db:sessions:get') return { ok: true, result: [manual, session].find(row => row.id === args[0]) };
+    if (channel === 'maker:remote-resources:get') return { ok: true, result: { ref: args[0].ref, links: [{ rel: 'conversation', target: binding }] } };
+    return { ok: true, result: channel === 'maker:input:list-queue' ? { items: [] } : [] };
+  } };
+  t.after(() => app.cancelDraftTimer());
+  return { ...fixture, buddy, bots, session, binding, calls, buddyTarget: { owner: app.session.id, task: sessionId, host, botId: id } };
+}
+
+test('Harmony buddy notifications restore host identity on cold entry and in an already open session', async t => {
+  const { app, buddy, bots, calls, buddyTarget } = await linkedNotificationFixture(t);
+  bots.rows = [];
+  bots.refresh = async () => { bots.rows = [buddy]; };
+  app.external({ target: buddyTarget });
+  await app.openNotification();
+  assert.equal(app.state.task, buddy.sessionId);
+  assert.equal(app.state.taskCompanion?.key, buddy.key);
+  assert.equal(app.companion.title, buddy.title);
+  const lookup = calls.find(call => call.channel === 'maker:remote-resources:get');
+  assert.equal(lookup.device, buddy.host);
+  assert.deepEqual(lookup.args[0].ref, { collectionId: 'teammates', kind: 'bot', id: buddy.id });
+  await app.back();
+  await app.routeNotification({ owner: buddyTarget.owner, host: buddy.host, task: buddy.sessionId });
+  assert.equal(app.state.taskCompanion, undefined);
+  await app.routeNotification(buddyTarget);
+  assert.equal(app.state.taskCompanion?.key, buddy.key);
+  assert.equal(app.companion.id, buddy.id);
+});
+
+test('Harmony buddy notifications reject rebound, unavailable or non-bot sessions before leaving the current task', async t => {
+  const { app, buddy, binding, session, buddyTarget, calls } = await linkedNotificationFixture(t);
+  await app.openTask('manual');
+  binding.sessionId = 'different';
+  await assert.rejects(app.routeNotification(buddyTarget), { feedbackKey: 'room_unavailable' });
+  binding.sessionId = buddy.sessionId;
+  await assert.rejects(app.routeNotification({ ...buddyTarget, botId: 'unknown' }), { feedbackKey: 'room_unavailable' });
+  session.source = 'local';
+  await assert.rejects(app.routeNotification(buddyTarget), { feedbackKey: 'room_unavailable' });
+  assert.equal(app.state.task, 'manual');
+  assert.ok(!app.state.notificationRevision);
+  assert.ok(!calls.some(call => call.channel === 'device-link:unsubscribe'));
+});
+
+for (const stage of ['roster', 'thread', 'failed thread', 'draft']) {
+  test('Harmony delayed chat notification keeps a later task and draft during ' + stage + ' loading', async t => {
+    const { app, hub, target, thread, calls, buddyTarget } = await linkedNotificationFixture(t);
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const wait = () => { started.resolve(); return resume.promise; };
+    if (stage === 'draft') {
+      await app.routeNotification(buddyTarget);
+      app.editDraft('previous');
+      app.cache.write = async key => { if (key.includes('draft')) await wait(); };
+    } else {
+      const api = hub.api;
+      hub.api = async (path, body) => {
+        if (stage === 'roster' ? path === '/me' : path.endsWith('/messages/' + thread)) await wait();
+        if (stage === 'failed thread' && path.endsWith('/messages/' + thread)) throw new Error('stale thread');
+        return api(path, body);
+      };
+    }
+    const revision = app.state.notificationRevision;
+    app.external({ target: { ...target, thread } });
+    const flight = app.openNotification();
+    await started.promise;
+    await app.openTask('manual');
+    app.editDraft('keep me');
+    resume.resolve();
+    await flight;
+    assert.equal(app.state.task, 'manual');
+    assert.equal(app.state.draft, 'keep me');
+    assert.equal(app.state.error, '');
+    assert.equal(app.state.cloudCompanion, undefined);
+    assert.equal(app.state.notificationRevision, revision);
+    assert.ok(!calls.some(call => call.channel === 'device-link:unsubscribe'));
+  });
+}
+
+async function observeSharePicker(app) {
+  const source = new URL('../entry/src/main/ets/pages/navigationPanels.ts', import.meta.url);
+  const bundle = await build({ entryPoints: [fileURLToPath(source)], write: false, format: 'esm' });
+  const { sharePickerAfterUpdate } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  let previous = { ...app.state }, picking = false;
+  app.changed = next => {
+    picking = sharePickerAfterUpdate(previous, next, picking);
+    previous = next;
+  };
+  return () => picking;
+}
+
+for (const destination of ['group', 'thread', 'task']) {
+  test('Harmony suspends the share picker without consuming the share for a ' + destination + ' notification', async t => {
+    const { app, group, thread, target, buddyTarget, writes } = await linkedNotificationFixture(t);
+    const picking = await observeSharePicker(app);
+    const share = { text: 'Keep this', uris: ['file://org.test.sender/share/sample.pdf'] };
+    app.external({ share });
+    assert.equal(picking(), true);
+    app.external({ target: destination === 'task' ? buddyTarget : { ...target, thread: destination === 'thread' ? thread : '' } });
+    await app.openNotification();
+    if (destination === 'task') assert.equal(app.state.task, buddyTarget.task);
+    else {
+      assert.equal(app.state.cloudCompanion.id, group);
+      assert.equal(app.state.cloudThread, destination === 'thread' ? thread : '');
+    }
+    assert.equal(picking(), false);
+    assert.equal(app.share, share);
+    assert.equal(app.state.shareLabel, share.text);
+    assert.equal(app.state.shareText, share.text);
+    assert.deepEqual(app.state.shareFiles, ['sample.pdf']);
+    assert.equal(app.state.draft, '');
+    assert.deepEqual(writes, []);
+    app.external({ share: { text: share.text, uris: [] } });
+    assert.equal(picking(), true);
+    app.dismissShare();
+    assert.equal(picking(), false);
+  });
+}
+
+test('Harmony keeps the share picker ahead of a notification queued before sign-in', async t => {
+  const { app } = await chatNotificationFixture(t);
+  const picking = await observeSharePicker(app);
+  app.external({ share: { text: '', uris: ['file://org.test.sender/share/sample.pdf'] } });
+  await app.openNotification();
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareLabel, 'sample.pdf');
+  assert.equal(app.state.cloudCompanion, undefined);
+  assert.ok(!app.state.notificationRevision);
+});
+
+test('Harmony keeps the share picker open for rejected or superseded chat notifications', async t => {
+  const { app, target, other, hub } = await linkedNotificationFixture(t);
+  const picking = await observeSharePicker(app);
+  app.external({ share: { text: 'First', uris: [] } });
+  app.external({ target: { ...target, chatActorId: other } });
+  await app.openNotification();
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareText, 'First');
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { started.resolve(); await resume.promise; return refresh(); };
+  app.external({ target });
+  const flight = app.openNotification();
+  await started.promise;
+  app.external({ share: { text: 'Later', uris: [] } });
+  resume.resolve();
+  await flight;
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareText, 'Later');
+  assert.equal(app.state.cloudCompanion, undefined);
+  assert.ok(!app.state.notificationRevision);
+});
+
+for (const stage of ['roster', 'thread', 'group already open', 'connecting', 'lookup failure']) {
+  test('Harmony newer chat notification supersedes a pending home companion selection (' + stage + ')', async t => {
+    const { app, hub, buddy, group, target, thread, calls } = await linkedNotificationFixture(t);
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    const wait = () => { started.resolve(); return release.promise; };
+    if (stage === 'connecting') {
+      app.state.linked = false;
+      app.home.sync = async () => {};
+      app.home.load = wait;
+    } else {
+      const invoke = app.client.invoke;
+      app.client.invoke = async (device, request) => {
+        if (request.channel === 'maker:remote-resources:get') {
+          await wait();
+          if (stage === 'lookup failure') throw new Error('stale companion lookup');
+        }
+        return invoke(device, request);
+      };
+    }
+    const opening = app.openCompanion(buddy.key);
+    await started.promise;
+    const loading = Promise.withResolvers(), resume = Promise.withResolvers();
+    const api = hub.api;
+    hub.api = async (path, body) => {
+      if (stage === 'thread' ? path.endsWith('/messages/' + thread) : path === '/me') {
+        loading.resolve();
+        await resume.promise;
+      }
+      return api(path, body);
+    };
+    app.external({ target: { ...target, thread: stage === 'thread' ? thread : '' } });
+    const flight = app.openNotification();
+    await loading.promise;
+    if (stage === 'group already open') {
+      resume.resolve();
+      await flight;
+    }
+    release.resolve();
+    await opening;
+    if (stage !== 'group already open') {
+      resume.resolve();
+      await flight;
+    }
+    assert.ok(!calls.some(call => call.channel === 'device-link:subscribe'));
+    if (stage === 'connecting') assert.ok(!calls.some(call => call.channel === 'maker:remote-resources:get'));
+    assert.equal(app.state.cloudCompanion.id, group);
+    assert.equal(app.state.cloudThread, stage === 'thread' ? thread : '');
+    assert.equal(app.state.notificationRevision, 1);
+    assert.equal(app.state.error, '');
+  });
+}
+
+test('Harmony keeps a later home companion selection and reports its own lookup errors', async t => {
+  const { app, hub, buddy, target } = await linkedNotificationFixture(t);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { started.resolve(); await resume.promise; return refresh(); };
+  app.external({ target });
+  const flight = app.openNotification();
+  await started.promise;
+  await app.openCompanion(buddy.key);
+  resume.resolve();
+  await flight;
+  assert.equal(app.state.taskCompanion.key, buddy.key);
+  assert.ok(!app.state.notificationRevision);
+  await app.back();
+  app.client.invoke = async () => { throw new Error('companion unavailable'); };
+  await assert.rejects(app.openCompanion(buddy.key), /companion unavailable/);
+});
+
+test('Harmony chat notification can leave an existing task but cannot replace a later manual room selection', async t => {
+  const { app, hub, target, thread, group, calls } = await linkedNotificationFixture(t);
+  await app.openTask('manual');
+  await app.routeChatNotification(target);
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.ok(calls.some(call => call.channel === 'device-link:unsubscribe'));
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const root = hub.notificationRoot.bind(hub);
+  hub.notificationRoot = async value => { started.resolve(); await resume.promise; return root(value); };
+  const flight = app.routeChatNotification({ ...target, thread });
+  await started.promise;
+  await app.openCompanion(hub.open.key);
+  resume.resolve();
+  await flight;
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.cloudThread, '');
+  assert.equal(app.state.notificationRevision, 1);
+});
+
+test('Harmony pending chat notification survives automatic device recovery at launch', async t => {
+  const { app, hub, target, group } = await linkedNotificationFixture(t);
+  Object.assign(app.state, { device: '', linked: false });
+  app.home.sync = async () => {};
+  app.home.load = async () => {};
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { await app.recover(); return refresh(); };
+  await app.routeChatNotification(target);
+  assert.equal(app.state.device, 'host');
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.notificationRevision, 1);
+});
+
+async function directNotificationFixture(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fixture = await chatNotificationFixture(t, true);
+  const { app, hub } = fixture;
+  const key = JSON.stringify(['host', 'buddy']);
+  const calls = [], attached = [];
+  const connect = () => {
+    app.directoryReady = true;
+    Object.assign(app.state, { relay: 'online', devices: [{ id: 'host' }], device: 'host', linked: true });
+    app.home.peers.set('host', { id: 'host', opened: true, bots: { rows: [{ id: 'buddy', key, host: 'host', title: 'Cindy' }] } });
+    hub.publish();
+  };
+  app.invoke = async (channel, [arg]) => {
+    calls.push([channel, arg.ref.id]);
+    return { ref: arg.ref, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'host-session' } }] };
+  };
+  app.attachTask = async () => attached.push(app.state.task);
+  return { ...fixture, key, calls, attached, connect };
+}
+
+for (const online of [true, false]) {
+  test('Harmony direct notification focuses the message before replying on a host ' + (online ? 'already online' : 'connecting after launch'), async t => {
+    const { app, hub, message, key, direct, writes, calls, receipts, attached, connect } = await directNotificationFixture(t);
+    if (online) connect();
+    await app.openNotification();
+    hub.publish();
+    assert.deepEqual(calls, []);
+    assert.equal(app.takeRoomFocus(key, ''), message);
+    assert.equal(app.takeRoomFocus(key, ''), '');
+    assert.deepEqual(writes, []);
+    app.seenCompanionMessage(message, key, '');
+    t.mock.timers.tick(250);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(receipts, [['/conversations/' + direct + '/read', '15']]);
+    if (!online) {
+      assert.deepEqual(calls, []);
+      assert.equal(app.state.cloudCompanion.key, key);
+      connect();
+    }
+    assert.deepEqual(calls, [['maker:remote-resources:get', 'buddy']]);
+    hub.publish();
+    t.mock.timers.tick(5000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [['maker:remote-resources:get', 'buddy']]);
+    assert.deepEqual(attached, ['host-session']);
+    assert.equal(app.state.taskCompanion.key, key);
+    assert.equal(app.state.cloudCompanion, undefined);
+  });
+}
+
+test('Harmony direct notification preserves a visible read queued just before the focus timeout', async t => {
+  const { app, key, message, direct, receipts, attached, connect } = await directNotificationFixture(t);
+  connect();
+  await app.openNotification();
+  assert.equal(app.takeRoomFocus(key, ''), message);
+  t.mock.timers.tick(900);
+  app.seenCompanionMessage(message, key, '');
+  t.mock.timers.tick(100);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(150);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(receipts, [['/conversations/' + direct + '/read', '15']]);
+  assert.deepEqual(attached, ['host-session']);
+});
+
+test('Harmony direct notification hands off without marking a missing message read', async t => {
+  const { app, target, other, writes, attached, connect } = await directNotificationFixture(t);
+  connect();
+  app.external({ target: { ...target, message: other } });
+  await app.openNotification();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(attached, ['host-session']);
+  assert.deepEqual(writes, []);
+});
+
+test('Harmony direct notification cannot reopen a closed room or displace a newer group notification', async t => {
+  const { app, hub, target, group, writes, calls, attached, connect } = await directNotificationFixture(t);
+  await app.openNotification();
+  app.closeCloudCompanion();
+  connect();
+  t.mock.timers.tick(5000);
+  assert.deepEqual(calls, []);
+  let resolveHost;
+  app.invoke = (channel, [arg]) => new Promise(resolve => {
+    resolveHost = () => resolve({ ref: arg.ref, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'old' } }] });
+  });
+  app.external({ target });
+  await app.openNotification();
+  t.mock.timers.tick(5000);
+  assert.equal(typeof resolveHost, 'function');
+  app.external({ target: { ...target, conversation: group } });
+  await app.openNotification();
+  resolveHost();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(hub.open.id, group);
+  assert.deepEqual(attached, []);
+  assert.deepEqual(writes, []);
+});
+
+for (const stage of ['roster', 'thread', 'focus timeout', 'host reconnect']) {
+  test('Harmony newer notification wins over a pending direct handoff during ' + stage, async t => {
+    const { app, hub, target, group, thread, message, key, receipts, calls, attached, connect } = await directNotificationFixture(t);
+    const host = Promise.withResolvers(), started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const invoke = app.invoke;
+    app.invoke = async (...args) => {
+      const result = await invoke(...args);
+      await host.promise;
+      return result;
+    };
+    if (stage !== 'host reconnect') connect();
+    await app.openNotification();
+    if (stage !== 'focus timeout') {
+      assert.equal(app.takeRoomFocus(key, ''), message);
+      app.seenCompanionMessage(message, key, '');
+      t.mock.timers.tick(250);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const expectedCalls = stage === 'roster' || stage === 'thread' ? [['maker:remote-resources:get', 'buddy']] : [];
+    assert.deepEqual(calls, expectedCalls);
+    const api = hub.api;
+    hub.api = async (path, body) => {
+      if (stage === 'thread' ? path.endsWith('/messages/' + thread) : path === '/me') {
+        started.resolve();
+        await resume.promise;
+      }
+      return api(path, body);
+    };
+    app.external({ target: { ...target, conversation: group, thread: stage === 'thread' ? thread : '' } });
+    const flight = app.openNotification();
+    await started.promise;
+    if (stage === 'focus timeout') t.mock.timers.tick(1000);
+    if (stage === 'host reconnect') connect();
+    host.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    resume.resolve();
+    await flight;
+    assert.deepEqual(calls, expectedCalls);
+    assert.deepEqual(attached, []);
+    assert.equal(app.state.cloudCompanion.id, group);
+    assert.equal(app.state.cloudThread, stage === 'thread' ? thread : '');
+    assert.equal(app.state.notificationRevision, 2);
+    assert.equal(receipts.length, stage === 'focus timeout' ? 0 : 1);
+  });
+}
+
+test('Harmony reconciles interrupted registration before rotating a token and never enables another account', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#pending-push');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner' };
+  app.token = async () => 'fresh';
+  const calls = [];
+  let pending = true, offline = true;
+  app.native = {
+    restorePush: async owner => owner === 'owner' && pending ? 'pending' : 'disabled',
+    enablePush: async () => calls.push('unexpected registration'),
+    disablePush: async (owner, access) => {
+      calls.push([owner, access]);
+      if (offline) throw Object.assign(new Error(), { feedbackKey: 'push_retry' });
+      pending = false;
+    },
+  };
+  await app.refreshPush();
+  assert.deepEqual(calls, [['owner', 'fresh']]);
+  assert.equal(app.state.pushStatus, 'push_retry');
+  assert.equal(app.state.pushEnabled, false);
+  offline = false;
+  await Promise.all([app.refreshPush(), app.refreshPush('rotated')]);
+  assert.deepEqual(calls, [['owner', 'fresh'], ['owner', 'fresh']]);
+  assert.equal(app.state.pushEnabled, false);
+  assert.equal(app.state.pushStatus, '');
+  pending = true;
+  app.token = async () => { app.session = { id: 'other' }; return 'other-access'; };
+  await app.refreshPush();
+  await app.refreshPush('other-token');
+  assert.equal(calls.length, 2);
+});
+
+test('Harmony push serializes token updates and ignores a late result from an old account', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#push-state');
+  const app = new Workspace(() => {}, true);
+  app.session = { id:'owner' };
+  const calls = [];
+  let bound = false, release;
+  app.native = {
+    restorePush:async () => bound ? 'enabled' : 'disabled',
+    enablePush:async (ws, owner, prompt, value) => {
+      calls.push(value || 'start');
+      bound = true;
+      if (value === 'late') await new Promise(resolve => { release = resolve; });
+      return 'push_chat_only';
+    },
+    disablePush:async () => { bound = false; calls.push('stop'); }
+  };
+  await app.refreshPush('before');
+  await app.changePush(true);
+  assert.equal(app.state.pushEnabled,true);
+  assert.equal(app.state.pushStatus,'push_chat_only');
+  await Promise.all([app.refreshPush('next'),app.changePush(false),app.refreshPush('after')]);
+  assert.deepEqual(calls,['start','next','stop']);
+  const late = app.changePush(true,true,'late');
+  await until(() => !!release);
+  app.session = {id:'another'};
+  release();
+  await late;
+  assert.equal(app.state.pushEnabled,false);
 });
 
 test('plugin engine tasks map acp away from built-in channels and keep engine-specific permissions and plan mode isolated', async t => {
