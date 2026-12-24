@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
@@ -3179,7 +3179,7 @@ function ExpandedView({
         Boolean(offlineDeviceId) &&
         isRemoteSessionWriteBlocked(session) &&
         !isSharedTaskPeer(offlineDeviceId ?? '');
-      if (action === 'unarchive' && session && isHandledImTask(session)) {
+      if (action === 'unarchive' && session && isHandledCompletedTask(session)) {
         if (await markCompletedTaskHandled(sessionId, session, true)) return 'handled' as const;
         toast.error(t('ccAgent.sidebar.unarchiveFailed'));
         return;

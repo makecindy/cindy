@@ -223,3 +223,24 @@ describe('a result with another automatic run within ten minutes', () => {
       .toEqual([true, false, false]);
   });
 });
+
+it('lists a handled worktree task under archived only when explicitly marked silent, without affecting legacy backfilled rows', () => {
+  const now = Date.parse('2026-12-24T08:00:00Z');
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 24, 7, minute)).toISOString();
+  const idle = { running: false, waiting: false };
+  const base = {
+    status: 'active',
+    worktreePath: '/repo/.cindy-worktrees/feat-a',
+    lastActivityAt: at(10),
+    inboxHandledAt: at(12),
+  };
+  expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent' }, idle, now)).toBe('archived');
+  expect(taskInboxSection({ ...base, lastTurnInboxPolicy: null }, idle, now)).toBe('inbox');
+  expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent', lastActivityAt: at(15) }, idle, now)).toBeNull();
+  expect(taskInboxSection({ ...base, lastTurnInboxPolicy: null, lastActivityAt: at(15) }, idle, now)).toBe('inbox');
+  expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent', inboxHandledAt: null }, idle, now)).toBeNull();
+  expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent', pinnedAt: at(1) }, idle, now)).toBeNull();
+  expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent' }, { ...idle, following: true }, now)).toBeNull();
+  expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent' }, { ...idle, waiting: true }, now)).toBe('inbox');
+  expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent' }, { ...idle, running: true }, now)).toBe('working');
+});
