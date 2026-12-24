@@ -400,7 +400,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const positionsFromReading = useRef(false);
   const messagePositions = useRef(new Map<string, number>());
   const messageHeights = useRef(new Map<string, number>());
-  const returnAnchor = useRef<{ owner: string; reading: BotGroupUnreadWindow; id: string; offset: number } | null>(null);
+  const returnAnchor = useRef<{ owner: string; reading: BotGroupUnreadWindow; readingMode: boolean; id: string; offset: number } | null>(null);
   const restoreOffset = useRef<number | null>(null);
   const pauseReadUntilInteraction = useRef(false);
   const latestGroup = useMemo(() => {
@@ -1098,7 +1098,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, [jumpTarget, mask.mentions]);
   useEffect(() => {
     if (!jumpTarget || pendingLocateTarget.current !== jumpTarget || !group || loadForJump.current) return;
-    if (restoreOffset.current !== null && separate && !page.loaded && !page.failed) return;
+    if (restoreOffset.current !== null && separate && !page.messages.some(row => row.id === jumpTarget)) return;
     if (group.messages.some(message => message.id === jumpTarget && message.deleted)) {
       if (restoreOffset.current === null) presentNativeInformationalAlert(t('groupChat.quote.deleted'));
       restoreOffset.current = null;
@@ -1154,15 +1154,17 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     loadForJump.current = true; jumpAttempts.current++;
     void chat.loadOlder().catch(error => {
       if (locateGeneration.current !== generation) return;
-      report(error, 'groupChat.loadFailedTitle'); personalLocate.current = null; locatingMention.current = false; mentionPositionLocked.current = false; setJumpTarget('');
+      if (restoreOffset.current === null) report(error, 'groupChat.loadFailedTitle');
+      restoreOffset.current = null;
+      personalLocate.current = null; locatingMention.current = false; mentionPositionLocked.current = false; setJumpTarget('');
     }).finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
-  }, [jumpTarget, group, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget, previewVisibility, latestOriginals, readingOriginals]);
+  }, [jumpTarget, group, separate, page.messages, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget, previewVisibility, latestOriginals, readingOriginals]);
 
   const rememberGroupPosition = useCallback((fallbackId: string) => {
     const top = viewport.current.offsetY + (floatingHeader ? headerHeight : 0);
     const visible = [...messagePositions.current].filter(([id, y]) =>
       y + (messageHeights.current.get(id) ?? 0) > top).sort((a, b) => a[1] - b[1])[0];
-    returnAnchor.current = { owner: viewportOwner, reading, id: visible?.[0] ?? fallbackId,
+    returnAnchor.current = { owner: viewportOwner, reading, readingMode: readingModeRef.current, id: visible?.[0] ?? fallbackId,
       offset: visible ? visible[1] - viewport.current.offsetY : (floatingHeader ? headerHeight : 0) + spacing.md };
     jumpingToBottom.current = false; stickToBottom.current = false;
     pauseReadUntilInteraction.current = true;
@@ -1206,7 +1208,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const anchor = returnAnchor.current;
     returnAnchor.current = null;
     if (anchor.owner !== viewportOwner) return;
-    if (anchor.reading === reading && !groupMessagesRef.current?.some(message => message.id === anchor.id)) return;
+    if (anchor.reading === reading && anchor.readingMode === readingModeRef.current && !groupMessagesRef.current?.some(message => message.id === anchor.id)) return;
     jumpingToBottom.current = false; stickToBottom.current = false;
     restoreOffset.current = anchor.offset;
     jumpAttempts.current = 0;
@@ -1418,6 +1420,24 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     })();
   }, [chat, report, t, topicMode]);
 
+  const followSentMessageRef = useRef<(beforeVerification: boolean) => void>(() => {});
+  followSentMessageRef.current = beforeVerification => {
+    if (restoreOffset.current !== null) {
+      restoreOffset.current = null;
+      setJumpTarget('');
+    }
+    if (separate) showLatestWindow();
+    else if (candidateStart !== null || beforeVerification) {
+      if (beforeVerification) {
+        visit.entrySettled = true;
+        visit.awaitingEntryLayout = false;
+        visit.entryMessageId = null;
+      }
+      stayAtLatestScopeRef.current = readingVisitScope;
+      reading.showLatest();
+    }
+    if (beforeVerification) stickToBottom.current = true;
+  };
   const settleThreadEntry = useCallback(() => {
     if (!threadRootId) return;
     mainUnread.current.entrySettled = true;
@@ -1430,11 +1450,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     pauseReadUntilInteraction.current = false;
     processViewport.resume();
     stickToBottom.current = true;
-    if (waitingForRead) {
-      visit.entrySettled = true;
-      stayAtLatestScopeRef.current = readingVisitScope;
-      reading.showLatest();
-    }
     const quote = replyTo;
     try {
       if (rootLocked) throw new Error('TOPIC_LOCKED');
@@ -1454,11 +1469,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         ...(input.attachmentOrder ? { attachmentOrder: input.attachmentOrder } : {}),
         ...(input.onUploadsCommitted ? { onUploadsCommitted: input.onUploadsCommitted } : {}),
       });
-      if (separate) showLatestWindow();
-      else if (candidateStart !== null) {
-        stayAtLatestScopeRef.current = readingVisitScope;
-        reading.showLatest();
-      }
+      followSentMessageRef.current(waitingForRead);
       if (quote) setReplyTo(current => current === quote ? null : current);
     } catch (error) {
       report(error, 'groupChat.composer.sendFailed');
