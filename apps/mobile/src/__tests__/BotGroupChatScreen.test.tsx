@@ -6678,6 +6678,64 @@ describe('main group timeline unread divider', () => {
       expect(h.scroll.initialScrollAtEnd).toBe(true);
     });
 
+    it('keeps the reader where they scrolled when a message sent before verification is accepted later', async () => {
+      let accept = () => {};
+      h.chat.act = vi.fn(() => new Promise(resolve => { accept = () => resolve({}); }));
+      await show(cached());
+      await settle(18000);
+      await send('early reply');
+      verify('6');
+      await show(verified());
+      await settle(23600);
+      await drag(9000, 23600);
+      h.scrollToEnd.mockClear();
+      await act(async () => accept());
+      await show(verified());
+      await act(async () => h.scroll.onContentSizeChange(390, 23615));
+      expect(byId('botGroup.row.msg7')).not.toBeNull();
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(markRead).not.toHaveBeenCalled();
+    });
+
+    it('does not follow the bottom after a same-page message sent before verification fails', async () => {
+      h.chat.act = vi.fn(async () => { throw new Error('CHAT_SEND_FAILED'); });
+      h.chat.threadMeta = { shares: {}, readSeq: '80' };
+      await show(cached());
+      await settle(18000);
+      await scrollTo(8000, 18000);
+      await send('early reply');
+      verify('80');
+      await show(verified({ readSequence: '80' }));
+      h.scrollToEnd.mockClear();
+      await act(async () => h.scroll.onContentSizeChange(390, 18015));
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(markRead).not.toHaveBeenCalled();
+    });
+
+    it.each(['gone', 'deleted placeholder'] as const)('opens the latest page without marking read when the rebuilt reading page meets it and the target is %s', async state => {
+      await show(cached());
+      verify('6');
+      await show(verified());
+      await settle(23600);
+      await scrollTo(86, 23600);
+      await openTopicAndLeave(verified());
+      const rebuilt = verified({ historyRevision: 'next', messages: rows(37, 100), pageOldestSequence: 37 });
+      const page = state === 'gone' ? rows(8, 50) : rows(7, 51).map(row => row.id === 'msg7' ? { ...row, deleted: true } : row);
+      h.chat.loadReadingPage = vi.fn().mockResolvedValue({ messages: page, plans: [], next: '57' });
+      h.chat.loadOlder = vi.fn(async () => {});
+      await show(rebuilt);
+      for (let i = 0; i < 6; i += 1) await show(rebuilt);
+      expect(byId('botGroup.row.msg136')).not.toBeNull();
+      expect(byId('botGroup.row.msg8')).toBeNull();
+      expect(h.scroll.initialScrollAtEnd).toBe(true);
+      expect(h.alert).not.toHaveBeenCalled();
+      await settle(18000);
+      await scrollTo(17200, 18000);
+      expect(markRead).not.toHaveBeenCalled();
+      await drag(17200, 18000);
+      expect(markRead).toHaveBeenCalled();
+    });
+
     it('waits for the reader before marking read when the message on screen is gone and the history was rebuilt during a topic', async () => {
       await show(cached());
       verify('6');
@@ -6691,6 +6749,7 @@ describe('main group timeline unread divider', () => {
       await show(rebuilt);
       for (let i = 0; i < 6; i += 1) await show(rebuilt);
       expect(byId('botGroup.row.msg308')).not.toBeNull();
+      expect(h.scroll.initialScrollAtEnd).toBe(true);
       expect(h.alert).not.toHaveBeenCalled();
       await settle(18000);
       await scrollTo(17200, 18000);

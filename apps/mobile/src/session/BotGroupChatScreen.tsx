@@ -398,10 +398,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const personalLocate = useRef<string | null>(mentionLocate ? messageId ?? null : null);
   const jumpAttempts = useRef(0);
   const positionsFromReading = useRef(false);
+  const viewportIntent = useRef(0);
   const messagePositions = useRef(new Map<string, number>());
   const messageHeights = useRef(new Map<string, number>());
   const returnAnchor = useRef<{ owner: string; reading: BotGroupUnreadWindow; readingMode: boolean; id: string; offset: number } | null>(null);
-  const restoreOffset = useRef<number | null>(null);
+  const restoreOffset = useRef<{ reading: BotGroupUnreadWindow; readingMode: boolean; offset: number } | null>(null);
   const pauseReadUntilInteraction = useRef(false);
   const latestGroup = useMemo(() => {
     if (chat.state.kind !== 'ready') return null;
@@ -820,6 +821,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       messageUnmountRef.current(id);
     }
   }, [latestPreviewVisibility, latestOriginals]);
+  const restoringInPlace = restoreOffset.current?.reading === reading && restoreOffset.current.readingMode === (start !== null);
+  const restoreTargetMissing = !!jumpTarget && restoreOffset.current !== null && (start !== null || restoringInPlace)
+    && !group?.messages.some(row => row.id === jumpTarget && !row.deleted);
   const showLatestWindow = useCallback(() => {
     if (start === null) return;
     readingModeRef.current = false;
@@ -928,6 +932,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     presentNativeInformationalAlert(confirmedHostOffline ? t(offlineKey) : botGroupActionErrorText(t, error, fallbackKey));
   }, [confirmedHostOffline, offlineKey, t]);
   const locateMessage = useCallback((id: string) => {
+    viewportIntent.current++;
     mainUnread.current.entrySettled = true;
     mainUnread.current.awaitingEntryLayout = false;
     mainUnread.current.threadEntryHeld = false;
@@ -952,9 +957,15 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     locateMessage(messageId);
   }, [messageId, notificationResponse, mentionLocate, locateMessage]);
   useEffect(() => {
-    if (restoreOffset.current !== null && !page.loaded && !page.failed) return;
+    if (restoreTargetMissing) {
+      if (restoringInPlace) {
+        restoreOffset.current = null;
+        setJumpTarget('');
+      } else if (page.loaded || page.failed) showLatestWindow();
+      return;
+    }
     if (jumpTarget && separate && !page.messages.some(row => row.id === jumpTarget)) showLatestWindow();
-  }, [jumpTarget, separate, page, showLatestWindow]);
+  }, [jumpTarget, separate, page, restoreTargetMissing, restoringInPlace, setJumpTarget, showLatestWindow]);
   const locatePersonalMention = useCallback((mention: ChatMaskMention) => {
     if ((mention.threadRootId ?? '') !== (threadRootId ?? '')) {
       pauseMentionReading();
@@ -974,7 +985,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const list = activeScroll();
     if (isMention && (!original || original.height <= 0 || !node || !list || viewport.current.viewportHeight <= 0)) return;
     jumpingToBottom.current = false; stickToBottom.current = false;
-    const restoring = restoreOffset.current;
+    const restoring = restoreOffset.current?.offset ?? null;
     restoreOffset.current = null;
     const generation = locateGeneration.current;
     const intent = locateReadIntent.current;
@@ -1098,7 +1109,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, [jumpTarget, mask.mentions]);
   useEffect(() => {
     if (!jumpTarget || pendingLocateTarget.current !== jumpTarget || !group || loadForJump.current) return;
-    if (restoreOffset.current !== null && separate && !page.messages.some(row => row.id === jumpTarget)) return;
+    if (restoreTargetMissing) return;
     if (group.messages.some(message => message.id === jumpTarget && message.deleted)) {
       if (restoreOffset.current === null) presentNativeInformationalAlert(t('groupChat.quote.deleted'));
       restoreOffset.current = null;
@@ -1141,7 +1152,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         }, 180);
         return () => clearTimeout(timer);
       } else if (y !== undefined) positionAtMessage(jumpTarget, y);
-      else scrollToGroupMessage(activeScroll(), jumpTarget, restoreOffset.current ?? (top + spacing.md));
+      else scrollToGroupMessage(activeScroll(), jumpTarget, restoreOffset.current?.offset ?? (top + spacing.md));
       return;
     }
     if (chat.verified === false) return;
@@ -1158,7 +1169,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       restoreOffset.current = null;
       personalLocate.current = null; locatingMention.current = false; mentionPositionLocked.current = false; setJumpTarget('');
     }).finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
-  }, [jumpTarget, group, separate, page.messages, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget, previewVisibility, latestOriginals, readingOriginals]);
+  }, [jumpTarget, group, restoreTargetMissing, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget, previewVisibility, latestOriginals, readingOriginals]);
 
   const rememberGroupPosition = useCallback((fallbackId: string) => {
     const top = viewport.current.offsetY + (floatingHeader ? headerHeight : 0);
@@ -1208,12 +1219,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const anchor = returnAnchor.current;
     returnAnchor.current = null;
     if (anchor.owner !== viewportOwner) return;
-    if (anchor.reading === reading && anchor.readingMode === readingModeRef.current && !groupMessagesRef.current?.some(message => message.id === anchor.id)) return;
     jumpingToBottom.current = false; stickToBottom.current = false;
-    restoreOffset.current = anchor.offset;
+    restoreOffset.current = anchor;
     jumpAttempts.current = 0;
     setJumpTarget(anchor.id);
-  }, [focused, viewportOwner, threadRootId, setJumpTarget, reading]);
+  }, [focused, viewportOwner, threadRootId, setJumpTarget]);
 
   const hidePending = useRef(false);
   const hideScope = useRef('');
@@ -1449,7 +1459,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     settleThreadEntry();
     pauseReadUntilInteraction.current = false;
     processViewport.resume();
-    stickToBottom.current = true;
+    if (!waitingForRead) stickToBottom.current = true;
+    const intent = viewportIntent.current;
     const quote = replyTo;
     try {
       if (rootLocked) throw new Error('TOPIC_LOCKED');
@@ -1469,7 +1480,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         ...(input.attachmentOrder ? { attachmentOrder: input.attachmentOrder } : {}),
         ...(input.onUploadsCommitted ? { onUploadsCommitted: input.onUploadsCommitted } : {}),
       });
-      followSentMessageRef.current(waitingForRead);
+      if (!waitingForRead || viewportIntent.current === intent) followSentMessageRef.current(waitingForRead);
       if (quote) setReplyTo(current => current === quote ? null : current);
     } catch (error) {
       report(error, 'groupChat.composer.sendFailed');
@@ -1663,6 +1674,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     },
     onScrollBeginDrag: () => {
       if (readingModeRef.current) return;
+      viewportIntent.current++;
       cancelPendingMentionLocate();
       resumeMentionReading();
       processUserScrolling.current = true;
@@ -1819,6 +1831,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         onMomentumScrollBegin: () => { processUserScrolling.current = true; },
         onMomentumScrollEnd: event => { onScroll(event); processUserScrolling.current = false; },
         onScrollBeginDrag: () => {
+          viewportIntent.current++;
           cancelPendingMentionLocate();
           resumeMentionReading();
           processUserScrolling.current = true;
