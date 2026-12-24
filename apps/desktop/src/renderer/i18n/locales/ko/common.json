@@ -10962,6 +10962,7 @@
       "errors": {
         "fileInvalid": "유효한 .cindy 플러그인 파일이 아닙니다",
         "hostUnsupported": "이 Cindy 버전에서는 플러그인의 매니페스트 형식을 읽을 수 없습니다.",
+        "restartRequired": "플러그인이 활성화되어 있지만 현재 사용할 수 없습니다. 다시 사용하려면 Cindy를 재시작하세요.",
         "reinstallCleanupPending": "이전 플러그인 제거가 완료되지 않았습니다. 잠시 후 다시 설치해 주세요.",
         "reinstallStartupCleanupPending": "이전 플러그인 제거가 완료되지 않았습니다. Cindy가 다음에 시작할 때 정리를 계속합니다. 정리가 끝나면 플러그인을 다시 설치할 수 있습니다.",
         "alreadyInstalled": "이 플러그인은 이미 설치되어 있습니다",

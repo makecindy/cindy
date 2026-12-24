@@ -10962,6 +10962,7 @@
       "errors": {
         "fileInvalid": "不是合法的 .cindy 插件文件",
         "hostUnsupported": "当前 Cindy 无法识别此插件的清单格式。",
+        "restartRequired": "插件已启用，但当前不可用。请重启 Cindy 后再使用。",
         "reinstallCleanupPending": "上次插件卸载未完成，请稍后重试安装",
         "reinstallStartupCleanupPending": "上次卸载尚未完成。Cindy 会在下次启动时继续清理，清理完成后可重新安装",
         "alreadyInstalled": "这个插件已经安装",
