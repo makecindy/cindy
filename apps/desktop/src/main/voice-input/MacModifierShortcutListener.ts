@@ -63,6 +63,7 @@ type ListenerPayload = {
 type MacModifierShortcutListenerOptions = {
   onTrigger: (phase: ListenerTriggerPhase) => void;
   registeredHotKey?: boolean;
+  onRegisteredHotKeyReleased?: () => void;
   onKeys?: (keys: string[]) => void;
   onRestartLimitReached?: () => void;
 };
@@ -309,6 +310,8 @@ export class MacModifierShortcutListener {
       });
 
       child.on('exit', (code, signal) => {
+        // Carbon owns the hotkey until the helper exits, even after stop() requests termination.
+        if (this.options.registeredHotKey && shortcut) this.options.onRegisteredHotKeyReleased?.();
         const wasCurrentChild = this.child === child;
         if (this.child === child) {
           this.child = null;

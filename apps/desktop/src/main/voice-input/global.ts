@@ -1666,6 +1666,7 @@ async function applyVoiceInputGlobalShortcut(
     const listener = new MacModifierShortcutListener({
       registeredHotKey: true,
       onTrigger: handleNativeGlobalShortcutPhase,
+      onRegisteredHotKeyReleased: () => voiceShortcutRegistration.emit('released', accelerator),
       onRestartLimitReached: abandonNativeShortcutAfterRestartLimit,
     });
     const result = await startMacNativeListener(() => listener.setShortcut(shortcut));
@@ -1674,7 +1675,7 @@ async function applyVoiceInputGlobalShortcut(
       return result;
     }
     stopNativeShortcutListenerPreservingCapture();
-    if (registeredAccelerator) globalShortcut.unregister(registeredAccelerator);
+    if (registeredAccelerator) releaseVoiceAccelerator(registeredAccelerator);
     registeredAccelerator = null;
     registeredMacHotKey = listener;
     registeredShortcut = shortcut;

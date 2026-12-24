@@ -1,11 +1,15 @@
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { commitVolatileAppSession, getActiveAppSession, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import { registerGlobalVoiceInputIpc } from '../../voice-input/global.js';
 import { LinuxX11FunctionKeyShortcutListener } from '../../voice-input/LinuxX11FunctionKeyShortcutListener.js';
+import { linuxTextInsertionClient } from '../../voice-input/linuxTextInsertion.js';
 import type { VoiceInputShortcut } from '../../../shared/voiceInputData';
 import type { AppShortcutOverrides } from '../../../shared/appShortcuts';
 import { nativeShortcutSettings } from '../../host-settings/additionalShortcuts';
@@ -17,24 +21,29 @@ import { VoiceInputDataStore, voiceInputDataStore } from '../../voice-input/Voic
 
 const native = vi.hoisted(() => ({
   keys: new Map<string, () => void>(),
+  carbonKeys: new Set<string>(),
   focusedWindow: { webContents: { id: 1, send: vi.fn() } },
   invoke: vi.fn(),
   on: vi.fn(),
   directory: '',
 }));
 vi.mock('electron', () => ({
-  app: { getPath: () => native.directory, on: vi.fn(), once: vi.fn() },
+  app: { isPackaged: true, getPath: () => native.directory, on: vi.fn(), once: vi.fn() },
   BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => native.focusedWindow },
   ipcMain: { handle: native.invoke, on: native.on },
   globalShortcut: {
     register(key: string, callback: () => void) {
-      if (native.keys.has(key)) return false;
+      if (native.keys.has(key) || native.carbonKeys.has(key)) return false;
       native.keys.set(key, callback);
       return true;
     },
     unregister: (key: string) => native.keys.delete(key),
   },
 }));
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 vi.mock('../../voice-input/index.js', () => ({
   canGlobalVoiceInputOverlayStartDictation: vi.fn().mockResolvedValue(false),
   onVoiceInputReadinessChanged: vi.fn(() => () => {}),
@@ -65,6 +74,29 @@ function snapshot(): { overrides: AppShortcutOverrides; globalFailures: string[]
 }
 function disk() {
   return JSON.parse(fs.readFileSync(path.join(native.directory, 'app-shortcuts.v1.json'), 'utf8')).overrides;
+}
+
+function prepareVoiceHelper(accelerator: string) {
+  const mac = process.platform === 'darwin';
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
+  });
+  vi.mocked(spawn).mockImplementationOnce(() => {
+    if (mac) {
+      expect(native.keys.has(accelerator)).toBe(false);
+      native.carbonKeys.add(accelerator);
+    }
+    void Promise.resolve().then(() => child.stdout.write('{"type":"ready"}\n'));
+    return child as unknown as ReturnType<typeof spawn>;
+  });
+  return {
+    press: () => child.stdout.write(mac ? '{"type":"hotkey","down":true}\n' : '{"type":"pressed","pressed":true}\n'),
+    exit() {
+      expect(child.kill).toHaveBeenCalled();
+      native.carbonKeys.delete(accelerator);
+      child.emit('exit', 0, null);
+    },
+  };
 }
 
 function commitHostBinding(code: string | ReturnType<typeof key>) {
@@ -101,6 +133,7 @@ describe('desktop global shortcuts', () => {
     native.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-shortcut-'));
     configureUserDataDir(native.directory);
     native.keys.clear();
+    native.carbonKeys.clear();
     native.focusedWindow.webContents.send.mockClear();
     showMainWindow.mockClear();
     captureRegion.mockClear();
@@ -174,6 +207,8 @@ describe('desktop global shortcuts', () => {
     vi.stubEnv('WAYLAND_DISPLAY', '');
     vi.stubEnv('XDG_SESSION_TYPE', 'x11');
     const originalSession = getActiveAppSession();
+    const originalResources = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+    Object.defineProperty(process, 'resourcesPath', { configurable: true, value: native.directory });
     const combo = { ...key('KeyU'), ctrl: true, alt: true };
     const accelerator = 'Ctrl+Alt+U';
     const voiceKey = { code: 'KeyU', key: 'u', modifiers: { ctrl: true, alt: true, meta: false, shift: false, fn: false } };
@@ -197,11 +232,22 @@ describe('desktop global shortcuts', () => {
       commitVolatileAppSession('cloud', 'B');
       expect(getAppShortcutStore().getEffectiveCombos('show-main-window')).toEqual([]);
       expect(native.keys.has(accelerator)).toBe(false);
+      const helper = process.platform === 'linux' ? null : prepareVoiceHelper(accelerator);
+      vi.spyOn(linuxTextInsertionClient, 'shortcutState').mockResolvedValue({ pressed: false, targetDown: false, extraKeyDown: false });
       expect(await syncVoice({}, voiceInputDataStore.getSettings().shortcut)).toMatchObject({ ok: true });
       const voice = native.keys.get(accelerator);
-      expect(voice).toBeTypeOf('function');
-      expect(voice).not.toBe(show);
-      voice!();
+      if (process.platform === 'darwin') {
+        expect(native.carbonKeys.has(accelerator)).toBe(true);
+        expect(voice).toBeUndefined();
+      } else {
+        expect(voice).toBeTypeOf('function');
+        expect(voice).not.toBe(show);
+        voice!();
+      }
+      if (helper) {
+        expect(native.focusedWindow.webContents.send).not.toHaveBeenCalledWith('voice-input:global-shortcut-trigger', expect.any(Object));
+        helper.press();
+      }
       expect(native.focusedWindow.webContents.send).toHaveBeenCalledWith('voice-input:global-shortcut-trigger', expect.any(Object));
       expect(showMainWindow).toHaveBeenCalledOnce();
       record(true);
@@ -210,6 +256,8 @@ describe('desktop global shortcuts', () => {
       record(recording);
       commitVolatileAppSession('cloud', 'A');
       expect(await syncVoice({}, voiceInputDataStore.getSettings().shortcut)).toMatchObject({ ok: true });
+      if (process.platform === 'darwin') expect(native.keys.has(accelerator)).toBe(false);
+      helper?.exit();
       if (recording) {
         expect(native.keys.has(accelerator)).toBe(false);
         record(false);
@@ -219,6 +267,8 @@ describe('desktop global shortcuts', () => {
       expect(snapshot().globalFailures).not.toContain('show-main-window');
       expect(readFiles()).toEqual(saved);
     } finally {
+      if (originalResources) Object.defineProperty(process, 'resourcesPath', originalResources);
+      else Reflect.deleteProperty(process, 'resourcesPath');
       stop?.();
       stop = undefined;
       commitVolatileAppSession(originalSession.mode, originalSession.dataOwnerId);
