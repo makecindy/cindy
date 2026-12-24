@@ -21150,6 +21150,7 @@
       "loading": "Aufgabe wird geladen…",
       "syncing": "Aufgabe wird synchronisiert…",
       "suspectStall": "Diese Runde wurde länger nicht aktualisiert — der Stream wurde möglicherweise unterbrochen",
+      "syncHalted": "Diese Aufgabe konnte nicht synchronisiert werden — automatische Wiederholung pausiert",
       "finalizeStuck": "Runde beenden",
       "issue": {
         "auth-failed": "Die Anmeldung ist abgelaufen — melde dich erneut an, um die Remoteverbindung wiederherzustellen",

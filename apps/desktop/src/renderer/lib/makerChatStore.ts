@@ -45,7 +45,27 @@ import { createPluginSecretPresentation, createPluginConnectionPresentation } fr
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT } from '../../shared/toolResultPersistCap';
 import { parsePluginConnectionInput, type InputHandoffSnapshot } from '@cindy/device-link';
 
-import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, historyAfter, historyViewErrorCode, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
+import {
+  HISTORY_VIEW_VERSION,
+  HISTORY_WORK_PATCH_CHANNEL,
+  HistoryViewController,
+  classifyHistoryPrefetchError,
+  createHistoryPrefetchNegativeCache,
+  extractRemoteHistoryError,
+  historyAfter,
+  historyViewErrorCode,
+  isHistoryViewUnavailable,
+  mapHistoryViewMessages,
+  historyViewLeaves,
+  historyWorkSummaries,
+  historyPrefetchVersion,
+  historySnapshotCovers,
+  historySnapshotForCache,
+  selectHistoryPrefetchSessions,
+  type HistoryViewPage,
+  type HistoryDetailPage,
+  type HistoryWorkPatch,
+} from '@cindy/maker-shared/message-window';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
@@ -2094,6 +2114,7 @@ export function invalidateLiveIngressForDataOwnerBoundary(): void {
   clearAllRemoteMessageRepairTimers();
   steerImageNames.clear();
   remoteHistoryPrefetchedAt.clear();
+  remoteHistoryPrefetchNegativeCache.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
   pendingDeferredLightSessions.clear();
@@ -10542,6 +10563,7 @@ function __teardownGlobalListeners(): void {
   clearAllRemoteMessageRepairTimers();
   steerImageNames.clear();
   remoteHistoryPrefetchedAt.clear();
+  remoteHistoryPrefetchNegativeCache.clear();
   _viewedSessions.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
@@ -13123,6 +13145,10 @@ function createRemoteHistoryView(sessionId: string) {
       const readRows = new WeakSet(sessions.get(sessionId)?.messages ?? []);
       const page = await call<HistoryViewPage<Message>>('local-db:messages:view', [sessionId, { before, lazyDetails: true, ...(deviceId ? { workLines: true } : {}) }]);
       if (page == null) throw new Error('[CHANNEL_NOT_ALLOWED] History view is unavailable');
+      if (deviceId) {
+        remoteHistoryPrefetchNegativeCache.clearDeviceCapability(deviceId);
+        remoteHistoryPrefetchNegativeCache.clearSession(deviceId, sessionId);
+      }
       writeCache = writer;
       if (!before) {
         latestReadRows = readRows;
@@ -13254,9 +13280,21 @@ function createRemoteHistoryView(sessionId: string) {
 }
 
 const remoteHistoryPrefetchedAt = new Map<string, { version: string; owner: ReturnType<typeof getDataOwnerGeneration>; token: number }>();
+const remoteHistoryPrefetchNegativeCache = createHistoryPrefetchNegativeCache();
 const remoteHistoryPrefetchRuns = new Map<string, { again: boolean; request: HistoryPrefetchRequest }>();
 
+function clearRemoteHistoryPrefetchDeviceCapability(deviceId: string): void {
+  if (!deviceId) return;
+  remoteHistoryPrefetchNegativeCache.clearDeviceCapability(deviceId);
+}
+
+function clearRemoteHistoryPrefetchDevice(deviceId: string): void {
+  if (!deviceId) return;
+  remoteHistoryPrefetchNegativeCache.clearDevice(deviceId);
+}
+
 async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySet<string>): Promise<void> {
+  if (!deviceId || remoteHistoryPrefetchNegativeCache.isDeviceActive(deviceId)) return;
   const run = remoteHistoryPrefetchRuns.get(deviceId);
   if (run) {
     run.again = true;
@@ -13275,9 +13313,14 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
       state.again = false;
       const request = state.request;
       state.request = mergeHistoryPrefetchRequest(undefined, new Set());
+      if (!isDataOwnerGenerationCurrent(owner) || isRemoteDeviceMarkedDisconnected(deviceId)) return;
+      if (remoteHistoryPrefetchNegativeCache.isDeviceActive(deviceId)) return;
       const candidates = selectHistoryPrefetchSessions(remoteProjectsStore.getDeviceSessions(deviceId, 'active'), {
         limit: request.recent ? undefined : 0, targets: request.targets,
-        eligible: (session) => session.status === 'active' && session.source !== 'scheduler' && !getRemoteHistoryView(session.id),
+        eligible: (session) => session.status === 'active'
+          && session.source !== 'scheduler'
+          && !getRemoteHistoryView(session.id)
+          && !remoteHistoryPrefetchNegativeCache.isSessionActive(deviceId, session.id),
         prefetchedAt: (sessionId) => {
           const entry = remoteHistoryPrefetchedAt.get(key(sessionId));
           return entry && isDataOwnerGenerationCurrent(entry.owner)
@@ -13285,12 +13328,18 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
         },
       });
       for (const session of candidates) {
-        if (!isCurrent(session.id)) continue;
+        if (!isDataOwnerGenerationCurrent(owner) || isRemoteDeviceMarkedDisconnected(deviceId)) return;
+        if (remoteHistoryPrefetchNegativeCache.isDeviceActive(deviceId)) return;
+        if (!isCurrent(session.id) || remoteHistoryPrefetchNegativeCache.isSessionActive(deviceId, session.id)) continue;
         const token = sessionCacheInvalidationToken(session.id);
+        const deviceLifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
         const previous = await readRemoteHistoryCache<HistoryChatMessage>(deviceId, session.id);
+        if (!isDataOwnerGenerationCurrent(owner) || isRemoteDeviceMarkedDisconnected(deviceId)) return;
+        if (!isCurrent(session.id) || token !== sessionCacheInvalidationToken(session.id) || getRemoteHistoryView(session.id)) continue;
         if (!historySnapshotCovers(previous, session)) {
           const write = remoteHistoryCacheWriter(deviceId, session.id);
           const readReceipt = nextHistoryCacheReceipt();
+          const negativeFence = remoteHistoryPrefetchNegativeCache.begin();
           const readPage = async (before?: string): Promise<HistoryViewPage<HistoryChatMessage> | null> => {
             const page = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:messages:view',
               [session.id, { lazyDetails: true, ...(before ? { before } : {}) }]) as HistoryViewPage<Message> | null;
@@ -13305,10 +13354,49 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
             if (page) page = await readContinuousHistoryPage(page, previous, readPage,
               () => isCurrent(session.id) && token === sessionCacheInvalidationToken(session.id) && !getRemoteHistoryView(session.id));
           } catch (error) {
-            if (isHistoryViewUnavailable(error)) return;
-            throw error;
+            if (!isDataOwnerGenerationCurrent(owner) || isRemoteDeviceMarkedDisconnected(deviceId)) return;
+            if (!isCurrent(session.id) || token !== sessionCacheInvalidationToken(session.id) || getRemoteHistoryView(session.id)) continue;
+            const failure = classifyHistoryPrefetchError(error);
+            const hostRef = deviceId.slice(0, 8);
+            const sessionRef = session.id.slice(0, 8);
+            if (failure.kind === 'session-limit' || failure.kind === 'session-terminal') {
+              if (remoteHistoryPrefetchNegativeCache.recordSession(deviceId, session.id, negativeFence, {
+                isValid: () => isDataOwnerGenerationCurrent(owner) && sessionCacheInvalidationToken(session.id) === token,
+              })) {
+                log.warn('remote history prefetch skipped session', {
+                  hostRef,
+                  sessionRef,
+                  code: failure.code,
+                  ...(failure.reason ? { reason: failure.reason } : {}),
+                });
+              }
+              continue;
+            }
+            if (failure.kind === 'device-unsupported') {
+              if (remoteHistoryPrefetchNegativeCache.recordDevice(deviceId, negativeFence, {
+                isValid: () => isDataOwnerGenerationCurrent(owner)
+                  && remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) === deviceLifecycleEpoch,
+              })) {
+                log.warn('remote history prefetch paused device', {
+                  hostRef,
+                  sessionRef,
+                  code: failure.code,
+                });
+              }
+              return;
+            }
+            if (failure.kind === 'session-transient') {
+              log.debug('remote history prefetch range changed', { hostRef, sessionRef, code: failure.code });
+              continue;
+            }
+            if (remoteHistoryPrefetchNegativeCache.noteTransientFailure(deviceId, `abort:${failure.code}`, negativeFence)) {
+              log.warn('remote history prefetch aborted', { hostRef, sessionRef, code: failure.code });
+            }
+            return;
           }
-          if (page == null || !isCurrent(session.id) || getRemoteHistoryView(session.id)) continue;
+          if (page == null || !isCurrent(session.id) || token !== sessionCacheInvalidationToken(session.id) || getRemoteHistoryView(session.id)) continue;
+          remoteHistoryPrefetchNegativeCache.clearDeviceCapability(deviceId);
+          remoteHistoryPrefetchNegativeCache.clearSession(deviceId, session.id);
           const snapshot = historySnapshotForCache(page, previous,
             (candidate) => fitsRemoteHistoryCache(encodeRemoteHistory(candidate)), latestPage ?? page);
           if (!snapshot) continue;
@@ -13320,7 +13408,16 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
         }
       }
     }
-  } catch {
+  } catch (error) {
+    if (isDataOwnerGenerationCurrent(owner) && !isRemoteDeviceMarkedDisconnected(deviceId)) {
+      const code = extractRemoteHistoryError(error).code;
+      if (remoteHistoryPrefetchNegativeCache.noteTransientFailure(deviceId, `failed:${code}`)) {
+        log.warn('remote history prefetch failed', {
+          hostRef: deviceId.slice(0, 8),
+          code,
+        });
+      }
+    }
   } finally {
     remoteHistoryPrefetchRuns.delete(deviceId);
   }
@@ -19217,6 +19314,8 @@ export const makerChatStore = {
   hasGithubStarBlockingWork,
   ensureInitialMessages,
   prefetchRemoteHistories,
+  clearRemoteHistoryPrefetchDeviceCapability,
+  clearRemoteHistoryPrefetchDevice,
   reloadMessages,
   removeMessagesByClientIds,
   removeMessageByClientId,

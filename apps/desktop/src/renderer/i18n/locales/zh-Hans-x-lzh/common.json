@@ -21034,6 +21034,7 @@
       "loading": "方读差事…",
       "syncing": "方同步差事…",
       "suspectStall": "此轮久无更新，或已断流",
+      "syncHalted": "此差事暂难同步，自动再试已止",
       "finalizeStuck": "终此轮",
       "issue": {
         "auth-failed": "登门已失效，须再登门方能复远程连接",
