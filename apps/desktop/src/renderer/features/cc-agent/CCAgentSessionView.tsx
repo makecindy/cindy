@@ -12,7 +12,7 @@ import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton
 import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
-import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
+import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
 import { findStopIndex } from '@/components/new-chat/pendingQueueHold';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
@@ -1974,6 +1974,7 @@ function CCAgentSessionContent({
     errorCanContinue,
     errorInstanceId,
     errorPersistId,
+    liveErrorPersistedRow,
     disposedErrorPersistId,
     credentialSwitchWait,
     continuationInFlightClientId,
@@ -6499,7 +6500,7 @@ function CCAgentSessionContent({
         goalSubscription?.release();
       }
     })();
-  }, [historyLoaded, restoreRecoverableHandoff, sessionId, t]);
+  }, [historyLoaded, restoreRecoverableHandoff, sessionId, t, worktreeCreation?.status]);
 
   const learnCardsRestoredRef = useRef<string | null>(null);
   const learnRestoreKey = sessionId ? `${sessionId}:${remoteDeviceId ?? ''}` : null;
@@ -6952,6 +6953,11 @@ function CCAgentSessionContent({
     && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive
     ? handleOpenFailedModelPicker : undefined;
   const takeoverPicker = Boolean(takeoverMask && reselectFailedModel && sharedTaskRecovery.modelPickerRequest);
+  const showSavedPiInterruptedReplies = isLocalPiExecution(session ?? undefined, rightSidebarDeviceLinkDeviceId);
+  const savedInterruptedReply = showSavedPiInterruptedReplies && bannerErrorClientId !== null
+    && (!showLiveErrorBanner || bannerErrorClientId === errorPersistId)
+    && hasSavedPiInterruptedReply(messages, messages.find(message => message.clientId === bannerErrorClientId)
+      ?? (liveErrorPersistedRow?.clientId === bannerErrorClientId ? liveErrorPersistedRow : undefined));
   const queueNotices = <>
             {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
               ? <RejectedCompanionSessionBanner sessionId={sessionId} /> : null}
@@ -6984,6 +6990,7 @@ function CCAgentSessionContent({
                   onContinueInCopy={claudeSessionOwnerRecovery.continueInCopy}
                   providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
+                  savedInterruptedReply={savedInterruptedReply}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
                   errorCreatedAt={errorTailMsg?.createdAt}
@@ -7069,6 +7076,7 @@ function CCAgentSessionContent({
                 modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
+                savedInterruptedReply={savedInterruptedReply}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                 errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}
@@ -7298,6 +7306,7 @@ function CCAgentSessionContent({
       retryErrorClientId={retryErrorClientId}
       onRetryError={handleDismissedErrorRetry}
       onReselectFailedModel={!isStreaming && !agentStatus.isRunning ? reselectFailedModel : undefined}
+      showSavedPiInterruptedReplies={showSavedPiInterruptedReplies}
       activeVoiceCallId={activeVoiceCallId}
       historyVisibleAfter={sideChatCreatedAt ? new Date(sideChatCreatedAt).getTime() : undefined}
       onAskInSideChat={!readOnly && sessionId && !sideChatBlockedKey
