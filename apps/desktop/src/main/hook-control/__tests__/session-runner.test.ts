@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as taskImages from '../../cindy-media/taskImageDelivery';
 import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
-import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState } from '@cindy/maker-core';
+import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState, UserContentBlock, UserMessage } from '@cindy/maker-core';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { HOOK_SESSION_BUSY_BEFORE_DISPATCH, type HookRunOutcome } from '../dispatcher';
 import { imText } from '../../im/shared/imText';
@@ -152,6 +152,8 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
   return {
     Session: actual.Session,
+    buildReviewReadGrants: actual.buildReviewReadGrants,
+    confineReadOnlyMessageContent: actual.confineReadOnlyMessageContent,
     withAsyncQuestionChannelReply: actual.withAsyncQuestionChannelReply,
     hasSessionPermissionUpdates: actual.hasSessionPermissionUpdates,
     isAutoReviewUnavailableNotice: actual.isAutoReviewUnavailableNotice,
@@ -468,7 +470,10 @@ vi.mock('../../im/shared/sessionProviderLabel.js', () => ({
 import { createDesktopHookSessionRunner as createSessionRunner, resolveSharedImProjectConfig } from '../session-runner.desktop.js';
 import { extractToolResultMediaUrls } from '../session-runner.js';
 import { resolveLenientSessionRoute } from '../../maker-host/model-route-guard-live.js';
-import { MAIN_OWNED_SEND_CONTEXT, Session, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
+import {
+  MAIN_OWNED_SEND_CONTEXT, Session, buildReviewReadGrants, confineReadOnlyMessageContent,
+  type AgentSessionHandle, type Capabilities,
+} from '@cindy/maker-core';
 import { observeHookTurn } from '../turnObserver.js';
 import { buildHookPromptNote, SLACK_HOOK_PROMPT_NOTE } from '../outbound.js';
 import { resolveSafe as resolveXdtImage } from '../../imageCacheStore.desktop.js';
@@ -7762,11 +7767,11 @@ describe('on-demand official project runner', () => {
     };
   }
 
-  function querySession(requestCheckout: boolean) {
+  function querySession(requestCheckout: boolean, workDir = 'D:/dialogue/2026-01-01/sess-new') {
     fakeMaker.createSession.mockImplementationOnce(async opts => {
       const query = (opts as { imProjectQuery: { requested: boolean } }).imProjectQuery;
       const session = makeFakeSession('sess-new');
-      session.workDir = 'D:/dialogue/2026-01-01/sess-new';
+      session.workDir = workDir;
       const send = session.send.getMockImplementation()!;
       session.send.mockImplementation(async (...args) => {
         query.requested = requestCheckout;
@@ -7786,6 +7791,98 @@ describe('on-demand official project runner', () => {
       imProjectQuery: expect.objectContaining({ allowGroupHistory: false, imLazyWorktree: true }),
     }));
     expect(projectAccess.prepare).not.toHaveBeenCalled();
+  });
+
+  it('lets a read-only project task open the files and images sent with the message', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-readonly-')));
+    try {
+      const scratch = path.join(root, 'scratch');
+      const repo = path.join(root, 'repo');
+      const attachmentRoot = path.join(root, 'hook-attachments');
+      const otherTask = path.join(attachmentRoot, 'sess-other', 'private.md');
+      const blob = (char: string) => path.join(root, 'blobs', char.repeat(2), `${char.repeat(64)}.png`);
+      await Promise.all([scratch, repo, path.dirname(otherTask), path.dirname(blob('a')), path.dirname(blob('b'))]
+        .map((dir) => fs.mkdir(dir, { recursive: true })));
+      await Promise.all([otherTask, blob('a'), blob('b')].map((file) => fs.writeFile(file, 'fixture')));
+      cindyMock.resolveSafe.mockReturnValueOnce({ absPath: blob('a'), mimeType: 'image/png', hash: 'a'.repeat(64) });
+      const projectAccess = { ...access(), root: repo, scratch: async () => scratch };
+      querySession(false, scratch);
+
+      const result = await createSessionRunner({ log, attachmentRoot: () => attachmentRoot }).run(baseReq({
+        workingDir: repo,
+        projectAccess,
+        attachments: [
+          { name: 'plan.md', mimeType: 'text/markdown', dataBase64: Buffer.from('# plan').toString('base64') },
+          { name: 'shot.png', mimeType: 'image/png', dataBase64: Buffer.from('png').toString('base64') },
+        ],
+        contextImages: [{ absPath: blob('b'), originalName: 'earlier.png', mimeType: 'image/png', author: 'Tom' }],
+      }));
+
+      expect(result.status).toBe('ok');
+      const { extraDirs } = fakeMaker.createSession.mock.calls[0][0] as { extraDirs: string[] };
+      expect(extraDirs).toEqual([repo, path.join(attachmentRoot, 'sess-new')]);
+      const session = await fakeMaker.createSession.mock.results[0].value;
+      const { content } = session.send.mock.calls[0][0] as { content: UserMessage['content'] };
+      const grants = await buildReviewReadGrants(scratch, extraDirs);
+      const confined = await confineReadOnlyMessageContent(
+        [...(content as UserContentBlock[]), { type: 'file', path: otherTask }],
+        scratch,
+        grants,
+      ) as UserContentBlock[];
+      const files = confined.flatMap((block) => (block.type === 'file' ? [block.path] : []));
+      expect(files).toHaveLength(1);
+      expect(await fs.readFile(files[0]!, 'utf8')).toBe('# plan');
+      expect(confined.flatMap((block) => (block.type === 'image' ? [block.path] : []))).toEqual([blob('a'), blob('b')]);
+      expect(confined.at(-1)).toEqual({ type: 'text', text: expect.stringContaining('1 attachment(s) omitted') });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('does not grant an attachment directory that points outside the attachment root', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-readonly-')));
+    try {
+      const attachmentRoot = path.join(root, 'hook-attachments');
+      const elsewhere = path.join(root, 'elsewhere');
+      await fs.mkdir(attachmentRoot);
+      await fs.mkdir(elsewhere);
+      await fs.symlink(elsewhere, path.join(attachmentRoot, 'sess-new'));
+      const projectAccess = access();
+      querySession(false);
+
+      const result = await createSessionRunner({ log, attachmentRoot: () => attachmentRoot })
+        .run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+
+      expect(result.status).toBe('ok');
+      expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        extraDirs: ['D:/repo'], readOnlyTools: true,
+      }));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('starts a shared-provider project query read only in scratch without preparing a worktree', async () => {
+    h.useActualDefaults = true;
+    h.readRemoteRoute.mockResolvedValue({ model: catalogModel('test-model') });
+    h.readImDefaultSettings.mockReturnValue({
+      agentKind: 'claude-code', agents: {
+        'claude-code': {
+          providerId: 'owner-provider', model: 'test-model', effort: 'high',
+          agentDeviceId: 'provider-share:owner',
+        },
+      },
+    });
+    const projectAccess = access();
+    querySession(false);
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentDeviceId: 'provider-share:owner',
+      workingDir: 'D:/dialogue/2026-01-01/sess-new', projectDir: 'D:/repo', extraDirs: ['D:/repo'], readOnlyTools: true,
+      imProjectQuery: expect.objectContaining({ imLazyWorktree: true }),
+    }));
   });
 
   it('enables group history in project query only when groupHistoryAccess is provided', async () => {

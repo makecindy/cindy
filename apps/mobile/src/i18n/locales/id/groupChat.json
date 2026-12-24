@@ -6,15 +6,14 @@
     "loading": "Memuat…",
     "conflict": "Visibilitas grup berubah. Coba lagi."
   },
-  "assistant": {
-    "actingFor": "{{name}} · untuk {{person}}"
-  },
   "progress": {
     "stop": "Hentikan",
     "stopMine": "Hentikan milikku",
     "stopAll": "Hentikan semua",
     "stopAllHint": "Termasuk permintaan orang lain",
-    "step": "Langkah {{step}}/{{total}}"
+    "step": "Langkah {{step}}/{{total}}",
+    "replyTo": "Balasan untuk {{person}}",
+    "replyingTo": "Membalas {{person}}"
   },
   "newMessagesBoundary": "BARU",
   "title": "Obrolan grup",
@@ -682,6 +681,9 @@
     "edit": "Ubah",
     "add": "Tambah",
     "aboutEmpty": "Tambahkan topik dan deskripsi grup supaya anggota baru langsung tahu isi obrolannya.",
+    "info": "Info grup",
+    "infoEmpty": "Kamu bisa mengubah nama, topik, dan deskripsi grup.",
+    "infoTopicHint": "Tampil di baris pertama bagian Info grup",
     "me": "Kamu di grup ini",
     "myProfile": "Profilmu di grup ini",
     "maskHint": "Saat seseorang menyebutmu dengan @, Rekan-mu yang membalas mewakilimu",

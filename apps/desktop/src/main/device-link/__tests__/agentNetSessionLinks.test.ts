@@ -212,7 +212,7 @@ describe('AgentNetSessionLinks', () => {
     const channel = 'maker:remote-agent:v1';
     const active = Array.from({ length: 12 }, () => links.controller.invoke('a-host', { channel, args: [{ op: 'poll' }] }));
     await vi.waitFor(() => expect(held).toHaveLength(12));
-    const queued = Array.from({ length: 128 }, () => links.controller.invoke('a-host', { channel, args: [{ op: 'upload' }] }).catch(error => error));
+    const queued = Array.from({ length: 128 }, () => links.controller.invoke('a-host', { channel, args: [{ op: 'poll' }] }).catch(error => error));
     controllerLanes.length = 0;
     const control = () => links.controller.invoke('a-host', { channel, args: [{ op: 'call', method: 'abort' }] });
     const admitted = [control(), control()];
@@ -229,6 +229,52 @@ describe('AgentNetSessionLinks', () => {
     }
     expect(held).toHaveLength(12);
     expect(await Promise.all(queued)).toEqual(Array.from({ length: 128 }, () => expect.objectContaining({ code: 'LINK_NOT_OPEN' })));
+  });
+
+  it('bounds queued remote agent uploads so interactive controls still enter reserved waiting slots', async () => {
+    const { links, controllerLanes } = pair();
+    const held: Envelope[] = [];
+    const controls: Envelope[] = [];
+    links.host.onFrame(env => {
+      if (env.kind === 'link-open') links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+      if (env.kind !== 'invoke') return;
+      const request = (env.payload as { args: [{ op: string }] }).args[0];
+      if (request.op === 'call') controls.push(env);
+      else held.push(env);
+    });
+    await links.controller.openLink('a-host', openPayload);
+    const channel = 'maker:remote-agent:v1';
+    const active = Array.from({ length: 12 }, () => links.controller.invoke('a-host', { channel, args: [{ op: 'poll' }] }));
+    await vi.waitFor(() => expect(held).toHaveLength(12));
+    const uploads = Array.from({ length: 128 }, () => links.controller.invoke('a-host', { channel, args: [{ op: 'upload' }] }).catch(error => error));
+    controllerLanes.length = 0;
+    const control = () => links.controller.invoke('a-host', { channel, args: [{ op: 'call', method: 'abort' }] });
+    const admitted = [control(), control()];
+    const queuedControl = control();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    try {
+      expect(controls).toHaveLength(2);
+      expect(controllerLanes).toEqual(['control', 'control']);
+      links.host.sendInvokeResult(controls[0]!.src!, controls[0]!.id!, { ok: true, result: null });
+      await vi.waitFor(() => expect(controls).toHaveLength(3));
+      expect(controllerLanes).toEqual(['control', 'control', 'control']);
+      links.host.sendInvokeResult(controls[1]!.src!, controls[1]!.id!, { ok: true, result: null });
+      links.host.sendInvokeResult(controls[2]!.src!, controls[2]!.id!, { ok: true, result: null });
+      await expect(Promise.all([...admitted, queuedControl])).resolves.toEqual([
+        { ok: true, result: null },
+        { ok: true, result: null },
+        { ok: true, result: null },
+      ]);
+    } finally {
+      links.controller.closeLink('a-host', 'user');
+      for (const env of [...held, ...controls]) links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: null });
+      await Promise.allSettled([...active, ...admitted, queuedControl, ...uploads]);
+      links.controller.stop(); links.host.stop();
+    }
+    expect(held).toHaveLength(12);
+    const uploadResults = await Promise.all(uploads);
+    expect(uploadResults.slice(0, 96)).toEqual(Array.from({ length: 96 }, () => expect.objectContaining({ code: 'LINK_NOT_OPEN' })));
+    expect(uploadResults.slice(96)).toEqual(Array.from({ length: 32 }, () => expect.objectContaining({ code: 'BACKPRESSURE' })));
   });
 
   it('opens a control link and reads a list through the same result compression and delta as Device Link', async () => {

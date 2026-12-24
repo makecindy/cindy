@@ -175,6 +175,7 @@
       "off": "已於此路停用",
       "unavailable": "未連線，或此模型今不可擇",
       "limited": "限額已盡",
+      "limitedUntil": "限額已盡，{{reset}} 復",
       "belowReserve": "已及最低留額",
       "belowReservePercent": "已及最低留額 {{percent}}%",
       "tight": "五小時限額將滿，姑不用",

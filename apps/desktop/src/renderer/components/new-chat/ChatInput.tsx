@@ -114,7 +114,8 @@ import { cn } from '@/lib/utils';
 import { clearComposerTypingActivity, markComposerTypingActivity } from '@/lib/composerTypingActivity';
 import { Spinner } from '@/components/ui/spinner';
 import { getToastSnapshot, toast } from '@/lib/toast';
-import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { parseAttachmentSourceUnavailable } from '../../../shared/attachmentSafety';
 import { buildModelWindowRecoveryToast } from './modelWindowErrorToast';
 import { Tip } from '@/components/ui/tooltip';
 import type {
@@ -533,6 +534,7 @@ import {
 } from '@/voice-input/startCue';
 import {
   formatVoiceInputShortcut,
+  isVoiceInputShortcutKey,
   isVoiceInputShortcutMatch,
   isVoiceInputShortcutRelease,
   type VoiceInputShortcut,
@@ -644,6 +646,7 @@ interface ChatInputProps {
   allowManagedSourceSwitch?: boolean;
   silentSwitchTarget?: AgentKind;
   sessionOrcaRole?: string | null;
+  readOnlySnapshot?: boolean;
   sessionOrcaRemoteWorker?: boolean;
   initialWorkingDir?: string | null;
   remoteHostId?: string | null;
@@ -974,6 +977,7 @@ export function ChatInput({
   allowManagedSourceSwitch = false,
   silentSwitchTarget,
   sessionOrcaRole,
+  readOnlySnapshot,
   sessionOrcaRemoteWorker,
   initialWorkingDir,
   remoteHostId,
@@ -3170,6 +3174,7 @@ export function ChatInput({
   ]);
 
   useEffect(() => {
+    let shortcutTarget: string | null = null;
     const clearPressTimer = () => {
       const press = voiceShortcutPressRef.current;
       if (!press?.timer) return;
@@ -3191,6 +3196,11 @@ export function ChatInput({
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat && event.code === shortcutTarget) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const currentState = voiceInputStateRef.current;
       if (
         event.key === 'Escape' &&
@@ -3280,6 +3290,14 @@ export function ChatInput({
         return;
       }
 
+      const currentPress = voiceShortcutPressRef.current;
+      if (currentPress && !isVoiceInputShortcutKey(event, currentPress.shortcut)) {
+        clearPressTimer();
+        voiceShortcutPressRef.current = null;
+        void voiceInputStopRef.current();
+        return;
+      }
+
       const shortcut = voiceShortcutRef.current;
       if (!shortcut || event.repeat || event.isComposing) return;
       if (!isVoiceInputShortcutMatch(event, shortcut)) return;
@@ -3304,6 +3322,7 @@ export function ChatInput({
       ) {
         return;
       }
+      shortcutTarget = shortcut.code;
       localVoiceShortcutHandledAtRef.current = performance.now();
       if (voiceShortcutActionInFlightRef.current) return;
       voiceShortcutActionInFlightRef.current = true;
@@ -3332,6 +3351,7 @@ export function ChatInput({
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.code === shortcutTarget) shortcutTarget = null;
       const press = voiceShortcutPressRef.current;
       const releaseCurrentPress = Boolean(
         press && isVoiceInputShortcutRelease(event, press.shortcut),
@@ -3348,13 +3368,11 @@ export function ChatInput({
     };
 
     const handleWindowBlur = () => {
-      const press = voiceShortcutPressRef.current;
-      if (!press) return;
+      shortcutTarget = null;
+      if (!voiceShortcutPressRef.current) return;
       clearPressTimer();
       voiceShortcutPressRef.current = null;
-      if (press.longPress) {
-        void voiceInputStopRef.current();
-      }
+      void voiceInputStopRef.current();
     };
 
     window.addEventListener('keydown', handleKeyDown, true);
@@ -6158,10 +6176,13 @@ export function ChatInput({
       if (!saved) toast.error(t('ipcError.INTERNAL'));
     } catch (error) {
       log.warn('queue edit rejected:', error instanceof Error ? error.message : String(error));
+      const unavailableAttachment = parseAttachmentSourceUnavailable(extractIpcError(error));
       toast.error(
         isAnnotationBurnInError(error)
           ? t('chat.media.annotateBurnFailedNotSaved')
-          : t(mapIpcErrorToI18nKey(error, { fallback: 'ipcError.INTERNAL' })),
+          : unavailableAttachment
+            ? `${unavailableAttachment.name ? t('chat.errorBanner.attachmentSourceUnavailableNamed', { name: unavailableAttachment.name }) : t('chat.errorBanner.attachmentSourceUnavailable')}\n${t('chat.errorBanner.attachmentSourceUnavailableRecovery')}`
+            : t(mapIpcErrorToI18nKey(error, { fallback: 'ipcError.INTERNAL' })),
       );
     } finally {
       setSendDispatchInFlight(false);
@@ -9509,7 +9530,7 @@ export function ChatInput({
                   dense={effectiveDenseToolbar}
                   visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
                 />
-                <div className={cn('min-w-0 shrink', sessionId && '-ml-1')}>
+                <div className={cn('min-w-0 shrink', sessionId && '-ml-1', readOnlySnapshot && 'flex items-center gap-1')}>
                   {localAppToolPolicy ? (
                     <span className="text-xs text-[var(--text-secondary)]">
                       {t(localAppToolPolicy === 'native' ? 'localAgent.nativePermissions' : 'localAgent.clientPermissions')}
@@ -9517,6 +9538,7 @@ export function ChatInput({
                   ) : <PermissionSelector
                     footer={sessionId && !getSessionDeviceId(sessionId) && !deviceLinkDeviceId && !sharedGuest ? <PluginWriteAccessRecovery key={sessionId} sessionId={sessionId} onGranted={onPermissionModeDidChange} /> : undefined}
                     permissionMode={activePermissionMode}
+                    readOnlySnapshot={readOnlySnapshot}
                     onPermissionModeChange={handlePermissionSelectorChange}
                     vendorKey={vendorKey}
                     {...(pluginEnginePermissionModes ? { pluginEngineModes: pluginEnginePermissionModes } : {})}

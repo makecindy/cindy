@@ -120,11 +120,13 @@ function isLegacyAliasOfBuiltInCodexPool(
 
 function engineProviderId(
   providerId: string | null | undefined, accountId: string, alignLocalCodexAlias = false,
+  keepSubscriptionProvider = false,
 ): string | null | undefined {
   const api = apiKeyPoolMember(accountId);
   if (api) return api.connectionId;
   const ref = resolveSubscriptionPoolProviderRef(providerId);
   if (!ref || ref.providerId === ref.kind) return providerId;
+  if (keepSubscriptionProvider && !ref.apiKey) return providerId;
   if (!ref.created && ref.ownAccount === accountId) {
     if (alignLocalCodexAlias && isLegacyAliasOfBuiltInCodexPool(ref, accountId)) return ref.kind;
     return providerId;
@@ -140,10 +142,13 @@ function engineOptions<T extends Pick<StartSessionOptions, 'providerId' | 'devic
   const guest = options.deviceHosted?.guest ? options.deviceHosted.guestProvider : undefined;
   if (guest && guest.providerId !== requested)
     throw new AgentStartupStoppedError(new Error('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer'));
-  const providerId = engineProviderId(requested, lease.accountId, alignLocalCodexAlias)!;
-  const account = lease.account && guest && kind === 'codex' && providerId === 'openai' && requested !== providerId
-    ? { ...lease.account, sharedProviderId: requested }
-    : lease.account;
+  const providerId = engineProviderId(requested, lease.accountId, alignLocalCodexAlias, kind === 'pi')!;
+  let account = lease.account;
+  if (account && kind === 'codex' && providerId === 'openai' && requested !== providerId) {
+    if (guest) account = { ...account, sharedProviderId: requested };
+    else if (!options.deviceHosted && resolveSubscriptionPoolProviderRef(requested)?.created)
+      account = { ...account, contextProviderId: requested };
+  }
   return { ...options, providerId,
     [NATIVE_SUBSCRIPTION_ACCOUNT]: account,
     ...(guest && (providerId !== requested || lease.apiConnectionId && kind === 'pi') ? { deviceHosted: { ...options.deviceHosted!,
@@ -706,7 +711,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             try {
               const sessionProvider = options.providerId?.trim() || poolProvider;
               const engineId = startOptions.providerId ?? engineProviderId(
-                sessionProvider, current.accountId, target.kind === 'codex' && !options.deviceHosted,
+                sessionProvider, current.accountId, target.kind === 'codex' && !options.deviceHosted, target.kind === 'pi',
               );
               if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
               assertReselection?.();

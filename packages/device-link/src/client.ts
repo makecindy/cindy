@@ -1,9 +1,10 @@
 import { assertViewPackageActive, waitForViewPackagePressure } from './viewPackageTransfer.js';
 import {
   isPeerResetRetryableInvoke,
-  isPeerResetRetryableReadChannel,
+  isMakerSessionListRead,
+  isRetirableReadChannel,
   bypassInvokeScheduling,
-  isLatestHistoryRead, resolveInvokePriority,
+  isLatestHistoryRead, isRemoteAgentBulkInvoke, resolveInvokePriority,
   isViewPackageBlockRequest,
   invokeIntendedHoldMs,
 } from './invokePolicy.js';
@@ -2348,7 +2349,13 @@ export class DeviceLinkClient {
     };
     return (bypassInvokeScheduling(payload) ? dispatch() : this.invokeScheduler.run(
       dst, priority,
-      slotBudgetMs, dispatch, { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
+      slotBudgetMs, dispatch, {
+        channel: payload.channel,
+        latestHistory: isLatestHistoryRead(payload),
+        remoteAgentBulk: isRemoteAgentBulkInvoke(payload.channel, payload.args),
+        request: createRequestId(),
+        source: options?.diagnosticSource ?? 'client',
+      },
       options?.cancelBeforeWrite ?? options?.cancelWhileQueued ?? signal,
       typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined,
     ))
@@ -2366,7 +2373,7 @@ export class DeviceLinkClient {
     sendGuard?: OutboundSendGuard,
     allowClosedLegacyResponse?: boolean,
   ): void {
-    if (this.isInboundReadInvokeExplicitlyRetired(dst, requestId)) {
+    if (this.isInboundReadInvokeRetired(dst, requestId)) {
       this.log.debug(
         `dropping retired read invoke-result before enqueue dst=${shortDeviceRef(dst)} request=${requestId.slice(0, 8)}`,
       );
@@ -2812,7 +2819,7 @@ export class DeviceLinkClient {
         let retired: { seq: number; gate: string } | undefined;
         if (env.dst && env.kind === 'invoke') {
           retired = this.dropReliablePendingForRequest(env.dst, id);
-          if (firstWriteAt !== undefined && !isScopedPeer(env.dst) && invokePayload && isPeerResetRetryableReadChannel(invokePayload.channel)) {
+          if (firstWriteAt !== undefined && !isScopedPeer(env.dst) && invokePayload && isRetirableReadChannel(invokePayload.channel)) {
             this.retiredReadInvokes.note(env.dst, id);
           }
         }
@@ -2954,7 +2961,7 @@ export class DeviceLinkClient {
         && env.dst
         && !isScopedPeer(env.dst)
         && invokePayload
-        && isPeerResetRetryableReadChannel(invokePayload.channel)
+        && isRetirableReadChannel(invokePayload.channel)
         && roundedReadTimeoutMs > 0
         && roundedReadTimeoutMs <= MAX_TRANSPORT_READ_DEADLINE_MS
       ) {
@@ -2993,7 +3000,7 @@ export class DeviceLinkClient {
           clearTimeout(timer);
           this.settleOutboundRouteAttemptsForId(env.dst!, id);
           this.dropReliablePendingForRequest(env.dst!, id);
-          if (firstWriteAt !== undefined && !isScopedPeer(env.dst!) && invokePayload && isPeerResetRetryableReadChannel(invokePayload.channel)) {
+          if (firstWriteAt !== undefined && !isScopedPeer(env.dst!) && invokePayload && isRetirableReadChannel(invokePayload.channel)) {
             this.retiredReadInvokes.note(env.dst!, id);
           }
           this.log.info(
@@ -4752,15 +4759,19 @@ export class DeviceLinkClient {
       negotiatedExpiresAt !== undefined
       && !isScopedPeer(env.src)
       && this.peerTransport.get(env.src)?.acceptsReadDeadline === true
-      && isPeerResetRetryableReadChannel(channel)
+      && isRetirableReadChannel(channel)
     ) {
       this.inboundInvokeDeadlines.set(key, negotiatedExpiresAt);
     }
   }
 
-  private isInboundReadInvokeExplicitlyRetired(dst: string, requestId: string | undefined): boolean {
+  private isInboundReadInvokeRetired(dst: string, requestId: string | undefined): boolean {
     if (!requestId) return false;
-    return this.inboundInvokeDeadlines.get(`${dst}\u0000${requestId}`) === 0;
+    const key = `${dst}\u0000${requestId}`;
+    const expiresAt = this.inboundInvokeDeadlines.get(key);
+    if (expiresAt === undefined) return false;
+    return expiresAt === 0
+      || (isMakerSessionListRead(this.inboundInvokeChannels.get(key)) && this.monotonicNow() >= expiresAt);
   }
 
   private retireInboundReadResults(dst: string, requestIds: readonly string[]): number {
@@ -4769,7 +4780,7 @@ export class DeviceLinkClient {
       if (!requestId || requestId.length > 128) continue;
       const key = `${dst}\u0000${requestId}`;
       const channel = this.inboundInvokeChannels.get(key);
-      if (channel && isPeerResetRetryableReadChannel(channel)) {
+      if (channel && isRetirableReadChannel(channel)) {
         eligible.add(requestId);
         this.inboundInvokeDeadlines.set(key, 0);
       }
@@ -7790,7 +7801,7 @@ export class DeviceLinkClient {
   }
 
   private planReliableSendResume(peer: PeerTransportState): ReliableResumePlan {
-    const wasReady = this.isPeerSendReady(peer);
+    const wasReady = this.isPeerSendReady(peer) && peer.relayPeerWentOffline !== true;
     const streamChanged = peer.lastReplayRemoteStreamId !== peer.remoteStreamId;
     const duplicateOpen = wasReady && !streamChanged && peer.lastReplayEpoch === this.connEpoch;
     const hadPriorResume = peer.lastReplayRemoteStreamId !== null;

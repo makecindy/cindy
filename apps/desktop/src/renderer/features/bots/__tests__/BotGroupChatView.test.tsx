@@ -144,7 +144,7 @@ vi.mock('@/components/chat/MarkdownRenderer', async () => {
     MarkdownRenderer: (props: Parameters<typeof MarkdownRenderer>[0]) => {
       const { content, renderRichAnswers, streamFadeKey } = props;
       if (mocks.renderGroupMentions) return <MarkdownRenderer {...props} />;
-      return <div data-markdown>
+      return <div data-markdown data-session-id={props.currentSessionId}>
         {renderRichAnswers ? splitRichAnswer(content).map(part => part.kind === 'rich'
           ? <RichAnswer key={part.key} source={part.source} complete stateKey={`${streamFadeKey}:${part.key}`} renderMarkdown={text => <span>{text}</span>} />
           : part.source) : content}
@@ -7957,7 +7957,7 @@ it('sends a rich control to the group outbox without consuming the composer draf
     { seq: 1, version: 1, op: 'create', id: 'place', kind: 'input', props: { label: 'Rich destination', default: 'Hangzhou' } },
     { seq: 2, op: 'create', id: 'send', kind: 'button', props: { label: 'Rich submit', send: { op: 'concat', args: ['Plan ', { ref: 'place' }] } } },
   ].map(op => JSON.stringify(op)).join('\n') + '\n```';
-  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [msg({ id: 'rich-send-group', authorKind: 'bot', authorBotId: 'a', content })] }) });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [msg({ id: 'rich-send-group', authorKind: 'bot', authorBotId: 'mimi', content })] }) });
   renderView();
   const input = await screen.findByLabelText('Rich destination');
   const composer = document.querySelector('main textarea')!;
@@ -7965,9 +7965,17 @@ it('sends a rich control to the group outbox without consuming the composer draf
   fireEvent.change(input, { target: { value: 'Shanghai' } });
   expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Rich submit' }));
-  await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', text: 'Plan Shanghai', mentions: { all: false, botIds: [] } })));
+  await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', text: 'Plan Shanghai', mentions: { all: false, botIds: ['mimi'] } })));
   expect(mocks.sendBotGroupMessage.mock.calls[0]![0].quote).toBeUndefined();
   expect((composer as HTMLTextAreaElement).value).toBe('Keep my draft');
+});
+
+it('sends a rich control without a mention when its author has left the group', async () => {
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'send', kind: 'button', props: { label: 'Departed rich submit', send: 'Pick A' } }) + '\n```';
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [msg({ id: 'rich-departed', authorKind: 'bot', authorBotId: 'gone-bot', content })] }) });
+  renderView();
+  fireEvent.click(await screen.findByRole('button', { name: 'Departed rich submit' }));
+  await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', text: 'Pick A', mentions: { all: false, botIds: [] } })));
 });
 
 it('sends a rich control only to its thread and keeps the thread draft and main-share choice', async () => {
@@ -7975,7 +7983,7 @@ it('sends a rich control only to its thread and keeps the thread draft and main-
   const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Rich thread submit', send: 'Reply from the card' } }) + '\n```';
   mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true }) });
   mocks.thread.mockResolvedValue({ ok: true, root: msg({ id: 'u1', content: 'Thread root' }), hasMore: false,
-    replies: [msg({ id: 'rich-thread-reply', authorKind: 'bot', authorBotId: 'a', content })] });
+    replies: [msg({ id: 'rich-thread-reply', authorKind: 'bot', authorBotId: 'mimi', content })] });
   mocks.reply.mockResolvedValue({ ok: true, messageId: 'rich-thread-sent' });
   renderView();
   fireEvent.click((await screen.findAllByRole('button', { name: 'bots.groupChat.server.startTopic' }))[0]!);
@@ -7986,10 +7994,25 @@ it('sends a rich control only to its thread and keeps the thread draft and main-
   const alsoSend = within(panel).getByRole('checkbox');
   fireEvent.click(alsoSend);
   fireEvent.click(button);
-  await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Reply from the card' })));
+  await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Reply from the card', mentions: { all: false, botIds: ['mimi'] }, skipRootAuthorInference: true })));
   expect(mocks.shareToMain).not.toHaveBeenCalled();
   expect(composer.value).toBe('Thread draft');
   expect((alsoSend as HTMLInputElement).checked).toBe(true);
+});
+
+it('sends a rich thread control without a mention when its author has left the group', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Departed thread submit', send: 'Pick A' } }) + '\n```';
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true }) });
+  mocks.thread.mockResolvedValue({ ok: true, root: msg({ id: 'u1', content: 'Thread root' }), hasMore: false,
+    replies: [msg({ id: 'rich-thread-departed', authorKind: 'bot', authorBotId: 'gone-bot', content })] });
+  mocks.reply.mockResolvedValue({ ok: true, messageId: 'rich-thread-sent' });
+  renderView();
+  fireEvent.click((await screen.findAllByRole('button', { name: 'bots.groupChat.server.startTopic' }))[0]!);
+  const panel = screen.getByRole('complementary');
+  fireEvent.click(await within(panel).findByRole('button', { name: 'Departed thread submit' }));
+  await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Pick A',
+    mentions: { all: false, botIds: [] }, skipRootAuthorInference: true })));
 });
 
 it.each(['archived', 'dissolved'])('disables rich answer submissions in %s group history', async state => {
@@ -11203,6 +11226,81 @@ describe('sidebar topic reply navigation', () => {
             .map(code => [code, 'thrown', (): ForwardReply => { throw ipcFailure(code); }] as const),
         ];
 
+        it('hides a failed quoted send until a fresh read succeeds after earlier history was refused', async () => {
+          window.electronAPI.maker.chatServer.manage = vi.fn().mockResolvedValue({ ok: true });
+          const group = latest({ readSequence: '1200', serverUnread: { count: 0, mentioned: false } });
+          const read = (): ForwardReply => ({ ok: true, group });
+          live = read;
+          forward = timedOut;
+          await openWithEarlier(group);
+          const original = screen.getByText('Latest 1101').closest<HTMLElement>('[data-bot-group-message-id]')!;
+          fireEvent.click(within(original).getByRole('button', { name: 'bots.groupChat.server.quoteReply' }));
+          const send = Promise.withResolvers<{ ok: false; errorCode: string }>();
+          mocks.sendBotGroupMessage.mockReturnValueOnce(send.promise);
+          const input = screen.getByRole('textbox');
+          fireEvent.change(input, { target: { value: 'Failed reply' } });
+          fireEvent.keyDown(input, { key: 'Enter' });
+          await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce());
+          fireEvent.change(input, { target: { value: 'Next draft' } });
+          await act(async () => send.resolve({ ok: false, errorCode: 'SERVICE_ERROR' }));
+          const expectFailedReply = () => {
+            const row = within(screen.getByTestId('bot-group-outbox'));
+            expect(row.getByText('Failed reply')).toBeTruthy();
+            expect(row.getByTestId('bot-group-quote').textContent).toContain('Latest 1101');
+            expect(row.getByRole('button', { name: 'bots.groupChat.outbox.edit' })).toBeTruthy();
+            expect(row.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
+          };
+          const expectRefused = () => {
+            expect(screen.queryByTestId('bot-group-outbox')).toBeNull();
+            expectHidden();
+            expect(screen.queryByText('Failed reply')).toBeNull();
+            expect(screen.queryByTestId('bot-group-quote')).toBeNull();
+            expect(screen.queryByRole('button', { name: 'bots.groupChat.outbox.edit' })).toBeNull();
+            expect(screen.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
+          };
+          earlier = timedOut;
+          await loadEarlier();
+          expectFailedReply();
+          const stale = Promise.withResolvers<ForwardReply>();
+          live = vi.fn(() => stale.promise);
+          await push();
+          expect(live).toHaveBeenCalledOnce();
+          earlier = () => failure('FORBIDDEN');
+          await loadEarlier();
+          expectRefused();
+          live = vi.fn(timedOut);
+          await act(async () => stale.resolve(read()));
+          await flush();
+          expectRefused();
+          await retry();
+          expect(live).toHaveBeenCalledOnce();
+          expectRefused();
+          live = read;
+          await retry();
+          expect(screen.getByText('Latest 1200')).toBeTruthy();
+          expectFailedReply();
+          expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce();
+        });
+
+        it.each(['group', 'unread', 'direct'] as const)('respects the %s timeline while a send is in flight and history is refused', async kind => {
+          if (kind === 'direct') mocks.locationSearch = '?conversationKind=direct';
+          const input = { groupId: 'g1', clientId: 'pending', text: 'Sending reply', mentions: { all: false, botIds: [] },
+            ...(kind === 'direct' ? { conversationKind: 'direct' as const } : {}) };
+          mocks.sendBotGroupMessage.mockReturnValueOnce(new Promise(() => {}));
+          await enqueueBotGroupSend({ input, signature: botGroupSendSignature(input, '[]'), draft: input.text,
+            tracked: [], files: [], attachmentScope: botGroupAttachmentScope('g1') });
+          const group = kind === 'unread' ? latest() : latest({ readSequence: '1200', serverUnread: { count: 0, mentioned: false } });
+          live = () => ({ ok: true, group });
+          forward = () => forwardPage();
+          earlier = () => failure('FORBIDDEN');
+          await openWithEarlier(group);
+          expect(screen.getByText(kind === 'unread' ? 'First unread 201' : 'Latest 1200')).toBeTruthy();
+          expect(screen.queryAllByTestId('bot-group-outbox')).toHaveLength(kind === 'unread' ? 0 : 1);
+          await loadEarlier();
+          expect(screen.queryAllByTestId('bot-group-outbox')).toHaveLength(kind === 'direct' ? 1 : 0);
+          expect(getBotGroupOutbox('g1')[0]?.status).toBe('sending');
+        });
+
         it.each(refusals)('drops the fallback after %s is %s and keeps it hidden across timeouts and reopening', async (_code, _shape, refused) => {
           const view = await showFallback();
           live = timedOut;
@@ -11780,6 +11878,36 @@ describe('sidebar topic reply navigation', () => {
     await waitFor(() => expect(sessionId).toBe('bot-group:g-sidebar'));
     expect(available).toBe(true);
     expect(collapsed).toBe(false);
+    expect(view.container.querySelector('[data-markdown]')?.getAttribute('data-session-id')).toBe('bot-group:g-sidebar');
+  });
+
+  it('omits sidebar session context from group message markdown when the group is local-only', async () => {
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: detail({
+        id: 'g-local-links',
+        serverBacked: false,
+        messages: [msg({ id: 'm-local', sequence: 1, content: 'local https://example.com' })],
+      }),
+    });
+    mocks.groupId = 'g-local-links';
+    const bridge: RightSidebarHostBridge = {
+      isCollapsed: () => true,
+      setAvailable: () => undefined,
+      setSessionId: () => undefined,
+      setWorkdir: () => undefined,
+    };
+    const view = render(
+      <Tooltip.Provider>
+        <FeatureSidebarSlotProvider isCollapsed={false}>
+          <RightSidebarHostProvider value={bridge}>
+            <BotGroupChatView />
+          </RightSidebarHostProvider>
+        </FeatureSidebarSlotProvider>
+      </Tooltip.Provider>,
+    );
+    await waitFor(() => expect(view.container.querySelector('[data-markdown]')).not.toBeNull());
+    expect(view.container.querySelector('[data-markdown]')?.getAttribute('data-session-id')).toBeNull();
   });
 
   it('preserves standard chat layout for legacy pre-switch messages and renders a mode-switch boundary divider before post-switch topic cards', async () => {

@@ -226,6 +226,30 @@ describe('Pi model changes under the session lock', () => {
 });
 
 describe('remembering a local model', () => {
+  it.each(['explicit', 'fallback'] as const)('remembers a same-provider Claude model only for an applied tool choice (%s)', async reason => {
+    const f = await selectPoolModel('hot', 'local');
+    const { id } = f.row;
+    const providerId = 'anthropic';
+    const before = 'claude-sonnet-4-6';
+    const after = 'claude-opus-4-6';
+    const provider: ProviderView = Object.assign(f.catalog.providers.find(item => item.id === providerId)!, { connected: true });
+    provider.models['claude-code'] = [before, after].map(model => ({
+      id: model, name: model, contextWindow: 250_000, contextWindowVerified: true,
+      efforts: ['high'], defaultEffort: 'high',
+    }));
+    Object.assign(f.row, { agentKind: 'cc', providerId, model: before, effort: 'high' });
+    Object.assign(f.live, { agentKind: 'claude-code', model: before });
+    setSessionProvider(id, providerId);
+    const result = await f.select(id, after, providerId, undefined, { effort: 'high', fastMode: false }, {
+      source: 'agent', routeExplicit: true, routeChangeAttribution: { by: 'agent', reason },
+    });
+    expect(result).toMatchObject({ deferred: false, superseded: false });
+    expect(f.live.model).toBe(after);
+    clearSessionRuntimeControlState(id);
+    clearSessionProvider(id);
+    expect(f.row).toMatchObject({ providerId, model: reason === 'explicit' ? after : before });
+  });
+
   it.each([false, true])('persists only an explicit choice (configStaged: %s)', async configStaged => {
     const fixture = await selectPoolModel('hot');
     await expect(fixture.stage(configStaged)).resolves.toMatchObject({ deferred: true });
@@ -239,6 +263,22 @@ describe('remembering a local model', () => {
       } } });
     }
     expect(fixture.live.setModel).not.toHaveBeenCalled();
+  });
+
+  it.each(['explicit', 'fallback'] as const)('saves a model staged by a tool only when it was requested (%s)', async reason => {
+    const fixture = await selectPoolModel('hot');
+    const { id } = fixture.row;
+    await expect(fixture.select(id, target, 'openai', undefined, undefined, {
+      source: 'user', runtimeSource: 'agent', routeChangeAttribution: { by: 'agent', reason },
+    })).resolves.toMatchObject({ deferred: true });
+    const saved = await fixture.choices.read(id);
+    if (reason === 'fallback') {
+      expect(saved).toBeNull();
+    } else {
+      expect(saved).toMatchObject({ choice: { kind: 'manual', intent: {
+        sameAgentSelection: true, runtimeSource: 'agent', targetAgentDeviceId: null, providerId: 'openai', model: target,
+      } } });
+    }
   });
 
   it.each(['provider-removed', 'provider-suspended', 'account-disconnected', 'model-removed', 'model-disabled'] as const)(

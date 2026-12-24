@@ -156,7 +156,17 @@ export function useSidebarScrollAnchor(
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'open', 'data-sidebar-section-collapsed'],
+      attributeFilter: [
+        'class',
+        'style',
+        'hidden',
+        'aria-hidden',
+        'aria-expanded',
+        'open',
+        'data-scroll-key',
+        'data-state',
+        'data-sidebar-section-collapsed',
+      ],
       attributeOldValue: true,
     });
     tracker.mutationObserver = mutationObserver;

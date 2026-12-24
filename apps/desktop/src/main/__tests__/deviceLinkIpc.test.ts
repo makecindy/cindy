@@ -327,12 +327,14 @@ describe('device-link IPC handlers', () => {
     expect(handleGetState(deps).revokedByRemoteDeviceIds).toEqual([]);
   });
 
-  it('getState: local/signed-out sessions only expose keepAwake', () => {
+  it('getState: local/signed-out sessions expose sleep settings without device-link account state', () => {
     capabilities.canUseDeviceLink = false;
     const deps = makeDeps({
       getState: () => ({
         remoteControlEnabled: true,
         keepAwake: true,
+        keepAwakeOnBattery: false,
+        hasBattery: true,
         linkStatus: 'online',
         connectionIssue: {
           kind: 'auth-failed',
@@ -353,6 +355,8 @@ describe('device-link IPC handlers', () => {
       remoteControlEnabled: false,
       remoteTerminalEnabled: false,
       keepAwake: true,
+      keepAwakeOnBattery: false,
+      hasBattery: true,
       linkStatus: 'stopped',
       connectionIssue: null,
       standby: false,
@@ -381,9 +385,15 @@ describe('device-link IPC handlers', () => {
 
     await expect(handleSetKeepAwake(deps, false)).resolves.toEqual({ keepAwake: false });
     expect(deps.setKeepAwake).toHaveBeenCalledWith(false);
+    await expect(handleSetKeepAwake(deps, true, 'battery')).resolves.toEqual({ keepAwakeOnBattery: true });
+    expect(deps.setKeepAwake).toHaveBeenCalledWith(true, 'battery');
+    await expect(handleSetKeepAwake(deps, false, 'ac')).resolves.toEqual({ keepAwake: false });
+    expect(deps.setKeepAwake).toHaveBeenCalledWith(false, 'ac');
 
     await expect(handleSetKeepAwake(deps, 'yes')).rejects.toThrowError(/\[INVALID_PARAMS\]/);
     await expect(handleSetKeepAwake(deps, undefined)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
+    await expect(handleSetKeepAwake(deps, true, 'both')).rejects.toThrowError(/\[INVALID_PARAMS\]/);
+    expect(deps.setKeepAwake).toHaveBeenCalledTimes(4);
   });
 
   it.each([
