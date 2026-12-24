@@ -16960,6 +16960,49 @@ it('keeps history validators across twelve uncached MCP opens and polls while re
 });
 
 describe('listing read coalescing and stale read invoke-result retirement', () => {
+  it('retires queued remote resource listings at the negotiated deadline on reconnect', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 10_000 } });
+    let now = 1_000;
+    vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow').mockImplementation(() => now);
+    const open = async (stream: string) => {
+      const linked = establishInboundReliableLink(h, stream, 1, 'phone', [
+        DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_READ_DEADLINE_V1,
+      ]);
+      await vi.advanceTimersByTimeAsync(1);
+      await linked;
+    };
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      await open('resources');
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        const [frame] = encodeReliableFrames({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'resources-' + i, dst: 'self',
+          payload: { channel: 'maker:remote-resources:list', args: [] } }, 'resources', i + 1, 1, 4_000);
+        ws.push({ ...frame!, src: 'phone' });
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        h.client.sendInvokeResult('phone', 'resources-' + i, { ok: true, result: [] });
+      }
+      now += 3_999;
+      expect(h.client.getReliableSendQueueDepth('phone')).toBe(MAX_TRANSPORT_PENDING_MESSAGES);
+      expect(() => h.client.sendInvokeResult('phone', 'live', { ok: true, result: 1 })).toThrow(/buffer is full/);
+      expect(h.client.hasPendingInvokeResult('phone', 'resources-0')).toBe(true);
+      now += 2;
+      const before = ws.sent.length;
+      await open('replacement');
+      expect(h.client.hasPendingInvokeResult('phone', 'resources-0')).toBe(false);
+      h.client.sendInvokeResult('phone', 'live', { ok: true, result: 1 });
+      expect(ws.sent.slice(before).filter(env => env.kind === 'invoke-result').map(env => env.id)).toEqual(['live']);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('reports pre-write backpressure after one admission attempt', async () => {
     const coalescer = new RemoteListingReadCoalescer(() => 0);
     const failure = new DeviceLinkError('BACKPRESSURE', 'queue full');
@@ -17650,23 +17693,12 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       ws.push({ ...retry!, src: 'phone' });
       await vi.advanceTimersByTimeAsync(1);
       h.client.sendInvokeResult('phone', 'old', { ok: true, result: [] });
-      for (let i = 1; i < MAX_TRANSPORT_REASSEMBLIES; i++) h.client.sendPush('phone', 'local-db:messages:created', { i });
-      const queuedReads = MAX_TRANSPORT_PENDING_MESSAGES - MAX_TRANSPORT_REASSEMBLIES;
-      for (let i = 0; i < queuedReads; i++) {
-        const [read] = encodeReliableFrames({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'resources-' + i, dst: 'self',
-          payload: { channel: 'maker:remote-resources:list', args: [] } }, 'stream1', i + 3, 1, 4000);
-        ws.push({ ...read!, src: 'phone' });
-      }
-      await vi.advanceTimersByTimeAsync(1);
-      for (let i = 0; i < queuedReads; i++) h.client.sendInvokeResult('phone', 'resources-' + i, { ok: true, result: [] });
-      expect(h.client.getReliableSendQueueDepth('phone')).toBe(MAX_TRANSPORT_PENDING_MESSAGES);
+      for (let i = 1; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) h.client.sendPush('phone', 'local-db:messages:created', { i });
       now += 3_999;
       expect(() => h.client.sendInvokeResult('phone', 'live', { ok: true, result: 1 })).toThrow(/buffer is full/);
-      expect(h.client.hasPendingInvokeResult('phone', 'resources-0')).toBe(true);
       now += 2;
       const before = ws.sent.length;
       await open('phone', 'stream2');
-      expect(h.client.hasPendingInvokeResult('phone', 'resources-0')).toBe(false);
       h.client.sendInvokeResult('phone', 'deferred', { ok: true, result: [] });
       h.client.sendInvokeResult('phone', 'latest', { ok: true, result: 2 });
       expect(ws.sent.slice(before).filter(e => e.kind === 'invoke-result').map(e => e.id)).toEqual(['latest']);
