@@ -17,6 +17,7 @@ import { createFeishuRestHttp, createFeishuTenantRest, missingFeishuPermissions 
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
 import { decodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
+import { audioVideoMimeOf } from '../inboundKind.js';
 import { parseIncoming } from './incomingContent.js';
 import type { AttachmentRef } from './incomingContent.js';
 import { messages as transportMessages } from './messages.js';
@@ -2500,11 +2501,24 @@ export async function resolveReplyMessage(
   return resolveReplyWithClient(c, messageId, expectedChatId);
 }
 
+export async function resolveTopicVideo(
+  messageId: string,
+  chatId: string,
+  threadId: string,
+): Promise<ResolvedReplyMessage | null> {
+  const { client, accountEpoch } = S();
+  if (!client || !isFeishuMessageId(messageId) || !isFeishuTopicId(threadId)) return null;
+  const reply = await resolveReplyWithClient(client, messageId, chatId, { remaining: 1 }, threadId);
+  if (S().accountEpoch !== accountEpoch || S().client !== client) return null;
+  return reply;
+}
+
 async function resolveReplyWithClient(
   c: Lark.Client,
   messageId: string,
   expectedChatId: string,
   readBudget = { remaining: 21 },
+  videoThreadId?: string,
 ): Promise<ResolvedReplyMessage | null> {
   const log = getLog();
   try {
@@ -2522,6 +2536,8 @@ async function resolveReplyWithClient(
     const items: FeishuMessageItem[] = [...(res.data?.items ?? [])];
     const root = items.find((item) => item.message_id === messageId);
     if (!root || !root.message_id || root.deleted || root.chat_id !== expectedChatId) return null;
+    if (videoThreadId && (root.thread_id !== videoThreadId ||
+      (root.msg_type !== 'media' && root.msg_type !== 'file'))) return null;
     const rootMessageId = root.message_id;
     const authorOf = (item: FeishuMessageItem): string =>
       (item.sender?.sender_name || (item.sender?.sender_type === 'app' ? 'bot' : 'user'))
@@ -2555,6 +2571,11 @@ async function resolveReplyWithClient(
       return replaceFetchedMentions(renderReplyMessageText(parsed), item.mentions);
     };
     const text = await render(root);
+    if (videoThreadId) {
+      const ref = attachments[0];
+      if (ref?.kind !== 'file' || (!ref.video && !audioVideoMimeOf(undefined, ref.fileName)?.startsWith('video/'))) return null;
+      ref.video = true;
+    }
     if (!text) return null;
     return {
       replyContext: {

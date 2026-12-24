@@ -442,6 +442,7 @@ import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/se
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.js';
+import { bindHostScheduleChanged } from './agent/schedule-changed.js';
 import { hostSchedulerWorkingDirectoryPorts } from './agent/working-directory.js';
 import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
@@ -1576,7 +1577,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   sessionStorage = new OwnerSessionStorage({ db: () => client });
   setCurrentDbClient(client, ownerId);
   setHistoryWorkPageReader((sid, onShape) => hostHistoryReader.page(sid, undefined, true, { workLines: true, onShape }));
-  void ensureSessionFlagRegistryLoaded().catch(() => {});
+  await ensureSessionFlagRegistryLoaded();
   activeOwner = ownerId;
   await reconcileDeletedTaskViewState(client, () => activeOwner === ownerId);
   closeStorage = async () => {
@@ -3250,6 +3251,13 @@ function readPluginSkillProjection(check?: () => void): SharedWiringServices['pl
     return undefined;
   }
 }
+const publishScheduleEvent: Parameters<typeof createHostScheduler>[0]['publish'] = event => {
+  if (isAppSessionBoundaryPending()) return;
+  const stamp = getActiveDataOwnerPushStamp();
+  if (!stamp.dataOwnerId) return;
+  eventHub.publish({ type: 'schedule_event', event, ownerStamp: stamp });
+};
+bindHostScheduleChanged(publishScheduleEvent);
 const hostScheduler = createHostScheduler({
   maintenance, automationAccount: pluginAutomationAccount,
   agentLocation: scheduleAgentLocation,
@@ -3406,12 +3414,7 @@ const hostScheduler = createHostScheduler({
   },
   onSessionCreated: sessionDraftPorts.emitSessionCreated,
   broadcastSessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
-  publish: event => {
-    if (isAppSessionBoundaryPending()) return;
-    const stamp = getActiveDataOwnerPushStamp();
-    if (!stamp.dataOwnerId) return;
-    eventHub.publish({ type: 'schedule_event', event, ownerStamp: stamp });
-  },
+  publish: publishScheduleEvent,
   logger: createLogger('scheduler-host'),
   createMessage: insertSessionMessage,
   rewindPersistedUserMessageAfterClear: messageRecovery.rewindPersistedUserMessageAfterClear,

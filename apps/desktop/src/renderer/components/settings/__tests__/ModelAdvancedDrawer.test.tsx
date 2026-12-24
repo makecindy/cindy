@@ -211,6 +211,28 @@ describe('model advanced editor', () => {
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', `chatgpt/${id}`, 'max');
   });
 
+  it('explains the Codex ceiling only above it and keeps the requested ratio across edits', async () => {
+    mocks.compactionEnabled = true;
+    const view = render(drawer());
+    const hint = 'settings.providers.models.advanced.compaction.codexCeiling';
+    const slider = screen.getByRole('slider', { name: 'settings.providers.models.advanced.compaction.sliderAria' });
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.change(slider, { target: { value: '91' } });
+    expect(screen.getByText(hint)).toBeTruthy();
+    fireEvent.change(slider, { target: { value: '90' } });
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.change(slider, { target: { value: '95' } });
+    await act(async () => { fireEvent.blur(slider); });
+    expect(mocks.setCompaction).toHaveBeenCalledWith(95);
+    mocks.compaction = { pct: 95, isCustomized: true };
+    view.rerender(drawer());
+    expect((slider as HTMLInputElement).value).toBe('95');
+    expect(screen.getByText(hint)).toBeTruthy();
+    mocks.compaction = { pct: 90, isCustomized: false };
+    view.rerender(drawer());
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
   it('commits the compaction ratio once per release and follows the saved policy', async () => {
     mocks.compactionEnabled = true;
     vi.useFakeTimers();

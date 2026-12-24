@@ -341,7 +341,7 @@ export function useComposerHoldToTalk({
       },
     };
 
-    void driver.start(overlaySink, tapMode ? readInteractionSound : undefined).then((earlyOutcome) => {
+    void driver.start(overlaySink, readInteractionSound).then((earlyOutcome) => {
       if (runSeqRef.current !== seq || !earlyOutcome) return;
       cleanupOverlayRun();
       deliverOutcome(earlyOutcome);
