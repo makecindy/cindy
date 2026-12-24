@@ -28,7 +28,8 @@ export function useMobileQuestionReading({
   const locationRef = useRef<MobileQuestionReadingLocation | null>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
   const seq = useRef(0);
-  const newer = useRef({ remaining: MOBILE_QUESTION_NEWER_AUTO_LIMIT, busy: false });
+  const newer = useRef<{ remaining: number; pending: (() => boolean) | null }>(
+    { remaining: MOBILE_QUESTION_NEWER_AUTO_LIMIT, pending: null });
   const allowNewer = useCallback(() => { newer.current.remaining = MOBILE_QUESTION_NEWER_AUTO_LIMIT; }, []);
   const setLocation = useCallback((next: MobileQuestionReadingLocation | null) => {
     if (locationRef.current === next) return;
@@ -107,11 +108,11 @@ export function useMobileQuestionReading({
   const loadNewer = useCallback(async (around: MobileMakerTransport['aroundMessagesByClientId']) => {
     const location = locationRef.current;
     const budget = newer.current;
-    if (!location || !remoteHistoryAvailable || budget.busy || budget.remaining <= 0) return;
-    budget.busy = true;
+    if (!location || !remoteHistoryAvailable || budget.pending?.() || budget.remaining <= 0) return;
     budget.remaining -= 1;
     const requested = seq.current;
     const isCurrent = () => seq.current === requested && locationRef.current === location;
+    budget.pending = isCurrent;
     let result: Awaited<ReturnType<typeof extendMobileQuestionLocation>> = null;
     try {
       result = await extendMobileQuestionLocation({ location, around, isCurrent });
@@ -121,7 +122,7 @@ export function useMobileQuestionReading({
         mobileDebugLog('warn', 'device-link', '[nav-index]', { stage: 'reading-newer', code: failure.code });
       }
     } finally {
-      budget.busy = false;
+      if (budget.pending === isCurrent) budget.pending = null;
     }
     if (!isCurrent()) return;
     if (result === 'connected') setLocation(null);

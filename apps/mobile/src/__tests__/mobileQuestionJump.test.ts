@@ -422,3 +422,41 @@ it('does not end a reading window at a mid-turn interjection', async () => {
   });
   expect(h.page.mock.calls.at(-1)?.[0]).not.toBe(steer.id);
 });
+
+it.each(['another reading window', 'another jump in the same window'])(
+  'loads following messages for %s while the previous request is still pending', async kind => {
+    const h = await longHistory(200, 20);
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const root = createRoot(document.createElement('div'));
+    let reading!: ReturnType<typeof useMobileQuestionReading>;
+    function Screen() {
+      reading = useMobileQuestionReading({
+        accountGeneration: 1, deviceId: 'device', sessionId: 'session', tail: h.tail, clearedAtMs: null,
+        remoteHistoryAvailable: true,
+      });
+      return null;
+    }
+    try {
+      await act(async () => root.render(createElement(Screen)));
+      await act(async () => reading.setLocation(h.location));
+      const stale = Promise.withResolvers<RemoteMessage[]>();
+      const pending = vi.fn(() => stale.promise);
+      let first!: Promise<void>;
+      await act(async () => { first = reading.loadNewer(pending); });
+      await act(async () => reading.loadNewer(pending));
+      expect(pending).toHaveBeenCalledOnce();
+      await act(async () => {
+        reading.begin();
+        if (kind === 'another reading window') reading.setLocation({ ...h.location });
+      });
+      const next = Promise.withResolvers<RemoteMessage[]>();
+      const fresh = vi.fn(() => next.promise);
+      let second!: Promise<void>;
+      await act(async () => { second = reading.loadNewer(fresh); });
+      expect(fresh).toHaveBeenCalledOnce();
+      await act(async () => { stale.resolve([]); await first; });
+      await act(async () => reading.loadNewer(fresh));
+      expect(fresh).toHaveBeenCalledOnce();
+      await act(async () => { next.resolve([]); await second; });
+    } finally { await act(async () => root.unmount()); }
+  });

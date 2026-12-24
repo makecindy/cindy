@@ -1692,17 +1692,19 @@ export function MessageRenderer({
 
   const onLoadNewerRef = useRef(onLoadNewer);
   onLoadNewerRef.current = onLoadNewer;
-  const loadingNewerRef = useRef(false);
+  const loadingNewerRef = useRef<{ owner: string } | null>(null);
   const lastLoadNewerKeyRef = useRef<string | null>(null);
   const requestLoadNewer = useCallback(() => {
     const load = onLoadNewerRef.current;
     const state = listRef.current?.getState();
-    if (!load || !state || loadingNewerRef.current || !historyActiveRef.current) return;
+    const owner = focusOwnershipKeyRef.current;
+    if (!load || !state || loadingNewerRef.current?.owner === owner || !historyActiveRef.current) return;
     const key = `${scrollMetricsRef.current.contentHeight}:${state.data.length}`;
     if (lastLoadNewerKeyRef.current === key) return;
     lastLoadNewerKeyRef.current = key;
-    loadingNewerRef.current = true;
-    const finished = () => { loadingNewerRef.current = false; };
+    const request = { owner };
+    loadingNewerRef.current = request;
+    const finished = () => { if (loadingNewerRef.current === request) loadingNewerRef.current = null; };
     void Promise.resolve(load()).then(finished, finished);
   }, []);
   const loadNewerNearEnd = useCallback(() => {
@@ -1749,7 +1751,7 @@ export function MessageRenderer({
           targetMeasured: measured,
           tolerance: MOBILE_ANCHOR_VERIFY_TOLERANCE,
         });
-        const waiting = loadingNewerRef.current;
+        const waiting = loadingNewerRef.current?.owner === focusOwnershipKeyRef.current;
         if (settle.sample.target < resolvedTarget - MOBILE_ANCHOR_VERIFY_TOLERANCE) requestLoadNewer();
         pending.settle = waiting ? undefined : settle.sample;
         if (!waiting && settle.settled) {

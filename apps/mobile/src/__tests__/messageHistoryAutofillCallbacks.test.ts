@@ -428,7 +428,8 @@ describe('loading messages after a jump', () => {
     const load = vi.fn(async () => {});
     const bindings = {
       onLoadNewerRef: { current: load as typeof load | undefined },
-      loadingNewerRef: { current: false },
+      loadingNewerRef: { current: null as { owner: string } | null },
+      focusOwnershipKeyRef: { current: 'jump:1' },
       lastLoadNewerKeyRef: { current: null as string | null },
       historyActiveRef: { current: true },
       reopeningAnchorRef: { current: null as Record<string, string> | null },
@@ -459,6 +460,26 @@ describe('loading messages after a jump', () => {
     h.bindings.scrollMetricsRef.current.contentHeight = 2100;
     h.nearEnd();
     expect(h.load).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let a request from the previous jump block the next one', async () => {
+    const h = setup();
+    const stale = Promise.withResolvers<void>();
+    const next = Promise.withResolvers<void>();
+    h.load.mockReturnValueOnce(stale.promise).mockReturnValueOnce(next.promise);
+    h.bindings.scrollMetricsRef.current.offsetY = 900;
+    h.nearEnd();
+    h.bindings.focusOwnershipKeyRef.current = 'jump:2';
+    h.bindings.lastLoadNewerKeyRef.current = null;
+    h.nearEnd();
+    expect(h.load).toHaveBeenCalledTimes(2);
+    stale.resolve();
+    await stale.promise;
+    await Promise.resolve();
+    h.bindings.scrollMetricsRef.current.contentHeight = 2100;
+    h.nearEnd();
+    expect(h.load).toHaveBeenCalledTimes(2);
+    next.resolve();
   });
 
   it('waits for a jump to finish positioning and does nothing in the live tail', () => {

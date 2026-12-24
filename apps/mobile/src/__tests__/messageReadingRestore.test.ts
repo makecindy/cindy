@@ -119,7 +119,7 @@ describe('reading position after real row measurements', () => {
       reopeningFrameRef: { current: null as number | null },
       scrollMetricsRef: { current: { offsetY: 200, contentHeight: 1400, viewportHeight: 600 } },
       stepMobileFocusSettle,
-      loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: false }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef: { current: false }, detachedReading: false, previousWindowDetachedRef: { current: false },
+      loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: null }, focusOwnershipKeyRef: { current: 'jump' }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef: { current: false }, detachedReading: false, previousWindowDetachedRef: { current: false },
       requestAnimationFrame: vi.fn((callback: () => void) => { frame = callback; return 1; }),
       listRef: { current: { getState: () => list, scrollToOffset } },
       mobileMessageHistoryRowKeyByIdentity: vi.fn(),
