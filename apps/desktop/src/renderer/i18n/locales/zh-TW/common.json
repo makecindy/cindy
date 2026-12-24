@@ -5125,7 +5125,6 @@
           "pricing": "報價",
           "pricingLabel": "報價",
           "noPricing": "此路由沒有報價資料",
-          "mediaPrice": "每百萬 tokens {{price}}，依實際用量計費",
           "perMtok": "/ 百萬 tokens",
           "discount": "折扣",
           "reasoningToggle": "自動 · 思考開關",

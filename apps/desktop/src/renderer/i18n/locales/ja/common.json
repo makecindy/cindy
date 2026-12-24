@@ -5125,7 +5125,6 @@
           "pricing": "料金",
           "pricingLabel": "料金",
           "noPricing": "このルートの料金データがありません",
-          "mediaPrice": "100万トークンあたり {{price}}、実際の使用量に応じて課金",
           "perMtok": "/ 100万 tokens",
           "discount": "割引",
           "reasoningToggle": "自動 · 思考のオン／オフ",

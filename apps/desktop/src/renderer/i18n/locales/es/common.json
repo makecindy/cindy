@@ -5261,7 +5261,6 @@
           "pricing": "Precios",
           "pricingLabel": "Precios",
           "noPricing": "No hay datos de precios para esta ruta",
-          "mediaPrice": "{{price}} por millón de tokens, según el uso real",
           "perMtok": "/ millón de tokens",
           "discount": "Descuento",
           "reasoningToggle": "Auto · Pensar sí/no",
