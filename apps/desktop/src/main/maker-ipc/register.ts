@@ -382,6 +382,8 @@ import { prepareCodexCustomContextCatalog } from '../maker-host/codex-custom-con
 import { resolveConnectedDefaultProviderIdForModel } from '../maker-host/provider-route.js';
 import { bindGroupFastPolicy } from '../provider-group/fastPolicyRuntime.js';
 import { resolveConfiguredContextWindow, resolveDesktopHandoffWindow, contextWindowBudgetChangesEffectiveWindow, resolveDesktopModelContextProviderId, resolveSessionContextWindowBounds, readStoredSessionContextWindowBudget, applySessionContextWindowBudgetToCreateOpts } from '../maker-host/model-context-settings.js';
+import { contextWindowBudgetSettledElsewhere } from '../maker-host/sessionContextBudgetCore.js';
+import { resolveRemoteSessionContextWindowBounds } from './sessionContextWindowControl.js';
 import { isSessionContextWindowBudgetCustomized, readSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
 import { MAX_CONTEXT_WINDOW_BUDGET, MIN_CONTEXT_WINDOW_BUDGET } from '../../shared/sessionContextWindowBudget.js';
 import { getCodexHome } from '../maker-host/auth-adapters.js';
@@ -22878,7 +22880,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         providerId,
         modelId: read.modelId,
         bounds: read.bounds,
-        compactionPercent: resolveModelCompactionPct(getActiveCatalog(), read.agent, providerId, read.modelId),
+        compactionPercent: read.settledElsewhere
+          ? null
+          : resolveModelCompactionPct(getActiveCatalog(), read.agent, providerId, read.modelId),
       };
     },
     commitSessionContextWindowBudget: ({ sessionId, budget, beforeMutation }) =>
@@ -29000,12 +29004,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function readSessionContextWindowBoundsForSession(
     sessionId: string,
     requestedRoute: ReturnType<typeof normalizeSessionContextWindowBoundsRoute> = null,
-  ): Promise<{ bounds: SessionContextWindowBounds | null; agent: AgentKind; providerId: string | null; modelId: string } | null> {
+  ): Promise<{ bounds: SessionContextWindowBounds | null; agent: AgentKind; providerId: string | null; modelId: string; settledElsewhere: boolean } | null> {
     const [row] = await getDbClient()
       .drizzle.select({
         agentKind: sessions.agentKind,
         model: sessions.model,
         providerId: sessions.providerId,
+        agentDeviceId: sessions.agentDeviceId,
+        remoteHostId: sessions.remoteHostId,
       })
       .from(sessions)
       .where(eq(sessions.id, sessionId))
@@ -29019,15 +29025,38 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       : (getSessionProvider(sessionId) ?? row?.providerId ?? null);
     const modelId = requestedRoute?.model ?? row?.model ?? null;
     if (!modelId) return null;
+    const budget = readSessionContextWindowBudget(sessionId);
+    const budgetCustomized = isSessionContextWindowBudgetCustomized(sessionId);
+    if (!requestedRoute && contextWindowBudgetSettledElsewhere({
+      agentDeviceId: row?.agentDeviceId,
+      remoteHostId: row?.remoteHostId,
+    })) {
+      const bounds = await resolveRemoteSessionContextWindowBounds({
+        agentDeviceId: row!.agentDeviceId!,
+        agent,
+        providerId,
+        modelId,
+        budget,
+        budgetCustomized,
+        readCatalog: (deviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, deviceId),
+        onError: (error) => {
+          log.warn('remote context window catalog read failed', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      });
+      return { bounds, agent, providerId, modelId, settledElsewhere: true };
+    }
     const bounds = resolveSessionContextWindowBounds({
       catalog: getActiveCatalog(),
       agent,
       providerId,
       modelId,
-      budget: readSessionContextWindowBudget(sessionId),
-      budgetCustomized: isSessionContextWindowBudgetCustomized(sessionId),
+      budget,
+      budgetCustomized,
     });
-    return { bounds, agent, providerId, modelId };
+    return { bounds, agent, providerId, modelId, settledElsewhere: false };
   }
 
   ipcMain.handle(
