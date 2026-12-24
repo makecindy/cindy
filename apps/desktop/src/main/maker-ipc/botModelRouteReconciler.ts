@@ -47,9 +47,29 @@ function configuredKey(state: BotRouteState, chain = state.chain): string {
 }
 
 const pendingEffortPrefix = 'task-effort:';
+const appliedEffortPrefix = 'task-effort-applied:';
 
 function pendingEffortKey(state: BotRouteState, effort: string): string {
   return pendingEffortPrefix + JSON.stringify(effort) + ':' + configuredKey(state);
+}
+
+function appliedEffortKeyFor(key: string, effort: string): string {
+  return appliedEffortPrefix + JSON.stringify({ effort, key });
+}
+
+function appliedEffortKey(state: BotRouteState, effort: string): string {
+  return appliedEffortKeyFor(configuredKey(state), effort);
+}
+
+function parseAppliedEffortKey(value: string | undefined): { effort: string; key: string } | null {
+  if (!value?.startsWith(appliedEffortPrefix)) return null;
+  try {
+    const parsed = JSON.parse(value.slice(appliedEffortPrefix.length)) as { effort?: unknown; key?: unknown };
+    return typeof parsed?.effort === 'string' && typeof parsed?.key === 'string'
+      ? { effort: parsed.effort, key: parsed.key } : null;
+  } catch {
+    return null;
+  }
 }
 
 function configuredRoute(
@@ -158,23 +178,36 @@ export function createBotModelRouteReconciler(deps: {
     previous: string | undefined,
     chain = state.chain,
     picked?: (pick: BotModelGroupPick) => void,
-  ) => {
+  ): Promise<{ route: RuntimeRoute | null; keptEffort?: string }> => {
     let taskEffort: string | undefined;
+    let keptEffort: string | undefined;
+    const chainMatches = JSON.stringify(chain) === JSON.stringify(state.chain);
     if (previous?.startsWith(pendingEffortPrefix)) {
       const effort = state.current.effort;
       if (state.acceptsTaskEffort && effort && previous === pendingEffortKey(state, effort)
-        && JSON.stringify(chain) === JSON.stringify(state.chain)) taskEffort = effort;
+        && chainMatches) taskEffort = effort;
       previous = undefined;
+    } else if (previous?.startsWith(appliedEffortPrefix)) {
+      const saved = parseAppliedEffortKey(previous);
+      if (saved && state.acceptsTaskEffort && !state.hasRuntimeOverride && !state.scheduledModelBaseline
+        && state.current.effort && saved.effort === state.current.effort && chainMatches) {
+        taskEffort = saved.effort;
+        keptEffort = saved.effort;
+      }
+      previous = saved?.key;
     }
     const route = await withModelGroupPick(configuredRoute(state, previous, chain), chain, state, picked, taskEffort);
     if (!route || state.next || (previous !== undefined && previous !== configuredKey(state))
-      || JSON.stringify(chain) !== JSON.stringify(state.chain) || sameRoute(route, state.current)) return route;
+      || !chainMatches || sameRoute(route, state.current)) return { route, keptEffort };
     const current = state.current;
     if (route.agentKind !== current.agentKind || route.model !== current.model
-      || route.effort !== current.effort || route.fastMode !== current.fastMode) return route;
+      || route.effort !== current.effort || route.fastMode !== current.fastMode) return { route, keptEffort };
     const group = await deps.readAppliedGroup?.(sessionId);
-    return group && group.providerId === route.providerId && group.groupDeviceId === (route.agentDeviceId ?? null)
-      ? current : route;
+    return {
+      route: group && group.providerId === route.providerId && group.groupDeviceId === (route.agentDeviceId ?? null)
+        ? current : route,
+      keptEffort,
+    };
   };
   const syncOwner = () => {
     const epoch = deps.ownerEpoch();
@@ -200,32 +233,40 @@ export function createBotModelRouteReconciler(deps: {
           return;
         }
         const key = configuredKey(state);
-        let previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
-          ? '' : configured.get(sessionId);
+        const pendingBaseline = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion;
+        let previous = pendingBaseline ? '' : configured.get(sessionId);
         let appliedRouteUnavailable = false;
-        if (previous === undefined && deps.applied) {
+        if (!pendingBaseline && (previous === undefined || previous === '') && deps.applied) {
           try {
-            previous = await deps.applied.get(sessionId);
+            const applied = await deps.applied.get(sessionId);
+            if (previous === undefined) previous = applied;
+            else if (previous === '' && applied?.startsWith(appliedEffortPrefix)) {
+              const kept = parseAppliedEffortKey(applied);
+              if (kept) previous = appliedEffortKeyFor('', kept.effort);
+            }
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
-            appliedRouteUnavailable = true;
+            if (previous === undefined) appliedRouteUnavailable = true;
           }
         }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         if (!state.chain.length) {
-          if (state.hasTaskChoice || previous === key) return;
+          const previousKey = previous?.startsWith(appliedEffortPrefix) ? parseAppliedEffortKey(previous)?.key : previous;
+          if (state.hasTaskChoice || previousKey === key) return;
           throwIpcError('PRECONDITION_FAILED', '请先选择已开启的伙伴模型');
         }
         if (appliedRouteUnavailable) return;
         let modelGroupPick: BotModelGroupPick | undefined;
-        const route = await resolveConfiguredRoute(sessionId, state, previous, undefined, (pick) => { modelGroupPick = pick; });
+        const resolved = await resolveConfiguredRoute(sessionId, state, previous, undefined, (pick) => { modelGroupPick = pick; });
+        const route = resolved.route;
+        const persistKey = resolved.keptEffort ? appliedEffortKey(state, resolved.keptEffort) : key;
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         if (state.isReadOnlyCopy?.()) return;
         if (!route) {
-          configured.set(sessionId, key);
-          await deps.applied?.set(sessionId, key).catch(() => {});
+          configured.set(sessionId, persistKey);
+          await deps.applied?.set(sessionId, persistKey).catch(() => {});
           return;
         }
         const current = state.current;
@@ -246,8 +287,8 @@ export function createBotModelRouteReconciler(deps: {
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         modelGroupPick?.commit();
-        configured.set(sessionId, key);
-        await deps.applied?.set(sessionId, key).catch(() => {});
+        configured.set(sessionId, persistKey);
+        await deps.applied?.set(sessionId, persistKey).catch(() => {});
         if (previous && !previous.startsWith(pendingEffortPrefix) && previous !== key && !sameRoute(route, current)
           && deps.ownerEpoch() === epoch && (revisions.get(sessionId) ?? 0) === revision) {
           await modelGroupPick?.reportSwitch?.(sessionId, current);
@@ -286,7 +327,7 @@ export function createBotModelRouteReconciler(deps: {
         assertCurrent();
         if (!state || state.isReadOnlyCopy?.()) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_MODEL_UNAVAILABLE');
         let modelGroupPick: BotModelGroupPick | undefined;
-        const route = await resolveConfiguredRoute(sessionId, state, '', undefined, pick => { modelGroupPick = pick; });
+        const { route } = await resolveConfiguredRoute(sessionId, state, '', undefined, pick => { modelGroupPick = pick; });
         assertCurrent();
         if (state.isReadOnlyCopy?.()) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_MODEL_UNAVAILABLE');
         if (!route || route.agentDeviceId) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_REQUIRES_LOCAL_MODEL');
@@ -313,14 +354,14 @@ export function createBotModelRouteReconciler(deps: {
       const epoch = syncOwner();
       const revision = revisions.get(sessionId);
       const cached = configured.get(sessionId);
-      if (cached !== undefined && !cached.startsWith(pendingEffortPrefix)) return;
       const state = await deps.read(sessionId, 'apply');
       if (!state?.acceptsTaskEffort || !effort || state.current.effort !== effort || state.hasRuntimeOverride
         || state.scheduledModelBaseline || deps.ownerEpoch() !== epoch) return;
       const previous = cached ?? await deps.applied?.get(sessionId);
-      if (previous !== undefined && !previous.startsWith(pendingEffortPrefix)) return;
       if (deps.ownerEpoch() !== epoch || revisions.get(sessionId) !== revision || state.isReadOnlyCopy?.()) return;
-      const key = pendingEffortKey(state, effort);
+      const key = previous !== undefined && !previous.startsWith(pendingEffortPrefix)
+        ? appliedEffortKey(state, effort)
+        : pendingEffortKey(state, effort);
       configured.set(sessionId, key);
       await deps.applied?.set(sessionId, key);
     },
@@ -398,17 +439,22 @@ export function createBotModelRouteReconciler(deps: {
         return purpose === 'mcp-catalog' && state.current.agentKind === 'acp' && !state.current.agentDeviceId
           ? state.current : null;
       }
-      let previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
-        ? '' : configured.get(sessionId);
-      if (previous === undefined && deps.applied) {
+      const pendingBaseline = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion;
+      let previous = pendingBaseline ? '' : configured.get(sessionId);
+      if (!pendingBaseline && (previous === undefined || previous === '') && deps.applied) {
         try {
-          previous = await deps.applied.get(sessionId);
+          const applied = await deps.applied.get(sessionId);
+          if (previous === undefined) previous = applied;
+          else if (previous === '' && applied?.startsWith(appliedEffortPrefix)) {
+            const kept = parseAppliedEffortKey(applied);
+            if (kept) previous = appliedEffortKeyFor('', kept.effort);
+          }
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
-          previous = configuredKey(state);
+          if (previous === undefined) previous = configuredKey(state);
         }
       }
-      const route = await resolveConfiguredRoute(
+      const { route } = await resolveConfiguredRoute(
         sessionId, state,
         previous,
         draftChain ? normalizeBotModelChain(draftChain) : undefined,
