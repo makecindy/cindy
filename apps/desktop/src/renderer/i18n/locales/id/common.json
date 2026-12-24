@@ -18751,7 +18751,20 @@
       "approve": "Setujui rencana dan mulai menulis kode",
       "feedbackPlaceholder": "Beri tahu Agent apa yang harus dilakukan",
       "cancel": "Batalkan rencana ini",
-      "submitFeedbackAria": "Kirim masukan"
+      "submitFeedbackAria": "Kirim masukan",
+      "selectionCommentRegion": "Komentar untuk teks terpilih",
+      "addComment": "Tambahkan komentar",
+      "dismissSelection": "Abaikan pilihan",
+      "commentPlaceholder": "Tulis komentar tentang teks yang dipilih",
+      "commentInputAria": "Komentari teks terpilih",
+      "saveComment": "Simpan komentar",
+      "cancelComment": "Batal",
+      "commentsLabel": "Komentar atas teks terpilih",
+      "editComment": "Ubah komentar",
+      "deleteComment": "Hapus komentar",
+      "editCommentPlaceholder": "Ubah komentar",
+      "feedbackQuoteLabel": "Teks yang dikutip",
+      "feedbackCommentLabel": "Komentar"
     },
     "pastedText": {
       "pluginContextLabel": "Konteks terlampir",

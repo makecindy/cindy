@@ -18683,7 +18683,20 @@
       "approve": "計画を承認してコーディングを開始",
       "feedbackPlaceholder": "Agent にどうすべきかを伝える",
       "cancel": "今回の計画をキャンセル",
-      "submitFeedbackAria": "フィードバックを送信"
+      "submitFeedbackAria": "フィードバックを送信",
+      "selectionCommentRegion": "選択したテキストにコメント",
+      "addComment": "コメントを追加",
+      "dismissSelection": "選択を解除",
+      "commentPlaceholder": "選択したテキストについてコメントを書く",
+      "commentInputAria": "選択したテキストにコメント",
+      "saveComment": "コメントを保存",
+      "cancelComment": "キャンセル",
+      "commentsLabel": "選択したテキストへのコメント",
+      "editComment": "コメントを編集",
+      "deleteComment": "コメントを削除",
+      "editCommentPlaceholder": "コメントを編集",
+      "feedbackQuoteLabel": "引用したテキスト",
+      "feedbackCommentLabel": "コメント"
     },
     "pastedText": {
       "pluginContextLabel": "補足資料",
