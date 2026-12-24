@@ -25753,6 +25753,7 @@
       "cleared": "目標をクリアしました"
     },
     "wake": "目標を起こす",
+    "wakeByMessage": "メッセージを送信すると続行できます。",
     "networkResumeNotice": "ネットワークが復旧しました。目標を再開します"
   },
   "review": {

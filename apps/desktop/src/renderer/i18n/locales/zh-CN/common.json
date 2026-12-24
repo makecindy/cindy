@@ -25756,6 +25756,7 @@
       "cleared": "目标已清除"
     },
     "wake": "唤醒目标",
+    "wakeByMessage": "发送一条消息即可继续。",
     "networkResumeNotice": "网络已恢复，继续推进目标"
   },
   "review": {

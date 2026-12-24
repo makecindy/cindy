@@ -26195,6 +26195,7 @@
       "cleared": "Meta removida"
     },
     "wake": "Acordar meta",
+    "wakeByMessage": "Envie uma mensagem para continuar.",
     "networkResumeNotice": "Rede restabelecida — retomando o objetivo"
   },
   "review": {

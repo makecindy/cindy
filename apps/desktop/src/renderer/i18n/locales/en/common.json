@@ -25899,6 +25899,7 @@
       "cleared": "Goal cleared"
     },
     "wake": "Wake goal",
+    "wakeByMessage": "Send a message to continue.",
     "networkResumeNotice": "Network restored — resuming the goal"
   },
   "review": {

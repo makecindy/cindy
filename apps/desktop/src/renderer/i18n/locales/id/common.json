@@ -25854,6 +25854,7 @@
       "cleared": "Tujuan dihapus"
     },
     "wake": "Wake goal",
+    "wakeByMessage": "Kirim pesan untuk melanjutkan.",
     "networkResumeNotice": "Jaringan pulih — melanjutkan target"
   },
   "review": {

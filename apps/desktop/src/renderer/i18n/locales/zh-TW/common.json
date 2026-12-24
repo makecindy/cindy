@@ -25753,6 +25753,7 @@
       "cleared": "目標已清除"
     },
     "wake": "喚醒目標",
+    "wakeByMessage": "傳送一則訊息即可繼續。",
     "networkResumeNotice": "網路已恢復，繼續推進目標"
   },
   "review": {

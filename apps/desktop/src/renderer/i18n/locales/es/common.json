@@ -26195,6 +26195,7 @@
       "cleared": "Objetivo quitado"
     },
     "wake": "Despertar objetivo",
+    "wakeByMessage": "Envía un mensaje para continuar.",
     "networkResumeNotice": "Red restablecida — reanudando el objetivo"
   },
   "review": {
