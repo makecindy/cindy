@@ -655,9 +655,17 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             rememberRemoteSendRejection(deps.sendDiagnosticHop, 'peer-rejected', error);
             throw new TurnDispatchRejectedError(error.message, {
               cause: error,
-              diagnostic: sharedTurnRejectionDiagnostic(error.message),
+              diagnostic: (error instanceof RemoteAgentRemoteError ? error.info.dispatchDiagnostic : undefined)
+                ?? sharedTurnRejectionDiagnostic(error.message),
             });
           }
+        } else if (error instanceof RemoteAgentRemoteError
+          && error.info.code === 'TURN_DISPATCH_REJECTED'
+          && error.info.dispatchDiagnostic === 'acp-image-prompt-too-large') {
+          throw new TurnDispatchRejectedError(error.message, {
+            cause: error,
+            diagnostic: error.info.dispatchDiagnostic,
+          });
         }
         throw error;
       }
