@@ -215,6 +215,47 @@ describe('mobileVoiceInteractionSound', () => {
     expect(JSON.parse(storage.get(soundScopeIndex) ?? 'null')).toEqual(['user-b', 'user-a']);
   });
 
+  it.each(['data', 'index'])('hydrates the latest settings when switching back during a %s write', async (phase) => {
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    const { createMobileHybridHoldToTalkDriver } = await import('@/session/mobileHybridHoldToTalk');
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-b');
+    await store.setMobileVoiceInteractionSound('host-3', false);
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.setMobileVoiceInteractionSound('host-1', false);
+
+    const accountKey = `${soundStoragePrefix}.scope.user-a`;
+    if (phase === 'index') storage.set(soundScopeIndex, JSON.stringify(['user-b']));
+    const delayed = delayStorageWrite(phase === 'data' ? accountKey : soundScopeIndex);
+    const writing = store.setMobileVoiceInteractionSound('host-2', false);
+    await delayed.started;
+    store.setMobileVoiceInteractionSoundAccountScope('user-b');
+    await store.hydrateMobileVoiceInteractionSounds();
+    expect(store.resolveMobileVoiceInteractionSound('host-1')).toBe(true);
+    expect(store.resolveMobileVoiceInteractionSound('host-2')).toBe(true);
+    expect(store.resolveMobileVoiceInteractionSound('host-3')).toBe(false);
+
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    const hydrating = store.hydrateMobileVoiceInteractionSounds();
+    delayed.release();
+    await Promise.all([writing, hydrating]);
+
+    expect(store.resolveMobileVoiceInteractionSound('host-3')).toBe(true);
+    for (const host of ['host-1', 'host-2']) {
+      expect(store.readCachedMobileVoiceInteractionSound(host)).toBe(false);
+      const driver = createMobileHybridHoldToTalkDriver({
+        getDeviceId: () => host,
+        getAccessToken: async () => 'token',
+        refreshAccessToken: async () => 'token',
+        apiFetch: async () => { throw new Error('unexpected'); },
+      });
+      expect(await driver.start({ update: vi.fn(), dismiss: vi.fn() })).toBeNull();
+      expect(mockCreateController.mock.lastCall?.[0].credential.settings.playInteractionSound).toBe(false);
+      await driver.finish('edit');
+    }
+    expect(mockPlayEndCue).not.toHaveBeenCalled();
+  });
+
   it.each(['data', 'index'])('clears persisted settings even with a %s write in flight', async (phase) => {
     const store = await import('@/session/mobileVoiceInteractionSoundStore');
     store.__resetMobileVoiceInteractionSoundCacheForTests();

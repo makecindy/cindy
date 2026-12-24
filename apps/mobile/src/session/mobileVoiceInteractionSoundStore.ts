@@ -13,6 +13,7 @@ let cacheEpoch = 0;
 let hydratedScope: string | null = null;
 let hydrating: { scope: string; epoch: number; promise: Promise<void> } | null = null;
 let persistQueue: Promise<void> = Promise.resolve();
+const pendingWritesByScope = new Map<string, Promise<void>>();
 let pendingClear: Promise<void> | null = null;
 
 export function setMobileVoiceInteractionSoundAccountScope(accountId: string): void {
@@ -68,7 +69,8 @@ export function hydrateMobileVoiceInteractionSounds(): Promise<void> {
     return hydrating.promise;
   }
   const read = () => AsyncStorage.getItem(storageKeyForScope(scope));
-  const promise = (pendingClear ? pendingClear.then(read) : read())
+  const pending = pendingWritesByScope.get(scope) ?? pendingClear;
+  const promise = (pending ? pending.catch(() => undefined).then(read) : read())
     .then((raw) => {
       if (epoch !== cacheEpoch || scope !== accountScope) return;
       if (raw) {
@@ -117,7 +119,7 @@ function writeMobileVoiceInteractionSound(host: string, enabled: boolean, writeR
   updatedHostRevisions.set(host, writeRevision);
   memoryCache.set(host, enabled);
   knownScopes.add(scope);
-  persistQueue = persistQueue
+  const writing = persistQueue
     .catch(() => undefined)
     .then(async () => {
       if (epoch !== cacheEpoch || scope !== accountScope) return;
@@ -133,8 +135,13 @@ function writeMobileVoiceInteractionSound(host: string, enabled: boolean, writeR
         return;
       }
       await AsyncStorage.setItem(storageKey, JSON.stringify(existing)).catch(() => undefined);
+    })
+    .finally(() => {
+      if (pendingWritesByScope.get(scope) === writing) pendingWritesByScope.delete(scope);
     });
-  return persistQueue;
+  pendingWritesByScope.set(scope, writing);
+  persistQueue = writing;
+  return writing;
 }
 
 export function clearAllMobileVoiceInteractionSounds(): Promise<void> {
@@ -158,6 +165,7 @@ export function clearAllMobileVoiceInteractionSounds(): Promise<void> {
   }).finally(() => {
     if (pendingClear === clearing) pendingClear = null;
   });
+  pendingWritesByScope.clear();
   persistQueue = clearing;
   pendingClear = clearing;
   return clearing;
@@ -172,6 +180,7 @@ export function __resetMobileVoiceInteractionSoundCacheForTests(): void {
   hydratedScope = null;
   hydrating = null;
   updatedHostRevisions.clear();
+  pendingWritesByScope.clear();
   persistQueue = Promise.resolve();
   pendingClear = null;
 }
