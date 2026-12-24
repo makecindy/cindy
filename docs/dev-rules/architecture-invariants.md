@@ -19,7 +19,9 @@
   - **Orca Worker 注意力**：已读/待关注红点唯一真源是 `apps/desktop/src/renderer/features/cc-agent/lib/workerAttentionStore.ts` 的确认状态，禁止与 `worker.status === 'done'` 等运行态做 `||` 拼接。
   - **Inbox / Home 分组**：Desktop 与 Mobile 的待处理/工作中分组共用 `packages/maker-shared/src/liveTaskPriority.ts`（`taskInboxSection` / `liveTaskPriorityRank`）与 `packages/maker-shared/src/mobileHome.ts`，不要在单端另写并行分组规则。
   - **收件箱「完成」**：读过不算处理；待处理任务须点「完成」或「稍后处理」才离开。普通任务点「完成」归档。仍绑定的官方或个人 IM 任务保留原任务与工作目录，按本次活动记下处理时间并移到「已处理」。收到新消息或主动取回时回到「待处理」，显式归档和重新开始仍会结束原任务。单独置顶或绑定启用中自动化的任务不归档、不回收工作目录，由任务所属宿主记录 `inboxHandledAt`，回到置顶区或进行中。宿主只在提交的活动时间仍匹配时写入，避免迟到确认盖过新活动；写入失败留在待处理。新结果、需回应或失败的自动化轮次等新活动可使任务回到待处理，静默自动化不推进活动时间。旧宿主缺字段时沿用旧规则，控制端不发送新字段；新宿主以 `null` 表示从未完成。
+  - **即将再次自动运行**：绑定启用中定时自动化的任务交付结果后，若下一次运行距交付不超过 10 分钟，先留在进行中；到点后 60 秒仍未开始才进待处理。下次时间未知或已过时最多等 30 秒，等新时间同步。需要回答、失败未恢复或策略为 `notify` 时不等待。判定只在 `liveTaskPriority.ts` 的 `autoRunHoldUntil`，界面到点刷新用 `taskInboxWakeAt`；各端只提供 `autoRuns`（该任务自己绑定的启用中非手动自动化的 `nextFireAt`），列表、红点、角标和灵动岛读同一结果。
   - **静默完成**：宿主在每轮结束时把该轮的收件箱策略（`silent` / `notify` / 无）写入任务属性 `lastTurnInboxPolicy`，随任务列表和变更推送下发；非静默的新一轮开始时清空，用户从已归档恢复任务（任何置为 `active` 的状态变更）时也清空并随恢复推送下发，确保恢复后的任务回到待处理。分组优先用实时活动携带的策略，实时活动缺失（断线清理、冷启动缓存、宿主重启）时回落到该属性，因此静默完成的任务不会因此回到待处理。旧宿主缺字段时只看实时活动。
+  - **断线分区**：手机与电脑断开后，任务留在断开前的分区。运行、等待回答、未读等实时状态照常清空，界面不显示为运行中；断开前最后一次的值由 `apps/mobile/src/session/offlineInboxSignals.ts` 单独保留，只用于分组、排序和筛选。电脑重新应答、该任务有新事件或任务被移除时释放。首页列表缓存随任务保存创建来源、自动化跟进和这份状态，重开 App 后分区不变。新增影响分区的实时信号时，须同步保留并写入缓存。
   - **自定义 `React.memo` 比较器**：给带手动字段比对 comparator 的 memo 组件（如 `GeneratedFilesCard`、`WorkToolActivityRow` 等）新增解构 prop 时必须同步更新 comparator，避免静默不重渲染（已由 `pnpm check:engineering-guards` 的 `memoCustomComparatorPropCoverage` 机械门禁）。
 - **Orca 回报合批**：`queuedTurnBatch.ts` 只合并队首连续、派发设置一致的合格消息，不等新消息、不重排。仅宿主标记的 Worker 主动回报可跨发送方合批，且须去同一 Lead；不得与系统兜底回报混批。只合并模型输入，逐条保留 Worker 身份、历史来源与可见内容；混合来源后的队列提示按条标注来源，不把后续消息归为队首发送方。真人输入和独立授权的请求逐条派发。
 - **测试目录替身**：测 `os.homedir()` 时注入替身，不要只改 `process.env.HOME`（threads 池下 libuv 不读线程 env）。

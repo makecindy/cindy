@@ -4445,7 +4445,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     expect(multiHopOutcome.finalText).toContain('来源 C 接管成功');
   });
 
-  it('官方 Hook 零产出命中 acp-agent-exited 等已受理中断时强制发送续跑指令而不重放原文', async () => {
+  it.each(['remote_agent_lost', 'remote_agent_restarted'])('官方 Hook 零产出命中 %s 等已受理中断时强制发送续跑指令而不重放原文', async (reason) => {
     setMainLocale('zh-CN');
     const sentMessages: unknown[] = [];
     const firstSession = makeManualSession('sess-new');
@@ -4480,7 +4480,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
 
     h.eventCbs.get('sess-new')!({
       type: 'error',
-      data: { reason: 'remote_agent_lost', message: 'remote agent disconnected mid-turn', isTerminal: true },
+      data: { reason, message: 'remote agent disconnected mid-turn', isTerminal: true },
     });
     await vi.waitFor(() => expect(secondSession.send).toHaveBeenCalledTimes(1));
 
@@ -7786,6 +7786,29 @@ describe('on-demand official project runner', () => {
       imProjectQuery: expect.objectContaining({ allowGroupHistory: false, imLazyWorktree: true }),
     }));
     expect(projectAccess.prepare).not.toHaveBeenCalled();
+  });
+
+  it('starts a shared-provider project query read only in scratch without preparing a worktree', async () => {
+    h.useActualDefaults = true;
+    h.readRemoteRoute.mockResolvedValue({ model: catalogModel('test-model') });
+    h.readImDefaultSettings.mockReturnValue({
+      agentKind: 'claude-code', agents: {
+        'claude-code': {
+          providerId: 'owner-provider', model: 'test-model', effort: 'high',
+          agentDeviceId: 'provider-share:owner',
+        },
+      },
+    });
+    const projectAccess = access();
+    querySession(false);
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentDeviceId: 'provider-share:owner',
+      workingDir: 'D:/dialogue/2026-01-01/sess-new', projectDir: 'D:/repo', extraDirs: ['D:/repo'], readOnlyTools: true,
+      imProjectQuery: expect.objectContaining({ imLazyWorktree: true }),
+    }));
   });
 
   it('enables group history in project query only when groupHistoryAccess is provided', async () => {

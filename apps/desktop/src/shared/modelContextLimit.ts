@@ -27,6 +27,7 @@ export function modelCompactionTarget(
 }
 
 export interface ModelContextLimitTarget extends ModelPriceOverrideTarget {
+  agentDeviceId?: string | null;
   sessionId?: string;
   relatedTargets?: ModelPriceOverrideTarget[];
 }
