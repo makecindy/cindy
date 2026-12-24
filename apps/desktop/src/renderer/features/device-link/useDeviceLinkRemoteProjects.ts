@@ -1035,6 +1035,7 @@ export function useDeviceLinkRemoteProjects(
     const onControlTarget = (deviceId?: string, enabled?: boolean) => {
       if (disposed || !deviceId) return;
       if (!enabled) {
+        makerChatStore.clearRemoteHistoryPrefetchDevice?.(deviceId);
         cancelDeviceReseeds(deviceId);
         sessionsSubscribeRetry.delete(deviceId);
         clearPeerUpstreamDisconnected(deviceId);
@@ -1055,6 +1056,9 @@ export function useDeviceLinkRemoteProjects(
         clearCachedDevice(deviceId);
         void clearOfflineInboxIntentsForDevice(deviceId);
         return;
+      }
+      if (enabled === true) {
+        makerChatStore.clearRemoteHistoryPrefetchDeviceCapability?.(deviceId);
       }
       reseed();
     };
@@ -1300,6 +1304,7 @@ export function useDeviceLinkRemoteProjects(
     };
 
     const resumeAfterTransportRecovery = (deviceId: string): void => {
+      makerChatStore.clearRemoteHistoryPrefetchDeviceCapability?.(deviceId);
       const name = eligible.get(deviceId);
       const upstreamProbe = !!name && isDeviceConnected(deviceId) && isPeerUpstreamDisconnected(deviceId);
       resumeDeviceSessionSync(deviceId, upstreamProbe);
@@ -1630,6 +1635,7 @@ export function useDeviceLinkRemoteProjects(
     });
 
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(({ deviceId }) => {
+      makerChatStore.clearRemoteHistoryPrefetchDeviceCapability?.(deviceId);
       if (unverifiedCatalogs.has(deviceId)) unverifiedCatalogs.set(deviceId, performance.now());
       if (isDeviceConnected(deviceId)) {
         if (eligible.has(deviceId)) void refreshRemoteCatalogSnapshot(deviceId, undefined, { keepCached: true });
@@ -1650,6 +1656,7 @@ export function useDeviceLinkRemoteProjects(
     });
 
     const offRemoval = subscribeDeviceLinkDeviceRemoval((deviceId) => {
+      makerChatStore.clearRemoteHistoryPrefetchDevice?.(deviceId);
       revokedDevicesStore.clearRevoked(deviceId);
       directoryGeneration += 1;
       cacheHydrationBlocked.add(deviceId);

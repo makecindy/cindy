@@ -220,6 +220,7 @@ import {
 } from '@/device-link/linkClose';
 import { notifyPeerDeliveryRecovery } from './peerDeliveryRecovery';
 import { resolveMobileInvokeTimeoutMs } from '@/device-link/invokeTimeouts';
+import { clearRemoteHistoryPrefetchDeviceCapability } from '@/session/remoteHistoryPrefetch';
 import {
   assertMobilePrReadAllowed,
   forgetMobilePrReadSupportForDevice,
@@ -1431,6 +1432,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       onDeviceReachable: (deviceId) => {
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
+        clearRemoteHistoryPrefetchDeviceCapability(deviceId);
         remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
         invalidateOfflineScheduleIndexFailureFor(deviceId);
         invalidateScheduleIndexesAfterLinkRecovery(deviceId);
@@ -1445,11 +1447,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         presencePendingRecoveryDeviceIdsRef.current.add(deviceId);
         clearDeviceResponsivenessTrackingFor(deviceId);
         forgetMobilePrReadSupportForDevice(deviceId);
+        clearRemoteHistoryPrefetchDeviceCapability(deviceId);
         remoteSubscribedTopicsRef.current.delete(deviceId);
         wipeUnavailableDeviceMirror(deviceId);
       },
       onDeviceUnavailable: (deviceId) => {
         forgetMobilePrReadSupportForDevice(deviceId);
+        clearRemoteHistoryPrefetchDeviceCapability(deviceId);
         suspendRemoteProjectAliases(deviceId);
         markPluginResultCardCacheStaleForDevice(deviceId);
         if (isSharedTaskPeer(deviceId)) {

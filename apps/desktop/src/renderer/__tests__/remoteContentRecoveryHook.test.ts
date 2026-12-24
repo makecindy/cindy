@@ -40,6 +40,8 @@ function recoveryEvents() {
   }
   const control = event<{ deviceId: string; enabled: boolean; disabledControlDeviceIds: string[] }>();
   const reset = event<{ deviceId: string }>();
+  const reopened = event<{ deviceId: string }>();
+  const untrusted = event<{ deviceId: string; untrusted: boolean }>();
   const status = event<{ status: string }>();
   const presence = event<{ deviceId: string; online: boolean; remoteControlEnabled: boolean }>();
   const responsiveness = event<{ deviceId: string; unresponsive: boolean; recovered: boolean }>();
@@ -48,6 +50,8 @@ function recoveryEvents() {
     subscribe, unsubscribe: async () => {},
     onControlTargetChanged: control.on,
     onPeerLinkReset: reset.on,
+    onPeerLinkReopened: reopened.on,
+    onUntrustedTransportChanged: untrusted.on,
     onStatusChanged: status.on,
     onPresenceChanged: presence.on,
     onResponsivenessChanged: responsiveness.on,
@@ -55,7 +59,7 @@ function recoveryEvents() {
   mocks.running = false;
   mocks.devices = ['host', 'neighbor'];
   mocks.reconcile.mockResolvedValue(true);
-  return { control, reset, status, presence, responsiveness, subscribe };
+  return { control, reset, reopened, untrusted, status, presence, responsiveness, subscribe };
 }
 
 it.each(['startup', 'denied', 'push'])('pauses mounted remote content on local disable (%s) until explicit enable', async (reason) => {
@@ -371,4 +375,161 @@ it('settles a completed remote turn after peer-reset history recovery', async ()
   expect(mocks.query).toHaveBeenCalledExactlyOnceWith('session', 'host');
   expect(mocks.running).toBe(false);
   expect(mocks.reconcile).toHaveBeenCalledWith('session', { force: true });
+});
+
+it('keeps halted state when mount queryTurnRunning hits terminal error before in-flight subscribe or reconcile resolves and silences watchdog', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  const pendingReconcile = Promise.withResolvers<boolean>();
+  mocks.running = true;
+  mocks.reconcile.mockClear();
+  mocks.query.mockClear();
+  mocks.reconcile.mockReturnValueOnce(pendingReconcile.promise);
+  mocks.query.mockRejectedValueOnce(new Error('[NOT_FOUND] Session does not exist'));
+  const hook = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(mocks.query).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.suspectStall).toBe(false);
+
+  await act(async () => {
+    pendingReconcile.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(hook.result.current.contentState).toBe('syncing');
+
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(300_000);
+  });
+  expect(events.subscribe).toHaveBeenCalledTimes(1);
+  expect(mocks.reconcile).toHaveBeenCalledTimes(1);
+  expect(mocks.query).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.suspectStall).toBe(false);
+  hook.unmount();
+});
+
+it.each(['subscribe', 'reconcile', 'reconcileForce', 'queryTurnRunning'] as const)(
+  'ignores stale generation %s terminal rejection arriving after peer reset recovered a newer generation',
+  async (source) => {
+    vi.useFakeTimers();
+    const events = recoveryEvents();
+    mocks.reconcile.mockClear();
+    mocks.query.mockClear();
+    mocks.running = source === 'reconcileForce' || source === 'queryTurnRunning';
+    mocks.query.mockResolvedValue(true);
+    const hook = renderHook(() => useRemoteSessionSync('session', 'host'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(hook.result.current.contentState).toBe('ready');
+
+    const staleSubscribe = Promise.withResolvers<void>();
+    const staleReconcile = Promise.withResolvers<boolean>();
+    const staleQuery = Promise.withResolvers<boolean>();
+    if (source === 'subscribe') {
+      events.subscribe.mockReturnValueOnce(staleSubscribe.promise).mockResolvedValue(undefined);
+      await act(async () => {
+        events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    } else if (source === 'reconcile') {
+      mocks.reconcile.mockReturnValueOnce(staleReconcile.promise).mockResolvedValue(true);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(250);
+      });
+    } else if (source === 'reconcileForce') {
+      mocks.query.mockResolvedValueOnce(false);
+      mocks.reconcile.mockReturnValueOnce(staleReconcile.promise).mockResolvedValue(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    } else {
+      mocks.query.mockReturnValueOnce(staleQuery.promise).mockResolvedValue(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    }
+
+    await act(async () => {
+      events.reset.emit({ deviceId: 'host' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(hook.result.current.contentState).toBe('ready');
+
+    await act(async () => {
+      if (source === 'subscribe') staleSubscribe.reject(new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked'));
+      else if (source === 'queryTurnRunning') staleQuery.reject(new Error('[NOT_FOUND] Session does not exist'));
+      else staleReconcile.reject(new Error('[NOT_FOUND] Session does not exist'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(hook.result.current.contentState).toBe('ready');
+
+    mocks.reconcile.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(mocks.reconcile).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  },
+);
+
+it.each([
+  ['METHOD_NOT_FOUND', new Error('[METHOD_NOT_FOUND] unknown method')],
+  ['UNSUPPORTED_CAPABILITY', new Error('[UNSUPPORTED_CAPABILITY] unsupported')],
+  ['IPC_ERROR missing handler', { code: 'IPC_ERROR', message: "[NOT_FOUND] no local IPC handler for channel 'maker:session-in-turn'" }],
+  ['channel not allowed', new Error("[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'maker:session-in-turn' not allowed")],
+  ['channel not allowed remotely', new Error("[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'maker:session-in-turn' not allowed remotely")],
+])('does not halt session sync when optional maker:session-in-turn fails with %s', async (_label, err) => {
+  vi.useFakeTimers();
+  recoveryEvents();
+  mocks.running = true;
+  mocks.reconcile.mockClear();
+  mocks.query.mockClear();
+  mocks.query.mockRejectedValueOnce(err);
+  const hook = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(hook.result.current.contentState).toBe('ready');
+  mocks.reconcile.mockClear();
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(mocks.reconcile).toHaveBeenCalledTimes(1);
+  hook.unmount();
+});
+
+it.each(['reopened', 'trusted', 'manual'] as const)('recovers from halted state via %s while keeping offline manual resync gated', async (trigger) => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  mocks.reconcile.mockClear();
+  mocks.reconcile
+    .mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Untrusted transport mode'))
+    .mockResolvedValue(true);
+  const hook = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(mocks.reconcile).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.contentState).toBe('syncing');
+
+  if (trigger === 'manual') {
+    await act(async () => {
+      events.status.emit({ status: 'offline' });
+      hook.result.current.resync();
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(mocks.reconcile).toHaveBeenCalledTimes(1);
+    mocks.reconcile
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Untrusted transport mode'))
+      .mockResolvedValue(true);
+    await act(async () => {
+      events.status.emit({ status: 'online' });
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(mocks.reconcile).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.contentState).toBe('syncing');
+  }
+
+  await act(async () => {
+    if (trigger === 'reopened') events.reopened.emit({ deviceId: 'host' });
+    else if (trigger === 'trusted') events.untrusted.emit({ deviceId: 'host', untrusted: false });
+    else hook.result.current.resync();
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(hook.result.current.contentState).toBe('ready');
+  hook.unmount();
 });

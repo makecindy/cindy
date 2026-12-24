@@ -1,9 +1,11 @@
 import {
   HISTORY_VIEW_GAP_MAX_PAGES,
+  classifyHistoryPrefetchError,
+  createHistoryPrefetchNegativeCache,
+  extractRemoteHistoryError,
   historyPrefetchVersion,
   historySnapshotCovers,
   historySnapshotFromPage,
-  isHistoryViewUnavailable,
   selectHistoryPrefetchSessions,
   mergeHistoryPrefetchRequest, type HistoryPrefetchRequest,
   nextHistoryCacheReceipt,
@@ -18,6 +20,7 @@ import { fitHistorySnapshotForDisk, historyDiskAuthority, readHistoryDisk, write
 import {
   detachedRemoteHistorySnapshot,
   isRemoteHistoryViewMounted,
+  subscribeRemoteHistoryViewReadSuccess,
   updateDetachedRemoteHistoryView,
 } from './remoteHistoryViews';
 import { remoteSessionStore } from './remoteSessionStore';
@@ -25,8 +28,23 @@ import { remoteSessionStore } from './remoteSessionStore';
 type Reader = Pick<MobileMakerTransport, 'readHistoryView'>;
 
 const prefetchedAt = new Map<string, { version: string; current(): boolean }>();
+const negativeCache = createHistoryPrefetchNegativeCache();
+subscribeRemoteHistoryViewReadSuccess((deviceId, sessionId) => {
+  negativeCache.clearDeviceCapability(deviceId);
+  negativeCache.clearSession(deviceId, sessionId);
+});
 const keyFor = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
 const running = new Map<string, { again: boolean; request: HistoryPrefetchRequest; isCurrent(): boolean }>();
+
+export function clearRemoteHistoryPrefetchDeviceCapability(deviceId: string): void {
+  if (!deviceId) return;
+  negativeCache.clearDeviceCapability(deviceId);
+}
+
+export function clearRemoteHistoryPrefetchNegativeCache(deviceId?: string): void {
+  if (deviceId) negativeCache.clearDevice(deviceId);
+  else negativeCache.clear();
+}
 
 function needsPrefetch(deviceId: string, sessionId: string): boolean {
   return remoteSessionStore.getSessionDeviceId(sessionId) === deviceId
@@ -59,7 +77,7 @@ export async function prefetchRemoteHistories(
   sessionIds?: ReadonlySet<string>,
   recent = sessionIds === undefined,
 ): Promise<void> {
-  if (!deviceId || isSharedTaskPeer(deviceId) || !isCurrent()) return;
+  if (!deviceId || isSharedTaskPeer(deviceId) || !isCurrent() || negativeCache.isDeviceActive(deviceId)) return;
   const run = running.get(deviceId);
   if (run?.isCurrent()) {
     run.again = true;
@@ -73,6 +91,7 @@ export async function prefetchRemoteHistories(
       state.again = false;
       const request = state.request;
       state.request = mergeHistoryPrefetchRequest(undefined, new Set());
+      if (negativeCache.isDeviceActive(deviceId)) return;
       const candidates = selectHistoryPrefetchSessions(
         remoteSessionStore.getSessions().filter((session) => session.deviceLinkDeviceId === deviceId),
         {
@@ -80,7 +99,8 @@ export async function prefetchRemoteHistories(
           eligible: (session) => session.status === 'active' && session.pendingLocalCreation !== true
             && session.source !== 'plugin-page'
             && (CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source))
-            && needsPrefetch(deviceId, session.id),
+            && needsPrefetch(deviceId, session.id)
+            && !negativeCache.isSessionActive(deviceId, session.id),
           prefetchedAt: (sessionId) => {
             const entry = prefetchedAt.get(keyFor(deviceId, sessionId));
             return entry?.current() ? entry.version : undefined;
@@ -92,16 +112,60 @@ export async function prefetchRemoteHistories(
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
         }
         const session = candidates[index]!;
-        if (!isCurrent()) return;
-        if (!needsPrefetch(deviceId, session.id)) continue;
+        if (!isCurrent() || negativeCache.isDeviceActive(deviceId)) return;
+        if (!needsPrefetch(deviceId, session.id) || negativeCache.isSessionActive(deviceId, session.id)) continue;
         const authority = historyDiskAuthority(deviceId, session.id);
         const canRead = () => isCurrent() && authority.current() && needsPrefetch(deviceId, session.id);
         const previous = detachedRemoteHistorySnapshot(deviceId, session.id) ?? await readHistoryDisk(authority);
         if (!canRead()) continue;
         if (!historySnapshotCovers(previous, session)) {
           const readReceipt = nextHistoryCacheReceipt();
+          const negativeFence = negativeCache.begin();
+          const hostRef = deviceId.slice(0, 8);
+          const sessionRef = session.id.slice(0, 8);
+          const handleFailure = (error: unknown): 'continue' | 'return' => {
+            if (!isCurrent()) return 'return';
+            if (error instanceof PrefetchSuperseded || !canRead()) return 'continue';
+            const failure = classifyHistoryPrefetchError(error);
+            if (failure.kind === 'session-limit' || failure.kind === 'session-terminal') {
+              if (negativeCache.recordSession(deviceId, session.id, negativeFence, { isValid: authority.current })) {
+                mobileDebugLog('warn', 'recovery', 'history prefetch skipped session', {
+                  hostRef,
+                  sessionRef,
+                  code: failure.code,
+                  ...(failure.reason ? { reason: failure.reason } : {}),
+                });
+              }
+              return 'continue';
+            }
+            if (failure.kind === 'device-unsupported') {
+              if (negativeCache.recordDevice(deviceId, negativeFence, { isValid: authority.deviceCurrent })) {
+                mobileDebugLog('warn', 'recovery', 'history prefetch paused device', {
+                  hostRef,
+                  sessionRef,
+                  code: failure.code,
+                });
+              }
+              return 'return';
+            }
+            if (failure.kind === 'session-transient') {
+              mobileDebugLog('debug', 'recovery', 'history prefetch range changed', {
+                hostRef,
+                sessionRef,
+                code: failure.code,
+              });
+              return 'continue';
+            }
+            mobileDebugLog('warn', 'recovery', 'history prefetch aborted', {
+              hostRef,
+              sessionRef,
+              code: failure.code,
+            });
+            return 'return';
+          };
           let page;
           let gapFailed = false;
+          let gapError: unknown;
           try {
             page = await reader.readHistoryView(session.id);
             if (page) page = await readContinuousHistoryPage(page, previous,
@@ -111,10 +175,13 @@ export async function prefetchRemoteHistories(
                 maxPages: HISTORY_VIEW_GAP_MAX_PAGES,
                 fallbackOnError: true,
                 onDiagnostic: (info) => {
-                  if (info.gapFallbackOnError) gapFailed = true;
+                  if (info.gapFallbackOnError) {
+                    gapFailed = true;
+                    gapError = info.gapError;
+                  }
                   mobileDebugLog('info', 'recovery', 'history prefetch gap', {
-                    hostRef: deviceId.slice(0, 8),
-                    sessionRef: session.id.slice(0, 8),
+                    hostRef,
+                    sessionRef,
                     pages: info.gapPages,
                     capped: info.gapCapped,
                     fallbackOnError: info.gapFallbackOnError,
@@ -122,11 +189,16 @@ export async function prefetchRemoteHistories(
                 },
               });
           } catch (error) {
-            if (error instanceof PrefetchSuperseded) continue;
-            if (isHistoryViewUnavailable(error)) return;
-            throw error;
+            if (handleFailure(error) === 'return') return;
+            continue;
           }
-          if (gapFailed || !page || !canRead()) continue;
+          if (gapFailed) {
+            if (gapError !== undefined && handleFailure(gapError) === 'return') return;
+            continue;
+          }
+          if (!page || !canRead()) continue;
+          negativeCache.clearDeviceCapability(deviceId);
+          negativeCache.clearSession(deviceId, session.id);
           const merged = { ...historySnapshotFromPage(page, previous), readReceipt };
           const cached = fitHistorySnapshotForDisk(merged);
           if (!cached || !await writeHistoryDisk(authority, cached, { preFitted: true }) || !canRead()) continue;
@@ -145,7 +217,13 @@ export async function prefetchRemoteHistories(
         }
       }
     }
-  } catch {
+  } catch (error) {
+    if (isCurrent() && !(error instanceof PrefetchSuperseded)) {
+      mobileDebugLog('warn', 'recovery', 'history prefetch failed', {
+        hostRef: deviceId.slice(0, 8),
+        code: extractRemoteHistoryError(error).code,
+      });
+    }
   } finally {
     if (running.get(deviceId) === state) running.delete(deviceId);
   }

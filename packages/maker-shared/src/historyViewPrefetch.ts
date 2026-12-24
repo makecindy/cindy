@@ -1,8 +1,274 @@
-import { historyWorkSummaries, retainHistoryViewPrefix, type HistoryMessageSource, type HistoryViewPage } from './historyView.js';
-import type { HistoryViewSnapshot, HistoryWorkDetailState } from './historyViewController.js';
+import {
+  historyViewLimit,
+  historyWorkSummaries,
+  isHistoryViewUnavailable,
+  retainHistoryViewPrefix,
+  type HistoryMessageSource,
+  type HistoryViewLimit,
+  type HistoryViewPage,
+} from './historyView.js';
+import { historyViewErrorCode, type HistoryViewSnapshot, type HistoryWorkDetailState } from './historyViewController.js';
 import { historyViewEndMs } from './historyViewHandoff.js';
 
 export const HISTORY_PREFETCH_SESSION_LIMIT = 5;
+export const HISTORY_PREFETCH_SESSION_COOLDOWN_MS = 5 * 60_000;
+export const HISTORY_PREFETCH_DEVICE_COOLDOWN_MS = 5 * 60_000;
+const HISTORY_PREFETCH_NEGATIVE_CACHE_MAX_ENTRIES = 128;
+
+const PREFETCH_DEVICE_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
+  'CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+  'UNSUPPORTED_CAPABILITY',
+  'ACCESS_REVOKED',
+  'DEVICE_LINK_ACCESS_REVOKED',
+  'REMOTE_DISABLED',
+  'DEVICE_LINK_REMOTE_DISABLED',
+  'DEVICE_LINK_CONTROL_DISABLED',
+  'VERSION_MISMATCH',
+  'DEVICE_LINK_VERSION_MISMATCH',
+  'METHOD_NOT_FOUND',
+]);
+
+const PREFETCH_SESSION_TERMINAL_CODES: ReadonlySet<string> = new Set([
+  'NOT_FOUND',
+  'PERMISSION_DENIED',
+  'AUTHORIZATION_REQUIRED',
+  'INVALID_PARAMS',
+  'INVALID_ARGUMENT',
+]);
+
+function readRawErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  if (
+    error
+    && typeof error === 'object'
+    && 'message' in error
+    && typeof (error as { message?: unknown }).message === 'string'
+  ) {
+    return (error as { message: string }).message;
+  }
+  return String(error ?? '');
+}
+
+export function extractRemoteHistoryError(error: unknown): { code: string; message: string } {
+  const rawMessage = readRawErrorMessage(error);
+  const directCode = historyViewErrorCode(error);
+  if (directCode !== 'IPC_ERROR' && directCode !== 'UNKNOWN') {
+    return { code: directCode, message: rawMessage };
+  }
+  const stripped = rawMessage
+    .replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/, '')
+    .trimStart();
+  const unwrapped = stripped.startsWith('[IPC_ERROR]')
+    ? stripped.slice('[IPC_ERROR]'.length).trimStart()
+    : stripped;
+  const innerCode = historyViewErrorCode(unwrapped);
+  if (innerCode !== 'UNKNOWN' && innerCode !== 'IPC_ERROR') {
+    return { code: innerCode, message: unwrapped };
+  }
+  return { code: directCode, message: rawMessage };
+}
+
+export type HistoryPrefetchFailureKind =
+  | 'session-limit'
+  | 'session-terminal'
+  | 'device-unsupported'
+  | 'session-transient'
+  | 'transient';
+
+export interface HistoryPrefetchFailure {
+  kind: HistoryPrefetchFailureKind;
+  code: string;
+  reason?: HistoryViewLimit;
+}
+
+export function classifyHistoryPrefetchError(error: unknown): HistoryPrefetchFailure {
+  const { code, message } = extractRemoteHistoryError(error);
+  const reason = historyViewLimit(error) ?? historyViewLimit(message);
+  if (reason) {
+    return { kind: 'session-limit', code, reason };
+  }
+  if (code === 'NOT_FOUND' && message.includes('History range changed')) {
+    return { kind: 'session-transient', code };
+  }
+  if (
+    PREFETCH_DEVICE_UNSUPPORTED_CODES.has(code)
+    || isHistoryViewUnavailable(error)
+    || (code === 'NOT_FOUND' && /no (?:local ipc )?handler|not registered/i.test(message))
+  ) {
+    return { kind: 'device-unsupported', code };
+  }
+  if (PREFETCH_SESSION_TERMINAL_CODES.has(code)) {
+    return { kind: 'session-terminal', code };
+  }
+  return { kind: 'transient', code };
+}
+
+export interface HistoryPrefetchNegativeCacheOptions {
+  sessionTtlMs?: number;
+  deviceTtlMs?: number;
+  maxEntries?: number;
+  now?: () => number;
+}
+
+export interface HistoryPrefetchNegativeRecordOptions {
+  ttlMs?: number;
+  isValid?: () => boolean;
+  now?: number;
+}
+
+export interface HistoryPrefetchNegativeCache {
+  begin(): number;
+  isDeviceActive(deviceId: string, currentNow?: number): boolean;
+  isSessionActive(deviceId: string, sessionId: string, currentNow?: number): boolean;
+  recordDevice(deviceId: string, since: number, options?: HistoryPrefetchNegativeRecordOptions): boolean;
+  recordSession(
+    deviceId: string,
+    sessionId: string,
+    since: number,
+    options?: HistoryPrefetchNegativeRecordOptions,
+  ): boolean;
+  clearSession(deviceId: string, sessionId: string): void;
+  clearDeviceCapability(deviceId: string): void;
+  clearDevice(deviceId: string): void;
+  clear(): void;
+}
+
+export function createHistoryPrefetchNegativeCache(
+  options?: HistoryPrefetchNegativeCacheOptions,
+): HistoryPrefetchNegativeCache {
+  const defaultSessionTtlMs = options?.sessionTtlMs ?? HISTORY_PREFETCH_SESSION_COOLDOWN_MS;
+  const defaultDeviceTtlMs = options?.deviceTtlMs ?? HISTORY_PREFETCH_DEVICE_COOLDOWN_MS;
+  const maxEntries = Math.max(1, options?.maxEntries ?? HISTORY_PREFETCH_NEGATIVE_CACHE_MAX_ENTRIES);
+  const now = options?.now ?? Date.now;
+
+  const deviceEntries = new Map<string, { until: number; isValid?: () => boolean }>();
+  const sessionEntries = new Map<string, { deviceId: string; until: number; isValid?: () => boolean }>();
+  const deviceAllFence = new Map<string, number>();
+  const deviceCapabilityFence = new Map<string, number>();
+  const sessionFence = new Map<string, number>();
+  let globalFence = 0;
+  let seq = 0;
+
+  const sessionKey = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
+
+  const trimMap = <K, V>(map: Map<K, V>) => {
+    while (map.size > maxEntries) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  };
+
+  const setFence = (map: Map<string, number>, key: string, value: number) => {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > maxEntries) {
+      const oldest = map.entries().next().value;
+      if (!oldest) break;
+      map.delete(oldest[0]);
+      if (oldest[1] > globalFence) globalFence = oldest[1];
+    }
+  };
+
+  const effectiveDeviceFence = (deviceId: string): number => Math.max(
+    globalFence,
+    deviceAllFence.get(deviceId) ?? 0,
+    deviceCapabilityFence.get(deviceId) ?? 0,
+  );
+
+  const effectiveSessionFence = (deviceId: string, sessionId: string): number => Math.max(
+    globalFence,
+    deviceAllFence.get(deviceId) ?? 0,
+    sessionFence.get(sessionKey(deviceId, sessionId)) ?? 0,
+  );
+
+  const isDeviceActive = (deviceId: string, currentNow = now()): boolean => {
+    const entry = deviceEntries.get(deviceId);
+    if (!entry) return false;
+    if (currentNow >= entry.until || (entry.isValid && !entry.isValid())) {
+      deviceEntries.delete(deviceId);
+      return false;
+    }
+    deviceEntries.delete(deviceId);
+    deviceEntries.set(deviceId, entry);
+    return true;
+  };
+
+  const isSessionActive = (deviceId: string, sessionId: string, currentNow = now()): boolean => {
+    const key = sessionKey(deviceId, sessionId);
+    const entry = sessionEntries.get(key);
+    if (!entry) return false;
+    if (currentNow >= entry.until || (entry.isValid && !entry.isValid())) {
+      sessionEntries.delete(key);
+      return false;
+    }
+    sessionEntries.delete(key);
+    sessionEntries.set(key, entry);
+    return true;
+  };
+
+  return {
+    begin(): number {
+      return seq;
+    },
+    isDeviceActive,
+    isSessionActive,
+    recordDevice(deviceId, since, recordOptions): boolean {
+      if (since < effectiveDeviceFence(deviceId)) return false;
+      if (recordOptions?.isValid && !recordOptions.isValid()) return false;
+      const currentNow = recordOptions?.now ?? now();
+      const wasActive = isDeviceActive(deviceId, currentNow);
+      deviceEntries.delete(deviceId);
+      deviceEntries.set(deviceId, {
+        until: currentNow + (recordOptions?.ttlMs ?? defaultDeviceTtlMs),
+        isValid: recordOptions?.isValid,
+      });
+      trimMap(deviceEntries);
+      return !wasActive;
+    },
+    recordSession(deviceId, sessionId, since, recordOptions): boolean {
+      if (since < effectiveSessionFence(deviceId, sessionId)) return false;
+      if (recordOptions?.isValid && !recordOptions.isValid()) return false;
+      const currentNow = recordOptions?.now ?? now();
+      const wasActive = isSessionActive(deviceId, sessionId, currentNow);
+      const key = sessionKey(deviceId, sessionId);
+      sessionEntries.delete(key);
+      sessionEntries.set(key, {
+        deviceId,
+        until: currentNow + (recordOptions?.ttlMs ?? defaultSessionTtlMs),
+        isValid: recordOptions?.isValid,
+      });
+      trimMap(sessionEntries);
+      return !wasActive;
+    },
+    clearSession(deviceId, sessionId): void {
+      const key = sessionKey(deviceId, sessionId);
+      sessionEntries.delete(key);
+      setFence(sessionFence, key, ++seq);
+    },
+    clearDeviceCapability(deviceId): void {
+      deviceEntries.delete(deviceId);
+      setFence(deviceCapabilityFence, deviceId, ++seq);
+    },
+    clearDevice(deviceId): void {
+      deviceEntries.delete(deviceId);
+      for (const [key, entry] of sessionEntries) {
+        if (entry.deviceId === deviceId) sessionEntries.delete(key);
+      }
+      setFence(deviceAllFence, deviceId, ++seq);
+    },
+    clear(): void {
+      deviceEntries.clear();
+      sessionEntries.clear();
+      deviceAllFence.clear();
+      deviceCapabilityFence.clear();
+      sessionFence.clear();
+      globalFence = ++seq;
+    },
+  };
+}
 
 export interface HistoryPrefetchRequest { recent: boolean; targets: Set<string> }
 
