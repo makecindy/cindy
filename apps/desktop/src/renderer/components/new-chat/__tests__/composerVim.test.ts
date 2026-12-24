@@ -73,6 +73,7 @@ function createTestEditor(
   content: string | Record<string, unknown>,
   enabled = true,
   extraExtensions: (typeof TestMentionAtom)[] = [],
+  shouldConsumeKey?: (key: string) => boolean,
 ): Editor {
   return new Editor({
     extensions: [
@@ -83,7 +84,7 @@ function createTestEditor(
       History,
       TestMentionAtom,
       ...extraExtensions,
-      ComposerVimExtension.configure({ enabled }),
+      ComposerVimExtension.configure({ enabled, shouldConsumeKey }),
     ],
     content,
   });
@@ -760,6 +761,27 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
 
     enterVisual({});
     enterVisual({ altKey: true });
+  });
+
+  it('consumes Visual Tab when dismissing a prompt preview before list indentation', () => {
+    const dismiss = vi.fn((key: string) => key === 'Tab');
+    const editor = track(
+      createTestEditor('<ul><li>one</li><li>two</li></ul>', true, LIST_EXTENSIONS, dismiss),
+    );
+    setCursor(editor, editor.state.doc.content.size - 4);
+    pressKey(editor, 'Escape');
+    pressKey(editor, 'v');
+    const range = getComposerVimVisualRange(editor.state);
+    expect(range).not.toBeNull();
+    const onKeyDown = vi.fn();
+    editor.view.dom.addEventListener('keydown', onKeyDown);
+    const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    editor.view.dom.dispatchEvent(event);
+
+    expect(dismiss).toHaveBeenCalledWith('Tab');
+    expect(event.defaultPrevented).toBe(true);
+    expect(onKeyDown).not.toHaveBeenCalled();
+    expect(getComposerVimVisualRange(editor.state)).toEqual(range);
   });
 
   it('applies the Visual range before the list Tab handler', () => {

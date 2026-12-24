@@ -1883,7 +1883,11 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
             if (event.metaKey || event.ctrlKey || event.altKey) return;
             const current = composerVimPluginKey.getState(editorView.state);
             if (!current?.enabled || current.mode !== 'visual') return;
-            if (shouldConsumeKey?.(event.key)) return;
+            if (shouldConsumeKey?.(event.key)) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              return;
+            }
             const range = getComposerVimVisualRange(editorView.state);
             if (range) applyVisualRangeAsSelection(editorView, range);
           };
