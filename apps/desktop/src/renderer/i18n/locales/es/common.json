@@ -18394,6 +18394,8 @@
         "railFavorites": "Favoritos",
         "railRecent": "Reciente",
         "railAll": "Todo",
+        "showRecommendedTab": "Mostrar la pestaña Recomendado",
+        "hideRecommendedTab": "Ocultar la pestaña Recomendado",
         "brandTabs": "Filtrar por fabricante",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Cargando modelos de esa computadora…",

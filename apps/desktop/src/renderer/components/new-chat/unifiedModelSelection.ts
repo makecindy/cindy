@@ -225,7 +225,8 @@ export type UnifiedRailItem =
   | { kind: 'provider'; providerId: string }
   | { kind: 'remote-provider'; deviceId: string; providerId: string };
 
-export type UnifiedRailFilter = UnifiedRailItem;
+export type UnifiedRailFilter = UnifiedRailItem
+  | { kind: 'recommended'; agent: AgentKind; providerId: string | null; modelId: string };
 
 export interface PluginEngineRailTab {
   providerId: string;
@@ -287,7 +288,7 @@ export function railProviderFilterId(item: UnifiedRailItem): string | null {
   return item.kind === 'provider' || item.kind === 'remote-provider' ? item.providerId : null;
 }
 
-export function railItemKey(item: UnifiedRailItem): string {
+export function railItemKey(item: UnifiedRailFilter): string {
   if (item.kind === 'provider') return `provider:${item.providerId}`;
   if (item.kind === 'remote-provider') return `remote:${item.deviceId}:${item.providerId}`;
   if (item.kind === 'engine') return `engine:${item.agent}`;
@@ -382,7 +383,7 @@ export function unavailableFavoriteEntry(item: ModelFavoriteItem): UnifiedModelE
 
 export interface UnifiedListSection {
   key: string;
-  kind: 'favorites' | 'recent' | 'group';
+  kind: 'favorites' | 'recent' | 'recommended' | 'group';
   group?: { type: 'provider'; providerId: string };
   hidden?: true;
   rows: UnifiedListRow[];
@@ -499,6 +500,28 @@ export function buildUnifiedListSections(args: {
   const q = args.query.trim().toLowerCase();
   const rail: UnifiedRailFilter = q ? { kind: 'all' } : args.rail;
   const matches = args.matchesQuery ?? matchesQuery;
+
+  if (rail.kind === 'recommended') {
+    const visible = entries.filter((entry) => !args.listHiddenProviderIds?.has(entry.providerId));
+    const current = visible.find((entry) =>
+      entryMatchesModelId(entry, rail.modelId) &&
+      (rail.providerId === null || entry.providerId === rail.providerId));
+    const engine = engineOfAgentKind(rail.agent);
+    const recommended = clusterByProvider(visible, args.providerOrder)
+      .flatMap((cluster) => cluster.items)
+      .filter((entry) => entry !== current && entry.availability !== 'requires_payment' &&
+        (effectiveEngineOf?.(entry) ?? resolveUnifiedRowConfig({ entry }).engine) === engine);
+    if (current) recommended.unshift(current);
+    if (!recommended.length) return [];
+    return [{
+      key: 'recommended',
+      kind: 'recommended',
+      rows: recommended.map((entry) => ({
+        anchor: { kind: 'model', providerId: entry.providerId, modelId: entry.modelId },
+        entry,
+      })),
+    }];
+  }
 
   const resolvePool = args.resolveEntries ?? entries;
   const resolveStoredEntry = (providerId: string, modelId: string) => {

@@ -4,6 +4,7 @@ description: "Send a first message using Cindy AI, a subscription, an API key or
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
@@ -34,7 +35,7 @@ sources:
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
 verified: 2026-12-20
-verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
+verifiedRevision: 16e5dd6fbf3ad818b7b02262f7785340bef73df1
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -45,6 +46,12 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+## Switch models in an existing task
+
+Open the model picker beside the message box and select **All** on the left. The default list groups models by provider. Recommended models stay under their providers.
+
+Select the sparkles icon at the top to open **Recommended** and see the current model and others that use the same engine. Select the eye icon on the right to hide the **Recommended** tab. Select it again to bring the tab back. Cindy remembers your preference on this computer.
 
 ## Why don’t I see a year in review card?
 

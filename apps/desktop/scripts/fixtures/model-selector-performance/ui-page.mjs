@@ -7,6 +7,11 @@ export default {
   real: 'Production ModelSelector, UnifiedModelPanel/Row, MorphPopover, fonts and themes',
   notCovered: 'Real accounts, network discovery, whole-app load, macOS native input and GPU presentation',
   cases: {
+    recommendations: {
+      about: 'An existing task keeps every provider intact in All and can hide the Recommended tab',
+      viewport: { width: 560, height: 560 },
+      data: { count: 4, recommendations: true },
+    },
     'groups-unused': { about: 'No configured modes: no model-groups rail entry', data: { count: 20, groups: false } },
     'groups-configured': { about: 'Configured mode: model-groups rail remains usable', data: { count: 20, groups: true } },
     'groups-other-computer': { about: "Another computer's modes in its own cell, chosen mode in the trigger", data: { count: 20, groups: true, device: 'short', selected: true } },
@@ -28,6 +33,34 @@ export default {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => document.fonts.ready);
     const trigger = page.locator('[data-perf-trigger] button').first();
+    if (ui.data.recommendations) {
+      await trigger.click();
+      await page.locator('[data-rail-item="all"]').click();
+      const list = page.getByRole('listbox');
+      const recommended = page.locator('[data-picker-sub-tab=":recommended"]');
+      await list.locator('[data-unified-anchor="model::openai::openai-model-0"]').waitFor();
+      await page.mouse.move(0, 0);
+      await ui.capture('all');
+      if (ui.role === 'before') return;
+      const toggle = page.getByRole('switch', { name: await ui.t('newChat.modelSelector.unified.showRecommendedTab') });
+      const providers = () => list.locator('[data-group-provider]').evaluateAll(nodes => nodes.map(node => node.dataset.groupProvider));
+      assert.deepEqual(await providers(), ['anthropic', 'openai']);
+      assert.equal(await list.getByRole('option').count(), 4);
+      await recommended.click();
+      await page.mouse.move(0, 0);
+      assert.equal(await list.getByRole('option').count(), 2);
+      assert.equal(await list.getByRole('option').first().getAttribute('data-model-selected'), 'true');
+      await ui.capture('recommended');
+      await toggle.click();
+      await page.mouse.move(0, 0);
+      assert.equal(await recommended.count(), 0);
+      assert.deepEqual(await providers(), ['anthropic', 'openai']);
+      assert.equal(await list.getByRole('option').count(), 4);
+      await ui.capture('hidden');
+      await toggle.click();
+      await recommended.waitFor();
+      return;
+    }
     if (ui.case === 'opening-click') {
       const point = await trigger.evaluate(button => new Promise((resolve, reject) => {
         const controller = new AbortController();

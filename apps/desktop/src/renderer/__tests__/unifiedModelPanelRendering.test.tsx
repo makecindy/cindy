@@ -49,6 +49,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.unified.recentGroup': '最近',
         'newChat.modelSelector.unified.recentEmpty': '还没有最近使用的模型',
         'newChat.modelSelector.unified.recommended': '推荐',
+        'newChat.modelSelector.unified.showRecommendedTab': '显示「推荐」标签页',
         'newChat.modelSelector.unified.addFavorite': '存为收藏',
         'newChat.modelSelector.unified.customize': '自定义',
         'newChat.modelSelector.unified.removeFavorite': '取消收藏',
@@ -1453,6 +1454,8 @@ describe('统一面板 · 会话内形态', () => {
     renderPanel({ vendorKey: 'codex', currentProviderId: 'xd', modelId: 'gpt-5.5' });
     const list = screen.getByRole('listbox');
     expect(within(list).queryByRole('group', { name: '推荐' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '推荐' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: '显示「推荐」标签页' })).toBeNull();
     expect(list.querySelector('[data-group-provider="xd"]')).not.toBeNull();
   });
 
@@ -1471,7 +1474,7 @@ describe('统一面板 · 会话内形态', () => {
     expect(other?.className).not.toContain('bg-sidebar-item-hover');
   });
 
-  it('会话全部视图只显示收藏和厂商分组，当前模型留在厂商组且保持选中', async () => {
+  it('全部保留收藏和完整供应商分组，独立推荐页优先显示当前模型', async () => {
     const uid = addModelFavorite({ providerId: 'xd', modelId: 'gpt-5.5', agent: 'codex' });
     renderPanel({ actualRoute: true, sessionEngineFilter, currentProviderId: 'xd', modelId: 'gpt-5.5', selectedFavoriteUid: uid });
     await act(async () => {});
@@ -1479,12 +1482,21 @@ describe('统一面板 · 会话内形态', () => {
     const groups = within(list).getAllByRole('group');
     expect(groups[0].getAttribute('aria-label')).toBe('收藏');
     expect(within(list).queryByRole('group', { name: '推荐' })).toBeNull();
+    expect(within(within(list).getByRole('group', { name: 'Cindy AI' })).getByText('GPT-5.5')).toBeTruthy();
+    expect(within(within(list).getByRole('group', { name: 'OpenAI' })).getByText('GPT-5.6')).toBeTruthy();
     expect(groups.slice(1).every(group => group.querySelector('[data-group-provider]'))).toBe(true);
     expect(groups[0].querySelector('[data-model-selected]')).toBeNull();
     expect(list.querySelectorAll('[data-model-selected="true"]')).toHaveLength(1);
     const providerGroup = list.querySelector('[data-group-provider="xd"]')?.closest('[role="group"]') as HTMLElement;
     expect(providerGroup).not.toBeNull();
     expect(providerGroup.querySelector('[data-model-selected="true"]')?.textContent).toContain('GPT-5.5');
+    fireEvent.click(screen.getByRole('button', { name: '推荐' }));
+    expect(within(list).getAllByRole('group')).toHaveLength(1);
+    const recommended = within(list).getByRole('group', { name: '推荐' });
+    expect(within(recommended).getAllByRole('option')[0].textContent).toContain('GPT-5.5');
+    expect(within(recommended).getByText('GPT-5.6')).toBeTruthy();
+    expect(within(recommended).queryByText('Opus 5')).toBeNull();
+    expect(list.querySelectorAll('[data-model-selected="true"]')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Cindy AI' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Anthropic' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'GPT' } });
@@ -1493,6 +1505,25 @@ describe('统一面板 · 会话内形态', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '' } });
     expect(screen.getByRole('button', { name: 'Anthropic' }).getAttribute('aria-pressed')).toBe('true');
     expect(within(list).queryByText('GPT-5.5')).toBeNull();
+  });
+
+  it('在推荐页关闭入口后退回全部，重新打开选择器仍可恢复推荐', () => {
+    const props = { actualRoute: true, sessionEngineFilter, currentProviderId: 'xd', modelId: 'gpt-5.5' };
+    const toggle = () => screen.getByRole('switch', { name: '显示「推荐」标签页' });
+    const tab = () => screen.queryByRole('button', { name: '推荐' });
+    const panel = renderPanel(props);
+    fireEvent.click(tab()!);
+    fireEvent.click(toggle());
+    expect(tab()).toBeNull();
+    expect(rowFor('GPT-5.5').getAttribute('data-model-selected')).toBe('true');
+    expect(rowFor('Opus 5')).toBeTruthy();
+    panel.unmount();
+    renderPanel(props);
+    expect(tab()).toBeNull();
+    expect(toggle().getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle());
+    expect(tab()?.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
   });
 
   it('默认展示全部模型，可直接选择其它引擎的模型', async () => {

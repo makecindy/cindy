@@ -18224,6 +18224,8 @@
         "railFavorites": "Favorites",
         "railRecent": "Recent",
         "railAll": "All",
+        "showRecommendedTab": "Show the Recommended tab",
+        "hideRecommendedTab": "Hide the Recommended tab",
         "brandTabs": "Filter by maker",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Loading models from that computer…",
