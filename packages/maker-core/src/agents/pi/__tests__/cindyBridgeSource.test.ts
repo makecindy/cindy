@@ -179,6 +179,36 @@ describe('skill prompt description budget', () => {
     expect(event.systemPrompt).toContain('<location>/skills/demo/SKILL.md</location>');
     expect(Array.from(event.systemPrompt.match(/<description>(.*?)<\/description>/u)![1]).length).toBeLessThanOrEqual(160);
   });
+
+  it.each([
+    ['posix', path.posix, '/home/me/pi-agent-home/run-tmp'],
+    ['win32', path.win32, 'C:\\Users\\me\\pi-agent-home\\run-tmp'],
+  ] as const)('shows the per-task link instead of the per-launch runtime directory (%s)', (_name, pathApi, runTmp) => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const start = source.indexOf('const taskSystemPromptFile =');
+    const compiled = ts.transpileModule(source.slice(start, source.indexOf('if (localHostToolsOnly)', start)), {
+      compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const promptFor = (configHome: string, alias?: string) => {
+      const handlers: Array<(event: any) => any> = [];
+      runInNewContext(compiled, {
+        path: pathApi,
+        process: { env: { PI_CODING_AGENT_DIR: configHome, CINDY_PI_CONFIG_HOME_ALIAS: alias } },
+        pi: { on: (_event: string, handler: (event: any) => any) => handlers.push(handler) },
+      });
+      const initial = `<project_instructions path="${pathApi.join(configHome, 'AGENTS.md')}">`
+        + `<location>${pathApi.join(configHome, 'cindy-managed-skills', '0', 'SKILL.md')}</location>`;
+      return handlers.reduce((systemPrompt, handler) => handler({ systemPrompt })?.systemPrompt ?? systemPrompt, initial);
+    };
+    const alias = pathApi.join(runTmp, 'task-fixture');
+    const [one, two] = ['1'.repeat(32), '2'.repeat(32)].map((id) => pathApi.join(runTmp, id));
+    expect(promptFor(one!, alias)).toBe(promptFor(two!, alias));
+    expect(promptFor(one!, alias)).toContain(pathApi.join(alias, 'cindy-managed-skills', '0', 'SKILL.md'));
+    expect(promptFor(one!, alias)).not.toContain('1'.repeat(32));
+    expect(promptFor(one!)).toContain(one);
+    const inheritedByChild = pathApi.join(runTmp, 'child', '3'.repeat(32));
+    expect(promptFor(inheritedByChild, alias)).toContain(inheritedByChild);
+  });
 });
 
 it('strips Fast control paths from shell environments without mutating the runner environment', () => {
@@ -189,7 +219,7 @@ it('strips Fast control paths from shell environments without mutating the runne
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const input = { PATH: '/fixture/bin', CINDY_PI_MODEL_REQUEST_PREFS_FILE: '/fixture/prefs.json',
-    CINDY_PI_TASK_SYSTEM_PROMPT_FILE: '/fixture/task-system-prompt.md' };
+    CINDY_PI_TASK_SYSTEM_PROMPT_FILE: '/fixture/task-system-prompt.md', CINDY_PI_CONFIG_HOME_ALIAS: '/fixture/task-link' };
   const sandbox = {
     process: { env: {} }, input, result: undefined,
     PI_PACKAGE_MANAGEMENT_ENV: 'CINDY_PI_PACKAGE_MANAGEMENT',
@@ -2171,6 +2201,8 @@ describe('cindy-bridge extension source', () => {
     const handlerEnd = source.indexOf('  });', handlerStart) + '  });'.length;
     const agentHome = mkdtempSync(path.join(tmpdir(), 'cindy-pi-agent-home-'));
     const project = mkdtempSync(path.join(tmpdir(), 'cindy-pi-project-'));
+    const agentHomeLink = `${agentHome}-link`;
+    symlinkSync(agentHome, agentHomeLink, process.platform === 'win32' ? 'junction' : 'dir');
     try {
       const handlers = new Map<string, (event: any, ctx: any) => any>();
       const permission = { mode: 'bypassPermissions' };
@@ -2181,7 +2213,7 @@ describe('cindy-bridge extension source', () => {
         { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
       ).outputText;
       runInNewContext(compiled, {
-        process: { env: { PI_CODING_AGENT_DIR: agentHome }, cwd: () => project },
+        process: { env: { PI_CODING_AGENT_DIR: agentHome, CINDY_PI_CONFIG_HOME_ALIAS: agentHomeLink }, cwd: () => project },
         path, realpathSync, lstatSync,
         guestToolGate: null,
         toolsDisabledForTurn: () => false,
@@ -2244,6 +2276,17 @@ describe('cindy-bridge extension source', () => {
         .toBeUndefined();
       expect(allowedControlPlane.seen).toHaveLength(1);
 
+      const skillSource = path.join(project, 'managed-skill');
+      mkdirSync(skillSource);
+      writeFileSync(path.join(skillSource, 'SKILL.md'), 'original');
+      symlinkSync(skillSource, path.join(agentHome, 'skill'), process.platform === 'win32' ? 'junction' : 'dir');
+      for (const root of [agentHome, agentHomeLink]) {
+        const viaRuntime = decide('user-deny');
+        expect(await toolCall({ toolName: 'write', input: { path: path.join(root, 'skill', 'SKILL.md') }, toolCallId: 'skill' }, viaRuntime.ctx))
+          .toMatchObject({ block: true });
+        expect(viaRuntime.seen[0]).toMatchObject({ controlPlaneWrite: true });
+      }
+
       permission.mode = 'ask';
       const askOrdinary = decide('user-deny:Do not publish.');
       const ordinaryDenial = await toolCall({ toolName: 'write', input: { path: ordinary }, toolCallId: 'ask-ordinary' }, askOrdinary.ctx);
@@ -2255,6 +2298,7 @@ describe('cindy-bridge extension source', () => {
       expect(askControlPlane.seen[0]).toMatchObject({ controlPlaneWrite: true });
       expect(controlPlaneDenial.reason).toBe(ordinaryDenial.reason + ' This path is inside the protected per-session runtime directory, which holds read-only copies of your instructions and skills; the originals in the project or working directory stay editable. Write working files in the task working directory or a system temporary directory instead.');
     } finally {
+      rmSync(agentHomeLink, { force: true });
       rmSync(agentHome, { recursive: true, force: true });
       rmSync(project, { recursive: true, force: true });
     }

@@ -1560,6 +1560,59 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it('sends a byte-identical system prompt and tools when a task restarts, until its skills change', { timeout: 60_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-stable-prompt-'));
+    const workingDir = path.join(root, 'project');
+    const globalHome = path.join(root, 'global');
+    const skills = ['alpha', 'beta'].map((name) => ({ name, file: path.join(root, 'managed', name, 'SKILL.md') }));
+    for (const dir of [workingDir, globalHome, ...skills.map(({ file }) => path.dirname(file))]) mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(globalHome, 'AGENTS.md'), 'GLOBAL_RULES_24533');
+    for (const { name, file } of skills) writeFileSync(file, `---\nname: ${name}\ndescription: ${name} fixture\n---\nBODY_${name}`);
+    const deps = buildDeps();
+    const disabled: string[] = [];
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiGlobalContextHome = () => globalHome;
+    deps.getDisabledSkillPaths = () => disabled;
+    deps.getManagedSkills = async () => skills.map(({ name, file }) => ({
+      kind: 'agent-skill' as const, name, source: 'skill' as const, path: file, claudeCommandName: `cindy:${name}` }));
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root } });
+    const systemText = (body: any): string => typeof body.system === 'string'
+      ? body.system : body.system.map((block: { text: string }) => block.text).join('\n');
+    let resumeSessionId: string | undefined;
+    const launch = async (read?: string) => {
+      const handle = await new PiAgent(deps).startSession({ sessionId: 'stable-prompt', workingDir,
+        model: 'pi-test-model', permissionMode: 'bypassPermissions', resumeSessionId });
+      try {
+        const offset = seenRequests.length;
+        if (read) scriptedResponses.push(anthropicToolUseBody('read', { path: read }), anthropicStreamBody('read complete'));
+        const done = (async () => { for await (const event of handle.events()) if (event.type === 'done') return; })();
+        await handle.send({ type: 'user', content: 'continue' });
+        await done;
+        resumeSessionId = handle.id;
+        return seenRequests.slice(offset).map((request) => JSON.parse(request.body));
+      } finally { await handle.close(); }
+    };
+    try {
+      const [first] = await launch();
+      const locations = [...systemText(first).matchAll(/<location>(.*?)<\/location>/g)].map((match) => match[1]!);
+      expect(locations).toHaveLength(2);
+      const [second, afterRead] = await launch(locations[1]);
+      expect(systemText(first)).toContain('GLOBAL_RULES_24533');
+      expect(second.system).toEqual(first.system);
+      expect(second.tools).toEqual(first.tools);
+      expect(JSON.stringify(afterRead.messages)).toContain('BODY_beta');
+
+      disabled.push(path.dirname(skills[1]!.file));
+      const [third, afterRevokedRead] = await launch(locations[1]);
+      expect(systemText(third)).toContain('<name>alpha</name>');
+      expect(systemText(third)).not.toContain('<name>beta</name>');
+      expect(JSON.stringify(afterRevokedRead.messages.slice(-1))).not.toContain('BODY_beta');
+    } finally {
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('restores static fragments after selecting, deselecting and reselecting on resumed history', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-static-prompt-reselect-'));
     const runtimeHome = path.join(workingDir, 'runtime');
@@ -1573,7 +1626,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         handle = await agent.startSession({ sessionId: 'static-prompt-reselect', workingDir,
           model: 'pi-test-model', permissionMode: 'bypassPermissions', userPrompt: 'Original task instructions',
           resumeSessionId, ...(selected ? { [TASK_SYSTEM_PROMPT]: fragment } : {}) });
-        const configHomes = readdirSync(path.join(runtimeHome, 'run-tmp'));
+        const configHomes = readdirSync(path.join(runtimeHome, 'run-tmp'), { withFileTypes: true })
+          .filter((entry) => entry.isDirectory()).map((entry) => entry.name);
         expect(configHomes).toHaveLength(1);
         const configHome = path.join(runtimeHome, 'run-tmp', configHomes[0]);
         const promptFile = path.join(configHome, 'task-system-prompt.md');

@@ -7,6 +7,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -4078,6 +4079,109 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     } finally {
       await handle.close();
     }
+  });
+
+  describe('per-task link to the per-launch runtime directory', () => {
+    const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
+    const linkNames = () => readdirSync(path.join(agentHome, 'run-tmp')).filter((name) => name.startsWith('task-'));
+    const launch = async (sessionId: string | undefined, overrides: Partial<AgentDeps> = {}) => {
+      const index = knobs.spawnedEnvs.length;
+      const handle = await new PiAgent(buildDeps(overrides)).startSession({ sessionId, workingDir: cwd, model: 'm' });
+      const env = knobs.spawnedEnvs[index]!;
+      return { handle, home: env.PI_CODING_AGENT_DIR!, link: env.CINDY_PI_CONFIG_HOME_ALIAS! };
+    };
+    const managedSkill = (name: string) => {
+      const file = path.join(agentHome, 'managed', name, 'SKILL.md');
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, `---\nname: ${name}\ndescription: fixture\n---\nBody`);
+      return { kind: 'agent-skill' as const, name, source: 'skill' as const, path: file, claudeCommandName: `cindy:${name}` };
+    };
+
+    it('follows a new launch while the old process is alive and survives the old one closing', async () => {
+      const skill = managedSkill('learn');
+      const disabled: string[] = [];
+      const deps = { getManagedSkills: async () => [skill], getDisabledSkillPaths: () => disabled };
+      const linkedSkill = (link: string) => path.join(link, 'cindy-managed-skills', '0'.repeat(12), 'SKILL.md');
+      const old = await launch('restarted', deps);
+      expect(realpathSync(old.link)).toBe(realpathSync(old.home));
+      expect(existsSync(linkedSkill(old.link))).toBe(true);
+
+      disabled.push(path.dirname(skill.path));
+      const next = await launch('restarted', deps);
+      expect(next.home).not.toBe(old.home);
+      expect(next.link).toBe(old.link);
+      expect(realpathSync(next.link)).toBe(realpathSync(next.home));
+      expect(existsSync(linkedSkill(next.link))).toBe(false);
+      expect(existsSync(path.join(old.home, 'models.json'))).toBe(true);
+
+      await old.handle.close();
+      await waitFor(() => !existsSync(old.home));
+      expect(realpathSync(next.link)).toBe(realpathSync(next.home));
+      expect(existsSync(path.join(next.home, 'models.json'))).toBe(true);
+      await next.handle.close();
+      await waitFor(() => !existsSync(next.home));
+      expect(linkNames()).toEqual([]);
+      expect(existsSync(skill.path)).toBe(true);
+    });
+
+    it('gives concurrent tasks separate links and anonymous tasks none', async () => {
+      const [one, two, anonymous] = [await launch('one'), await launch('two'), await launch(undefined)];
+      try {
+        expect(one.link).not.toBe(two.link);
+        expect(realpathSync(one.link)).toBe(realpathSync(one.home));
+        expect(realpathSync(two.link)).toBe(realpathSync(two.home));
+        expect(anonymous.link).toBe('');
+        expect(linkNames()).toHaveLength(2);
+        if (process.platform !== 'win32') expect(statSync(one.link).mode & 0o777).toBe(0o700);
+      } finally {
+        await Promise.all([one, two, anonymous].map(({ handle }) => handle.close()));
+      }
+    });
+
+    it('leaves remote launches on their existing stable directory', async () => {
+      let env: Record<string, string | undefined> | undefined;
+      await expect(new PiAgent(buildDeps({
+        runtimeConfig: { endpoint: 'http://127.0.0.1:9', remoteEndpoint: 'https://gateway.example.test' },
+        resolveRemotePiBinaryPath: async () => '/remote/pi',
+        getRemotePiFileOps: () => ({
+          mkdirp: async () => {}, writeFile: async () => {}, rm: async () => {}, listDir: async () => [],
+          stat: async () => ({ isFile: true }), readFile: async () => { throw new Error('missing'); },
+          sha256File: async () => { throw new Error('missing'); },
+        }),
+        getRemotePiTransport: async (_host, request) => { env = request.env; throw new Error('captured'); },
+      })).startSession({ sessionId: 'remote', workingDir: '/work', model: 'm', remoteHostId: 'remote-1' })).rejects.toThrow('captured');
+      expect(env!.PI_CODING_AGENT_DIR).toMatch(/\/run-tmp\/[0-9a-f]{12}-/);
+      expect(env).not.toHaveProperty('CINDY_PI_CONFIG_HOME_ALIAS');
+      expect(existsSync(path.join(agentHome, 'run-tmp'))).toBe(false);
+    });
+
+    it('sweeps links left by a crash and keeps links whose directory still exists', async () => {
+      const runTmp = path.join(agentHome, 'run-tmp');
+      const liveHome = path.join(runTmp, 'd'.repeat(32));
+      mkdirSync(liveHome, { recursive: true });
+      symlinkSync(path.join(runTmp, 'e'.repeat(32)), path.join(runTmp, 'task-crashed'), LINK_TYPE);
+      symlinkSync(liveHome, path.join(runTmp, 'task-live'), LINK_TYPE);
+      const { handle } = await launch('sweeper');
+      try {
+        await waitForRunTmpSweeps(agentHome);
+        expect(linkNames()).not.toContain('task-crashed');
+        expect(linkNames()).toContain('task-live');
+        expect(existsSync(liveHome)).toBe(true);
+      } finally { await handle.close(); }
+    });
+
+    it('starts with the per-launch path when the link cannot be created, without touching what is there', async () => {
+      const probe = await launch('blocked');
+      await probe.handle.close();
+      await waitFor(() => !existsSync(probe.home));
+      mkdirSync(probe.link);
+      writeFileSync(path.join(probe.link, 'keep.txt'), 'keep');
+      const { handle, link } = await launch('blocked');
+      try {
+        expect(link).toBe('');
+      } finally { await handle.close(); }
+      expect(readFileSync(path.join(probe.link, 'keep.txt'), 'utf8')).toBe('keep');
+    });
   });
 
   it.each([-60_000, 60_000])('preserves live foreign owners after a wall-clock correction of %i ms', async (clockStep) => {

@@ -16,7 +16,7 @@ import { completedPiResponsesMessage, type PiResponsesCompletion } from './respo
 import { piCacheRouteKey, type PiCacheCompatibility } from './cache-compatibility.js';
 import os from 'node:os';
 import path from 'node:path';
-import { constants as fsConstants, promises as fs } from 'node:fs';
+import { constants as fsConstants, existsSync, promises as fs, readlinkSync, symlinkSync, unlinkSync } from 'node:fs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { piSupportedEfforts } from '@cindy/model-providers/pi-thinking-levels';
 import { readPiGlobalContext } from './global-context.js';
@@ -359,6 +359,7 @@ const PI_PACKAGE_MANAGEMENT_ENV = 'CINDY_PI_PACKAGE_MANAGEMENT';
 const PI_PACKAGE_MANAGEMENT_TITLE = 'cindy:pi-package';
 const PI_SUBAGENT_RUN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PI_BASH_PACKAGE_HOME_ENV = 'CINDY_PI_BASH_PACKAGE_HOME';
+const PI_CONFIG_HOME_ALIAS_ENV = 'CINDY_PI_CONFIG_HOME_ALIAS';
 const PI_MODELS_JSON_HASH_ENV = 'CINDY_PI_MODELS_JSON_HASH';
 const PI_PERMISSION_HASH_ENV = 'CINDY_PI_PERMISSION_HASH';
 const PI_EXTENSION_BUNDLE_HASH_ENV = 'CINDY_PI_EXTENSION_BUNDLE_HASH';
@@ -549,6 +550,7 @@ const LOCAL_CONFIG_HOME_REMOVE_RETRY_DELAYS_MS = [0, 25, 100] as const;
 const LOCAL_CONFIG_HOME_SWEEP_ENTRY_BUDGET = 8;
 const LOCAL_CONFIG_HOME_SWEEP_TIME_BUDGET_MS = 250;
 const LOCAL_CONFIG_HOME_RUNTIME_ID_RE = /^[a-f0-9]{32}$/;
+const LOCAL_CONFIG_HOME_ALIAS_PREFIX = 'task-';
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const activeLocalConfigHomes = new Set<string>();
 const activeLocalConfigHomeSweeps = new Set<string>();
@@ -632,6 +634,27 @@ async function registerLocalConfigHome(
 
 function unregisterLocalConfigHome(configHome: string): void {
   activeLocalConfigHomes.delete(localConfigHomeKey(configHome));
+}
+
+function linkLocalConfigHomeAlias(configHome: string, sessionId: string): string {
+  const target = path.resolve(configHome);
+  const alias = path.join(path.dirname(target),
+    `${LOCAL_CONFIG_HOME_ALIAS_PREFIX}${createHash('sha256').update(sessionId).digest('hex').slice(0, 32)}`);
+  try {
+    unlinkSync(alias);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  return alias;
+}
+
+function unlinkLocalConfigHomeAlias(alias: string, shouldRemove: (target: string) => boolean): void {
+  try {
+    if (shouldRemove(readlinkSync(alias))) unlinkSync(alias);
+  } catch {
+    return;
+  }
 }
 
 async function readLocalConfigHomeOwner(configHome: string): Promise<LocalConfigHomeOwner | null> {
@@ -760,9 +783,13 @@ async function sweepStaleLocalConfigHomes(
       inspected = 0;
     }
     inspected += 1;
-    if (!entry.isDirectory()) continue;
     const candidate = path.resolve(runTmp, entry.name);
     if (path.dirname(candidate) !== runTmp) continue;
+    if (entry.isSymbolicLink() && entry.name.startsWith(LOCAL_CONFIG_HOME_ALIAS_PREFIX)) {
+      unlinkLocalConfigHomeAlias(candidate, (target) => !existsSync(target));
+      continue;
+    }
+    if (!entry.isDirectory()) continue;
     const owner = await readLocalConfigHomeOwner(candidate);
     if (!owner) continue;
     if (localConfigHomeOwnerIsActive(owner, candidate)) continue;
@@ -2979,6 +3006,7 @@ export class PiAgent extends BaseAgent {
     let configHome = remote
       ? joinRemotePosixPath(agentHome, 'run-tmp', stableSessionPathSegment(opts.sessionId))
       : joinRemotePosixPath(agentHome, 'run-tmp', localConfigHomeRuntimeId!);
+    let configHomeAlias: string | undefined;
     let configHomeCleaned = false;
     let configHomeCleanupPromise: Promise<void> | undefined;
     let copiedNativeAuthFile: string | undefined;
@@ -2995,6 +3023,10 @@ export class PiAgent extends BaseAgent {
       if (configHomeCleanupPromise) return configHomeCleanupPromise;
       persistNativeAuth();
       if (!remote) unregisterLocalConfigHome(configHome);
+      if (configHomeAlias) {
+        unlinkLocalConfigHomeAlias(configHomeAlias,
+          (target) => localConfigHomeKey(target) === localConfigHomeKey(configHome));
+      }
       const pending = (async () => {
         if (remote) {
           await rmPath(configHome, { recursive: true }, true);
@@ -5271,6 +5303,15 @@ export class PiAgent extends BaseAgent {
       for (const file of globalContextFiles) {
         await writeFile(joinRemotePosixPath(configHome, file.name), file.content);
       }
+      if (!remote && opts.sessionId) {
+        try {
+          configHomeAlias = linkLocalConfigHomeAlias(configHome, opts.sessionId);
+        } catch (error) {
+          this.deps.logger.debug('pi configHome alias unavailable; prompt keeps the per-launch path', {
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       const managedRipgrepPath = remote
         ? undefined
         : await stageManagedRipgrep(configHome, this.deps.runtimeConfig.managedExecutablePaths?.ripgrep);
@@ -5333,6 +5374,7 @@ export class PiAgent extends BaseAgent {
         ...(proxySessionToken !== undefined ? { [PI_SESSION_TOKEN_ENV]: proxySessionToken } : {}),
         [PI_SECRET_ENV_NAMES_ENV]: JSON.stringify(piSecretEnvNames),
         PI_CODING_AGENT_DIR: configHome,
+        ...(remote ? {} : { [PI_CONFIG_HOME_ALIAS_ENV]: configHomeAlias ?? '' }),
         [PI_BASH_PACKAGE_HOME_ENV]: bashPackageHome,
         CINDY_PI_PERMISSION_FILE: permissionFile,
         ...(hosted ? { [DEVICE_HOSTED_PI_ENV]: deviceHostedPiEnvValue(hosted) } : {}),
