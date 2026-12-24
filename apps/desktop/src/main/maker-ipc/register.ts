@@ -3915,7 +3915,8 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
         reader = createRemoteRunReader(saved.record.remoteRead, interruptedRemoteReadProjection(saved.record));
         remoteRunReaders.set(saved.record, reader);
       }
-      const outcome = await reader(remoteAgentInvoker(saved.record.remoteRead.target, remoteBackgroundInvoke), async (next, events) => {
+      const target = saved.record.remoteRead.target;
+      const readPage = () => reader(remoteAgentInvoker(target, remoteBackgroundInvoke), async (next, events) => {
         const row = await getSessionRowSnapshot(sessionId);
         const canPersist = () => !!row && isCurrent() && remoteRunRecoveryRoute(sessionId, row, next) === 'ready';
         if (!row?.agentKind || !saved.record.startupInterruptedAt || !canPersist()
@@ -3935,6 +3936,15 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
         saved.record.remoteRead = remoteRead;
         return remoteRead;
       }).catch(() => 'pending' as const);
+      const maxReadPages = 8;
+      let outcome: Awaited<ReturnType<typeof reader>> = 'pending';
+      for (let pages = 0; pages < maxReadPages; pages += 1) {
+        const before = saved.record.remoteRead.cursor;
+        outcome = await readPage();
+        if (outcome !== 'pending' || !isCurrent()) break;
+        if (saved.record.remoteRead.cursor <= before || pages + 1 >= maxReadPages || holdForSleep()) break;
+        if (!await isSavedNetworkRecoveryWaitValid(saved.record) || !isCurrent()) return 'superseded';
+      }
       if (!isCurrent()) return 'superseded';
       if (outcome === 'pending') return 'capacity-wait';
       if (!await isSavedNetworkRecoveryWaitValid(saved.record) || !isCurrent()) return 'superseded';
