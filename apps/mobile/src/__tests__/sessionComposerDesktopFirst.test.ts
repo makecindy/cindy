@@ -98,6 +98,12 @@ describe('mobile session composer desktop-first surface', () => {
     }
     const resizeRow = readTextLf(resolve(process.cwd(), 'src/session/ResizableComposerInputRow.tsx'), 'utf8');
     expect(resizeRow).toContain('resizeHandle={props.cardActive && !recording ?');
+    const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    expect(sessionSource).toContain('openVoiceOverlayRef.current?.({ startsMinimized: true })');
+    expect(sessionSource).toContain('openVoiceOverlayRef.current?.({ startsMinimized: false })');
+    expect(sessionSource).not.toContain('tapStartsMinimized');
+    expect(readTextLf(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8'))
+      .not.toContain('startsMinimized');
   });
 
   it('uses icon controls for attachment quick actions near the composer', () => {
