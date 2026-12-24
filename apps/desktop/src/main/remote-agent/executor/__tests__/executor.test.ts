@@ -872,10 +872,14 @@ describe.runIf(posix)('Claude Code style Bash', () => {
   it('keeps the working directory between calls, but resets it when it leaves the project', async () => {
     const { executor } = makeExecutor();
     fs.mkdirSync(path.join(project, 'sub'));
-    expect(text(await executor.callTool('Bash', { command: 'cd sub && pwd' }))).toBe(path.join(project, 'sub'));
+    const inside = text(await executor.callTool('Bash', { command: 'cd sub && pwd' }));
+    expect(inside).toBe(path.join(project, 'sub'));
+    expect(inside).not.toContain('reset to the project directory');
     expect(text(await executor.callTool('Bash', { command: 'pwd' }))).toBe(path.join(project, 'sub'));
     const reset = text(await executor.callTool('Bash', { command: `cd ${outside}` }));
-    expect(reset).toContain(`Shell cwd was reset to ${project}`);
+    expect(reset).toContain(
+      `Shell working directory was outside the project and was reset to the project directory: ${project}`,
+    );
     expect(text(await executor.callTool('Bash', { command: 'pwd' }))).toBe(project);
     expect(opaque).toBe(4);
   });

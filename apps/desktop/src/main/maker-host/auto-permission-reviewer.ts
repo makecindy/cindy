@@ -377,13 +377,30 @@ function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: ReadonlySe
 function extractCindyGhostCallParams(toolName: string, input: unknown): Record<string, unknown> | null {
   const normalized = toolName.toLowerCase();
   if (CINDY_GHOST_CALL_TOOL_NAMES.has(normalized)) return parsePlainObject(input);
+  if (normalized === 'mcp:cindy:call_tool' || normalized === 'mcp__cindy__call_tool') {
+    const rec = isStrictPlainObject(input) ? input : null;
+    if (!rec || !hasOnlyAllowedKeys(rec, new Set(['name', 'args'])) || rec.name !== 'ghost_call') return null;
+    const args = isStrictPlainObject(rec.args) ? rec.args : null;
+    return args;
+  }
   if (normalized === 'mcp:cindy') {
     const rec = parsePlainObject(input);
+    if (rec?.serverName === 'cindy' && (rec.toolName === 'call_tool' || rec.toolName === undefined)) {
+      const toolParams = isStrictPlainObject(rec.toolParams) ? rec.toolParams : null;
+      if (!toolParams || !hasOnlyAllowedKeys(toolParams, new Set(['name', 'args'])) || toolParams.name !== 'ghost_call') return null;
+      return isStrictPlainObject(toolParams.args) ? toolParams.args : null;
+    }
     if (rec?.serverName === 'cindy' && rec.toolName === 'ghost_call') {
       return parsePlainObject(rec.toolParams);
     }
   }
   return null;
+}
+
+function isStrictPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 function isReadOnlyCindyGithubGhostCall(

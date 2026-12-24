@@ -3051,6 +3051,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     needsReapproval ? 'settings.ghosts.reapproval.badge' : null,
     item.oauthAuthorizationExpired ? 'settings.ghosts.page.oauthAuthorizationExpired' : null,
   ] as const).filter(key => key !== null);
+  const compact = !readOnly && !item.retirement && warningKeys.length === 0;
   const localUnread = useGhostUnread(item.id);
   const localUnreadSummary = useGhostUnreadSummary(item.id);
   const unread = showLocalUnread && localUnread;
@@ -3140,6 +3141,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
       aria-describedby={showDisabledStatus ? `${metadataId} ${metadataId}-disabled` : metadataId}
       className={cn(
         'plugin-catalog-row plugin-installed-row group grid w-full cursor-pointer select-none gap-x-4 rounded-xl px-3.5 py-3 text-left',
+        compact && 'plugin-installed-row-compact',
         'transition-colors hover:bg-[var(--surface-hover-soft)] focus-within:bg-[var(--surface-hover-soft)] motion-reduce:transition-none',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
       )}
@@ -3175,7 +3177,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
           <span className="plugin-installed-row-badges flex shrink-0 items-center gap-x-1.5 empty:hidden">
             <PluginPublisherBadge origin={origin} kind={publisherKind} sourceLabel={sourceMarkLabel} byokManaged={Boolean(item.byokManagedBy)}
               organizationAdopted={marketItem ? isOrganizationAdoptedPlugin(marketItem) : item.organizationAdopted === true} />
-            {marketItem ? (
+            {marketItem && !compact ? (
               <span className="plugin-installed-narrow-metrics hidden text-12 text-[var(--text-tertiary)]">
                 <PluginSharedUsage detail={marketItem} variant="list" leadingSeparator={false} />
               </span>
@@ -3186,7 +3188,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
           id={metadataId}
           className={cn(
             'flex min-w-0 flex-wrap items-center gap-x-1.5 text-12 text-[var(--text-tertiary)]',
-            !readOnly && !item.retirement && warningKeys.length === 0 && enabled !== false && 'sr-only',
+            compact && 'sr-only',
           )}
         >
           {installationMetadata ? <span className="min-w-0 break-words">{installationMetadata}</span> : null}
