@@ -3,7 +3,7 @@ import {
   isPeerResetRetryableInvoke,
   isPeerResetRetryableReadChannel,
   bypassInvokeScheduling,
-  isLatestHistoryRead, resolveInvokePriority,
+  isLatestHistoryRead, isRemoteAgentBulkInvoke, resolveInvokePriority,
   isViewPackageBlockRequest,
   invokeIntendedHoldMs,
 } from './invokePolicy.js';
@@ -2348,7 +2348,13 @@ export class DeviceLinkClient {
     };
     return (bypassInvokeScheduling(payload) ? dispatch() : this.invokeScheduler.run(
       dst, priority,
-      slotBudgetMs, dispatch, { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
+      slotBudgetMs, dispatch, {
+        channel: payload.channel,
+        latestHistory: isLatestHistoryRead(payload),
+        remoteAgentBulk: isRemoteAgentBulkInvoke(payload.channel, payload.args),
+        request: createRequestId(),
+        source: options?.diagnosticSource ?? 'client',
+      },
       options?.cancelBeforeWrite ?? options?.cancelWhileQueued ?? signal,
       typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined,
     ))

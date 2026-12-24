@@ -12,6 +12,7 @@ import {
   isBestEffortTeardownInvoke,
   isInteractiveInvoke,
   isPeerResetRetryableInvoke,
+  isRemoteAgentBulkInvoke,
   PROVIDER_GROUP_REMOTE_CHANNEL,
   PROVIDER_SHARE_GROUP_STATUS_REQUEST,
   REMOTE_AGENT_CHANNEL,
@@ -572,6 +573,36 @@ describe('properties from fix history', () => {
       ['maker:send', [{ action: 'close' }]],
     ] as const) {
       expect(isBestEffortTeardownInvoke(channel, args), `${channel}:${JSON.stringify(args)}`).toBe(false);
+    }
+  });
+
+  it('classifies only remote-agent uploads and non-interactive replies as bulk invokes', () => {
+    for (const args of [
+      [{ op: 'upload', uploadId: 'u1', index: 0, data: 'AA==' }],
+      [{ op: 'reply', runId: 'r1', requestId: 'q1', payload: { json: { type: 'http', status: 200, headers: [] } } }],
+      [{ op: 'reply', runId: 'r1', requestId: 'q1', payload: { uploadId: 'u1', chunks: 2, bytes: 1024 } }],
+    ]) {
+      expect(isRemoteAgentBulkInvoke(REMOTE_AGENT_CHANNEL, args), JSON.stringify(args)).toBe(true);
+    }
+    for (const [channel, args] of [
+      [REMOTE_AGENT_CHANNEL, [{ op: 'push', runId: 'r1', seq: 1, frames: [] }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'poll', runs: [{ runId: 'r1', cursor: 0 }] }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'open', runId: 'r1' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'allocate', agentKind: 'codex' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'caps' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'close', runId: 'r1' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'call', runId: 'r1', method: 'send' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'call', runId: 'r1', method: 'setModel' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'reply', runId: 'r1', requestId: 'q1', payload: { json: { type: 'interaction', result: {} } } }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'reply', runId: 'r1', requestId: 'q1', payload: { json: { type: 'callback', value: null } } }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'reply', runId: 'r1', requestId: 'q1', payload: { json: { type: 'error', error: { code: 'E', message: 'm' } } } }]],
+      [REMOTE_AGENT_CHANNEL, undefined],
+      [REMOTE_AGENT_CHANNEL, []],
+      [REMOTE_AGENT_CHANNEL, [null]],
+      [REMOTE_AGENT_CHANNEL, [['reply']]],
+      ['maker:send', [{ op: 'upload' }]],
+    ] as const) {
+      expect(isRemoteAgentBulkInvoke(channel, args), `${channel}:${JSON.stringify(args)}`).toBe(false);
     }
   });
 

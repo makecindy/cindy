@@ -136,6 +136,15 @@ export function isInteractiveInvoke(channel: string, args?: readonly unknown[]):
     || method === 'requestGracefulStop' || method === 'stopBackgroundTask');
 }
 
+export function isRemoteAgentBulkInvoke(channel: string, args?: readonly unknown[]): boolean {
+  if (channel !== REMOTE_AGENT_CHANNEL) return false;
+  const request = args?.[0];
+  if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+  const { op } = request as { op?: unknown };
+  if (op === 'upload') return true;
+  return op === 'reply' && !isInteractiveInvoke(channel, args);
+}
+
 export type InvokePriority = 'interactive' | 'foreground' | 'background';
 
 export function isLatestHistoryRead(payload: InvokePayload): boolean {
