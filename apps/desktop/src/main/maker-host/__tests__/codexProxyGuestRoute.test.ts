@@ -211,7 +211,8 @@ describe('Codex proxy guard for shared-provider guests', () => {
       stage: status === 503 ? 'check-failed' : 'denied',
     });
     expect(JSON.stringify(warn.mock.calls)).not.toContain('private-');
-    expect(await statusOf(guard({ model: 'shared-model' }, ctx('/responses', { 'thread-id': 'flaky-thread' })))).toBeUndefined();
+    expect(await request()).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
     unregister('flaky-guest');
   });
 
