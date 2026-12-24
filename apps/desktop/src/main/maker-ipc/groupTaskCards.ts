@@ -16,10 +16,11 @@ export interface GroupTaskCardsDeps {
   post: (roomId: string, actorId: string, body: { operationId: string; content: unknown[]; mentions: string[]; threadRootId?: string }) =>
     Promise<{ id?: string; revision?: number } | undefined>;
   competingMentionLabels: (roomId: string, requesterId: string) => Promise<readonly string[]>;
+  resolveTeammateMentions: (roomId: string, speakerId: string, text: string) => Promise<readonly string[]>;
   edit: (roomId: string, messageId: string, actorId: string, body: { operationId: string; expectedRevision: number; content: unknown[] }) =>
     Promise<{ revision?: number } | undefined>;
   readMessage?: (roomId: string, messageId: string) => Promise<{ content: unknown[]; revision?: number; deleted?: boolean; authorId?: string; threadRootId?: string | null } | undefined>;
-  refusal: (error: unknown) => { final: boolean; retryAt?: number; gone: boolean };
+  refusal: (error: unknown) => { final: boolean; retryAt?: number; gone: boolean; mentionsRefused?: boolean };
   readTask?: (taskId: string) => Promise<{ title: string; state?: BotGroupLiveTaskState; prUrl?: string } | null>;
   inputSender: (sessionId: string, inputClientId: string) => Promise<string | null>;
   storedReply: (sessionId: string, messageClientId: string) => Promise<string | null>;
@@ -33,6 +34,7 @@ const STARTING_MS = 120_000;
 const RESTING_SYNC_MS = 60_000;
 const RESTING_SLACK_MS = 1_000;
 const POST_ATTEMPTS = 8;
+const MENTION_RESOLVE_ATTEMPTS = 3;
 const TURNS_KEPT = 20;
 const MESSAGE_CHARS = 16_000;
 
@@ -200,7 +202,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         const op = opOf('task-reply', key, turn);
         if (sender && sender === card.openerTaskId && card.allowsTaskReturn && !resultMentionOf(card))
           next.resultMentionOp = op;
-        next.outbox = [...(card.outbox ?? []), { op, kind: 'reply', text }];
+        next.outbox = [...(card.outbox ?? []), { op, kind: 'reply', text, resolveMentions: true }];
       }
       return next;
     });
@@ -230,7 +232,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
         : { ...card, resultMentionOp: card.embedded ? resultMentionOf(card) ?? op : undefined,
           answers: [...(card.answers ?? []), op].slice(-TURNS_KEPT),
-          outbox: [...(card.outbox ?? []), { op, kind: 'result', text, deduplicateRequester: true }] };
+          outbox: [...(card.outbox ?? []), { op, kind: 'result', text, deduplicateRequester: true, resolveMentions: true }] };
     });
   }
 
@@ -281,8 +283,47 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
           update(key, fresh => ({ ...fresh, outbox: fresh.outbox?.map(other => other.op === item.op ? { ...other, postText: text } : other) }));
         }
       }
+      const requesterMentionsOf = (targetCard: ChatLiveTaskCardRecord) => {
+        const targetNames = !!targetCard.requesterId
+          && (targetCard.resultMentionOp ? item.op === targetCard.resultMentionOp : result);
+        return targetNames && targetCard.requesterId ? [targetCard.requesterId] : [];
+      };
+      const freezeMentions = (frozen: string[]) => update(key, fresh => ({
+        ...fresh,
+        outbox: fresh.outbox?.map(other => other.op === item.op ? { ...other, postMentions: frozen } : other),
+      }));
       try {
-        if ((names || result) && card.embedded && deps.readMessage) {
+        let activeCard = card;
+        let mentions = item.postMentions;
+        if (mentions === undefined) {
+          const needsResolve = item.resolveMentions === true && item.text.includes('@');
+          let teammateMentions: string[] = [];
+          if (needsResolve) {
+            try {
+              teammateMentions = (await deps.resolveTeammateMentions(card.roomId, card.botId, item.text))
+                .filter(target => target !== card.botId);
+            } catch (resolveError) {
+              const resolveRefusal = deps.refusal(resolveError);
+              const resolveAttempts = (item.attempts ?? 0) + 1;
+              if (!resolveRefusal.final && resolveAttempts < MENTION_RESOLVE_ATTEMPTS) {
+                update(key, fresh => ({
+                  ...fresh,
+                  outbox: fresh.outbox?.map(other => other.op !== item.op ? other
+                    : { ...other, attempts: resolveAttempts, retryAt: Math.max(Date.now() + 15_000 * 2 ** (resolveAttempts - 1), resolveRefusal.retryAt ?? 0) }),
+                }));
+                return;
+              }
+              deps.log?.warn('Group task mentions could not be resolved', { phase: 'task mentions', ...chatErrorDiagnostic(resolveError) });
+            }
+            const freshCard = deps.store().read()[key];
+            if (!deps.current() || freshCard?.outbox?.[0]?.op !== item.op) return;
+            activeCard = freshCard;
+          }
+          mentions = [...new Set([...requesterMentionsOf(activeCard), ...teammateMentions])];
+          if (needsResolve) freezeMentions(mentions);
+        }
+        const fallbackMentions = requesterMentionsOf(activeCard);
+        if ((fallbackMentions.length > 0 || result || mentions.length > 0) && card.embedded && deps.readMessage) {
           const live = await deps.readMessage(card.roomId, messageId);
           if (!deps.current() || deps.store().read()[key]?.outbox?.[0]?.op !== item.op) return;
           if (!live || live.deleted || live.authorId !== card.botId
@@ -292,12 +333,23 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
           }
           threadRootId = result ? live.threadRootId ?? null : live.threadRootId ?? messageId;
         }
-        await deps.post(card.roomId, card.botId, {
-          operationId: item.op, mentions: names ? [card.requesterId!] : [],
+        const buildPostBody = (targetMentions: string[]) => ({
+          operationId: item.op, mentions: targetMentions,
           ...(threadRootId ? { threadRootId } : {}),
           content: [...(result && card.quote ? [buildBotGroupQuoteCard(card.quote)] : []),
             { type: 'text', text }],
         });
+        try {
+          await deps.post(card.roomId, card.botId, buildPostBody(mentions));
+        } catch (postError) {
+          if (!deps.refusal(postError).mentionsRefused
+            || !mentions.some(target => !fallbackMentions.includes(target))) throw postError;
+          deps.log?.warn('Group task message mentions refused', { phase: 'task mentions', ...chatErrorDiagnostic(postError) });
+          if (!deps.current() || deps.store().read()[key]?.outbox?.[0]?.op !== item.op) return;
+          mentions = fallbackMentions;
+          freezeMentions(mentions);
+          await deps.post(card.roomId, card.botId, buildPostBody(mentions));
+        }
         update(key, drop);
         deps.changed(card.roomId);
       } catch (error) {
