@@ -120,6 +120,7 @@ export const providersSettings = defineSettings({
       'settings.providers.models.advanced.reasoningUnknownHint',
       'settings.providers.models.advanced.reasoningManualHint',
       'settings.providers.models.advanced.reasoningOmitHint',
+      'settings.providers.models.advanced.reasoningUnsupportedHint',
       'settings.providers.models.advanced.reasoningToggle',
     ],
   },
