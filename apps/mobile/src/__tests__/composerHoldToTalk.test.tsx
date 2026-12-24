@@ -28,6 +28,8 @@ const bridge = vi.hoisted(() => ({
   } as
     | {
       supported: boolean;
+      voiceKeyboardTrace?: boolean;
+      markVoiceKeyboard?: (round: string, stage: string) => void;
       externalOverlaySupported?: boolean;
       tapOverlaySupported?: boolean;
       tapOverlayMinimizeSupported?: boolean;
@@ -730,7 +732,7 @@ it('buffers early updates until native tap overlay is presented and dismisses on
   expect(dismissExternalOverlay).toHaveBeenCalledTimes(2);
 });
 
-async function mountMinimizableTap(platform: 'ios' | 'android') {
+async function mountMinimizableTap(platform: 'ios' | 'android', markVoiceKeyboard?: (round: string, stage: string) => void) {
   bridge.platform = platform;
   const present = vi.fn(async (_id: string, _limit: number, _strings: object, _palette: object, _elapsed?: number) => true);
   const updateNative = vi.fn();
@@ -741,6 +743,8 @@ async function mountMinimizableTap(platform: 'ios' | 'android') {
       externalOverlaySupported: true,
       tapOverlaySupported: true,
       tapOverlayMinimizeSupported: true,
+      voiceKeyboardTrace: !!markVoiceKeyboard,
+      markVoiceKeyboard,
       availability: vi.fn(async () => 'ready'),
       presentExternalTapOverlay: present,
       updateExternalOverlay: updateNative,
@@ -1081,4 +1085,17 @@ it('dismisses only the late native window if recording stops during reopen', asy
   await act(async () => resolve(true));
   expect(run.dismissNative).toHaveBeenCalledExactlyOnceWith(reopenId);
   expect(run.state.current?.minimized).toBeNull();
+});
+
+it('keeps the native tap round across cleanup and sends only diagnostic markers', async () => {
+  const mark = vi.fn();
+  const run = await mountMinimizableTap('ios', mark);
+  const sessionId = run.sessionId();
+  await act(async () => {
+    bridge.overlayActionListeners.forEach(listener => listener({ sessionId, kind: 'edit' }));
+  });
+  const trace = run.onAction.mock.calls[0]![1];
+  expect(trace.round).toBe(sessionId);
+  trace.mark('edit');
+  expect(mark).toHaveBeenCalledExactlyOnceWith(sessionId, 'edit');
 });

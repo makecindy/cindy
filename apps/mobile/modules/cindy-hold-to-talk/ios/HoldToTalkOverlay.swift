@@ -57,17 +57,19 @@ final class HoldToTalkPresenter {
     return UIImage(cgImage: cgImage)
   }
 
-  func dismiss(animated: Bool = true) {
+  func dismiss(animated: Bool = true, completion: (() -> Void)? = nil) {
     guard let window else { return }
     self.window = nil
     guard animated, !UIAccessibility.isReduceMotionEnabled else {
       window.isHidden = true
       window.rootViewController = nil
+      completion?()
       return
     }
     UIView.animate(withDuration: 0.18, animations: { window.alpha = 0 }, completion: { _ in
       window.isHidden = true
       window.rootViewController = nil
+      completion?()
     })
   }
 }

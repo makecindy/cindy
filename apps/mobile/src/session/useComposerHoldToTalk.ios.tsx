@@ -60,6 +60,8 @@ type NativeProps = ViewProps & {
 };
 
 type NativeHoldToTalkBridge = {
+  voiceKeyboardTrace?: boolean;
+  markVoiceKeyboard?(round: string, stage: string): void;
   supported?: boolean;
   externalOverlaySupported?: boolean;
   tapOverlaySupported?: boolean;
@@ -284,7 +286,7 @@ export function useComposerHoldToTalk({
     activeTapSubscriptionRef.current = null;
   }, []);
 
-  const deliverOutcome = useCallback((outcome: HoldToTalkOutcome) => {
+  const deliverOutcome = useCallback((outcome: HoldToTalkOutcome, round?: string) => {
     logMobileVoice(outcome.kind === 'failed' ? 'warn' : 'info', 'hold-to-talk outcome', {
       kind: outcome.kind,
       reason: outcome.kind === 'failed' ? outcome.reason : undefined,
@@ -299,7 +301,9 @@ export function useComposerHoldToTalk({
       }
       const action = resolveHoldToTalkAction(outcome);
       if (action.type === 'notice') showNotice(action.notice);
-      else if (action.type !== 'none') onActionRef.current(action);
+      else if (action.type === 'edit' && round && nativeModule?.voiceKeyboardTrace) {
+        onActionRef.current(action, { round, mark: stage => nativeModule.markVoiceKeyboard?.(round, stage) });
+      } else if (action.type !== 'none') onActionRef.current(action);
     } finally {
       endHold();
     }
@@ -363,6 +367,7 @@ export function useComposerHoldToTalk({
         nativeModule?.dismissExternalOverlay?.(activeNativeSessionIdRef.current);
       }
     }
+    const round = activeRunKindRef.current === 'nativeTap' ? activeNativeSessionIdRef.current : undefined;
     void driver.finish(kind).then((outcome) => {
       if (externalRunSeqRef.current !== seq) return;
       onCleanup();
@@ -386,7 +391,7 @@ export function useComposerHoldToTalk({
         endHold();
         return;
       }
-      deliverOutcome(outcome);
+      deliverOutcome(outcome, round);
     }, () => {
       if (externalRunSeqRef.current !== seq) return;
       onCleanup();
