@@ -5,6 +5,7 @@ import {
   type InstalledGhost,
 } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { isValidPluginPreviewSlot } from '../../shared/rightSidebarWindow.js';
 
 export interface GhostPreviewOpenPush {
   ghostId: string;
@@ -13,6 +14,8 @@ export interface GhostPreviewOpenPush {
   sessionId: string;
   url: string;
   reuseExisting?: true;
+  slot?: string;
+  reload?: true;
 }
 
 export interface PreviewSlotDeps {
@@ -27,7 +30,7 @@ export interface PreviewSlotDeps {
   };
 }
 
-const SESSION_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 function fail(
   errorCode: Extract<GhostPipePreviewResult, { ok: false }>['errorCode'],
@@ -62,6 +65,12 @@ export class GhostPreviewSlot {
     if (request.reuseExisting !== undefined && typeof request.reuseExisting !== 'boolean') {
       return fail('INVALID_REQUEST', 'reuseExisting 必须是布尔值');
     }
+    if (request.slot !== undefined && !isValidPluginPreviewSlot(request.slot)) {
+      return fail('INVALID_REQUEST', 'slot 形状不合法');
+    }
+    if (request.reload !== undefined && typeof request.reload !== 'boolean') {
+      return fail('INVALID_REQUEST', 'reload 必须是布尔值');
+    }
     if (!ghostPreviewUrlAllowed(ghost.manifest, request.url)) {
       return fail(
         'URL_NOT_ALLOWED',
@@ -93,6 +102,8 @@ export class GhostPreviewSlot {
       sessionId,
       url: request.url,
       ...(request.reuseExisting === true ? { reuseExisting: true } : {}),
+      ...(typeof request.slot === 'string' ? { slot: request.slot } : {}),
+      ...(request.reload === true ? { reload: true } : {}),
     });
     if (!delivered) {
       return fail('HOST_NOT_READY', '当前没有可用的宿主窗口');

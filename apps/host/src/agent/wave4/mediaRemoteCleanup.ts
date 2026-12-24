@@ -1,3 +1,5 @@
+import { assertNoPendingMediaRecovery, captureStoredMediaReferences } from './mediaStoredReferencesCore.js';
+import { captureSingleMediaLedger, withMediaCleanupHandoff, type CleanupParticipants } from './mediaCleanupHandoffCore.js';
 import { lstatSync, realpathSync } from 'node:fs';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -22,6 +24,7 @@ type Snapshot = { complete: boolean; assertCurrent: Check } &
   ({ hashes: ReadonlySet<string> } | { urls: readonly string[] });
 
 interface Ports {
+  participants: CleanupParticipants;
   authority: HostTaskWriteAdmissionDeps;
   admission(): (AdmissionLease & { assertDeliveryCurrent: Check }) | null;
   captureDocument: ReturnType<typeof createHostConfirmations>['captureDocument'];
@@ -65,14 +68,19 @@ export function createMediaRemoteCleanup(ports: Ports) {
       assertSameMediaDirectory(root, lstatSync(profile, { bigint: true }));
     };
     const deliver = () => { document.assertCurrent(); currentOwner(); };
-    const check = () => { deliver(); admit(); lease.assertCurrent(); };
+    const authorized = () => { deliver(); admit(); lease.assertCurrent(); };
     ctx.registerReplyCheck(() => { try { deliver(); return true; } catch { return false; } });
-    check();
+    authorized();
+    const dbFile = db.client.withMemberDatabase?.(handle => handle.name);
+    if (!dbFile || !owner.dataOwnerId) changed();
+    const ownerId = owner.dataOwnerId;
+    const ledger = captureSingleMediaLedger(ports.participants, profile, owner, dbFile);
     const pin = pinDirectory(profile, profile, { allowChildChanges: true });
     try {
       assertSameMediaDirectory(root, pin.stat);
       const lock = createMediaPublicationLock(() => pin.path);
-      const result = await withMaintenanceAnchor(pin.path, profile, () => lock.withRootLock(async () => {
+      const perform = (assertDrained: Check, confirm: () => Promise<void>) => withMaintenanceAnchor(pin.path, profile, () => lock.withRootLock(async () => {
+        const check = () => { assertDrained(); ledger(); };
         check();
         const remote = params.scope === 'remote-media';
         const cacheOwner = remote ? base.captureRemoteMediaOwner() : currentOwner;
@@ -91,14 +99,23 @@ export function createMediaRemoteCleanup(ports: Ports) {
             check();
             const snapshot = await ports.captureProtection(profile, owner);
             check();
-            const complete = saved.complete === true && snapshot.complete === true;
-            const live = new Set(saved.live);
+            assertNoPendingMediaRecovery(profile, ownerId);
+            const stored = captureStoredMediaReferences(db.client);
+            await confirm();
+            check();
+            const complete = saved.complete === true && snapshot.complete === true &&
+              typeof saved.assertCurrent === 'function' && typeof snapshot.assertCurrent === 'function';
+            const live = new Set([...saved.live, ...stored.hashes]);
             if ('hashes' in snapshot) {
-              for (const hash of snapshot.hashes) live.add(hash);
+              for (const hash of snapshot.hashes) {
+                if (!/^[0-9a-f]{64}$/.test(hash)) changed();
+                live.add(hash);
+              }
             } else {
               for (const url of snapshot.urls) {
                 const blob = store.parseBlobUrl(url);
-                if (blob) live.add(blob.hash);
+                if (!blob) changed();
+                live.add(blob.hash);
               }
             }
             verify = () => {
@@ -108,6 +125,8 @@ export function createMediaRemoteCleanup(ports: Ports) {
                 if (remote) cacheOwner();
                 snapshot.assertCurrent();
                 saved.assertCurrent?.();
+                assertNoPendingMediaRecovery(profile, ownerId);
+                stored.assertCurrent();
                 check();
               } catch (error) { incomplete = true; throw error; }
             };
@@ -125,7 +144,7 @@ export function createMediaRemoteCleanup(ports: Ports) {
         };
         const remove = (hashes: string[], live: Set<string>, mode: { cutoff: number } | { integration?: string }) =>
           removeMediaCandidates({
-            database, records,
+            database: db.client.drizzleWithPreSend?.(() => verify()) ?? database, records,
             async withUnprotected(items, consume) {
               let skipped = 0;
               for (const hash of items) {
@@ -136,6 +155,7 @@ export function createMediaRemoteCleanup(ports: Ports) {
             },
             deleteFile: (hash, ext, guard) => store.deleteBlobFile(hash, ext, 'blobs', guard),
           }, hashes, live, mode, () => verify());
+        let finishBeforeRemoval: Check = changed;
         const maintenance = createStorageMaintenance({
           protection, database: () => database, blobStore: store, legacyDeadDirs,
           legacyRoot: () => legacyDeadDirs.legacyMediaRoot(profile), log: base.log,
@@ -145,15 +165,30 @@ export function createMediaRemoteCleanup(ports: Ports) {
             check();
             const finish = base.beginRemoteMediaCacheCleanup();
             if (typeof finish !== 'function') changed();
-            return () => {
+            let settled = false;
+            finishBeforeRemoval = () => {
+              if (settled) return;
+              settled = true;
               try { finish(); }
-              finally { cacheCurrent(); base.clearRemoteMediaMemory(); }
+              finally { cacheCurrent(); base.clearRemoteMediaMemory()?.(); }
             };
+            return Object.assign(finishBeforeRemoval, {
+              drain: finish.drain?.bind(finish),
+              assertDrained: finish.assertDrained
+                ? () => { if (!settled) finish.assertDrained!(); }
+                : undefined,
+            });
           },
           recycler: {
             scanCache, scanZeroRef, TMP_FILE_MAX_AGE_MS: 86400000,
             deleteZeroRefBlobs: p => remove(p.hashes, p.live, { cutoff: Date.now() - 72 * 3600000 }),
-            evictCacheBlobs: p => remove(p.hashes, p.live, { integration: p.integration }),
+            evictCacheBlobs: p => {
+              if (remote) {
+                finishBeforeRemoval();
+                check();
+              }
+              return remove(p.hashes, p.live, { integration: p.integration });
+            },
           },
         });
         const receipt = await maintenance.cleanup(params);
@@ -164,6 +199,7 @@ export function createMediaRemoteCleanup(ports: Ports) {
         }
         return receipt;
       }));
+      const result = await withMediaCleanupHandoff(ports.participants, document, ctx, authorized, perform);
       deliver();
       return result;
     } finally { pin.close(); }

@@ -1,3 +1,5 @@
+import { PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS } from './deviceLinkContract.js';
+
 export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 export type AgentTaskTerminalStatus = Exclude<AgentTaskStatus, 'running'>;
 
@@ -10,6 +12,7 @@ export function isRemoteSubagentControlUpdateRequired(error: unknown): boolean {
 }
 
 export const MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS = [
+  ...PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
   'DbClient not ready',
   'NOT_CONNECTED',
   'DEVICE_OFFLINE',
@@ -530,6 +533,17 @@ export function subagentSpawnResultIndicatesRunning(
   return (result ?? '').split(/\r?\n/).some((line) =>
     /^[^:\n]+:\s*(?:running|in[_-]?progress|started|active)\s*$/i.test(line.trim()),
   );
+}
+
+export function backgroundBashResultIndicatesRunning(
+  toolName: string | undefined,
+  toolInput: unknown,
+  result: string | null | undefined,
+): boolean {
+  if (toolName !== 'Bash' || !toolInput || typeof toolInput !== 'object') return false;
+  if ((toolInput as Record<string, unknown>).run_in_background !== true) return false;
+  const trimmed = typeof result === 'string' ? result.trim() : '';
+  return /^Command running in background with ID:\s+\S+/i.test(trimmed);
 }
 
 export function formatAgentTaskTitle(

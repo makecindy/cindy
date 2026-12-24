@@ -123,7 +123,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false) {
   host.setDb(ownerId);
   const db = host.db.drizzle;
   const state = {
-    subscriptions: 0, held: false, generation: 0, writer: true, peerEpoch: 0, authorized: true, active: true, lease: true,
+    subscriptions: 0, held: false, generation: 0, writer: true, peerEpoch: 0, authorized: true, sources: [] as unknown[], active: true, lease: true,
     releases: 0, accounts: 0, failures: 0, successes: 0, usage: 0, ready: true, running: 0,
     beforeReserve: () => {}, reply: () => false as boolean,
   };
@@ -163,7 +163,8 @@ async function fixture(t: TestContext, mixed = false, withGuest = false) {
   const ports: ProviderExecutionPorts = {
     profileDir: host.profile, admission: () => state.lease ? host.lease : null, held: () => state.held,
     holdGeneration: () => state.generation, assertExclusiveWriter: () => { if (!state.writer) throw new Error('writer lost'); },
-    assertDeviceAuthorized(peer, command, sessionId) {
+    assertDeviceAuthorized(peer, command, sessionId, source) {
+      state.sources.push(source);
       if (!state.authorized || peer !== 'controller' || command !== channel || sessionId !== id) throw new Error('device revoked');
     },
     subscriptions: {
@@ -250,7 +251,8 @@ test('one guest keeps local execution and directory consistent through policy ch
     ]);
     if (!live) {
       const members = await directory.resolveMembers('anthropic', group);
-      assert.equal(members.find(m => m.member.key === SHARE.key)?.state, 'unavailable');
+      const shown = members.find(m => m.member.key === SHARE.key);
+      assert.deepEqual([shown?.state, shown?.reason], ['offline', undefined], 'an unconfirmed share shows offline, not removed');
       assert.equal(await directory.probe(SHARE.agentDeviceId, SHARE.providerId, { agentKind: 'acp' }),
         mode === 'retained' ? 'offline' : 'unavailable');
     }
@@ -361,6 +363,20 @@ test('device source preserves authorization, rejects stale callbacks and never g
   await assert.rejects(runDeviceLinkInvokeContext(device, () => core.execute({ ...turn, source: getDeviceLinkInvokeContext() }, async (_, send) => {
     state.peerEpoch++; send(); return accepted('invalid');
   })));
+});
+
+test('every device authorization of a turn, including the reply check after the invoke scope ends, carries that invoke object', async t => {
+  const { core, state, turn } = await fixture(t);
+  let invoked: ReturnType<typeof getDeviceLinkInvokeContext> = null;
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel }, () => {
+    invoked = getDeviceLinkInvokeContext();
+    return core.execute({ ...turn, source: invoked }, async (_, send) => { send(); return accepted('reply'); });
+  });
+  const during = state.sources.length;
+  assert.ok(during > 0);
+  assert.equal(state.reply(), true);
+  assert.ok(state.sources.length > during);
+  assert.ok(invoked && state.sources.every(source => source === invoked));
 });
 
 for (const lost of ['hold', 'writer', 'lease', 'session', 'database', 'document', 'target'] as const) {
@@ -612,3 +628,27 @@ for (const reason of ['disabled', 'continuation', 'authority', 'exception'] as c
     assert.equal(binding()?.memberKey, 'local');
   });
 }
+
+test('a binding replaced under the group mutation lock stops publication and preserves the new member', async t => {
+  const { core, turn, binding, state } = await fixture(t);
+  const lock = ownerScopedUserDataPath('provider-group-mutation.lock');
+  const file = ownerScopedUserDataPath('provider-group-bindings.json');
+  let replaced = false;
+  const replacement = { providerId: 'anthropic', memberKey: MINI_KEY, at: 42 };
+  host.watch(() => {
+    if (!replaced && fs.existsSync(lock)) {
+      replaced = true;
+      const previous = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+      const sessions = { ...previous.sessions, [turn.sessionId]: replacement };
+      fs.writeFileSync(file + '.next', JSON.stringify({ ...previous, sessions }), { flag: 'wx' });
+      fs.renameSync(file + '.next', file);
+    }
+    return false;
+  });
+  let sent = 0;
+  await assert.rejects(core.execute(turn, async (_, send) => { send(); sent++; return accepted('stale'); }), /conflict/i);
+  assert.equal(replaced, true);
+  assert.equal(sent, 0);
+  assert.equal(state.releases, 1);
+  assert.deepEqual(binding(), replacement);
+});

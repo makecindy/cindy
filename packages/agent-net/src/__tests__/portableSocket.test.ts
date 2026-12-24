@@ -197,6 +197,60 @@ it('retires a failed LAN candidate and retries only that peer through the relay'
   } finally { socket.close(); }
 });
 
+it.each(['recovered', 'stuck', 'offline', 'fatal'])('recovers a lost peer after a network change: %s', async mode => {
+  const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
+  const { root, bootstrap } = createPrivateNetwork('Redial after drop', local);
+  const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' });
+  const device: DeviceView = { certificate, name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [] };
+  const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, devices: [device], delegations: [],
+    probeRelay: vi.fn(), send() {}, presence() {}, onDatagram() {}, close() {} });
+  const remoteId = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const drops: Array<() => void> = [];
+  const connect = vi.fn(async (): Promise<PeerChannel> => ({ remoteId, send() {}, onData() {}, onClose(callback) { drops.push(callback); },
+    close() {}, path: () => 'relay' }));
+  let fatal!: () => void;
+  const close = vi.fn();
+  const socket = await AgentNetSocket.openWithBindings({
+    client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local,
+      connect: async () => uplink },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: { verifyCertificate, createTransport: async options => {
+      fatal = options.onFatal!;
+      return { id: 'local', dial: {}, connect, close: async () => undefined };
+    } },
+  });
+  socket.on('close', close);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.pathTo('b-remote')).toBe('relay');
+    if (mode === 'fatal') {
+      fatal();
+      fatal();
+    } else {
+      drops[0]();
+      if (mode !== 'recovered') connect.mockImplementation(() => new Promise<PeerChannel>(() => {}));
+      socket.networkChanged();
+      socket.networkChanged();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connect).toHaveBeenCalledTimes(2);
+      if (mode === 'offline') {
+        device.online = false;
+        uplink.emit('directory');
+      }
+      if (mode === 'recovered') expect(socket.pathTo('b-remote')).toBe('relay');
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(close).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    if (mode === 'stuck' || mode === 'fatal') {
+      expect(close).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledWith(1006, '');
+    } else expect(close).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); socket.close(); }
+});
+
 it.each(['initial failure', 'fresh directory', 'channel close'])('redials an online device after %s', async failure => {
   const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
   const { root, bootstrap } = createPrivateNetwork('Redial after drop', local);
@@ -2406,6 +2460,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
     };
   };
   const pathChanges: Array<[string, 'direct' | 'relay' | null]> = [];
+  const networkChanged = vi.fn();
   const socket = await AgentNetSocket.openWithBindings({
     client: {
       base: 'https://relay.example.test',
@@ -2422,6 +2477,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
         id: 'local',
         dial: {},
         connect: async () => makeChannel(),
+        networkChanged,
         relayRoute: () => ({ via: 'websocket', rttMs: null }),
         close: async () => undefined,
       }),
@@ -2444,6 +2500,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
 
     pathChanges.length = 0;
     socket.resetSessionsAfterSuspend();
+    expect(networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: false });
     expect(session!.closedReason).toBe('DEVICE_OFFLINE');
     expect(socket.session(remote.deviceId)).toBeNull();
     expect(channelCloses).toBe(1);

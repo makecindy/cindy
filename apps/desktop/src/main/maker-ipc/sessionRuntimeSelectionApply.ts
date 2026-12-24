@@ -1,6 +1,7 @@
 import { landedModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type AgentKind, type Maker, type Session, type SessionMeta } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { throwContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { sessions } from '../localDb/schema.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
@@ -29,7 +30,7 @@ import { projectPendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js'
 import { assertStoredLocalModelAvailable } from './modelRouteAdmission.js';
 import { closeRejectedRuntimeAndRestoreControlStores, applyRuntimeSetModelChange } from './runtimeSetModel.js';
 import { getSessionLastLiveUsage } from './sessionLastLiveUsage.js';
-import { describeMissingColdPiConnection, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
+import { describeMissingColdPiConnection, isMissingSavedCustomProvider, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
 import { classifyColdPiRehydrationOutcome } from './coldPiRehydration.js';
 import { resolveVerifiedContextWindow } from '../maker-host/catalog-to-descriptors.js';
 import { resolveModelSwitchWindows, resolveFinalPiSwitchWindow, resolveModelSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
@@ -534,7 +535,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                   model: model.trim() ? model : PLUGIN_ENGINE_DEFAULT_MODEL,
                   effort: isPluginEngineEffort(atomicSelection?.effort) ? atomicSelection.effort : '',
                 })
-          : agentSwitchDeps.admitPluginEngineTarget!({
+          : await agentSwitchDeps.admitPluginEngineTarget!({
               providerId: runtimeStatus.providerId,
               model,
               effort: byokEffort ?? atomicSelection?.effort,
@@ -1107,11 +1108,27 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             targetRouteProviderId,
             'pi',
           );
+          const persistedColdPiContextTokens =
+            typeof runtimeStatus.contextTokens === 'number' &&
+            Number.isFinite(runtimeStatus.contextTokens) &&
+            runtimeStatus.contextTokens > 0
+              ? runtimeStatus.contextTokens
+              : 0;
+          const coldPiLastLiveContextTokens =
+            coldPiLastLiveUsage &&
+            (persistedColdPiContextTokens > 0 || (runtimeStatus.lastTurnEndedAt ?? 0) <= 0)
+              ? Math.max(coldPiLastLiveUsage.contextTokens, persistedColdPiContextTokens)
+              : null;
+          const coldPiNeedsUnknownUsageCheck =
+            (runtimeStatus.lastTurnEndedAt ?? 0) > 0 &&
+            (coldPiLastLiveContextTokens ?? 0) <= 0 &&
+            !modelSwitchPreservesContextWindow(runtimeStatus.contextWindow, coldPiTargetContextWindow);
           const skipColdPiWindowVerification =
             !!runtimeStatus.sdkSessionId &&
             internalOptions.deviceLinkModelSelectionOrigin !== 'owner' &&
+            !coldPiNeedsUnknownUsageCheck &&
             shouldSkipColdPiWindowRehydration({
-              contextTokens: coldPiLastLiveUsage?.contextTokens ?? null,
+              contextTokens: coldPiLastLiveContextTokens,
               targetContextWindow: coldPiTargetContextWindow,
             });
           if (skipColdPiWindowVerification) {
@@ -1177,6 +1194,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       let targetContextWindow: number | undefined;
       let verifiedCurrentWindow: number | undefined;
       let budgetCompareWindow: number | undefined;
+      let verifiedPiContextTokens: number | undefined;
       let modelWindowContextNeedsProtection = false;
       let modelWindowRebuilt = false;
       let ownerPiFinalWindow = false;
@@ -1249,32 +1267,98 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           throwIpcError(localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
             'Pi cannot rebuild this task with an unverified target context window');
         }
+        const readStrictTargetWindow = (): number | null =>
+          lookupVerifiedContextWindow(
+            (_agentKind, modelId, pid) =>
+              sshCodexProviders
+                ? resolveVerifiedContextWindow({ providers: sshCodexProviders }, runtimeAgentKind, pid ?? 'openai', modelId)
+                : resolveWindowForRoute(runtimeAgentKind, modelId, pid, 'required'),
+            model,
+            targetRouteProviderId,
+            runtimeAgentKind,
+          );
+        const canRecoverMissingCustomConnection =
+          internalOptions.source === 'user' &&
+          internalOptions.configStaged !== true &&
+          internalOptions.runtimeSource !== 'agent' &&
+          internalOptions.applyingUnattendedSelection !== true &&
+          !runtimeStatus.remoteHostId &&
+          !runtimeStatus.orcaRole &&
+          !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead) &&
+          !rebuildLiveOrcaWorker &&
+          (localWindowRebuild || ownerWindowRebuild) &&
+          runtimeRouteChanged &&
+          !!runtimeStatus.sdkSessionId &&
+          typeof currentProviderId === 'string' &&
+          currentProviderId.length > 0 &&
+          currentProviderId !== targetRouteProviderId;
+        let missingCurrentColdPiConnection: { category: string; detail: string } | null = null;
+        if (
+          runtimeAgentKind === 'pi' &&
+          !liveSessionBeforeRouteChange &&
+          !runtimeStatus.remoteHostId &&
+          !!runtimeStatus.sdkSessionId &&
+          coldPiRecoveryError
+        ) {
+          missingCurrentColdPiConnection = await describeMissingColdPiConnection({
+            error: coldPiRecoveryError,
+            currentProviderId,
+            providers: runtimeProviders,
+            providerExists: customProviderExists,
+            applyingOnSend: internalOptions.applyingUserSelectionOnSend,
+          });
+          assertRuntimeOwnerCurrent();
+          assertSharedTaskCurrent.admit();
+          if (isSessionInTurn(sessionId)) return deferLockedSelection();
+        }
+        let recoveringMissingCustomConnection =
+          canRecoverMissingCustomConnection && missingCurrentColdPiConnection !== null;
+        if (
+          !recoveringMissingCustomConnection &&
+          canRecoverMissingCustomConnection &&
+          runtimeAgentKind === 'pi' &&
+          liveSessionBeforeRouteChange !== undefined &&
+          piPreview?.action === 'rebuild'
+        ) {
+          recoveringMissingCustomConnection = await isMissingSavedCustomProvider({
+            providerId: currentProviderId,
+            providers: runtimeProviders,
+            providerExists: customProviderExists,
+          });
+          assertRuntimeOwnerCurrent();
+          assertSharedTaskCurrent.admit();
+          if (isSessionInTurn(sessionId)) return deferLockedSelection();
+        }
+        let strictRecoveryTargetWindow: number | null = recoveringMissingCustomConnection
+          ? readStrictTargetWindow()
+          : null;
+        if (recoveringMissingCustomConnection) {
+          targetContextWindow = strictRecoveryTargetWindow ?? undefined;
+        }
         ownerPiFinalWindow = ownerWindowRebuild && runtimeAgentKind === 'pi' &&
-          !!runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection;
+          !!runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection &&
+          !recoveringMissingCustomConnection;
         const windowGateFailure = ownerWindowRebuild && runtimeAgentKind !== 'codex' &&
             runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection
           ? describeModelWindowGateFailure({
               contextTokensKnown, verifiedCurrentWindow, targetContextWindow, runtimeAgentKind,
               model, targetRouteProviderId, rebuildLiveOrcaWorker, piPreview, allowRuntimeTargetWindow,
+              missingCurrentColdPiConnection: recoveringMissingCustomConnection,
             })
           : null;
         if (windowGateFailure) {
           if (rehydratedColdPiRuntime) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId));
-          if (windowGateFailure.category === 'current-window-unverified' && coldPiRecoveryError) {
-            const missingConnection = await describeMissingColdPiConnection({
-              error: coldPiRecoveryError, currentProviderId, providers: runtimeProviders,
-              providerExists: customProviderExists, applyingOnSend: internalOptions.applyingUserSelectionOnSend,
-            });
-            assertRuntimeOwnerCurrent();
-            if (missingConnection) {
-              windowGateFailure.category = missingConnection.category;
-              windowGateFailure.detail = `${missingConnection.detail}, ${windowGateFailure.detail}`;
-            }
+          if (windowGateFailure.category === 'current-window-unverified' && missingCurrentColdPiConnection) {
+            windowGateFailure.category = missingCurrentColdPiConnection.category;
+            windowGateFailure.detail = `${missingCurrentColdPiConnection.detail}, ${windowGateFailure.detail}`;
+          } else if (missingCurrentColdPiConnection && windowGateFailure.category !== 'target-window-unverified') {
+            windowGateFailure.detail = `${missingCurrentColdPiConnection.detail}, ${windowGateFailure.detail}`;
           }
           log.warn('set-model: model window gate refused the runtime selection', {
             sessionId, ...windowGateFailure, model, targetRouteProviderId,
             contextTokens, verifiedCurrentWindow, targetContextWindow,
             piPreviewAction: piPreview?.action ?? null,
+            ...(missingCurrentColdPiConnection ? { missingCurrentColdPiConnection: missingCurrentColdPiConnection.category } : {}),
           });
           const prefix = runtimeAgentKind === 'pi'
             ? 'Pi final context window could not be verified'
@@ -1284,8 +1368,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             throwIpcError('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
               `${message}. Choose a model with a known window, or configure its window on the task computer and select it again.`);
           }
-          throwIpcError('PRECONDITION_FAILED',
-            `${message}. Switch back to the previous model or switch models on the computer running this task.`);
+          const recoveryGuidance = missingCurrentColdPiConnection
+            ? 'Choose a healthy model connection with a known context window, or start a new task.'
+            : 'Switch back to the previous model or switch models on the computer running this task.';
+          throwIpcError('PRECONDITION_FAILED', `${message}. ${recoveryGuidance}`);
         }
         const modelSwitchPlan = planUserRuntimeModelSwitch({
           agentKind: runtimeAgentKind ?? 'claude-code',
@@ -1298,7 +1384,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               (!ownerWindowRebuild && !internalOptions.applyingUserSelectionOnSend && isDeviceLinkInvoke()),
             agentKind: runtimeAgentKind,
             runtimeRouteChanged: runtimeRouteChanged || piConfigurationRefresh,
-            verifiedTargetWindow,
+            verifiedTargetWindow: recoveringMissingCustomConnection ? strictRecoveryTargetWindow : verifiedTargetWindow,
             verifiedCurrentWindow,
             contextTokensKnown,
             contextTokens,
@@ -1308,12 +1394,76 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (modelSwitchPlan.outcome === 'defer') {
           return deferLockedSelection();
         }
-        if (runtimeRouteChanged && runtimeStatus.sdkSessionId && (runtimeStatus.lastTurnEndedAt ?? 0) > 0 && contextTokens <= 0 &&
-            !modelSwitchPreservesContextWindow(budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow)) {
+        const zeroUsageWindowUnverified =
+          runtimeRouteChanged &&
+          !!runtimeStatus.sdkSessionId &&
+          (runtimeStatus.lastTurnEndedAt ?? 0) > 0 &&
+          contextTokens <= 0 &&
+          !modelSwitchPreservesContextWindow(budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow);
+        if (
+          !recoveringMissingCustomConnection &&
+          canRecoverMissingCustomConnection &&
+          runtimeAgentKind !== 'pi' &&
+          zeroUsageWindowUnverified
+        ) {
+          recoveringMissingCustomConnection = await isMissingSavedCustomProvider({
+            providerId: currentProviderId,
+            providers: runtimeProviders,
+            providerExists: customProviderExists,
+          });
+          assertRuntimeOwnerCurrent();
+          assertSharedTaskCurrent.admit();
+          if (isSessionInTurn(sessionId)) return deferLockedSelection();
+          if (recoveringMissingCustomConnection) {
+            strictRecoveryTargetWindow = readStrictTargetWindow();
+            targetContextWindow = strictRecoveryTargetWindow ?? undefined;
+          }
+        }
+        const hasVerifiedTargetWindow =
+          typeof strictRecoveryTargetWindow === 'number' && strictRecoveryTargetWindow > 0;
+        if (
+          recoveringMissingCustomConnection &&
+          !hasVerifiedTargetWindow &&
+          (modelWindowContextNeedsProtection || zeroUsageWindowUnverified)
+        ) {
+          const detailPrefix = missingCurrentColdPiConnection
+            ? `${missingCurrentColdPiConnection.detail}; `
+            : '';
           throwIpcError(
-            localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
-            'current context usage is unknown and the target window cannot be verified to retain it',
+            'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
+            `${detailPrefix}target model has no verified context window. Choose a model with a known window, or configure its window and select it again.`,
           );
+        }
+        let forceMissingCustomConnectionRebuild = false;
+        if (zeroUsageWindowUnverified) {
+          if (runtimeAgentKind === 'pi' && internalOptions.applyingUserSelectionOnSend &&
+              (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
+              localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
+              contextTokensKnown && liveContextTokens === 0 && verifiedTargetWindow &&
+              liveSessionBeforeRouteChange?.getContextUsage) {
+            const usage = await liveSessionBeforeRouteChange.getContextUsage().catch((error: unknown) => {
+              const diagnostic = error instanceof Error && 'code' in error && error.code === 'PI_RPC_TIMEOUT'
+                ? 'PI_RPC_TIMEOUT' : 'PI_USAGE_READ_FAILED';
+              log.warn('set-model: Pi context usage read failed', { diagnostic });
+              return undefined;
+            });
+            assertRuntimeOwnerCurrent();
+            if (isSessionInTurn(sessionId)) return deferLockedSelection();
+            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage && usage.totalTokens > 0 &&
+                shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
+              verifiedPiContextTokens = usage.totalTokens;
+            }
+          }
+          if (verifiedPiContextTokens === undefined) {
+            if (recoveringMissingCustomConnection && hasVerifiedTargetWindow) {
+              forceMissingCustomConnectionRebuild = true;
+            } else {
+              throwContextUsageUnknownError(
+                localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
+                'current context usage is unknown and the target window cannot be verified to retain it',
+              );
+            }
+          }
         }
         if (modelSwitchPlan.outcome === 'reject') {
           throwIpcError(
@@ -1323,7 +1473,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         if (
           !ownerPiFinalWindow &&
-          !modelSwitchPlan.skipRebuild &&
+          (!modelSwitchPlan.skipRebuild || forceMissingCustomConnectionRebuild) &&
           typeof targetContextWindow === 'number' &&
           targetContextWindow > 0
         ) {
@@ -1348,6 +1498,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 (internalOptions.source === 'user' &&
                   (ownerWindowRebuild || localWindowRebuild)) || unattendedWindowRebuild ||
                 (modelSelectionOrigin === undefined && !isDeviceLinkInvoke() && confirmedContextWindow === targetContextWindow),
+              ...(recoveringMissingCustomConnection && runtimeAgentKind === 'pi' && !liveSessionBeforeRouteChange
+                ? { allowPersistedColdPiHandoff: true }
+                : {}),
+              ...(forceMissingCustomConnectionRebuild
+                ? { forceRebuildWhenUsageUnknown: true }
+                : {}),
               onConfirmationRequired: (contextTokens) => {
                 confirmationContextTokens = contextTokens;
               },
@@ -1387,7 +1543,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               );
             }
             if (!confirmationContextTokens || confirmationContextTokens <= 0) {
-              throwIpcError(
+              throwContextUsageUnknownError(
                 localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
                 'verified model-window confirmation usage is unavailable',
               );
@@ -1656,6 +1812,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               providerId: effectiveProviderId,
               ...(piConfigurationRefresh ? { refreshPiConfiguration: true } : {}),
               assertSessionCloseSupported: (piTargetWindow) => {
+                if (verifiedPiContextTokens !== undefined) {
+                  throwContextUsageUnknownError(localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
+                    'Pi cannot verify the replacement window before retiring the current runtime');
+                }
                 if (runtimeAgentKind !== 'pi' || runtimeRouteChanged || piConfigurationRefresh || !runtimeStatus.sdkSessionId) return;
                 const usage = liveSessionBeforeRouteChange?.getUsageSnapshot?.();
                 const { contextTokensKnown, contextTokens } = resolveModelSwitchContextTokens(runtimeStatus, usage?.contextTokens);
@@ -1759,8 +1919,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           const finalPiWindow = resolveFinalPiSwitchWindow(
             reportedPiWindow, verifiedPiWindow, ownerPiFinalWindow && !allowRuntimeTargetWindow,
           );
-          if (finalPiWindow === undefined) {
-            await closeRejectedPiRuntime('final context window was not verified');
+          if (finalPiWindow === undefined || (verifiedPiContextTokens !== undefined &&
+              !shouldSkipColdPiWindowRehydration({ contextTokens: verifiedPiContextTokens, targetContextWindow: finalPiWindow }))) {
+            await closeRejectedPiRuntime('final context window could not be verified to retain the current context');
+            if (finalPiWindow !== undefined) {
+              throwContextUsageUnknownError(localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
+                'the final Pi window cannot safely retain the current context');
+            }
             throwIpcError(
               localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
               'Pi did not expose its verified final context window; runtime selection was not accepted',

@@ -162,18 +162,19 @@ interface Props {
   paymentRequired: boolean;
 }
 
-function BoundByokEngineSupport({ provider, modelId }: { provider: ProviderView; modelId: string }) {
+function BoundByokEngineSupport({ provider, modelId, locked }: { provider: ProviderView; modelId: string; locked: boolean }) {
   const { t } = useTranslation();
   const engines = usePluginEngines();
-  const ready = provider.connected && !provider.suspended &&
+  const ready = !locked && provider.connected && !provider.suspended &&
     provider.byokPluginInstallState !== 'confirmation-required'
     ? matchingHostRoutedPluginHarnesses(engines, { providerId: provider.id, modelId, capabilities: {} }, null, provider)
       .find(engine => engine.boundByokModels !== undefined)
     : undefined;
-  const unavailable = ready ? undefined : findUnavailableBoundByokEngine(engines, provider, modelId);
+  const unavailable = locked || ready ? undefined : findUnavailableBoundByokEngine(engines, provider, modelId);
   const engine = ready ?? unavailable;
   const name = engine?.name || provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName');
-  const reason = ready ? null : (unavailable && boundByokEngineMessage(unavailable)) || t(boundByokUnavailableKey(provider));
+  const reason = locked ? t('newChat.modelSelector.upstreamApplication.pluginSettingsLocked')
+    : ready ? null : (unavailable && boundByokEngineMessage(unavailable)) || t(boundByokUnavailableKey(provider));
   return (
     <div role="group" aria-label={name} className="border-b border-[var(--settings-theme-card-border)] py-2 last:border-b-0">
       <div className="flex flex-wrap items-center gap-2">
@@ -374,6 +375,17 @@ export function ModelAdvancedDrawer({
     : planDetails ? planDetails.contextWindowMax ?? 0
       : (contextModel ?? primaryModel)?.contextWindowMax
       ?? (primaryModel?.contextWindowVerified === true ? primaryModel.contextWindow : 0);
+  const savedWindowsDiffer = ctx.mixed && !isLocalRuntimeBetaProviderId(provider.id) && (() => {
+    if (!chatAgents.some((agent) => row!.byAgent[agent]!.contextWindowOverride !== undefined)) return false;
+    if (chatAgents.some((agent) => subscriptionPlanModelDetails(provider, agent, row!.byAgent[agent]!) !== undefined)) return false;
+    const windows = chatAgents.flatMap((agent) => {
+      const model = row!.byAgent[agent]!;
+      if (agent === 'codex' && model.contextWindowOverride === undefined) return [];
+      const window = model.contextWindowOverride ?? model.contextWindow;
+      return Number.isFinite(window) && window > 0 ? [window] : [];
+    });
+    return new Set(windows).size > 1;
+  })();
   const engineWindowReference = routeWindow > 0 ? routeWindow : defaultWindow;
   const effectiveLimit = ctx.limit ?? (defaultWindow > 0 ? defaultWindow : null);
   useEffect(() => {
@@ -403,10 +415,12 @@ export function ModelAdvancedDrawer({
     void ctx.reset();
   }, [ctx, defaultWindow, localConfigurationBlocked]);
 
-  const boundModelId = !source && open && row && provider.source === 'organization' && provider.byokPluginEngine
+  const boundModel = !source && open && row && provider.source === 'organization' && provider.byokPluginEngine
     ? provider.byokPluginModels?.find(model => model.id === row.id ||
-      row.avail.some(agent => row.byAgent[agent]?.id === model.id))?.id
+      row.avail.some(agent => row.byAgent[agent]?.id === model.id))
     : undefined;
+  const boundModelId = boundModel?.id;
+  const boundModelLocked = boundModel?.upstreamAccess?.state === 'requires_application';
 
   const referencePricing = (model: CatalogModel, agent: AgentKind | null) => {
     const isPlanModel = Boolean(agent && subscriptionPlanModelDetails(provider, agent, model));
@@ -546,7 +560,7 @@ export function ModelAdvancedDrawer({
               left={(
                 <Section id={providersSettings.modelEngines.targetId} title={t(providersSettings.modelEngines.titleKey)}
                   hint={t(providersSettings.modelEngines.descriptionKey)}>
-                  <BoundByokEngineSupport provider={provider} modelId={boundModelId} />
+                  <BoundByokEngineSupport provider={provider} modelId={boundModelId} locked={boundModelLocked} />
                 </Section>
               )}
               right={(
@@ -615,7 +629,10 @@ export function ModelAdvancedDrawer({
         : classifyVisionCapability(primaryModel.id);
   const imageDefaultFor = (candidate: CatalogModel, agent: AgentKind, ignoreOverride = false) => {
     const details = subscriptionPlanModelDetails(provider, agent, candidate);
-    if (details) return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
+    if (details) {
+      if (!ignoreOverride && details.imageInputBaseline !== undefined) return details.imageInputBaseline;
+      return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
+    }
     return modelImageInputDefault(ignoreOverride ? { ...candidate, imageInputDefault: undefined } : candidate, row.id);
   };
   const imageInputDefault = imageDefaultFor(primaryModel, primaryAgent);
@@ -822,7 +839,9 @@ export function ModelAdvancedDrawer({
                           const engineFast = details ? details.fast : model.supportsFastMode;
                           if (!supportsMillionContext && (ctx.limit === null || ctx.mixed) &&
                               engineWindow > 0 && (ctx.mixed || engineWindow !== engineWindowReference)) {
-                            notes.push(approxTokens(engineWindow));
+                            const approx = approxTokens(engineWindow);
+                            notes.push(savedWindowsDiffer && parseContextTokenInput(approx) !== engineWindow
+                              ? formatExactTokens(engineWindow, locale) : approx);
                           }
                           if (
                             engineFast === false && fastSupport === true
@@ -946,7 +965,7 @@ export function ModelAdvancedDrawer({
                           </div>
                         );
                       })}
-                      {boundModelId && <BoundByokEngineSupport provider={provider} modelId={boundModelId} />}
+                      {boundModelId && <BoundByokEngineSupport provider={provider} modelId={boundModelId} locked={boundModelLocked} />}
                       {visibilityCustomized && !paymentRequired && selectionAvailable && (
                         <ResetGroupButton
                           onClick={async () => {
@@ -1142,7 +1161,7 @@ export function ModelAdvancedDrawer({
                               )}
                             >
                               {planDetails && displayedLimit === null ? '-' : t('settings.providers.models.advanced.contextLimitRoute', {
-                                tokens: formatExactTokens(
+                                tokens: savedWindowsDiffer && (!ctxDirtyRef.current || ctxInvalid) ? '—' : formatExactTokens(
                                   !ctxInvalid ? (displayedLimit ?? 0) : (effectiveLimit ?? 0),
                                   locale,
                                 ),

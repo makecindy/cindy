@@ -13,6 +13,7 @@ import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
 import { toast } from '@/lib/toast';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import { DisableAutoSidebarPreviewProvider } from '@/components/chat/SidebarPreviewAction';
 import {
   useSessionScopedTreeWidth,
   TREE_MIN_WIDTH,
@@ -581,20 +582,22 @@ function FileBrowserBodyWithWorkdir({
               workdir={workdir} relPath={activeRelPath} remoteHostId={remoteHostId}
               deviceId={deviceId}
               sessionId={ctx.sessionId} tabId={ctx.tabId} active={visible}
-            /> : <FileBodyView
-              ref={fileBodyRef}
-              key={externalFile?.absPath ?? 'project-file-browser'}
-              visible={visible}
-              autosaveReady={fileContent.autosaveReady}
-              workdir={activeWorkdir}
-              remoteHostId={externalFile ? null : remoteHostId}
-              deviceId={externalFile ? null : deviceId}
-              sessionId={externalFile ? undefined : ctx.sessionId}
-              relPath={activeRelPath}
-              content={activeContent}
-              allowEdit={!externalFile}
-              onSaved={externalFile ? undefined : fileContent.setLocal}
-            />}
+            /> : <DisableAutoSidebarPreviewProvider>
+              <FileBodyView
+                ref={fileBodyRef}
+                key={externalFile?.absPath ?? 'project-file-browser'}
+                visible={visible}
+                autosaveReady={fileContent.autosaveReady}
+                workdir={activeWorkdir}
+                remoteHostId={externalFile ? null : remoteHostId}
+                deviceId={externalFile ? null : deviceId}
+                sessionId={externalFile ? undefined : ctx.sessionId}
+                relPath={activeRelPath}
+                content={activeContent}
+                allowEdit={!externalFile}
+                onSaved={externalFile ? undefined : fileContent.setLocal}
+              />
+            </DisableAutoSidebarPreviewProvider>}
           </div>
         )}
         <div
@@ -680,7 +683,6 @@ function FileBrowserBodyWithWorkdir({
               status={search.status}
               errorMessage={search.errorMessage}
               errorCode={search.errorCode}
-              maxMatches={SEARCH_MAX_MATCHES}
               onOpenMatch={handleOpenMatch}
             />
           </div>
@@ -696,6 +698,7 @@ function FileBrowserBodyWithWorkdir({
         <ImageLightbox
           src={imageLightboxSrc}
           sessionId={ctx.sessionId}
+          forceModal
           onClose={() => setImageLightboxSrc(null)}
         />
       ) : null}

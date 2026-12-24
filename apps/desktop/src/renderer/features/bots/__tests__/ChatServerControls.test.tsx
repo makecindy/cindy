@@ -83,7 +83,7 @@ beforeEach(() => {
   mocks.previewInvite.mockResolvedValue({ ok: true, groupId: 'room', name: 'Invited group', inviterName: 'Host' });
   mocks.acceptInvite.mockResolvedValue({ ok: true, groupId: 'room' });
   mocks.manage.mockResolvedValue({ ok: true });
-  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { onSelectionContextMenuAddToChat: () => () => {}, maker: {
     chatServer: mocks, onBotGroupChanged: () => () => {},
   } } });
 });
@@ -275,6 +275,7 @@ describe('chat interaction controls', () => {
       Object.defineProperty(window, 'electronAPI', {
         configurable: true,
         value: {
+          onSelectionContextMenuAddToChat: () => () => {},
           onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
             authChanged = cb;
             return () => { if (authChanged === cb) authChanged = undefined; };
@@ -336,6 +337,7 @@ describe('chat interaction controls', () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        onSelectionContextMenuAddToChat: () => () => {},
         onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
           authChanged = cb;
           return () => { if (authChanged === cb) authChanged = undefined; };
@@ -1050,12 +1052,13 @@ describe('chat interaction controls', () => {
     expect(fireEvent.mouseDown(sendButton)).toBe(true);
   });
 
-  it('closes from the square button surface outside the icon and retains the standard focus treatment', () => {
+  it('closes from the square hit area and uses the rounded chrome hover treatment', () => {
     const onClose = vi.fn();
     render(<ChatThreadPanel group={group} rootId="root" onClose={onClose} />);
     const close = screen.getByRole('button', { name: 'bots.close' });
     expect(close.className).toContain('w-8 rounded-none px-0');
-    expect(close.className).toContain('[&::before]:rounded-full');
+    expect(close.classList.contains('[&.cindy-button::before]:rounded-full')).toBe(true);
+    expect(close.classList.contains('enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)]')).toBe(true);
     expect(close.className).toContain('focus-visible:ring-2');
     expect(close.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     fireEvent.click(close, { clientX: 1, clientY: 1 });
@@ -1229,7 +1232,7 @@ describe('chat interaction controls', () => {
       ? new Promise(resolve => { olderReads.push(resolve); })
       : Promise.resolve({ ok: true, root: message, replies: [latest], hasMore: true }));
     let push!: (event: { groupId: string }, stamp: unknown) => void;
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { onSelectionContextMenuAddToChat: () => () => {}, maker: {
       chatServer: mocks, onBotGroupChanged: (listener: typeof push) => { push = listener; return () => {}; },
     } } });
 

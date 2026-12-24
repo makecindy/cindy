@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { ACP_MODEL_NOT_OFFERED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { isAgentTaskToolCall, parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
@@ -350,7 +352,12 @@ describe('openAcpSession handshake', () => {
     expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
   });
 
-  it.each(['local', 'remote'] as const)('recovers an omitted child MCP result on the %s path', async mode => {
+  it.each([
+    ['local', ''],
+    ['remote', ''],
+    ['local', 'missing key'],
+    ['remote', 'missing key'],
+  ] as const)('recovers child MCP failure on the %s path with body %j', async (mode, content) => {
     const agent = createFakeAgent();
     const bucket = createMcpToolResultBucket();
     const server = 'fixture_tools';
@@ -368,7 +375,8 @@ describe('openAcpSession handshake', () => {
     bucket.record({ serverName: server, toolName: 'read', input: { key: 'sibling-output' },
       fullText: 'sibling receipt', isError: false });
     bucket.record({ serverName: server, toolName: 'read', input, fullText: 'missing key', isError: true });
-    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' }, 'child');
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
+      ...(content ? { content: [{ type: 'content', content: { type: 'text', text: content } }] } : {}) }, 'child');
     agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
       content: [{ type: 'content', content: { type: 'text', text: 'native sibling output' } }] }, 'sibling');
     await session.close();
@@ -382,7 +390,7 @@ describe('openAcpSession handshake', () => {
       childId: 'child', toolPhase: 'end', content: 'missing key', isError: true,
     }));
     expect(entries).toContainEqual(expect.objectContaining({
-      childId: 'sibling', toolPhase: 'end', content: 'native sibling output',
+      childId: 'sibling', toolPhase: 'end', content: 'native sibling output', isError: false,
     }));
     expect(bucket.size()).toBe(0);
   });
@@ -1082,6 +1090,52 @@ describe('AcpSession turns', () => {
     await session.close();
   });
 
+  it.each(['Task', 'Agent'])('keeps an ordinary ACP %s out of Claude subagent history without optional metadata', async title => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'inspect the output' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const toolCallId = 'ordinary';
+    const text = '<tool_use_error>example output from ACP</tool_use_error>';
+    agent.update({ sessionUpdate: 'tool_call', toolCallId, title });
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId, rawInput: { description: 'inspect' } });
+    agent.update({
+      sessionUpdate: 'tool_call_update', toolCallId, status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text } }],
+    });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    await session.close();
+
+    const uses = events.filter(event => event.type === 'tool_use').map(event => event.data);
+    expect(uses).toMatchObject([
+      { toolName: title, toolUseId: toolCallId, acpKind: 'other' },
+      { toolName: title, toolUseId: toolCallId, acpKind: 'other', acpInputPatch: true, input: { description: 'inspect' } },
+    ]);
+    for (const content of uses) {
+      expect(isAgentTaskToolCall(title, { content })).toBe(false);
+      const restored = parseMessageToolUse({ role: 'tool_use', content: JSON.parse(JSON.stringify(content)) });
+      expect(isAgentTaskToolCall(restored.toolName, restored)).toBe(false);
+      expect(isAgentTaskToolCall(title, restored, { provider: 'acp', taskId: 'child', status: 'running' })).toBe(true);
+    }
+    expect(events.find(event => event.type === 'tool_result_full')?.data)
+      .toMatchObject({ toolUseId: toolCallId, fullText: text, isError: false });
+  });
+
+  it('uses the ACP fallback only until more specific tool metadata arrives', () => {
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'tools', mcpServerNames: ['fixture'] });
+    const call = (toolCallId: string, fields: AcpRecord) =>
+      translator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId, ...fields })[0]?.data;
+    expect(call('late', { name: 'Agent' })).toMatchObject({ acpKind: 'other' });
+    expect(translator.handleUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'late', kind: 'think' })[0]?.data)
+      .toMatchObject({ toolName: 'Agent', acpKind: 'think', acpInputPatch: true });
+    expect(call('location', { title: 'Task', locations: [] })).not.toHaveProperty('acpKind');
+    expect(call('unrelated', { title: 'Inspect' })).not.toHaveProperty('acpKind');
+    const mounted = call('mounted', { title: 'Task', name: 'fixture___inspect' });
+    expect(mounted).toMatchObject({ mcpToolName: 'mcp:fixture:inspect' });
+    expect(mounted).not.toHaveProperty('acpKind');
+  });
+
   it('refreshes a running tool when only its ACP kind or locations arrive', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -1101,6 +1155,26 @@ describe('AcpSession turns', () => {
       { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: locations },
       { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: [] },
     ]);
+  });
+
+  it('ignores late updates for settled tools after an end_turn', () => {
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'late-tool' });
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'steps-1',
+      title: 'Run update_steps',
+      status: 'completed',
+    });
+    translator.finish({ stopReason: 'end_turn' });
+
+    const lateEvents = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'steps-1',
+      rawInput: { steps: [{ status: 'completed' }] },
+    });
+
+    expect(lateEvents).toEqual([]);
+    expect(translator.openToolCount()).toBe(0);
   });
 
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
@@ -1558,7 +1632,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
         usageModel: '',
         usageParts: [{ usageModel: '', usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 } }],
       } },
-      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
+      { type: 'compact_boundary', turnScope: 'background', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
       { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },
     ]);
     expect(session.getUsageSnapshot().contextTokens).toBe(context);
@@ -1628,7 +1702,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
       await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
       expect(events.map((event) => event.data)).toEqual([
         { status: 'Compacting context…', isRunning: true, manualCompact: true },
-        { trigger: 'manual' },
+        { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual' },
         { status: 'Done', isRunning: false },
       ]);
     } finally {
@@ -1804,7 +1878,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     agent.update(reading(45_177));
     await vi.waitFor(() => expect(events.findIndex((event) => event.type === 'compact_boundary')).toBeGreaterThan(0));
     const at = events.findIndex((event) => event.type === 'compact_boundary');
-    expect(events[at]).toEqual({ type: 'compact_boundary', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
+    expect(events[at]).toEqual({ type: 'compact_boundary', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
     expect(events[at - 1]).toMatchObject({ type: 'text', data: { text: 'Reading the remaining files.', isFinal: true } });
     await vi.waitFor(() => expect(events[at + 1]).toMatchObject({ type: 'status', data: { isRunning: true, contextTokens: 45_177 } }));
     expect(session.isTurnRunning()).toBe(true);
@@ -1819,10 +1893,12 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
     await session.close();
     await ended;
-    expect(boundaries(events)).toEqual([
-      { turnScope: undefined, data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
-      { turnScope: undefined, data: { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
+    const emittedBoundaries = boundaries(events);
+    expect(emittedBoundaries).toEqual([
+      { turnScope: undefined, data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { turnScope: undefined, data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
     ]);
+    expect((emittedBoundaries[0]!.data as AcpRecord).boundaryId).not.toBe((emittedBoundaries[1]!.data as AcpRecord).boundaryId);
     expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
   });
 
@@ -1842,7 +1918,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(events.slice(mark)).toEqual([
-      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { type: 'compact_boundary', turnScope: 'background', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
     ]);
   });
 
@@ -1866,9 +1942,9 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(boundaries(events).map(({ data }) => data)).toEqual([
-      { trigger: 'auto', preTokens: 486_723 },
-      { trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
-      { trigger: 'auto' },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto' },
     ]);
   });
 
@@ -1893,8 +1969,8 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(boundaries(events).map(({ data }) => data)).toEqual([
-      { trigger: 'auto', preTokens: 486_723, ...first },
-      { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, ...first },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
     ]);
   });
 
@@ -1949,7 +2025,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
     await session.close();
     await ended;
-    expect(boundaries(events).map(({ data }) => data)).toEqual([{ trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
+    expect(boundaries(events).map(({ data }) => data)).toEqual([{ boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
   });
 
   it('does not show a drop seen only on resuming, yet still restores the briefing', async () => {
@@ -2466,6 +2542,37 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  const unreadableMedia = 'INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+
+  it.each([
+    [unreadableMedia, 400],
+    [`agent executor error: generating and executing: ${unreadableMedia}`, 400],
+    [`User quoted: "${unreadableMedia}"`, undefined],
+    [`${unreadableMedia} was quoted by the user`, undefined],
+    [unreadableMedia.replace('400', '500'), undefined],
+    [unreadableMedia.replace('400', '429'), undefined],
+    [unreadableMedia.replace('INVALID_ARGUMENT', 'INTERNAL'), undefined],
+    [unreadableMedia.replace('INVALID_ARGUMENT (code 400): ', ''), undefined],
+    ['INVALID_ARGUMENT (code 400): Unable to process input: the request is malformed.', undefined],
+    ['INVALID_ARGUMENT (code 400): Request contains an invalid argument.', undefined],
+  ] as const)('reports status 400 only for an unreadable media rejection: %s', async (message, errorStatus) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    const data = events.at(-1)?.data as Record<string, unknown>;
+    expect(data).toMatchObject({
+      isTerminal: true,
+      reason: 'acp-request-failed',
+      message: `ACP session/prompt failed (-32603): ${message}`,
+    });
+    expect(data.errorStatus).toBe(errorStatus);
+    expect(agent.prompts).toHaveLength(1);
+    await session.close();
+  });
+
   it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -2824,6 +2931,278 @@ describe('AcpSession model and effort', () => {
     const agent = createFakeAgent({ agentCapabilities: caps, configOptions: [], ...(handlers ? { handlers } : {}) });
     const { session } = await open(agent, openOpts);
     expect(session.model).toBe('');
+    await session.close();
+  });
+
+  const makeEffortConfigOptions = (model: string, effort: string, effortValues = ['low', 'medium', 'high']) => [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: model,
+      options: [{
+        group: 'deepseek',
+        name: 'DeepSeek',
+        options: [
+          { value: 'v4-pro', name: 'V4 Pro' },
+          { value: 'v4-flash', name: 'V4 Flash' },
+        ],
+      }],
+    },
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: effort,
+      options: effortValues.map((value) => ({ value, name: value })),
+    },
+  ];
+
+  const createStatefulEffortAgent = (defaults: Record<string, string> = { 'v4-flash': 'high', 'v4-pro': 'medium' }) => {
+    let activeModel = 'v4-flash';
+    let activeEffort = defaults[activeModel] ?? 'high';
+    let effortMutated = false;
+    return createFakeAgent({
+      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      configOptions: makeEffortConfigOptions(activeModel, activeEffort),
+      handlers: {
+        'session/new': () => {
+          activeModel = 'v4-flash';
+          activeEffort = defaults[activeModel] ?? 'high';
+          effortMutated = false;
+          return { sessionId: 'sess-1', configOptions: makeEffortConfigOptions(activeModel, activeEffort) };
+        },
+        'session/resume': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+        'session/load': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'model' && typeof value === 'string') {
+            activeModel = value;
+            if (!effortMutated) activeEffort = defaults[activeModel] ?? activeEffort;
+          } else if (configId === 'reasoning_effort' && typeof value === 'string') {
+            activeEffort = value;
+            effortMutated = true;
+          }
+          return { configOptions: makeEffortConfigOptions(activeModel, activeEffort) };
+        },
+      },
+    });
+  };
+
+  it('keeps unmodified model defaultEffort after setEffort and marks models switched post-override as defaultEffortUnknown', async () => {
+    const agent = createStatefulEffortAgent();
+    const { session } = await open(agent);
+    const updates: Array<Array<{ id: string; defaultEffort: string | null; defaultEffortUnknown?: boolean }>> = [];
+    session.onCapabilitiesChange((caps) => {
+      updates.push(caps.availableModels.map(({ id, defaultEffort, defaultEffortUnknown }) => ({
+        id,
+        defaultEffort,
+        ...(defaultEffortUnknown ? { defaultEffortUnknown } : {}),
+      })));
+    });
+
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+
+    await session.setEffort('low');
+    expect(session.getEffort()).toBe('low');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    expect(updates.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+
+    await session.setModel('v4-pro');
+    expect(session.getEffort()).toBe('low');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+
+    await session.setModel('v4-flash');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    await session.close();
+  });
+
+  it('preserves unmodified model defaultEffort across applyInitialSelection effort overrides and AcpAgent startup', async () => {
+    const sameModelAgent = createStatefulEffortAgent();
+    const { session: sameModelSession } = await open(sameModelAgent, { model: 'v4-flash', effort: 'low' });
+    expect(sameModelSession.getEffort()).toBe('low');
+    expect(sameModelSession.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      defaultEffort: 'high',
+    });
+    expect(sameModelSession.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    await sameModelSession.close();
+
+    const switchedModelAgent = createStatefulEffortAgent({ 'v4-flash': 'high', 'v4-pro': 'medium' });
+    const { session: switchedSession } = await open(switchedModelAgent, { model: 'v4-pro', effort: 'low' });
+    expect(switchedSession.model).toBe('v4-pro');
+    expect(switchedSession.getEffort()).toBe('low');
+    expect(switchedSession.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      defaultEffort: 'medium',
+    });
+    expect(switchedSession.capabilities.availableModels.find((m) => m.id === 'v4-pro')?.defaultEffortUnknown).toBeUndefined();
+    await switchedSession.close();
+
+    const bufferedAgent = createStatefulEffortAgent();
+    const published: Array<Array<{ id: string; defaultEffort: string | null; defaultEffortUnknown?: boolean }>> = [];
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      onSessionCapabilities: (_harnessKey, caps) => {
+        published.push(caps.availableModels.map(({ id, defaultEffort, defaultEffortUnknown }) => ({
+          id,
+          defaultEffort,
+          ...(defaultEffortUnknown ? { defaultEffortUnknown } : {}),
+        })));
+      },
+      endpoints: { connect: async () => bufferedAgent.transport },
+    });
+    const handle = await engine.startSession({
+      workingDir: '/repo',
+      model: 'v4-flash',
+      effort: 'low',
+      providerId: 'acp-plugin:dsh:dsh',
+    });
+    expect(handle.getEffort?.()).toBe('low');
+    expect(published.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+    await handle.setEffort?.('medium');
+    expect(handle.getEffort?.()).toBe('medium');
+    expect(published.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+    await handle.close();
+  });
+
+  it('marks defaultEffortUnknown on resumed sessions, no-configOptions model switches, and post-in-band effort updates', async () => {
+    const resumeAgent = createStatefulEffortAgent();
+    const { session: resumed } = await open(resumeAgent, { resumeSessionId: 'old-resume-1' });
+    expect(resumed.getEffort()).toBe('low');
+    expect(resumed.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await resumed.close();
+
+    const loadAgent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      configOptions: makeEffortConfigOptions('v4-flash', 'high'),
+      handlers: {
+        'session/load': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+      },
+    });
+    const { session: loaded } = await open(loadAgent, { resumeSessionId: 'old-load-1' });
+    expect(loaded.getEffort()).toBe('low');
+    expect(loaded.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await loaded.close();
+
+    const sparseAgent = createFakeAgent({
+      configOptions: makeEffortConfigOptions('v4-flash', 'high'),
+      handlers: {
+        'session/set_config_option': () => ({}),
+      },
+    });
+    const { session: sparse } = await open(sparseAgent);
+    await sparse.setModel('v4-pro');
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    sparseAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: makeEffortConfigOptions('v4-pro', 'medium'),
+    });
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'medium',
+    });
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')?.defaultEffortUnknown).toBeUndefined();
+    await sparse.close();
+
+    const inBandAgent = createStatefulEffortAgent();
+    const { session: inBand } = await open(inBandAgent);
+    inBandAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: makeEffortConfigOptions('v4-flash', 'low'),
+    });
+    expect(inBand.getEffort()).toBe('low');
+    expect(inBand.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      defaultEffort: 'high',
+    });
+    await inBand.setModel('v4-pro');
+    expect(inBand.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await inBand.close();
+  });
+
+  it.each(['new', 'resumed'] as const)('does not adopt a session effort carried across a model switch as the next model default on a %s session', async (start) => {
+    const sessionLevelOptions = (model: string, effort: string) => [
+      {
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
+        options: [{ value: 'v4-flash', name: 'V4 Flash' }, { value: 'v4-pro', name: 'V4 Pro' }],
+      },
+      {
+        id: 'reasoning_effort', name: 'Reasoning', category: 'thought_level', type: 'select', currentValue: effort,
+        options: ['low', 'medium', 'high'].map((value) => ({ value, name: value })),
+      },
+    ];
+    let state = { model: 'v4-flash', effort: start === 'new' ? 'high' : 'medium' };
+    const reply = () => ({ configOptions: sessionLevelOptions(state.model, state.effort) });
+    const agent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: sessionLevelOptions('v4-flash', 'high'),
+      handlers: {
+        'session/new': () => ({ sessionId: 'sess-1', ...reply() }),
+        'session/resume': () => reply(),
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'model') state = { ...state, model: String(value) };
+          if (configId === 'reasoning_effort') state = { ...state, effort: String(value) };
+          return reply();
+        },
+      },
+    });
+    const { session } = await open(agent, start === 'resumed' ? { resumeSessionId: 'old-1' } : {});
+    const modelEntry = (id: string) => session.capabilities.availableModels.find((model) => model.id === id);
+    const carried = session.getEffort();
+    expect(carried).toBe(start === 'new' ? 'high' : 'medium');
+
+    await session.setModel('v4-pro', { effort: carried! });
+    expect(session.model).toBe('v4-pro');
+    expect(session.getEffort()).toBe(carried);
+    expect(modelEntry('v4-pro')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+    agent.update({ sessionUpdate: 'config_option_update', ...reply() });
+    expect(modelEntry('v4-pro')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+
+    await session.setEffort('low');
+    await session.setModel('v4-flash', { effort: 'low' });
+    expect(session.model).toBe('v4-flash');
+    expect(session.getEffort()).toBe('low');
+    if (start === 'new') {
+      expect(modelEntry('v4-flash')).toMatchObject({ defaultEffort: 'high' });
+      expect(modelEntry('v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    } else {
+      expect(modelEntry('v4-flash')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+    }
     await session.close();
   });
 });
@@ -3452,9 +3831,105 @@ describe('AcpAgent (the acp engine)', () => {
     await engine.startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh~ab12cd34', [NATIVE_SUBSCRIPTION_ACCOUNT]: account('/accounts/a', false) });
     await engine.startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh', [NATIVE_SUBSCRIPTION_ACCOUNT]: account('', true) });
     expect(connects).toEqual([
-      { key: 'dsh-acp:dsh', options: { accountDir: '/accounts/a' } },
-      { key: 'dsh-acp:dsh', options: undefined },
+      { key: 'dsh-acp:dsh', options: { accountDir: '/accounts/a', workingDir: '/w' } },
+      { key: 'dsh-acp:dsh', options: { workingDir: '/w' } },
     ]);
+  });
+
+  it('passes workingDir to endpoints.connect only for local non-review tasks', async () => {
+    const connects: Array<{ key: string; options: unknown }> = [];
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: {
+        connect: async (key, options) => {
+          connects.push({ key, options });
+          const hostToolsOnly = options?.hostToolsOnly === true;
+          return createFakeAgent({
+            agentCapabilities: { mcpCapabilities: { http: true } },
+            handlers: {
+              initialize: () => ({
+                protocolVersion: 1,
+                agentCapabilities: { mcpCapabilities: { http: true } },
+                authMethods: [],
+                _meta: { permissionGate: { supported: true } },
+              }),
+              ...(hostToolsOnly ? { 'session/new': () => ({ sessionId: 'app-1', _meta: { cindy: { hostToolsOnly: true } } }) } : {}),
+            },
+          }).transport;
+        },
+      },
+    });
+    const reviewDir = mkdtempSync(join(tmpdir(), 'acp-review-cwd-'));
+    try {
+      const localHandle = await engine.startSession({
+        workingDir: '/local/project',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+      });
+      await localHandle.close();
+
+      const reviewHandle = await engine.startSession({
+        workingDir: reviewDir,
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        reviewMode: true,
+      });
+      await reviewHandle.close();
+
+      const hostedBase = {
+        workingDir: '/remote/project',
+        extraDirs: [],
+        writableDirs: [],
+        platform: 'linux' as const,
+        shell: 'bash',
+        isGitRepo: true,
+        tunnelUrl: 'http://127.0.0.1:4711/',
+        tunnelToken: 'tunnel-token',
+        mcpServers: ['cindy'],
+      };
+      const remoteHandle = await engine.startSession({
+        workingDir: '/shadow/remote',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        deviceHosted: hostedBase,
+      });
+      await remoteHandle.close();
+
+      const guestHandle = await engine.startSession({
+        workingDir: '/shadow/guest',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        deviceHosted: { ...hostedBase, guest: true },
+      });
+      await guestHandle.close();
+
+      const appHandle = await engine.startSession({
+        workingDir: '/shadow/app',
+        model: '',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        deviceHosted: { ...hostedBase, mcpServers: ['hhh'] },
+        [LOCAL_AGENT_CLIENT]: {
+          mcpName: 'hhh',
+          hostToolsOnly: true,
+          storageDirectory: '/app-state',
+          url: 'http://127.0.0.1:4711/mcp/hhh',
+          token: 'tunnel-token',
+        },
+      });
+      await appHandle.close();
+
+      expect(connects).toEqual([
+        { key: 'dsh-acp:dsh', options: { workingDir: '/local/project' } },
+        { key: 'dsh-acp:dsh', options: undefined },
+        { key: 'dsh-acp:dsh', options: { remoteWorkspace: true } },
+        { key: 'dsh-acp:dsh', options: { remoteWorkspace: true, guestWorkspace: true } },
+        { key: 'dsh-acp:dsh', options: { remoteWorkspace: true, hostToolsOnly: true } },
+      ]);
+    } finally {
+      rmSync(reviewDir, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -3707,7 +4182,7 @@ describe('AcpAgent (the acp engine)', () => {
     expect(connected).toEqual([
       { remoteWorkspace: true },
       { remoteWorkspace: true, guestWorkspace: true },
-      { sessionId: 'local-sess-42' },
+      { sessionId: 'local-sess-42', workingDir: '/local/p' },
     ]);
   });
 
@@ -3880,7 +4355,7 @@ describe('AcpAgent (the acp engine)', () => {
       makerMemoryIndexSnapshot: 'Memory index: prefers concise tables.',
       botUserProfilePrompt: accountDisplayName + '\n\n## User Profile\nThe user prefers weekly summaries.',
     });
-    expect(connect).toHaveBeenCalledWith('dsh-acp:dsh');
+    expect(connect).toHaveBeenCalledWith('dsh-acp:dsh', { workingDir: '/w' });
     expect(handle.model).toBe('chosen');
     expect(fake.sent).toContainEqual(expect.objectContaining({ method: 'session/set_config_option',
       params: expect.objectContaining({ configId: 'model', value: 'chosen' }) }));
@@ -4094,6 +4569,76 @@ describe('AcpAgent (the acp engine)', () => {
     expect(capped).toContain('- pr: PR workflow');
     expect(capped).not.toContain('- aaa-skill-124:');
 
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await handle.close();
+  });
+
+  it('orders Skill briefing as managed > repo > user, normalizes duplicate paths, and emits a budgeted truncation notice', async () => {
+    const clean = formatPluginEngineSkillList([
+      { name: 'aaa-global', description: 'Global skill', path: '/home/.agents/skills/aaa-global/SKILL.md', scope: 'user' },
+      { name: 'zzz-project', description: 'Project skill', path: '/repo/.agents/skills/zzz-project/SKILL.md', scope: 'repo' },
+      { name: 'zzz-project-dup', description: 'Duplicate slash variant', path: '/repo/.agents/skills/./zzz-project//skill.md', scope: 'user' },
+      { name: 'zzz-managed', description: 'Managed skill', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user', managed: true },
+      { name: 'win-dup-user', description: 'Windows user copy', path: 'c:/skills/win-one/skill.md', scope: 'user' },
+      { name: 'win-dup-repo', description: 'Windows repo copy', path: 'C:\\skills\\win-one\\SKILL.md', scope: 'repo' },
+    ]);
+    expect(clean.indexOf('- zzz-managed: ')).toBeGreaterThan(-1);
+    expect(clean.indexOf('- win-dup-repo: ')).toBeGreaterThan(clean.indexOf('- zzz-managed: '));
+    expect(clean.indexOf('- zzz-project: ')).toBeGreaterThan(clean.indexOf('- win-dup-repo: '));
+    expect(clean.indexOf('- aaa-global: ')).toBeGreaterThan(clean.indexOf('- zzz-project: '));
+    expect(clean).not.toContain('- zzz-project-dup:');
+    expect(clean).not.toContain('- win-dup-user:');
+    expect(clean).not.toContain('omitted due to list limit');
+
+    const itemOverflow = [
+      ...Array.from({ length: 124 }, (_, i) => ({
+        name: `aaa-global-${String(i).padStart(3, '0')}`,
+        description: 'Global entry',
+        path: `/home/.agents/skills/g-${i}/SKILL.md`,
+        scope: 'user' as const,
+      })),
+      { name: 'zzz-repo-dup', description: 'Duplicate repo path', path: '/repo/.agents/skills/zzz-repo/skill.md', scope: 'user' as const },
+      { name: 'zzz-repo', description: 'Current project workflow', path: '/repo/.agents/skills/zzz-repo/SKILL.md', scope: 'repo' as const },
+      { name: 'zzz-managed', description: 'Managed workflow', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user' as const, managed: true },
+    ];
+    const itemCapped = formatPluginEngineSkillList(itemOverflow);
+    expect(itemCapped.length).toBeLessThanOrEqual(24_000);
+    expect(itemCapped.indexOf('- zzz-managed: ')).toBeLessThan(itemCapped.indexOf('- zzz-repo: '));
+    expect(itemCapped.indexOf('- zzz-repo: ')).toBeLessThan(itemCapped.indexOf('- aaa-global-000: '));
+    expect(itemCapped).not.toContain('- zzz-repo-dup:');
+    expect(itemCapped).not.toContain('- aaa-global-123:');
+    expect(itemCapped).toContain('... (6 more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)\n</cindy-skills>');
+
+    const budgetOverflow = [
+      ...Array.from({ length: 60 }, (_, i) => ({
+        name: `aaa-global-${String(i).padStart(2, '0')}`,
+        description: 'G'.repeat(550),
+        path: `/home/.agents/skills/bg-${i}/SKILL.md`,
+        scope: 'user' as const,
+      })),
+      { name: 'zzz-project', description: 'Project-specific build instructions.', path: '/repo/.agents/skills/zzz-project/SKILL.md', scope: 'repo' as const },
+      { name: 'zzz-managed', description: 'Managed workflow.', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user' as const, managed: true },
+    ];
+    const budgeted = formatPluginEngineSkillList(budgetOverflow);
+    expect(budgeted.length).toBeLessThanOrEqual(24_000);
+    expect(budgeted.indexOf('- zzz-managed: ')).toBeLessThan(budgeted.indexOf('- zzz-project: '));
+    expect(budgeted.indexOf('- zzz-project: ')).toBeLessThan(budgeted.indexOf('- aaa-global-00: '));
+    expect(budgeted).toContain('- zzz-project: Project-specific build instructions.');
+    expect(budgeted).not.toContain('- aaa-global-59:');
+    const shownCount = budgeted.split('\n').filter((line) => line.startsWith('- ')).length;
+    const expectedOmitted = 62 - shownCount;
+    expect(expectedOmitted).toBeGreaterThan(0);
+    expect(budgeted).toContain(`... (${expectedOmitted} more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)\n</cindy-skills>`);
+
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const handle = await briefingEngine(
+      agent,
+      vi.fn(() => ''),
+      vi.fn(async () => itemOverflow),
+    ).startSession({ workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy' });
+    const [briefing] = await firstPrompt(agent, handle);
+    expect(briefing!.text).toContain('- zzz-repo: Current project workflow');
+    expect(briefing!.text).toContain('... (6 more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)');
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await handle.close();
   });
@@ -4436,6 +4981,53 @@ describe('AcpAgent (the acp engine)', () => {
     });
   });
 
+  it.each(['local', 'remote'] as const)('keeps complete MCP bodies and requires corroborated failure on the %s path', mode => {
+    const failure = '{"ok":false,"message":"denied"}';
+    const cases = [
+      { id: 'same-json', receipt: failure, receiptError: true,
+        body: '{ "message": "denied", "ok": false }', expected: true },
+      { id: 'near-input', receipt: 'denied', receiptError: true, body: 'denied', otherInput: true, expected: false },
+      { id: 'same-input-different-output', receipt: 'denied', receiptError: true, body: 'Exit code 1', expected: false },
+      { id: 'different-json', receipt: failure, receiptError: true,
+        body: '{"ok":true,"message":"denied"}', expected: false },
+      { id: 'different-text', receipt: 'denied', receiptError: true, body: ' denied ', expected: false },
+      { id: 'printed-exit', receipt: 'Exit code 1', receiptError: false, body: 'Exit code 1', expected: false },
+      { id: 'already-failed', receipt: 'denied', receiptError: false, body: 'native failure', status: 'failed', expected: true },
+      { id: 'interrupted', receipt: 'denied', receiptError: true, body: 'partial output', status: 'interrupted', expected: true },
+    ] as const;
+    for (const fixture of cases) {
+      const bucket = createMcpToolResultBucket();
+      const translator = new AcpUpdateTranslator({
+        blockIdPrefix: 'receipt-status', mcpServerNames: ['fixture'],
+        ...(mode === 'local' ? { takeMcpToolResult: bucket.take } : {}),
+      });
+      const input = { key: 'original' };
+      const started = translator.handleUpdate({
+        sessionUpdate: 'tool_call', toolCallId: fixture.id, name: 'fixture___read', rawInput: input,
+      });
+      bucket.record({
+        serverName: 'fixture', toolName: 'read',
+        input: 'otherInput' in fixture ? { key: 'different' } : input,
+        fullText: fixture.receipt, isError: fixture.receiptError,
+      });
+      const status = 'status' in fixture ? fixture.status : 'completed';
+      const update = translator.handleUpdate({
+        sessionUpdate: 'tool_call_update', toolCallId: fixture.id,
+        status: status === 'interrupted' ? 'in_progress' : status,
+        content: [{ type: 'content', content: { type: 'text', text: fixture.body } }],
+      });
+      const ended = status === 'interrupted' ? translator.settleOpenTools('interrupted') : [];
+      const events = [...started, ...update, ...ended];
+      const delivered = mode === 'local' ? events : events.map(createAcpMcpResultBackfiller({
+        takeMcpToolResult: bucket.take, serverNames: ['fixture'],
+      }));
+      expect(delivered.find(event => event.type === 'tool_result_full')?.data, fixture.id)
+        .toEqual({ toolUseId: fixture.id, fullText: fixture.body, isError: fixture.expected });
+      expect(delivered.find(event => event.type === 'tool_result')?.data, fixture.id)
+        .toEqual({ summary: fixture.expected ? 'failed' : 'done', toolUseIds: [fixture.id] });
+    }
+  });
+
   it('recovers Host presentation tokens when an ACP engine truncates/wraps large MCP output and clips >limit receipts as valid JSON', () => {
     const mailReceipt = JSON.stringify({
       ok: true,
@@ -4623,6 +5215,11 @@ describe('AcpAgent (the acp engine)', () => {
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
     });
+    const files = [{ url: 'xdt-file://open?path=%2Ftask%2Fa.pdf', size: 1024 }];
+    for (const key of ['xdt_delivered_files', 'xdt_saved_files']) {
+      const clippedFiles = clipMcpToolResultText(JSON.stringify({ ok: true, [key]: files, output: 'x'.repeat(5000) }), 2048);
+      expect(JSON.parse(clippedFiles)).toMatchObject({ ok: true, [key]: files });
+    }
     const clipped = clipMcpToolResultText(hugeReceipt, 2048);
     expect(clipped.length).toBeLessThanOrEqual(2048);
     expect(JSON.parse(clipped)).not.toHaveProperty('xdt_image_url');
@@ -7575,6 +8172,84 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     }
   });
 
+  it.each(['short', 'long', 'decline', 'cancel', 'over budget'])('preserves ACP form answers for review: %s', async scenario => {
+    const agent = createFakeAgent();
+    const reviews: AutoReviewRequest[] = [];
+    const { session } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: async request => {
+        reviews.push(request);
+        return { verdict: 'block', reason: 'Synthetic review' };
+      },
+    });
+    const original = 'Compare rooms only.';
+    const message = 'Room information.\n\n' + (scenario === 'short' ? 'Lobby' : 'A'.repeat(8_000));
+    const notes = scenario === 'over budget' ? 'N'.repeat(createAutoReviewIntentProjection().maxIntentChars) : 'Quiet';
+    const steps: string[] = [];
+    session.setInteractionResolver(async request => {
+      if (request.kind !== 'ask_user_question') return { kind: 'permission', behavior: 'deny' };
+      steps.push(...request.questions.map(item => item.question));
+      return {
+        kind: 'ask_user_question',
+        dismissed: scenario === 'cancel',
+        answers: {
+          room: 'East',
+          [steps[2]!]: scenario === 'decline' ? 'invalid' : 'false',
+          guests: '3',
+          notes,
+        },
+      };
+    });
+    try {
+      await session.send({ type: 'user', content: original });
+      const reply = await agent.requestElicitation({
+        message,
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            optional: { type: 'string', title: 'Unanswered' },
+            room: { type: 'string', title: 'Room', enum: ['east'], enumNames: ['East'] },
+            lunch: { type: 'boolean', title: 'Lunch', description: 'Lobby only' },
+            guests: { type: 'integer', description: 'Lobby guests' },
+            notes: { type: 'string', title: 'Notes', description: message },
+          },
+          required: ['room', 'lunch', 'guests', 'notes'],
+        },
+      });
+      expect(steps).toEqual(['Unanswered', 'Room', 'Lunch\n\nLobby only', 'Lobby guests', 'Notes']
+        .map(question => message + '\n\n' + question));
+      const rejected = scenario === 'decline' || scenario === 'cancel';
+      expect(reply.result).toEqual(rejected ? { action: scenario } : {
+        action: 'accept', content: { room: 'east', lunch: false, guests: 3, notes },
+      });
+      const permission = await agent.requestPermission({
+        toolCall: { toolCallId: 'check', kind: 'execute', title: 'Compare rooms', rawInput: { command: 'compare-rooms' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(permission).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(reviews).toHaveLength(1);
+      const intent = reviews[0]!.userIntent;
+      if (rejected) {
+        expect(intent).toBe(original);
+      } else if (scenario === 'over budget') {
+        expect(intent).toEqual({
+          earlierUserMessages: [], historyOmitted: true,
+          currentUserMessage: expect.stringContaining('cannot establish authorization'),
+        });
+      } else {
+        expect(intent).toEqual({
+          earlierUserMessages: [original],
+          currentUserMessage: [
+            'Clarifications:', '- ' + message + '\n\nRoom → East', '- Lunch\n\nLobby only → false',
+            '- Lobby guests → 3', '- Notes → Quiet',
+          ].join('\n'),
+        });
+      }
+    } finally {
+      await session.close();
+    }
+  });
+
   it('leaves a visible failed tool row, notice, and redacted warn log when permissionGate turnId is missing or mismatched', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'acp-gate-mismatch-'));
     try {
@@ -7728,9 +8403,16 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expect(events.filter(e => e.type === 'error' && String((e.data as AcpRecord).message)
         .includes('[MCP_APPROVAL_AUTO_BLOCKED]'))).toHaveLength(1);
       const expectedText = userStopped ? '' : answer || expect.stringContaining('Cindy Auto-review');
-      expect.soft(events.at(-1)?.data).toMatchObject({
+      const unrecoveredAutoBlock = !userStopped && !(answer && !beforePermission);
+      const doneData = events.at(-1)?.data as AcpRecord;
+      expect.soft(doneData).toMatchObject({
         status: stopReason === 'cancelled' ? 'cancelled' : 'completed', stopReason, result: expectedText,
+        ...(unrecoveredAutoBlock ? { is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED' } : {}),
       });
+      if (!unrecoveredAutoBlock) {
+        expect.soft(doneData.is_error).toBeUndefined();
+        expect.soft(doneData.reason).toBeUndefined();
+      }
       expect.soft(events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal).map(e => (e.data as AcpRecord).text))
         .toEqual(userStopped ? [] : [expectedText]);
     } finally {
@@ -7748,6 +8430,20 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectNoticeContains: 'No user rejection was received.',
       expectNoticeOmits: 'SECRET_MODEL_NOTE',
       expectResultContains: 'Cindy Auto-review denied this tool call',
+      expectSummary: 'Cindy Auto-review blocked a tool call. No user rejection was received. Open the failed tool call in Cindy for the reason; the agent did not receive the reason.',
+      expectLogLevel: 'info' as const,
+      expectCause: 'MCP_APPROVAL_AUTO_BLOCKED',
+    },
+    {
+      name: 'auto-block-model-blank-reason',
+      mode: 'auto' as const,
+      reviewDecision: { verdict: 'block' as const, reason: '   ' },
+      resolverDecision: null as InteractionDecision | null,
+      expectNoticePrefix: '[MCP_APPROVAL_AUTO_BLOCKED]',
+      expectNoticeContains: 'No user rejection was received.',
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: 'Cindy Auto-review denied this tool call.',
+      expectSummary: 'Cindy Auto-review blocked a tool call. No user rejection was received; the agent did not receive a reason.',
       expectLogLevel: 'info' as const,
       expectCause: 'MCP_APPROVAL_AUTO_BLOCKED',
     },
@@ -7764,6 +8460,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectNoticeContains: 'Directory permissions changed; retry with the current scope.',
       expectNoticeOmits: 'SECRET_ARG_VALUE',
       expectResultContains: 'Directory permissions changed; retry with the current scope.',
+      expectSummary: 'Cindy Auto-review denied this tool call: Directory permissions changed; retry with the current scope.',
       expectLogLevel: 'info' as const,
       expectCause: 'MCP_APPROVAL_AUTO_BLOCKED',
     },
@@ -7791,6 +8488,18 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectLogLevel: 'warn' as const,
       expectCause: 'no-resolver',
     },
+    ...(['owner_changed', 'session_replaced'] as const).map(reason => ({
+      name: reason,
+      mode: 'ask' as const,
+      reviewDecision: null,
+      resolverDecision: { kind: 'permission' as const, behavior: 'deny' as const, reason },
+      expectNoticePrefix: '[MCP_APPROVAL_CONFIRMATION_UNAVAILABLE]',
+      expectNoticeContains: 'No user rejection was received.',
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: `Cindy could not approve this tool call: ${reason}`,
+      expectLogLevel: 'warn' as const,
+      expectCause: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE',
+    })),
     {
       name: 'user-deny',
       mode: 'ask' as const,
@@ -7811,6 +8520,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     expectNoticeContains,
     expectNoticeOmits,
     expectResultContains,
+    expectSummary,
     expectLogLevel,
     expectCause,
   }) => {
@@ -7871,6 +8581,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
         const summary = String((finalText[0]!.data as AcpRecord).text);
         expect(summary).toContain('Cindy Auto-review');
         expect(summary).not.toContain('SECRET_MODEL_NOTE');
+        expect(summary).toBe(expectSummary);
         if (reviewDecision?.hostReason) expect(summary).toContain(reviewDecision.reason);
         expect(events.at(-1)?.data).toMatchObject({ result: summary });
       } else {
@@ -8454,7 +9165,9 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
         .filter((e) => e.type === 'status')
         .map((e) => (e.data as { status?: string } | null)?.status);
 
-      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: npm run bench');
+      expect(statusTexts().at(-1)).toBe(
+        `Waiting for 2 background tools: ${longCmd.slice(0, 47).trimEnd()}…, npm run bench`,
+      );
 
       agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-2', status: 'completed' });
       await vi.waitFor(() => {
@@ -8535,7 +9248,7 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
       agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-perm', title: 'sudo rm', status: 'in_progress' });
       agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'r2', content: { type: 'text', text: 'Waiting again.' } });
       await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
-      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: sudo rm');
+      expect(statusTexts().at(-1)).toBe('Waiting for 2 background tools: grep -rn foo ., sudo rm');
 
       const rejectedTracked = await agent.requestPermission({
         toolCall: { toolCallId: 'bg-perm', title: 'sudo rm', kind: 'execute' },
@@ -8709,5 +9422,121 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     });
     await standaloneSession.close();
     expect(capabilitiesSeen).toEqual([['agy:agy', ['gemini-4-neon']]]);
+  });
+
+  it('distinguishes cross-device ghost tool receipts by device and blocks untargeted fallback from stealing targeted receipts', () => {
+    const bucket = createMcpToolResultBucket();
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-b', args: { limit: 5 } },
+      fullText: '{"ok":true,"from":"dev-b"}',
+      isError: false,
+    });
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', args: { limit: 5 } },
+      fullText: '{"ok":true,"from":"local"}',
+      isError: false,
+    });
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"from":"dev-b"}', isError: false });
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages', device: 'dev-c' },
+      }),
+    ).toBeNull();
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: {},
+      }),
+    ).toBeNull();
+
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'feishu', namespace: null, tool: 'read_messages' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"from":"local"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_list',
+      input: { device: 'dev-b' },
+      fullText: '{"ok":true,"device":"dev-b"}',
+      isError: false,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_list',
+        input: {},
+      }),
+    ).toBeNull();
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_list',
+        input: { device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"device":"dev-b"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_manual',
+      input: { query: 'local-only' },
+      fullText: '{"ok":true,"scope":"local"}',
+      isError: false,
+    });
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_manual',
+      input: { device: 'dev-b' },
+      fullText: '{"ok":false,"errorCode":"MANUAL_INVALID_ARGUMENT"}',
+      isError: true,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_manual',
+        input: { device: 'dev-b' },
+      }),
+    ).toEqual({ fullText: '{"ok":false,"errorCode":"MANUAL_INVALID_ARGUMENT"}', isError: true });
+    expect(
+      bucket.take({
+        serverName: 'cindy',
+        toolName: 'ghost_manual',
+        input: { query: 'other-local-query' },
+      }),
+    ).toEqual({ fullText: '{"ok":true,"scope":"local"}', isError: false });
+
+    bucket.record({
+      serverName: 'cindy_helper',
+      toolName: 'call_tool',
+      input: { name: 'history', args: { limit: 1 } },
+      fullText: '{"ok":true,"tool":"history"}',
+      isError: false,
+    });
+    expect(
+      bucket.take({
+        serverName: 'cindy_helper',
+        toolName: 'call_tool',
+        input: {},
+      }),
+    ).toEqual({ fullText: '{"ok":true,"tool":"history"}', isError: false });
   });
 });

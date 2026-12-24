@@ -237,6 +237,8 @@
     "statusStopped": "已停止",
     "toolUseCount": "{{n}} 次工具呼叫",
     "subagentTaskTitle": "Subagent 任務",
+    "subagentRequestedCount_one": "要求 {{count}} 項",
+    "subagentRequestedCount_other": "要求 {{count}} 項",
     "subagentStarted": "Subagent {{name}} 已啟動",
     "recentTool": "最近工具：{{name}}",
     "outputFile": "輸出：{{file}}",
@@ -417,6 +419,8 @@
     "piImageInputUnsupported": "目前的 Pi 模型未啟用圖片輸入。請切換到支援圖片的模型；如果這是自訂模型，請在供應商設定中開啟「支援圖片輸入」，然後建立新的 Pi 任務。",
     "modelImageInputUnsupported": "目前模型不支援圖片輸入。請切換到支援圖片的模型，或在模型設定中開啟「支援圖片輸入」後重試。",
     "codexResumeNotReady": "Codex 暫時無法恢復這個任務，請稍後重試",
+    "targetModelWindowUnverified": "目標型號的視窗大小暫時無法確認，因此未切換型號。可在模型清單中改選可用的型號，再繼續傳送佇列。",
+    "acpModelNotOffered": "插件引擎未提供所選型號。任務擁有者可嘗試在輸入框旁改選其他型號後重試。若沒有可用型號，請檢查引擎連線。",
     "credentialSwitchWait": "正在等待其它 Codex 任務結束，結束後自動傳送",
     "aborting": "正在停止，排隊訊息會保留在這裡",
     "paused": "佇列已暫停，排隊訊息不會自動傳送",
@@ -435,6 +439,10 @@
     "moveUp": "提前一位",
     "moveDown": "延後一位",
     "cancelSend": "取消傳送",
+    "hold": "暫停傳送",
+    "releaseHold": "繼續傳送",
+    "held": "已暫停",
+    "heldCount": "{{n}} 條已暫停，點訊息下方的「已暫停」可繼續傳送",
     "collapseQueued": "收起排隊訊息",
     "expandRemainingQueued": "展開剩餘 {{n}} 條排隊訊息",
     "collapse": "收起",
@@ -510,6 +518,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} 達到用量上限，已換到 {{to}} 繼續",
         "auth": "{{from}} 登入已失效，已換到 {{to}} 繼續",
+        "source-unavailable": "{{from}} 目前無法使用，已換到 {{to}} 繼續",
         "unavailable": "{{from}} 連不上，已換到 {{to}} 繼續",
         "overload": "{{from}} 的服務繁忙，已換到 {{to}} 繼續",
         "failed": "{{from}} 出了問題，已換到 {{to}} 繼續"
@@ -569,7 +578,8 @@
       "syntheticHint": "這是系統自動生成的指令，可以取消，但不能編輯或插話傳送。",
       "steeringHint": "插話正在傳送到目前這一輪，暫時不能編輯或移動。",
       "editHint": "這條訊息正在編輯中，電腦端會暫停自動傳送。",
-      "interactionHint": "佇列正在被排序或其它互動鎖定，暫時不能編輯。"
+      "interactionHint": "佇列正在被排序或其它互動鎖定，暫時不能編輯。",
+      "heldSteerDisabled": "這條已暫停，先繼續傳送再插話。"
     }
   },
   "payloadPresentation": {
@@ -651,6 +661,7 @@
     "sendTextUnavailable": "無法產生要傳送的訊息。",
     "sendFailed": "訊息未提交，已保留填寫內容",
     "playVideo": "播放影片",
+    "switchToOriginalVideo": "目前為流暢預覽，播放原畫",
     "downloadVideo": "下載影片",
     "openVideoSource": "開啟原影片",
     "calculationUnavailable": "此項暫時無法計算。",

@@ -60,6 +60,8 @@ import type { RemoteDevicesDeepLink } from '@/components/settings/useRemoteDevic
 import type { AgentNetSwitchRejoin } from '../../../shared/selfHostedRelay';
 
 import { DeviceManagementCards } from './DeviceManagementCards';
+import { DeviceInstanceLabel } from './DeviceInstanceLabel';
+import { deviceInstanceSuffixes, isDevelopmentDevice } from '@/features/device-link/deviceInstanceIdentity';
 import { acknowledgeNewDevices, forgetSeenDevice, useNewDeviceArrival } from './deviceSeenRegistry';
 import {
   closeDeviceStatusModal,
@@ -79,7 +81,7 @@ export function DeviceStatusModal() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const { mode, dataOwnerId } = useAuth();
+  const { mode, dataOwnerId, isAuthenticated, ownerBoundaryPending } = useAuth();
   const modal = useDeviceStatusModalState();
   const { pendingNewDevices } = useNewDeviceArrival();
   const [pairDialogOpen, setPairDialogOpen] = useState(false);
@@ -88,13 +90,13 @@ export function DeviceStatusModal() {
   const active = modal.open && mode === 'cloud';
   const accountKey = mode === 'cloud' && dataOwnerId ? dataOwnerId : null;
 
-  const s = useDeviceLinkSettings(active);
+  const relay = useSelfHostedRelayState(active);
+  const s = useDeviceLinkSettings(active, isAuthenticated === true && !ownerBoundaryPending && relay.state?.mode !== 'self-hosted');
   const deviceCardsSettings = useMemo(
     () => (mode === 'cloud' ? s : { ...s, devices: [] }),
     [mode, s],
   );
   const peerLinks = usePeerLinks(active);
-  const relay = useSelfHostedRelayState(active);
   const recent = useRecentPresence(active);
   const v2 = useRemoteConnectionV2();
   const sshHosts = useSshDeviceHosts(active);
@@ -144,6 +146,8 @@ export function DeviceStatusModal() {
 
   const self = (s.devices ?? []).find((d) => d.isSelf) ?? null;
   const selfName = self ? selfDeviceName(self) : t('settings.devices.thisDevice');
+  const selfSuffix = useMemo(() => self ? deviceInstanceSuffixes(s.devices ?? []).get(self.deviceId) : undefined, [s.devices, self]);
+  const selfDevelopment = self ? isDevelopmentDevice(self) : false;
   const others = useMemo(() => (s.devices ?? []).filter((d) => !d.isSelf), [s.devices]);
   const onlineOtherCount = useMemo(() => others.filter((d) => d.online).length, [others]);
 
@@ -359,9 +363,7 @@ export function DeviceStatusModal() {
                     app={self?.app}
                     size={12}
                   />
-                  <span className="truncate">
-                    {t('remoteDevice.statusModal.selfBadge', { name: selfName })}
-                  </span>
+                  <DeviceInstanceLabel name={t('remoteDevice.statusModal.selfBadge', { name: selfName })} suffix={selfSuffix} development={selfDevelopment} />
                 </button>
 
                 <button
@@ -475,9 +477,7 @@ export function DeviceStatusModal() {
                         </span>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-13 font-medium text-[var(--text-primary)]">
-                              {selfName}
-                            </span>
+                            <DeviceInstanceLabel name={selfName} suffix={selfSuffix} development={selfDevelopment} className="text-13 font-medium text-[var(--text-primary)]" />
                             <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 text-[var(--text-secondary)]">
                               {t('settings.devices.thisDevice')}
                             </span>
@@ -629,7 +629,7 @@ export function DeviceStatusModal() {
                       </SettingsCard>
                     </SettingsSection>
 
-                    <NetworkProtocolCard v2={v2} />
+                    <NetworkProtocolCard guidance={s.rejoinGuidance} v2={v2} />
                   </div>
                 </div>
               )}
@@ -646,7 +646,7 @@ export function DeviceStatusModal() {
                       showRecentActivity={false}
                     />
                   ) : (
-                    <NetworkProtocolCard v2={v2} />
+                    <NetworkProtocolCard guidance={s.rejoinGuidance} v2={v2} />
                   )}
                 </div>
               )}

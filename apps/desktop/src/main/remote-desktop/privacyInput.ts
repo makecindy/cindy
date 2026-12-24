@@ -1,9 +1,10 @@
 import { app } from 'electron';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { constants } from 'node:fs';
+import { closeSync, constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { openMacAwaySignal, type MacAwaySignal } from '../macosDesktopBlur';
 import { resolveDesktopInputBinary } from './inputHost';
 import { isX11Desktop } from './linuxInput';
 import { holdSystemLockShortcut } from './systemLockShortcut';
@@ -65,6 +66,7 @@ export function readLinuxX11PrivacyInputSupport(
 }
 
 export interface PrivacyInputMonitor {
+  watchLock?(handle: Buffer): boolean;
   verifyCoverage?(handles: readonly Buffer[]): Promise<boolean>;
   confirm(): Promise<void>;
   resume(): Promise<void>;
@@ -218,21 +220,33 @@ export interface AwayGuardInputMonitor extends PrivacyInputMonitor {
 export async function watchAwayGuardInput(
   ended: (locked: boolean, failure?: string) => void,
   lockingBecause: (reason: string) => void = () => {},
-  runtime = {
+  runtime: {
+    resolveBinary(): Promise<string>;
+    openSignal?(): MacAwaySignal | null;
+    spawn(binary: string, writeFd?: number): ChildProcessWithoutNullStreams;
+  } = {
     resolveBinary: resolveDesktopInputBinary,
-    spawn: (binary: string): ChildProcessWithoutNullStreams =>
-      spawn(binary, ['--away-guard'], { stdio: 'pipe', windowsHide: true }),
+    openSignal: openMacAwaySignal,
+    spawn: (binary, writeFd) => writeFd === undefined
+      ? spawn(binary, ['--away-guard'], { stdio: 'pipe', windowsHide: true })
+      : spawn(binary, ['--away-guard', '--lock-signal'], {
+          stdio: ['pipe', 'pipe', 'pipe', writeFd],
+        }) as ChildProcessWithoutNullStreams,
   },
   pointer: () => void = () => {},
 ): Promise<AwayGuardInputMonitor> {
   const binary = await runtime.resolveBinary();
   const releaseLockShortcut = process.platform === 'darwin' ? holdSystemLockShortcut() : null;
   let child: ChildProcessWithoutNullStreams;
+  let signal: MacAwaySignal | null | undefined;
   try {
-    child = runtime.spawn(binary);
+    if (process.platform === 'darwin') signal = runtime.openSignal?.();
+    child = runtime.spawn(binary, signal?.writeFd);
   } catch (error) {
     releaseLockShortcut?.();
     throw error;
+  } finally {
+    if (signal) closeSync(signal.writeFd);
   }
   let finished = false;
   const closed = new Promise<void>((resolve) => child.once('close', () => {
@@ -336,6 +350,7 @@ export async function watchAwayGuardInput(
   }
   watching = true;
   return {
+    ...(signal && { watchLock: signal.watchLock }),
     confirm: () => Promise.reject(new Error('DESKTOP_PRIVACY_UNAVAILABLE')),
     resume: () => Promise.reject(new Error('DESKTOP_PRIVACY_UNAVAILABLE')),
     stop: () => finish('release', 2000),

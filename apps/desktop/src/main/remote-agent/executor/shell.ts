@@ -123,10 +123,13 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
 
 function terminate(child: ChildProcess): void {
   const pid = child.pid;
+  const exited = child.exitCode !== null || child.signalCode !== null;
+  if (exited && (process.platform === 'win32' || pid === undefined || !isProcessGroupAlive(pid))) return;
   killTree(child, 'SIGTERM');
   const timer = setTimeout(() => {
     if (process.platform !== 'win32' && pid !== undefined) {
-      killProcessGroup(pid, 'SIGKILL');
+      if (isProcessGroupAlive(pid)) killProcessGroup(pid, 'SIGKILL');
+      return;
     }
     killTree(child, 'SIGKILL');
   }, KILL_GRACE_MS);
@@ -353,6 +356,7 @@ export function normalizeShellCwd(cwd: string): string {
 export class ShellSession {
   private cwd: string;
   private readonly jobs = new Map<string, BackgroundJob>();
+  private readonly foregroundAbort = new AbortController();
   private readonly tempDir: string;
   private closed = false;
   private reportedWork = 0;
@@ -370,6 +374,13 @@ export class ShellSession {
     return this.tempDir;
   }
 
+  runForeground(script: string, options: RunOptions): Promise<RunResult> {
+    const signal = options.signal
+      ? AbortSignal.any([this.foregroundAbort.signal, options.signal])
+      : this.foregroundAbort.signal;
+    return runOnce(script, { ...options, signal });
+  }
+
   async run(command: string, startCwd: string, timeoutMs: number | undefined, signal?: AbortSignal): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const timeout = Math.min(Math.max(1, Math.floor(timeoutMs ?? CC_BASH_DEFAULT_TIMEOUT_MS)), CC_BASH_MAX_TIMEOUT_MS);
@@ -382,7 +393,7 @@ export class ShellSession {
     const started = Date.now();
     let result: RunResult;
     try {
-      result = await runOnce(script, { cwd: startCwd, timeoutMs: timeout, signal, env: this.opts.env?.() });
+      result = await this.runForeground(script, { cwd: startCwd, timeoutMs: timeout, signal, env: this.opts.env?.() });
     } catch (error) {
       await fsp.rm(cwdFile, { force: true });
       return { text: `Failed to run command: ${(error as Error).message}`, isError: true };
@@ -394,7 +405,7 @@ export class ShellSession {
         if (this.opts.isAllowedCwd(next)) this.cwd = next;
         else {
           this.cwd = this.opts.workingDir;
-          resetNote = `\nShell cwd was reset to ${this.opts.workingDir}`;
+          resetNote = `\nShell working directory was outside the project and was reset to the project directory: ${this.opts.workingDir}`;
         }
       }
     } catch {
@@ -755,6 +766,7 @@ export class ShellSession {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.foregroundAbort.abort();
     this.syncBackgroundWork();
     for (const job of this.jobs.values()) {
       if (job.timeoutTimer) {

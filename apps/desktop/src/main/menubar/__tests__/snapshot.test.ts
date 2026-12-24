@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { ProviderView } from '@cindy/model-providers';
 
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/menubarQuota';
 import type { SupportedLocale } from '../../../shared/locale';
@@ -14,7 +15,8 @@ import {
   type MenubarSubscriptionInput,
 } from '../snapshot';
 import { buildMenubarUiStrings, createMenubarTranslate, fillTemplate } from '../strings';
-import { codexSource, pluginEngineSource } from '../collect';
+import { sharedSubscription } from '../sharedSubscriptions';
+import { claudeSource, codexSource, pluginEngineSource, zhipuSource } from '../collect';
 import { buildAgentIslandQuota } from '../../agent-island/quota';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 
@@ -783,6 +785,20 @@ it('distinguishes shares of the same provider by their sharers', () => {
   expect(view.details['share:dash'].facts).toContainEqual(expect.objectContaining({ label: 'Shared by dash' }));
 });
 
+it('names a share by its private note, keeps the sharer in its facts and hides both in privacy mode', () => {
+  const source = codex('share:one', 18, {
+    family: 'shared', account: null, brand: 'Anthropic', plan: 'Shared',
+    shared: { label: 'Studio plan', ownerName: 'Sample sharer', note: 'Account-wide allowance' },
+  });
+  const view = buildMenubarView(input([source]));
+  expect(view.sources[0].name).toBe('Studio plan');
+  expect(view.details[source.id].title).toBe('Studio plan · Anthropic');
+  expect(view.details[source.id].facts).toContainEqual(expect.objectContaining({ label: 'Shared by Sample sharer' }));
+  const hidden = buildMenubarView(input([source], { settings: { privacy: true } }));
+  expect(hidden.sources[0].name).toBe('Anthropic');
+  expect(JSON.stringify(hidden)).not.toMatch(/Studio plan|Sample sharer/);
+});
+
 it.each(['ready', 'no-windows', 'label-only'])('hides sharer identity across the native view in privacy mode (%s)', kind => {
   const source = codex('share:one', 18, {
     family: 'shared', account: null, brand: 'Anthropic', plan: 'Shared',
@@ -925,8 +941,189 @@ describe('plugin engine menubar and widget projection', () => {
       ['Claude & GPT', '60%'],
     ]);
     expect(multiView.details[multiPool.id].groups?.find((g) => g.label === 'Gemini')?.legend.map((item) => item.label)).toEqual([
-      'Weekly 80%', '5-hour 40%',
+      '5-hour 40%', 'Weekly 80%',
     ]);
+  });
+
+  describe('Antigravity detail ring order', () => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const agyEngine = { key: 'agy:agy', providerId, name: 'Google Gemini' };
+    const gemini5h = { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR, windowMinutes: 300 };
+    const geminiWeek = { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 };
+    const claude5h = { label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: NOW + 4 * HOUR, windowMinutes: 300 };
+    const claudeWeek = { label: 'Claude and GPT models · weekly', remainingPercent: 60, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 };
+    const detailFor = (windows: NonNullable<Parameters<typeof pluginEngineSource>[1]>['windows'], engine = agyEngine) => {
+      const source = pluginEngineSource(engine, { updatedAt: NOW, windows }, NOW);
+      const view = buildMenubarView(input([source]));
+      return { source, view, detail: view.details[source.id]! };
+    };
+
+    it.each([
+      ['5h first', [gemini5h, geminiWeek, claude5h, claudeWeek]],
+      ['weekly first', [geminiWeek, gemini5h, claudeWeek, claude5h]],
+    ])('renders Antigravity multi-pool rings 5h outer and weekly inner (%s)', (_order, windows) => {
+      const { detail } = detailFor(windows);
+      expect(detail.defaultGroupId).toBe('gemini models');
+      expect(detail.bigValue).toBe('80');
+      expect(detail.bigCaption).toBe('Weekly left');
+      expect(detail.rings).toEqual([{ fraction: 0.4, color: 'fill' }, { fraction: 0.8, color: 'fill2' }]);
+      expect(detail.legend).toEqual([{ label: '5-hour 40%', color: 'fill' }, { label: 'Weekly 80%', color: 'fill2' }]);
+      expect(detail.groups?.find((group) => group.label === 'Claude & GPT')).toMatchObject({
+        bigValue: '60',
+        rings: [{ fraction: 1, color: 'fill' }, { fraction: 0.6, color: 'fill2' }],
+        legend: [{ label: '5-hour 100%', color: 'fill' }, { label: 'Weekly 60%', color: 'fill2' }],
+      });
+    });
+
+    it('keeps limiting window, copy, and throttling unchanged when Antigravity 5h and weekly both exhaust at the same reset', () => {
+      const sameReset = NOW + 2 * HOUR;
+      const { view, detail } = detailFor([
+        { ...gemini5h, remainingPercent: 0, resetsAt: sameReset },
+        { ...geminiWeek, remainingPercent: 0, resetsAt: sameReset },
+        claude5h,
+        claudeWeek,
+      ]);
+      expect(view.sources[0]).toMatchObject({ value: '0', fill: 0, resetsAtMs: sameReset });
+      expect(view.sources[0]?.cycleFill).toBeUndefined();
+      expect(detail).toMatchObject({
+        bigValue: '0',
+        bigCaption: 'Weekly left',
+        sayPrimary: 'Weekly usage is used up.',
+        rings: [{ fraction: 0, color: 'error' }, { fraction: 0, color: 'error' }],
+        legend: [{ label: '5-hour 0%', color: 'error' }, { label: 'Weekly 0%', color: 'error' }],
+      });
+    });
+
+    it.each([
+      ['5h first', [gemini5h, geminiWeek]],
+      ['weekly first', [geminiWeek, gemini5h]],
+      ['collapsed from multi-pool', [geminiWeek, gemini5h, { ...claudeWeek, resetsAt: NOW - 1 }, { ...claude5h, resetsAt: NOW - 1 }]],
+    ])('renders single-pool Antigravity rings 5h outer and weekly inner (%s)', (_caseName, windows) => {
+      const { view, detail } = detailFor(windows);
+      expect(detail.groups).toBeUndefined();
+      expect(detail.bigValue).toBe('80');
+      expect(detail.bigCaption).toBe('Gemini Models · weekly left');
+      expect(detail.rings).toEqual([{ fraction: 0.4, color: 'fill' }, { fraction: 0.8, color: 'fill2' }]);
+      expect(detail.legend).toEqual([
+        { label: 'Gemini Models · 5h 40%', color: 'fill' },
+        { label: 'Gemini Models · weekly 80%', color: 'fill2' },
+      ]);
+      expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0]?.detail).toMatchObject({
+        bigValue: '80',
+        rings: [{ fraction: 0.4, color: 'fill' }, { fraction: 0.8, color: 'ink3' }],
+        legend: [
+          { label: 'Gemini Models · 5h 40%', color: 'fill' },
+          { label: 'Gemini Models · weekly 80%', color: 'ink3' },
+        ],
+      });
+    });
+
+    it('handles bare labels, localized custom labels, other-period preservation, and expired single-window boundaries', () => {
+      const bare = detailFor([
+        { label: 'weekly', remainingPercent: 85, resetsAt: NOW + 5 * DAY },
+        { label: '5h', remainingPercent: 55, resetsAt: NOW + 2 * HOUR },
+      ]).detail;
+      expect(bare.rings.map((ring) => ring.fraction)).toEqual([0.55, 0.85]);
+      expect(bare.legend.map((item) => item.label)).toEqual(['5h 55%', 'weekly 85%']);
+
+      const withMonthly = detailFor([
+        geminiWeek,
+        { label: 'Gemini Models · monthly', remainingPercent: 95, resetsAt: NOW + 20 * DAY, windowMinutes: 43_200 },
+        gemini5h,
+      ]).detail;
+      expect(withMonthly.legend.map((item) => item.label)).toEqual([
+        'Gemini Models · 5h 40%',
+        'Gemini Models · monthly 95%',
+        'Gemini Models · weekly 80%',
+      ]);
+
+      const zhCustom: MenubarSubscriptionInput = {
+        ...codex(providerId, 0),
+        providerId,
+        family: 'plugin',
+        brand: 'Google Gemini',
+        windows: [
+          { kind: 'custom', label: 'Gemini Models · 周限', displayLabel: 'Gemini Models · 周限', usedPercent: 15, resetsAtMs: NOW + 5 * DAY, windowMinutes: 0 },
+          { kind: 'custom', label: 'Gemini Models · 5 小时', displayLabel: 'Gemini Models · 5 小时', usedPercent: 45, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 0 },
+        ],
+      };
+      const zhDetail = buildMenubarView(input([zhCustom], { locale: 'zh-CN' })).details[zhCustom.id]!;
+      expect(zhDetail.rings.map((ring) => ring.fraction)).toEqual([0.55, 0.85]);
+      expect(zhDetail.legend.map((item) => item.label)).toEqual(['Gemini Models · 5 小时 55%', 'Gemini Models · 周限 85%']);
+
+      const weekOnly = detailFor([{ ...gemini5h, resetsAt: NOW - 1 }, geminiWeek]).detail;
+      expect(weekOnly).toMatchObject({ bigValue: '80', rings: [{ fraction: 0.8, color: 'fill' }], legend: [] });
+      const shortOnly = detailFor([{ ...geminiWeek, resetsAt: NOW - 1 }, gemini5h]).detail;
+      expect(shortOnly).toMatchObject({ bigValue: '40', rings: [{ fraction: 0.4, color: 'fill' }], legend: [] });
+      const partialMulti = detailFor([geminiWeek, gemini5h, { ...claude5h, resetsAt: NOW - 1 }, claudeWeek]).detail;
+      expect(partialMulti.groups?.find((group) => group.label === 'Gemini')?.rings.map((ring) => ring.fraction)).toEqual([0.4, 0.8]);
+      expect(partialMulti.groups?.find((group) => group.label === 'Claude & GPT')).toMatchObject({
+        rings: [{ fraction: 0.6, color: 'fill' }],
+        legend: [],
+      });
+    });
+
+    it('leaves non-Antigravity plugins and OpenAI, Claude, and GLM ring ordering untouched', () => {
+      const otherEngine = { key: 'other:cli', providerId: 'acp-plugin:other:cli', name: 'Other Engine' };
+      const otherSingle = detailFor([
+        { label: 'Model · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
+        { label: 'Model · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR, windowMinutes: 300 },
+      ], otherEngine).detail;
+      expect(otherSingle.rings.map((ring) => ring.fraction)).toEqual([0.8, 0.4]);
+      expect(otherSingle.legend.map((item) => item.label)).toEqual(['Model · weekly 80%', 'Model · 5h 40%']);
+
+      const otherMulti = detailFor([
+        { label: 'Pool A · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR, windowMinutes: 300 },
+        { label: 'Pool A · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
+        { label: 'Pool B · weekly', remainingPercent: 60, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
+      ], otherEngine).detail;
+      expect(otherMulti.groups?.find((group) => group.label === 'Pool A')?.legend.map((item) => item.label)).toEqual([
+        'Weekly 80%', '5-hour 40%',
+      ]);
+
+      const providerView = (id: string, name: string): ProviderView => ({
+        id, name, source: 'builtin', agents: [], auth: { method: 'oauth' }, routing: {}, models: {}, connected: true,
+      });
+      const openai = codexSource(providerView('openai', 'OpenAI'), {
+        planType: 'pro',
+        primary: { usedPercent: 30, windowMinutes: 10_080, resetsAt: (NOW + 5 * DAY) / 1000 },
+        secondary: { usedPercent: 60, windowMinutes: 300, resetsAt: (NOW + 2 * HOUR) / 1000 },
+      }, NOW);
+      const claude = claudeSource(providerView('anthropic', 'Claude'), {
+        subscriptionType: 'max',
+        fiveHour: { utilization: 25, resetsAt: (NOW + 3 * HOUR) / 1000 },
+        sevenDay: { utilization: 45, resetsAt: (NOW + 4 * DAY) / 1000 },
+        updatedAt: NOW,
+      }, NOW);
+      const glm = zhipuSource(providerView('glm', 'GLM Coding Plan'), {
+        status: 'ready',
+        stale: false,
+        snapshot: {
+          kind: 'zhipu-coding-plan-quota',
+          noPlan: false,
+          level: 'pro',
+          fiveHour: { usedPercent: 20, resetsAt: NOW + 2 * HOUR },
+          weekly: { usedPercent: 35, resetsAt: NOW + 4 * DAY },
+          fetchedAt: NOW,
+        },
+      });
+      const view = buildMenubarView(input([openai, claude, glm]));
+      expect(view.details.openai).toMatchObject({
+        bigValue: '70',
+        rings: [{ fraction: 0.4, color: 'codex' }, { fraction: 0.7, color: 'codex2' }],
+        legend: [{ label: '5-hour 40%', color: 'codex' }, { label: 'Weekly 70%', color: 'codex2' }],
+      });
+      expect(view.details.anthropic).toMatchObject({
+        bigValue: '55',
+        rings: [{ fraction: 0.75, color: 'claude' }, { fraction: 0.55, color: 'claude2' }],
+        legend: [{ label: '5-hour 75%', color: 'claude' }, { label: 'Weekly 55%', color: 'claude2' }],
+      });
+      expect(view.details.glm).toMatchObject({
+        bigValue: '65',
+        rings: [{ fraction: 0.8, color: 'fill' }, { fraction: 0.65, color: 'fill2' }],
+        legend: [{ label: '5-hour 80%', color: 'fill' }, { label: 'Weekly 65%', color: 'fill2' }],
+      });
+    });
   });
 
   it('renders a balance-only plugin engine as a filled tube and keeps it in widgets and low-quota checks', () => {
@@ -1139,12 +1336,12 @@ describe('plugin engine menubar and widget projection', () => {
         plan: 'Google AI Ultra · Gemini',
         bigValue: '95',
         rings: [
-          { fraction: 0.95, color: 'ink' },
-          { fraction: 0.98, color: 'ink2' },
+          { fraction: 0.98, color: 'ink' },
+          { fraction: 0.95, color: 'ink2' },
         ],
         legend: [
-          { label: locale === 'en' ? 'Weekly 95%' : '本周 95%', color: 'ink' },
-          { label: locale === 'en' ? '5-hour 98%' : '5 小时 98%', color: 'ink2' },
+          { label: locale === 'en' ? '5-hour 98%' : '5 小时 98%', color: 'ink' },
+          { label: locale === 'en' ? 'Weekly 95%' : '本周 95%', color: 'ink2' },
         ],
       }),
     });
@@ -1266,6 +1463,137 @@ describe('buildMenubarView routing tree', () => {
     kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [member('anthropic', 'default'), member('anthropic', 'sub2')],
   };
 
+  it.each(['none', 'highest', 'all'])('uses the same ten-account Claude pool in mobile, desktop and routes with %s short-limited', blocked => {
+    const accounts = [94, 100, 99, 98, 95, 95, 96, 99, 88, 89].map((remainingPercent, index) => ({
+      state: 'ready', updatedAt: NOW, balance: null, windows: [
+        { kind: 'week', remainingPercent, resetsAt: NOW + (index === 0 ? 74 * 60_000 : 68 * HOUR), windowMinutes: 10_080, label: null },
+        { kind: 'session', remainingPercent: blocked === 'all' || (blocked === 'highest' && index === 1) ? 0 : 100,
+          resetsAt: NOW + (index === 2 ? 30 : 60) * 60_000, windowMinutes: 300, label: null },
+      ],
+    }));
+    const source = sharedSubscription({
+      shareId: 'ten', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude',
+      deviceName: 'private-device', hostDeviceId: 'remote', owner: { displayName: 'private-owner', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' },
+      usage: null, quota: { group: true, partial: false, accounts },
+    }, NOW)!;
+    const received = member('anthropic', undefined, { agentDeviceId: source.id });
+    const view = routed([source], [
+      { kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [received] },
+      { kind: 'custom', id: 'daily', name: 'Daily', sources: [
+        { model: fable, name: 'Claude', logoSvg: '', members: [received] },
+      ] },
+    ], { privacy: true });
+    const expected = { value: blocked === 'all' ? '0' : '95', accountCount: 10,
+      resetsAtMs: NOW + (blocked === 'all' ? 30 : 74) * 60_000 };
+    expect(view.sources[0]).toMatchObject(expected);
+    expect(view.routing?.nodes['r:daily']?.cell).toMatchObject(expected);
+    const mobile = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(mobile?.sources[0]).toMatchObject(expected);
+    expect(JSON.stringify(mobile)).not.toMatch(/private-device|private-owner|shared-0/);
+    if (blocked !== 'all') expect(view.sources[0]).toMatchObject({ unusedAtReset: true, expiringPercent: 9 });
+    else expect(view.sources[0]?.unusedAtReset).toBeUndefined();
+  });
+
+  it.each([
+    { name: 'dates the warning by the account about to waste quota', soonLeft: 0, laterLeft: 90, laterResetMs: 20 * HOUR, unused: true },
+    { name: 'keeps quiet when no account will waste quota', soonLeft: 0, laterLeft: 40, laterResetMs: 5 * DAY, unused: false },
+  ])('$name in a shared pool', ({ soonLeft, laterLeft, laterResetMs, unused }) => {
+    const account = (remainingPercent: number, resetsAt: number) => ({
+      state: 'ready', updatedAt: NOW, balance: null,
+      windows: [{ kind: 'week', remainingPercent, resetsAt, windowMinutes: 10_080, label: null }],
+    });
+    const source = sharedSubscription({
+      shareId: 'pair', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude', deviceName: 'device', hostDeviceId: 'remote',
+      owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: true, partial: false, accounts: [account(soonLeft, NOW + HOUR), account(laterLeft, NOW + laterResetMs)] },
+    }, NOW)!;
+    const cell = routed([source], [{ kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
+      members: [member('anthropic', undefined, { agentDeviceId: source.id })] }]).sources[0]!;
+    expect(cell).toMatchObject({ value: String((soonLeft + laterLeft) / 2), accountCount: 2,
+      resetsAtMs: NOW + (unused ? laterResetMs : HOUR), whenLevel: unused ? 'warn' : 'normal' });
+    expect(cell.unusedAtReset).toBe(unused ? true : undefined);
+  });
+
+  it.each([
+    { providerId: 'anthropic', localId: 'anthropic', family: 'claude', capacityPlan: 'max_20x' },
+    { providerId: 'openai-0b90b56c', localId: 'openai', family: 'codex', capacityPlan: 'Pro' },
+  ] as const)('weighs shared $providerId seats like local accounts of that provider, not like a small Antigravity pool', ({ providerId, localId, family, capacityPlan }) => {
+    const week = (usedPercent: number) => [{ kind: 'week' as const, usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 }];
+    const antigravity = [1, 2, 3, 4].map(index => {
+      const id = `acp-plugin:antigravity:agy${index}`;
+      return codex(id, 0, { providerId: id, family: 'plugin', brand: 'Antigravity', plan: 'Pro', windows: [
+        { kind: 'week', label: 'Gemini models · weekly', models: ['gemini-4-neon'], usedPercent: 0, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+        { kind: 'week', label: 'Claude and GPT models · weekly', models: ['claude-opus-5-6'], usedPercent: 90, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ] });
+    });
+    const shared = sharedSubscription({
+      shareId: 'seats', memberId: 'member', providerId, providerLabel: 'Seats', deviceName: 'device', hostDeviceId: 'remote',
+      owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: true, partial: false, accounts: Array.from({ length: 10 }, () => ({ state: 'ready', updatedAt: NOW, balance: null,
+        windows: [{ kind: 'week', remainingPercent: 95, resetsAt: NOW + 3 * DAY, windowMinutes: 10_080, label: null }] })) },
+    }, NOW)!;
+    const cell = routed([codex(localId, 0, { providerId: localId, family, plan: null, capacityPlan, windows: week(80) }), ...antigravity, shared], [{
+      kind: 'merged', id: 'auto:merged', name: 'Merged', members: [member(localId),
+        ...antigravity.map(source => member(source.providerId, undefined, { models: [{ id: 'claude-opus-5-6', name: 'Opus 5.6' }] })),
+        member(providerId, undefined, { agentDeviceId: shared.id })],
+    }]).routing?.nodes['m:auto:merged']?.cell;
+    expect(cell?.accountCount).toBe(15);
+    expect(Number(cell?.value)).toBeGreaterThan(80);
+  });
+
+  it.each([
+    { tier: undefined, value: '88' }, { tier: 'max-20x', value: '88' }, { tier: 'max-5x', value: '83' }, { tier: 'team', value: '70' },
+  ])('weighs ten shared Claude seats by the plan tier $tier the sharer sent', ({ tier, value }) => {
+    const shared = sharedSubscription({
+      shareId: 'seats', memberId: 'member', providerId: 'anthropic', providerLabel: 'Seats', deviceName: 'device', hostDeviceId: 'remote',
+      owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: true, partial: false, accounts: Array.from({ length: 10 }, () => ({ state: 'ready', updatedAt: NOW, balance: null,
+        ...(tier ? { capacityTier: tier } : {}),
+        windows: [{ kind: 'week', remainingPercent: 95, resetsAt: NOW + 3 * DAY, windowMinutes: 10_080, label: null }] })) },
+    }, NOW)!;
+    const local = codex('anthropic', 80, { providerId: 'anthropic', family: 'claude', plan: null, capacityPlan: 'max_20x' });
+    const view = routed([local, shared], [{ kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
+      members: [member('anthropic'), member('anthropic', undefined, { agentDeviceId: shared.id })] }]);
+    expect(view.routing?.nodes['m:auto:anthropic']?.cell).toMatchObject({ value, accountCount: 11 });
+    expect(view.sources.find(source => source.id === shared.id)).toMatchObject({ value: '95', accountCount: 10 });
+    expect(JSON.stringify(buildUsageWidgetSnapshot(view, NOW, () => null))).not.toContain('max-5x');
+  });
+
+  it('counts all authorized OpenAI accounts once in a merged provider and shows the readable pool on the standalone share', () => {
+    const local = [10, 20, 30, 40].map((remaining, index) =>
+      pooled(index ? `openai:account:${index}` : 'openai', 'openai', 100 - remaining));
+    const account = (remainingPercent: number, resetsAt = NOW + DAY) => ({
+      state: 'ready', updatedAt: NOW, balance: null,
+      windows: [{ kind: 'week', remainingPercent, resetsAt, windowMinutes: 10_080, label: null }],
+    });
+    const shared = sharedSubscription({
+      shareId: 'one', memberId: 'member', providerId: 'openai', providerLabel: 'OpenAI',
+      deviceName: 'Cindy', hostDeviceId: 'remote', owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' },
+      usage: null, quota: { group: true, partial: true, accounts: [
+        ...[95, 96, 97, 98, 99].map(n => account(n)), account(100, NOW), { ...account(100), state: 'offline' },
+      ] },
+    }, NOW)!;
+    const received = member('openai', undefined, { agentDeviceId: shared.id });
+    const view = routed([...local, shared], [{
+      kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai'), received, received],
+    }]);
+    expect(view.routing?.nodes['m:auto:openai']?.cell).toMatchObject({ value: '65', accountCount: 9 });
+    expect(view.sources.find(source => source.id === shared.id)).toMatchObject({ value: '97', accountCount: 5 });
+    expect(shared.windows).toMatchObject([{ usedPercent: 1 }]);
+  });
+
   it('keeps Qianfan visible without counting it in merged or custom routes', () => {
     const mimo = codex('mixed', 20, { providerId: 'mixed', family: 'mimo-token-plan', brand: 'MiMo' });
     const qianfan = codex('qianfan-personal:mixed', 95, {
@@ -1282,6 +1610,8 @@ describe('buildMenubarView routing tree', () => {
     const view = routed([mimo, qianfan, other], routes);
     expect(view.sources).toContainEqual(expect.objectContaining({ id: qianfan.id, value: '5' }));
     expect(view.routing!.nodes[`a:${qianfan.id}`]?.cell.value).toBe('5');
+    const snapshot = buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'mobile', [mimo, qianfan, other]);
+    expect(JSON.stringify(snapshot)).not.toContain(qianfan.id);
     for (const id of ['m:team', 'r:daily', 'r:daily/c:0']) {
       expect(baseline.nodes[id]).toBeDefined();
       expect(view.routing!.nodes[id]).toEqual(baseline.nodes[id]);
@@ -1313,6 +1643,53 @@ describe('buildMenubarView routing tree', () => {
     ]);
     for (const node of accounts) expect(view.details[node.detailId!]).toBeDefined();
     expect(view.sources.map((cell) => cell.id)).toEqual(['anthropic', 'anthropic:account:sub2', 'solo']);
+  });
+
+  it('shares the selected top layer with widgets, island and lowest status without losing flat account readings', () => {
+    const smart: MenubarRouteInput = { kind: 'custom', id: 'smart', name: 'Daily', sources: [
+      { model: fable, name: 'Anthropic', logoSvg: '', members: [member('anthropic', 'sub2')] },
+    ] };
+    const view = (routingScope?: MenubarSettings['routingScope']) =>
+      routed([...anthropicPool, cindyBalance()], [anthropicRoute, smart], { order: ['anthropic', 'anthropic:account:sub2', 'cindy'], routingScope });
+    const providers = view();
+    const mobile = buildUsageWidgetSnapshot(providers, NOW, () => null)!;
+    expect(mobile.sources.map(source => source.value)).toEqual(['0', '92', '$12.00']);
+    expect(mobile.routing).toMatchObject({
+      defaultScope: 'merged', allModelsLabel: 'All models',
+      scopes: [
+        { id: 'merged', label: 'Providers', sources: [
+          { name: 'Anthropic', value: '46', accountCount: 2, children: [
+            { sourceId: 'anthropic', value: '0' }, { sourceId: 'anthropic:account:sub2', value: '92' },
+          ] },
+          { kind: 'balance' },
+        ] },
+        { id: 'routes', sources: [{ name: 'Daily', logo: 'route', value: '92' }, { kind: 'balance' }] },
+      ],
+    });
+    expect(providers.statusTextByMode.lowest).toBe('46%');
+    expect(buildAgentIslandQuota(providers).map(item => [item.text, item.lowest])).toEqual([['46%', true], ['$12.00', false]]);
+    const routes = view('routes');
+    expect(buildAgentIslandQuota(routes).map(item => item.text)).toEqual(['92%', '$12.00']);
+    const mac = buildUsageWidgetSnapshot(routes, NOW, () => null, undefined, 'desktop')!;
+    expect(mac.routing?.scopes.map(scope => scope.id)).toEqual(['routes']);
+    expect(mac.routing?.scopes[0]?.sources[0]).not.toHaveProperty('children');
+    expect(buildUsageWidgetSnapshot(view('all'), NOW, () => null, undefined, 'desktop')!.routing).toBeUndefined();
+    expect(buildAgentIslandQuota(view('all')).map(item => item.text)).toEqual(['0%', '92%', '$12.00']);
+  });
+
+  it('falls back to measured providers when the preferred smart route has no quota', () => {
+    const smart: MenubarRouteInput = { kind: 'custom', id: 'missing', name: 'Daily', sources: [
+      { model: fable, name: 'Unavailable', logoSvg: '', members: [member('missing')] },
+    ] };
+    const view = routed(anthropicPool, [anthropicRoute, smart], { routingScope: 'routes' });
+    expect(view.routing?.defaultScope).toBe('routes');
+    expect(view.statusTextByMode.lowest).toBe('46%');
+    expect(buildAgentIslandQuota(view).map(item => item.text)).toEqual(['46%']);
+    for (const target of ['desktop', 'mobile'] as const) {
+      expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, target)?.routing).toMatchObject({
+        defaultScope: 'merged', scopes: [{ id: 'merged', sources: [{ name: 'Anthropic', value: '46' }] }],
+      });
+    }
   });
 
   it('judges the quota alert on top-level scopes and omits redundant pills on drilled-in layers', () => {
@@ -2193,6 +2570,12 @@ describe('buildMenubarView routing tree', () => {
       whenLevel: 'normal',
     });
     expect(allMerged.cell.unusedAtReset).toBeUndefined();
+    for (const target of ['desktop', 'mobile'] as const) {
+      const snapshot = buildUsageWidgetSnapshot(allView, NOW, () => null, undefined, target);
+      expect(snapshot?.routing?.scopes[0]?.sources).toMatchObject([
+        { value: '0', fill: 0, cycleFill: 0.7, resetsAtMs: NOW + HOUR, accountCount: 2 },
+      ]);
+    }
     expect(allRouting.scopes[0]!.quotaAlert).toBeUndefined();
     expect(allView.quotaVerdict).toEqual({ text: 'anthropic resets in 1 hour', level: 'normal', detail: null, count: '2 accounts' });
     expect(allView.sources.map(({ fill, cycleFill, low }) => [fill, cycleFill, low])).toEqual([[0, 0.8, undefined], [0, 0.6, undefined]]);

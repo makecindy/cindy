@@ -27,6 +27,8 @@ import { createTaskBadgeSync } from './notificationBadge';
 import { createServerTaskBadgeSync, parseTaskBadgeSnapshot, readNotificationTaskBadge } from './taskBadgeSync';
 import { isPushSupported, readPushEnabled, subscribePushPreferences } from './pushNotifications';
 
+const FOREGROUND_REFRESH_MIN_INTERVAL_MS = 60_000;
+
 interface LocalBadgeDeviceLink {
   status: string;
   getConnectionState?: (deviceId: string) => { status: string };
@@ -206,6 +208,29 @@ export function TaskBadgeBridge() {
       if (disposed || version !== preferenceVersion) return;
       if (current()) await controller.refresh().catch(() => undefined);
     };
+    let lastForegroundRefreshAt = 0;
+    let foregroundRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearForegroundRefreshTimer = () => {
+      if (foregroundRefreshTimer !== undefined) {
+        clearTimeout(foregroundRefreshTimer);
+        foregroundRefreshTimer = undefined;
+      }
+    };
+    const requestForegroundRefresh = () => {
+      const elapsed = Date.now() - lastForegroundRefreshAt;
+      if (elapsed >= FOREGROUND_REFRESH_MIN_INTERVAL_MS) {
+        clearForegroundRefreshTimer();
+        lastForegroundRefreshAt = Date.now();
+        void refreshPreferences();
+        return;
+      }
+      if (foregroundRefreshTimer !== undefined) return;
+      foregroundRefreshTimer = setTimeout(() => {
+        foregroundRefreshTimer = undefined;
+        lastForegroundRefreshAt = Date.now();
+        void refreshPreferences();
+      }, FOREGROUND_REFRESH_MIN_INTERVAL_MS - elapsed);
+    };
     const received = Notifications.addNotificationReceivedListener(notification => {
       const summary = readNotificationTaskBadge(notification, accountId);
       void controller.accept(summary).catch(() => undefined);
@@ -215,12 +240,14 @@ export function TaskBadgeBridge() {
       else void refreshPreferences();
     });
     const foreground = AppState.addEventListener('change', state => {
-      if (state === 'active') void refreshPreferences();
+      if (state === 'active') requestForegroundRefresh();
+      else clearForegroundRefreshTimer();
     });
     void refreshPreferences();
     return () => {
       disposed = true;
       abort.abort();
+      clearForegroundRefreshTimer();
       controller.dispose();
       received.remove();
       preferences();

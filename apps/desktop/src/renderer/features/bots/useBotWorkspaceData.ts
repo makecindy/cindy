@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
 import { prStatusKey, type SessionPrRef } from '@cindy/maker-shared';
@@ -486,7 +487,7 @@ export function useBotWorkspaceData(
         .filter(
           (task) =>
             task.id !== bot.sessionId &&
-            task.orcaRole !== 'worker' &&
+            isTaskListSession(task) &&
             (task.status === 'active' || task.status === 'archived') &&
             !groupOwnedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`) &&
             matchesTaskCreators(task, [creatorKey], creators),
@@ -619,7 +620,7 @@ export function useBotNestedTasksMap(
     () =>
       [...local, ...remote].filter(
         (task) =>
-          task.orcaRole !== 'worker' &&
+          isTaskListSession(task) &&
           task.status === 'active' &&
           !excludedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`),
       ),
@@ -726,7 +727,7 @@ export function collectGroupAssistantSessions(
   const children: Session[] = [];
   for (const session of sessions) {
     const origin = session.createdBySession;
-    if (!origin || session.status === 'deleted' || session.orcaRole === 'worker') continue;
+    if (!origin || session.status === 'deleted' || !isTaskListSession(session)) continue;
     const key = sessionKey(session.id, session.deviceLinkDeviceId);
     if (ownerBySessionKey.has(key) || isSessionOwnedByExplicitPartner(session, taskCreatorIndex)) continue;
     const groupId = origin.groupId;
@@ -762,7 +763,7 @@ export function collectGroupAssistantSessions(
   }
 
   for (const session of sessions) {
-    if (session.status === 'deleted' || session.orcaRole === 'worker') continue;
+    if (session.status === 'deleted' || !isTaskListSession(session)) continue;
     const groupId = ownerBySessionKey.get(sessionKey(session.id, session.deviceLinkDeviceId));
     if (!groupId || isSessionOwnedByExplicitPartner(session, taskCreatorIndex)) continue;
     const bucket = result.get(groupId);
@@ -795,7 +796,7 @@ export function useGroupNestedTasksMap(
   const allSessions = useMemo(
     () =>
       [...local, ...remote].filter(
-        (task) => task.orcaRole !== 'worker' && task.status === 'active',
+        (task) => isTaskListSession(task) && task.status === 'active',
       ),
     [local, remote],
   );

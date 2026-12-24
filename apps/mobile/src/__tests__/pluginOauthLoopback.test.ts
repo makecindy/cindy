@@ -55,3 +55,94 @@ it("requires the updated module and refuses unsupported callbacks before opening
   await expect(receivePluginOauthLoopback({ ...h.input, request: { ...h.input.request, callbackUrl: "http://localhost:57123/callback" } })).rejects.toThrow("PLUGIN_OAUTH_CALLBACK_UNSUPPORTED");
   expect(h.input.openBrowser).not.toHaveBeenCalled();
 });
+async function opened(input: Parameters<typeof receivePluginOauthLoopback>[0]) {
+  const result = receivePluginOauthLoopback(input);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(input.openBrowser).toHaveBeenCalledOnce();
+  return { result };
+}
+it("stops polling while the app sits in the background browser and still delivers the callback", async () => {
+  vi.useFakeTimers(); const h = harness(); const { result } = await opened(h.input);
+  h.appState("background");
+  const polled = h.input.assertCurrent.mock.calls.length;
+  vi.advanceTimersByTime(10_000);
+  expect(h.input.assertCurrent.mock.calls.length).toBe(polled);
+  expect(h.native.close).not.toHaveBeenCalled();
+  h.received.resolve({ state, code: "fake-code" });
+  await expect(result).resolves.toEqual({ state, code: "fake-code" });
+  expect(h.native.close).toHaveBeenCalled();
+});
+it("still honours the time limit while backgrounded", async () => {
+  vi.useFakeTimers(); const h = harness();
+  const { result } = await opened({ ...h.input, expiresAt: Date.now() + 60_000 });
+  h.appState("background");
+  vi.advanceTimersByTime(59_000);
+  expect(h.native.close).not.toHaveBeenCalled();
+  const rejected = expect(result).rejects.toThrow("PLUGIN_OAUTH_CLOSED");
+  vi.advanceTimersByTime(1_001); await rejected;
+  expect(h.native.close).toHaveBeenCalled();
+});
+it("re-arms the time limit when it fires before the wall clock reaches the deadline", async () => {
+  vi.useFakeTimers(); const h = harness(); let wall = 0;
+  const { result } = await opened({ ...h.input, expiresAt: 60_000, now: () => wall });
+  h.appState("background");
+  vi.advanceTimersByTime(60_000);
+  expect(h.native.close).not.toHaveBeenCalled();
+  wall = 30_000; vi.advanceTimersByTime(59_999);
+  expect(h.native.close).not.toHaveBeenCalled();
+  wall = 60_000;
+  const rejected = expect(result).rejects.toThrow("PLUGIN_OAUTH_CLOSED");
+  vi.advanceTimersByTime(201); await rejected;
+  expect(h.native.close).toHaveBeenCalled();
+});
+it("resumes the poll when the app returns to the foreground", async () => {
+  vi.useFakeTimers(); const h = harness(); const { result } = await opened(h.input);
+  h.appState("background"); h.appState("active");
+  const polled = h.input.assertCurrent.mock.calls.length;
+  vi.advanceTimersByTime(1_000);
+  expect(h.input.assertCurrent.mock.calls.length).toBe(polled + 5);
+  h.received.resolve({ state, code: "fake-code" });
+  await expect(result).resolves.toEqual({ state, code: "fake-code" });
+});
+it("does not start a second poll on repeated active events", async () => {
+  vi.useFakeTimers(); const h = harness(); const { result } = await opened(h.input);
+  h.appState("active"); h.appState("background"); h.appState("inactive"); h.appState("active"); h.appState("active");
+  const polled = h.input.assertCurrent.mock.calls.length;
+  vi.advanceTimersByTime(1_000);
+  expect(h.input.assertCurrent.mock.calls.length).toBe(polled + 5);
+  h.received.resolve({ state, code: "fake-code" });
+  await expect(result).resolves.toEqual({ state, code: "fake-code" });
+});
+it("still rejects and closes the listener on abort while backgrounded", async () => {
+  vi.useFakeTimers(); const h = harness(); const abort = new AbortController();
+  const { result } = await opened({ ...h.input, signal: abort.signal });
+  h.appState("background"); abort.abort();
+  await expect(result).rejects.toThrow("PLUGIN_OAUTH_CLOSED");
+  expect(h.native.close).toHaveBeenCalled();
+});
+it("catches an owner change made while backgrounded once the app returns", async () => {
+  vi.useFakeTimers(); const h = harness(); const { result } = await opened(h.input);
+  h.appState("background");
+  h.input.assertCurrent.mockImplementation(() => { throw new Error("owner changed"); });
+  h.appState("active");
+  const rejected = expect(result).rejects.toThrow("PLUGIN_OAUTH_CLOSED");
+  vi.advanceTimersByTime(200); await rejected;
+  expect(h.native.close).toHaveBeenCalled();
+});
+it("catches an owner change made while backgrounded when the callback arrives", async () => {
+  vi.useFakeTimers(); const h = harness(); const { result } = await opened(h.input);
+  h.appState("background");
+  h.input.assertCurrent.mockImplementation(() => { throw new Error("owner changed"); });
+  h.received.resolve({ state, code: "fake-code" });
+  await expect(result).rejects.toThrow("owner changed");
+  expect(h.native.close).toHaveBeenCalled();
+});
+it("keeps the Android return check while the poll is stopped", async () => {
+  vi.useFakeTimers(); const h = harness("android"); const { result } = await opened(h.input);
+  h.browser.resolve({ type: "opened" });
+  h.appState("background"); h.appState("active");
+  expect(h.native.status).not.toHaveBeenCalled();
+  const rejected = expect(result).rejects.toThrow("PLUGIN_OAUTH_CLOSED");
+  vi.advanceTimersByTime(500); await rejected;
+  expect(h.native.status).toHaveBeenCalledOnce(); expect(h.native.close).toHaveBeenCalled();
+});

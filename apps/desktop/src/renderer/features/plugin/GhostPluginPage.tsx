@@ -195,7 +195,7 @@ import {
 } from './lib/pluginMarketErrorKey';
 import { ICON_REFRESH_LEAD_MS, usePluginIconRefresh } from './lib/usePluginIconRefresh';
 import { forgetFailedMarketIcon } from './lib/pluginBrowserCache';
-import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
+import { usePluginMarketIcon, useProjectedInstalledPluginIcon } from './lib/usePluginMarketIcon';
 import { usePluginMarketForegroundRefresh } from './lib/usePluginMarketForegroundRefresh';
 import { usePluginMarketLocaleRefresh } from './lib/usePluginMarketLocaleRefresh';
 import './plugin-motion.css';
@@ -2397,13 +2397,7 @@ function LocalPluginCatalogSource({
               <span className="plugin-update-icons flex shrink-0 gap-1.5" aria-hidden="true">
                 {updatableInstalledItems.slice(0, 5).map(item => (
                   <span key={item.id} className="size-6">
-                    <GhostPluginIcon
-                      size="mini"
-                      iconId={item.id}
-                      iconName={item.name}
-                      iconDataUrl={item.iconDataUrl}
-                      placeholderIconDataUrl={item.localIconDataUrl}
-                    />
+                    <InstalledBannerPluginIcon item={item} />
                   </span>
                 ))}
               </span>
@@ -2584,6 +2578,26 @@ export function LegacyGhostRecoveryNotice({
   );
 }
 
+function InstalledBannerPluginIcon({ item }: { item: PresentedGhostPluginItem }) {
+  const icon = useProjectedInstalledPluginIcon({
+    iconDataUrl: item.iconDataUrl,
+    localIconDataUrl: item.localIconDataUrl,
+    marketItem: item.marketItem,
+  });
+  return (
+    <GhostPluginIcon
+      size="mini"
+      iconId={item.id}
+      iconName={item.name}
+      iconDataUrl={icon.iconDataUrl}
+      placeholderIconDataUrl={icon.placeholderIconDataUrl}
+      iconAbsent={icon.iconAbsent}
+      onIconLoad={icon.onIconLoad}
+      onIconLoadError={icon.onIconLoadError ? () => icon.onIconLoadError?.() : undefined}
+    />
+  );
+}
+
 function MarketRecommendationFace({
   item, featured, layer, moving, metadataId, metadata, detailButton, actions, onIconLoadError,
 }: {
@@ -2606,6 +2620,7 @@ function MarketRecommendationFace({
     {detailButton}
     <div className="plugin-recommendation-head pointer-events-none flex min-w-0 items-center gap-3">
       <GhostPluginIcon size={featured ? 'detail' : 'sm'} iconContainerRef={icon.containerRef} iconDataUrl={icon.iconDataUrl}
+        placeholderIconDataUrl={icon.placeholderIconDataUrl}
         iconId={item.ghostId} iconName={item.name} officialCatalog={publisherFilter === 'official'} onIconLoad={icon.onIconLoad}
         onIconLoadError={() => icon.onIconLoadError(onIconLoadError)} />
       {layer ? <div className="plugin-recommendation-content min-w-0 flex-1">
@@ -2769,6 +2784,7 @@ export function MarketPluginCard({
         <GhostPluginIcon
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={rowIconUrl}
+          placeholderIconDataUrl={marketIcon.placeholderIconDataUrl}
           iconId={item.ghostId}
           iconName={item.name}
           officialCatalog={publisherFilter === 'official'}
@@ -3004,18 +3020,11 @@ export const GhostPluginCard = memo(function GhostPluginCard({
 }) {
   const { t } = useTranslation();
   const metadataId = useId();
-  const projectedMarketIcon =
-    marketItem?.sourceType === 'server' &&
-    marketItem.icon &&
-    item.iconDataUrl &&
-    item.iconDataUrl === ghostPluginIconSource(marketItem.icon.url, marketItem.icon.sha256)
-      ? marketItem
-      : null;
-  const cachedMarketIcon = usePluginMarketIcon(projectedMarketIcon, { deferUntilVisible: false });
-  const cardIconDataUrl = projectedMarketIcon
-    ? (cachedMarketIcon.iconDataUrl ?? item.localIconDataUrl)
-    : item.iconDataUrl;
-  const cardPlaceholderIconDataUrl = cardIconDataUrl ? item.localIconDataUrl : undefined;
+  const cardIcon = useProjectedInstalledPluginIcon({
+    iconDataUrl: item.iconDataUrl,
+    localIconDataUrl: item.localIconDataUrl,
+    marketItem,
+  });
   const origin = marketItem ? pluginPresentationOrigin(marketItem) : item.origin;
   const publisherKind = item.publisherKind ?? (marketItem?.sourceType === 'server' && marketItem.scope === 'public'
     ? marketItem.publisherKind : undefined);
@@ -3042,6 +3051,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     needsReapproval ? 'settings.ghosts.reapproval.badge' : null,
     item.oauthAuthorizationExpired ? 'settings.ghosts.page.oauthAuthorizationExpired' : null,
   ] as const).filter(key => key !== null);
+  const compact = !readOnly && !item.retirement && warningKeys.length === 0;
   const localUnread = useGhostUnread(item.id);
   const localUnreadSummary = useGhostUnreadSummary(item.id);
   const unread = showLocalUnread && localUnread;
@@ -3131,19 +3141,21 @@ export const GhostPluginCard = memo(function GhostPluginCard({
       aria-describedby={showDisabledStatus ? `${metadataId} ${metadataId}-disabled` : metadataId}
       className={cn(
         'plugin-catalog-row plugin-installed-row group grid w-full cursor-pointer select-none gap-x-4 rounded-xl px-3.5 py-3 text-left',
+        compact && 'plugin-installed-row-compact',
         'transition-colors hover:bg-[var(--surface-hover-soft)] focus-within:bg-[var(--surface-hover-soft)] motion-reduce:transition-none',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
       )}
     >
       <GhostPluginIcon
-        iconDataUrl={cardIconDataUrl}
-        placeholderIconDataUrl={cardPlaceholderIconDataUrl}
+        iconDataUrl={cardIcon.iconDataUrl}
+        placeholderIconDataUrl={cardIcon.placeholderIconDataUrl}
+        iconAbsent={cardIcon.iconAbsent}
         iconId={item.id}
         iconName={item.name}
-        onIconLoad={projectedMarketIcon ? cachedMarketIcon.onIconLoad : undefined}
+        onIconLoad={cardIcon.onIconLoad}
         onIconLoadError={
-          projectedMarketIcon
-            ? () => cachedMarketIcon.onIconLoadError(onIconLoadError)
+          cardIcon.onIconLoadError
+            ? () => cardIcon.onIconLoadError?.(onIconLoadError)
             : onIconLoadError
         }
       />
@@ -3165,7 +3177,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
           <span className="plugin-installed-row-badges flex shrink-0 items-center gap-x-1.5 empty:hidden">
             <PluginPublisherBadge origin={origin} kind={publisherKind} sourceLabel={sourceMarkLabel} byokManaged={Boolean(item.byokManagedBy)}
               organizationAdopted={marketItem ? isOrganizationAdoptedPlugin(marketItem) : item.organizationAdopted === true} />
-            {marketItem ? (
+            {marketItem && !compact ? (
               <span className="plugin-installed-narrow-metrics hidden text-12 text-[var(--text-tertiary)]">
                 <PluginSharedUsage detail={marketItem} variant="list" leadingSeparator={false} />
               </span>
@@ -3176,7 +3188,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
           id={metadataId}
           className={cn(
             'flex min-w-0 flex-wrap items-center gap-x-1.5 text-12 text-[var(--text-tertiary)]',
-            !readOnly && !item.retirement && warningKeys.length === 0 && enabled !== false && 'sr-only',
+            compact && 'sr-only',
           )}
         >
           {installationMetadata ? <span className="min-w-0 break-words">{installationMetadata}</span> : null}

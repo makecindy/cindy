@@ -1,7 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { SetupSnapshotRequest } from '@cindy/device-link';
 
+import { AppShortcutStore } from '../../app-shortcuts/AppShortcutStore.js';
+import { createOverrideSettingsFile } from '../../maker-host/override-settings-file.js';
 import {
   createSetupMigrationService,
   type PersistedSetupMigrationState,
@@ -114,6 +120,122 @@ function harness(overrides: Partial<SetupMigrationServiceDeps> = {}) {
   };
 }
 
+describe('shortcut migration receipts', () => {
+  const key = 'settings:appShortcuts';
+  const combo = { code: 'KeyJ', key: 'j', meta: true, shift: false, alt: false, ctrl: false };
+
+  function shortcuts() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-shortcuts-'));
+    onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
+    const changed = vi.fn();
+    const open = (name: string, onChanged?: () => void) => new AppShortcutStore({
+      platform: 'darwin', getFilePath: () => path.join(root, name), onChanged,
+    });
+    const source = open('source.json');
+    const target = () => open('target.json');
+    expect(source.setOverride('toggle-sidebar', combo)).toBeNull();
+    expect(target().setOverride('open-terminal', combo)).toBeNull();
+    async function migrate(deviceId = 'dev-old', afterPatch?: () => void, beforeWrite?: () => void) {
+      const state = createOverrideSettingsFile<PersistedSetupMigrationState>({
+        filePath: () => path.join(root, 'setup-migration-state.json'),
+        defaults: { lastRun: null, suggestionDismissed: false },
+        normalize: raw => raw as PersistedSetupMigrationState,
+        log: { info: vi.fn(), warn: vi.fn() }, label: 'setup-migration',
+      });
+      const settings = open('target.json', changed).portableSettings();
+      const { service } = harness({
+        executionRoot: () => root,
+        readState: () => state.read(),
+        updateState: (edit, assertWritable, publishLocked) => state.updateAtomic(
+          ({ value }) => edit(value), { preserveDefaults: true, assertWritable, publishLocked },
+        ),
+        listDevices: async () => [device({ deviceId })],
+        settingsGroups: [{ id: 'appShortcuts', samePlatformOnly: true, settings }],
+        invokeRemote: async (_id, request) => request.action === 'caps' ? { setupSnapshot: 1 }
+          : snapshot({ settings: [{ id: 'appShortcuts', values: source.portableSettings().readCustomized() }] }),
+      });
+      const plan = await service.preview(deviceId, 7);
+      expect(plan.settings).toMatchObject([{ key, state: 'ready' }]);
+      if (afterPatch) {
+        const apply = settings.applyPatch;
+        settings.applyPatch = async (...args) => {
+          const written = await apply(...args);
+          afterPatch();
+          return written;
+        };
+      }
+      const result = await service.applyWindowRequest(
+        { planId: plan.planId, keys: [key], approvedPluginKeys: [] }, 7, async () => true,
+        progress => { if (progress.key === key && progress.phase === 'running') beforeWrite?.(); },
+      );
+      return result.results;
+    }
+    return { source, target, migrate, changed };
+  }
+
+  it.each([false, true])('retries only the shortcut skipped due to a conflict after reopening (partial write: %s)', async partial => {
+    const { source, target, migrate, changed } = shortcuts();
+    if (partial) expect(source.setOverride('save-file', null)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: partial ? 'done' : 'skipped' }]);
+    expect(target().getOverrides()).toEqual({ 'open-terminal': combo, ...(partial ? { 'save-file': null } : {}) });
+    target().clearOverride('open-terminal');
+    changed.mockClear();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual(source.getOverrides());
+    expect(changed).toHaveBeenCalledTimes(1);
+    target().clearOverride('toggle-sidebar');
+    expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a removed write in a partial batch without blocking a different source', async () => {
+    const { source, target, migrate } = shortcuts();
+    expect(source.setOverride('save-file', null)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    expect(await migrate()).toEqual([{ key, outcome: 'skipped' }]);
+    target().clearOverride('save-file');
+    target().clearOverride('open-terminal');
+    expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(target().getOverrides()).toEqual({});
+    expect(await migrate('other-mac')).toEqual([{ key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual(source.getOverrides());
+  });
+
+  it('rechecks prior writes when a local edit lands between readback and the retry', async () => {
+    const { source, target, migrate } = shortcuts();
+    expect(source.setOverride('save-file', null)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    target().clearOverride('open-terminal');
+    expect(await migrate('dev-old', () => target().clearOverride('save-file')))
+      .toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(target().getOverrides()).toEqual({});
+  });
+
+  it.each([false, true])('keeps prior writes across an interruption before reserving the retry (removed: %s)', async removed => {
+    const { source, target, migrate } = shortcuts();
+    expect(source.setOverride('save-file', null)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    target().clearOverride('open-terminal');
+    await expect(migrate('dev-old', undefined, () => { throw new Error('Window closed'); })).rejects.toThrow('Window closed');
+    if (removed) target().clearOverride('save-file');
+    expect(await migrate()).toEqual([removed
+      ? { key, outcome: 'failed', code: 'PRECONDITION_FAILED' }
+      : { key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual(removed ? {} : source.getOverrides());
+  });
+
+  it('does not replay a published shortcut with an unknown outcome after removal', async () => {
+    const { target, migrate, changed } = shortcuts();
+    target().clearOverride('open-terminal');
+    expect(await migrate('dev-old', () => { throw new Error('Lost result'); }))
+      .toEqual([{ key, outcome: 'failed', code: 'FAILED' }]);
+    expect(target().getOverrides()).toEqual({ 'toggle-sidebar': combo });
+    target().clearOverride('toggle-sidebar');
+    expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('setup migration service', () => {
   it.each([
     ['missing', null, 'NOT_FOUND'],
@@ -131,6 +253,18 @@ describe('setup migration service', () => {
     await expect(service.preview('dev-old', 1)).rejects.toMatchObject({ code });
     expect(listDevices).toHaveBeenCalledTimes(1);
     expect(remote).not.toHaveBeenCalled();
+  });
+
+  it('rechecks standalone Skills and distinguishes an unavailable scan from an empty installation', async () => {
+    const localSkills = vi.fn<SetupMigrationServiceDeps['localSkills']>()
+      .mockResolvedValueOnce(new Map([['deploy', { enabled: true }]]))
+      .mockRejectedValueOnce(new Error('scan failed'))
+      .mockResolvedValueOnce(new Map());
+    const { service } = harness({ localSkills });
+    const read = async () => (await service.preview('dev-old', 1)).skills[0].state;
+    expect(await read()).toBe('present');
+    expect(await read()).toBe('unavailable');
+    expect(await read()).toBe('ready');
   });
 
   it('uses one directory read to validate and preview exactly the chosen source', async () => {
@@ -356,6 +490,27 @@ describe('setup migration service', () => {
     expect(await upgraded.service.firstRunGuide()).toMatchObject({ show: true, legacyMigrated: true });
   });
 
+  it.each(['owner-b', 'owner-a:next-generation', null])('rejects a stale migration summary when the owner changes to %s during a checklist read', async next => {
+    let finish!: (done: boolean) => void;
+    const checking = new Promise<boolean>(resolve => { finish = resolve; });
+    const check = vi.fn(() => checking);
+    const seeded = harness({ checklistItemDone: check });
+    seeded.state().lastRun = {
+      sourceName: 'Original computer',
+      finishedAt: 1,
+      checklist: [{ id: 'skill-manual:original', kind: 'skill-manual', label: 'Original skill' }],
+    };
+    const pending = seeded.service.state();
+    expect(check).toHaveBeenCalledTimes(1);
+    seeded.setOwner(next);
+    finish(true);
+    const error = await pending.then(() => null, (reason: unknown) => reason as Error);
+    expect(error).toMatchObject({ code: 'SETUP_PLAN_EXPIRED' });
+    expect(`${error?.message} ${JSON.stringify(error)}`).not.toMatch(/Original/);
+    seeded.state().lastRun = null;
+    await expect(seeded.service.state()).resolves.toEqual({ lastRun: null });
+  });
+
   it('marks checklist items done from live state or by the user', async () => {
     const seeded = harness({ checklistItemDone: (item) => (item.kind === 'plugin-setup' ? true : null) });
     seeded.state().lastRun = {
@@ -460,6 +615,9 @@ describe('MCP copy evidence through the service state boundary', () => {
 
 
 const HOST_OWNED_GROUPS = [
+  { id: 'browserBackend', values: { kind: 'external' } },
+  { id: 'appearance', values: { density: 1.1 } },
+  { id: 'lspMode', values: { enabled: true } },
   { id: 'memory', values: { maker: true } },
   { id: 'auxiliaryModels', values: { models: ['codex-gpt-5.4-mini'] } },
 ];

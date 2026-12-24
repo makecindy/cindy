@@ -2,6 +2,7 @@ import {
   BOT_GROUP_MAX_MEMBERS,
   BOT_GROUP_MIN_MEMBERS,
   type BotGroupErrorCode,
+  type BotGroupMessageView,
   type BotGroupNoticeCode,
 } from '../../../shared/botGroupChat';
 import { botGroupErrorVariant, botGroupNoticeVariant } from '@cindy/maker-shared/botGroupPresentation';
@@ -54,4 +55,19 @@ export function botGroupErrorKey(errorCode: BotGroupErrorCode | null | undefined
 export function botGroupNoticeKey(code: BotGroupNoticeCode | null, planScoped: boolean): string | null {
   const variant = botGroupNoticeVariant(code, planScoped);
   return variant ? `bots.groupChat.notice.${variant}` : null;
+}
+
+export function collectBotGroupSharedReplies(
+  messages: readonly BotGroupMessageView[],
+  threadRootId?: string,
+): Map<string, { messageId: string; bySelf: boolean }> {
+  const shares = new Map<string, { messageId: string; bySelf: boolean }>();
+  for (const message of messages) {
+    const share = message.threadShare;
+    if (share?.status !== 'available') continue;
+    if (threadRootId !== undefined && share.threadRootId !== threadRootId) continue;
+    const bySelf = message.authorKind === 'user' && message.isSelf !== false;
+    if (!shares.has(share.messageId) || bySelf) shares.set(share.messageId, { messageId: message.id, bySelf });
+  }
+  return shares;
 }

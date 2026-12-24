@@ -34,6 +34,11 @@ const caps: Record<string, Record<string, unknown>> = {
 };
 
 const base = { supported: true, deviceId: 'laptop', moving: true, targetDeviceId: 'studio', targetSessionId: 'moved', targetDeviceName: 'Studio' };
+const waitFailures: Record<string, Record<string, unknown>> = {
+  offline: { ...base, stage: 'preparing', error: 'MIGRATION_TARGET_UNREACHABLE', cancellable: true },
+  maintenance: { ...base, stage: 'preparing', error: 'MIGRATION_HOST_NOT_READY', cancellable: true },
+  revoked: { ...base, stage: 'cancelled', error: 'MIGRATION_ACCESS_REVOKED' },
+};
 const statuses: Record<string, Record<string, unknown>> = {
   waiting: { ...base, stage: 'preparing', waitingForTurn: 1 },
   moving: { ...base, stage: 'transferring', running: true, cancellable: true, progress: { phase: 'sending', sentBytes: 37_000_000, totalBytes: 88_000_000, bytesPerSecond: 4_000_000 } },
@@ -79,6 +84,8 @@ mountPage({
       ) => {
         const id = deviceId ?? 'laptop';
         const gitMove = ctx.data.changesOnly === true;
+        if (command.action === 'start' && ctx.data.refusal)
+          throw new Error('[PRECONDITION_FAILED] ' + ctx.data.refusal);
         if (command.action === 'caps')
           return { supported: true, deviceId: id, ...caps[id], ...(gitMove && id === 'studio' ? { gitMove: true } : {}) };
         if (command.action === 'move-info')
@@ -99,7 +106,14 @@ mountPage({
                 ? { fileCount: 5, bytes: 23_440, changesOnly: { commits: 1 } }
                 : { fileCount: 1284, bytes: 88_000_000 },
           };
-        if (command.action === 'status') return statuses[command.sessionId ?? ''] ?? { supported: true, deviceId: id };
+        if (ctx.data.view === 'cancel-refused') {
+          if (command.action === 'status') return { ...base, stage: 'transferring', cancellable: true };
+          if (command.action === 'cancel') throw new Error('[PRECONDITION_FAILED] ' + command.sessionId);
+        }
+        if (command.action === 'status') {
+          const views = ctx.data.view === 'wait-failures' ? waitFailures : statuses;
+          return views[command.sessionId ?? ''] ?? { supported: true, deviceId: id };
+        }
         return { supported: true, deviceId: id };
       },
     },
@@ -129,6 +143,17 @@ mountPage({
           </DropdownMenuContent>
         </DropdownMenu>
       </main>
+    ) : ctx.data.view === 'cancel-refused' ? (
+      <main className="flex flex-col gap-3 p-4" data-fixture-view="cancel-refused">
+        <TaskMoveBanner session={session('MIGRATION_HOST_NOT_READY')} />
+        <TaskMoveBanner session={session('MIGRATION_OUTCOME_UNKNOWN')} />
+      </main>
+    ) : ctx.data.view === 'wait-failures' ? (
+      <main className="flex flex-col gap-3 p-4">
+        {Object.keys(waitFailures).map(id => (
+          <TaskMoveBanner key={id} session={session(id)} className="w-full max-w-[720px]" />
+        ))}
+      </main>
     ) : ctx.data.view === 'banners' ? (
       <main className="flex flex-col gap-3 p-4">
         {Object.keys(statuses).map(id => (
@@ -140,6 +165,7 @@ mountPage({
     ) : (
       <>
         {ctx.data.picked ? <span hidden data-fixture-view="picked" /> : null}
+        {ctx.data.refusal ? <span hidden data-fixture-view="refusal" /> : null}
         <TaskMoveDialog
           session={session('dialog')}
           initialDeviceId={typeof ctx.data.picked === 'string' ? ctx.data.picked : undefined}

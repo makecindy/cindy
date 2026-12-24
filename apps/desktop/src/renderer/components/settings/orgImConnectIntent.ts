@@ -1,6 +1,7 @@
 import type { ProviderHookView } from '../../../shared/hookControlIpc';
 
-export type OrgImConnectProvider = 'wecom';
+export const ORG_IM_CONNECT_PROVIDERS = ['wecom', 'dingtalk'] as const;
+export type OrgImConnectProvider = (typeof ORG_IM_CONNECT_PROVIDERS)[number];
 
 export const ORG_IM_CONNECT_INTENT_TTL_MS = 30_000;
 

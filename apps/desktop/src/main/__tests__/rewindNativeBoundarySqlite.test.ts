@@ -35,7 +35,7 @@ const {
 }));
 
 type FakeSession = {
-  agentKind: 'codex' | 'pi' | 'claude-code';
+  agentKind: 'codex' | 'pi' | 'claude-code' | 'acp';
   sdkSessionId: string;
   workDir: string;
   remoteHostId: string | null;
@@ -90,7 +90,7 @@ const txMock = vi.fn(async (_name?: string, _args?: unknown): Promise<string[]> 
 let sqlite: Database.Database;
 let client: DbClient;
 
-function insertSession(over: { clearedAt?: number | null; agentKind?: string } = {}): void {
+function insertSession(over: { clearedAt?: number | null; agentKind?: string; agentDeviceId?: string | null } = {}): void {
   client.drizzle
     .insert(sessions)
     .values({
@@ -100,6 +100,7 @@ function insertSession(over: { clearedAt?: number | null; agentKind?: string } =
       workingDir: '/work',
       model: 'gpt-5.4',
       agentKind: over.agentKind ?? 'codex',
+      agentDeviceId: over.agentDeviceId ?? null,
       sdkSessionId: 'codex-thread-live',
       createdAt: 1,
       updatedAt: 1,
@@ -419,9 +420,12 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
 });
 
 describe('editing the latest message sent before the task changed engines', () => {
-  it.each(['codex', 'pi'] as const)('%s can rewind again before resending', async (agentKind) => {
-    fakeSession.agentKind = agentKind;
-    insertSession({ agentKind });
+  it.each([
+    ['codex', null], ['pi', null], ['codex', 'share:original'], ['pi', 'device-2'],
+    ['cc', 'share:original'], ['acp', 'device-2'],
+  ] as const)('%s on %s can rewind again before resending', async (agentKind, agentDeviceId) => {
+    fakeSession.agentKind = agentKind === 'cc' ? 'claude-code' : agentKind;
+    insertSession({ agentKind, agentDeviceId });
     insertMessage({ id: 'earlier', role: 'user', createdAt: 1000, content: '"earlier question"' });
     insertMessage({ id: 'target', role: 'user', createdAt: 2000 });
     insertMessage({ id: 'switch', role: 'agent_switch', createdAt: 3000 });
@@ -441,14 +445,14 @@ describe('editing the latest message sent before the task changed engines', () =
     await expect(prepare('sess-1', 'rewind')).resolves.toBe(fakeSession);
     await commitRewindAtMessage('sess-1', 'target', { requireLatestUser: true });
     await prepare.release('sess-1', { rewindCommitted: true });
-    expect(await load()).toMatchObject({ agentKind, sdkSessionId: null });
+    expect(await load()).toMatchObject({ agentKind, agentDeviceId, sdkSessionId: null });
 
     await expect(prepare('sess-1', 'rewind')).resolves.toBeNull();
     await expect(previewRewindAtMessage('sess-1', 'earlier')).resolves.toMatchObject({
       canRewind: true, conversationOnly: true,
     });
     await commitRewindAtMessage('sess-1', 'earlier', { requireLatestUser: true });
-    expect(await load()).toMatchObject({ agentKind, sdkSessionId: null });
+    expect(await load()).toMatchObject({ agentKind, agentDeviceId, sdkSessionId: null });
     const remaining = sqlite.prepare("SELECT client_id FROM messages WHERE rewind_at IS NULL").all();
     expect(remaining).toEqual([]);
     expect(resume).not.toHaveBeenCalled();
@@ -489,9 +493,9 @@ describe('editing the latest message sent before the task changed engines', () =
     const args = txMock.mock.calls.find(call => call[0] === 'rewind.commit')?.[1] as RewindCommitArgs | undefined;
     expect(args).toMatchObject({ targetClientId: 'target', targetCreatedAt: 3000, requireLatestUser: true });
     const marker = JSON.parse(args?.nativeContextReset?.markerContent ?? '{}') as {
-      reason?: string; consumed?: boolean; handoff?: string;
+      reason?: string; consumed?: boolean; handoff?: string; sourceAgentKind?: string;
     };
-    expect(marker).toMatchObject({ reason: 'message-rewind', consumed: false });
+    expect(marker).toMatchObject({ reason: 'message-rewind', consumed: false, sourceAgentKind: dbAgentKind });
     expect(marker.handoff).toContain('先列出本周待办');
     expect(marker.handoff).toContain('本周待办有三项');
     expect(marker.handoff).not.toContain('看看最新回复');

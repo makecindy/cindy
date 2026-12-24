@@ -95,7 +95,7 @@
     "favoriteChanged": "Dieser Favorit wurde geändert oder entfernt. Brich die Bearbeitung ab und öffne ihn erneut, um es noch einmal zu versuchen.",
     "favoriteExists": "Diese Konfiguration ist bereits in den Favoriten. Brich die Bearbeitung ab, um sie zu verwenden.",
     "favorites": "Favoriten",
-    "favoritesEmpty": "Noch keine Favoriten. Öffne bei einem Modell „Weitere Einstellungen“ und speichere die Konfiguration, die du am häufigsten nutzt. Sie erscheint dann hier.",
+    "favoritesEmpty": "Noch keine Favoriten. Tippe auf die Schaltfläche rechts neben einem Modell und füge die Konfiguration hinzu, die du am häufigsten nutzt. Sie erscheint dann hier.",
     "all": "Alle Modelle",
     "recommended": "Empfohlen",
     "source": "Quelle",

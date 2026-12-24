@@ -249,6 +249,13 @@ export function pluginEngineHostProviderIdFromProviderId(providerId: string | nu
   return harness.includes('~') ? null : hostProvider;
 }
 
+export function listedPluginEngine<T extends { engine: Pick<PluginEngineView, 'models' | 'providerId'>; modelId: string }>(
+  active: T | null,
+): T | null {
+  if (!active || active.engine.models.length > 0 || pluginEngineHostProviderIdFromProviderId(active.engine.providerId)) return active;
+  return { ...active, modelId: PLUGIN_ENGINE_DEFAULT_MODEL };
+}
+
 export function isPluginEngineKind(kind: unknown): kind is typeof PLUGIN_ENGINE_AGENT_KIND {
   return kind === PLUGIN_ENGINE_AGENT_KIND;
 }

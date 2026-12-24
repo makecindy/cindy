@@ -3,6 +3,7 @@ import type { AgentKind, Effort } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import type { OrcaRemoteWorkerModelsRequest } from '@cindy/device-link';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
@@ -14,6 +15,7 @@ import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/h
 import { prepareHandoffWorktree, resolveHandoffBaseRepo } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import type { HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/remoteSessionCreation.js';
+import type { RemoteSessionCreation } from '../../../desktop/src/shared/remoteSessionCreation.js';
 import type { SessionHandoffHostDiagnosticsDeps, SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
@@ -76,6 +78,36 @@ export function createHostSessionHandoff(ports: {
     };
   }
 
+  async function capturePrivateTopicDelivery(sender: string, target: string) {
+    const assertOwner = captureOwner(true);
+    const client = getCurrentDbClientSnapshot()?.client;
+    if (!client || sender === target) return null;
+    const read = async () => {
+      assertOwner();
+      const [source, topic] = await Promise.all([
+        client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [sender]),
+        client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [target]),
+      ]);
+      assertOwner();
+      return source && topic && target !== topic.rootSessionId && source.botId === topic.botId &&
+        source.rootSessionId === topic.rootSessionId && source.clearedAt === topic.clearedAt ? source : null;
+    };
+    const authority = await read();
+    if (!authority) return null;
+    return {
+      botId: authority.botId,
+      targetId: target,
+      async assertCurrent() {
+        const current = await read();
+        if (!current || current.botId !== authority.botId || current.rootSessionId !== authority.rootSessionId ||
+            current.clearedAt !== authority.clearedAt)
+          throwIpcError('PRECONDITION_FAILED', 'Private topic authority changed before delivery');
+      },
+    };
+  }
+
+  type PrivateTopicDelivery = NonNullable<Awaited<ReturnType<typeof capturePrivateTopicDelivery>>>;
+
   async function readSendTarget(id: string) {
     const [target] = await getDbClient().drizzle.select({
       row: sessions,
@@ -91,21 +123,23 @@ export function createHostSessionHandoff(ports: {
     return target;
   }
 
-  const canonicalBuddyId = (target: Awaited<ReturnType<typeof readSendTarget>>) =>
+  const deliverableBuddyId = (target: Awaited<ReturnType<typeof readSendTarget>>, privateTopic?: PrivateTopicDelivery) =>
     target && target.row.source === 'bot' && target.row.status === 'active' && target.row.hiddenAt == null &&
-      target.buddyRole === 'canonical' && target.buddyArchivedAt == null && target.buddyStatus === 'active' &&
+      (privateTopic ? target.buddyRole === 'thread' && target.buddyId === privateTopic.botId : target.buddyRole === 'canonical') &&
+      target.buddyArchivedAt == null && target.buddyStatus === 'active' &&
       isBotVisibleRemotely({ status: target.buddyStatus, hiddenAt: target.buddyHiddenAt })
       ? target.buddyId : null;
 
   async function validateSendTarget(id: string, assertOwner: () => void, companion:
-    { id: string; assertCurrent: () => void } | null): Promise<SessionHandoffSendResult> {
+    { id: string; assertCurrent: () => void } | null, privateTopic?: PrivateTopicDelivery): Promise<SessionHandoffSendResult> {
     assertOwner();
     const target = await readSendTarget(id);
     assertOwner();
     const notFound = { ok: false as const, errorCode: 'NOT_FOUND', message: 'Session does not exist' };
     if (!target || target.row.hiddenAt != null) return notFound;
     const { row, buddyStatus, buddyHiddenAt, buddyRole, buddyId } = target;
-    const canDeliver = !!companion && canonicalBuddyId(target) === companion.id;
+    await privateTopic?.assertCurrent();
+    const canDeliver = !!companion && deliverableBuddyId(target, privateTopic) === companion.id;
     if (row.source === 'bot' || buddyRole != null) {
       if (buddyRole === 'group' || !buddyStatus ||
           !isBotVisibleRemotely({ status: buddyStatus, hiddenAt: buddyHiddenAt })) return notFound;
@@ -132,10 +166,10 @@ export function createHostSessionHandoff(ports: {
       targetLastUserSendAt: row.userSendAt == null ? null : new Date(row.userSendAt).toISOString() };
   }
 
-  async function send(params: SessionHandoffSendParams, onFirstGroupInputAccepted?: () => void): Promise<SessionHandoffSendResult> {
+  async function send(params: SessionHandoffSendParams, onFirstGroupInputAccepted?: () => void, privateTopic?: PrivateTopicDelivery): Promise<SessionHandoffSendResult> {
     const { targetSessionId: id, clientId, message, taskActionDeliveryGuard: guard } = params;
     const assertOwner = captureOwner(true);
-    if (!clientId || !guard)
+    if (!clientId || !guard || (privateTopic && privateTopic.targetId !== id))
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization is required.' };
     let queueAcceptanceStarted = false;
     try {
@@ -143,7 +177,7 @@ export function createHostSessionHandoff(ports: {
       await withSessionPermissionChange(id, async () => undefined);
       let companion: { id: string; assertCurrent: () => void } | null = null;
       if (ports.captureCompanionDelivery) {
-        const buddyId = canonicalBuddyId(await readSendTarget(id));
+        const buddyId = deliverableBuddyId(await readSendTarget(id), privateTopic);
         assertOwner();
         if (buddyId) {
           let assertCurrent: (() => void) | null;
@@ -159,6 +193,7 @@ export function createHostSessionHandoff(ports: {
       const deliveryGuard: TaskActionDeliveryGuard = Object.assign(async () => {
         assertOwner();
         await guard();
+        await privateTopic?.assertCurrent();
         assertOwner();
         companion?.assertCurrent();
       }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected });
@@ -167,7 +202,8 @@ export function createHostSessionHandoff(ports: {
         ...params,
         onFirstGroupInputAccepted,
         companion: companion !== null,
-        validateTarget: () => validateSendTarget(id, assertOwner, companion),
+        ...(privateTopic ? { privateTopic: true } : {}),
+        validateTarget: () => validateSendTarget(id, assertOwner, companion, privateTopic),
         taskActionDeliveryGuard: deliveryGuard,
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
@@ -226,6 +262,7 @@ export function createHostSessionHandoff(ports: {
     }
   }
 
+  const localProviders = new WeakMap<RemoteSessionCreation, string>();
   const create = createRemoteSessionOpener({
     openSession,
     captureOwner: () => captureOwner(true),
@@ -251,8 +288,9 @@ export function createHostSessionHandoff(ports: {
       const agent = input.agentKind ?? source?.agentKind;
       const views = await ports.readProviders();
       assertOwner();
+      const localProvider = localProviders.get(input);
       const execution = resolveSessionExecutionSelection({
-        selection: { ...input, fastMode: input.fast },
+        selection: { ...input, fastMode: input.fast, ...(localProvider ? { providerId: localProvider } : {}) },
         source,
         availableAgents: ports.agents(),
         availableModels: agent ? views.flatMap(provider => provider.models[agent] ?? []) : [],
@@ -323,7 +361,14 @@ export function createHostSessionHandoff(ports: {
     broadcastCreated: ports.broadcastCreated,
   });
   return {
-    send, sendFirstGroupTaskInput, create, listProjects,
+    send: (params: SessionHandoffSendParams) => send(params),
+    sendFirstGroupTaskInput, create, listProjects,
+    createOnLocalProvider(id: string, input: RemoteSessionCreation, providerId: string, guard: TaskActionDeliveryGuard) {
+      localProviders.set(input, providerId);
+      return create(id, input, guard);
+    },
+    capturePrivateTopicDelivery,
+    sendPrivateTopic: (params: SessionHandoffSendParams, proof: PrivateTopicDelivery) => send(params, undefined, proof),
     ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
     ...(ports.modelGroupStart ? { supportsModelGroupCreate: true as const } : {}),
     ...(ports.hostDiagnostics ? { hostDiagnostics: ports.hostDiagnostics } : {}),

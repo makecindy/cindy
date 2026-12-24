@@ -142,7 +142,7 @@ async function createAssemblyFixture(context: TestContext) {
     im: { official: () => null },
     rotate: unused,
     batch: {},
-    second: { credentials: disk },
+    second: { credentials: disk, records: { publish: unused, busy: unused } },
   } as unknown as Wave4OwnerSources);
   t.after(owners.retire);
   const makeOffer = (): ImRegionalAssemblyOffer => ({
@@ -226,10 +226,7 @@ async function createAssemblyFixture(context: TestContext) {
     realm: () => 'global',
     holdGeneration,
     assertWritable,
-    register(stamp, lease, extra) {
-      owners.registerOwnerPorts(stamp, lease, extra);
-      extra.regional?.bindStartup?.(async term => { term.assertCurrent(); });
-    },
+    register: owners.registerOwnerPorts,
     offer: () => suppliedOffer,
     warn: message => { warnings.push(message); },
   });
@@ -763,7 +760,7 @@ test('premature resumeAfterHold after a failed hold drain warns without replacin
       assertDrained() {},
       assertActive() {},
       assertRecovery(last) {
-        assert.equal(last?.phase, 'active');
+        assert.equal(last?.phase, 'abort');
         assert.equal(last?.epoch, 3);
         assert.equal(last?.target, f.instanceId);
       },

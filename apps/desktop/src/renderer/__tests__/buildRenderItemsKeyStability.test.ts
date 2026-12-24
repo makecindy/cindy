@@ -751,7 +751,7 @@ describe('buildRenderItems — key stability', () => {
     expect(cardIndex).toBeGreaterThan(changeIndex);
   });
 
-  it('hides all zero-file change cards because they have no reviewable content', () => {
+  it('hides all zero-file partial change cards including outside-workspace records', () => {
     const base: TurnChangeSetSummary = {
       id: 'cs-base',
       sessionId: 's1',

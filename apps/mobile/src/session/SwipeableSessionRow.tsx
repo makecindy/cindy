@@ -4,6 +4,7 @@ import { fullSwipeDistance, useTaskRowSwipeWidth } from './useTaskRowSwipeWidth'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
+import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import {
   ClassicSwipeable as Swipeable,
   type ClassicSwipeableMethods,
@@ -448,7 +449,7 @@ function LeftActionsContent({
           accessibilityRole="button"
           onPress={onPin}
           onPressIn={() => prepareDisclosure(true)}
-          style={styles.actionPressable}
+          style={({ pressed }) => actionPressableStyle(styles, pressed)}
           testID={testID ? `${testID}.pinAction` : undefined}
         >
           <View style={styles.actionIconWrap}>
@@ -475,7 +476,7 @@ function LeftActionsContent({
             accessibilityLabel={readLabel}
             accessibilityRole="button"
             onPress={onRead}
-            style={styles.actionPressable}
+            style={({ pressed }) => actionPressableStyle(styles, pressed)}
             testID={testID ? `${testID}.readAction` : undefined}
           >
             <View style={styles.actionIconWrap}>
@@ -580,7 +581,7 @@ function RightActionsContent({
           accessibilityLabel={secondaryLabel}
           accessibilityRole="button"
           onPress={onOptions}
-          style={styles.actionPressable}
+          style={({ pressed }) => actionPressableStyle(styles, pressed)}
           testID={testID ? `${testID}.optionsAction` : undefined}
         >
           <View style={styles.actionIconWrap}>
@@ -608,7 +609,7 @@ function RightActionsContent({
             accessibilityRole="button"
             onPress={onArchive}
             onPressIn={() => prepareDisclosure(true)}
-            style={styles.actionPressable}
+            style={({ pressed }) => actionPressableStyle(styles, pressed)}
             testID={testID ? `${testID}.archiveAction` : undefined}
           >
             <View style={styles.actionIconWrap}>
@@ -636,6 +637,10 @@ function TranslationObserver({
 }
 
 type SwipeStyles = ReturnType<typeof makeStyles>;
+
+function actionPressableStyle(styles: SwipeStyles, pressed: boolean) {
+  return [styles.actionPressable, pressed && styles.actionPressed, pressed && mobileInteractionStyles.pressed];
+}
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   pinShell: {
@@ -718,6 +723,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   actionPressable: {
     flex: 1,
+  },
+  actionPressed: {
+    backgroundColor: colors.overlay,
+    borderRadius: radius.pill,
   },
   leadingActionLabelWrap: {
     bottom: 0,

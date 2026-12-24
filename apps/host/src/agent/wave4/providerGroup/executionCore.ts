@@ -62,7 +62,7 @@ export interface ProviderExecutionPorts {
   held(): boolean;
   holdGeneration(): number;
   assertExclusiveWriter(): void;
-  assertDeviceAuthorized(peer: string, channel: string, sessionId: string): void;
+  assertDeviceAuthorized(peer: string, channel: string, sessionId: string, source: NonNullable<ExecutionTurn['source']>): void;
   storage: ExecutionStorage;
   subscriptions: Omit<Scheduling, 'prepareGroup' | 'writeCooling'>;
   prepareGroup(providerId: string, check: Check): Promise<void>;
@@ -143,7 +143,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts) {
         || db.userId !== getActiveDataOwnerPushStamp().dataOwnerId || getCurrentDbClientSnapshot() !== db
         || realpathSync.native(getUserDataDir()) !== profile || !scope.isCurrent()
         || (sourceCurrent && !sourceCurrent()) || (destination && !destination())) refused();
-      if (peer && channel) ports.assertDeviceAuthorized(peer, channel, id);
+      if (source && peer && channel) ports.assertDeviceAuthorized(peer, channel, id, source);
       (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
     }
     function receipt() {
@@ -257,7 +257,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts) {
                 target.assertCurrent();
                 if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config)
                   || bindings.isProviderGroupReleased(id, { providerId })) refused();
-              });
+              }, expected);
               expected = bindings.readProviderGroupBinding(id);
               if (expected?.providerId !== providerId || expected.memberKey !== memberKey || expected.groupDeviceId) refused();
             }

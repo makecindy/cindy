@@ -70,7 +70,10 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
     ...(options.displayReasoning ? { displayReasoning: options.displayReasoning as StartSessionOptions['displayReasoning'] } : {}),
     ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
     ...(options.codexHistoryHasProductPrompt !== undefined ? { codexHistoryHasProductPrompt: options.codexHistoryHasProductPrompt } : {}),
-    ...(options.vendorOptions ? { vendorOptions: { ...options.vendorOptions } } : {}),
+    ...(options.vendorOptions || options.requireNativeResume ? { vendorOptions: {
+      ...options.vendorOptions,
+      ...(options.requireNativeResume ? { _cindyRequireNativeResume: true } : {}),
+    } } : {}),
     extraDirs: [...(input.extraDirs ?? workspace.extraDirs)],
     writableDirs: [...(input.writableDirs ?? workspace.writableDirs)],
     deviceHosted: {

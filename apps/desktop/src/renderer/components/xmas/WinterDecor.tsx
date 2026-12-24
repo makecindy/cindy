@@ -10,8 +10,8 @@ import type { WinterSnowMessage } from './winterSnow.worker';
 import WinterSnowWorker from './winterSnow.worker?worker';
 import './winter.css';
 
-export function winterSnowShouldRun(width: number, height: number, shown: boolean, reduced: boolean, software: boolean): boolean {
-  return width > 0 && height > 0 && shown && !reduced && !software;
+export function winterSnowShouldRun(width: number, height: number, shown: boolean, reduced: boolean, software: boolean, wallpaperPlaying: boolean): boolean {
+  return width > 0 && height > 0 && shown && !reduced && !software && !wallpaperPlaying;
 }
 
 export function WinterSnow() {
@@ -43,7 +43,7 @@ export function WinterSnow() {
     let width = origin.width;
     let height = origin.height;
     let software = window.electronAPI?.gpuFallback === true;
-    const running = () => winterSnowShouldRun(width, height, view.shown(), reducedQuery.matches, software);
+    const running = () => winterSnowShouldRun(width, height, view.shown(), reducedQuery.matches, software, document.documentElement.dataset.wallpaperPlaying === 'true');
     const syncRunning = () => {
       const active = running();
       if (!active) {
@@ -56,6 +56,11 @@ export function WinterSnow() {
       post({ type: 'running', running: active });
     };
     const view = watchFocusedWinterWindow(syncRunning);
+    const wallpaperPlayingObserver = new MutationObserver(syncRunning);
+    wallpaperPlayingObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-wallpaper-playing'],
+    });
     const offscreen = canvas.transferControlToOffscreen();
     let initialized = false;
     const offCompositing = window.electronAPI?.onSoftwareCompositingChanged?.((next) => {
@@ -115,6 +120,7 @@ export function WinterSnow() {
       window.removeEventListener('blur', onPointerOff);
       view.dispose();
       reducedQuery.removeEventListener('change', syncRunning);
+      wallpaperPlayingObserver.disconnect();
     };
   }, []);
 

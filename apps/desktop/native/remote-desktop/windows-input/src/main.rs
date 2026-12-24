@@ -9,9 +9,12 @@ use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 mod clipboard;
 mod desktop;
+mod display_modes;
 mod mute;
 mod editable;
+mod scroll;
 mod selection;
+mod shortcuts;
 mod privacy;
 mod standby;
 mod verify;
@@ -44,18 +47,23 @@ fn send(input: INPUT) -> bool {
     }
     ok
 }
-fn key(code: u16, down: bool, unicode: bool) -> bool {
-    let extended = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2d, 0x2e].contains(&code);
-    send(INPUT {
+fn is_extended_key(code: u16) -> bool {
+    matches!(
+        code,
+        0x21..=0x28 | 0x2d | 0x2e | 0x5b | 0x5c | 0xa3 | 0xa5
+    )
+}
+fn keyboard_input(code: u16, down: bool, unicode: bool, scan: u16) -> INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: if unicode { 0 } else { code },
-                wScan: if unicode { code } else { 0 },
+                wScan: if unicode { code } else { scan },
                 dwFlags: (if down { 0 } else { KEYEVENTF_KEYUP })
                     | (if unicode {
                         KEYEVENTF_UNICODE
-                    } else if extended {
+                    } else if is_extended_key(code) {
                         KEYEVENTF_EXTENDEDKEY
                     } else {
                         0
@@ -64,7 +72,15 @@ fn key(code: u16, down: bool, unicode: bool) -> bool {
                 dwExtraInfo: 0,
             },
         },
-    })
+    }
+}
+fn key(code: u16, down: bool, unicode: bool) -> bool {
+    let scan = if unicode {
+        code
+    } else {
+        unsafe { (MapVirtualKeyW(code as u32, MAPVK_VK_TO_VSC) & 0xff) as u16 }
+    };
+    send(keyboard_input(code, down, unicode, scan))
 }
 fn mouse(flags: u32, dx: i32, dy: i32, data: u32) -> bool {
     send(INPUT {
@@ -124,10 +140,15 @@ fn code(s: &str) -> Option<u16> {
         "ArrowDown" => 40,
         "ArrowLeft" => 37,
         "ArrowRight" => 39,
+        "CapsLock" => 0x14,
         "ShiftLeft" => 0xa0,
+        "ShiftRight" => 0xa1,
         "ControlLeft" => 0xa2,
+        "ControlRight" => 0xa3,
         "AltLeft" => 0xa4,
+        "AltRight" => 0xa5,
         "MetaLeft" => 0x5b,
+        "MetaRight" => 0x5c,
         "Minus" => 0xbd,
         "Equal" => 0xbb,
         "BracketLeft" => 0xdb,
@@ -142,6 +163,18 @@ fn code(s: &str) -> Option<u16> {
         _ => return None,
     })
 }
+fn is_lock_chord(keys: &HashSet<u16>, vk: u16, down: bool) -> bool {
+    down
+        && vk == b'L' as u16
+        && (keys.contains(&0x5b) || keys.contains(&0x5c))
+        && !keys.contains(&0xa0)
+        && !keys.contains(&0xa1)
+        && !keys.contains(&0xa2)
+        && !keys.contains(&0xa3)
+        && !keys.contains(&0xa4)
+        && !keys.contains(&0xa5)
+}
+
 fn release(keys: &mut HashSet<u16>, buttons: &mut HashSet<u64>) {
     for k in keys.clone() {
         if key(k, false, false) {
@@ -211,6 +244,39 @@ fn main() {
         }
         Some("--privacy-screen-check") => return standby::run(true),
         Some("--privacy-screen") => return standby::run(false),
+        Some("--display-modes-available") => {
+            if !display_modes::check_available() {
+                std::process::exit(2);
+            }
+            let _ = write_line("available");
+            return;
+        }
+        Some("--display-modes") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            match display_modes::list_modes_for_rect(&args) {
+                Ok(json) => {
+                    let _ = write_line(&json);
+                }
+                Err(_) => std::process::exit(2),
+            }
+            return;
+        }
+        Some("--display-mode") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            if display_modes::apply_mode_args(&args).is_err() {
+                std::process::exit(3);
+            }
+            let _ = write_line("ready");
+            return;
+        }
+        Some("--display-mode-restore") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            if display_modes::restore_mode_args(&args).is_err() {
+                std::process::exit(3);
+            }
+            let _ = write_line("ready");
+            return;
+        }
         Some("--clipboard-probe") => { let _ = write_line("clipboard-v1"); return; }
         Some("--clipboard-transfer") => { clipboard::run(); return; }
         Some("--lock-screen") => {
@@ -225,6 +291,11 @@ fn main() {
             return;
         }
         Some("--away-guard") => { privacy::run(true); return; }
+        Some("--viewer-shortcuts") => {
+            let hwnd = std::env::args().nth(2).and_then(|value| value.parse::<isize>().ok()).unwrap_or(0);
+            shortcuts::run(hwnd);
+            return;
+        }
         Some("--verify-owner") => {
             let window = std::env::args().nth(2).and_then(|value| value.parse::<isize>().ok());
             let reason: String = std::env::args().nth(3).unwrap_or_default().chars().take(200).collect();
@@ -288,6 +359,7 @@ fn main() {
     });
     let mut keys = HashSet::new();
     let mut buttons = HashSet::new();
+    let mut scroll = scroll::ScrollAccumulator::new();
     let report_desktop = std::env::args().nth(1).as_deref() == Some("--editable-input");
     let mut desktop = desktop::InputDesktop::new();
     if let Err(status) = desktop.bind() {
@@ -314,6 +386,9 @@ fn main() {
         let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
         };
+        if desktop_changed {
+            scroll.reset();
+        }
         let probe_button = report_desktop
             && events.iter().any(|e| e["kind"] == "button" && e["button"] == 0);
         let normal_before = probe_button && selection::require_normal_desktop().is_ok();
@@ -323,11 +398,15 @@ fn main() {
             }
             if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
                 release(&mut keys, &mut buttons);
+                scroll.reset();
                 break;
             }
             let kind = e["kind"].as_str().unwrap_or("");
             match kind {
-                "release" => release(&mut keys, &mut buttons),
+                "release" => {
+                    release(&mut keys, &mut buttons);
+                    scroll.reset();
+                }
                 "move" | "button" => {
                     if let (Some(x), Some(y)) = (e["x"].as_f64(), e["y"].as_f64()) {
                         unsafe {
@@ -360,11 +439,16 @@ fn main() {
                     if let (Some(c), Some(down)) =
                         (e["code"].as_str().and_then(code), e["down"].as_bool())
                     {
-                        if down {
-                            keys.insert(c);
-                        }
-                        if key(c, down, false) && !down {
-                            keys.remove(&c);
+                        if is_lock_chord(&keys, c, down) {
+                            release(&mut keys, &mut buttons);
+                            let _ = desktop::lock_now();
+                        } else {
+                            if down {
+                                keys.insert(c);
+                            }
+                            if key(c, down, false) && !down {
+                                keys.remove(&c);
+                            }
                         }
                     }
                 }
@@ -380,14 +464,25 @@ fn main() {
                     }
                 }
                 "scroll" => {
-                    let dy = e["dy"].as_f64().unwrap_or(0.0).clamp(-2000.0, 2000.0) as i32;
-                    let dx = e["dx"].as_f64().unwrap_or(0.0).clamp(-2000.0, 2000.0) as i32;
+                    let (dx, dy) = scroll.step(
+                        e["dx"].as_f64().unwrap_or(0.0),
+                        e["dy"].as_f64().unwrap_or(0.0),
+                    );
                     if dy != 0 {
                         mouse(MOUSEEVENTF_WHEEL, 0, 0, (-dy) as u32);
                     }
                     if dx != 0 {
                         mouse(MOUSEEVENTF_HWHEEL, 0, 0, dx as u32);
                     }
+                }
+                "switchInputSource" => {
+                    release(&mut keys, &mut buttons);
+                    let layouts = unsafe { GetKeyboardLayoutList(0, std::ptr::null_mut()) };
+                    let modifier = if layouts > 1 { 0x5b } else { 0xa2 };
+                    key(modifier, true, false);
+                    key(0x20, true, false);
+                    key(0x20, false, false);
+                    key(modifier, false, false);
                 }
                 _ => (),
             }
@@ -409,8 +504,12 @@ fn main() {
 
 #[cfg(test)]
 mod input_batch_tests {
-    use super::{input_batch, write_line_to};
+    use super::{code, input_batch, is_extended_key, is_lock_chord, keyboard_input, write_line_to};
+    use std::collections::HashSet;
     use std::io::{self, Write};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    };
 
     struct BrokenPipeWriter;
     impl Write for BrokenPipeWriter {
@@ -439,5 +538,55 @@ mod input_batch_tests {
         let mut out = Vec::new();
         assert!(write_line_to(&mut out, "ok"));
         assert_eq!(out, b"ok\n");
+    }
+
+    #[test]
+    fn detects_only_clean_win_l_chord_for_lock() {
+        for win in [0x5b, 0x5c] {
+            let mut keys = HashSet::new();
+            keys.insert(win);
+            assert!(is_lock_chord(&keys, b'L' as u16, true));
+            assert!(!is_lock_chord(&keys, b'L' as u16, false));
+            assert!(!is_lock_chord(&keys, b'D' as u16, true));
+            for modifier in [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5] {
+                keys.insert(modifier);
+                assert!(!is_lock_chord(&keys, b'L' as u16, true));
+                keys.remove(&modifier);
+            }
+        }
+        let keys = HashSet::new();
+        assert!(!is_lock_chord(&keys, b'L' as u16, true));
+    }
+
+    #[test]
+    fn maps_extended_keys_and_populates_hardware_scan_codes() {
+        assert_eq!(code("CapsLock"), Some(0x14));
+        assert_eq!(code("ShiftRight"), Some(0xa1));
+        assert_eq!(code("ControlRight"), Some(0xa3));
+        assert_eq!(code("AltRight"), Some(0xa5));
+        assert_eq!(code("MetaRight"), Some(0x5c));
+        assert!(is_extended_key(0x5b));
+        assert!(is_extended_key(0x5c));
+        assert!(is_extended_key(0xa3));
+        assert!(is_extended_key(0xa5));
+        assert!(!is_extended_key(0x41));
+        let win_down = keyboard_input(0x5b, true, false, 0x5b);
+        unsafe {
+            assert_eq!(win_down.Anonymous.ki.wVk, 0x5b);
+            assert_eq!(win_down.Anonymous.ki.wScan, 0x5b);
+            assert_eq!(win_down.Anonymous.ki.dwFlags, KEYEVENTF_EXTENDEDKEY);
+        }
+        let letter_up = keyboard_input(0x46, false, false, 0x21);
+        unsafe {
+            assert_eq!(letter_up.Anonymous.ki.wVk, 0x46);
+            assert_eq!(letter_up.Anonymous.ki.wScan, 0x21);
+            assert_eq!(letter_up.Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+        }
+        let unicode = keyboard_input(0x4f60, true, true, 0x4f60);
+        unsafe {
+            assert_eq!(unicode.Anonymous.ki.wVk, 0);
+            assert_eq!(unicode.Anonymous.ki.wScan, 0x4f60);
+            assert_eq!(unicode.Anonymous.ki.dwFlags, KEYEVENTF_UNICODE);
+        }
     }
 }

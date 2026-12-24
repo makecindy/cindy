@@ -237,6 +237,9 @@
     "statusStopped": "Interrompido",
     "toolUseCount": "{{n}} chamadas de ferramentas",
     "subagentTaskTitle": "Tarefa do Subagent",
+    "subagentRequestedCount_one": "{{count}} item pedido",
+    "subagentRequestedCount_other": "{{count}} itens pedidos",
+    "subagentRequestedCount_many": "{{count}} itens pedidos",
     "subagentStarted": "Subagent {{name}} iniciado",
     "recentTool": "Última ferramenta: {{name}}",
     "outputFile": "Saída: {{file}}",
@@ -417,6 +420,8 @@
     "piImageInputUnsupported": "A entrada de imagens não está ativada para o modelo Pi atual. Mude para um modelo que suporte imagens. Para um modelo personalizado, ative «Suporta entrada de imagens» nas definições do fornecedor e inicie uma nova tarefa Pi.",
     "modelImageInputUnsupported": "A entrada de imagens não está ativada para o modelo atual. Mude para um modelo que suporte imagens ou ative «Suporta entrada de imagens» nas definições do modelo e tente novamente.",
     "codexResumeNotReady": "O Codex não consegue retomar esta tarefa neste momento. Tente novamente daqui a pouco.",
+    "targetModelWindowUnverified": "Não é possível verificar agora a janela de contexto do modelo de destino, pelo que o modelo não foi mudado. Escolha um modelo disponível na lista de modelos e retome o envio da fila.",
+    "acpModelNotOffered": "O motor do plugin não disponibilizou o modelo selecionado. O proprietário da tarefa pode experimentar escolher outro modelo junto ao campo de mensagem e tentar novamente. Se não houver modelos disponíveis, verifique a ligação do motor.",
     "credentialSwitchWait": "À espera que outra tarefa Codex termine; será enviado automaticamente quando terminar",
     "aborting": "A parar; as mensagens em fila permanecerão aqui",
     "paused": "Fila em pausa; as mensagens em fila não serão enviadas automaticamente",
@@ -435,6 +440,10 @@
     "moveUp": "Mover para antes",
     "moveDown": "Mover para depois",
     "cancelSend": "Cancelar envio",
+    "hold": "Pausar envio",
+    "releaseHold": "Retomar envio",
+    "held": "Em pausa",
+    "heldCount": "{{n}} em pausa · toque em “Em pausa” por baixo da mensagem para retomar",
     "collapseQueued": "Recolher mensagens em fila",
     "expandRemainingQueued": "Expandir mais {{n}} mensagens em fila",
     "collapse": "Recolher",
@@ -511,6 +520,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} atingiu o limite de utilização; continuação em {{to}}",
         "auth": "A sessão de {{from}} está terminada; continuação em {{to}}",
+        "source-unavailable": "{{from}} está indisponível; continuação em {{to}}",
         "unavailable": "Não foi possível contactar {{from}}; continuação em {{to}}",
         "overload": "{{from}} estava sobrecarregado; continuação em {{to}}",
         "failed": "{{from}} encontrou um problema; continuação em {{to}}"
@@ -570,7 +580,8 @@
       "syntheticHint": "Esta instrução foi gerada pelo sistema. É possível cancelá-la, mas não editá-la nem enviá-la como intervenção.",
       "steeringHint": "A intervenção está a ser enviada para o turno atual, pelo que ainda não pode ser editada nem movida.",
       "editHint": "Esta mensagem está a ser editada e o envio automático pelo computador está em pausa.",
-      "interactionHint": "A fila está a ser reordenada ou utilizada por outra operação, pelo que esta mensagem ainda não pode ser editada."
+      "interactionHint": "A fila está a ser reordenada ou utilizada por outra operação, pelo que esta mensagem ainda não pode ser editada.",
+      "heldSteerDisabled": "Esta mensagem está em pausa. Retome-a antes de orientar."
     }
   },
   "payloadPresentation": {
@@ -653,6 +664,7 @@
     "sendTextUnavailable": "Não foi possível preparar a mensagem para envio.",
     "sendFailed": "A mensagem não foi enviada. O que introduziu continua aqui.",
     "playVideo": "Reproduzir vídeo",
+    "switchToOriginalVideo": "Pré-visualização · Reproduzir original",
     "downloadVideo": "Transferir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",

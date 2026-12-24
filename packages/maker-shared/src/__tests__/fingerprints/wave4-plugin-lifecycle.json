@@ -10,9 +10,14 @@
   "ghosts:update": "96834e6ba32afa28",
   "plugin-contributions:cancel-review": "3516ae55173cc4e9",
   "plugin-contributions:detail": "60364fb6d31d917a",
+  "plugin-contributions:handoff-accept": "dfb289658a87f79e",
+  "plugin-contributions:handoff-issue": "79b022cfdf86ea7c",
+  "plugin-contributions:handoff-return": "2cf471d55115d88c",
   "plugin-contributions:list": "c64ffbc1751af661",
   "plugin-contributions:mark-review-read": "ef184ccade2693b1",
   "plugin-contributions:releases": "96e7c6cdfff3c647",
   "plugin-contributions:review-updates": "acb516f5981e6c93",
-  "plugin-contributions:submission": "d3771e2c749633b0"
+  "plugin-contributions:submission": "d3771e2c749633b0",
+  "plugin-publisher:resolve-confirm": "d26fc175a7399522",
+  "plugin-publisher:start-installed": "fe05de3bffb902fa"
 }

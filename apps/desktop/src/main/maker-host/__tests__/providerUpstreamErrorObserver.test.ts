@@ -435,3 +435,65 @@ describe('reportProviderUpstreamError (localHandler 桥接路径)', () => {
     ]);
   });
 });
+
+describe('Zhipu 1113 quota notice', () => {
+  const zhipu = 'https://open.bigmodel.cn/api/anthropic';
+  const quota = '{"error":{"code":"1113","message":"fixture"}}';
+
+  it.each([
+    [zhipu, 429, quota, 'QUOTA_EXCEEDED'],
+    [zhipu, 429, '{"error":{"code":1113}}', 'QUOTA_EXCEEDED'],
+    ['https://open.bigmodel.cn:443/api/coding/paas/v4', 429, quota, 'QUOTA_EXCEEDED'],
+    [zhipu, 429, '{"error":{"code":"1302"}}', 'RATE_LIMITED'],
+    [zhipu, 429, '{"error":{}}', 'RATE_LIMITED'],
+    [zhipu, 429, '{"code":"1113"}', 'RATE_LIMITED'],
+    [zhipu, 429, 'null', 'RATE_LIMITED'],
+    [zhipu, 429, 'not json', 'RATE_LIMITED'],
+    [zhipu, 529, quota, 'RATE_LIMITED'],
+    ['', 429, quota, 'RATE_LIMITED'],
+    ['local-handler', 429, quota, 'RATE_LIMITED'],
+    ['http://open.bigmodel.cn/api/anthropic', 429, quota, 'RATE_LIMITED'],
+    ['https://open.bigmodel.cn:8443/api/anthropic', 429, quota, 'RATE_LIMITED'],
+    ['https://open.bigmodel.cn.example.org/api/anthropic', 429, quota, 'RATE_LIMITED'],
+    ['https://relay.example/open.bigmodel.cn', 429, quota, 'RATE_LIMITED'],
+    ['https://api.z.ai/api/anthropic', 429, quota, 'RATE_LIMITED'],
+  ] as const)('classifies the notice from %s with HTTP %s and body %s', (upstreamBase, status, body, code) => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    const health: unknown[] = [];
+    setProviderUpstreamErrorBroadcaster((event) => events.push(event));
+    setProviderUpstreamHealthCapture(() => async (result, retryAt) => { health.push({ ...result, retryAt }); });
+    const observer = createProviderUpstreamErrorObserver({
+      agent: 'claude-code', resolveUserProviderId: () => 'fixture', now: () => 1000,
+    });
+
+    drive(observer, ctx({ upstreamBase, status, responseHeaders: { 'retry-after': '7' } }), Buffer.from(body));
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ status, code, retryable: code === 'RATE_LIMITED' });
+    expect(health).toEqual([{ ok: false, code: 'RATE_LIMITED', retryAt: 8000 }]);
+  });
+});
+
+describe('Zhipu 1113 bridge report', () => {
+  const zhipu = 'https://open.bigmodel.cn/api/paas/v4/chat/completions';
+
+  it.each([
+    [zhipu, '1113', 'QUOTA_EXCEEDED'],
+    [zhipu, '1302', 'RATE_LIMITED'],
+    [undefined, '1113', 'RATE_LIMITED'],
+    ['http://open.bigmodel.cn/api', '1113', 'RATE_LIMITED'],
+    ['https://open.bigmodel.cn.example.org/api', '1113', 'RATE_LIMITED'],
+  ] as const)('reports %s with business code %s as %s', (upstreamUrl, business, code) => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    setProviderUpstreamErrorBroadcaster((event) => events.push(event));
+
+    reportProviderUpstreamError({
+      agent: 'codex', providerId: `bridge-${business}-${upstreamUrl}`, status: 429,
+      bodyText: JSON.stringify({ error: { code: business } }), upstreamUrl,
+    });
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ code, retryable: code === 'RATE_LIMITED' });
+    expect(events[0]).not.toHaveProperty('upstreamUrl');
+  });
+});

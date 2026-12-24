@@ -237,6 +237,8 @@
     "statusStopped": "已停止",
     "toolUseCount": "{{n}} 次工具调用",
     "subagentTaskTitle": "Subagent 任务",
+    "subagentRequestedCount_one": "请求 {{count}} 项",
+    "subagentRequestedCount_other": "请求 {{count}} 项",
     "subagentStarted": "Subagent {{name}} 已启动",
     "recentTool": "最近工具：{{name}}",
     "outputFile": "输出：{{file}}",
@@ -417,6 +419,8 @@
     "piImageInputUnsupported": "当前 Pi 模型未启用图片输入。请切换到支持图片的模型；如果这是自定义模型，请在供应商设置中开启「支持图片输入」，然后新建 Pi 任务。",
     "modelImageInputUnsupported": "当前模型不支持图片输入。请切换到支持图片的模型，或在模型设置中开启“支持图片输入”后重试。",
     "codexResumeNotReady": "Codex 暂时无法恢复这个任务，请稍后重试。",
+    "targetModelWindowUnverified": "目标型号的窗口大小暂时无法核实，因此未切换型号。可在模型列表中改选可用的型号，再继续发送队列。",
+    "acpModelNotOffered": "插件引擎未提供所选型号。任务所有者可尝试在输入框旁改选其他型号后重试。若没有可用型号，请检查引擎连接。",
     "credentialSwitchWait": "正在等待其它 Codex 任务结束，结束后自动发送",
     "aborting": "正在停止，排队消息会保留在这里",
     "paused": "队列已暂停，排队消息不会自动发送",
@@ -435,6 +439,10 @@
     "moveUp": "提前一位",
     "moveDown": "延后一位",
     "cancelSend": "取消发送",
+    "hold": "暂停发送",
+    "releaseHold": "继续发送",
+    "held": "已暂停",
+    "heldCount": "{{n}} 条已暂停，点消息下方的「已暂停」可继续发送",
     "collapseQueued": "收起排队消息",
     "expandRemainingQueued": "展开剩余 {{n}} 条排队消息",
     "collapse": "收起",
@@ -510,6 +518,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} 撞到用量上限，已换到 {{to}} 继续",
         "auth": "{{from}} 登录已失效，已换到 {{to}} 继续",
+        "source-unavailable": "{{from}} 当前不可用，已换到 {{to}} 继续",
         "unavailable": "{{from}} 连不上，已换到 {{to}} 继续",
         "overload": "{{from}} 的服务繁忙，已换到 {{to}} 继续",
         "failed": "{{from}} 出了问题，已换到 {{to}} 继续"
@@ -569,7 +578,8 @@
       "syntheticHint": "这是系统自动生成的指令，可以取消，但不能编辑或插话发送。",
       "steeringHint": "插话正在发送到当前这一轮，暂时不能编辑或移动。",
       "editHint": "这条消息正在编辑中，电脑端会暂停自动发送。",
-      "interactionHint": "队列正在被排序或其它交互锁定，暂时不能编辑。"
+      "interactionHint": "队列正在被排序或其它交互锁定，暂时不能编辑。",
+      "heldSteerDisabled": "这条已暂停，先继续发送再插话。"
     }
   },
   "payloadPresentation": {
@@ -651,6 +661,7 @@
     "sendTextUnavailable": "无法生成要发送的消息。",
     "sendFailed": "消息未提交，已保留填写内容",
     "playVideo": "播放视频",
+    "switchToOriginalVideo": "当前为流畅预览，播放原画",
     "downloadVideo": "下载视频",
     "openVideoSource": "打开原视频",
     "calculationUnavailable": "此项暂时无法计算。",

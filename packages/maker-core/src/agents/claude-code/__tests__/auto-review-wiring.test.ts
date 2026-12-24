@@ -1078,6 +1078,8 @@ describe('Auto-review wiring: reviewer outages surface once per session', () => 
     'hook_interaction_timeout',
     'no_resolver_attached',
     'resolver_threw',
+    'owner_changed',
+    'session_replaced',
     'card send failed: slack timeout',
   ] as const)('does not treat a missing confirmation as a user rejection after auto-review fails (%s)', async (reason) => {
     const { handle, canUseTool } = await startSession('auto', {

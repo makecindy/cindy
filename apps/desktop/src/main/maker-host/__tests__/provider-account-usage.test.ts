@@ -744,6 +744,27 @@ describe('readProviderAccountUsage', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('forces one fresh GLM read after a rejected turn despite a recent panel read', async () => {
+    setAccountUsageProviderReader(() => mkProvider({
+      routing: { pi: { upstream: 'https://open.bigmodel.cn/api/anthropic', authStrategy: 'api-key-header' } },
+    }));
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async () => jsonRes({ data: {
+        limits: [{ type: 'CREDIT_LIMIT', unit: 6, percentage: 20, nextResetTime: nowMs + 60_000 }],
+      } }))
+      .mockImplementationOnce(async () => jsonRes({ data: {
+        limits: [{ type: 'CREDIT_LIMIT', unit: 6, percentage: 100, nextResetTime: nowMs + 120_000 }],
+      } }));
+    setAccountUsageFetch(fetch);
+    await readZhipuCodingPlanAccountUsage({ providerId: 'glm' });
+    nowMs += 1_000;
+    const afterLimit = await readZhipuCodingPlanAccountUsage({ providerId: 'glm' }, 'after-limit');
+    expect(afterLimit).toMatchObject({ snapshot: { weekly: { usedPercent: 100 } }, stale: false });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await readZhipuCodingPlanAccountUsage({ providerId: 'glm' }, 'after-limit');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('reads the new GLM window at reset even while the usual cache duration would still apply', async () => {
     setAccountUsageProviderReader(() => mkProvider({
       routing: { pi: { upstream: 'https://open.bigmodel.cn/api/anthropic', authStrategy: 'api-key-header' } },
