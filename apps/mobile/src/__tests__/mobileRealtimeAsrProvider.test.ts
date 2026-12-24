@@ -348,6 +348,38 @@ describe('mobileRealtimeAsrProvider', () => {
     },
   );
 
+  it('forwards cancellation and detaches old parents without AbortSignal.any', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+    const previous = new AbortController();
+    const current = new AbortController();
+    const removed = vi.spyOn(previous.signal, 'removeEventListener');
+    const detached = vi.spyOn(current.signal, 'removeEventListener');
+    FakeSocket.instances = [];
+    const provider = realtimeProvider({ credential: credential(), websocketFactory: FakeSocket });
+    Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined });
+    try {
+      const first = expect(provider.start({ signal: previous.signal })).rejects.toThrow('Realtime ASR connection stopped.');
+      await waitForFakeSocketCount(1);
+      const second = expect(provider.start({ signal: current.signal })).rejects.toThrow('Realtime ASR connection stopped.');
+      await first;
+      expect(removed).toHaveBeenCalledWith('abort', expect.any(Function));
+      await waitForFakeSocketCount(2);
+      previous.abort();
+      expect(FakeSocket.instances[1].readyState).not.toBe(3);
+      current.abort();
+      expect(FakeSocket.instances[1].readyState).toBe(3);
+      await second;
+      await provider.stop();
+      expect(detached).toHaveBeenCalledWith('abort', expect.any(Function));
+      await expect(provider.start({ signal: current.signal })).rejects.toThrow('Realtime ASR connection stopped.');
+      expect(FakeSocket.instances).toHaveLength(2);
+    } finally {
+      if (descriptor) Object.defineProperty(AbortSignal, 'any', descriptor);
+      else Reflect.deleteProperty(AbortSignal, 'any');
+      await provider.stop();
+    }
+  });
+
   it.each([true, false])('aborts a buffered handshake without opening another candidate (volc=%s)', async volc => {
     vi.useFakeTimers();
     FakeSocket.instances = [];

@@ -106,16 +106,29 @@ type VolcengineReplayAudioChunk = {
 
 class AsrLifetime {
   private controller = new AbortController();
-  signal = this.controller.signal;
+  private detachParent?: () => void;
+
+  get signal(): AbortSignal {
+    return this.controller.signal;
+  }
 
   begin(parent?: AbortSignal): AbortSignal {
     this.stop();
-    this.controller = new AbortController();
-    this.signal = parent ? AbortSignal.any([parent, this.controller.signal]) : this.controller.signal;
-    return this.signal;
+    const controller = new AbortController();
+    this.controller = controller;
+    if (parent?.aborted) {
+      controller.abort();
+    } else if (parent) {
+      const onAbort = () => controller.abort();
+      parent.addEventListener('abort', onAbort, { once: true });
+      this.detachParent = () => parent.removeEventListener('abort', onAbort);
+    }
+    return controller.signal;
   }
 
   stop(): void {
+    this.detachParent?.();
+    this.detachParent = undefined;
     this.controller.abort();
   }
 }
