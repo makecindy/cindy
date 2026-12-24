@@ -19315,6 +19315,7 @@
     "cindyServiceUnavailable": "The Cindy voice service is unavailable. Check your network or switch the service source.",
     "asrServiceUnavailable": "Voice recognition service failed to connect. Check your network and try again.",
     "emptyTranscript": "Speech was detected, but no text was recognized. Try again.",
+    "noSoundDetectedCheckMicrophone": "No sound was detected. Check that your microphone is on and the right one is selected, then try again.",
     "speakerFiltered": "Ignored someone else’s voice",
     "connectionInterrupted": "The voice connection was interrupted. Check your network and try again.",
     "recognitionStalled": "Voice recognition stopped returning results. Try again.",

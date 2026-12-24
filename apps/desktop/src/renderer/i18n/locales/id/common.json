@@ -19294,6 +19294,7 @@
     "cindyServiceUnavailable": "Layanan suara resmi Cindy sementara tidak tersedia. Periksa jaringan atau ganti sumber layanan.",
     "asrServiceUnavailable": "Gagal menyambung ke layanan pengenalan suara. Periksa jaringan atau coba lagi nanti.",
     "emptyTranscript": "Suara terdeteksi, tetapi tidak ada teks yang dikenali. Coba lagi.",
+    "noSoundDetectedCheckMicrophone": "Tidak ada suara yang terdeteksi. Periksa apakah mikrofon menyala dan mikrofon yang benar terpilih, lalu coba lagi.",
     "speakerFiltered": "Suara orang lain diabaikan",
     "connectionInterrupted": "Koneksi suara terputus. Periksa jaringan, lalu coba lagi.",
     "recognitionStalled": "Pengenalan suara berhenti mengembalikan hasil. Coba lagi.",
