@@ -3559,11 +3559,16 @@ describe('Cindy system context snapshot over ACP', () => {
   const fromCindy = (params: AcpRecord) => asRecord(asRecord(params._meta).cindy);
   const snapshot = (params: AcpRecord) => asRecord(fromCindy(params).contextSnapshot);
 
-  function endpoint(options: { maxUtf8Bytes?: number; ack?: string; load?: boolean; mcpHttp?: boolean } = {}) {
+  function endpoint(options: {
+    maxUtf8Bytes?: number; ack?: string; load?: boolean; mcpHttp?: boolean; systemPrompt?: boolean;
+  } = {}) {
     const supported = options.maxUtf8Bytes !== undefined;
     const capabilities = {
       mcpCapabilities: { http: options.mcpHttp ?? true },
-      sessionCapabilities: { systemPrompt: {}, ...(options.load ? {} : { resume: {} }) },
+      sessionCapabilities: {
+        ...(options.systemPrompt === false ? {} : { systemPrompt: {} }),
+        ...(options.load ? {} : { resume: {} }),
+      },
       ...(options.load ? { loadSession: true } : {}),
     };
     const accept = (params: AcpRecord) => {
@@ -3942,6 +3947,7 @@ describe('Cindy system context snapshot over ACP', () => {
           memoryRules: expect.any(Number),
           schedulerHint: expect.any(Number),
           skills: Buffer.byteLength(formatPluginEngineSkillList(skills), 'utf8'),
+          userPrompt: Buffer.byteLength(opts.userPrompt, 'utf8'),
         },
       },
     }));
@@ -3952,9 +3958,71 @@ describe('Cindy system context snapshot over ACP', () => {
     );
     expect(footprint.contextSnapshot.blocks.builtinDevSkills).toBeLessThan(footprint.contextSnapshot.blocks.skills);
     const serialized = JSON.stringify(logs);
-    for (const secret of [roster, rosterBody, memoryIndex, builtinDescription, 'custom-deploy']) {
+    for (const secret of [roster, rosterBody, memoryIndex, opts.userPrompt, builtinDescription, 'custom-deploy']) {
       expect(serialized).not.toContain(secret);
     }
+  });
+
+  it('logs fallback negotiation and the personal prompt when optional inputs are empty', async () => {
+    const agent = peer({});
+    const info = vi.fn<Logger['info']>();
+    const logger: Logger = { ...silentLogger, info, child: () => logger };
+    const handle = await engine(() => agent, () => '', {
+      logger, skills: () => [], servers: () => [],
+    }).startSession({
+      ...opts, makerMemoryEnabled: false,
+    });
+    expect(paramsFor(agent, 'session/new').systemPrompt).toEqual({
+      mode: 'append', content: [{ type: 'text', text: opts.userPrompt }],
+    });
+    await sendToPeer(handle, agent, '你好');
+    await handle.close();
+    const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
+    expect(logs).toHaveLength(1);
+    const footprint = logs[0]![1] as Record<string, any>;
+    expect(footprint).toEqual(expect.objectContaining({
+      engine: 'acp',
+      sessionMode: 'ordinary',
+      systemTotalBytes: 0,
+      systemBlocks: {},
+      contextSnapshot: {
+        version: 1,
+        negotiated: false,
+        source: 'legacy-briefing',
+        fallbackReason: 'unsupported',
+        blocks: {
+          builtinDevSkills: 0,
+          userPrompt: Buffer.byteLength(opts.userPrompt, 'utf8'),
+        },
+      },
+    }));
+    expect(footprint.contextSnapshot.totalBytes).toBeUndefined();
+    expect(JSON.stringify(logs)).not.toContain(opts.userPrompt);
+  });
+
+  it('omits the personal prompt from the fallback footprint when the peer does not accept a system prompt', async () => {
+    const agent = peer({ systemPrompt: false });
+    const info = vi.fn<Logger['info']>();
+    const logger: Logger = { ...silentLogger, info, child: () => logger };
+    const handle = await engine(() => agent, () => '', {
+      logger, skills: () => [], servers: () => [],
+    }).startSession({
+      ...opts, makerMemoryEnabled: false,
+    });
+    expect(paramsFor(agent, 'session/new').systemPrompt).toBeUndefined();
+    await sendToPeer(handle, agent, '你好');
+    await handle.close();
+    const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
+    expect(logs).toHaveLength(1);
+    const footprint = logs[0]![1] as Record<string, any>;
+    expect(footprint.contextSnapshot).toEqual({
+      version: 1,
+      negotiated: false,
+      source: 'legacy-briefing',
+      fallbackReason: 'unsupported',
+      blocks: { builtinDevSkills: 0 },
+    });
+    expect(JSON.stringify(logs)).not.toContain(opts.userPrompt);
   });
 
   it.each([undefined, 128, 100_000])('keeps the legacy personal prompt separate when the peer budget is %s', async (maxUtf8Bytes) => {

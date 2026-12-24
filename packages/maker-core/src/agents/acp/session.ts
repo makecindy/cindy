@@ -690,8 +690,11 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       }
     }
     addByokModelEffortMeta(sessionParams, opts.transport.byokModelEffort);
-    if (!snapshot && init.agentCapabilities.sessionCapabilities.systemPrompt && opts.personalSystemPrompt) {
-      sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: opts.personalSystemPrompt }] };
+    const sentPersonalSystemPrompt = !snapshot && init.agentCapabilities.sessionCapabilities.systemPrompt
+      ? opts.personalSystemPrompt
+      : undefined;
+    if (sentPersonalSystemPrompt) {
+      sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: sentPersonalSystemPrompt }] };
     }
 
     let sessionId: string;
@@ -764,6 +767,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       droppedMcpServers: dropped,
       briefing: typeof briefingResult === 'string' ? briefingResult : briefingResult.text,
       briefingBlocks: typeof briefingResult === 'string' ? undefined : briefingResult.footprintBlocks,
+      sentPersonalSystemPrompt,
       snapshotBytes,
       snapshotNegotiation,
       snapshotBlocks: snapshot?.footprintBlocks,
@@ -943,6 +947,7 @@ interface AcpSessionInit {
   droppedMcpServers: string[];
   briefing: string;
   briefingBlocks?: AcpStartupFootprintBlocks;
+  sentPersonalSystemPrompt?: string;
   snapshotBytes?: number;
   snapshotNegotiation: AcpContextSnapshotNegotiation;
   snapshotBlocks?: AcpStartupFootprintBlocks;
@@ -1004,6 +1009,8 @@ export class AcpSession {
   private readonly snapshotNegotiation: AcpContextSnapshotNegotiation;
   private readonly pendingBriefingBlocks?: AcpStartupFootprintBlocks;
   private pendingDurableBriefingRefreshBlocks?: AcpStartupFootprintBlocks;
+  private readonly sentPersonalSystemPrompt?: string;
+  private pendingLegacyFootprint: boolean;
   private readonly compactionDynamicBriefing?: string;
   private readonly onRestoredLegacyBriefing?: () => void;
   private readonly captureSessionId: string;
@@ -1185,7 +1192,10 @@ export class AcpSession {
       : undefined;
     this.snapshotNegotiation = init.snapshotNegotiation;
     this.pendingBriefingBlocks = init.briefingBlocks;
+    this.sentPersonalSystemPrompt = init.sentPersonalSystemPrompt;
     this.hasContextSnapshot = init.snapshotBytes !== undefined;
+    this.pendingLegacyFootprint = !this.reviewMode && !this.hasContextSnapshot
+      && (init.resumeOutcome === 'new' || Boolean(this.pendingBriefing));
     this.compactionDynamicBriefing = this.hasContextSnapshot ? init.options.compactionDynamicBriefing : undefined;
     this.onRestoredLegacyBriefing = init.onRestoredLegacyBriefing;
     this.refreshDurableBriefing = this.reviewMode || this.hasContextSnapshot ? undefined : init.options.refreshDurableBriefing;
@@ -2416,14 +2426,21 @@ export class AcpSession {
         if (directoryGrantsText) hostParts.push(directoryGrantsText);
       }
       const briefing = hostParts.filter((part) => part?.trim()).join('\n\n');
-      if (consumedInitialBriefing && !this.hasContextSnapshot) {
+      if (ordinary && this.pendingLegacyFootprint && !this.hasContextSnapshot) {
+        this.pendingLegacyFootprint = false;
         const fallbackReason: ContextSnapshotFallbackReason = this.snapshotNegotiation === 'accepted'
           ? 'unavailable'
           : this.snapshotNegotiation;
         const briefingBlocks = refreshText
           ? this.pendingDurableBriefingRefreshBlocks ?? this.pendingBriefingBlocks
           : this.pendingBriefingBlocks;
-        const breakdown = this.snapshotFootprintBlocks(briefingBlocks);
+        const footprintBlocks = briefingBlocks || this.sentPersonalSystemPrompt
+          ? {
+              ...(briefingBlocks ?? {}),
+              ...(this.sentPersonalSystemPrompt ? { userPrompt: this.sentPersonalSystemPrompt } : {}),
+            }
+          : undefined;
+        const breakdown = this.snapshotFootprintBlocks(footprintBlocks);
         this.logger?.info('session startup context footprint', {
           ...buildStartupContextFootprint({
             engine: 'acp',
