@@ -2797,7 +2797,7 @@ export function ProviderConnectionDialog({
                       const existing = f.models.find((model) => model.id === id);
                       const catalogModel = catalogForTab?.find((model) => model.id === id);
                       const effectiveMode = manualModelMode === 'inherit'
-                        ? (existing?.mode ?? existing?.discoveredMetadata?.mode ?? catalogModel?.mode)
+                        ? (existing?.discoveredMetadata?.mode ?? catalogModel?.mode)
                         : manualModelMode;
                       if (!acceptsManualContextWindow(id, effectiveMode)) continue;
                       contextModelIds.add(id);

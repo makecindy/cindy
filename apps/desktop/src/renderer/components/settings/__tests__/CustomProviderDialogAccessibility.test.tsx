@@ -3364,7 +3364,14 @@ describe('manual model context window', () => {
     expect(saved.runtimes.pi?.models[0]?.contextWindow).toBe(128_000);
   });
 
-  it.each(['evaluation', 'rerank', 'image_edit'])('excludes inherited %s from manual context limits', async (mode) => {
+  it.each([
+    ['evaluation', undefined],
+    ['rerank', undefined],
+    ['image_edit', undefined],
+    ['evaluation', 'chat'],
+    ['rerank', 'chat'],
+    ['image_edit', 'chat'],
+  ] as const)('excludes inherited %s from manual context limits with prior mode %s', async (mode, priorMode) => {
     const initial: CustomProviderConfig = {
       id: 'mixed-conn',
       name: 'Mixed',
@@ -3372,7 +3379,7 @@ describe('manual model context window', () => {
       runtimes: {
         pi: {
           baseUrl: 'http://127.0.0.1:1234/v1',
-          models: [{ id: 'special', name: 'Special', discoveredMetadata: { mode } }],
+          models: [{ id: 'special', name: 'Special', mode: priorMode, discoveredMetadata: { mode } }],
         },
       },
     };
