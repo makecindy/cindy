@@ -710,10 +710,13 @@ describe('iOS Live Activity lock screen banner colors', () => {
       expect(`#${ink![1]}`).toBe(resolveThemeColors('light', true).statusAwaiting);
     }
 
-    const token = { running: 'statusAccent', attention: 'statusAwaiting', completed: 'statusDone' } as const;
-    const dark = activity.match(new RegExp(`static let ${status} = status\\(0x([0-9A-F]{6})\\)`));
-    expect(`#${dark![1]}`).toBe(resolveThemeColors('dark', false)[token[status as keyof typeof token]]);
-    expect(contrastRatio(`#${dark![1]}`, `#${background![2]}`)).toBeGreaterThanOrEqual(4.5);
+    expect(activity).toContain(`static let ${status} = Color("agent-island-${status}")`);
+    const { components } = JSON.parse(readFileSync(
+      resolve(widgets, `Assets.xcassets/agent-island-${status}.colorset/Contents.json`), 'utf8',
+    )).colors[0].color;
+    const dark = '#' + [components.red, components.green, components.blue]
+      .map((value) => Math.round(Number(value) * 255).toString(16).padStart(2, '0')).join('');
+    expect(contrastRatio(dark, `#${background![2]}`)).toBeGreaterThanOrEqual(4.5);
     expect(activity).toContain('UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : light }');
   });
 
@@ -729,41 +732,43 @@ describe('iOS Live Activity lock screen banner colors', () => {
 
     const island = between('} dynamicIsland: { context in', '.keylineTint(state.tint)');
     expect(island).toContain('AgentActivityCounts(state: state, size: 20, showLabels: true)');
-    expect(island.match(/AgentActivityCounts\(state: state, size: 13, compact: true\)/g)).toHaveLength(2);
-    expect(island).toContain('AgentActivityCounts(state: state, size: 13, compact: true, limitedWidth: limited)');
-    expect(island).toContain('AgentActivityMascot(state: state, size: 27).padding(.trailing, limited ? 3 : 0)');
+    expect(island.match(/AgentActivityCompactCounts\(state: state\)/g)).toHaveLength(2);
+    expect(island).toContain('AgentActivityCompactCounts(state: state, limitedWidth: limited)');
     expect(island).not.toContain('tints:');
     expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.banner');
   });
 
-  it('keeps the mainline notice tint, adds a pending dot and keeps narrow islands readable', () => {
-    const counts = between('private struct AgentActivityCounts', 'private func agentActivityCountLabel');
-    expect(counts.match(/\.foregroundStyle\(state\.attentionCount > 0 \? tints\.attention : tints\.completed\)/g)).toHaveLength(2);
-    expect(counts).toContain('if limitedWidth && state.noticeCount > 0 && state.runningCount > 0');
-    expect(counts).toContain('&& (state.noticeCount > 9 || state.runningCount > 9) {');
-    expect(counts).toContain('.font(.system(size: 12, weight: .semibold, design: .rounded))');
-    expect(counts).toContain('} else if limitedWidth {');
-    expect(counts).toContain('capped && value > 99 ? Text(verbatim: "99+")');
-    expect(counts).toContain('#if compiler(>=6.4)');
-    expect(counts).toContain('@Environment(\\.isDynamicIslandLimitedInWidth)');
+  it('marks pending work with a dot on compact and minimal islands and keeps narrow islands readable', () => {
+    const tokens = { running: 'statusAccent', attention: 'statusAwaiting', completed: 'statusDone' } as const;
+    const island = activity.match(/static let island = Self\(running: status\(0x(\w{6})\), attention: status\(0x(\w{6})\), completed: status\(0x(\w{6})\)\)/);
+    expect(island).not.toBeNull();
+    (['running', 'attention', 'completed'] as const).forEach((status, index) => {
+      expect(`#${island![index + 1]}`).toBe(resolveThemeColors('dark', false)[tokens[status]]);
+    });
 
     const mascot = between('private struct AgentActivityMascot', 'private struct AgentActivityCounts');
-    expect(mascot).toContain('private var hasPending: Bool { state.status != "stale" && (state.attentionCount > 0 || state.status == "attention") }');
+    expect(mascot).toContain('let pending = state.status != "stale" && (state.attentionCount > 0 || state.status == "attention")');
+    expect(mascot).toContain('return pending ? AgentActivityTints.island.attention : nil');
+    expect(mascot).toContain('return showBadge || showsCompanion ? state.tint : nil');
     expect(mascot).toContain('.accessibilityLabel(accessibilityText ?? Text(state.detail))');
-    expect(counts).toContain('.fixedSize(horizontal: compact, vertical: compact)');
-    expect(counts).not.toMatch(/\.fixedSize\(\)\n  \}/);
-    expect(mascot).toContain('} else if hasPending {');
-    expect(mascot).toContain('Circle().fill(AgentActivityPalette.attention)');
-    expect(mascot).not.toContain('state.tint');
-    expect(activity).not.toContain('showsStatusDot');
 
-    const label = between('private func agentActivityCountLabel', 'private struct AgentActivityAttentionBreakdown');
-    expect(label).toContain('activity.pendingCount');
-    expect(label).toContain('activity.unreadCount');
-    expect(label).toContain('Text("activity.inProgress")');
+    const compact = between('private struct AgentActivityCompactCounts', 'private struct AgentActivityAttentionBreakdown');
+    expect(compact).toContain('number(state.noticeCount).foregroundStyle(state.attentionCount > 0 ? tints.attention : tints.completed)');
+    expect(compact).toContain('&& (state.noticeCount > 9 || state.runningCount > 9) {');
+    expect(compact).toContain('.font(.system(size: 12, weight: .semibold, design: .rounded))');
+    expect(compact).toContain('limitedWidth && value > 99 ? Text(verbatim: "99+")');
+    expect(compact).toContain('@Environment(\\.isDynamicIslandLimitedInWidth)');
+    expect(compact).toContain('.accessibilityLabel(agentActivityCountLabel(state))');
+    expect(compact).toContain('activity.pendingCount');
+    expect(compact).toContain('activity.unreadCount');
+
+    const leading = between('} compactLeading: {', '} compactTrailing: {');
+    expect(leading.match(/pendingDot: true/g)).toHaveLength(3);
+    expect(leading).toContain('.padding(.trailing, limited ? 3 : 0)');
     const minimal = between('} minimal: {', '.keylineTint(state.tint)');
-    expect(minimal).toContain('accessibilityText: state.count > 0');
+    expect(minimal).toContain('showBadge: true, pendingDot: true');
     expect(minimal).toContain('agentActivityCountLabel(state)');
     expect(minimal).not.toContain('.accessibilityLabel(');
+    expect(activity.match(/pendingDot: true/g)).toHaveLength(4);
   });
 });
