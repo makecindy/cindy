@@ -465,7 +465,7 @@ type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
   | {
     code: 'MOBILE_VIDEO_START_SLOW'; durationMs: number;
     action: `${'frame' | 'no_frame'}_${'held' | 'sent' | 'none'}`;
-    phase: PeerPlaybackStage | 'rewatched';
+    phase: PeerPlaybackStage;
   };
 
 const HEALTH_EVENTS: Record<MobileHealthSignal['code'], { category: 'runtime-error' | 'sync-error'; message: string }> = {

@@ -335,10 +335,10 @@ it('replaces a free-form action or phase with a fixed label', () => {
 it('keeps where a slow video start was waiting', () => {
   const sink = vi.fn().mockReturnValue(true);
   setStructuredDiagnosticSink(sink);
-  recordMobileHealth({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'frame_held', phase: 'receiving' }, 0);
+  recordMobileHealth({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'frame_held', phase: 'beyond' }, 0);
   expect(sanitized(sink.mock.calls[0]?.[0])).toMatchObject({
     code: 'MOBILE_VIDEO_START_SLOW',
-    meta: { appState: 'active', action: 'frame_held', phase: 'receiving', durationMs: 10000 },
+    meta: { appState: 'active', action: 'frame_held', phase: 'beyond', durationMs: 10000 },
   });
 });
 
