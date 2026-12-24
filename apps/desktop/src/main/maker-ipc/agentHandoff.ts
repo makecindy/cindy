@@ -2421,6 +2421,7 @@ export interface AgentHandoffPendingRegistry {
   consume(sessionId: string, assertCommit?: () => void): void;
   clear(sessionId: string): void;
   invalidate(sessionId: string): void;
+  reload(sessionId: string): void;
   sealClearBoundary(sessionId: string): void;
 }
 
@@ -2441,6 +2442,8 @@ export function createAgentHandoffPendingRegistry(
     clearEpoch.set(sessionId, (clearEpoch.get(sessionId) ?? 0) + 1);
   };
   const genOf = (sessionId: string): number => clearEpoch.get(sessionId) ?? 0;
+  const loadEpoch = new Map<string, number>();
+  const loadOf = (sessionId: string): number => loadEpoch.get(sessionId) ?? 0;
   return {
     set(sessionId, handoff, expectedGeneration, replay, opts) {
       if (expectedGeneration !== undefined && genOf(sessionId) !== expectedGeneration) return;
@@ -2461,33 +2464,41 @@ export function createAgentHandoffPendingRegistry(
         const text = retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
         return text?.toWellFormed() ?? null;
       };
-      let entry = pending.get(sessionId);
-      const gen = genOf(sessionId);
-      if (!entry) {
-        let stored;
-        try {
-          stored = await queryPending(sessionId);
-        } catch {
-          return null;
+      for (;;) {
+        let entry = pending.get(sessionId);
+        const gen = genOf(sessionId);
+        const load = loadOf(sessionId);
+        if (!entry) {
+          let stored;
+          try {
+            stored = await queryPending(sessionId);
+          } catch {
+            return null;
+          }
+          if (genOf(sessionId) !== gen) return null;
+          if (loadOf(sessionId) !== load) continue;
+          if (pending.has(sessionId)) return null;
+          entry = typeof stored === 'string' || stored === null ? { text: stored, decorated: true } : stored;
+          pending.set(sessionId, entry);
         }
-        if (genOf(sessionId) !== gen || pending.has(sessionId)) return null;
-        entry = typeof stored === 'string' || stored === null ? { text: stored, decorated: true } : stored;
-        pending.set(sessionId, entry);
-      }
-      if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
-      try {
-        const decorate = await prepareDecoration(sessionId);
-        if (genOf(sessionId) !== gen || pending.get(sessionId) !== entry) return null;
-        const composed: Entry = {
-          ...entry,
-          text: decorate ? decorate(entry.text) : entry.text,
-          replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
-          decorated: true,
-        };
-        pending.set(sessionId, composed);
-        return forInput(composed);
-      } catch {
-        return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
+        if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
+        try {
+          const decorate = await prepareDecoration(sessionId);
+          if (genOf(sessionId) !== gen) return null;
+          if (loadOf(sessionId) !== load) continue;
+          if (pending.get(sessionId) !== entry) return null;
+          const composed: Entry = {
+            ...entry,
+            text: decorate ? decorate(entry.text) : entry.text,
+            replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
+            decorated: true,
+          };
+          pending.set(sessionId, composed);
+          return forInput(composed);
+        } catch {
+          if (genOf(sessionId) === gen && loadOf(sessionId) !== load) continue;
+          return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
+        }
       }
     },
     consume(sessionId, assertCommit) {
@@ -2502,6 +2513,10 @@ export function createAgentHandoffPendingRegistry(
     },
     invalidate(sessionId) {
       pending.set(sessionId, { text: null });
+    },
+    reload(sessionId) {
+      pending.delete(sessionId);
+      loadEpoch.set(sessionId, loadOf(sessionId) + 1);
     },
     sealClearBoundary(sessionId) {
       pending.set(sessionId, { text: null });

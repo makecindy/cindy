@@ -56,7 +56,7 @@ export type ChatExecutionTextProgress = NonNullable<Running['textProgress']> & {
 type GroupProjection = ReturnType<typeof createChatGroupProjection>;
 type ExecutionAgentPorts = Pick<BotGroupChatServiceDeps, 'ensureLane' | 'dispatch' | 'abortLane' | 'closeLanes'
   | 'syncLanePermission' | 'readLaneContext' | 'refineTopicTitle' | 'isGroupInputLive' | 'hasPendingInteraction'
-  | 'ensureGroupAssistantSession' | 'readGroupTaskStatus' | 'projectOfWorkDir' | 'workDir' | 'log'>;
+  | 'ensureGroupAssistantSession' | 'onGroupAssistantReplyDelivered' | 'readGroupTaskStatus' | 'projectOfWorkDir' | 'workDir' | 'log'>;
 
 export interface ChatExecutionCorePorts {
   current: () => boolean;
