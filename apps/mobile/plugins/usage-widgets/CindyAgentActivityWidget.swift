@@ -102,7 +102,6 @@ private struct AgentActivityMascot: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
   var showBadge = false
-  var showsStatusDot = false
   var accessibilityText: Text?
 
   var body: some View {
@@ -114,8 +113,8 @@ private struct AgentActivityMascot: View {
             .font(.system(size: max(10, size * 0.4)))
             .foregroundStyle(.primary)
             .background(.background, in: Circle())
-        } else if showsStatusDot || hasPending {
-          Circle().fill(showsStatusDot ? state.tint : AgentActivityPalette.attention)
+        } else if hasPending {
+          Circle().fill(AgentActivityPalette.attention)
             .frame(width: max(5, size * 0.3), height: max(5, size * 0.3))
             .overlay(Circle().stroke(.black, lineWidth: max(1, size * 0.06)))
         }
@@ -156,7 +155,8 @@ private struct AgentActivityCounts: View {
       if limitedWidth && state.noticeCount > 0 && state.runningCount > 0
           && (state.noticeCount > 9 || state.runningCount > 9) {
         VStack(spacing: 0) {
-          number(state.noticeCount, capped: true).foregroundStyle(tints.completed)
+          number(state.noticeCount, capped: true)
+            .foregroundStyle(state.attentionCount > 0 ? tints.attention : tints.completed)
           number(state.runningCount, capped: true).foregroundStyle(tints.running)
         }
         .font(.system(size: 12, weight: .semibold, design: .rounded))
@@ -173,22 +173,22 @@ private struct AgentActivityCounts: View {
   }
 
   private func counts(capped: Bool) -> some View {
-    let running = state.runningCount
-    return HStack(alignment: .top, spacing: size * 0.25) {
+    HStack(alignment: .top, spacing: size * 0.25) {
       if state.noticeCount > 0 {
         VStack(spacing: 2) {
-          number(state.noticeCount, capped: capped).foregroundStyle(tints.completed)
+          number(state.noticeCount, capped: capped)
+            .foregroundStyle(state.attentionCount > 0 ? tints.attention : tints.completed)
           if showLabels {
             Text("activity.toReview").font(.caption2).foregroundStyle(AgentActivityPalette.islandSecondary)
           }
         }
       }
-      if state.noticeCount > 0 && running > 0 {
+      if state.noticeCount > 0 && state.runningCount > 0 {
         Text("·").foregroundStyle(.secondary)
       }
-      if running > 0 {
+      if state.runningCount > 0 {
         VStack(spacing: 2) {
-          number(running, capped: capped).foregroundStyle(tints.running)
+          number(state.runningCount, capped: capped).foregroundStyle(tints.running)
           if showLabels {
             Text("activity.inProgress").font(.caption2).foregroundStyle(AgentActivityPalette.islandSecondary)
           }
@@ -392,7 +392,7 @@ private enum AgentActivityPresentation {
           #endif
         }
       } minimal: {
-        AgentActivityMascot(state: state, size: 27, showBadge: true, showsStatusDot: true,
+        AgentActivityMascot(state: state, size: 27, showBadge: true,
                             accessibilityText: state.count > 0 ? Text(state.detail) + Text(verbatim: ", ") + agentActivityCountLabel(state) : nil)
       }
       .keylineTint(state.tint)

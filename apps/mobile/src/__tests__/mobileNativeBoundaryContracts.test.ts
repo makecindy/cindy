@@ -736,10 +736,9 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.banner');
   });
 
-  it('shows two counts with a separate pending dot and keeps narrow islands readable', () => {
+  it('keeps the mainline notice tint, adds a pending dot and keeps narrow islands readable', () => {
     const counts = between('private struct AgentActivityCounts', 'private func agentActivityCountLabel');
-    expect(counts).toContain('number(state.noticeCount, capped: capped).foregroundStyle(tints.completed)');
-    expect(counts).not.toContain('tints.attention');
+    expect(counts.match(/\.foregroundStyle\(state\.attentionCount > 0 \? tints\.attention : tints\.completed\)/g)).toHaveLength(2);
     expect(counts).toContain('if limitedWidth && state.noticeCount > 0 && state.runningCount > 0');
     expect(counts).toContain('&& (state.noticeCount > 9 || state.runningCount > 9) {');
     expect(counts).toContain('.font(.system(size: 12, weight: .semibold, design: .rounded))');
@@ -753,11 +752,10 @@ describe('iOS Live Activity lock screen banner colors', () => {
     expect(mascot).toContain('.accessibilityLabel(accessibilityText ?? Text(state.detail))');
     expect(counts).toContain('.fixedSize(horizontal: compact, vertical: compact)');
     expect(counts).not.toMatch(/\.fixedSize\(\)\n  \}/);
-    expect(mascot).toContain('} else if showsStatusDot || hasPending {');
-    expect(mascot).toContain('Circle().fill(showsStatusDot ? state.tint : AgentActivityPalette.attention)');
-    expect(mascot).not.toContain('showsCompanion || ');
-    expect(activity.match(/showsStatusDot: true/g)).toHaveLength(1);
-    expect(between('} minimal: {', '.keylineTint(state.tint)')).toContain('showBadge: true, showsStatusDot: true');
+    expect(mascot).toContain('} else if hasPending {');
+    expect(mascot).toContain('Circle().fill(AgentActivityPalette.attention)');
+    expect(mascot).not.toContain('state.tint');
+    expect(activity).not.toContain('showsStatusDot');
 
     const label = between('private func agentActivityCountLabel', 'private struct AgentActivityAttentionBreakdown');
     expect(label).toContain('activity.pendingCount');
