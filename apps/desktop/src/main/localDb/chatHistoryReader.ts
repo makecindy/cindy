@@ -13,6 +13,7 @@ import { parseOrcaRemoteLead, type OrcaRemoteLead } from '../../shared/orcaRemot
 import { parseSessionCreatedBy, type SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { remoteVisibleSessionSql } from './ipc/botRemoteVisibility.js';
 import {
+  historyWorkingDirGroupKey,
   historyWorkingDirKey,
   managedDialogueRootLikePatterns,
   normalizeHistoryWorkingDir,
@@ -95,10 +96,18 @@ export async function listWorkdirsForHistory(
     .orderBy(orderFn(lastTs), orderFn(sessions.workingDir));
 
   const compareDir = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const displayOf = (raw: string | null): string =>
+    normalizeHistoryWorkingDir(raw) ?? (raw as string);
+  const foldedBuckets = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const folded = historyWorkingDirKey(row.workingDir) ?? displayOf(row.workingDir);
+    const bucket = foldedBuckets.get(folded);
+    if (bucket) bucket.push(row);
+    else foldedBuckets.set(folded, [row]);
+  }
   const merged = new Map<string, WorkdirAggregate>();
-  for (const r of rows) {
-    const display = normalizeHistoryWorkingDir(r.workingDir) ?? (r.workingDir as string);
-    const key = historyWorkingDirKey(r.workingDir) ?? display;
+  const mergeRow = (key: string, r: (typeof rows)[number]): void => {
+    const display = displayOf(r.workingDir);
     const agentKinds = (r.agentKinds ?? '').split(',').filter((s) => s.length > 0);
     const rowFirst = Number(r.firstSessionAt);
     const rowLast = Number(r.lastSessionAt);
@@ -111,7 +120,7 @@ export async function listWorkdirsForHistory(
         lastSessionAt: rowLast,
         agentKinds,
       });
-      continue;
+      return;
     }
     if (
       rowLast > existing.lastSessionAt ||
@@ -123,6 +132,16 @@ export async function listWorkdirsForHistory(
     existing.firstSessionAt = Math.min(existing.firstSessionAt, rowFirst);
     existing.lastSessionAt = Math.max(existing.lastSessionAt, rowLast);
     existing.agentKinds = [...new Set([...existing.agentKinds, ...agentKinds])];
+  };
+  for (const [folded, bucket] of foldedBuckets) {
+    const distinctSpellings = new Set(bucket.map((row) => displayOf(row.workingDir)));
+    if (distinctSpellings.size <= 1) {
+      for (const row of bucket) mergeRow(folded, row);
+      continue;
+    }
+    for (const row of bucket) {
+      mergeRow((await historyWorkingDirGroupKey(row.workingDir)) ?? folded, row);
+    }
   }
   const ordered = [...merged.values()].sort((a, b) => {
     const byTime = params.order === 'asc'

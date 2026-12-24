@@ -16,6 +16,7 @@ vi.mock('../../appSessionState.js', () => ({
 import {
   normalizeHistoryWorkingDir,
   resolveStoredWorkingDirCandidates,
+  windowsWorkingDirIo,
 } from '../workingDirHistoryFilter';
 import { getMessagesForHistory, listSessionsForHistory, listWorkdirsForHistory } from '../chatHistoryReader';
 import { searchChatHistoryHybrid } from '../chatHistorySearch';
@@ -365,6 +366,71 @@ describe('Windows drive-letter case-insensitive history matching', () => {
       });
       expect(search.hits.map(hit => hit.sessionId)).toEqual([id]);
     }
+  });
+
+  it('keeps existing case-sensitive sibling directories separate across history queries', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const existing = new Map<string, string>([
+      ['D:/Projects/Foo', 'D:\\Projects\\Foo'],
+      ['D:/Projects/foo', 'D:\\Projects\\foo'],
+    ]);
+    vi.spyOn(windowsWorkingDirIo, 'realpath').mockImplementation(async (candidate) => {
+      const hit = existing.get(candidate);
+      if (hit) return hit;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    const db = useDb();
+    db.exec('CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content)');
+    const projects = [
+      { id: 'upper', workdir: 'D:/Projects/Foo' },
+      { id: 'lower', workdir: 'D:/Projects/foo' },
+    ];
+    for (const [index, { id, workdir }] of projects.entries()) {
+      insertSession(db, id, workdir, 1_000 + index);
+      db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, id, id, 'user', JSON.stringify('needle'), 1_000 + index);
+      db.prepare('INSERT INTO messages_fts VALUES (?, ?)').run(id, 'needle');
+    }
+
+    const page = { cursor: null, limit: 10, order: 'desc' } as const;
+    const workdirs = await listWorkdirsForHistory(page);
+    expect(workdirs.items.map(item => [item.workingDir, item.sessionCount])).toEqual([
+      ['D:/Projects/foo', 1],
+      ['D:/Projects/Foo', 1],
+    ]);
+    expect(await resolveStoredWorkingDirCandidates('D:/Projects/Foo')).toEqual(['D:/Projects/Foo']);
+    expect(await resolveStoredWorkingDirCandidates('D:/Projects/foo')).toEqual(['D:/Projects/foo']);
+    for (const { id, workdir } of projects) {
+      const filter = { workdir, sessionIds: null, fromMs: null, toMs: null, agentKind: null };
+      const sessions = await listSessionsForHistory({ ...filter, ...page, includeDeleted: false });
+      expect(sessions.items.map(item => item.id)).toEqual([id]);
+      const messages = await getMessagesForHistory({ ...filter, ...page, roles: null, includeRewound: false });
+      expect(messages.items.map(item => item.sessionId)).toEqual([id]);
+      const search = await searchChatHistoryHybrid({
+        ...filter, query: 'needle', roles: null, contextRadius: 0, skipVector: true, limit: 10, offset: 0,
+      });
+      expect(search.hits.map(hit => hit.sessionId)).toEqual([id]);
+    }
+  });
+
+  it('still merges case aliases of an existing case-insensitive directory', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.spyOn(windowsWorkingDirIo, 'realpath').mockImplementation(async (candidate) => {
+      if (candidate.toLowerCase() === 'd:/projects/project') return 'D:\\Projects\\Project';
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    const db = useDb();
+    insertSession(db, 'a', 'D:/Projects/Project', 1_000);
+    insertSession(db, 'b', 'd:/projects/project', 2_000);
+
+    const workdirs = await listWorkdirsForHistory({ limit: 10, cursor: null, order: 'desc' });
+    expect(workdirs.items).toMatchObject([{ workingDir: 'd:/projects/project', sessionCount: 2 }]);
+    expect((await resolveStoredWorkingDirCandidates('D:/Projects/Project')).sort()).toEqual([
+      'D:/Projects/Project', 'd:/projects/project',
+    ]);
+    expect((await resolveStoredWorkingDirCandidates('D:\\Projects\\Project')).sort()).toEqual([
+      'D:/Projects/Project', 'd:/projects/project',
+    ]);
   });
 
   it('matches drive-letter case, intermediate folder case, and mixed slashes on win32', async () => {
