@@ -6600,7 +6600,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           onCloudTranscriptObserved: (text) => {
             recordObservedSpokenText(text, { appLanguage: i18n.language, deviceLanguageTag });
           },
-          connectionProvider: (providerId: string) => voiceContext.createAsrConnection(providerId),
+          connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
           refinerTargetProvider: (providerId: string, options?: { refreshAccessToken?: boolean }) =>
             voiceContext.createRefinerTarget(providerId, options),
           refineRequestBudget: () => voiceContext.refineRequestBudget(),
@@ -6883,7 +6883,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         signal: retryAbort.signal,
         credential,
         requestedAt: Date.now(),
-        connectionProvider: (providerId: string) => voiceContext.createAsrConnection(providerId),
+        connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
         refinerTargetProvider: (providerId: string, options?: { refreshAccessToken?: boolean }) =>
           voiceContext.createRefinerTarget(providerId, options),
         refineRequestBudget: () => voiceContext.refineRequestBudget(),

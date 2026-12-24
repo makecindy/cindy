@@ -681,7 +681,7 @@ describe('mobile session composer desktop-first surface', () => {
       refreshAccessToken: () => auth.refreshAccessToken(),
       apiFetch: auth.apiFetch,
     });`);
-    expect(source).toContain('connectionProvider: (providerId: string) => voiceContext.createAsrConnection(providerId),');
+    expect(source).toContain('connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),');
     expect(source).toContain('voiceContext.createRefinerTarget(providerId, options),');
     expect(source).toContain('voiceContext.warmRefiner(input),');
     expect(source).toContain('void openLink(deviceId).catch(() => undefined);');
