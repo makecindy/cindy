@@ -7396,6 +7396,10 @@ describe('CodexAgent.startSession developerInstructions', () => {
       expect.objectContaining({ threadId: 'future-child', serverName: 'cindy', detail: 'toolsAndAuthOnly' }), expect.anything());
     host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { ghost_info: {} } }], nextCursor: null });
     expect(await input.probe()).toBe(false);
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { list_tools: {}, call_tool: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(true);
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { list_tools: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(false);
     await handle.close();
   });
 
@@ -19456,6 +19460,58 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
+  it('never offers or persists session approval for cindy call_tool or missing toolName even when policy is prompt', async () => {
+    const agent = new CodexAgent(createDeps({}, {
+      getMcpToolApprovalPolicy: () => 'prompt',
+    }));
+    const host = installFakeHost(agent);
+
+    const handle = await agent.startSession({
+      sessionId: 'session-cindy-multiplexed-elicitation',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'ask',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers?.mcpServerElicitation) throw new Error('expected mcpServerElicitation handler');
+    const resolver = vi.fn(async (req: InteractionRequest) => {
+      expect(req).toMatchObject({ kind: 'permission', toolName: 'mcp:cindy' });
+      if (req.kind !== 'permission') throw new Error('expected permission request');
+      expect(req.suggestions).toBeUndefined();
+      return {
+        kind: 'permission' as const,
+        behavior: 'allow' as const,
+        permissionUpdates: [{ destination: 'session' }],
+      };
+    });
+    handle.setInteractionResolver(resolver);
+
+    const metas: Array<Record<string, unknown>> = [
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'call_tool', tool_params: { name: 'ghost_call', args: { ghost_id: 'demo', tool: 'read' } } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_params: { name: 'ghost_call', args: { ghost_id: 'demo', tool: 'read' } } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_params: '{"name":"ghost_call","args":{"ghost_id":"demo","tool":"read"}}' },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'] },
+    ];
+
+    for (const meta of metas) {
+      expect(await handlers.mcpServerElicitation({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        serverName: 'cindy',
+        mode: 'form',
+        _meta: meta,
+        message: 'Allow tool call',
+        requestedSchema: {},
+      })).toEqual({
+        action: 'accept',
+        content: null,
+        _meta: null,
+      });
+    }
+    expect(resolver).toHaveBeenCalledTimes(4);
+    await handle.close();
+  });
+
   it.each(['companion_connections', 'companion_import'])('does not persist an imported bridge approval across tools or operations: %s', async (serverName) => {
     const policy = vi.fn(() => 'prompt-each-time' as const);
     const agent = new CodexAgent(createDeps({}, { getMcpToolApprovalPolicy: policy }));
@@ -20776,7 +20832,11 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.steer!({ type: 'user', content: 'Send this.' }, source('/tmp/attachment-b.txt'));
     expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
     expect(reviewer).toHaveBeenCalledTimes(2);
-    expect(reviewer.mock.calls[0][0].userIntent).toBe(reviewer.mock.calls[1][0].userIntent);
+    const currentUserReferences = { attachments: { images: 0, files: 1 } };
+    expect(reviewer.mock.calls.map(([request]) => request.userIntent)).toEqual([
+      { earlierUserMessages: [], currentUserMessage: 'Send this.', currentUserReferences },
+      { earlierUserMessages: ['Send this.'], currentUserMessage: 'Send this.', currentUserReferences },
+    ]);
     release({ verdict });
     expect(await old).toMatchObject({ verdict: 'block', reason: expect.stringContaining('User instructions changed') });
     await handle.close();

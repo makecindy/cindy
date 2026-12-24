@@ -25,6 +25,7 @@ import {
 import { projectPiPackageCommandDiagnostic, projectPiManagedCommandFailure } from "../base-agent.js";
 import { shellInputRedirectionParserSource } from "../shared/shell-input-redirections.js";
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
+import { isInputItemLimitRejection } from "@cindy/maker-shared/context-overflow-error";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
@@ -6009,6 +6010,7 @@ export default async function cindyBridge(piApi: any) {
   // RPC 没有 navigate_tree command；ExtensionCommandContext 才暴露 navigateTree。
   // 参数用 percent-encoded JSON，避免 prompt 命令的空格/斜杠解析污染 payload。
   const retryBranch = ${piRetryActiveBranch.toString()};
+  const inputItemLimit = ${isInputItemLimitRejection.toString()};
   pi.registerCommand('cindy-retry-history', {
     description: 'Cindy internal retry branch inspection',
     handler: async (args: string, ctx: any) => {
@@ -6019,7 +6021,7 @@ export default async function cindyBridge(piApi: any) {
       let result;
       try {
         const branch = entryId === undefined ? null
-          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)});
+          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit);
         const entries = manager.getBranch();
         const lastAssistantIndex = entries.findLastIndex((entry: any) =>
           entry.type === 'message' && entry.message?.role === 'assistant');

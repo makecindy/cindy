@@ -171,6 +171,14 @@
       "throttled": "잔액을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
       "unknown": "제공자 잔액을 불러올 수 없습니다. 나중에 다시 시도하세요."
     },
+    "vercel": {
+      "balance": "팀 API 잔액 {{amount}}",
+      "passRemaining": "Token Pass 남은 금액 {{amount}}",
+      "passUnreadable": "지금은 Token Pass 잔액을 읽을 수 없습니다",
+      "passResetsAt": "Token Pass 초기화 시각 {{at}}",
+      "windowUsed": "5시간 구간 사용 {{used}} / {{limit}}",
+      "windowResetsAt": "5시간 구간 초기화 시각 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "남은 credits {{remaining}} / {{total}}"
     },
@@ -3006,7 +3014,7 @@
       "macRestartNote": "macOS에서는 변경 사항을 적용하려면 앱을 다시 시작해야 합니다.",
       "awayGuard": {
         "label": "잠금 대신 프라이버시 화면 사용",
-        "hint": "시스템이 더 이상 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비우면 프라이버시 화면이 가리고 AI는 계속 작업합니다. 키를 누르거나 클릭하면 잠깁니다.",
+        "hint": "사용하지 않아도 컴퓨터가 절전 모드로 전환되지 않게 합니다. 이 컴퓨터의 작업이 실행 중이거나 곧 시작될 때는 화면을 켜진 상태로 유지합니다. 작업이 없으면 화면이 꺼지거나 잠길 수 있습니다. 자리를 비우면 프라이버시 화면이 가리고, 화면이 잠기지 않은 동안 AI는 계속 작업할 수 있습니다. 키를 누르거나 클릭하면 잠깁니다.",
         "permission": "누군가 이 Mac을 건드릴 때 즉시 잠그려면 '시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용'에서 Cindy를 허용하세요. 허용하기 전에는 평소처럼 화면이 꺼지고 잠깁니다.",
         "preview": "지금 사용해 보기",
         "previewStarting": "프라이버시 화면을 여는 중입니다. 화면이 가려지면 아무 키나 눌러 잠금을 테스트하세요.",
@@ -3020,7 +3028,7 @@
           "hint": "키보드와 마우스를 이 시간만큼 건드리지 않으면 프라이버시 화면을 표시합니다. 기본값은 시스템의 화면 끄기 시간입니다.",
           "system": "화면 끄기 시간"
         },
-        "hintWindows": "시스템이 더 이상 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비우면 프라이버시 화면이 가리고 AI는 계속 작업합니다. 키를 누르거나 클릭하면 잠깁니다.",
+        "hintWindows": "사용하지 않아도 컴퓨터가 절전 모드로 전환되지 않게 합니다. 이 컴퓨터의 작업이 실행 중이거나 곧 시작될 때는 화면을 켜진 상태로 유지합니다. 작업이 없으면 화면이 꺼지거나 잠길 수 있습니다. 자리를 비우면 프라이버시 화면이 가리고, 화면이 잠기지 않은 동안 AI는 계속 작업할 수 있습니다. 키를 누르거나 클릭하면 잠깁니다.",
         "hintLinux": "시스템이 더 이상 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비우면 프라이버시 화면이 가리고 AI는 계속 작업합니다. 키를 누르거나 클릭하면 잠깁니다.",
         "permissionMissing": "프라이버시 화면이 꺼져 있습니다. 키를 누르거나 클릭하면 Mac을 잠글 수 있도록 Cindy에 권한을 부여해야 합니다.",
         "checkFailed": "이 컴퓨터에서 프라이버시 화면 권한을 확인할 수 없습니다.",
@@ -4393,6 +4401,8 @@
         "modelFilterAll": "모든 모델",
         "modelFilterTotal": "{{shown}} / {{total}}개",
         "nextTurnTarget": "다음 턴 → {{target}}",
+        "nextTurnDisabledSource": "소스가 비활성화됨 · 다음 턴에 자동 전환",
+        "nextTurnDisabledModel": "모델이 비활성화됨 · 다음 턴에 소스 자동 전환",
         "count": {
           "running_other": "{{count}}개 실행 중",
           "awaiting_other": "{{count}}개 응답 대기",
@@ -5036,6 +5046,8 @@
           "close": "닫기",
           "saved": "API 가격 추정치를 저장했습니다",
           "invalid": "0 이상의 올바른 입력 및 출력 가격을 입력하세요",
+          "invalidFields": "{{fields}}: 0 이상의 올바른 가격을 입력하세요",
+          "invalidSeparator": "{{fields}}: 가격은 소수점(.)으로 입력하세요(예: 0.8)",
           "loadFailed": "가격 추정치를 불러오지 못했습니다. 다시 시도하세요.",
           "saveFailed": "가격 추정치를 저장하지 못했습니다. 다시 시도하세요.",
           "timeOfUse": "시간대별 요금 (피크/비피크)",
@@ -5084,6 +5096,7 @@
           "pricing": "가격",
           "pricingLabel": "가격",
           "noPricing": "이 경로의 가격 데이터가 없습니다",
+          "mediaPrice": "100만 토큰당 {{price}}, 실제 사용량에 따라 청구",
           "perMtok": "/ 100만 tokens",
           "discount": "할인",
           "reasoningToggle": "자동 · 생각 켜기/끄기",
@@ -5638,7 +5651,8 @@
         "fetchFailed": "모델 목록을 가져올 수 없습니다. 참조 모델을 선택하여 추가할 수 있습니다.",
         "saveFailed": "모델을 추가하지 못했습니다. 이 페이지를 다시 열고 시도해 주세요.",
         "manualSource": "직접 추가",
-        "manualHint": "제공자가 제공한 음성 모델 ID를 입력하세요."
+        "manualHint": "제공자가 제공한 음성 모델 ID를 입력하세요.",
+        "openAiSpeechRetirementNotice": "OpenAI는 2027-01-06에 이 모델을 종료할 예정입니다. 권장 대체 모델인 gpt-realtime-2.1-mini는 Realtime API가 필요하며 /v1/audio/speech에서는 사용할 수 없습니다."
       },
       "detection": {
         "keyRequired": "API 키를 입력해 계속하세요.",
@@ -6714,6 +6728,15 @@
       "options": {
         "sidebar": "내장 브라우저",
         "external": "시스템 기본 브라우저"
+      },
+      "preview": {
+        "label": "미디어 및 파일",
+        "description": "이미지, 동영상, 오디오, 문서, 스프레드시트, PDF, 다이어그램, 3D 모델의 기본 열기 방식.",
+        "ariaLabel": "미디어 및 파일 기본 열기 방식 선택",
+        "options": {
+          "modal": "팝업 미리보기",
+          "sidebar": "사이드바"
+        }
       }
     },
     "streamFade": {
@@ -11417,7 +11440,19 @@
         "stars_other": "별 {{count}}개",
         "textOptional": "리뷰 내용 (선택 사항)",
         "howWasIt": "사용해 보니 어떠셨나요?",
-        "experiencePrompt": "어떤 일에 사용하셨나요? 편리하거나 불편했던 점을 알려 주세요. (선택 사항)",
+        "addExperience": "사용 소감을 한마디 남겨 보세요…",
+        "experiencePrompt": "설정할 땐 좀 헤맸는데 익숙해지니 편해요",
+        "sharePrompt": "전엔 창을 몇 번씩 옮겨 다녀야 했어요",
+        "uninstallPrompt": "한꺼번에 하고 싶은데 하나씩만 되더라고요",
+        "quick": "별점 남기기",
+        "writeOne": "한 줄 쓰기",
+        "pickStars": "별점을 먼저 골라 주세요",
+        "publicNote": "내용은 검토 후 공개돼요",
+        "uninstallNote": "삭제할 때 함께 제출돼요. 공개 플러그인의 글은 검토를 거쳐요.",
+        "submitFailed": "평가를 제출하지 못했어요.",
+        "sent": "제출 완료",
+        "tabWithCount": "리뷰 ({{count}})",
+        "textOnly": "글이 있는 리뷰만 보기 ({{count}})",
         "submit": "리뷰 제출",
         "update": "리뷰 수정",
         "cancel": "취소",
@@ -12670,6 +12705,8 @@
     "monthlyLimitLabel": "주기 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "작업 {{cost}}",
+    "sessionEstimateLabel": "작업 예상 비용 {{cost}}",
+    "sessionValueEstimateLabel": "작업 추정치 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12757,6 +12794,7 @@
     "extraUsageEnabled": "추가 사용량 활성화됨",
     "costLine": "이번 메시지 비용: {{cost}}",
     "valueLine": "이번 메시지 토큰 가치: {{cost}}",
+    "estimateLine": "이 메시지의 예상 비용: {{cost}}",
     "noBilledCost": "이번 메시지의 비용을 현재 확인할 수 없어 사용량만 표시합니다",
     "latestMessageTitle": "최근 메시지",
     "turnCostUnavailable": "이 메시지의 비용을 현재 추정할 수 없습니다",
@@ -13734,6 +13772,7 @@
     "backgroundTasks": {
       "running": "실행 중",
       "completed": "완료",
+      "unconfirmed": "상태 미확인",
       "empty": "이 작업에는 아직 백그라운드 태스크가 없습니다",
       "stop": "중지",
       "stopping": "중지 중…",
@@ -14232,6 +14271,10 @@
       "avatarFailed": "아바타를 변경할 수 없습니다. 5MB 미만의 PNG, JPEG 또는 WebP 이미지를 선택하세요.",
       "summary": "자기소개",
       "summaryPlaceholder": "예: 웹소설 쓰기를 사랑하는 소설가. 유머가 있고 등장인물의 속마음을 상상하는 것을 좋아해요.",
+      "keepAnimation": "애니메이션 유지",
+      "avatarOriginal": "자르지 않고 애니메이션 전체를 저장하며 EXIF 및 XMP 메타데이터는 삭제합니다.",
+      "avatarStaticCrop": "자르면 한 프레임만 남아 프로필 사진이 움직이지 않습니다.",
+      "avatarAnimationTooLarge": "애니메이션이 5 MB를 초과합니다. 정지 이미지로만 자를 수 있습니다.",
       "avatarSelectionFailed": "이미지를 읽지 못했어요. 5 MB 이하의 PNG, JPEG, WebP 이미지를 선택해 주세요.",
       "personality": "성격과 대화 방식",
       "sourceLength": "{{length}} / {{limit}} UTF-16 코드 단위(앞뒤 공백 제외).",
@@ -14422,7 +14465,15 @@
       "title": "동반자",
       "rosterNote": "기본 제공되는 구성원은 버전마다 늘어납니다.",
       "showReplyTarget": "답장 대상 메시지 표시",
-      "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다."
+      "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다.",
+      "pendingTaskOpenTarget": {
+        "label": "처리 대기 작업 기본 열기 방식",
+        "hint": "사이드바에서 동반자 아래의 처리 대기 작업을 클릭할 때 오른쪽 분할 패널에서 열지 메인 화면에서 바로 열지 선택합니다.",
+        "options": {
+          "split": "오른쪽 분할",
+          "main": "메인 화면"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}}이(가) 연 작업",
@@ -15985,7 +16036,7 @@
         "reactions": "이모지 반응",
         "reactionsHint": "메시지를 받으면 자동으로 이모지로 반응합니다.",
         "progressCard": "진행 상황 카드",
-        "progressCardHint": "끄면 진행 상황을 표시하지 않고 작업 완료 시 결과를 새 메시지로 보냅니다.",
+        "progressCardHint": "끄면 진행 상황을 표시하지 않습니다. 답장은 보통 작업이 끝난 뒤 새 메시지로 전송됩니다. 질문하거나 확인을 요청하기 전에 답장 텍스트의 일부가 먼저 전송될 수 있습니다.",
         "saveFailed": "저장하지 못했습니다. 다시 시도해 주세요."
       },
       "externalNote": "연결 후 Telegram과 Feishu/Lark의 개인 메시지는 소유자에게서만 받습니다. 그룹 참여는 각 플랫폼의 설정을 따르며, 도구는 {{name}}의 권한으로 실행됩니다. 별도 작업에서도 자료와 메모리는 공유됩니다.",
@@ -16424,6 +16475,7 @@
       "canContinue": "계속할 수 있음",
       "prevTask": "이전 작업",
       "nextTask": "다음 작업",
+      "openInSplit": "오른쪽 분할에서 열기",
       "summaryNeedsYou_other": "확인 필요 {{count}}건",
       "summaryInProgress_other": "진행 중 {{count}}건",
       "summaryTotal_other": "최근 작업 {{count}}건",
@@ -16915,7 +16967,7 @@
           "autoReviewQuotaExhausted": "자동 승인 모델의 사용 한도를 모두 소진했습니다. Agent를 실행하는 컴퓨터에서 사용량이나 청구를 확인하거나 설정에서 보조 모델을 직접 지정하세요. 승인이 필요한 작업은 계속 직접 확인해야 합니다.",
           "autoReviewNoAvailableModel": "사용 가능한 자동 검토 모델이 없습니다. Agent가 실행되는 컴퓨터에서 모델 제공자를 열어 검토용 제공자를 활성화하고 연결하거나, 설정에서 보조 모델을 직접 구성하세요. 검토가 필요한 작업은 계속 직접 확인해야 합니다.",
           "autoReviewUnavailable": "자동 리뷰가 판단을 내리지 못했습니다. 검토가 필요한 작업은 직접 확인하도록 바뀌었습니다. 중단을 줄이려면 이 작업을 전체 접근으로 전환하세요. 위험도는 더 높습니다.",
-          "autoReviewUnavailableWechat": "자동 리뷰가 판단을 내리지 못했습니다. 검토가 필요한 작업은 직접 확인하도록 바뀌었습니다. 개인 WeChat에서는 전체 접근을 사용할 수 없습니다. 이번 작업을 직접 확인하세요.",
+          "autoReviewUnavailableWechat": "현재 자동 리뷰를 사용할 수 없습니다. 검토가 필요한 작업은 직접 확인하도록 바뀝니다. 개인 WeChat 작업은 전체 접근을 지원하지 않을 수 있습니다. 대기 중인 요청이 있으면 해당 작업을 허용할지 직접 확인하세요.",
           "autoReviewConfirmUndelivered": "자동 리뷰가 끝나지 않았고, 확인 요청도 전달되지 않았거나 응답이 없었습니다. 이번 거부는 직접 선택하신 것이 아닙니다.",
           "rateLimitRetrying": "요청이 속도 제한에 걸렸습니다. 자동으로 다시 시도하는 중입니다({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "모델 서비스가 혼잡합니다. 자동으로 다시 시도하는 중입니다({{attempt}}/{{maxAttempts}})…",
@@ -18308,6 +18360,7 @@
       "waitingForDevice": "미전송 · 다른 컴퓨터가 다시 연결되면 보냅니다",
       "stopping": "중지 처리 중",
       "queued": "대기 중",
+      "workdirMissing": "작업 폴더를 찾을 수 없어 전송하지 못했습니다",
       "editingInComposer": "아래 입력창에서 편집 중…",
       "moveUp": "한 칸 앞으로",
       "moveDown": "한 칸 뒤로",
@@ -19287,6 +19340,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "도구 호출 {{count}}회",
       "toolUses_other": "도구 호출 {{count}}회",
+      "requestedCount": "요청: {{count}}개",
       "lastTool": "최근 도구: {{tool}}",
       "outputFile": "출력: {{path}}",
       "runningFor": "{{duration}} 실행 중",
@@ -19682,11 +19736,26 @@
       "sentToChat": "입력창에 추가했습니다",
       "sendToChatFailed": "대화로 보내지 못했습니다",
       "annotate": "주석",
-      "annotateUndo": "마지막 획 실행 취소",
+      "annotateUndo": "실행 취소",
       "annotateDiscard": "주석 취소",
       "annotateSave": "주석 저장",
       "annotateSaveFailed": "주석 저장에 실패했습니다",
       "annotateRedo": "다시 실행",
+      "annotateTools": "주석 도구",
+      "annotateSelect": "선택",
+      "annotatePolygon": "다각형",
+      "annotateFill": "반투명 채우기",
+      "annotateHide": "주석 숨기기",
+      "annotateShow": "주석 표시",
+      "annotateClear": "주석 모두 지우기",
+      "annotateDelete": "이 주석 삭제",
+      "annotateCrop": "표시한 영역만 보내기",
+      "annotateCropHint": "틀 안쪽만 보내 세부가 더 선명합니다",
+      "annotateCropEmpty": "먼저 주석을 추가하면 그 부분만 보낼 수 있습니다",
+      "annotateCropFull": "주석이 이미지 전체를 덮고 있어 자를 필요가 없습니다",
+      "annotatePolygonHint": "시작점을 클릭하거나 Enter를 눌러 완료",
+      "annotateSelectHint": "주석을 선택하면 이동, 색상 변경, 삭제할 수 있습니다",
+      "annotateTextPlaceholder": "텍스트 입력",
       "annotateDiscardConfirmTitle": "주석 변경 사항을 버릴까요?",
       "annotateDiscardConfirmDescription": "주석이 이 이미지를 열었을 때의 상태로 돌아갑니다.",
       "annotateDiscardConfirmAction": "버리기",
@@ -20189,6 +20258,10 @@
       "openLink": "링크 열기",
       "anchorNotFound": "해당 제목을 찾을 수 없습니다",
       "openInSidebarBrowser": "사이드바에서 열기",
+      "openInPopupPreview": "팝업에서 미리보기",
+      "openInSidebarBrowserTip": "사이드바에서 열기(설정에서 기본값 변경 가능)",
+      "sidebarPreviewSettingHint": "설정에서 미디어 및 파일의 기본 열기 방식을 사이드바로 변경할 수 있습니다",
+      "openPreviewSettings": "설정 열기",
       "openInSidebarFileBrowser": "파일 목록에서 표시",
       "openInSidebarFileBrowserFailed": "사이드바 파일 브라우저에서 열지 못했습니다",
       "openInSidebarFileBrowserOutsideWorkdir": "이 파일은 현재 작업 디렉터리 밖에 있어 사이드바 파일 브라우저에서 찾을 수 없습니다",
@@ -20385,7 +20458,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "자동 승인 모델의 사용 한도를 모두 소진했습니다. Agent를 실행하는 컴퓨터에서 사용량이나 청구를 확인하거나 설정에서 보조 모델을 직접 지정하세요. 승인이 필요한 작업은 계속 직접 확인해야 합니다.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "사용 가능한 자동 검토 모델이 없습니다. Agent가 실행되는 컴퓨터에서 모델 제공자를 열어 검토용 제공자를 활성화하고 연결하거나, 설정에서 보조 모델을 직접 구성하세요. 검토가 필요한 작업은 계속 직접 확인해야 합니다.",
       "AUTO_REVIEW_UNAVAILABLE": "자동 리뷰가 판단을 내리지 못했습니다. 검토가 필요한 작업은 직접 확인하도록 바뀌었습니다. 중단을 줄이려면 이 작업을 전체 접근으로 전환하세요. 위험도는 더 높습니다.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "자동 리뷰가 판단을 내리지 못했습니다. 검토가 필요한 작업은 직접 확인하도록 바뀌었습니다. 개인 WeChat에서는 전체 접근을 사용할 수 없습니다. 이번 작업을 직접 확인하세요.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "현재 자동 리뷰를 사용할 수 없습니다. 검토가 필요한 작업은 직접 확인하도록 바뀝니다. 개인 WeChat 작업은 전체 접근을 지원하지 않을 수 있습니다. 대기 중인 요청이 있으면 해당 작업을 허용할지 직접 확인하세요.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "자동 리뷰를 끝내지 못했고 확인도 완료되지 않았습니다. 사용자가 거부한 것이 아닙니다.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "원격 작업에서는 이 컴퓨터의 호환 경로를 사용할 수 없습니다. Cindy AI로 바꾸거나 이 컴퓨터의 작업에서 계속하세요.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 자격 증명이 아직 준비되지 않았습니다(로그인 후 자동 발급됩니다). 잠시 후 다시 시도해 주세요. 계속되면 설정 → 모델 제공자에서 Cindy AI 연결 상태를 확인하세요.",
@@ -21373,6 +21446,7 @@
       "confirmDelete": {
         "title": "작업 삭제",
         "description": "이 작업을 삭제하시겠습니까? 삭제 후에는 복구할 수 없습니다.",
+        "collaborationHint": "협업 작업을 삭제해도 협업이 자동으로 종료되지 않습니다. 협업이 아직 진행 중이라면 종료해야 하는지 먼저 확인하세요.",
         "dirtyWorktreeWarning": "이 작업의 worktree에 커밋되지 않은 변경 사항이 있습니다. 삭제 전에 git 스냅샷으로 자동 저장됩니다(브랜치는 유지되며 git으로 복구할 수 있습니다).",
         "gitOperationWorktreeWarning": "이 작업의 worktree에 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 삭제 전에 git 스냅샷으로 저장됩니다(브랜치는 유지되며 git으로 복구할 수 있습니다).",
         "unknownWorktreeWarning": "이 작업의 worktree 상태를 확인하지 못했습니다. 커밋되지 않은 변경 사항이 있으면 삭제 전에 보호됩니다.",
@@ -21585,6 +21659,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "이 폴더를 프로젝트로 추가",
         "menu": "{{name}} 프로젝트 메뉴",
         "previewFailed": "이 프로젝트의 작업을 불러오지 못했습니다. 다시 시도하세요.",
         "remotePreviewFailed": "원격 프로젝트의 작업을 읽을 수 없습니다. 연결 상태와 원격 컴퓨터의 Cindy 버전을 확인하세요.",
@@ -22865,7 +22940,7 @@
         "manually": "수동",
         "session": "작업",
         "silentRun": "조용히 실행",
-        "silentRunTooltip": "켜면 작업이 성공적으로 완료되어도 기본적으로 알림을 보내지 않습니다. 작업 프롬프트에서 특정 조건에 알림을 요청한 경우, AI가 조건이 충족될 때 직접 보고합니다. 실패와 오류는 계속 알림을 보냅니다.",
+        "silentRunTooltip": "조용히 실행하면 성공한 결과는 기본적으로 알림을 보내지 않으며 Feishu, WeCom, 그룹에도 자동으로 전송되지 않습니다. 작업 프롬프트에서 특정 조건에 알림을 요청한 경우, AI가 알림을 요청할 수 있습니다. 실패는 계속 알림 설정에 따라 알리지만, 같은 오류는 복구되기 전까지 다시 알리지 않을 수 있습니다.",
         "finishSendToFeishu": "완료 시 Feishu Bot에 전송",
         "finishSendToWecomGroup": "완료 시 WeCom 그룹으로 전송",
         "configWecomGroup": "WeCom 그룹 알림 설정",
@@ -22873,7 +22948,8 @@
         "finishSendToGroup": "그룹으로 전송",
         "groupPickerPlaceholder": "그룹 선택",
         "groupSenderAssistant": "@Cindy",
-        "device": "실행 기기"
+        "device": "실행 기기",
+        "timezone": "시간대"
       },
       "runSession": {
         "label": "실행 작업",
@@ -23192,7 +23268,13 @@
       },
       "runSettings": "실행 설정",
       "deviceOfflineWarning": "{{device}}가 오프라인입니다. 초안은 유지되며 다시 연결되면 저장할 수 있습니다.",
-      "remoteWorkingDirPlaceholder": "대상 컴퓨터의 폴더 경로 입력"
+      "remoteWorkingDirPlaceholder": "대상 컴퓨터의 폴더 경로 입력",
+      "timezone": {
+        "common": "자주 쓰는 시간대",
+        "all": "모든 시간대",
+        "searchPlaceholder": "시간대 검색…",
+        "noResults": "일치하는 시간대가 없습니다"
+      }
     },
     "chips": {
       "selectProject": "프로젝트 선택",
@@ -25231,6 +25313,7 @@
       "enableBotCollabDescription": "{{name}}님이 이끄는 독립 협업 작업을 만들고, 참여할 동반자 또는 Worker를 선택하세요.",
       "companionLeadDefaultTitle": "{{name}} · 협업",
       "companionGoalLabel": "함께 진행할 작업",
+      "companionGoalRequired": "함께 진행할 작업을 입력하세요.",
       "carrySourceContext": "{{name}}님과의 최근 대화 맥락 포함 ({{count}}개)",
       "companionGoalPlaceholderWithContext": "목표나 역할을 입력하세요 (비워 두면 {{name}}님과의 최근 대화를 이어갑니다)",
       "companionGoalPlaceholderNoContext": "함께 해결할 작업이나 맡길 내용을 입력하세요…",
@@ -28015,6 +28098,7 @@
     "additional": "추가 비용",
     "unknownModel": "모델 미기록",
     "estimate": "추정 가치",
+    "estimatedCost": "예상 비용",
     "charged": "사용량 요금",
     "loading": "내역 불러오는 중…",
     "unavailable": "이 기록의 내역을 확인할 수 없습니다.",
@@ -28524,6 +28608,7 @@
       "retiredStrategies": "더 이상 제공되지 않음",
       "effort": "추론 강도",
       "effortHint": "개별 설정이 없는 소스의 기본값입니다. 모델이 해당 단계를 지원하지 않으면 가장 가까운 지원 단계로 실행합니다.",
+      "autoEffortFollow": "모델 따르기",
       "weight": "가중치",
       "weightAria": "“{{name}}”의 가중치",
       "invalidKey": "유효하지 않은 API 키",
@@ -28700,8 +28785,10 @@
     "turnSwitch": {
       "alignment": "라우팅 비율에 맞춰 {{from}}에서 {{to}}(으)로 전환했습니다",
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",
-      "sourceDisabled": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다",
-      "sourceDisabledCredits": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다. 이번에는 credits를 사용합니다",
+      "sourceDisabled": "{{source}}이(가) 비활성화되어 다른 소스로 자동 전환했습니다",
+      "sourceDisabledCredits": "{{source}}이(가) 비활성화되어 다른 소스로 자동 전환했습니다. 이번에는 credits를 사용합니다",
+      "modelDisabled": "모델 {{source}}이(가) 비활성화되어 다른 소스로 자동 전환했습니다",
+      "modelDisabledCredits": "모델 {{source}}이(가) 비활성화되어 다른 소스로 자동 전환했습니다. 이번에는 credits를 사용합니다",
       "imageInput": "이미지가 포함되어 비전 지원 소스로 자동 전환됨",
       "cacheExpired": "오래 쉬었다가 이어서 라우트에 따라 소스를 다시 선택함"
     },

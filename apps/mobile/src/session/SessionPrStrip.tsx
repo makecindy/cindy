@@ -27,7 +27,6 @@ import Reanimated, {
   interpolate,
   useAnimatedStyle,
   useSharedValue,
-  withRepeat,
   withSequence,
   withSpring,
   withTiming,
@@ -45,6 +44,8 @@ import {
 } from '@cindy/maker-shared';
 import { SessionPrDetailsSheet } from './SessionPrDetailsSheet';
 import { NATIVE_SHEET_DISMISS_FALLBACK_MS } from './nativeModalPresentation';
+import { LoopMotion } from '@/components/LoopMotion';
+import { breatheTrack } from '@/components/loopMotionTracks';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { Text } from '@/components/AppText';
@@ -124,7 +125,8 @@ const EASE_OUT =
     ? Easing.bezier(motionEasing.out[0], motionEasing.out[1], motionEasing.out[2], motionEasing.out[3])
     : undefined;
 
-const BREATH_HALF_CYCLE_MS = motionDuration.planStepBreath / 2;
+const RING_BREATH_TRACKS = [breatheTrack(1, 0.38)];
+const HALO_BREATH_TRACKS = [breatheTrack(0.1, 0.24)];
 
 export function useSessionPrStrip(
   deviceId: string | undefined,
@@ -1166,32 +1168,9 @@ function BreathingRingArc({
   enabled: boolean;
 }) {
   const animate = useLoopingAnimation(enabled);
-  const opacity = useSharedValue(1);
-
-  useEffect(() => {
-    if (!animate) {
-      cancelAnimation(opacity);
-      opacity.value = 1;
-      return;
-    }
-    opacity.value = withRepeat(
-      withSequence(
-        withTiming(0.38, { duration: BREATH_HALF_CYCLE_MS }),
-        withTiming(1, { duration: BREATH_HALF_CYCLE_MS }),
-      ),
-      -1,
-      false,
-    );
-    return () => {
-      cancelAnimation(opacity);
-      opacity.value = 1;
-    };
-  }, [animate, opacity]);
-
-  const animatedStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
 
   return (
-    <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, animatedStyle]}>
+    <LoopMotion duration={motionDuration.planStepBreath} playing={animate} pointerEvents="none" style={StyleSheet.absoluteFill} tracks={RING_BREATH_TRACKS}>
       <Svg
         height={BEAD_SIZE}
         viewBox={`0 0 ${RING_VIEWBOX} ${RING_VIEWBOX}`}
@@ -1210,7 +1189,7 @@ function BreathingRingArc({
           />
         </G>
       </Svg>
-    </Reanimated.View>
+    </LoopMotion>
   );
 }
 
@@ -1327,31 +1306,14 @@ function PrStripCard({
 
 function PendingHalo({ color }: { color: string }) {
   const animate = useLoopingAnimation();
-  const opacity = useSharedValue(0.1);
-  useEffect(() => {
-    if (!animate) {
-      cancelAnimation(opacity);
-      opacity.value = 0.1;
-      return;
-    }
-    opacity.value = withRepeat(
-      withSequence(
-        withTiming(0.24, { duration: BREATH_HALF_CYCLE_MS }),
-        withTiming(0.1, { duration: BREATH_HALF_CYCLE_MS }),
-      ),
-      -1,
-      false,
-    );
-    return () => {
-      cancelAnimation(opacity);
-      opacity.value = 0.1;
-    };
-  }, [animate, opacity]);
-  const animatedStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
   return (
-    <Reanimated.View
+    <LoopMotion
+      duration={motionDuration.planStepBreath}
+      playing={animate}
       pointerEvents="none"
-      style={[StyleSheet.absoluteFill, { borderRadius: radius.pill, backgroundColor: color }, animatedStyle]}
+      restStyle={{ opacity: 0.1 }}
+      style={[StyleSheet.absoluteFill, { borderRadius: radius.pill, backgroundColor: color }]}
+      tracks={HALO_BREATH_TRACKS}
     />
   );
 }

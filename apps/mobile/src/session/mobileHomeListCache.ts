@@ -6,9 +6,12 @@ import { projectAliasesForCache } from './remoteProjectAliases';
 import { cachedProjectAliases, projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeHomeDisplayOrder, type HomeDisplayOrder } from './homeProjectOrder';
 import { parseTaskCompanion, parseTaskTeammate } from './teammateTaskSource';
-import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { getSessionListActivityAt, hasPendingSessionInterruption, isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
+import { compareSessionListStrings, type RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import {
   getActiveSelfHostedRelay,
@@ -16,40 +19,88 @@ import {
   subscribeSelfHostedRelayRoute,
 } from '@/device-link/selfHostedRelayRouting';
 import { coldStartRelayKey } from '@/session/mobileColdStartCache';
+import {
+  parseOfflineInboxSignals,
+  type OfflineInboxSignalIndex,
+  type OfflineInboxSignals,
+} from '@/session/offlineInboxSignals';
 import type { RemoteSession } from '@/session/types';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
+import { resolveMobileSessionRightStatus } from '@/session/sessionRightStatus';
 
 const STORAGE_KEY_PREFIX = 'xdt.mobileHomeListCache.v2.';
 const LEGACY_STORAGE_KEY = 'xdt.mobileHomeListCache.v1';
-export const MAX_CACHED_HOME_DEVICES = 8;
-export const MAX_CACHED_HOME_SESSIONS_PER_DEVICE = 100;
+export const MAX_CACHED_HOME_DEVICES = 16;
+export const MAX_CACHED_HOME_SESSIONS_PER_DEVICE = 240;
+export const MIN_CACHED_HOME_SESSIONS_PER_DEVICE = 15;
 export const MAX_CACHED_HOME_TEXT_CHARS = 240;
-export const MAX_CACHED_HOME_LIST_BYTES = 512 * 1024;
-const SHRINK_STEPS = [MAX_CACHED_HOME_SESSIONS_PER_DEVICE, 40, 15] as const;
+export const MAX_CACHED_HOME_PREVIEW_CHARS = 120;
+export const MAX_CACHED_HOME_LIST_BYTES = 768 * 1024;
+export const MAX_CACHED_UNREAD_RUN_IDS = 50;
+const MAX_CACHED_CREATOR_ID_CHARS = 512;
 const HOME_LIST_PERSIST_DEBOUNCE_MS = 1200;
+const UPDATED_AT_BYTES = 32;
 
 export interface CachedHomeDeviceSnapshot {
   deviceId: string;
   deviceName: string;
   projectAliases?: import('@cindy/maker-shared/project-alias-sync').CachedProjectAliases;
   sessions: RemoteSession[];
+  scheduleIndex?: Record<string, RemoteSessionScheduleInfo>;
+  inboxSignals?: Record<string, OfflineInboxSignals>;
+}
+
+export interface HomeListSnapshotContext {
+  scheduleIndex?: ReadonlyMap<string, RemoteSessionScheduleInfo>;
+  inboxSignals?: OfflineInboxSignalIndex;
+}
+
+export interface HomeListSnapshot extends HomeListSnapshotContext {
+  sessions: readonly RemoteSession[];
 }
 
 type StoredHomeListCache = {
-  version: 2;
+  version: 1 | 2;
   updatedAt: number;
   devices: CachedHomeDeviceSnapshot[];
   displayOrder?: HomeDisplayOrder | null;
+  scopeOwner?: string;
 };
 
-function storageKeyForUser(userId: string): string {
-  const relay = getActiveSelfHostedRelay();
-  if (!relay) return `${STORAGE_KEY_PREFIX}${userId}`;
-  return `${STORAGE_KEY_PREFIX}${userId}.${coldStartRelayKey(relay)}`;
+function homeListScopeOwner(scopeKey: string): string {
+  return bytesToHex(sha256(utf8ToBytes(scopeKey)));
 }
 
-export async function getCachedHomeListSnapshot(userId: string): Promise<CachedHomeDeviceSnapshot[]> {
-  return (await getCachedHomeListState(userId)).devices;
+function homeListScopeRelayKey(userId: string, scopeKey: string): string {
+  if (scopeKey === userId) return coldStartRelayKey(getActiveSelfHostedRelay());
+  try {
+    const scope = JSON.parse(scopeKey);
+    if (Array.isArray(scope) && typeof scope[1] === 'string') return scope[1];
+  } catch {
+  }
+  return coldStartRelayKey(getActiveSelfHostedRelay());
+}
+
+function legacyStorageKeyForUser(userId: string, scopeKey: string): string {
+  const relayKey = homeListScopeRelayKey(userId, scopeKey);
+  return relayKey === 'official'
+    ? `${STORAGE_KEY_PREFIX}${userId}`
+    : `${STORAGE_KEY_PREFIX}${userId}.${relayKey}`;
+}
+
+function storageKeyForUser(userId: string, scopeKey = userId): string {
+  const legacyKey = legacyStorageKeyForUser(userId, scopeKey);
+  return scopeKey === userId
+    ? legacyKey
+    : `${legacyKey}.scope.${homeListScopeOwner(scopeKey)}`;
+}
+
+export function getHomeDeviceDirectoryScopeKey(accountKey: string): string {
+  return JSON.stringify([accountKey, coldStartRelayKey(getActiveSelfHostedRelay())]);
+}
+
+export async function getCachedHomeListSnapshot(userId: string, scopeKey = userId): Promise<CachedHomeDeviceSnapshot[]> {
+  return (await getCachedHomeListState(userId, scopeKey)).devices;
 }
 
 export type CachedHomeListState = {
@@ -57,42 +108,152 @@ export type CachedHomeListState = {
   displayOrder: HomeDisplayOrder | null;
 };
 
-let prefetchedHomeList: { userId: string; promise: Promise<CachedHomeListState> } | null = null;
+let prefetchedHomeList: { key: string; promise: Promise<CachedHomeListState> } | null = null;
 
-async function readCachedHomeListStateFromStorage(userId: string): Promise<CachedHomeListState> {
+const noDeviceDeletions: ReadonlyMap<string, symbol> = new Map();
+const deviceDeletionsByScope = new Map<string, ReadonlyMap<string, symbol>>();
+const deviceDeletionListeners = new Set<() => void>();
+
+export function getHomeDeviceDeletions(scopeKey: string): ReadonlyMap<string, symbol> {
+  return deviceDeletionsByScope.get(scopeKey) ?? noDeviceDeletions;
+}
+
+export function subscribeHomeDeviceDeletions(listener: () => void): () => void {
+  deviceDeletionListeners.add(listener);
+  return () => { deviceDeletionListeners.delete(listener); };
+}
+
+function publishHomeDeviceDeletions(scopeKey: string, deletions: ReadonlyMap<string, symbol>): void {
+  if (deletions.size) deviceDeletionsByScope.set(scopeKey, deletions);
+  else deviceDeletionsByScope.delete(scopeKey);
+  for (const listener of deviceDeletionListeners) listener();
+}
+
+export function reconcileHomeDeviceDeletions(
+  scopeKey: string,
+  devices: readonly { deviceId: string }[],
+  deletionsAtRequestStart: ReadonlyMap<string, symbol>,
+): void {
+  const current = getHomeDeviceDeletions(scopeKey);
+  if (!current.size || !deletionsAtRequestStart.size) return;
+  const remaining = new Map(current);
+  for (const { deviceId } of devices) {
+    if (current.get(deviceId) === deletionsAtRequestStart.get(deviceId)) remaining.delete(deviceId);
+  }
+  if (remaining.size !== current.size) publishHomeDeviceDeletions(scopeKey, remaining);
+}
+
+function parseCachedHomeListState(
+  raw: string,
+  expectedScopeOwner?: string,
+  allowLegacyVersion = false,
+): CachedHomeListState | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isRecord(parsed)
+      || (parsed.version !== 2 && (!allowLegacyVersion || parsed.version !== 1))
+      || !Array.isArray(parsed.devices)) return null;
+    if (expectedScopeOwner && parsed.scopeOwner !== expectedScopeOwner) return null;
+    return {
+      devices: normalizeSnapshotDevices(parsed.devices),
+      displayOrder: normalizeHomeDisplayOrder(parsed.displayOrder),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function claimLegacyHomeListScopeDirect(userId: string, scopeKey: string): Promise<boolean> {
+  if (scopeKey === userId) return true;
+  const legacyKey = legacyStorageKeyForUser(userId, scopeKey);
+  const raw = await AsyncStorage.getItem(legacyKey);
+  if (raw === null) return true;
+  let saved: unknown;
+  try {
+    saved = JSON.parse(raw) as unknown;
+  } catch {
+    return false;
+  }
+  if (!isRecord(saved)
+    || (saved.version !== 1 && saved.version !== 2)
+    || !Array.isArray(saved.devices)) return false;
+  const owner = homeListScopeOwner(scopeKey);
+  if (typeof saved.scopeOwner === 'string') return saved.scopeOwner === owner;
+  await AsyncStorage.setItem(legacyKey, JSON.stringify({ ...saved, version: 2, scopeOwner: owner }));
+  const claimed = await AsyncStorage.getItem(legacyKey);
+  const parsed = claimed ? parseCachedHomeListState(claimed, owner, true) : null;
+  return parsed !== null;
+}
+
+async function readCachedHomeListStateFromStorage(
+  userId: string,
+  scopeKey = userId,
+  inWriteQueue = false,
+): Promise<CachedHomeListState> {
   const empty: CachedHomeListState = { devices: [], displayOrder: null };
   if (typeof AsyncStorage.removeItem === 'function') {
     void AsyncStorage.removeItem(LEGACY_STORAGE_KEY).catch(() => undefined);
   }
   if (!userId.trim()) return empty;
-  const raw = await AsyncStorage.getItem(storageKeyForUser(userId)).catch(() => null);
-  if (!raw) return empty;
+  const scopedKey = storageKeyForUser(userId, scopeKey);
+  const scopeOwner = scopeKey === userId ? undefined : homeListScopeOwner(scopeKey);
+  const scopedRaw = await AsyncStorage.getItem(scopedKey);
+  if (scopedRaw !== null) {
+    return parseCachedHomeListState(scopedRaw, scopeOwner, scopeKey !== userId) ?? empty;
+  }
+  if (scopedKey === legacyStorageKeyForUser(userId, scopeKey)) return empty;
+  if (!inWriteQueue) {
+    let state = empty;
+    await enqueueHomeCacheWrite(async () => {
+      state = await readCachedHomeListStateFromStorage(userId, scopeKey, true);
+    }, true);
+    return state;
+  }
+  if (!await claimLegacyHomeListScopeDirect(userId, scopeKey)) return empty;
+  const legacyRaw = await AsyncStorage.getItem(legacyStorageKeyForUser(userId, scopeKey));
+  if (legacyRaw === null) return empty;
+  const state = parseCachedHomeListState(legacyRaw, scopeOwner, true);
+  if (!state) return empty;
+  let saved: unknown;
   try {
-    const parsed = JSON.parse(raw) as unknown;
-    const devices = isRecord(parsed) && parsed.version === 2 && Array.isArray((parsed as StoredHomeListCache).devices)
-      ? (parsed as StoredHomeListCache).devices
-      : [];
-    return {
-      devices: normalizeSnapshotDevices(devices, MAX_CACHED_HOME_SESSIONS_PER_DEVICE),
-      displayOrder: isRecord(parsed) ? normalizeHomeDisplayOrder(parsed.displayOrder) : null,
-    };
+    saved = JSON.parse(legacyRaw) as unknown;
   } catch {
     return empty;
   }
+  if (!isRecord(saved)) return empty;
+  await AsyncStorage.setItem(scopedKey, JSON.stringify({
+    ...saved,
+    version: 2,
+    scopeOwner,
+  }));
+  return state;
 }
 
-export function prefetchCachedHomeListState(userId: string): void {
+async function readCachedHomeListStateSafely(userId: string, scopeKey = userId): Promise<CachedHomeListState> {
+  try {
+    return await readCachedHomeListStateFromStorage(userId, scopeKey);
+  } catch {
+    return { devices: [], displayOrder: null };
+  }
+}
+
+export function prefetchCachedHomeListState(userId: string, scopeKey = userId): void {
   const trimmed = userId.trim();
   if (!trimmed) return;
-  if (prefetchedHomeList?.userId === trimmed) return;
+  const key = JSON.stringify([trimmed, scopeKey]);
+  if (prefetchedHomeList?.key === key) return;
   const epoch = writeEpoch;
-  const promise = readCachedHomeListStateFromStorage(trimmed).then((state) => {
+  const promise = readCachedHomeListStateSafely(trimmed, scopeKey).then((state) => {
     if (epoch !== writeEpoch && prefetchedHomeList?.promise === promise) {
       prefetchedHomeList = null;
     }
     return state;
   });
-  prefetchedHomeList = { userId: trimmed, promise };
+  prefetchedHomeList = { key, promise };
+}
+
+export async function getCachedHomeListState(userId: string, scopeKey = userId): Promise<CachedHomeListState> {
+  return readHomeListStateForLookup(userId, scopeKey);
 }
 
 export interface CachedHomeSessionMatch {
@@ -101,68 +262,129 @@ export interface CachedHomeSessionMatch {
   session: RemoteSession;
 }
 
-export async function getCachedHomeListState(userId: string): Promise<CachedHomeListState> {
-  const trimmed = userId.trim();
-  await pendingWrite;
-  if (trimmed && prefetchedHomeList?.userId === trimmed) {
-    const { promise } = prefetchedHomeList;
-    prefetchedHomeList = null;
-    return promise;
-  }
-  return readCachedHomeListStateFromStorage(userId);
-}
-
 export async function findCachedHomeSession(
   userId: string,
   sessionId: string,
+  scopeKey = userId,
 ): Promise<CachedHomeSessionMatch | null> {
   const trimmedUserId = userId.trim();
   const trimmedSessionId = sessionId.trim();
   if (!trimmedUserId || !trimmedSessionId) return null;
-  const state = prefetchedHomeList?.userId === trimmedUserId
-    ? await prefetchedHomeList.promise
-    : await readCachedHomeListStateFromStorage(trimmedUserId);
+  const state = await readHomeListStateForLookup(trimmedUserId, scopeKey, false);
   for (const device of state.devices) {
     const session = device.sessions.find((row) => row.id === trimmedSessionId);
-    if (session) {
-      return {
-        deviceId: device.deviceId,
-        deviceName: device.deviceName,
-        session,
-      };
-    }
+    if (session) return { deviceId: device.deviceId, deviceName: device.deviceName, session };
   }
   return null;
 }
 
 let pendingWrite = Promise.resolve();
-function enqueueHomeCacheWrite(write: () => Promise<void>): Promise<void> {
+
+function filterHomeListStateForDeletions(
+  state: CachedHomeListState,
+  scopeKey: string,
+  deletionsAtReadStart: ReadonlyMap<string, symbol>,
+): CachedHomeListState {
+  const deletions = getHomeDeviceDeletions(scopeKey);
+  if (!deletionsAtReadStart.size && !deletions.size) return state;
+  return {
+    ...state,
+    devices: state.devices.filter(({ deviceId }) => !deletionsAtReadStart.has(deviceId) && !deletions.has(deviceId)),
+  };
+}
+
+async function readHomeListStateForLookup(
+  userId: string,
+  scopeKey: string,
+  consumePrefetch = true,
+): Promise<CachedHomeListState> {
+  const trimmed = userId.trim();
+  const deletionsAtReadStart = getHomeDeviceDeletions(scopeKey);
+  const key = JSON.stringify([trimmed, scopeKey]);
+  await pendingWrite;
+  const usePrefetch = trimmed.length > 0 && prefetchedHomeList?.key === key;
+  let read: Promise<CachedHomeListState>;
+  if (usePrefetch) {
+    read = prefetchedHomeList!.promise;
+    if (consumePrefetch) prefetchedHomeList = null;
+  } else {
+    read = readCachedHomeListStateSafely(userId, scopeKey);
+  }
+  return filterHomeListStateForDeletions(await read, scopeKey, deletionsAtReadStart);
+}
+
+function enqueueHomeCacheWrite(write: () => Promise<void>, preserveAcrossRouteChange = false): Promise<void> {
   const epoch = writeEpoch;
-  const next = pendingWrite.then(() => epoch === writeEpoch ? write() : undefined);
+  const clearEpoch = cacheClearEpoch;
+  const next = pendingWrite.then(() => {
+    if (preserveAcrossRouteChange) return clearEpoch === cacheClearEpoch ? write() : undefined;
+    return epoch === writeEpoch ? write() : undefined;
+  });
   pendingWrite = next.catch(() => undefined);
   return next;
 }
 
-export function cacheHomeListSnapshot(userId: string, sessions: readonly RemoteSession[]): Promise<void> {
-  return enqueueHomeCacheWrite(() => writeHomeListSnapshot(userId, sessions));
+export function cacheHomeListSnapshot(
+  userId: string,
+  sessions: readonly RemoteSession[],
+  scopeKey = userId,
+  context: HomeListSnapshotContext = {},
+): Promise<void> {
+  const deletionsAtWriteStart = getHomeDeviceDeletions(scopeKey);
+  return enqueueHomeCacheWrite(() => writeHomeListSnapshot(userId, { ...context, sessions }, scopeKey, deletionsAtWriteStart));
 }
 
-export function removeMissingHomeSession(userId: string, deviceId: string, sessionId: string, isCurrent: () => boolean): Promise<void> {
+export function removeDeletedHomeDevice(userId: string, deviceId: string, scopeKey = userId): Promise<void> {
+  if (!userId || !deviceId) return Promise.resolve();
+  const deletions = new Map(getHomeDeviceDeletions(scopeKey));
+  deletions.set(deviceId, Symbol());
+  publishHomeDeviceDeletions(scopeKey, deletions);
+  if (prefetchedHomeList?.key === JSON.stringify([userId, scopeKey])) prefetchedHomeList = null;
+  const discardDevice = () => updateStoredHomeList(userId, scopeKey, (saved) => {
+    const devices = saved.devices.filter(item => item?.deviceId !== deviceId);
+    if (devices.length === saved.devices.length) return false;
+    saved.devices = devices;
+    return true;
+  });
+  return enqueueHomeCacheWrite(() => discardDevice().catch(discardDevice), true).catch(() => undefined);
+}
+
+export function removeMissingHomeSession(
+  userId: string,
+  deviceId: string,
+  sessionId: string,
+  isCurrent: () => boolean,
+  scopeKey = userId,
+): Promise<void> {
   if (!userId) return Promise.resolve();
-  return enqueueHomeCacheWrite(async () => {
-    const key = storageKeyForUser(userId);
-    const raw = await AsyncStorage.getItem(key);
-    if (!raw || !isCurrent()) return;
-    const saved: StoredHomeListCache = JSON.parse(raw);
-    if (saved?.version !== 2 || !Array.isArray(saved.devices)) return;
+  return enqueueHomeCacheWrite(() => updateStoredHomeList(userId, scopeKey, (saved) => {
+    if (!isCurrent()) return false;
     const device = saved.devices.find(item => item?.deviceId === deviceId);
-    if (!device || !Array.isArray(device.sessions) || !device.sessions.some(row => row?.id === sessionId)) return;
+    if (!device || !Array.isArray(device.sessions) || !device.sessions.some(row => row?.id === sessionId)) return false;
     device.sessions = device.sessions.filter(row => row?.id !== sessionId);
     if (!device.sessions.length) saved.devices = saved.devices.filter(item => item !== device);
-    lastPersistedContentByUser.delete(userId);
-    if (saved.devices.length) await AsyncStorage.setItem(key, JSON.stringify(saved));
-    else await AsyncStorage.removeItem(key);
-  }).catch(() => undefined);
+    return true;
+  })).catch(() => undefined);
+}
+
+async function updateStoredHomeList(
+  userId: string,
+  scopeKey: string,
+  update: (saved: StoredHomeListCache) => boolean,
+): Promise<void> {
+  if (scopeKey !== userId) await readCachedHomeListStateFromStorage(userId, scopeKey, true);
+  const key = storageKeyForUser(userId, scopeKey);
+  const raw = await AsyncStorage.getItem(key);
+  if (!raw) return;
+  const saved: StoredHomeListCache = JSON.parse(raw);
+  if (scopeKey !== userId && saved.scopeOwner !== homeListScopeOwner(scopeKey)) return;
+  if ((saved?.version !== 2 && !(scopeKey !== userId && saved?.version === 1))
+    || !Array.isArray(saved.devices) || !update(saved)) return;
+  saved.version = 2;
+  if (scopeKey !== userId) saved.scopeOwner = homeListScopeOwner(scopeKey);
+  lastPersistedContentByUser.delete(JSON.stringify([userId, scopeKey]));
+  if (saved.devices.length || scopeKey !== userId) await AsyncStorage.setItem(key, JSON.stringify(saved));
+  else await AsyncStorage.removeItem(key);
 }
 
 export function cacheConfirmedHomeSessionStatus(
@@ -171,100 +393,119 @@ export function cacheConfirmedHomeSessionStatus(
   sessionId: string,
   patch: Partial<RemoteSession>,
   isCurrent: () => boolean,
+  scopeKey = userId,
 ): Promise<void> {
   const { status, archivedAt, updatedAt } = patch;
   if (!userId || (status !== 'archived' && status !== 'active')) return Promise.resolve();
   if (!isCurrent()) return Promise.resolve();
   const epoch = writeEpoch;
+  const ownerKey = JSON.stringify([userId, scopeKey]);
   return enqueueHomeCacheWrite(async () => {
-    const key = storageKeyForUser(userId);
-    const raw = await AsyncStorage.getItem(key);
-    if (!raw || epoch !== writeEpoch || !isCurrent()) return;
-    const saved: StoredHomeListCache = JSON.parse(raw);
-    if (saved?.version !== 2 || !Array.isArray(saved.devices)) return;
-    const device = saved.devices.find(item => item?.deviceId === deviceId);
-    const row = Array.isArray(device?.sessions) ? device.sessions.find(item => item?.id === sessionId) : undefined;
-    if (!row) return;
-    const statusChanged = row.status !== status;
-    const nextArchivedAt = status === 'active' ? null
-      : typeof archivedAt === 'string' ? archivedAt : (statusChanged ? null : row.archivedAt);
-    const snoozeValue = (field: 'snoozedAt' | 'snoozedUntil') => {
-      const value = patch[field];
-      return typeof value === 'string' || value === null ? value : (statusChanged ? null : row[field]);
-    };
-    const snoozedAt = snoozeValue('snoozedAt');
-    const snoozedUntil = snoozeValue('snoozedUntil');
-    if (!statusChanged && (row.archivedAt ?? null) === (nextArchivedAt ?? null)
-      && (row.snoozedAt ?? null) === (snoozedAt ?? null)
-      && (row.snoozedUntil ?? null) === (snoozedUntil ?? null)) return;
-    row.status = status;
-    row.archivedAt = nextArchivedAt;
-    row.snoozedAt = snoozedAt;
-    row.snoozedUntil = snoozedUntil;
-    if (typeof updatedAt === 'string' && updatedAt > row.updatedAt) row.updatedAt = updatedAt;
-    lastPersistedContentByUser.delete(userId);
-    await AsyncStorage.setItem(key, JSON.stringify(saved));
-    if (prefetchedHomeList?.userId === userId) prefetchedHomeList = null;
+    if (epoch !== writeEpoch || !isCurrent()) return;
+    let changed = false;
+    await updateStoredHomeList(userId, scopeKey, (saved) => {
+      if (epoch !== writeEpoch || !isCurrent()) return false;
+      const device = saved.devices.find(item => item?.deviceId === deviceId);
+      const row = Array.isArray(device?.sessions) ? device.sessions.find(item => item?.id === sessionId) : undefined;
+      if (!row) return false;
+      const statusChanged = row.status !== status;
+      const nextArchivedAt = status === 'active' ? null
+        : typeof archivedAt === 'string' ? archivedAt : (statusChanged ? null : row.archivedAt);
+      const snoozeValue = (field: 'snoozedAt' | 'snoozedUntil') => {
+        const value = patch[field];
+        return typeof value === 'string' || value === null ? value : (statusChanged ? null : row[field]);
+      };
+      const snoozedAt = snoozeValue('snoozedAt');
+      const snoozedUntil = snoozeValue('snoozedUntil');
+      if (!statusChanged && (row.archivedAt ?? null) === (nextArchivedAt ?? null)
+        && (row.snoozedAt ?? null) === (snoozedAt ?? null)
+        && (row.snoozedUntil ?? null) === (snoozedUntil ?? null)) return false;
+      row.status = status;
+      row.archivedAt = nextArchivedAt;
+      row.snoozedAt = snoozedAt;
+      row.snoozedUntil = snoozedUntil;
+      if (typeof updatedAt === 'string' && updatedAt > row.updatedAt) row.updatedAt = updatedAt;
+      changed = true;
+      return true;
+    });
+    if (changed && prefetchedHomeList?.key === ownerKey) prefetchedHomeList = null;
   }).catch(() => undefined);
 }
 
-async function writeHomeListSnapshot(userId: string, sessions: readonly RemoteSession[]): Promise<void> {
+async function writeHomeListSnapshot(
+  userId: string,
+  snapshot: HomeListSnapshot,
+  scopeKey: string,
+  deletionsAtWriteStart: ReadonlyMap<string, symbol>,
+): Promise<void> {
   if (!userId.trim()) return;
-  const storageKey = storageKeyForUser(userId);
+  if (scopeKey !== userId) await claimLegacyHomeListScopeDirect(userId, scopeKey).catch(() => false);
+  const storageKey = storageKeyForUser(userId, scopeKey);
+  const ownerKey = JSON.stringify([userId, scopeKey]);
   const epoch = writeEpoch;
-  const grouped = groupSessionsByDevice(sessions);
+  const deletions = getHomeDeviceDeletions(scopeKey);
+  const scheduleIndex = Object.fromEntries(snapshot.scheduleIndex ?? []);
+  const inboxSignals = Object.fromEntries(snapshot.inboxSignals ?? []);
+  const grouped = groupSessionsByDevice(snapshot.sessions).filter(({ deviceId }) => (
+    !deletionsAtWriteStart.has(deviceId) && !deletions.has(deviceId)
+  ));
   for (const device of grouped) {
     device.projectAliases = projectAliasesForSessionList(projectAliasesForCache(userId, device.deviceId), device.sessions);
+    device.scheduleIndex = scheduleIndex;
+    device.inboxSignals = inboxSignals;
   }
-  for (const perDeviceLimit of SHRINK_STEPS) {
-    const devices = normalizeSnapshotDevices(grouped, perDeviceLimit);
-    if (devices.length === 0) {
-      lastPersistedContentByUser.delete(userId);
-      await AsyncStorage.removeItem(storageKey).catch(() => undefined);
-      return;
-    }
-    const contentPayload = {
-      version: 2 as const,
-      devices,
-      displayOrder: displayOrderOwner === userId ? displayOrder : null,
-    };
-    const contentSerialized = JSON.stringify(contentPayload);
-    const serialized = `${contentSerialized.slice(0, -1)},"updatedAt":${Date.now()}}`;
-    if (utf8ByteLength(serialized) > MAX_CACHED_HOME_LIST_BYTES) continue;
-    if (epoch !== writeEpoch) return;
-    if (lastPersistedContentByUser.get(userId) === contentSerialized) return;
-    let wrote = false;
-    await AsyncStorage.setItem(storageKey, serialized).then(
-      () => { wrote = true; },
-      () => undefined,
-    );
-    if (epoch !== writeEpoch) {
-      lastPersistedContentByUser.delete(userId);
-      await AsyncStorage.removeItem(storageKey).catch(() => undefined);
-    } else if (wrote) {
-      lastPersistedContentByUser.set(userId, contentSerialized);
-      if (prefetchedHomeList?.userId === userId) prefetchedHomeList = null;
-    }
+  const serialize = (devices: readonly CachedHomeDeviceSnapshot[]) => JSON.stringify({
+    version: 2 as const,
+    devices,
+    displayOrder: displayOrderOwner === ownerKey ? displayOrder : null,
+    ...(scopeKey === userId ? {} : { scopeOwner: homeListScopeOwner(scopeKey) }),
+  });
+  const devices = fitSnapshotDevices(
+    normalizeSnapshotDevices(grouped),
+    MAX_CACHED_HOME_LIST_BYTES - utf8ByteLength(serialize([])) - UPDATED_AT_BYTES,
+  );
+  if (devices.length === 0 && scopeKey === userId) {
+    lastPersistedContentByUser.delete(ownerKey);
+    await AsyncStorage.removeItem(storageKey).catch(() => undefined);
     return;
+  }
+  const contentSerialized = serialize(devices);
+  if (epoch !== writeEpoch) return;
+  if (lastPersistedContentByUser.get(ownerKey) === contentSerialized) return;
+  const serialized = `${contentSerialized.slice(0, -1)},"updatedAt":${Date.now()}}`;
+  let wrote = false;
+  await AsyncStorage.setItem(storageKey, serialized).then(
+    () => { wrote = true; },
+    () => undefined,
+  );
+  if (epoch !== writeEpoch) {
+    lastPersistedContentByUser.delete(ownerKey);
+  } else if (wrote) {
+    lastPersistedContentByUser.set(ownerKey, contentSerialized);
+    if (prefetchedHomeList?.key === ownerKey) prefetchedHomeList = null;
   }
 }
 
 let displayOrderOwner = '';
 let displayOrder: HomeDisplayOrder | null = null;
 const lastPersistedContentByUser = new Map<string, string>();
-export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder): void {
-  displayOrderOwner = userId;
+export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder, scopeKey = userId): void {
+  displayOrderOwner = JSON.stringify([userId, scopeKey]);
   displayOrder = normalizeHomeDisplayOrder(order);
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let writeEpoch = 0;
-let pendingPersist: {
+let cacheClearEpoch = 0;
+interface HomeListPersist {
   userId: string;
-  collect: () => readonly RemoteSession[];
+  scopeKey: string;
+  collect: () => HomeListSnapshot;
   owner: ReturnType<typeof getMobileAuthOwner>;
   route: number;
-} | null = null;
+}
+let pendingPersist: HomeListPersist | null = null;
+let latestPersist: HomeListPersist | null = null;
 
 export function flushHomeListSnapshotPersist(): Promise<void> {
   if (persistTimer) {
@@ -277,7 +518,8 @@ export function flushHomeListSnapshotPersist(): Promise<void> {
     return pendingWrite;
   }
   try {
-    return cacheHomeListSnapshot(pending.userId, pending.collect()).catch(() => undefined);
+    const { sessions, ...context } = pending.collect();
+    return cacheHomeListSnapshot(pending.userId, sessions, pending.scopeKey, context).catch(() => undefined);
   } catch {
     return Promise.resolve();
   }
@@ -285,19 +527,23 @@ export function flushHomeListSnapshotPersist(): Promise<void> {
 
 export function scheduleHomeListSnapshotPersist(
   userId: string,
-  collect: () => readonly RemoteSession[],
+  collect: () => HomeListSnapshot,
   debounceMs: number = HOME_LIST_PERSIST_DEBOUNCE_MS,
+  scopeKey = userId,
 ): void {
   const owner = getMobileAuthOwner();
   if (owner.switching || (owner.accountId && owner.accountId !== userId)) return;
-  pendingPersist = { userId, collect, owner, route: getSelfHostedRelayRouteGeneration() };
+  latestPersist = pendingPersist = { userId, scopeKey, collect, owner, route: getSelfHostedRelayRouteGeneration() };
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     void flushHomeListSnapshotPersist();
   }, debounceMs);
 }
 
-registerBackgroundCacheFlusher('home-list', flushHomeListSnapshotPersist);
+registerBackgroundCacheFlusher('home-list', () => {
+  pendingPersist ??= latestPersist;
+  return flushHomeListSnapshotPersist();
+});
 
 function resetHomeListMemoryOnRouteChange(): void {
   writeEpoch += 1;
@@ -310,6 +556,7 @@ function resetHomeListMemoryOnRouteChange(): void {
     persistTimer = null;
   }
   pendingPersist = null;
+  latestPersist = null;
 }
 
 subscribeSelfHostedRelayRoute(() => {
@@ -318,6 +565,7 @@ subscribeSelfHostedRelayRoute(() => {
 
 export async function clearCachedHomeListSnapshot(): Promise<void> {
   writeEpoch += 1;
+  cacheClearEpoch += 1;
   prefetchedHomeList = null;
   displayOrderOwner = '';
   displayOrder = null;
@@ -327,11 +575,12 @@ export async function clearCachedHomeListSnapshot(): Promise<void> {
     persistTimer = null;
   }
   pendingPersist = null;
+  latestPersist = null;
   await enqueueHomeCacheWrite(async () => {
     const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
     const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
     await AsyncStorage.multiRemove([...targets, LEGACY_STORAGE_KEY]).catch(() => undefined);
-  });
+  }, true);
 }
 
 function groupSessionsByDevice(sessions: readonly RemoteSession[]): CachedHomeDeviceSnapshot[] {
@@ -350,10 +599,7 @@ function groupSessionsByDevice(sessions: readonly RemoteSession[]): CachedHomeDe
   return [...byDevice.values()];
 }
 
-function normalizeSnapshotDevices(
-  input: readonly unknown[],
-  perDeviceLimit: number,
-): CachedHomeDeviceSnapshot[] {
+function normalizeSnapshotDevices(input: readonly unknown[]): CachedHomeDeviceSnapshot[] {
   const devices: CachedHomeDeviceSnapshot[] = [];
   for (const item of input) {
     if (!isRecord(item)) continue;
@@ -365,19 +611,142 @@ function normalizeSnapshotDevices(
       const session = coerceCachedSession(raw);
       if (session) byId.set(session.id, session);
     }
-    const sessions = [...byId.values()]
-      .sort((a, b) => Number(isTaskListSession(b)) - Number(isTaskListSession(a))
-        || lastActivityTime(b).localeCompare(lastActivityTime(a)))
-      .slice(0, perDeviceLimit);
+    const sessions = rankCachedSessions([...byId.values()], item)
+      .slice(0, MAX_CACHED_HOME_SESSIONS_PER_DEVICE)
+      .map(({ session }) => session)
+      .sort(compareCachedSessions);
     if (sessions.length === 0) continue;
     const deviceName = typeof item.deviceName === 'string' && item.deviceName.trim()
       ? item.deviceName.trim()
       : deviceId;
-    devices.push({ deviceId, deviceName, sessions, projectAliases: cachedProjectAliases(item.projectAliases) });
+    devices.push({
+      deviceId,
+      deviceName,
+      sessions,
+      projectAliases: cachedProjectAliases(item.projectAliases),
+      scheduleIndex: pickCachedTaskEntries(item.scheduleIndex, sessions, coerceCachedScheduleInfo),
+      inboxSignals: pickCachedTaskEntries(item.inboxSignals, sessions, parseOfflineInboxSignals),
+    });
   }
   return devices
     .sort((a, b) => lastActivityTime(b.sessions[0]).localeCompare(lastActivityTime(a.sessions[0])))
     .slice(0, MAX_CACHED_HOME_DEVICES);
+}
+
+function compareCachedSessions(a: RemoteSession, b: RemoteSession): number {
+  return Number(isTaskListSession(b)) - Number(isTaskListSession(a))
+    || compareSessionListStrings(lastActivityTime(b), lastActivityTime(a));
+}
+
+function staysListedWithTaskCreatedHidden(session: RemoteSession, inboxSignals: unknown, scheduleInfo: unknown): boolean {
+  if (!isTaskListSession(session)) return false;
+  if (!session.createdBySession || session.pinnedAt || parseOfflineInboxSignals(inboxSignals)?.waiting) return true;
+  const schedule = coerceCachedScheduleInfo(scheduleInfo);
+  return isSessionRightStatusWaitingOrError(resolveMobileSessionRightStatus({
+    interruption: session,
+    livePhase: undefined,
+    liveAttention: false,
+    pendingInteractionCount: 0,
+    running: false,
+    scheduleUnreadCount: schedule?.unreadCount ?? 0,
+    scheduleHasUnreadFailedRun: schedule?.hasUnreadFailedRun,
+  }));
+}
+
+function rankCachedSessions(
+  sessions: readonly RemoteSession[],
+  device: { inboxSignals?: unknown; scheduleIndex?: unknown },
+): { session: RemoteSession; listed: boolean }[] {
+  const signals = isRecord(device.inboxSignals) ? device.inboxSignals : {};
+  const schedules = isRecord(device.scheduleIndex) ? device.scheduleIndex : {};
+  return sessions
+    .map(session => ({
+      session,
+      listed: staysListedWithTaskCreatedHidden(session, signals[session.id], schedules[session.id]),
+    }))
+    .sort((a, b) => Number(b.listed) - Number(a.listed) || compareCachedSessions(a.session, b.session));
+}
+
+function fitSnapshotDevices(devices: readonly CachedHomeDeviceSnapshot[], maxBytes: number): CachedHomeDeviceSnapshot[] {
+  let remaining = maxBytes;
+  const rows = devices.flatMap((device) => {
+    remaining -= jsonBytes({ ...device, sessions: [], scheduleIndex: {}, inboxSignals: {} }) + 1;
+    return rankCachedSessions(device.sessions, device).map(({ session, listed }, index) => ({
+      device, session, tier: index < MIN_CACHED_HOME_SESSIONS_PER_DEVICE ? 0 : listed ? 1 : 2,
+    }));
+  }).sort((a, b) => a.tier - b.tier || compareCachedSessions(a.session, b.session));
+  const kept = new Set<RemoteSession>();
+  for (const { device, session } of rows) {
+    let bytes = jsonBytes(session) + 1;
+    for (const entry of [device.scheduleIndex?.[session.id], device.inboxSignals?.[session.id]]) {
+      if (entry) bytes += jsonBytes({ [session.id]: entry });
+    }
+    if (bytes > remaining) continue;
+    remaining -= bytes;
+    kept.add(session);
+  }
+  if (kept.size === rows.length) return [...devices];
+  return devices.flatMap((device) => {
+    const sessions = device.sessions.filter(session => kept.has(session));
+    return sessions.length === 0 ? [] : [{
+      ...device,
+      sessions,
+      scheduleIndex: pickCachedTaskEntries(device.scheduleIndex, sessions, coerceCachedScheduleInfo),
+      inboxSignals: pickCachedTaskEntries(device.inboxSignals, sessions, parseOfflineInboxSignals),
+    }];
+  });
+}
+
+function jsonBytes(value: unknown): number {
+  return utf8ByteLength(JSON.stringify(value));
+}
+
+function pickCachedTaskEntries<T>(
+  raw: unknown,
+  sessions: readonly RemoteSession[],
+  coerce: (value: unknown) => T | undefined,
+): Record<string, T> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const entries: [string, T][] = [];
+  for (const { id } of sessions) {
+    const value = Object.hasOwn(raw, id) ? coerce(raw[id]) : undefined;
+    if (value !== undefined) entries.push([id, value]);
+  }
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function coerceCachedScheduleInfo(value: unknown): RemoteSessionScheduleInfo | undefined {
+  if (!isRecord(value) || typeof value.scheduleId !== 'string' || typeof value.scheduleName !== 'string') return undefined;
+  const unreadRunIds = cachedRunIds(value.unreadRunIds);
+  const info: RemoteSessionScheduleInfo = {
+    scheduleId: value.scheduleId,
+    scheduleName: truncateText(value.scheduleName),
+    unreadRunIds,
+    unreadCount: finiteNumber(value.unreadCount) ?? unreadRunIds.length,
+    running: false,
+    latestRunAt: finiteNumber(value.latestRunAt) ?? 0,
+  };
+  if (value.running === true || value.runningBeforeOffline === true) info.runningBeforeOffline = true;
+  if (value.scheduleStatus === 'active' || value.scheduleStatus === 'paused' || value.scheduleStatus === 'expired') {
+    info.scheduleStatus = value.scheduleStatus;
+  }
+  const nextFireAt = finiteNumber(value.nextFireAt);
+  if (nextFireAt !== undefined) info.nextFireAt = nextFireAt;
+  if (value.allSchedulesStopped === true) info.allSchedulesStopped = true;
+  if (value.hasActiveFollowUp === true) info.hasActiveFollowUp = true;
+  if (value.hasUnreadFailedRun === true) info.hasUnreadFailedRun = true;
+  const unreadFailedRunIds = cachedRunIds(value.unreadFailedRunIds);
+  if (unreadFailedRunIds.length > 0) info.unreadFailedRunIds = unreadFailedRunIds;
+  return info;
+}
+
+function cachedRunIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > MAX_CACHED_UNREAD_RUN_IDS) return [];
+  return value.filter((id): id is string => typeof id === 'string');
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 function coerceCachedSession(item: unknown): RemoteSession | null {
@@ -453,6 +822,8 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
       ...(typeof remote.releasedAt === 'number' ? { releasedAt: remote.releasedAt } : {}),
     };
   }
+  const createdBySession = coerceCreatedBySession(item.createdBySession);
+  if (createdBySession) session.createdBySession = createdBySession;
   if (typeof item.pinnedAt === 'string') session.pinnedAt = item.pinnedAt;
   for (const field of ['snoozedUntil', 'snoozedAt', 'archivedAt'] as const) {
     session[field] = typeof item[field] === 'string' && Number.isFinite(Date.parse(item[field]))
@@ -468,13 +839,35 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
     session.lastTurnInboxPolicy = item.lastTurnInboxPolicy;
   }
   if (session.pinnedAt && typeof item.summary === 'string') session.summary = truncateText(item.summary);
-  if (typeof item.preview === 'string') session.preview = truncateText(item.preview);
+  if (typeof item.preview === 'string') session.preview = item.preview.slice(0, MAX_CACHED_HOME_PREVIEW_CHARS);
+  if (hasPendingSessionInterruption(item)) {
+    session.activeTurnStartedAt = finiteNumber(item.activeTurnStartedAt);
+    session.interruptedTurnStartedAt = finiteNumber(item.interruptedTurnStartedAt);
+  }
 
   const extras: Record<string, unknown> = {};
   for (const key of ['hasDraft', 'hasPausedQueue', 'composerDraft'] as const) {
     if (item[key] === true) extras[key] = true;
   }
   return Object.keys(extras).length > 0 ? ({ ...session, ...extras } as RemoteSession) : session;
+}
+
+function coerceCreatedBySession(value: unknown): RemoteSession['createdBySession'] {
+  if (!isRecord(value) || value.kind !== 'session') return null;
+  const cachedId = (id: unknown) =>
+    typeof id === 'string' && id && id.length <= MAX_CACHED_CREATOR_ID_CHARS ? id : undefined;
+  const sessionId = cachedId(value.sessionId);
+  if (!sessionId) return null;
+  const creator: NonNullable<RemoteSession['createdBySession']> = { kind: 'session', sessionId };
+  for (const key of ['messageClientId', 'deviceId', 'botId', 'groupId'] as const) {
+    const id = cachedId(value[key]);
+    if (id) creator[key] = id;
+  }
+  for (const key of ['title', 'deviceName', 'botName', 'groupName'] as const) {
+    const label = value[key];
+    if (typeof label === 'string' && label) creator[key] = truncateText(label);
+  }
+  return creator;
 }
 
 function lastActivityTime(session: RemoteSession): string {

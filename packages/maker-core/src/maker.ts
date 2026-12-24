@@ -54,7 +54,7 @@ import type { MemoryStatus, MemorySetResult, MemoryResetResult } from './types/m
 import type { ConsumeAccountRateLimitResetCreditParams } from './types/account-rate-limits.js';
 import type { NativeSessionOwner, SessionStorage, SessionMeta } from './interfaces/session-storage.js';
 import type { Logger } from './interfaces/logger.js';
-import type { AuthLoginOptions } from './interfaces/auth-adapter.js';
+import type { AuthAdapterOptions, AuthLoginOptions } from './interfaces/auth-adapter.js';
 import type { MakerMemoryManager } from './memory/manager.js';
 
 export interface SessionBeforeStartContext {
@@ -1803,8 +1803,8 @@ export class Maker {
     return this.requireAgent('codex').requiresCodexThreadHostTransfer(opts);
   }
 
-  async getAgentAuthState(agentKind: AgentKind) {
-    return this.requireAgent(agentKind).getAuthState();
+  async getAgentAuthState(agentKind: AgentKind, options?: AuthAdapterOptions) {
+    return this.requireAgent(agentKind).getAuthState(options);
   }
 
   async triggerAgentLogin(agentKind: AgentKind, opts?: AuthLoginOptions) {

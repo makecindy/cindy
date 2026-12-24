@@ -39,6 +39,10 @@ jobs:
     outputs:
       client: ${{ steps.changes.outputs.client }}
       host: ${{ steps.changes.outputs.host }}
+      host_mode: ${{ steps.changes.outputs.host_mode }}
+      host_files_json: ${{ steps.changes.outputs.host_files_json }}
+      host_matrix: ${{ steps.changes.outputs.host_matrix }}
+      host_targeted_matrix: ${{ steps.changes.outputs.host_targeted_matrix }}
       desktop_unit_mode: ${{ steps.changes.outputs.desktop_unit_mode }}
       desktop_files_json: ${{ steps.changes.outputs.desktop_files_json }}
       desktop_main_typecheck: ${{ steps.changes.outputs.desktop_main_typecheck }}
@@ -757,38 +761,21 @@ jobs:
         run: pnpm run test:workspaces --tier integration --workspace @cindy/maker-pi-manager
 
   # Host's Node tests are outside the Vitest workspace tiers. Exercise its
-  # actual loaders, HTTP authorization and worker processes on every desktop OS.
+  # actual loaders, HTTP authorization and worker processes on the selected desktop OSes.
   # Credential tests use synthetic records; no login or system keychain access.
   host-regressions:
     needs: changes
-    if: needs.changes.outputs.host == 'true'
+    if: needs.changes.outputs.host_mode == 'full'
     name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.count }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    # Each platform has its own shard count, planned from measured CI times with
-    # apps/host/scripts/regression-durations.ts plan. Exclude every shard above a
-    # platform's count; scripts/__tests__/hardcoded-color-audit.test.mjs checks both agree.
+    # Shard counts per platform live in HOST_SHARD_COUNTS (scripts/ci-changes.mjs), planned
+    # from measured CI times with apps/host/scripts/regression-durations.ts plan.
+    # PRs add macOS only for macOS-specific or dependency changes: that pool is capped at 50
+    # concurrent jobs and queued PRs for a median of 44 minutes. Pushes to main always run it.
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-        include:
-          - os: ubuntu-latest
-            count: 8
-          - os: windows-latest
-            count: 14
-          - os: macos-latest
-            count: 12
-        exclude:
-          - { os: ubuntu-latest, shard: 9 }
-          - { os: ubuntu-latest, shard: 10 }
-          - { os: ubuntu-latest, shard: 11 }
-          - { os: ubuntu-latest, shard: 12 }
-          - { os: ubuntu-latest, shard: 13 }
-          - { os: ubuntu-latest, shard: 14 }
-          - { os: macos-latest, shard: 13 }
-          - { os: macos-latest, shard: 14 }
+      matrix: ${{ fromJSON(needs.changes.outputs.host_matrix) }}
     steps:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -945,6 +932,79 @@ jobs:
           ARTIFACT_URL: ${{ steps.channel-report.outputs.artifact-url }}
         run: echo "[完整通道清单与债务基线]($ARTIFACT_URL)" >> "$GITHUB_STEP_SUMMARY"
 
+  host-regressions-targeted:
+    needs: changes
+    if: needs.changes.outputs.host_mode == 'targeted'
+    name: Host regressions targeted (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.host_targeted_matrix) }}
+    env:
+      XDT_CI_HOST_FILES_JSON: ${{ needs.changes.outputs.host_files_json }}
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+          fetch-depth: 1
+      - name: Keep Windows temp files on the workspace drive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $temp = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'cindy-tmp'
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          "TEMP=$temp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TMP=$temp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Locate pnpm store
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_path=$(pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+          node -p '"arch=" + process.arch' >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store (read only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+      - name: Select native Host dependencies (Linux and macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
+      - name: Select native Host dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $arch = (node -p "process.arch").Trim()
+          pnpm.cmd config set --location=project --json supportedArchitectures ('{\"os\":[\"win32\"],\"cpu\":[\"' + $arch + '\"],\"libc\":[\"glibc\"]}')
+      - name: Restore pnpm lockfile verification
+        id: pnpm-verification
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+      - name: Install dependencies
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
+        run: pnpm install --frozen-lockfile
+      - name: Run targeted Host regressions
+        run: pnpm --filter @cindy/host test:files
+      - name: Typecheck Host
+        if: matrix.os == 'ubuntu-latest'
+        run: pnpm --filter @cindy/host typecheck
+
   # 保留原 required check 名 verify；各分组仅允许明确无关时跳过，分类失败或任一必需组失败均阻断。
   verify:
     name: verify
@@ -962,6 +1022,7 @@ jobs:
       - linux-mobile-unit
       - linux-packages-unit
       - host-regressions
+      - host-regressions-targeted
     runs-on: ubuntu-latest
     steps:
       - name: Require selected Linux checks, typechecks, unit suites and Host regressions
@@ -985,8 +1046,9 @@ jobs:
           LINUX_MOBILE_UNIT_RESULT: ${{ needs.linux-mobile-unit.result }}
           PACKAGES_UNIT_REQUIRED: ${{ needs.changes.outputs.packages_unit }}
           LINUX_PACKAGES_UNIT_RESULT: ${{ needs.linux-packages-unit.result }}
-          HOST_REQUIRED: ${{ needs.changes.outputs.host }}
+          HOST_MODE: ${{ needs.changes.outputs.host_mode }}
           HOST_REGRESSIONS_RESULT: ${{ needs.host-regressions.result }}
+          HOST_REGRESSIONS_TARGETED_RESULT: ${{ needs.host-regressions-targeted.result }}
         run: |
           test "$CHANGES_RESULT" = "success"
           check_gate() {
@@ -1003,6 +1065,14 @@ jobs:
               *) echo "Linux Desktop unit gate did not pass (mode=$1 shards=$2 targeted=$3)"; exit 1 ;;
             esac
           }
+          check_host_gate() {
+            case "$1:$2:$3" in
+              full:success:skipped) ;;
+              targeted:skipped:success) ;;
+              none:skipped:skipped) ;;
+              *) echo "Host regressions gate did not pass (mode=$1 full=$2 targeted=$3)"; exit 1 ;;
+            esac
+          }
           test "$VERIFY_CHECKS_RESULT" = "success"
           check_gate "$VERIFY_GUARDS_REQUIRED" "$VERIFY_GUARDS_RESULT" "verify-guards"
           check_gate "$RUNNER_FULL_REQUIRED" "$LINUX_RUNNER_TESTS_RESULT" "linux-runner-tests"
@@ -1012,7 +1082,7 @@ jobs:
           check_desktop_gate "$DESKTOP_UNIT_MODE" "$LINUX_UNIT_SHARDS_RESULT" "$LINUX_DESKTOP_TARGETED_RESULT"
           check_gate "$MOBILE_UNIT_REQUIRED" "$LINUX_MOBILE_UNIT_RESULT" "linux-mobile-unit"
           check_gate "$PACKAGES_UNIT_REQUIRED" "$LINUX_PACKAGES_UNIT_RESULT" "linux-packages-unit"
-          check_gate "$HOST_REQUIRED" "$HOST_REGRESSIONS_RESULT" "host-regressions"
+          check_host_gate "$HOST_MODE" "$HOST_REGRESSIONS_RESULT" "$HOST_REGRESSIONS_TARGETED_RESULT"
 
   # Linux 全绿不能覆盖 path separator、盘符、大小写和文件系统能力差异。八个
   # Windows Desktop 分片并行运行（支持全量与静态依赖图裁剪 scoped），纯 Desktop

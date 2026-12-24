@@ -1884,6 +1884,35 @@ describe('CreateWorkerPopover', () => {
     })));
   });
 
+  it.each([0, 2])('explains a missing companion team goal with %i recent messages', async messageCount => {
+    setUpNewTaskFavorites('companion-team-goal');
+    const onSubmit = vi.fn(() => true);
+    render(<CreateWorkerPopover open forceInitialTeamMode leadSessionId="lead" projectSelectionEnabled={false}
+      onClose={vi.fn()} onCreate={vi.fn()} teamEnable={{ leadName: 'Lead', onSubmit }}
+      favoritesContext={{ leadSessionId: 'lead', leadIsOnCurrentComputer: true, capabilities: { supportsOrcaWorkerProject: true } }}
+      companionLaunchContext={{ companionName: 'Companion', messageCount, latestTopic: null }} />);
+    const role = 'orca.createWorker.templates.reviewer.name';
+    fireEvent.click(await screen.findByRole('radio', { name: role }));
+    const goal = screen.getByRole('textbox', { name: 'orca.createWorker.companionGoalLabel' });
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
+    const carry = messageCount ? screen.getByRole('checkbox', { name: /orca.createWorker.carrySourceContext/ }) : null;
+    if (carry) {
+      await waitFor(() => expect(start.disabled).toBe(false));
+      fireEvent.click(carry);
+    }
+    fireEvent.change(goal, { target: { value: '   ' } });
+    expect(start.disabled).toBe(true);
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    expect(screen.queryAllByText('orca.teamView.favorites.fix.model')).toHaveLength(0);
+    expect(canvas.getByRole('button', { name: role, description: /orca.createWorker.companionGoalRequired/ })).toBeTruthy();
+    expect(start.closest('footer')?.textContent).toContain('orca.createWorker.companionGoalRequired');
+    if (carry) fireEvent.click(carry);
+    else fireEvent.change(goal, { target: { value: 'Review the release notes' } });
+    await waitFor(() => expect(start.disabled).toBe(false));
+    expect(screen.queryByText('orca.createWorker.companionGoalRequired')).toBeNull();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it.each(['new task', 'existing session'] as const)('keeps added and reassigned team tasks empty for %s', async (entry) => {
     const owner = 'team-initial-tasks';
     const remembered = 'Review the release checklist';

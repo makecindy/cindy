@@ -147,6 +147,15 @@ it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedde
   expect(embeddedStart).toBeGreaterThan(proxyEnd);
 });
 
+describe('Host owner-scoped desktop events', () => {
+  it('forwards active owner events only outside account transitions', () => {
+    const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+    expect(bootstrap).toMatch(
+      /if \(isHostActiveOwnerPush\(channel\)\) \{\s*if \(!authManager\.getAuthState\(\)\.ownerBoundaryPending\) deliverPluginPush\(channel, payload, ownerStamp\);\s*return;/,
+    );
+  });
+});
+
 describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
