@@ -14868,7 +14868,10 @@
         "allBotsHint": "Hanya Rekan",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Buka obrolan langsung",
-        "copyName": "Salin nama"
+        "copyName": "Salin nama",
+        "myBuddyTag": "Rekan saya",
+        "inThreadHint": "Topik ini",
+        "recentHint": "Terbaru"
       },
       "composer": {
         "label": "Pesan obrolan grup",

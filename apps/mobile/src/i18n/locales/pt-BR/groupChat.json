@@ -74,7 +74,10 @@
     "avatarHint": "Abre o menu do membro. Toque e segure para mencioná-lo.",
     "allBots": "Todos os amigos",
     "groupBuddyTag": "Amigo do grupo",
-    "allBotsHint": "Apenas amigos"
+    "allBotsHint": "Apenas amigos",
+    "myBuddyTag": "Meu amigo",
+    "inThreadHint": "Este tópico",
+    "recentHint": "Recente"
   },
   "composer": {
     "label": "Mensagem da conversa em grupo",

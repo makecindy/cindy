@@ -72,7 +72,10 @@
     "avatarHint": "Öffnet das Mitgliedermenü. Gedrückt halten, um das Mitglied zu erwähnen.",
     "allBots": "Alle Freunde",
     "groupBuddyTag": "Gruppenfreund",
-    "allBotsHint": "Nur Freunde"
+    "allBotsHint": "Nur Freunde",
+    "myBuddyTag": "Mein Freund",
+    "inThreadHint": "Dieser Thread",
+    "recentHint": "Zuletzt"
   },
   "composer": {
     "label": "Gruppenchat-Nachricht",

@@ -72,7 +72,10 @@
     "avatarHint": "タップでメンバーのメニューを開き、長押しでメンションします。",
     "allBots": "すべての仲間",
     "groupBuddyTag": "グループの仲間",
-    "allBotsHint": "仲間のみ"
+    "allBotsHint": "仲間のみ",
+    "myBuddyTag": "自分の仲間",
+    "inThreadHint": "このスレッド",
+    "recentHint": "最近"
   },
   "composer": {
     "label": "グループチャットのメッセージ",
