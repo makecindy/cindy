@@ -2,6 +2,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { shouldHoldMobileReadingRow, type MobileReadingRows } from './messageHistoryAnchor';
 
 const RELEASE_CHECK_MS = 80;
+const SCROLL_STILL_MS = 160;
+
+export function createMobileScrollMotion() {
+  let offset: number | null = null;
+  let movedAt = Number.NEGATIVE_INFINITY;
+  return {
+    note: (next: number, programmatic: boolean) => {
+      if (next !== offset && !programmatic) movedAt = Date.now();
+      offset = next;
+    },
+    isMoving: () => Date.now() - movedAt < SCROLL_STILL_MS,
+  };
+}
 
 export interface MobileReadingWindowProps {
   items: readonly { key: string }[];

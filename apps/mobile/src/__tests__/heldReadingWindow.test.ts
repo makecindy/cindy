@@ -2,7 +2,9 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useHeldReadingWindow, type MobileReadingWindowProps } from '../session/useHeldReadingWindow';
+import {
+  createMobileScrollMotion, useHeldReadingWindow, type MobileReadingWindowProps,
+} from '../session/useHeldReadingWindow';
 
 const window = (keys: string[], patch: Partial<MobileReadingWindowProps> = {}): MobileReadingWindowProps => ({
   items: keys.map(key => ({ key })), detachedReading: true, focusedRequestKey: 'jump:1',
@@ -13,11 +15,11 @@ describe('reading window while the user is scrolling', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  async function mount(first: MobileReadingWindowProps, usesAppOwnedAnchor = false) {
+  async function mount(first: MobileReadingWindowProps, usesAppOwnedAnchor = false, moving = () => false) {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const root = createRoot(document.createElement('div'));
     const scrolling = { value: false };
-    const isScrolling = () => scrolling.value;
+    const isScrolling = () => scrolling.value || moving();
     let shown!: MobileReadingWindowProps;
     function Screen({ incoming }: { incoming: MobileReadingWindowProps }) {
       shown = useHeldReadingWindow(incoming, isScrolling, usesAppOwnedAnchor);
@@ -52,6 +54,33 @@ describe('reading window while the user is scrolling', () => {
       expect(h.detached()).toBe(next.detachedReading);
       await h.dispose();
     });
+
+  it('waits for a scroll-to-top animation that no touch or momentum flag reports', async () => {
+    const motion = createMobileScrollMotion();
+    const h = await mount(reading, false, motion.isMoving);
+    motion.note(4000, false);
+    await h.render(older);
+    for (let offset = 3600; offset >= 0; offset -= 400) {
+      await act(async () => { vi.advanceTimersByTime(100); });
+      motion.note(offset, false);
+      expect(h.shown()).toEqual(['q16', 'q17']);
+    }
+    await h.tick();
+    await h.tick();
+    expect(h.shown()).toEqual(['q11', 'q16', 'q17']);
+    await h.dispose();
+  });
+
+  it('does not wait for the list positioning itself or for a resting offset', async () => {
+    const motion = createMobileScrollMotion();
+    motion.note(800, true);
+    expect(motion.isMoving()).toBe(false);
+    motion.note(900, false);
+    expect(motion.isMoving()).toBe(true);
+    await act(async () => { vi.advanceTimersByTime(200); });
+    motion.note(900, false);
+    expect(motion.isMoving()).toBe(false);
+  });
 
   it('shows changes immediately when nobody is scrolling', async () => {
     const h = await mount(reading);

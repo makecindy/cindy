@@ -533,7 +533,7 @@ import {
   type MobileReadingRows,
   type MobileHistoryAnchorResolveState,
 } from '@/session/messageHistoryAnchor';
-import { useHeldReadingWindow } from '@/session/useHeldReadingWindow';
+import { createMobileScrollMotion, useHeldReadingWindow } from '@/session/useHeldReadingWindow';
 import {
   mobileMessageHistoryAnchorIdentity,
   mobileMessageHistoryOnlyExpandedFirstWorkGroup,
@@ -880,6 +880,7 @@ export function MessageRenderer(incomingProps: {
   }) => void;
 } & MessageActions) {
   const scrollActivityRef = useRef<() => boolean>(() => false);
+  const [scrollMotion] = useState(createMobileScrollMotion);
   const isScrollActive = useCallback(() => scrollActivityRef.current(), []);
   const {
   boundByokLoginEngine,
@@ -1575,7 +1576,7 @@ export function MessageRenderer(incomingProps: {
       historyTouchStartYRef.current !== null
     || isDraggingRef.current
     || isMomentumScrollingRef.current, []);
-  scrollActivityRef.current = isUserControllingScroll;
+  scrollActivityRef.current = () => isUserControllingScroll() || scrollMotion.isMoving();
 
   const revealPositionedHistory = useCallback(() => {
     const animation = initialRevealAnimationRef.current;
@@ -3574,6 +3575,12 @@ export function MessageRenderer(incomingProps: {
     processViewport.inspecting,
   ]);
 
+  const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    scrollMotion.note(event.nativeEvent.contentOffset.y,
+      programmaticScrollInFlightRef.current && reopeningAnchorRef.current !== null);
+    handleScroll(event);
+  }, [handleScroll, scrollMotion]);
+
   const handleHistoryTouchStart = useCallback((event: GestureResponderEvent) => {
     if (!historyPositioningRef.current) return;
     takeOverEntryPosition();
@@ -4701,7 +4708,7 @@ export function MessageRenderer(incomingProps: {
         onLayout={handleListLayout}
         onMetricsChange={handleListMetricsChange}
         onContentSizeChange={handleContentSize}
-        onScroll={handleScroll}
+        onScroll={handleListScroll}
         onScrollBeginDrag={handleScrollBeginDrag}
         onScrollEndDrag={handleScrollEndDrag}
         onMomentumScrollBegin={handleMomentumScrollBegin}
