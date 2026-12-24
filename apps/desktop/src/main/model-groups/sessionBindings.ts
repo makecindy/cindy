@@ -25,7 +25,10 @@ import { modelGroupAlignmentTarget } from '../../shared/modelGroupNextTurn.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
+import { invalidateSyncBatchKey, readInSyncBatch } from '../readBatchScope.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+
+const MODEL_GROUP_BINDINGS_BATCH_KEY = Symbol('modelGroupSessionBindings');
 import { modelGroupAlignmentExpired } from './alignmentCore.js';
 
 const log = createLogger('model-group-session-bindings');
@@ -304,6 +307,7 @@ function writeTo(file: string, state: BindingsState): boolean {
     }));
     dispatchIndex = { file, state: Promise.resolve(cloneState(nextState)) };
     syncCache = { file, state: nextState };
+    invalidateSyncBatchKey(MODEL_GROUP_BINDINGS_BATCH_KEY);
     return true;
   } catch (error) {
     log.warn('model group session binding not saved', { error: error instanceof Error ? error.name : 'unknown' });
@@ -498,17 +502,26 @@ export function readModelGroupSessionBinding(sessionId: string, { repair = true 
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return null;
   const state = readFrom(file, { repair });
-  if (repair) syncCache = { file, state };
+  if (repair) {
+    syncCache = { file, state };
+    invalidateSyncBatchKey(MODEL_GROUP_BINDINGS_BATCH_KEY);
+  }
   return state.bindings.get(sessionId) ?? null;
 }
 
-export function peekModelGroupSessionBinding(sessionId: string): ModelGroupSessionBinding | null {
+function currentBindingsMap(): Bindings | null {
   const file = filePath();
-  if (!file || !validSessionId(sessionId)) return null;
+  if (!file) return null;
   if (syncCache?.file !== file) {
     syncCache = { file, state: readFrom(file) };
   }
-  return syncCache.state.bindings.get(sessionId) ?? null;
+  return syncCache.state.bindings;
+}
+
+export function peekModelGroupSessionBinding(sessionId: string): ModelGroupSessionBinding | null {
+  if (!validSessionId(sessionId)) return null;
+  const bindings = readInSyncBatch(MODEL_GROUP_BINDINGS_BATCH_KEY, currentBindingsMap);
+  return bindings?.get(sessionId) ?? null;
 }
 
 export interface ModelGroupSessionTarget {
