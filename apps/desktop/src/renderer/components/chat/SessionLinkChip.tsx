@@ -16,7 +16,7 @@ import { resolveSessionMessageText } from '@/lib/sessionMessageText';
 import { ApiError } from '@/lib/httpClient';
 import * as sessionService from '@/lib/sessionService';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
-import { remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
+import { remoteBotRouteForSession, resolveLocalDmThreadRoute } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import {
   useSessionNavigationIntent,
@@ -123,13 +123,8 @@ export function useSessionLinkTarget(href: string) {
         return null;
       }
       if (!deviceId && localSession?.source === 'bot') {
-        const { getBotProfiles, ensureBotProfilesLoaded } = await import('@/features/bots/botStore');
-        if (!active()) return null;
-        const entry = await resolveBotRouteForSessionEntry(sessionId, {
-          readProfiles: getBotProfiles, loadProfiles: ensureBotProfilesLoaded,
-        });
-        if (!active()) return null;
-        if (entry?.dmThread) return entry.route;
+        const route = await resolveLocalDmThreadRoute(sessionId, active);
+        if (route || !active()) return route;
       }
       return resolveSessionRoute(sessionId, localSession ?? remoteSession, { remote: !!deviceId });
     };
@@ -159,13 +154,30 @@ export function useSessionLinkTarget(href: string) {
 
 export function SessionLinkChip(props: SessionLinkChipProps) {
   const navigate = useNavigate();
+  const navigationMode = useSessionNavigationMode();
+  const { t } = useTranslation();
   const target = parseGroupThreadLink(props.href);
   if (!target) return <SessionTargetChip {...props} />;
   const search = new URLSearchParams({ messageId: target.messageId, threadRootId: target.threadRootId });
-  return <button type="button" className="inline-flex max-w-full align-middle" onClick={event => {
+  const route = `/bots/groups/${target.groupId}?${search}`;
+  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
     event.stopPropagation();
-    navigate(`/bots/groups/${target.groupId}?${search}`);
-  }}>
+    if (navigationMode === 'sidebar-embedded' || isSeparateLinkActivation(event)) {
+      void window.electronAPI.maker.openSessionInNewWindow(route).catch(
+        () => toast.error(t('chat.markdownRenderer.openLinkFailed')),
+      );
+      return;
+    }
+    navigate(route);
+  };
+  return <button
+    type="button"
+    className="inline-flex max-w-full align-middle"
+    onClick={handleClick}
+    onAuxClick={event => { if (event.button === 1) handleClick(event); }}
+    onKeyDown={activateInlineLinkFromKeyboard}
+  >
     <QuoteChip quote={{ text: props.label || props.href }} className="underline underline-offset-2" />
   </button>;
 }

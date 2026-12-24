@@ -197,7 +197,7 @@ On desktop, you can choose a different shortcut in **Settings > Voice Input**. O
 
 In a desktop chat with a buddy, hover over your message or your buddy’s reply and click **Start a thread**. If it already has replies, click **View thread** to continue the discussion. Start a thread on another message for a separate discussion.
 
-Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there.
+Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
 
 ## Pin a buddy
 

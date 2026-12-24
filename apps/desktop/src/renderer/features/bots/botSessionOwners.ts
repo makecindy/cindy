@@ -117,6 +117,15 @@ export async function resolveBotRouteForSessionEntry(
   return botRouteForOwnedSession(profiles, sessionId);
 }
 
+export async function resolveLocalDmThreadRoute(sessionId: string, active: () => boolean): Promise<string | null> {
+  const { getBotProfiles, ensureBotProfilesLoaded } = await import('./botStore');
+  if (!active()) return null;
+  const entry = await resolveBotRouteForSessionEntry(sessionId, {
+    readProfiles: getBotProfiles, loadProfiles: ensureBotProfilesLoaded,
+  });
+  return active() && entry?.dmThread ? entry.route : null;
+}
+
 export interface SessionEntryNavigatorDeps {
   isRemoteDevice?: (deviceId: string) => Promise<boolean>;
   readKnownBotRoute: (sessionId: string) => BotSessionEntryTarget | null;

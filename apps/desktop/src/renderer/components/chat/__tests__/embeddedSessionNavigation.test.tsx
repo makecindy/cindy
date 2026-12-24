@@ -436,6 +436,16 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(mocks.getSession).not.toHaveBeenCalled();
   });
 
+  it('opens embedded group replies in a separate window and keeps the host chat', () => {
+    const group = '40000000-0000-4000-8000-000000000001';
+    const root = '40000000-0000-4000-8000-000000000002';
+    const reply = '40000000-0000-4000-8000-000000000003';
+    render(embedded(<SessionLinkChip href={`cindy://group-thread/${group}/${root}/${reply}`} label="Group reply" />));
+    fireEvent.click(screen.getByText('Group reply'));
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.openSessionInNewWindow).toHaveBeenCalledWith(`/bots/groups/${group}?messageId=${reply}&threadRootId=${root}`);
+  });
+
   it('opens embedded session links in a separate window without taking the host route', async () => {
     render(embedded(<SessionLinkChip href="xdt-maker://session/session-a" label="Session A" />));
 
