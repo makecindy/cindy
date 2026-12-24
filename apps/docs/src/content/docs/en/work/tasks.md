@@ -31,6 +31,7 @@ sources:
   - "apps/desktop/src/renderer/lib/makerChatStore.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/mobile/src/session/useSessionListActions.ts"
+  - "packages/maker-shared/src/liveTaskPriority.ts"
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
@@ -63,11 +64,14 @@ sources:
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
+  - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-22
-verifiedRevision: 825d9da90b382f389a11fa93b36afd6b770a2179
+  - "apps/mobile/src/session/ComposerPalettePanel.tsx"
+  - "apps/mobile/src/session/useAtResourcePalette.ts"
+verified: 2026-12-23
+verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -92,6 +96,8 @@ The desktop and mobile apps each remember your choice for the project. For remot
 With automatic cleanup enabled, an idle worktree used by one session may hibernate after the selected period. Cindy keeps copies with uncommitted changes, active or queued work, pending replies, automations or other sessions using them. It also skips large file backups that would leave little space to reclaim. Send another message to restore the copy.
 
 **Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry.
+
+If an automation attached to a session will run again within 10 minutes, a new result first stays in **Working** in the inbox. The session moves to **Pending** if that run does not start on time. If a run fails or needs your answer, the session moves to **Pending** right away.
 
 In your phone’s inbox, swipe left on a pinned session, a session linked to a chat, or one with an active automation and tap **Done**. If the computer has newer activity, Cindy refreshes the list, keeps the session open and leaves new replies unread. A brief notice appears at the bottom of the list. Review the updates and tap **Done** again if you’re finished.
 
@@ -130,7 +136,8 @@ To use another model, tap **Change Model**, choose an available model, then tap 
 On your phone, if a route switch fails, expand the error in the picker to see why each source was unavailable. If later messages are paused while the current session waits for an automatic retry, you can resume the queue separately.
 
 - If creating a session or sending a message fails, follow the prompt to retry, change models, or edit the message. You can delete a saved message from its More menu. After a brief disconnection, Cindy tries to recover automatically. If delivery is still unconfirmed, tap **Retry** once. Cindy checks the delivery status and resends the original message if needed.
-- When a `/` or `@` list loads only partly, you can still select available items or tap **Retry**. If an attachment preview fails, check the computer connection, file location, or access permissions and try fetching it again.
+- When a `/` or `@` list loads only partly, you can still select available items. For a temporary failure, tap **Retry**. If your phone says it can’t search the folder, open a session in a project folder you’ve already added and type `@` there.
+- If an attachment preview fails, check the computer connection, file location, or access permissions and try fetching it again.
 - Tap **View automation** on a failure notice to check recent runs. If you didn’t receive confirmation after tapping **Run now**, check whether the automation started before running it again.
 
 If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. If the message appeared after you moved the task to another computer, you can also choose **Switch back** on desktop to continue on the original one. To keep the current sign-in, choose **Continue in a copy with this account**. After you confirm, the copy sends the earlier conversation with the current account and the original task stays unchanged. You can also start a new task. Cindy won’t automatically forward the message to another account.
@@ -177,6 +184,12 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 - If a self-hosted relay blocks attachments, check the relay settings and use a connection that supports attachments. Cindy won’t switch routes automatically.
 - If delivery is unconfirmed, wait for the destination computer to come online and look for the session there. Then select **Retry** on the original computer. Cindy checks the receipt first. The original session may stay locked until delivery is resolved.
 - If the move is cancelled, you can keep working on the original computer. On your phone, a moved task’s input box says it now continues on another computer.
+
+## Dictate a message
+
+Focus the message field in a new or existing task. Press **Option+Space** on macOS or **Ctrl+Shift+Space** on Windows, Linux X11, or a phone or tablet with an external keyboard. Hold for at least 450 ms while speaking, then release any key in the combination to finish. To record hands-free, tap once to start and again to finish. Review the transcript in the message field before sending.
+
+On desktop, you can choose a different shortcut in **Settings > Voice Input**. On Wayland, choose a shortcut there first and use it with a Cindy input field focused.
 
 ## Pin a buddy
 

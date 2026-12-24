@@ -76,20 +76,60 @@ class ScreenMotionGrid {
   }
 };
 
+static void callUserStopped(napi_env env, napi_value jsCallback, void *, void *) {
+  if (!env || !jsCallback) return;
+  napi_value undefined;
+  if (napi_get_undefined(env, &undefined) == napi_ok) {
+    napi_call_function(env, undefined, jsCallback, 0, nullptr, nullptr);
+  }
+}
+
 struct Frames {
   std::mutex lock;
   ScreenMotionGrid motion;
   std::condition_variable ready;
   bool closed = false;
+  bool userStopped = false;
+  bool userStopNotified = false;
   bool fresh = false;
   PictureRef latest;
   double change = 0;
+  napi_threadsafe_function onUserStopped = nullptr;
 
-  void stop() {
-    std::lock_guard guard(lock);
-    closed = true;
-    latest.reset();
-    ready.notify_all();
+  ~Frames() {
+    releaseCallback();
+  }
+
+  void releaseCallback() {
+    napi_threadsafe_function fn = nullptr;
+    {
+      std::lock_guard guard(lock);
+      fn = onUserStopped;
+      onUserStopped = nullptr;
+    }
+    if (fn) napi_release_threadsafe_function(fn, napi_tsfn_abort);
+  }
+
+  void stop(bool stoppedByUser = false) {
+    napi_threadsafe_function notify = nullptr;
+    {
+      std::lock_guard guard(lock);
+      closed = true;
+      if (stoppedByUser) {
+        userStopped = true;
+        if (onUserStopped && !userStopNotified) {
+          userStopNotified = true;
+          notify = onUserStopped;
+          onUserStopped = nullptr;
+        }
+      }
+      latest.reset();
+      ready.notify_all();
+    }
+    if (notify) {
+      napi_call_threadsafe_function(notify, nullptr, napi_tsfn_nonblocking);
+      napi_release_threadsafe_function(notify, napi_tsfn_release);
+    }
   }
 
   void publish(CVPixelBufferRef buffer, double area) {
@@ -115,6 +155,21 @@ static double changedFraction(NSArray *dirty, CGSize bounds) {
     if (!CGRectIsEmpty(value)) total += value.size.width * value.size.height;
   }
   return std::min(1.0, total / std::max(1.0, bounds.width * bounds.height));
+}
+
+static BOOL isUserStoppedStreamError(NSError *error) {
+  if (@available(macOS 12.3, *)) {
+    NSError *current = error;
+    for (int depth = 0; current && depth < 4; depth++) {
+      if ([current.domain isEqualToString:SCStreamErrorDomain] &&
+          current.code == SCStreamErrorUserStopped) {
+        return YES;
+      }
+      id underlying = current.userInfo[NSUnderlyingErrorKey];
+      current = [underlying isKindOfClass:[NSError class]] ? underlying : nil;
+    }
+  }
+  return NO;
 }
 
 API_AVAILABLE(macos(12.3))
@@ -167,6 +222,7 @@ API_AVAILABLE(macos(12.3))
 
 - (void)close {
   frames->stop();
+  frames->releaseCallback();
   dispatch_async(_control, ^{
     self->_closed = YES;
     [self releaseWakeAssertion];
@@ -175,7 +231,7 @@ API_AVAILABLE(macos(12.3))
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
-  frames->stop();
+  frames->stop(isUserStoppedStreamError(error));
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample
@@ -187,6 +243,14 @@ API_AVAILABLE(macos(12.3))
       ? (__bridge NSDictionary *)CFArrayGetValueAtIndex(array, 0) : nil;
     NSNumber *status = metadata[SCStreamFrameInfoStatus];
     if (!status || status.integerValue == SCFrameStatusIdle) return;
+    if (status.integerValue == SCFrameStatusStopped ||
+        status.integerValue == SCFrameStatusBlank ||
+        status.integerValue == SCFrameStatusSuspended) {
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), self->_control, ^{
+        if (!self->_closed) self->frames->stop();
+      });
+      return;
+    }
     if (status.integerValue != SCFrameStatusComplete && status.integerValue != SCFrameStatusStarted) {
       frames->stop();
       return;
@@ -276,7 +340,7 @@ API_AVAILABLE(macos(12.3))
           [self->_stream startCaptureWithCompletionHandler:^(NSError *reason) {
             dispatch_async(self->_control, ^{
               self->_starting = NO;
-              if (reason) self->frames->stop();
+              if (reason) self->frames->stop(isUserStoppedStreamError(reason));
               if (reason || self->_closed) [self stopStream];
             });
           }];
@@ -305,26 +369,46 @@ static void *external(napi_env env, napi_value value, const napi_type_tag *tag) 
 static napi_value openScreen(napi_env env, napi_callback_info info) {
   @autoreleasepool {
     if (@available(macOS 12.3, *)) {
-      napi_value args[5], token;
-      size_t count = 5;
+      napi_value args[6], token;
+      size_t count = 6;
       uint32_t display, fps, edge, length;
       bool overlay;
-      if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 5 ||
+      if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok ||
+          (count != 5 && count != 6) ||
           napi_get_value_uint32(env, args[0], &display) != napi_ok || !display ||
           napi_get_value_uint32(env, args[1], &fps) != napi_ok || (fps != 30 && fps != 60) ||
           napi_get_value_uint32(env, args[2], &edge) != napi_ok || edge > 8192 ||
           napi_get_value_bool(env, args[3], &overlay) != napi_ok ||
           napi_get_array_length(env, args[4], &length) != napi_ok || length > 128)
         return unavailable(env);
+      napi_threadsafe_function userStoppedCallback = nullptr;
+      if (count == 6) {
+        napi_valuetype type = napi_undefined;
+        if (napi_typeof(env, args[5], &type) != napi_ok) return unavailable(env);
+        if (type == napi_function) {
+          napi_value resourceName;
+          if (napi_create_string_utf8(env, "mac-gpu-user-stopped", NAPI_AUTO_LENGTH, &resourceName) != napi_ok ||
+              napi_create_threadsafe_function(env, args[5], nullptr, resourceName, 1, 1, nullptr, nullptr, nullptr,
+                                              callUserStopped, &userStoppedCallback) != napi_ok)
+            return unavailable(env);
+          napi_unref_threadsafe_function(env, userStoppedCallback);
+        } else if (type != napi_undefined && type != napi_null) {
+          return unavailable(env);
+        }
+      }
       NSMutableSet<NSNumber *> *excluded = [NSMutableSet set];
       for (uint32_t i = 0; i < length; ++i) {
         napi_value value;
         uint32_t idValue;
         if (napi_get_element(env, args[4], i, &value) != napi_ok ||
-            napi_get_value_uint32(env, value, &idValue) != napi_ok || !idValue) return unavailable(env);
+            napi_get_value_uint32(env, value, &idValue) != napi_ok || !idValue) {
+          if (userStoppedCallback) napi_release_threadsafe_function(userStoppedCallback, napi_tsfn_abort);
+          return unavailable(env);
+        }
         [excluded addObject:@(idValue)];
       }
       CindyGpuScreen *source = [CindyGpuScreen new];
+      source->frames->onUserStopped = userStoppedCallback;
       void *owned = (__bridge_retained void *)source;
       if (napi_create_external(env, owned, [](napi_env, void *ptr, void *) {
             if (@available(macOS 12.3, *)) {
@@ -353,6 +437,7 @@ struct Read {
   PictureRef picture;
   double change = 0;
   bool failed = false;
+  bool userStopped = false;
 };
 
 static void waitForPicture(napi_env, void *data) {
@@ -362,6 +447,7 @@ static void waitForPicture(napi_env, void *data) {
   frames.ready.wait_for(guard, std::chrono::milliseconds(read.timeout), [&] {
     return frames.closed || frames.fresh || (read.keyframe && frames.latest);
   });
+  read.userStopped = frames.userStopped;
   read.failed = frames.closed || !frames.latest;
   if (!read.failed && (frames.fresh || read.keyframe)) {
     read.picture = frames.latest;
@@ -381,6 +467,14 @@ static void finishRead(napi_env env, napi_status status, void *data) {
   napi_value result, none;
   napi_get_null(env, &none);
   if (status != napi_ok || read->failed) {
+    if (read->userStopped) {
+      napi_value message, error;
+      if (napi_create_string_utf8(env, "DESKTOP_STOPPED", NAPI_AUTO_LENGTH, &message) == napi_ok &&
+          napi_create_error(env, nullptr, message, &error) == napi_ok) {
+        napi_reject_deferred(env, read->deferred, error);
+        return;
+      }
+    }
     napi_reject_deferred(env, read->deferred, none);
     return;
   }

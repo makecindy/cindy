@@ -114,7 +114,8 @@ import { cn } from '@/lib/utils';
 import { clearComposerTypingActivity, markComposerTypingActivity } from '@/lib/composerTypingActivity';
 import { Spinner } from '@/components/ui/spinner';
 import { getToastSnapshot, toast } from '@/lib/toast';
-import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { parseAttachmentSourceUnavailable } from '../../../shared/attachmentSafety';
 import { buildModelWindowRecoveryToast } from './modelWindowErrorToast';
 import { Tip } from '@/components/ui/tooltip';
 import type {
@@ -162,6 +163,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
   isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import {
   insertPromptIntoEditor,
@@ -336,6 +338,8 @@ import {
   addPluginSkillSetupCommands,
   beginSlashCommandRosterLoad,
   buddySkillLabel,
+  canReuseSlashCommandRoster,
+  completeSlashCommandRosterLoad,
   EMPTY_SLASH_COMMANDS,
   failSlashCommandRosterLoad,
   filterSlashCommands,
@@ -528,6 +532,7 @@ import {
 } from '@/voice-input/startCue';
 import {
   formatVoiceInputShortcut,
+  isVoiceInputShortcutKey,
   isVoiceInputShortcutMatch,
   isVoiceInputShortcutRelease,
   type VoiceInputShortcut,
@@ -773,6 +778,7 @@ interface ChatInputProps {
   readModelGroupDevices?(): void | (() => void);
   pluginEngines?: PluginEnginesPickerProps;
   pluginEngineSession?: PluginEngineSessionPickerProps;
+  sharedRemoteModelDisplay?: import('@cindy/maker-shared').SessionRemoteModelDisplay | null;
   onUnifiedDraftSelect?: (selection: {
     vendor: 'cc' | 'codex' | 'pi';
     providerId: string;
@@ -1074,6 +1080,7 @@ export function ChatInput({
   readModelGroupDevices,
   pluginEngines,
   pluginEngineSession,
+  sharedRemoteModelDisplay,
   selectedFavoriteUid = null,
 }: ChatInputProps) {
   const pluginEngineActive = !!pluginEngineSession || (!sessionId && !!pluginEngines?.active);
@@ -3163,6 +3170,7 @@ export function ChatInput({
   ]);
 
   useEffect(() => {
+    let shortcutTarget: string | null = null;
     const clearPressTimer = () => {
       const press = voiceShortcutPressRef.current;
       if (!press?.timer) return;
@@ -3184,6 +3192,11 @@ export function ChatInput({
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat && event.code === shortcutTarget) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const currentState = voiceInputStateRef.current;
       if (
         event.key === 'Escape' &&
@@ -3273,6 +3286,14 @@ export function ChatInput({
         return;
       }
 
+      const currentPress = voiceShortcutPressRef.current;
+      if (currentPress && !isVoiceInputShortcutKey(event, currentPress.shortcut)) {
+        clearPressTimer();
+        voiceShortcutPressRef.current = null;
+        void voiceInputStopRef.current();
+        return;
+      }
+
       const shortcut = voiceShortcutRef.current;
       if (!shortcut || event.repeat || event.isComposing) return;
       if (!isVoiceInputShortcutMatch(event, shortcut)) return;
@@ -3297,6 +3318,7 @@ export function ChatInput({
       ) {
         return;
       }
+      shortcutTarget = shortcut.code;
       localVoiceShortcutHandledAtRef.current = performance.now();
       if (voiceShortcutActionInFlightRef.current) return;
       voiceShortcutActionInFlightRef.current = true;
@@ -3325,6 +3347,7 @@ export function ChatInput({
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.code === shortcutTarget) shortcutTarget = null;
       const press = voiceShortcutPressRef.current;
       const releaseCurrentPress = Boolean(
         press && isVoiceInputShortcutRelease(event, press.shortcut),
@@ -3341,13 +3364,11 @@ export function ChatInput({
     };
 
     const handleWindowBlur = () => {
-      const press = voiceShortcutPressRef.current;
-      if (!press) return;
+      shortcutTarget = null;
+      if (!voiceShortcutPressRef.current) return;
       clearPressTimer();
       voiceShortcutPressRef.current = null;
-      if (press.longPress) {
-        void voiceInputStopRef.current();
-      }
+      void voiceInputStopRef.current();
     };
 
     window.addEventListener('keydown', handleKeyDown, true);
@@ -4168,7 +4189,13 @@ export function ChatInput({
   const slashContextReady = !awaitingCreation && (!sessionId || runtimeAgentKind != null || !!pluginEngineSession);
   const slashWorkingDir = sessionId ? initialWorkingDir : workingDir;
   const isRemoteSession = !!remoteHostId;
+  const slashOwnerGeneration = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
   const slashCommandContextKey = JSON.stringify([
+    slashOwnerGeneration.dataOwnerId,
+    slashOwnerGeneration.generation,
     slashWorkingDir ?? null,
     slashContextReady,
     paletteAgentKind,
@@ -4177,6 +4204,18 @@ export function ChatInput({
     deviceLinkDeviceId ?? null,
     ...(pluginEngineActive ? ['plugin-engine'] : []),
   ]);
+  const slashCommandReuseKey =
+    slashContextReady && !window.electronAPI?.hostClientMode
+      ? JSON.stringify([
+          slashOwnerGeneration.dataOwnerId,
+          slashOwnerGeneration.generation,
+          slashWorkingDir ?? null,
+          paletteAgentKind,
+          isRemoteSession,
+          deviceLinkDeviceId ?? null,
+          ...(pluginEngineActive ? ['plugin-engine'] : []),
+        ])
+      : undefined;
   const [slashCommandLoadState, setSlashCommandLoadState] = useState<SlashCommandRosterState>({
     contextKey: '',
     status: 'loading',
@@ -4184,14 +4223,19 @@ export function ChatInput({
   });
   const [piRuntimeCommandStatus, setPiRuntimeCommandStatus] =
     useState<PiPackageCommandRuntimeStatus | null>(null);
-  const slashCommandsReady = slashContextReady && isSlashCommandRosterReady(
+  const [piRuntimeLoadRevision, setPiRuntimeLoadRevision] = useState(0);
+  const reuseSlashCommandRoster = canReuseSlashCommandRoster(
     slashCommandLoadState,
-    slashCommandContextKey,
+    slashCommandReuseKey,
+  );
+  const slashCommandsReady = slashContextReady && (
+    isSlashCommandRosterReady(slashCommandLoadState, slashCommandContextKey)
+    || reuseSlashCommandRoster
   );
   const localClearConfirmed = slashContextReady &&
     isDesktopCommandConfirmed(slashCommandLoadState, slashCommandContextKey, 'clear');
   const mergedCommands =
-    slashCommandLoadState.contextKey === slashCommandContextKey
+    slashCommandLoadState.contextKey === slashCommandContextKey || reuseSlashCommandRoster
       ? slashCommandLoadState.commands
       : EMPTY_SLASH_COMMANDS;
   const planModeCommandAvailable = planModeEntry !== undefined;
@@ -4215,7 +4259,7 @@ export function ChatInput({
     (opts?: { forceReload?: boolean }) => {
       const seq = ++slashCommandLoadSeqRef.current;
       setSlashCommandLoadState((current) =>
-        beginSlashCommandRosterLoad(current, slashCommandContextKey),
+        beginSlashCommandRosterLoad(current, slashCommandContextKey, slashCommandReuseKey),
       );
       loadAllCommands(
         paletteAgentKind,
@@ -4235,11 +4279,15 @@ export function ChatInput({
       )
         .then((cmds) => {
           if (slashCommandLoadSeqRef.current === seq) {
-            setSlashCommandLoadState({
-              contextKey: slashCommandContextKey,
-              status: 'ready',
-              commands: cmds,
-            });
+            setSlashCommandLoadState((current) =>
+              completeSlashCommandRosterLoad(
+                current,
+                slashCommandContextKey,
+                cmds,
+                slashCommandReuseKey,
+              ),
+            );
+            if (paletteAgentKind === 'pi') setPiRuntimeLoadRevision((revision) => revision + 1);
           }
         })
         .catch(() => {
@@ -4247,6 +4295,7 @@ export function ChatInput({
             setSlashCommandLoadState((current) =>
               failSlashCommandRosterLoad(current, slashCommandContextKey),
             );
+            if (paletteAgentKind === 'pi') setPiRuntimeLoadRevision((revision) => revision + 1);
           }
         });
     },
@@ -4258,6 +4307,7 @@ export function ChatInput({
       sessionId,
       deviceLinkDeviceId,
       slashCommandContextKey,
+      slashCommandReuseKey,
       pluginEngineActive,
     ],
   );
@@ -4769,6 +4819,7 @@ export function ChatInput({
     mergedCommands,
     paletteAgentKind,
     piRuntimeCommandStatus,
+    piRuntimeLoadRevision,
     reloadSlashCommands,
     sessionId,
     slashOpen,
@@ -6069,10 +6120,13 @@ export function ChatInput({
       if (!saved) toast.error(t('ipcError.INTERNAL'));
     } catch (error) {
       log.warn('queue edit rejected:', error instanceof Error ? error.message : String(error));
+      const unavailableAttachment = parseAttachmentSourceUnavailable(extractIpcError(error));
       toast.error(
         isAnnotationBurnInError(error)
           ? t('chat.media.annotateBurnFailedNotSaved')
-          : t(mapIpcErrorToI18nKey(error, { fallback: 'ipcError.INTERNAL' })),
+          : unavailableAttachment
+            ? `${unavailableAttachment.name ? t('chat.errorBanner.attachmentSourceUnavailableNamed', { name: unavailableAttachment.name }) : t('chat.errorBanner.attachmentSourceUnavailable')}\n${t('chat.errorBanner.attachmentSourceUnavailableRecovery')}`
+            : t(mapIpcErrorToI18nKey(error, { fallback: 'ipcError.INTERNAL' })),
       );
     } finally {
       setSendDispatchInFlight(false);
@@ -8788,6 +8842,19 @@ export function ChatInput({
       {...(unifiedPanelActive && pluginEngines && (!sessionId || sessionAgentSwitchSupported)
         ? { pluginEngines } : {})}
       {...(pluginEngineSession && !agentSwitchIntent ? { pluginEngineSession } : {})}
+      {...(sharedGuest && sharedRemoteModelDisplay?.modelName && !pluginEngineSession && !agentSwitchIntent
+        ? {
+            resolvedTriggerSource: {
+              modelName: sharedRemoteModelDisplay.modelName,
+              ...(sharedRemoteModelDisplay.effort ? { effort: sharedRemoteModelDisplay.effort } : {}),
+              ...(sharedRemoteModelDisplay.effortDisplayName ? { effortDisplayName: sharedRemoteModelDisplay.effortDisplayName } : {}),
+              ...(sharedRemoteModelDisplay.modelIcon ? { modelIcon: sharedRemoteModelDisplay.modelIcon } : {}),
+              ...(sharedRemoteModelDisplay.providerLogoKind
+                ? { providerLogoKind: sharedRemoteModelDisplay.providerLogoKind as import('@cindy/model-providers').ProviderView['logoKind'] }
+                : {}),
+            },
+          }
+        : {})}
       {...(pluginEnginePending ? { pluginEnginePending } : {})}
       selectedFavoriteUid={effectiveSelectedFavoriteUid}
       onSessionFavoriteAnchorChange={

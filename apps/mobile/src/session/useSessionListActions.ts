@@ -725,6 +725,9 @@ export function useSessionListActions(options?: {
     runSwipeAction(session, action, action === 'pin' || action === 'unpin' ? { hapticOnSuccess: 'selection' } : undefined);
   }, [applyOfflineInboxAction, discardRenameDraft, generateTitle, isSessionHostOffline, patchSession, preferredRpcDeviceId, runSwipeAction, t]);
 
+  const applySessionSheetActionRef = useRef(applySessionSheetAction);
+  applySessionSheetActionRef.current = applySessionSheetAction;
+
   const handleSessionSheetAction = useCallback((action: SessionSwipeAction) => {
     const session = actionSheetSession;
     setActionSheetSession(null);
@@ -829,18 +832,19 @@ export function useSessionListActions(options?: {
   const showSessionOptions = useCallback((session: RemoteSession, context?: SessionOptionsContext) => {
     const device = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     const owner = device && !isSharedTaskPeer(device.rpcDeviceId) && captureMobileRemoteControlScope(device.rpcDeviceId);
-    const current = (): boolean => forkMenuScope.current === current && forkViewRef.current === forkView
+    const view = forkViewRef.current;
+    const current = (): boolean => forkMenuScope.current === current && view !== null && forkViewRef.current === view
       && !!owner && owner() && !getMobileAuthOwner().switching;
     forkMenuScope.current = owner && forkNavigationRef.current ? current : null;
     setActionSheetContext(context);
     setActionSheetSession(session);
-  }, [forkView, preferredRpcDeviceId]);
+  }, [preferredRpcDeviceId]);
 
   const snoozeSession = useCallback((session: RemoteSession) => {
     swipeRegistry.closeOpenRow();
     const until = taskSnoozeUntil(session);
-    applySessionSheetAction(session, until > Date.now() ? 'wake' : 'snooze');
-  }, [applySessionSheetAction, swipeRegistry]);
+    applySessionSheetActionRef.current(session, until > Date.now() ? 'wake' : 'snooze');
+  }, [swipeRegistry]);
 
   const confirmSnooze = useCallback((until: string) => {
     const session = snoozeSessionTarget;
