@@ -1949,6 +1949,7 @@ export function openRegionalClientWindow(sender: Electron.WebContents) {
   });
 }
 
+let scanHostSkillsForSetup: RegisterSetupMigrationOptions['scanHostSkills'];
 let setHostPluginEnabledForImport: RegisterSetupMigrationOptions['setHostPluginEnabled'];
 
 const ownerLocationPickerTitles = {
@@ -2174,6 +2175,28 @@ function installHostClientMode(): boolean {
     },
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
+  scanHostSkillsForSetup = async () => {
+    const entry = findHostIpcEntry('skillhub:scan');
+    const window = mainWindowRef;
+    if (!entry || !window || !isTrustedAppRendererWindow(window)) {
+      throwIpcError('PRECONDITION_FAILED', 'Migration skill scan requires an active window');
+    }
+    const document = capturePickerDocument?.(window.webContents);
+    if (!document) throwIpcError('PRECONDITION_FAILED', 'Migration skill scan requires an active document');
+    const owner = projectWindowOwnerStamp();
+    const check = () => {
+      document.signal.throwIfAborted();
+      if (!owner.dataOwnerId || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ||
+        !matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) {
+        throwIpcError('OWNER_CHANGED', 'Migration skill scan account changed');
+      }
+    };
+    check();
+    const migrationScanDocument = { ...document, id: document.id + '-setup' };
+    const result = await ipcProxy.invoke(entry, [{ projects: [] }], migrationScanDocument);
+    check();
+    return result;
+  };
   hostManagementIpcProxy = ipcProxy;
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const pinnedCardMode = createPinnedCardModeRelay({
@@ -9228,6 +9251,7 @@ const registerIpcHandlers = () => {
   });
   registerSetupMigration({
     hostClient: hostClientMode, setHostPluginEnabled: setHostPluginEnabledForImport,
+    scanHostSkills: scanHostSkillsForSetup,
     getMaker: getMakerCore,
     getManagedSkillRoots: () => getGhostManager().managedRootDirs(),
     getBuiltInSkills: () => builtInSkillDescriptors(

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc.js';
+import { SETUP_SNAPSHOT_CHANNEL } from '@cindy/device-link';
 
 const world = vi.hoisted(() => ({
   owner: 'owner-a:1',
@@ -40,7 +41,8 @@ vi.mock('../windowBroadcast.js', () => ({
   },
 }));
 
-import { setDeviceLinkDelegatedToDaemon, updateRemoteDaemonEdgeState } from '../index.js';
+import { DeviceLinkReadinessError } from '../backgroundLink.js';
+import { remoteBackgroundInvoke, setDeviceLinkDelegatedToDaemon, updateRemoteDaemonEdgeState } from '../index.js';
 import { invalidateProviderMetadataContinuity, invokeProviderMetadataContinuity } from '../providerMetadataContinuity.js';
 
 const catalogs = new Map<string, string>();
@@ -149,4 +151,11 @@ it('ignores daemon reports once delegation has ended', async () => {
   await readCatalog('desk');
   expect(fetched).toEqual(['desk']);
   updateRemoteDaemonEdgeState(null);
+});
+
+it('reports a local readiness failure when migration reads before the embedded client initializes', async () => {
+  world.authenticated = false;
+  setDeviceLinkDelegatedToDaemon(false);
+  await expect(remoteBackgroundInvoke('desk', SETUP_SNAPSHOT_CHANNEL, [{ action: 'caps' }]))
+    .rejects.toBeInstanceOf(DeviceLinkReadinessError);
 });
