@@ -13,7 +13,8 @@ export type SetupWriter = {
   publishLocked: LockedPublication;
   recordWritten(names: readonly string[]): void;
 };
-export type SetupRecordedWrites = { has(name: string): boolean };
+export type SetupRecordedWrites = { settled: boolean; has(name: string): boolean };
+export type SetupReadBack = (recorded: SetupRecordedWrites | null) => boolean | Promise<boolean | 'resume'>;
 
 export type SetupStep = 'ssh-key' | 'transfer';
 const steps: readonly SetupStep[] = ['ssh-key', 'transfer'];
@@ -21,8 +22,9 @@ const steps: readonly SetupStep[] = ['ssh-key', 'transfer'];
 export type SetupExecution = {
   check(): Promise<void>;
   pending(key: string): boolean;
-  reconcile(key: string, target: string,
-    readBack: (recorded: SetupRecordedWrites | null) => Promise<boolean> | boolean): Promise<boolean>;
+  importedAwaitingDisable(key: string): boolean;
+  reconcile(key: string, target: string, readBack: SetupReadBack): Promise<boolean>;
+  resume(key: string, absent: () => Promise<boolean>): Promise<boolean>;
   effect<T>(key: string, work: (writer: SetupWriter) => T | Promise<T>, target?: string): Promise<T>;
   step<T>(name: SetupStep, items: readonly string[], work: (writer: SetupWriter) => T | Promise<T>): Promise<T>;
   finishSummary(save: (publishLocked: LockedPublication, receipt: string) => Promise<unknown>): Promise<void>;
@@ -108,6 +110,7 @@ function collect(previous: ReturnType<typeof read>) {
 }
 
 const SUMMARY = digest('summary');
+const batchOf = (run: string) => digest('local-skill-batch|' + run);
 
 function settleSummaries(history: Receipt[], landed: string | null) {
   const receipt = landed === null ? null : digest(landed);
@@ -123,12 +126,28 @@ function settleSummaries(history: Receipt[], landed: string | null) {
   }
 }
 
+export type SetupExecutionMark = { stamp: string; backup: string | null; run: string | null; interrupted: boolean; settled: string | null };
+
+export function readSetupExecutionMark(root: string): SetupExecutionMark {
+  const [main, backup] = read(path.join(root, 'setup-migration-apply.json'));
+  const current = main?.runs[0];
+  const summarized = !!current?.settled && !current.effects.some(entry => entry.result === 'pending') &&
+    current.effects.some(entry => entry.key === SUMMARY && entry.result === 'returned' && entry.target === digest(current.run));
+  return {
+    stamp: (main?.stamp ?? '') + ':' + (backup?.stamp ?? ''),
+    backup: backup?.stamp ?? null,
+    run: current?.run ?? null,
+    interrupted: !!current && !current.settled && current.effects.every(entry => entry.key !== SUMMARY && entry.result === 'returned'),
+    settled: summarized ? current.run : null,
+  };
+}
+
 function blocked(): never {
   throw createIpcError('PRECONDITION_FAILED', 'Check the previous migration result before retrying');
 }
 
 export async function captureSetupExecution(root: () => string, current: () => void,
-  readSummaryReceipt?: () => string | null) {
+  readSummaryReceipt?: () => string | null, writer?: () => void) {
   current();
   const directory = root();
   const file = path.join(directory, 'setup-migration-apply.json');
@@ -146,6 +165,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
     file + '.lock', { label: 'setup-apply', beforeAttempt: guard, waitMs: 0 }, async lock => {
       guard();
       if (!lock.held) throw createIpcError('PRECONDITION_FAILED', 'Migration is in progress');
+      writer?.();
       return run();
     });
   guard();
@@ -202,6 +222,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
         if (invalid) stale();
         try {
           unchanged();
+          writer?.();
           const [interrupted, ...rest] = history.filter(old => old.effects.length);
           const ledger: Ledger = { current: run, interrupted, outstanding: rest.length ? rest : undefined };
           const bytes = JSON.stringify(ledger);
@@ -234,16 +255,25 @@ export async function captureSetupExecution(root: () => string, current: () => v
       publish();
       let open = true;
       let finished = false;
-      const reserve = async (keys: readonly string[], previous: (key: string) => unknown[], target?: string) => {
+      type Effect = Receipt['effects'][number];
+      const replacements = new Map<string, { target: string; entries: Set<Effect> }>();
+      const reserve = async (keys: readonly string[], previous: (key: string) => Effect[], target?: string) => {
         await execution.check();
         const ids = keys.map(digest);
-        if (!ids.length || new Set(ids).size !== ids.length || keys.some(key => previous(key).length) ||
+        const replacement = keys.length === 1 ? replacements.get(keys[0]) : undefined;
+        if (replacement && replacement.target !== target) blocked();
+        if (!ids.length || new Set(ids).size !== ids.length ||
+            keys.some(key => previous(key).some(entry => !replacement?.entries.has(entry))) ||
             run.effects.some(entry => ids.includes(entry.key))) blocked();
         const entries = ids.map(id => {
           const entry: Receipt['effects'][number] = { key: id, result: 'pending' };
           if (target !== undefined) entry.target = digest(target);
           return entry;
         });
+        if (replacement) {
+          for (const old of history) old.effects = old.effects.filter(entry => !replacement.entries.has(entry));
+          replacements.delete(keys[0]);
+        }
         run.effects.push(...entries);
         publish();
         return entries;
@@ -308,6 +338,34 @@ export async function captureSetupExecution(root: () => string, current: () => v
           if (!open || finished) stale();
         },
         pending: key => matches(key).length > 0 || unconfirmedSteps(key).length > 0,
+        importedAwaitingDisable(key) {
+          const own = digest(key);
+          const disable = digest('disable:' + key);
+          const transfer = digest(stepKey('transfer', key));
+          const open = matches(key);
+          const proven = history.some(old => old.source === run.source && old.settled && (
+            old.effects.some(entry => entry.key === own && entry.result === 'returned') ||
+            (old.effects.some(entry => entry.key === transfer && entry.result === 'returned') &&
+              old.effects.some(mark => mark.key === batchOf(old.run) && mark.result === 'returned'))));
+          return proven && !unconfirmedSteps(key).length && open.some(entry => entry.key === disable && entry.result !== 'returned') &&
+            open.every(entry => entry.result === 'returned' ? entry.key === own || entry.key === disable : entry.key === disable);
+        },
+        async resume(key, absent) {
+          const transfer = digest(stepKey('transfer', key));
+          const open = unconfirmedSteps(key);
+          const proven = (entry: Receipt['effects'][number]) => entry.key === transfer && entry.result === 'returned' &&
+            history.some(old => old.source === run.source && old.effects.includes(entry) &&
+              old.effects.some(mark => mark.key === batchOf(old.run) && mark.result === 'returned'));
+          if (matches(key).length || !open.length || !open.every(proven)) return false;
+          await execution.check();
+          unchanged();
+          const missing = await absent();
+          await execution.check();
+          if (missing !== true) return false;
+          for (const old of history) old.effects = old.effects.filter(entry => !open.includes(entry));
+          publish();
+          return true;
+        },
         async reconcile(key, target, readBack) {
           const pending = new Set([...matches(key), ...unconfirmedSteps(key)]);
           if (!pending.size) return false;
@@ -316,8 +374,18 @@ export async function captureSetupExecution(root: () => string, current: () => v
           await execution.check();
           const recorded = [...pending].every(entry => entry.written)
             ? new Set([...pending].flatMap(entry => entry.written!)) : null;
-          const confirmed = await readBack(recorded && { has: name => recorded.has(digest(name)) });
+          const confirmed = await readBack(recorded && {
+            settled: history.every(old => old.effects.every(entry =>
+              !pending.has(entry) || (old.settled && entry.result === 'returned' && entry.target === expected))),
+            has: name => recorded.has(digest(name)),
+          });
           await execution.check();
+          if (confirmed === 'resume') {
+            if (!recorded || !key.startsWith('settings:') ||
+                [...pending].some(entry => entry.key !== digest(key) || entry.target !== expected)) blocked();
+            replacements.set(key, { target, entries: pending });
+            return true;
+          }
           if (confirmed !== true) blocked();
           for (const old of history) old.effects = old.effects.filter(entry => !pending.has(entry));
           publish();
@@ -349,7 +417,9 @@ export async function captureSetupExecution(root: () => string, current: () => v
           return perform(await reserve([key], matches, target), task);
         },
         async step(name, items, task) {
-          return perform(await reserve(items.map(item => stepKey(name, item)), unconfirmed), task);
+          const keys = items.map(item => stepKey(name, item));
+          if (name === 'transfer' && items.length && items.every(item => item.startsWith('skill:'))) keys.push('local-skill-batch|' + run.run);
+          return perform(await reserve(keys, unconfirmed), task);
         },
       };
       let result: T;

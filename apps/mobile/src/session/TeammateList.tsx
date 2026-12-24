@@ -27,7 +27,7 @@ import {
   isTeammateRowActive,
   resolveSidebarActiveFill,
   teammateConversationSessionId,
-  useHomeActiveSelection,
+  useHighlightedHomeSelection,
 } from './HomeActiveSelectionContext';
 import { HomeTeammateNestedTasks } from './HomeTeammateTasks';
 import { CompanionPinContextMenu } from './CompanionPinContextMenu';
@@ -116,7 +116,7 @@ export function useTeammateRowRenderer({
   const { colors } = useTheme();
   const { user } = useAuth();
   const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(user?.id ?? '');
-  const activeSelection = useHomeActiveSelection();
+  const activeSelection = useHighlightedHomeSelection();
   const subscribed = useRosterActivities(provided ? NO_ROWS : items);
   const activities = provided ?? subscribed;
   const selection = useRef({ items, onSelect, onTogglePin });

@@ -374,7 +374,7 @@ export function normalizeAgentTaskUpdate(
     status,
     ...(typeof raw.title === 'string' && raw.title ? { title: raw.title } : {}),
     ...(typeof raw.description === 'string' && raw.description ? { description: raw.description } : {}),
-    ...(typeof raw.summary === 'string' && raw.summary ? { summary: raw.summary } : {}),
+    ...(typeof raw.summary === 'string' && (raw.summary || provider === 'acp') ? { summary: raw.summary } : {}),
     ...(typeof raw.outputFile === 'string' && raw.outputFile ? { outputFile: raw.outputFile } : {}),
     ...(usage && Object.keys(usage).length > 0 ? { usage } : {}),
     ...(typeof raw.lastToolName === 'string' && raw.lastToolName ? { lastToolName: raw.lastToolName } : {}),
@@ -533,6 +533,17 @@ export function subagentSpawnResultIndicatesRunning(
   return (result ?? '').split(/\r?\n/).some((line) =>
     /^[^:\n]+:\s*(?:running|in[_-]?progress|started|active)\s*$/i.test(line.trim()),
   );
+}
+
+export function backgroundBashResultIndicatesRunning(
+  toolName: string | undefined,
+  toolInput: unknown,
+  result: string | null | undefined,
+): boolean {
+  if (toolName !== 'Bash' || !toolInput || typeof toolInput !== 'object') return false;
+  if ((toolInput as Record<string, unknown>).run_in_background !== true) return false;
+  const trimmed = typeof result === 'string' ? result.trim() : '';
+  return /^Command running in background with ID:\s+\S+/i.test(trimmed);
 }
 
 export function formatAgentTaskTitle(

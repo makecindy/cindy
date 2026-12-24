@@ -308,6 +308,11 @@ export function sourceQuotaStatus(
   };
 }
 
+export function isEffectiveSubscriptionAccount(account: SubscriptionAccountView): boolean {
+  return !account.paused && !account.apiKey && !isUnusedDefaultAccount(account)
+    && account.status !== 'signed-out' && account.status !== 'unavailable';
+}
+
 export function sourceDisplayQuotaStatus(options: readonly SourceOption[], source: ModelGroupSource): ReturnType<typeof sourceQuotaStatus> {
   const { option } = poolAccountOf(options, source);
   if (!source.agentDeviceId || source.accountId || !option || option.retained) return sourceQuotaStatus(options, source);
@@ -316,8 +321,7 @@ export function sourceDisplayQuotaStatus(options: readonly SourceOption[], sourc
     : isSameAccountRemoteOpenAiSubscription(source.agentDeviceId, option.provider) ? option.remotePool?.accounts : undefined;
   if (!accounts || (!option.remoteGroup && accounts.length < 2)) return sourceQuotaStatus(options, source);
   const now = Date.now();
-  const active = accounts.filter(account => !account.paused && !account.apiKey && !isUnusedDefaultAccount(account)
-    && account.status !== 'signed-out' && account.status !== 'unavailable');
+  const active = accounts.filter(isEffectiveSubscriptionAccount);
   const computed = computeSettingsAccountsPool(active, 'openai', now);
   let left = computed?.usableNowPercent ?? null;
   if (left === null && option.remoteGroup) {

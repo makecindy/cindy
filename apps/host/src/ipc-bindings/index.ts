@@ -2,6 +2,7 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from '../assembly/context.js';
 import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies, assembledResultFields } from '../assembly/manifest.js';
+import { attachNativeInternalBindings } from '../assembly/native-internal-ipc.js';
 import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectoryDeps } from './bot-directory.js';
 import { BOT_IM_SETTINGS_RESULT_FIELDS, botImSettingsIpcBindings, type BotImSettingsDeps } from './bot-im-settings.js';
 import { BOT_PROFILES_RESULT_FIELDS, botProfilesIpcBindings, type BotProfilesDeps } from './bot-profiles.js';
@@ -184,5 +185,6 @@ export function createHostIpcBindings(
   manifest: readonly HostFamilyAssembly[] = HOST_FAMILY_ASSEMBLY,
 ): Record<string, HostIpcBinding> {
   if (!assembly) throw new Error('createHostIpcBindings needs the Host assembly context');
-  return mergeHostIpcBindings(assembleHostFamilies(manifest, assembly, createHostIpcFamilyBindings(deps, assembly)));
+  return attachNativeInternalBindings(
+    mergeHostIpcBindings(assembleHostFamilies(manifest, assembly, createHostIpcFamilyBindings(deps, assembly))), manifest, assembly);
 }

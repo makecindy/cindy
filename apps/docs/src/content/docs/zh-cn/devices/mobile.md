@@ -20,6 +20,8 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/DeliveredFiles.tsx"
+  - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
   - "apps/mobile/src/session/ImageLightbox.tsx"
   - "apps/mobile/src/session/PreviewChrome.tsx"
@@ -36,8 +38,8 @@ sources:
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-18
-verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
+verified: 2026-12-21
+verifiedRevision: 1a62ab737dbe06ca3d0fa7a8ebfc8933ad47df3f
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -78,6 +80,14 @@ verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
 用 iPhone 在消息里播放 Mac 上的视频时，如果网络较慢，部分 MP4 会先用较小的文件播放。要看原画，点视频下方的**当前为流畅预览，播放原画**。切换后会从头加载，可能需要多等一会儿。要保存原片，直接点**下载视频**，无需先切换画质。
 
 在预览里看视频时，横竖屏切换会保留播放位置。再打开电脑上的同一段视频时，手机会尽量复用已缓存的内容。电脑仍需在线，以便核对文件版本和读取缺少的片段。
+
+## 在手机上收取和分享文件
+
+在普通任务或伙伴对话里说「把这几份 PDF 发给我」。文件卡片会列在回复下方。点文件名即可预览支持的格式。同组多份 PDF 可以左右滑动切换，放大后横拖可查看当前页的其他位置。
+
+点文件右侧的分享按钮可单独保存或转发。要一起保存，点**全部分享 / 保存**，等下载完成后，在系统菜单里选择保存位置或目标应用。如果按钮标有 **ZIP**，收到的是压缩包，解压后可取得每份原件。
+
+如果下载失败，确认运行任务的电脑在线且原文件还在，再点分享按钮重试。伙伴对话里已同步到云端的附件，在电脑离线时也可以打开。
 
 ## 在手机上保存群聊附件
 

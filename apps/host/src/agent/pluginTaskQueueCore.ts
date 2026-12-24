@@ -45,12 +45,24 @@ function taskInput(clientId: string, original: string, { context, files, context
 
 interface TaskHandoff {
   requireDurable: true;
-  sourcePlugin: { pluginId: string };
-  autoReviewUserText: string;
+  sourcePlugin: { pluginId: string; name?: string };
+  autoReviewUserText?: string;
   validateTarget(): Promise<{ ok: true } | { ok: false; errorCode: string; message: string }>;
   assertTaskPending(): void;
   onQueueAcceptanceStarted(): void;
+  onFirstGroupInputAccepted?(): void;
+  handoffFirstInput?: true;
   taskActionDeliveryGuard(): Promise<void>;
+}
+
+export interface PluginAgentInput {
+  clientId: string;
+  text: string;
+  persistedContent: string;
+  sourcePlugin: { pluginId: string; name?: string };
+  onQueueAcceptanceStarted(): void;
+  onAccepted?(): void;
+  firstInput?: true;
 }
 
 interface PluginQueueOwner {
@@ -60,7 +72,7 @@ interface PluginQueueOwner {
   command(id: string, work: () => Promise<void>): Promise<unknown>;
   withSessionLock(id: string, work: () => Promise<void>): Promise<void>;
   readExecution(id: string): SessionExecutionIdentity | null;
-  enqueue(id: string, item: TaskInput, handoff: TaskHandoff): Promise<{ ok?: boolean; message?: string }>;
+  enqueue(id: string, item: TaskInput, handoff: TaskHandoff): Promise<{ ok?: boolean; message?: string; errorCode?: string; wakeKind?: string }>;
   abort(id: string, guard: () => void): Promise<void>;
   flush(id: string): Promise<void>;
 }
@@ -102,6 +114,38 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
       if (outcome?.ok === false) return { ok: false, message: outcome.message };
       if (outcome?.ok !== true) throw new PluginTaskError('HOST_NOT_READY', 'Missing queue receipt');
       return { ok: true };
+    },
+    async enqueueAgentInput(id: string, input: PluginAgentInput, validate: () => Promise<void>) {
+      const guard = async () => {
+        check();
+        await validate();
+        check();
+      };
+      await guard();
+      const outcome = await owner.enqueue(id, {
+        clientId: input.clientId,
+        text: input.text,
+        persistedContent: input.persistedContent,
+        chatMessage: { clientId: input.clientId, role: 'user', content: input.persistedContent, createdAt: new Date().toISOString() },
+      }, {
+        assertTaskPending: check,
+        onQueueAcceptanceStarted: input.onQueueAcceptanceStarted,
+        ...(input.onAccepted ? { onFirstGroupInputAccepted: input.onAccepted } : {}),
+        ...(input.firstInput ? { handoffFirstInput: true as const } : {}),
+        requireDurable: true,
+        sourcePlugin: input.sourcePlugin,
+        async validateTarget() {
+          await guard();
+          return { ok: true };
+        },
+        taskActionDeliveryGuard: guard,
+      });
+      check();
+      if (outcome?.ok === false) {
+        return { ok: false as const, errorCode: outcome.errorCode ?? 'INTERNAL', message: outcome.message ?? 'Input was not accepted' };
+      }
+      if (outcome?.ok !== true) throw new PluginTaskError('HOST_NOT_READY', 'Missing queue receipt');
+      return { ok: true as const, ...(typeof outcome.wakeKind === 'string' ? { wakeKind: outcome.wakeKind } : {}) };
     },
     observe(id: string) {
       if (!owner.current() || !coordinator.isQueueRestored(id)) return null;

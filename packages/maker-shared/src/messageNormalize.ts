@@ -1,3 +1,4 @@
+import { unwrapCindyCallToolEnvelope } from './cindyCallTool.js';
 import {
   isAgentTaskToolName,
   isClaudeSubagentToolName,
@@ -98,16 +99,30 @@ export interface MessageToolResultPairingOptions {
   keepRawResults?: boolean;
 }
 
+interface CreatedAtSortOrder {
+  keys: string[];
+  order: number[];
+}
+
+let lastCreatedAtSort: CreatedAtSortOrder | null = null;
+
 export function sortMessagesByCreatedAt<
   TMessage extends MessageNormalizeSourceMessageLike,
 >(messages: readonly TMessage[]): TMessage[] {
-  return messages
-    .map((message, index) => ({ message, index }))
+  if (messages.length < 2) return messages.slice();
+  const cached = lastCreatedAtSort;
+  if (cached !== null && cached.keys.length === messages.length && sameCreatedAtKeys(cached.keys, messages)) {
+    return cached.order.map((index) => messages[index]);
+  }
+  const keys = messages.map((message) => String(message.createdAt ?? ''));
+  const order = keys
+    .map((_, index) => index)
     .sort((a, b) => {
-      const byTime = String(a.message.createdAt ?? '').localeCompare(String(b.message.createdAt ?? ''));
-      return byTime === 0 ? a.index - b.index : byTime;
-    })
-    .map(({ message }) => message);
+      const byTime = keys[a].localeCompare(keys[b]);
+      return byTime === 0 ? a - b : byTime;
+    });
+  lastCreatedAtSort = { keys, order };
+  return order.map((index) => messages[index]);
 }
 
 export function messageNormalizeKey(message: MessageNormalizeSourceMessageLike): string {
@@ -132,6 +147,13 @@ export function parseMessageToolUse(message: MessageNormalizeSourceMessageLike):
       input = args ?? {};
     }
   }
+  if (toolName === 'mcp:cindy:call_tool' || toolName === 'mcp__cindy__call_tool') {
+    const unwrapped = unwrapCindyCallToolEnvelope(input);
+    if (unwrapped) {
+      toolName = `mcp:cindy:${unwrapped.name}`;
+      input = unwrapped.args;
+    }
+  }
   const acp = readAcpToolPresentation(content);
   const mcpToolName = readNonEmptyString(content?.mcpToolName);
   return {
@@ -141,6 +163,23 @@ export function parseMessageToolUse(message: MessageNormalizeSourceMessageLike):
     toolName,
     input,
   };
+}
+
+const COMMAND_TOOL_NAME = /^(?:bash|powershell|exec|exec_command|shell|local_shell|run_command|commandexecution)$/i;
+const MERGED_RESULT_SUMMARY_MAX_CHARS = 200;
+
+export function isToolResultOfAnotherTool(
+  tool: Pick<MessageNormalizeToolUse, 'toolUseId' | 'toolName'>,
+  result: { toolUseId?: string | null; content: string },
+  toolNameByUseId: ReadonlyMap<string, string>,
+): boolean {
+  if (!result.toolUseId || result.toolUseId === tool.toolUseId) return false;
+  const owner = toolNameByUseId.get(result.toolUseId);
+  if (owner === undefined) return false;
+  if (owner !== tool.toolName || COMMAND_TOOL_NAME.test(owner)) return true;
+  const text = result.content.trim();
+  return text.length > MERGED_RESULT_SUMMARY_MAX_CHARS || text.includes('\n')
+    || text.includes('cindy_process_media') || text.includes('tool_result_compacted');
 }
 
 export function buildMessageToolResultPairing<
@@ -186,8 +225,9 @@ export function buildMessageToolResultPairing<
 
     const adjacent = sortedMessages[index + 1];
     if (adjacent?.role !== 'tool_result') continue;
-    settledAdjacencyMessageKeys.add(messageNormalizeKey(message));
     const content = contentToPreview(adjacent.content);
+    if (isToolResultOfAnotherTool(tool, { toolUseId: readToolResultUseId(adjacent), content }, toolNameByUseId)) continue;
+    settledAdjacencyMessageKeys.add(messageNormalizeKey(message));
     if (shouldHideToolResult(tool.toolName, content)) continue;
     adjacencyResultByMessageKey.set(messageNormalizeKey(message), content);
   }
@@ -263,6 +303,13 @@ export function isEmptyOrcaCommunicationResult(content: string): boolean {
 
 function readToolResultUseId(message: MessageNormalizeSourceMessageLike): string | null {
   return readNonEmptyString(message.toolUseId) ?? readNonEmptyString(readRecord(message.content)?.toolUseId);
+}
+
+function sameCreatedAtKeys(keys: readonly string[], messages: readonly MessageNormalizeSourceMessageLike[]): boolean {
+  for (let index = 0; index < keys.length; index += 1) {
+    if (keys[index] !== String(messages[index].createdAt ?? '')) return false;
+  }
+  return true;
 }
 
 function readRecord(value: unknown): Record<string, unknown> | null {

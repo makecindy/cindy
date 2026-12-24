@@ -4,6 +4,7 @@ import {
   type ProjectArchiveOperation,
   type ProjectArchiveReceipt,
 } from '../../../../shared/projectArchive';
+import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { projectDisplayLabelWithMachine } from '../lib/remoteProjectIdentity';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
@@ -143,11 +144,41 @@ export function useSessionGroupArchive({
         }
       };
       let projectMembers: ProjectArchiveMember[] = [];
+      let unverifiedRemoteMembers = 0;
       if (project) {
         try {
           const preview = await invokeProject({ operation: 'preview' });
           if (!Array.isArray(preview)) throw new Error('Invalid project preview');
-          projectMembers = preview;
+          if (!isDataOwnerGenerationCurrent(owner)) return;
+          const known = new Map((deviceId ? remoteProjectsStore.getDeviceSessions(deviceId) : sessions)
+            .map(row => [row.id, row]));
+          const excludedIds = new Set<string>();
+          const members: ProjectArchiveMember[] = preview;
+          for (const { id } of members) {
+            const row = known.get(id);
+            if (row && !isTaskListSession(row)) excludedIds.add(id);
+          }
+          if (deviceId) {
+            const unknownIds = [...new Set(members.map(member => member.id))].filter(id => !known.has(id));
+            for (let start = 0; start < unknownIds.length; start += 4) {
+              if (!isDataOwnerGenerationCurrent(owner)) return;
+              await Promise.all(unknownIds.slice(start, start + 4).map(async id => {
+                try {
+                  const row = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [id]) as Session | null;
+                  if (!isDataOwnerGenerationCurrent(owner)) return;
+                  if (row?.id === id && (row.status === 'active' || row.status === 'archived')) {
+                    if (!isTaskListSession(row)) excludedIds.add(id);
+                    return;
+                  }
+                } catch {
+                  if (!isDataOwnerGenerationCurrent(owner)) return;
+                }
+                excludedIds.add(id);
+                unverifiedRemoteMembers++;
+              }));
+            }
+          }
+          projectMembers = members.filter(member => !excludedIds.has(member.id));
         } catch (error) {
           log.warn('Project archive preview failed', error);
           if (isDataOwnerGenerationCurrent(owner))
@@ -199,7 +230,9 @@ export function useSessionGroupArchive({
       if (action === 'unarchive') {
         const candidates = project ? projectEligible : selection.candidates;
         if (candidates.length === 0) {
-          toast.warning(t(`ccAgent.sidebar.${restoreCopy}.empty`));
+          toast.warning(unverifiedRemoteMembers
+            ? t('ccAgent.sidebar.unarchiveAll.partialFailure', { ok: 0, fail: unverifiedRemoteMembers })
+            : t(`ccAgent.sidebar.${restoreCopy}.empty`));
           return;
         }
 
@@ -243,13 +276,14 @@ export function useSessionGroupArchive({
           emitRefresh();
         }
 
-        if (failed.length === 0) {
+        const failedCount = failed.length + unverifiedRemoteMembers;
+        if (failedCount === 0) {
           toast.success(t('ccAgent.sidebar.unarchiveAll.unarchived', { count: succeededCount }));
         } else {
           toast.error(
             t('ccAgent.sidebar.unarchiveAll.partialFailure', {
               ok: succeededCount,
-              fail: failed.length,
+              fail: failedCount,
             }),
           );
         }
@@ -282,7 +316,9 @@ export function useSessionGroupArchive({
       const skipNotes = skipNotesFor(skippedRunning, skippedPinned, skippedAttached);
       if (skippedUnavailable) skipNotes.push(t('newChat.takeoverMask.bindingUnavailable'));
       if (!removal && candidates.length === 0) {
-        if (skippedAttached > 0 || skippedUnavailable) {
+        if (unverifiedRemoteMembers > 0) {
+          toast.warning(t('ccAgent.sidebar.archiveAll.partialFailure', { ok: 0, fail: unverifiedRemoteMembers }));
+        } else if (skippedAttached > 0 || skippedUnavailable) {
           toast.warning(t('ccAgent.sidebar.archiveAll.skipped', { skip: skipNotes.join(skipSep) }));
         } else if (skippedPinned > 0 && skippedRunning > 0) {
           toast.warning(t(`ccAgent.sidebar.${archiveCopy}.allPinnedOrRunning`));
@@ -449,13 +485,14 @@ export function useSessionGroupArchive({
         navigate('/cc-agent');
       }
 
-      if (failed.length === 0 && succeededIds.size > 0) {
+      const failedCount = failed.length + unverifiedRemoteMembers;
+      if (failedCount === 0 && succeededIds.size > 0) {
         toast.success(t('ccAgent.sidebar.archiveAll.archived', { count: succeededIds.size }));
-      } else if (failed.length > 0) {
+      } else if (failedCount > 0) {
         toast.error(
           t('ccAgent.sidebar.archiveAll.partialFailure', {
             ok: succeededIds.size,
-            fail: failed.length,
+            fail: failedCount,
           }),
         );
       }

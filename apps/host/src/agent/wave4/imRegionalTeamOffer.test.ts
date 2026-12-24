@@ -48,6 +48,7 @@ async function fixture(context: TestContext, options?: {
   wecomPoll?: () => Response | Promise<Response>;
   onSocketConnect?: () => void;
   onConnectionsChanged?: () => void;
+  canSend?: (registration: import('../../assembly/request-document.js').DocumentRegistration, channel: string) => boolean;
 }) {
   const t = lifoCleanup(context);
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'team-offer-')));
@@ -169,6 +170,7 @@ async function fixture(context: TestContext, options?: {
   t.after(owners.retire);
   const ports = { credentials: disk, current, admission, holdGeneration, assertWritable,
     captureDocument: confirmations.captureDocument, sendToDocument: confirmations.sendToDocument,
+    ...(options?.canSend ? { canSendToDocument: options.canSend } : {}),
     instance: () => instanceId, realm: () => 'global', register: owners.registerOwnerPorts };
   const offer: RegionalOffer = {
     teammatesDrained: row => row.phase === 'active' && row.target === instanceId,
@@ -198,11 +200,14 @@ async function fixture(context: TestContext, options?: {
   t.after(() => { server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())); });
   async function connect() {
     const id = randomUUID(), document = randomUUID(), ready = Promise.withResolvers<void>();
+    const pushes: Array<{ channel: string; payload: unknown }> = [];
     const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': id,
       'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
     const stream = startHostEventStream({ confirmations: true,
       open: (query, signal) => fetch(url + '/events' + query, { headers, signal }), onError: ready.reject,
-      onEvent() {}, onState(state) { if (state.status === 'connected') ready.resolve(); } });
+      onEvent(event: Record<string, unknown>) {
+        if (event.type === 'plugin_push' && typeof event.channel === 'string') pushes.push({ channel: event.channel, payload: event.payload });
+      }, onState(state) { if (state.status === 'connected') ready.resolve(); } });
     t.after(() => stream.stop());
     await ready.promise;
     const post = (api: string, body: object, item = entries[0]!) => fetch(url + '/api/' + api, { method: 'POST',
@@ -219,7 +224,7 @@ async function fixture(context: TestContext, options?: {
       if (!response.ok) throw Error(response.status + ' ' + JSON.stringify(body.error));
       return body.result;
     };
-    return { call, connectionId, stop: stream.stop,
+    return { call, connectionId, document, pushes, stop: stream.stop,
       retire: () => post('ipc/internal%3Adocument-lifetime', { operation: 'retire', ticket: documentTicket }),
       async request(operation: 'take' | 'active', operationId = 'move', epoch = 2) {
         const response = await post('im/regional-handover', { documentTicket, operation, operationId, epoch,
@@ -691,4 +696,36 @@ test('regional registration refuses broadcast and success when owner switches at
   assert.equal(f.control.captures, 1);
   assert.ok(feishuIm);
   assert.throws(() => feishuIm!.cardBindingGeneration(true));
+});
+
+test('regional WeCom teammate registration refuses before QR fetch when the initiating window cannot receive its status', { timeout: 30000 }, async t => {
+  const asked: string[] = [];
+  const f = await fixture(t, {
+    canSend(_registration, channel) {
+      asked.push(channel);
+      return channel !== 'botImConnection:wecom-registration-status';
+    },
+  });
+  await assert.rejects(f.b.call('wecom-registration-begin', start), /PRECONDITION_FAILED/);
+  assert.deepEqual(asked, ['botImConnection:wecom-registration-status']);
+  assert.equal(f.polls.wecom, 0);
+  assert.equal(f.control.connects, 0);
+  assert.deepEqual(f.statuses, []);
+  assert.deepEqual(listBotImConnections(), []);
+  assert.deepEqual([...f.a.pushes, ...f.b.pushes].filter(p => p.channel === 'botImConnection:wecom-registration-status'), []);
+});
+
+test('regional WeCom teammate registration status reaches only the initiating window', { timeout: 30000 }, async t => {
+  const f = await fixture(t, { canSend: () => true });
+  const { runId, ok } = await f.b.call('wecom-registration-begin', start);
+  assert.ok(ok && Number.isSafeInteger(runId));
+  await f.scanned.promise;
+  const deadline = Date.now() + 5000;
+  const delivered = () => f.b.pushes.filter(p => p.channel === 'botImConnection:wecom-registration-status');
+  while (delivered().length === 0 && Date.now() < deadline) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(delivered().map(p => p.payload), [{ document: f.b.document, streamId: (delivered()[0]!.payload as { streamId: string }).streamId,
+    value: { status: 'scanned', runId } }]);
+  assert.deepEqual(f.a.pushes.filter(p => p.channel === 'botImConnection:wecom-registration-status'), []);
+  assert.deepEqual(await f.b.call('wecom-registration-cancel', { runId }), { ok: true });
+  f.late.resolve();
 });

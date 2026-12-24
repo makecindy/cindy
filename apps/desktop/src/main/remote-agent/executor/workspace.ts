@@ -8,6 +8,7 @@ import { diffLines, diffWordsWithSpace } from 'diff';
 export interface ExecutorPathAlias {
   from: string;
   to: string;
+  inbound?: true;
 }
 
 export interface ExecutorWorkspaceRoots {
@@ -150,6 +151,16 @@ function segmentEnd(text: string, index: number): 'separator' | 'punctuation' | 
 interface AliasPrefixes<T extends ExecutorPathAlias> {
   finder: RegExp;
   prefixes: Array<{ alias: T; pattern: RegExp }>;
+}
+
+type AgentAliasSnapshot = readonly Readonly<ExecutorPathAlias>[];
+
+function samePathAliases(left: AgentAliasSnapshot, right: AgentAliasSnapshot): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((alias, index) => {
+    const other = right[index];
+    return other?.from === alias.from && other.to === alias.to;
+  });
 }
 
 function aliasPrefixes<T extends ExecutorPathAlias>(
@@ -644,7 +655,8 @@ export class ExecutorWorkspace {
     aliases: ExecutorPathAlias[];
     toLocal?: ExecutorPathAlias[];
     prefixes?: readonly string[];
-    toAgent?: ExecutorPathAlias[];
+    toAgent?: AgentAliasSnapshot;
+    toAgentCheckedThisBatch?: boolean;
     preparedProjection?: { canonicalKey: string; projection: ExecutorAgentProjection };
     preparingProjection?: Promise<ExecutorAgentProjection>;
   };
@@ -668,7 +680,7 @@ export class ExecutorWorkspace {
       expanded.push(alias);
       const canonicalPaths = [realPathOrAncestor(alias.to), realPathOrAncestorPortable(alias.to)];
       for (const canonical of canonicalPaths) {
-        if (path.resolve(canonical) !== path.resolve(alias.to)) expanded.push({ from: alias.from, to: canonical });
+        if (path.resolve(canonical) !== path.resolve(alias.to)) expanded.push({ ...alias, to: canonical });
       }
     }
     this.installAliases(expanded);
@@ -687,7 +699,10 @@ export class ExecutorWorkspace {
   }
 
   addAliases(aliases: readonly ExecutorPathAlias[], replaceFrom?: ReadonlySet<string>): void {
-    const kept = replaceFrom?.size ? this.aliases.filter((alias) => !replaceFrom.has(alias.from)) : this.aliases;
+    const slashed = (from: string) => from.replace(/\\/g, '/');
+    const inbound = new Map(aliases.map((alias) => [slashed(alias.from), alias.inbound === true]));
+    const kept = this.aliases.filter((alias) => !replaceFrom?.has(alias.from)
+      && (inbound.get(slashed(alias.from)) ?? alias.inbound === true) === (alias.inbound === true));
     this.setAliases([...kept, ...aliases]);
   }
 
@@ -725,7 +740,7 @@ export class ExecutorWorkspace {
     const native = /^[A-Za-z]:|^\\\\/.test(this.virtualRoot) ? path.win32 : path.posix;
     return dirs.map((dir) => {
       const real = this.resolve(dir);
-      const exact = this.aliases.find((alias) => path.resolve(alias.to) === real);
+      const exact = this.aliases.find((alias) => !alias.inbound && path.resolve(alias.to) === real);
       if (exact) return exact.from;
       const virtual = native.join(this.virtualRoot!, 'additional', 'runtime-' + this.aliases.length);
       this.setAliases([...this.aliases, { from: virtual, to: real }]);
@@ -738,11 +753,11 @@ export class ExecutorWorkspace {
     const native = /^[A-Za-z]:|^\\\\/.test(this.virtualRoot) ? path.win32 : path.posix;
     for (const dir of dirs) {
       const real = this.resolve(dir);
-      if (this.aliases.some((alias) => path.resolve(alias.to) === real)) continue;
+      if (this.aliases.some((alias) => !alias.inbound && path.resolve(alias.to) === real)) continue;
       const canonical = await Promise.all([
         realPathOrAncestorAsync(real), realPathOrAncestorAsync(real, portableRealpathAsync),
       ]);
-      if (this.aliases.some((alias) => path.resolve(alias.to) === real)) continue;
+      if (this.aliases.some((alias) => !alias.inbound && path.resolve(alias.to) === real)) continue;
       const from = native.join(this.virtualRoot, 'additional', 'runtime-' + this.aliases.length);
       this.installAliases([...this.aliases, ...[real, ...canonical].map((to) => ({ from, to }))]);
     }
@@ -789,7 +804,7 @@ export class ExecutorWorkspace {
   }
 
   private pathToAgent(input: string, pathAliases: readonly ExecutorPathAlias[]): string {
-    const aliases = [...pathAliases].sort((a, b) => b.to.length - a.to.length);
+    const aliases = pathAliases.filter((alias) => !alias.inbound).sort((a, b) => b.to.length - a.to.length);
     for (const alias of aliases) {
       if (isFilesystemRootPath(alias.to) && !this.isExplicitRoot(alias.to)) continue;
       const rest = stripAliasPrefix(input, alias.to);
@@ -830,7 +845,7 @@ export class ExecutorWorkspace {
       }
       const canonical = new Map(resolvedEntries);
       const projectedAliases = this.agentAliases(aliases, canonical);
-      const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ from: alias.from, to }))]);
+      const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ ...alias, to }))]);
       const project = (text: string, context: PathTextContext = 'text') =>
         projectPathText(text, projectedAliases, context, (mapped) => fs.existsSync(this.localPathFromAgent(mapped, aliases) ?? mapped),
           { continuesName: this.continuesName });
@@ -852,13 +867,17 @@ export class ExecutorWorkspace {
     }
   }
 
-  private agentAliases(aliases: readonly ExecutorPathAlias[] = this.aliases, canonical?: ReadonlyMap<string, readonly string[]>): ExecutorPathAlias[] {
+  private agentAliases(aliases: readonly ExecutorPathAlias[] = this.aliases, canonical?: ReadonlyMap<string, readonly string[]>): AgentAliasSnapshot {
     if (canonical || aliases !== this.aliases) return this.buildAgentAliases(aliases, canonical);
     const derived = this.derivedAliases();
-    if (!derived.toAgent) {
-      derived.toAgent = this.buildAgentAliases(aliases, canonical);
-      setImmediate(() => { derived.toAgent = undefined; });
+    if (derived.toAgentCheckedThisBatch && derived.toAgent) return derived.toAgent;
+    const built = this.buildAgentAliases(aliases, canonical);
+    if (!derived.toAgent || !samePathAliases(derived.toAgent, built)) {
+      for (const alias of built) Object.freeze(alias);
+      derived.toAgent = Object.freeze(built);
     }
+    derived.toAgentCheckedThisBatch = true;
+    setImmediate(() => { derived.toAgentCheckedThisBatch = false; });
     return derived.toAgent;
   }
 
@@ -871,7 +890,7 @@ export class ExecutorWorkspace {
     const seen = new Set<string>();
     const isWin32 = process.platform === 'win32';
     const temporary = isWin32 ? os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '') : '';
-    return aliases.flatMap((alias) => {
+    return aliases.filter((alias) => !alias.inbound).flatMap((alias) => {
       const targets = [alias.to, ...(canonical ? canonical.get(alias.to)! : [realPathOrAncestor(alias.to)])];
       return targets.flatMap((target) => {
         const real = target.replace(/\\/g, '/');

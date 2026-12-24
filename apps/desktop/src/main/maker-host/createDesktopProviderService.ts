@@ -1,3 +1,6 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
+import { withPiGoogleAiUltra } from './pi-google-ai-ultra-catalog.js';
+import { piGoogleAiUltraAuthFile } from './pi-google-ai-ultra.desktop.js';
 import { listEvaluationModels } from '../cindy-evaluate/models.js';
 import { createXaiProviderTokenReader } from './xaiProviderToken.js';
 import { createCatalogCache } from './catalogCache.js';
@@ -165,6 +168,7 @@ import { hasLegacyOwnerNamespaceClaim } from '../ownerNamespaceMigration.js';
 import { broadcastReferenceModelPricing, setReferencePricingDisplayProviders } from '../usage/referenceModelPricing.js';
 
 const log = createLogger('provider-service');
+const MAX_CATALOG_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 function readResponseEtag(headers: Record<string, string | string[]> | undefined): string | null {
   const raw = headers?.etag;
@@ -179,9 +183,11 @@ function fetchConditionalText(
 ): Promise<ConditionalFetchTextResult> {
   return new Promise<ConditionalFetchTextResult>((resolve, reject) => {
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const settle = (fn: () => void): void => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       fn();
     };
     try {
@@ -192,41 +198,43 @@ function fetchConditionalText(
       }
       const decoder = new StringDecoder('utf8');
       let body = '';
-      const timer = setTimeout(() => {
+      let bodyBytes = 0;
+      const abort = (message: string) => settle(() => {
+        body = '';
+        reject(new Error(message));
         request.abort();
-        settle(() => reject(new Error(`catalog fetch timeout: ${url}`)));
-      }, timeoutMs);
+      });
+      timer = setTimeout(() => abort('catalog fetch timeout'), timeoutMs);
 
       request.on('response', (response) => {
+        response.on('error', (err) => settle(() => reject(err)));
+        response.on('aborted', () => abort('catalog response aborted'));
+        if (settled) return;
         const etag = readResponseEtag(response.headers);
-        response.on('error', (err) => {
-          clearTimeout(timer);
-          settle(() => reject(err));
-        });
         if (response.statusCode === 304) {
           response.on('data', () => {});
-          clearTimeout(timer);
           settle(() => resolve({ status: 'not-modified', etag }));
           return;
         }
         if (response.statusCode !== 200) {
-          clearTimeout(timer);
-          settle(() => reject(new Error(`catalog fetch HTTP ${response.statusCode}`)));
-          request.abort();
+          abort(`catalog fetch HTTP ${response.statusCode}`);
           return;
         }
         response.on('data', (chunk) => {
+          if (settled) return;
+          bodyBytes += chunk.byteLength;
+          if (bodyBytes > MAX_CATALOG_RESPONSE_BYTES) {
+            abort('catalog response too large');
+            return;
+          }
           body += decoder.write(chunk);
         });
         response.on('end', () => {
-          clearTimeout(timer);
+          if (settled) return;
           settle(() => resolve({ status: 'ok', text: body + decoder.end(), etag }));
         });
       });
-      request.on('error', (err) => {
-        clearTimeout(timer);
-        settle(() => reject(err));
-      });
+      request.on('error', (err) => settle(() => reject(err)));
       request.end();
     } catch (err) {
       settle(() => reject(err instanceof Error ? err : new Error(String(err))));
@@ -370,6 +378,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
     const sourceKey = catalogSourceKey(source);
     void cleanupLegacyCatalogCache();
     let authorityCatalog: CatalogLoadResult['authorityCatalog'] = null;
+    let publishedPresets: CatalogLoadResult['publishedPresets'];
     let capabilityEvidence: CatalogCapabilityEvidence = 'fallback';
     let unverifiedXdMediaKinds: CatalogLoadResult['unverifiedXdMediaKinds'] = [
       'image',
@@ -380,6 +389,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
     let loadedRemoteEtag: CatalogRemoteEtag | null = null;
     activeInflight = loadCatalog(source, io, (result) => {
       authorityCatalog = result.authorityCatalog;
+      publishedPresets = result.publishedPresets;
       capabilityEvidence = result.capabilityEvidence;
       unverifiedXdMediaKinds = result.unverifiedXdMediaKinds;
       loadedSource = result.source;
@@ -391,7 +401,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
           loadedSource === 'remote' && capabilityEvidence === 'current' && loadedRemoteEtag
             ? { sourceKey, ...loadedRemoteEtag }
             : null;
-        setActiveCatalog(catalog, { authorityCatalog, capabilityEvidence, unverifiedXdMediaKinds });
+        setActiveCatalog(catalog, { authorityCatalog, publishedPresets, capabilityEvidence, unverifiedXdMediaKinds });
         syncLocalCatalogOverridesIntoActiveCatalog();
         getActiveCatalog();
         logModelPlaneWarnings();
@@ -447,6 +457,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
   broadcastReferenceModelPricing();
 
   let authorityCatalog: CatalogLoadResult['authorityCatalog'] = null;
+  let publishedPresets: CatalogLoadResult['publishedPresets'];
   let capabilityEvidence: CatalogCapabilityEvidence = 'fallback';
   let unverifiedXdMediaKinds: CatalogLoadResult['unverifiedXdMediaKinds'] = [
     'image',
@@ -457,6 +468,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
   let loadedRemoteEtag: CatalogRemoteEtag | null = null;
   const flight = loadCatalog(source, io, (result) => {
     authorityCatalog = result.authorityCatalog;
+    publishedPresets = result.publishedPresets;
     capabilityEvidence = result.capabilityEvidence;
     unverifiedXdMediaKinds = result.unverifiedXdMediaKinds;
     loadedSource = result.source;
@@ -474,7 +486,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
         loadedSource === 'remote' && capabilityEvidence === 'current' && loadedRemoteEtag
           ? { sourceKey, ...loadedRemoteEtag }
           : null;
-      setActiveCatalog(catalog, { authorityCatalog, capabilityEvidence, unverifiedXdMediaKinds });
+      setActiveCatalog(catalog, { authorityCatalog, publishedPresets, capabilityEvidence, unverifiedXdMediaKinds });
       broadcastReferenceModelPricing();
       return getActiveCatalog();
     })
@@ -512,7 +524,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
         }
       : baseSourceConfig;
   const flight = loadCatalogWithSource(sourceConfig, io)
-    .then(({ catalog, authorityCatalog, source, capabilityEvidence, unverifiedXdMediaKinds, notModified, remoteEtag }) => {
+    .then(({ catalog, authorityCatalog, publishedPresets, source, capabilityEvidence, unverifiedXdMediaKinds, notModified, remoteEtag }) => {
       if (source === 'bundled') {
         throw new Error('catalog refresh exhausted configured sources; keeping current snapshot');
       }
@@ -543,6 +555,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
         if (relation === 'same') {
           const changed = commitActiveCatalogSnapshot(catalog, {
             authorityCatalog,
+            publishedPresets,
             capabilityEvidence,
             unverifiedXdMediaKinds,
           });
@@ -569,6 +582,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
       }
       const changed = commitActiveCatalogSnapshot(catalog, {
         authorityCatalog,
+        publishedPresets,
         capabilityEvidence,
         unverifiedXdMediaKinds,
       });
@@ -810,7 +824,7 @@ export function getDesktopSelectableCatalog(): Catalog {
 }
 
 function getDesktopSelectableBaseCatalog(): Catalog {
-  return filterProviderCatalogForAccount(getActiveCatalog(), {
+  return filterProviderCatalogForAccount(withPiGoogleAiUltra(getActiveCatalog()), {
     canUseCindyGateway: getAppCapabilities().canUseCindyGateway,
   });
 }
@@ -978,7 +992,7 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
     getCatalog: getDesktopSelectableBaseCatalog,
     refreshPickerPools: (providers, options) => refreshProviderPools(providers.map(provider => provider.id), options),
     projectCatalog: (catalog, routingCatalog, include, includeLastConfirmed) => {
-      const projected = projectSubscriptionPoolCatalog(catalog, routingCatalog, include, includeLastConfirmed);
+      const projected = projectSubscriptionPoolCatalog(withPiGoogleAiUltra(catalog), routingCatalog, include, includeLastConfirmed);
       return routingCatalog ? projected : filterLegacyGptContextProfiles(projected);
     },
     connection: {
@@ -1019,7 +1033,8 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
       },
       xai: () => hasGrokOAuthLogin(),
     },
-    genericOAuthConnected: (providerId) => hasGenericOAuthLogin(storedCustomProviderId(providerId)),
+    genericOAuthConnected: (providerId) => providerId === PI_GOOGLE_AI_ULTRA_PROVIDER
+      ? !!piGoogleAiUltraAuthFile() : hasGenericOAuthLogin(storedCustomProviderId(providerId)),
     codexAccountConnected: (providerId, options) => resolveSubscriptionPoolProvider(providerId)
       ? hasConnectedSubscriptionPool(providerId, options) : codexAccountState(providerId).authenticated,
     subscriptionPoolConnected: hasConnectedSubscriptionPool,

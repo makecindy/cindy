@@ -6202,7 +6202,7 @@ describe('providers hidden from the picker stay reachable', () => {
     await waitFor(() => expect(document.querySelector('[data-hidden-models-toggle]')).toBeTruthy());
     fireEvent.click(document.querySelector('[data-hidden-models-toggle]')!);
     const list = within(screen.getByRole('listbox'));
-    await waitFor(() => expect(list.getByText('Hidden model 0')).toBeTruthy());
+    await waitFor(() => expect(list.getByText('Hidden model 98')).toBeTruthy());
     expect(list.getAllByRole('option').length).toBeLessThan(30);
     expect(document.querySelector('[data-width-sizer]')?.textContent).toContain(wideName);
   });

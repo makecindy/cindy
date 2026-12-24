@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Compartir / Guardar todo",
+    "showAll": "Mostrar todos los archivos",
     "titleFallback": "Archivos remotos",
     "workdirSuffix": " · Directorio de trabajo",
     "footerOnline": "Conectado · Sincronización en vivo",
@@ -121,6 +123,7 @@
     "readFailed": "Error de lectura",
     "truncated2mb": "El archivo supera los 2 MB; mostrando solo los primeros 2 MB",
     "truncatedLines": "Mostrando solo las primeras {{lines}} líneas",
+    "truncatedLongLines": "Las líneas largas se muestran solo hasta {{limit}} caracteres",
     "htmlUpdateMobile": "Actualiza Cindy en este teléfono para previsualizar páginas web. Todavía puedes ver el código fuente.",
     "htmlUpdateDesktop": "Actualiza Cindy en la computadora conectada para previsualizar esta página web.",
     "htmlSnapshotTooLarge": "Esta carpeta es demasiado grande para previsualizarla. Mueve la página web y sus recursos a una carpeta más pequeña.",

@@ -33,12 +33,14 @@ export function deliverHostSkillhubRefresh<W extends HostPluginPushWindow>(input
 }
 
 export function isHostActiveOwnerPush(channel: string): boolean {
-  return channel === 'learn:event' || channel === MAKER_PUSH.TURN_CHANGE_SET_UPDATED
+  return channel === 'ssh-device-hosts:changed' || channel === 'learn:event' || channel === MAKER_PUSH.TURN_CHANGE_SET_UPDATED
     || channel === MAKER_PUSH.BOT_LIFECYCLE_CHANGED
+    || channel === 'ghosts:card-pending'
     || channel === SESSION_IMPORT_PROGRESS_CHANNEL
     || channel === MARKET_REMOVAL_NOTICE_PUSH_CHANNEL
     || channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL
-    || channel === 'maker:cross-agent:step';
+    || channel === 'maker:cross-agent:step'
+    || channel === 'ghosts:card-pending';
 }
 
 export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {

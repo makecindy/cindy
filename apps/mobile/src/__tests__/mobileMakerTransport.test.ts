@@ -648,6 +648,7 @@ describe("mobile maker transport", () => {
       "local-db:messages:view-intent",
       "local-db:messages:around",
       "local-db:messages:around-client-id",
+      "local-db:messages:nav-index",
       "maker:send",
       "maker:list-active",
       "maker:set-model",
@@ -1763,6 +1764,21 @@ describe('mobile same-account media transport', () => {
     } finally { remove(); authOwnerTesting.reset(); }
   });
 
+  it('asks for a smaller video on a stalled direct line even while the original is partly saved', async () => {
+    const remove = installPeerStreamTransport(() => true, () => 'direct', () => 40);
+    setMobileAuthOwner('video-owner');
+    fileCache.lookupVideoStart.mockResolvedValue({ size: 24 << 20, version, mimeType: 'video/mp4', prefix: new Uint8Array(131072) });
+    const invoke = vi.fn(async (_device, _channel, [request]) => ({ size: 2 << 20, version, mimeType: 'video/mp4', transferRequired: true,
+      ossKey: '', playbackPreview: request.playbackPreview, playbackOffset: 0, playbackBase64: Buffer.alloc(131072).toString('base64') }));
+    vi.mocked(openPeerMediaStream).mockImplementationOnce(async (_device, _url, metadata) => metadata);
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      const video = await maker.fetchRemoteMedia('xdt-video://cache/stalled.mp4', { playback: true, adaptivePlayback: 'stalled' });
+      expect(invoke.mock.calls.map(call => call[2][0].playbackPreview)).toEqual(['mobile']);
+      expect(video.playbackPreview).toBe('mobile');
+    } finally { fileCache.lookupVideoStart.mockReset(); remove(); authOwnerTesting.reset(); }
+  });
+
   it.each(['same', 'changed', 'refresh'])('checks a complete video before starting more playback traffic (%s)', async mode => {
     setMobileAuthOwner('video-owner');
     const uninstall = installPeerStreamTransport(() => true);
@@ -1845,4 +1861,19 @@ describe('mobile same-account media transport', () => {
       expect(invoke.mock.calls[2][3].cancelWhileQueued.aborted).toBe(true);
     } finally { uninstall(); }
   });
+});
+
+it('sends only meaningful navigation index options and forwards queued cancellation', async () => {
+  const invoke = vi.fn(async () => ({}));
+  const maker = createMobileMakerTransport({ deviceId: 'nav-host', invoke: invoke as RemoteInvoke });
+  const controller = new AbortController();
+  const opts = { before: { createdAt: 25, rowid: 4 }, clearedAtMs: null };
+  await maker.readNavIndex('task');
+  await maker.readNavIndex('task', {});
+  await maker.readNavIndex('task', opts, controller.signal);
+  expect(invoke.mock.calls).toEqual([
+    ['nav-host', 'local-db:messages:nav-index', ['task']],
+    ['nav-host', 'local-db:messages:nav-index', ['task']],
+    ['nav-host', 'local-db:messages:nav-index', ['task', opts], { cancelWhileQueued: controller.signal }],
+  ]);
 });

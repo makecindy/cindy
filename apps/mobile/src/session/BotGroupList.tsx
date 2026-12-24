@@ -9,10 +9,10 @@ import { useAuth } from '@/auth/AuthContext';
 import { subscribeRemoteResourceCache, remoteResourceCacheRevision } from '@/device-link/remoteResourceCache';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from './BotGroupAvatars';
+import { botGroupAvatarMembers } from './botGroupRemote';
 import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { resolveMobileBotGroupOuterState } from './botGroupOuterStatus';
-import { botGroupMemberLinks } from './botGroupRemote';
 import { CompanionListRow } from './CompanionListRow';
 import { parseMobileMarkdownInlines } from './messageMarkdown';
 
@@ -45,8 +45,7 @@ export function BotGroupListRow({ row, online, active, last = false, pinned = fa
   const status = statusOverride ?? outer.status;
   const avatarStatus: TeammateStatus = status === 'unread' && (unreadCount !== undefined || !mentioned) ? 'idle' : status;
   const mutedLabel = mutedMode ? t(`groupChat.settings.notifications.${mutedMode}`) : undefined;
-  const members = botGroupMemberLinks(row.item, i18n.language).map((member) =>
-    identityFor(member.botId, member.label, row.groupMembers?.find(identity => identity.botId === member.botId)));
+  const members = botGroupAvatarMembers(row, i18n.language, identityFor);
   const timestamp = display.timestamp;
   const isExternal = display.badges?.some((badge) => badge.tone === 'external') === true;
   const offline = online ? '' : t('devices.resources.hostOffline');

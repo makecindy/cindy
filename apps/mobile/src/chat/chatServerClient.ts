@@ -1,6 +1,6 @@
 import { chatMessageMentions } from '../session/botGroupMentions';
 import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
-import { BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS, BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS, BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupMessageHeadline, canDeleteBotGroupMessage, canLockBotGroupTopic, chatGroupNotificationPreference, botGroupStopRunEpoch, botGroupExecutionThreadScope, canStopBotGroupWork, canStopBotGroupPlan, isBotGroupThreadShareAllowed, normalizeBotGroupJoinNote, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission, type BotGroupChatMode, type BotGroupInvitePermission, type BotGroupJoinScope, type BotGroupJoinVerification, type BotGroupOrgPolicyLocks, type BotGroupTopicPostPermission, type ChatJoinRequestDecision, type ChatJoinRequestItem, type ChatJoinRequestPage, type ChatJoinRequestPendingSummary } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS, BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS, BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupMessageHeadline, botGroupOwnWords, canDeleteBotGroupMessage, canLockBotGroupTopic, chatGroupNotificationPreference, botGroupStopRunEpoch, botGroupExecutionThreadScope, canStopBotGroupWork, canStopBotGroupPlan, isBotGroupThreadShareAllowed, normalizeBotGroupJoinNote, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission, type BotGroupChatMode, type BotGroupInvitePermission, type BotGroupJoinScope, type BotGroupJoinVerification, type BotGroupOrgPolicyLocks, type BotGroupTopicPostPermission, type ChatJoinRequestDecision, type ChatJoinRequestItem, type ChatJoinRequestPage, type ChatJoinRequestPendingSummary } from '@cindy/maker-shared/botGroupChat';
 import { botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskAction, ChatMaskState, ChatMaskMention, ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
 import { isRelevantBotGroupInteraction, isUnreadGroupMentionForSelf, teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
@@ -657,7 +657,8 @@ export function chatGroupView(
   };
   const preview = (message: ChatMessage) => ({ id: message.id, authorKind: message.author.kind === 'human' ? 'user' as const : 'bot' as const,
     authorBotId: message.authorId, authorName: authorName(message), isSelf: message.authorId === selfId,
-    text: mobileMarkdownPreviewText(contentText(message)), attachments: chatMessageAttachments(message).map(({ name, category }) => ({ name, category })),
+    text: mobileMarkdownPreviewText(contentText(message)), attachments: chatMessageAttachments(message).map(({ name, category }) => ({ name,
+      category: describeBotGroupThreadRootFallback({ content: [{ type: 'media', caption: name }] })?.kind === 'image' ? 'image' as const : category })),
     createdAt: Date.parse(message.createdAt) });
   const threadRepliesFor = (rootId: string, extra?: ChatMessage) => {
     const replies = new Map([...known.values(), ...(extra ? [extra] : [])]
@@ -735,7 +736,7 @@ export function chatGroupView(
         .filter(block => !(message.author.kind === 'bot' && readBotGroupLiveTaskCard(block)))
         .flatMap(block => block.type === 'media' ? [] : [block.text ?? block.fallback ?? ''])
         .join('\n');
-      return mobileMarkdownPreviewText(raw);
+      return mobileMarkdownPreviewText(botGroupOwnWords(raw));
     };
     const snippetFor = (message: ChatMessage) => {
       const text = plainTextFor(message);
@@ -2446,7 +2447,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           .filter(block => !(message.author.kind === 'bot' && readBotGroupLiveTaskCard(block)))
           .flatMap(block => block.type === 'media' ? [] : [block.text ?? block.fallback ?? ''])
           .join('\n');
-        return mobileMarkdownPreviewText(raw);
+        return mobileMarkdownPreviewText(botGroupOwnWords(raw));
       };
       const snippetFor = (message: ChatMessage) => {
         const text = plainTextFor(message);

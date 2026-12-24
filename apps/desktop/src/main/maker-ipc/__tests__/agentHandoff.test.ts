@@ -958,6 +958,32 @@ describe('buildHandoffText', () => {
     expect(text.length).toBeLessThanOrEqual(16000);
   });
 
+  it('preserves failed-path extraction boundaries and scans invalid markers linearly', { timeout: 3000 }, () => {
+    const buildFailedHandoff = (output: string) => buildHandoffText(
+      [
+        msg('tool_use', { toolName: 'Bash', input: { command: 'pnpm test:unit' }, toolUseId: 'edge-failure' }),
+        msg('tool_result', { toolUseId: 'edge-failure', exitCode: 1, output }),
+      ],
+      { ...opts, includeToolResults: false },
+    );
+
+    const boundaries = buildFailedHandoff(['FAIL: src/foo.test.ts', 'FAILURE: src/bar.spec.ts'].join('\n'));
+    expect(boundaries).toContain('- src/foo.test.ts');
+    expect(boundaries).toContain('- src/bar.spec.ts');
+    expect(boundaries).not.toContain('- :');
+    expect(boundaries).not.toContain('- URE:');
+
+    const repeatedMarkers = buildFailedHandoff(['.test.'.repeat(10_000), 'src/foo.test.spec.ts', 'src/a.test.ts/b.spec.ts'].join('\n'));
+    expect(repeatedMarkers).toContain('- src/foo.test.spec.ts');
+    expect(repeatedMarkers).toContain('- src/a.test.ts/b.spec.ts');
+
+    const overlappingMarkers = buildFailedHandoff(['src/foo.test.test.ts', 'src/foo.spec.spec.ts'].join('\n'));
+    expect(overlappingMarkers).toContain('- src/foo.test.test.ts');
+    expect(overlappingMarkers).toContain('- src/foo.spec.spec.ts');
+
+    const whitespaceTokens = buildFailedHandoff('x '.repeat(262_144));
+    expect(whitespaceTokens).toContain('Failed attempts:');
+  });
   it('framing 包含续接指令与双引擎名,并以结束标记收尾', () => {
     const text = buildHandoffText([msg('user', '第一个问题'), msg('assistant', '第一个回答')], opts);
     expect(text).toContain('<prior_task_context mode="full" from="Claude Code" to="Codex">');
@@ -2136,6 +2162,41 @@ describe('buildHandoffText 工作状态区(社区 handoff packet 口径)', () =>
     expect(text).not.toContain('== Work ledger');
   });
 
+  it('bounds handoff time for repeated failed commands with unbroken output and no paths', () => {
+    const output = 'x'.repeat(8_000);
+    const history = Array.from({ length: 128 }, (_, index) => {
+      const toolUseId = String(index);
+      return [
+        msg('tool_use', { toolUseId, toolName: 'Bash', input: { command: `check ${index}` } }),
+        msg('tool_result', { toolUseId, exitCode: 1, output }),
+      ];
+    }).flat();
+    const start = performance.now();
+    const { handoff } = buildHandoff(history, { ...opts, reason: 'agent-switch' });
+    expect(performance.now() - start).toBeLessThan(1_000);
+    const failures = handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0];
+    expect(failures).toBe(Array.from({ length: 10 }, (_, i) => `- check ${118 + i} → exit 1`).join('\n'));
+  });
+
+  it.each(['full', 'delta'] as const)('keeps failed path priority, order and limits in %s switches', mode => {
+    const output = [
+      'earlier.test.js FAIL explicit/path',
+      `${'x'.repeat(8_000)}\tsrc/unit.spec.ts:12 other.test.js`,
+      `${'a'.repeat(90)}.test.ts`,
+      'ignored.spec.js',
+    ].join('\n');
+    const { handoff, effectiveMode } = buildHandoff([
+      msg('tool_use', { toolUseId: 'a', toolName: 'Bash', input: { command: 'run' } }),
+      msg('tool_result', { toolUseId: 'a', exitCode: 1, output }),
+      msg('tool_use', { toolUseId: 'b', toolName: 'Bash', input: { command: 'retry' } }),
+      msg('tool_result', { toolUseId: 'b', exitCode: 0, output: 'FAIL stale.test.js' }),
+    ], { ...opts, mode, reason: 'agent-switch', targetContextWindow: 128_000, parkedContextTokens: 100 });
+    expect(effectiveMode).toBe(mode);
+    expect(handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0]).toBe(
+      `- explicit/path\n- src/unit.spec.ts\n- ${'a'.repeat(80)}…(truncated)`,
+    );
+  });
+
   it('把命令与 tool_result 成败收进 ledger，同时重放完整结果与末尾退出码', () => {
     const text = buildHandoffText(
       [
@@ -2161,6 +2222,20 @@ describe('buildHandoffText 工作状态区(社区 handoff packet 口径)', () =>
     expect(text).toContain('[Tool result id=t1;');
     expect(text).toContain('exit code 1');
     expect(text).toContain('FAIL src/foo.test.ts\n'.repeat(400));
+
+  });
+
+  it('keeps failed-path extraction responsive for a continuous non-whitespace token', { timeout: 3000 }, () => {
+    const text = buildHandoffText(
+      [
+        msg('tool_use', { toolName: 'Bash', input: { command: 'pnpm test:unit' }, toolUseId: 'long-failure' }),
+        msg('tool_result', `${'x'.repeat(512_000)}\nexit code 1`, 1),
+      ].map((row, index) => ({ ...row, toolUseId: 'long-failure', createdAt: index })),
+      { ...opts, includeToolResults: false },
+    );
+    expect(text).toContain('Failed attempts:');
+    expect(text).toContain('pnpm test:unit');
+    expect(text).toContain('exit 1');
   });
 
   it('framing 包含「先核对工作区、以工作区为准」纪律', () => {

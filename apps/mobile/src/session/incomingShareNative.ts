@@ -13,6 +13,7 @@ const native = requireOptionalNativeModule<{
   completeDiscardSnapshotAsync?(expected: string): Promise<boolean>;
   rejectUnreadableSnapshot?(): void;
   getShareContainerUri?(): string | null;
+  addListener?(eventName: 'onIncomingShareUpdated', listener: () => void): { remove(): void };
 }>('CindyIncomingShare');
 const snapshots = new WeakMap<SharePayload[], string>();
 const shareIds = new WeakMap<SharePayload[], string>();
@@ -45,6 +46,18 @@ export function getShareContainerUri(): string | null {
     return typeof uri === 'string' && uri.startsWith('file://') ? uri : null;
   } catch {
     return null;
+  }
+}
+
+export function subscribeIncomingShareUpdates(listener: () => void): () => void {
+  if (!native || typeof native.addListener !== 'function') return () => undefined;
+  try {
+    const subscription = native.addListener('onIncomingShareUpdated', listener);
+    return () => {
+      try { subscription?.remove?.(); } catch { }
+    };
+  } catch {
+    return () => undefined;
   }
 }
 

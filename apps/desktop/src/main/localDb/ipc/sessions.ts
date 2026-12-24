@@ -84,9 +84,8 @@ import {
   userSendTimestamp,
   selectSessionWithCount,
   isSessionImAttachedInDb,
-  flattenSessionReadRow,
   projectSessionDetail,
-  projectSessionReadResult,
+  projectSessionListRows,
   type SessionListRow,
 } from '../sessionQueries';
 import { commitBotProfileDeletion } from '../botProfileDeletionStore.js';
@@ -479,9 +478,11 @@ export function broadcastSessionPatched(
   sessionId: string,
   rawPatch: Record<string, unknown>,
   ownerScope?: OwnerScope,
+  titleRepeatsInput = false,
 ): void {
   invalidateSessionGetFlight(sessionId);
   if (ownerScope !== undefined && !isOwnerScopeCurrent(ownerScope)) return;
+  if (!titleRepeatsInput) notifyGhostSessionChange(sessionId, { title: rawPatch.title }, ownerScope === undefined ? undefined : () => isOwnerScopeCurrent(ownerScope));
   const normalizedPatch =
     typeof rawPatch.updatedAt === 'number' && Number.isFinite(rawPatch.updatedAt)
       ? { ...rawPatch, updatedAt: new Date(rawPatch.updatedAt).toISOString() }
@@ -699,15 +700,30 @@ function notifyGhostSessionStatusChange(
   workingDir?: string | null,
   isCurrent?: () => boolean,
 ): void {
-  if (status === 'active' || status === 'archived') requestSessionArchiveSync();
-  if (status !== 'archived') return;
+  notifyGhostSessionChange(sessionId, { status, workingDir }, isCurrent);
+}
+
+function notifyGhostSessionChange(
+  sessionId: string,
+  change: { status?: unknown; workingDir?: string | null; title?: unknown },
+  isCurrent?: () => boolean,
+): void {
+  if (change.status === 'active' || change.status === 'archived') requestSessionArchiveSync();
+  const archived = change.status === 'archived';
+  const title = change.title;
+  const renamed = typeof title === 'string' && !isProvisionalSession(sessionId);
+  if (!archived && !renamed) return;
   void import('../../cindy-brain/index.js')
-    .then((m) =>
-      isCurrent?.() === false ? undefined : m.notifyGhostSessionEvent('archived', {
-        sessionId,
-        ...(workingDir ? { workdir: workingDir } : {}),
-      }),
-    )
+    .then((m) => {
+      if (isCurrent?.() === false) return;
+      if (archived) {
+        m.notifyGhostSessionEvent('archived', {
+          sessionId,
+          ...(change.workingDir ? { workdir: change.workingDir } : {}),
+        });
+      }
+      if (renamed) m.notifyGhostSessionEvent('updated', { sessionId, changes: { title } });
+    })
     .catch(() => {});
 }
 
@@ -927,6 +943,7 @@ export async function persistSessionTitleIfStillDraft(
   sessionId: string,
   title: string,
   expectedTitle: string = DEFAULT_DRAFT_SESSION_TITLE,
+  repeatsInput = false,
 ): Promise<boolean> {
   const ownerScope = captureOwnerScope();
   const cleanTitle = normalizeAutoTitle(title);
@@ -955,7 +972,7 @@ export async function persistSessionTitleIfStillDraft(
     workspaceKind: updated.workspaceKind,
   });
   if (isOwnerScopeCurrent(ownerScope)) {
-    broadcastSessionPatched(sessionId, { title: cleanTitle }, ownerScope);
+    broadcastSessionPatched(sessionId, { title: cleanTitle }, ownerScope, repeatsInput);
   }
   return true;
 }
@@ -977,6 +994,7 @@ export async function clearSessionContextInDb(sessionId: string, atMs?: number):
       updatedAt: sql<number>`MAX(COALESCE(${sessions.updatedAt}, 0), ${ts})`,
       listPreview: null,
       listPreviewRole: null,
+      listMessageCount: null,
     })
     .where(eq(sessions.id, sessionId));
   const [updated] = await db
@@ -1096,21 +1114,35 @@ export function registerSessionIpc(
       const statusFilter: 'active' | 'archived' | null =
         status === 'active' || status === 'archived' ? status : null;
       const loadRows = async () => {
-        if (ids?.length === 0) return [];
+        if (ids?.length === 0) return { rows: [], queryElapsedMs: 0, mapElapsedMs: 0 };
+        const queryStartedAt = performance.now();
         const rows = await settleSessionRead(ownerScope, selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true }));
+        const mapStartedAt = performance.now();
         scheduleSessionListProjectionBackfill(rows);
-        return rows.map((row) =>
-          projectSessionReadResult(flattenSessionReadRow(row), opts.resolveContextWindow),
-        );
+        const mapped = projectSessionListRows(rows, opts.resolveContextWindow);
+        const mapFinishedAt = performance.now();
+        return {
+          rows: mapped,
+          queryElapsedMs: Math.round(mapStartedAt - queryStartedAt),
+          mapElapsedMs: Math.round(mapFinishedAt - mapStartedAt),
+        };
       };
       const loadUsageHistoryRows = async () => {
         const sourceFilter = inArray(sessions.source, DESKTOP_VISIBLE_SESSION_SOURCES);
         const statusWhere = () =>
           statusFilter ? eq(sessions.status, statusFilter) : ne(sessions.status, 'deleted');
+        const queryStartedAt = performance.now();
         const rows = await settleSessionRead(ownerScope, selectSessionUsageRows(db, and(sourceFilter, statusWhere())));
-        return rows.map((row) =>
+        const mapStartedAt = performance.now();
+        const mapped = rows.map((row) =>
           sessionUsageToCamel(projectSessionContextWindow(row, opts.resolveContextWindow)),
         );
+        const mapFinishedAt = performance.now();
+        return {
+          rows: mapped,
+          queryElapsedMs: Math.round(mapStartedAt - queryStartedAt),
+          mapElapsedMs: Math.round(mapFinishedAt - mapStartedAt),
+        };
       };
       const loaded = await settleSessionRead(ownerScope, usageHistory
         ? loadUsageHistoryRows()
@@ -1127,8 +1159,8 @@ export function registerSessionIpc(
             )
           : loadRows());
       const result = isDeviceLinkInvoke()
-        ? ((loaded as Array<{ id: string }>).filter((row) => !isProvisionalSession(row.id)) as typeof loaded)
-        : loaded;
+        ? (loaded.rows.filter((row) => !isProvisionalSession(row.id)) as typeof loaded.rows)
+        : loaded.rows;
       const finishedAt = performance.now();
       const filter = statusFilter ?? 'all';
       const elapsedMs = Math.round(finishedAt - startedAt);
@@ -1139,8 +1171,8 @@ export function registerSessionIpc(
         usageHistory,
         includePinned,
         rows: result.length,
-        queryElapsedMs: elapsedMs,
-        mapElapsedMs: 0,
+        queryElapsedMs: loaded.queryElapsedMs,
+        mapElapsedMs: loaded.mapElapsedMs,
         elapsedMs,
       });
       const logScope = readSessionListLogScope() ?? 'unscoped';
@@ -1550,6 +1582,7 @@ export async function updateSessionInDb(
       setObj.summary = null;
       setObj.listPreview = null;
       setObj.listPreviewRole = null;
+      setObj.listMessageCount = null;
     }
     await relocateClaudeTranscriptsForMove({ sid, p, beforeMove, moveGuard, dbClient, setObj });
     assertNotBusyForArchive();
@@ -2466,7 +2499,15 @@ function scheduleSessionListProjectionBackfill(rows: readonly SessionListRow[]):
     if (row.session.listMessageCount == null) {
       item.count = row.messageCount;
     }
-    if (item.preview !== undefined || item.count !== undefined) {
+    if (
+      row.session.imChannel === null &&
+      row.imChannel == null &&
+      row.messageCount > 0 &&
+      (row.session.source === 'desktop' || row.session.source === 'plugin')
+    ) {
+      item.verifyImChannel = true;
+    }
+    if (item.preview !== undefined || item.count !== undefined || item.verifyImChannel) {
       pendingSessionListProjectionBackfill.set(sessionId, item);
     }
   }

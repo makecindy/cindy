@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
-import { recapSeason } from '@/components/settings/usage/recapThemes';
+import { recapSeason } from '@cindy/maker-shared/recap-invitation';
 import { useVisibleNow } from '@/hooks/useWindowVisible';
 
 const RecapInvitation = lazy(() => import('@/components/settings/usage/RecapInvitation'));

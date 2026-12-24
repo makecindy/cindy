@@ -133,6 +133,24 @@ describe('media Guide settings operations', () => {
     expect(await manageAppModels({ ...request, change: { action: 'save', guide, expectedRevision: null } }, guard)).toMatchObject({ ok: false, errorCode: 'GUIDE_REVISION_CONFLICT' });
     expect(await manageAppModels({ ...request, change: { action: 'get' } }, guard)).toMatchObject({ customRevision: saved.customRevision });
   });
+  it('keeps user-declared speech models out of media Guides while preset speech stays available', async () => {
+    const speechGuide = { ...guide, operations: [{ ...guide.operations[0]!, capability: 'audio.generate',
+      response: { mode: 'sync', media: [{ path: ['audio'], encoding: 'url', kind: 'audio', allowedUrlHosts: ['cdn.example'] }] } }] };
+    configureModelSettingsActions({ owner: () => ({ dataOwnerId: 'owner', ownerGeneration: state.generation }),
+      list: async () => ({ providers: [{ id: 'relay', models: { pi: [
+        { id: 'voice', mode: 'audio_speech', modalities: { input: ['text'], output: ['audio'] } },
+        { id: 'preset-voice', mode: 'audio_speech', presetMedia: true, modalities: { input: ['text'], output: ['audio'] } },
+      ] } }] }),
+    } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
+    for (const change of [{ action: 'get' as const }, { action: 'validate' as const, guide: speechGuide },
+      { action: 'save' as const, guide: speechGuide, expectedRevision: null }]) {
+      expect(await manageAppModels({ ...request, target: { ...target, modelId: 'voice' }, change }, async () => {}))
+        .toMatchObject({ ok: false, errorCode: 'AUDIO_GUIDE_UNSUPPORTED' });
+    }
+    expect(fs.readdirSync(state.root)).toEqual([]);
+    expect(await manageAppModels({ ...request, target: { ...target, modelId: 'preset-voice' }, change: { action: 'validate', guide: speechGuide } }, async () => {}))
+      .toMatchObject({ valid: true, capabilities: ['audio.generate'] });
+  });
   it('does not persist after authority revocation or for another runtime', async () => {
     let calls = 0;
     const guard = async () => { if (++calls === 3) throw new Error('revoked'); };

@@ -86,9 +86,13 @@ describe('dynamic wallpaper lifecycle', () => {
     expect(video.play).not.toHaveBeenCalled();
     fireEvent.loadedData(video);
     expect(video.parentElement!.style.opacity).toBe('1');
+    expect(document.documentElement.dataset.wallpaperMotion).toBe('dynamic');
+    expect(document.documentElement.dataset.wallpaperPlaying).toBeUndefined();
     rerender(<WallpaperVideo wallpaperId="custom" motion="dynamic" customWallpaperUrl={src} />);
     expect(document.querySelectorAll('video')).toHaveLength(1);
     expect(video.play).toHaveBeenCalledOnce();
+    expect(document.documentElement.dataset.wallpaperMotion).toBe('dynamic');
+    expect(document.documentElement.dataset.wallpaperPlaying).toBe('true');
     expect(video.muted && video.loop).toBe(true);
     state.reduced = true;
     rerender(<WallpaperVideo wallpaperId="custom" motion="dynamic" customWallpaperUrl={src} />);
@@ -427,6 +431,7 @@ describe('dynamic wallpaper lifecycle', () => {
     act(() => vi.advanceTimersByTime(10_000));
     expect(video.parentElement!.style.opacity).toBe('1');
     expect(document.documentElement.dataset.wallpaperMotion).toBe('dynamic');
+    expect(document.documentElement.dataset.wallpaperPlaying).toBeUndefined();
     expect(video.load).not.toHaveBeenCalled();
   });
   it.each([

@@ -10,6 +10,7 @@ import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 import type { PluginEngineSelection } from '../../../src/renderer/lib/pluginEngineSelection';
 import { VendorIcon } from '../../../src/renderer/components/sidebar/VendorIcon';
 import { PermissionSelector } from '../../../src/renderer/components/new-chat/PermissionSelector';
+import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 
 const providers = [
   {
@@ -103,11 +104,17 @@ const byokProvider: ProviderView = {
 function BoundDroidPicker({ scenario }: { scenario: string }) {
   const hasEffort = scenario === 'byok-droid-effort';
   const ready = scenario === 'byok-droid-ready' || hasEffort;
+  const locked = scenario === 'byok-droid-upstream';
+  const access: Pick<CatalogModel, 'availability' | 'upstreamAccess'> = locked ? {
+    availability: 'requires_payment',
+    upstreamAccess: { state: 'requires_application', reason: 'revoked', applyUrl: 'https://it.example.test/factory' },
+  } : {};
   const [active, setActive] = useState<PluginEngineSelection | null>(null);
   const provider = {
     ...byokProvider,
+    models: { 'claude-code': [{ ...boundModel, ...access }] },
     byokPluginModels: [...pluginOnlyModels, ...byokProvider.byokPluginModels!].map(model => ({
-      ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' as const },
+      ...model, ...access, byokPluginOnly: model.id !== boundModel.id, byokPluginEngine: { wireProtocol: 'anthropic-messages' as const },
       ...(hasEffort && model.id === 'claude-sonnet-droid'
         ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'] as CatalogModel['efforts'], defaultEffort: 'high' as const }
         : {}),
@@ -123,7 +130,7 @@ function BoundDroidPicker({ scenario }: { scenario: string }) {
     },
     models: [], permissionModes: modes, defaultPermissionMode: 'ask',
     byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] },
-    boundByokModels: { [provider.id]: provider.byokPluginModels.map(model => model.id) },
+    boundByokModels: { [provider.id]: locked ? [] : provider.byokPluginModels.map(model => model.id) },
   };
   return (
     <main className="mx-auto w-full max-w-[640px] p-3">
@@ -334,6 +341,7 @@ commitProvidersSnapshot(beginProvidersRefresh(), providerSnapshot);
 
 void mountPage({
   host: (ctx) => ({
+    ...(ctx.case === 'byok-droid-upstream' ? { modelAccess: { retryByok: async () => ({ state: 'ready' }) } } : {}),
     ...(ctx.case.startsWith('byok-droid-') ? { ghosts: {
       listSync: () => ({ ghosts: [{
         instanceKey: droidInstance, namespace: 'acme', namespaceState: 'confirmed',
@@ -353,6 +361,24 @@ void mountPage({
       getPluginEngineUsage: async (engineKey: string) => {
         const now = Date.now();
         if (engineKey === '_root__cindy-antigravity-acp:agy') {
+          if (ctx.case === 'scoped-quota') {
+            return {
+              updatedAt: now,
+              windows: [
+                { label: 'Pro · weekly', remainingPercent: 78, resetsAt: now + 150 * 60_000, models: ['gemini-4-neon'] },
+                { label: 'Pro · 5h', remainingPercent: 0, resetsAt: now + 60 * 60_000, models: ['Claude-Sonnet-5-5'] },
+              ],
+            };
+          }
+          if (ctx.case === 'shared-quota') {
+            return {
+              updatedAt: now,
+              windows: [
+                { label: 'Weekly', remainingPercent: 0, resetsAt: now + 93 * 3_600_000, windowMinutes: 10080 },
+                { label: 'Gemini Models · 5h', remainingPercent: 90, resetsAt: now + 184 * 60_000, windowMinutes: 300, models: ['gemini-4-neon'] },
+              ],
+            };
+          }
           return {
             updatedAt: now,
             windows: [
@@ -383,12 +409,12 @@ void mountPage({
   }),
   render: (ctx) =>
     ctx.case.startsWith('byok-droid-')
-      ? <MemoryRouter><BoundDroidPicker scenario={ctx.case} /></MemoryRouter>
-      : ctx.case === 'antigravity-quota'
+      ? <MemoryRouter><ConfirmDialogProvider><BoundDroidPicker scenario={ctx.case} /></ConfirmDialogProvider></MemoryRouter>
+      : ctx.case === 'antigravity-quota' || ctx.case === 'shared-quota'
       ? <AntigravityQuotaPicker />
       : ctx.case === 'quick-draft'
       ? <AntigravityQuotaPicker quick />
-      : ctx.case === 'quick-task'
+      : ctx.case === 'quick-task' || ctx.case === 'scoped-quota'
       ? <AntigravityTask />
       : ctx.case === 'task-icons'
       ? <TaskIcons />

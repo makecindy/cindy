@@ -262,3 +262,90 @@ test('an interrupted local import that landed is read back once and the rest of 
     .flatMap(entry => entry?.effects ?? []).filter(effect => released.includes(effect.key));
   assert.deepEqual(left, [], 'receipts for both skills are released once their imports are read back');
 });
+
+const sha = (key: string) => createHash('sha256').update(key).digest('hex');
+
+test('a local-skill batch interrupted before the second import moves only the second after a fresh authorization', async t => {
+  const dir = account(t);
+  await run(dir, 'kill-before-second', 'local', ['skill:alpha', 'skill:beta']);
+  assert.deepEqual(installs(dir), ['alpha']);
+  assert.equal(ledgerOf(dir).current.settled, false);
+  assert.deepEqual(results(await run(dir, 'normal', 'local', ['skill:alpha', 'skill:beta'])), { 'skill:beta': 'done' });
+  assert.deepEqual(transfers(dir), [{ skills: ['alpha', 'beta'], ssh: [] }, { skills: ['beta'], ssh: [] }]);
+  assert.deepEqual(installs(dir), ['alpha', 'beta']);
+  unchanged(await run(dir, 'normal', 'local', ['skill:alpha', 'skill:beta']));
+  assert.deepEqual(installs(dir), ['alpha', 'beta']);
+});
+
+test('a local-skill batch stopped after its transfer moves both untouched items once, but one stopped inside the transfer does not', async t => {
+  const after = account(t);
+  await run(after, 'kill-after-transfer', 'local', ['skill:alpha', 'skill:beta']);
+  assert.deepEqual(installs(after), []);
+  assert.deepEqual(results(await run(after, 'normal', 'local', ['skill:alpha', 'skill:beta'])), { 'skill:alpha': 'done', 'skill:beta': 'done' });
+  assert.deepEqual(installs(after), ['alpha', 'beta']);
+  const inside = account(t);
+  await run(inside, 'kill-in-transfer', 'local', ['skill:alpha', 'skill:beta']);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(results(await run(inside, 'normal', 'local', ['skill:alpha', 'skill:beta'])),
+      { 'skill:alpha': blocked, 'skill:beta': blocked });
+  }
+  assert.deepEqual(transfers(inside), [{ skills: ['alpha', 'beta'], ssh: [] }]);
+  assert.deepEqual(installs(inside), []);
+});
+
+test('an interrupted batch without its local-skill mark keeps the untouched item refused', async t => {
+  const dir = account(t);
+  await run(dir, 'kill-before-second', 'local', ['skill:alpha', 'skill:beta']);
+  for (const name of ['setup-migration-apply.json', 'setup-migration-apply.json.bak']) {
+    const file = path.join(dir, name);
+    if (!fs.existsSync(file)) continue;
+    const ledger = JSON.parse(fs.readFileSync(file, 'utf8')) as Ledger;
+    for (const entry of [ledger.current, ledger.interrupted, ...(ledger.outstanding ?? [])]) {
+      if (entry) entry.effects = entry.effects.filter(effect => effect.key !== sha('local-skill-batch|' + entry.run));
+    }
+    fs.writeFileSync(file, JSON.stringify(ledger));
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(results(await run(dir, 'normal', 'local', ['skill:beta'])), { 'skill:beta': blocked });
+  }
+  assert.deepEqual(installs(dir), ['alpha']);
+  assert.equal(transfers(dir).length, 1);
+});
+
+test('a resumed item whose authorization changes during the absence check is not released and resumes on the next run', async t => {
+  const dir = account(t);
+  await run(dir, 'kill-before-second', 'local', ['skill:alpha', 'skill:beta']);
+  const step = (ledger: Ledger) => [ledger.current, ledger.interrupted, ...(ledger.outstanding ?? [])]
+    .flatMap(entry => entry?.effects ?? []).filter(effect => effect.key === sha('transfer|skill:beta'));
+  assert.deepEqual(step(ledgerOf(dir)).map(effect => effect.result), ['returned']);
+  const refused = await run(dir, 'revoke-at-lookup', 'local', ['skill:beta']);
+  assert.ok(!refused?.ok || results(refused)['skill:beta'] !== 'done', JSON.stringify(refused));
+  assert.deepEqual(step(ledgerOf(dir)).map(effect => effect.result), ['returned'], 'the old step stays until a current run releases it');
+  assert.deepEqual(installs(dir), ['alpha']);
+  assert.equal(transfers(dir).length, 1);
+  assert.deepEqual(results(await run(dir, 'normal', 'local', ['skill:beta'])), { 'skill:beta': 'done' });
+  assert.deepEqual(installs(dir), ['alpha', 'beta']);
+  assert.equal(transfers(dir).length, 2);
+});
+
+test('a local import reserved before the interruption is never dispatched again when its target is missing', async t => {
+  const dir = account(t);
+  await run(dir, 'kill-after-item', 'local', ['skill:alpha', 'skill:beta']);
+  fs.writeFileSync(path.join(dir, 'installed.json'), JSON.stringify(['alpha']));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(results(await run(dir, 'normal', 'local', ['skill:beta'])), { 'skill:beta': blocked });
+  }
+  assert.deepEqual(installs(dir), ['alpha', 'beta']);
+  assert.equal(transfers(dir).length, 1);
+  const ledger = ledgerOf(dir);
+  assert.ok([ledger.current, ledger.interrupted, ...(ledger.outstanding ?? [])].some(entry =>
+    entry?.effects.some(effect => effect.key === sha('transfer|skill:beta'))), 'the interrupted transfer step stays on record');
+});
+
+test('an untouched item whose target appears before the absence check is read back instead of moved again', async t => {
+  const dir = account(t);
+  await run(dir, 'kill-before-second', 'local', ['skill:alpha', 'skill:beta']);
+  assert.deepEqual(results(await run(dir, 'appear-at-lookup', 'local', ['skill:beta'])), { 'skill:beta': 'skipped' });
+  assert.deepEqual(installs(dir), ['alpha']);
+  assert.equal(transfers(dir).length, 1);
+});

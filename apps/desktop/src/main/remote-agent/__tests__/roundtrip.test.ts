@@ -1,5 +1,5 @@
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
-import type { RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
+import type { RemoteRunEndedClaim, RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
 import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting } from '../../provider-group/pluginGroupSessionRouting.js';
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
 import { createProviderGroupRouter } from '../../provider-group/router.js';
@@ -68,6 +68,7 @@ import { relayKeyFor, relaySessionIdFor } from '../host/groupRelay';
 import { createNativeHistoryTransfer, NATIVE_HISTORY_CHECKPOINT } from '../nativeHistoryTransfer';
 import { hostedAttachmentPreservation } from '../../maker-host/attachmentPreservation';
 import { hostedStartOptions } from '../host/service';
+import * as modelGroupBindings from '../../model-groups/sessionBindings.js';
 import { mcpTargets } from '../controller/localEnvironment';
 import { createProviderGroupService, type ProviderGroupServiceDeps } from '../../provider-group/service';
 import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUsageLimitError,
@@ -454,6 +455,63 @@ describe('remote agent round trip', () => {
       }
     } finally {
       vi.unstubAllEnvs();
+      host.dispose();
+    }
+  });
+
+  it.each(['codex', 'pi'] as const)('runs a hard read-only project query through cindy_exec without sending read-only options to the host: %s', async kind => {
+    const query = { requested: false, imLazyWorktree: true };
+    const scratch = path.join(root, 'scratch');
+    fs.mkdirSync(scratch);
+    const host = createHost();
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession(kind, {
+        sessionId: 'readonly-query', workingDir: scratch, extraDirs: [project], model: 'm',
+        permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery: query, projectDir: project,
+      }, makeDeps(host));
+      expect(hostInputs[0].mcpServers).toContain('cindy_exec');
+      expect(hostInputs[0].options).not.toHaveProperty('readOnlyTools');
+      expect(hostInputs[0].options).not.toHaveProperty('imProjectQuery');
+      const tunnel = hostInputs[0].tunnel;
+      const rpc = async (method: string, params: Record<string, unknown> = {}) => {
+        const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        });
+        expect(response.status).toBe(200);
+        return JSON.parse(await response.text()) as any;
+      };
+      await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+      const listed = await rpc('tools/list');
+      const names = (listed.result.tools as Array<{ name: string }>).map((tool) => tool.name);
+      expect(names).toEqual(expect.arrayContaining(['Read', 'Glob', 'Grep', 'ReadDir', 'cindy_request_worktree']));
+      expect(names).not.toEqual(expect.arrayContaining(['Bash', 'BashOutput', 'KillShell', 'Write', 'Edit', 'NotebookEdit']));
+
+      const write = await rpc('tools/call', {
+        name: 'Write', arguments: { file_path: path.join(project, 'hello.txt'), content: 'changed' },
+      });
+      expect(write.result.isError).toBe(true);
+      expect(fs.readFileSync(path.join(project, 'hello.txt'), 'utf8')).toBe('from-controller');
+
+      const read = await rpc('tools/call', {
+        name: 'Read', arguments: { file_path: path.join(project, 'hello.txt') },
+      });
+      expect(read.result.isError).not.toBe(true);
+      expect(read.result.content[0].text).toContain('from-controller');
+
+      const grep = await rpc('tools/call', {
+        name: 'Grep', arguments: { pattern: 'from-controller', path: project },
+      });
+      expect(grep.result.isError).not.toBe(true);
+      expect(grep.result.content[0].text).toContain('from-controller');
+
+      const request = await rpc('tools/call', { name: 'cindy_request_worktree', arguments: {} });
+      expect(request.result.isError).not.toBe(true);
+      expect(query.requested).toBe(true);
+    } finally {
+      await handle?.close({ reason: 'navigation' });
       host.dispose();
     }
   });
@@ -1015,7 +1073,7 @@ describe('remote agent round trip', () => {
       remoteInvoke: historyInvoke, rgPath: () => RG, mcpProviders: () => [],
       prepareMcpBridge: async (_providers, _logger, ctx) => ({ disposeSessionCtx: () => { disposed.push(ctx.sessionId!); } }),
       makerMemory: () => undefined, captureKnownFileBefore: async () => undefined, noteOpaqueTurnChange() {},
-      logger: historyLogger, renewSharedProviderLink: async () => undefined,
+      logger: historyLogger, ...(mode === 'expired' ? {} : { renewSharedProviderLink: async () => undefined }),
     });
     let handle: AgentSessionHandle | undefined;
     let events: Promise<void> | undefined;
@@ -1122,6 +1180,7 @@ describe('remote agent round trip', () => {
     let allowRenewal!: () => void;
     const renewalReady = new Promise<void>(resolve => { allowRenewal = resolve; });
     let lateGrantActive = false;
+    let m2Renewed = false;
     const disposed: string[] = [];
     const member = createRemoteAgentHost({
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
@@ -1134,6 +1193,10 @@ describe('remote agent round trip', () => {
       if (device === ownerRoute) {
         if (request.op === 'allocate') {
           if (mode === 'late-renewal' && request.model === 'm2') { await renewalReady; lateGrantActive = true; }
+          if (mode !== 'late-renewal' && request.preferredExecutorDeviceId && !(mode === 'renewed' && request.model === 'm2' && !m2Renewed)) {
+            return { ok: false, error: { code: 'TIMEOUT', message: 'renewal unavailable' } };
+          }
+          if (mode === 'renewed' && request.model === 'm2') m2Renewed = true;
           return { ok: true, result: { deviceId: 'executor-m',
             generation: request.model === 'm2' ? '22222222-2222-4222-8222-222222222222' : '11111111-1111-4111-8111-111111111111',
             leaseDurationMs: request.sessionId === 'sibling-task' ? 20_000 : 2_000 } };
@@ -2155,6 +2218,36 @@ describe('remote agent round trip', () => {
         expect(settle).toHaveBeenLastCalledWith('pi', 'bound-route', 'm', 500_000);
       }
     } finally {
+      await handle.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
+  it('forwards runtimeSelectionDeviceId so own-computer remote dispatches include subscriptionReservePercent', async () => {
+    const hostInputs: HostedStartInput[] = [];
+    const host = createRemoteAgentHost({
+      readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        hostInputs.push(input);
+        return fakeHostedAgent(input);
+      },
+      isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
+    });
+    const reserveSpy = vi.spyOn(modelGroupBindings, 'readModelGroupReserveForDispatch').mockResolvedValue(15);
+    const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await makeDeps(host).invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      ghostRosterPrompt: () => '', captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
+    });
+    const handle = await start({ agentKind: 'codex', deviceId: 'agent-computer', options: {
+      sessionId: 'reserve-open-session', workingDir: project, model: 'gpt-6.2-sol', providerId: 'openai',
+    } });
+    try {
+      expect(reserveSpy).toHaveBeenCalledWith('reserve-open-session', 'openai', 'gpt-6.2-sol', 'agent-computer');
+      expect(hostInputs.at(-1)!.options.subscriptionReservePercent).toBe(15);
+    } finally {
+      reserveSpy.mockRestore();
       await handle.close({ reason: 'navigation' });
       await host.dispose();
     }
@@ -5167,7 +5260,7 @@ describe('shared startup lease budget', () => {
     const promise = new Promise<void>(done => { resolve = done; });
     return { promise, resolve };
   };
-  function fixture(onRemoteRunEnded?: (sessionId: string, run: RemoteRunReadCheckpoint) => boolean) {
+  function fixture(onRemoteRunEnded?: (sessionId: string, run: RemoteRunReadCheckpoint) => RemoteRunEndedClaim) {
     const owner = 'share:startup-budget';
     const target = providerShareHostPeer('startup-budget', 'executor-m');
     const generation = '11111111-1111-4111-8111-111111111111';
@@ -5348,8 +5441,11 @@ describe('shared startup lease budget', () => {
     { afterWake: 'confirmed removal with the old entry still cached', eligible: false },
     { afterWake: 'changed member', eligible: false },
     { afterWake: 'changed host', eligible: false },
-  ])('classifies a shared Claude Code run missing after 14 minutes of sleep: $afterWake', async ({ afterWake, eligible }) => {
-    const onRemoteRunEnded = vi.fn(() => true);
+    { afterWake: 'same active share with no recovery owner', eligible: true, claim: 'unclaimed' as const },
+    { afterWake: 'paused', eligible: false, claim: 'unclaimed' as const },
+    { afterWake: 'left', eligible: false, claim: 'unclaimed' as const },
+  ])('classifies a shared Claude Code run missing after 14 minutes of sleep: $afterWake ($claim)', async ({ afterWake, eligible, claim }) => {
+    const onRemoteRunEnded = vi.fn((): RemoteRunEndedClaim => claim ?? true);
     const recoveryLog = vi.spyOn(historyLogger, 'info');
     const f = fixture(onRemoteRunEnded);
     f.state.ready = true;
@@ -5374,7 +5470,8 @@ describe('shared startup lease budget', () => {
       const events = handle.events()[Symbol.asyncIterator]();
       expect((await events.next()).value).toMatchObject({
         type: 'error',
-        data: { reason: eligible ? REMOTE_RUN_ENDED_REASON : REMOTE_RUN_MANUAL_RECOVERY_REASON },
+        data: { reason: !eligible ? REMOTE_RUN_MANUAL_RECOVERY_REASON
+          : claim === 'unclaimed' ? 'remote_agent_restarted' : REMOTE_RUN_ENDED_REASON },
       });
       if (afterWake === 'same active share and host after epoch changed') {
         expect(recoveryLog).toHaveBeenCalledWith('remote run recovery checking share after access epoch changed',
@@ -5402,9 +5499,10 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  it('coalesces periodic direct task status for an owner that advertises batching', async () => {
+  it('coalesces direct status but staggers renewals within each lease window', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 360_000; f.state.directStatusBatch = true;
     const ids = Array.from({ length: 24 }, (_, index) => 'status-' + index);
+    const startedAt = Date.now();
     const handles = await Promise.all(ids.map(id => f.open(id)));
     try {
       await vi.advanceTimersByTimeAsync(30_100);
@@ -5415,9 +5513,24 @@ describe('shared startup lease budget', () => {
       expect(f.calls.filter(call => call.op === 'call' && call.method === 'send')).toHaveLength(ids.length);
       await Promise.all(handles.map(handle => handle.abort()));
       expect(f.calls.filter(call => call.op === 'call' && call.method === 'abort')).toHaveLength(ids.length);
+      f.state.duration = 115_000;
       await vi.advanceTimersByTimeAsync(270_000);
       expect(f.renewals.size).toBe(ids.length);
-      expect(new Set(f.renewals.values()).size).toBeGreaterThan(1);
+      const first = new Map(f.renewals);
+      const offsets = [...first.values()].map(at => at - startedAt);
+      expect(Math.min(...offsets)).toBeGreaterThanOrEqual(240_000);
+      expect(Math.max(...offsets)).toBeLessThanOrEqual(300_000);
+      expect(new Set(offsets.map(ms => Math.floor(ms / 5_000))).size).toBeGreaterThanOrEqual(10);
+
+      f.state.duration = 360_000;
+      f.renewals.clear();
+      await vi.advanceTimersByTimeAsync(97_000);
+      expect(f.renewals.size).toBe(ids.length);
+      const intervals = ids.map(id => f.renewals.get(id)! - first.get(id)!);
+      expect(Math.min(...intervals)).toBeGreaterThanOrEqual(115_000 * 2 / 3);
+      expect(Math.max(...intervals)).toBeLessThanOrEqual(Math.ceil(115_000 * 5 / 6));
+      expect(new Set(intervals).size).toBeGreaterThan(1);
+      expect(f.disposed).toEqual([]);
     } finally {
       await Promise.all(handles.map(handle => handle.close()));
     }
@@ -5674,6 +5787,65 @@ describe('shared startup lease budget', () => {
       f.state.ownerOffline = false;
       await handle.close({ reason: 'account-boundary' });
       await outcome;
+    }
+  });
+
+  it('renews before a lease deadline when the renewal window falls between ticks', async () => {
+    const f = fixture(); f.state.ready = true; f.state.duration = 180_000;
+    const handle = await f.open();
+    try {
+      f.state.duration = 115_000;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+
+      f.state.duration = 1_800_000;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(17_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(3);
+      expect(f.disposed).toEqual([]);
+    } finally {
+      await handle.close({ reason: 'account-boundary' });
+    }
+  });
+
+  it('renews a short initial lease before expiry without direct status batching or standby', async () => {
+    const f = fixture();
+    f.state.ready = true;
+    f.state.directStatusBatch = false;
+    f.state.agentNetStandby = false;
+    f.state.duration = 45_000;
+    const handle = await f.open('short-initial-lease');
+    try {
+      f.state.duration = 1_800_000;
+      await vi.advanceTimersByTimeAsync(46_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      expect(liveSharedTaskTarget('short-initial-lease', f.owner)).toBe(f.target);
+      expect(f.disposed).toEqual([]);
+    } finally {
+      await handle.close({ reason: 'account-boundary' });
+    }
+  });
+
+  it('reschedules renewal when a model change shortens the lease inside an active timer window', async () => {
+    const f = fixture();
+    f.state.ready = true;
+    f.state.directStatusBatch = false;
+    f.state.agentNetStandby = false;
+    f.state.duration = 180_000;
+    const handle = await f.open('shortened-by-set-model');
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      f.state.duration = 45_000;
+      await handle.setModel!('m2');
+      f.state.duration = 1_800_000;
+      await vi.advanceTimersByTimeAsync(46_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(3);
+      expect(liveSharedTaskTarget('shortened-by-set-model', f.owner)).toBe(f.target);
+      expect(f.disposed).toEqual([]);
+    } finally {
+      await handle.close({ reason: 'account-boundary' });
     }
   });
 
@@ -6022,7 +6194,10 @@ describe('shared startup lease budget', () => {
       f.emit(run, { t: 'state', state: { turnRunning: true } });
       if (mode === 'aborted') await session.abort();
       if (mode === 'completed') f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
-      if (mode === 'expired') await vi.advanceTimersByTimeAsync(2001);
+      if (mode === 'expired') {
+        f.state.ownerOffline = true;
+        await vi.advanceTimersByTimeAsync(2001);
+      }
       else {
         guestPermission.epoch++;
         for (const listener of guestPermission.listeners) listener();
@@ -7256,6 +7431,7 @@ describe('shared startup lease budget', () => {
     } else {
       await vi.advanceTimersByTimeAsync(1000);
       await handle.setModel!('m2');
+      f.state.ownerOffline = true;
       await vi.advanceTimersByTimeAsync(1001);
       expect(f.disposed).not.toContain('pending');
       await vi.advanceTimersByTimeAsync(1000);

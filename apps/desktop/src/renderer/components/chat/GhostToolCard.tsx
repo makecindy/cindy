@@ -52,6 +52,7 @@ import {
   type GhostRemoteCardSource,
 } from '@/cindy-brain/ghostCardStore';
 import { dispatchGhostCardAction } from '@/cindy-brain/ghostCardActions';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { applyGhostCardBusyVisual, clearGhostCardBusyMarks } from '@/cindy-brain/ghostCardBusy';
 import { useRemoteCardIdentity } from '@/cindy-brain/useRemoteCardIdentity';
 import { useRemoteMailImages } from '@/cindy-brain/useRemoteMailImages';
@@ -176,6 +177,18 @@ export function GhostCardPreview({ callId, ghostId, html, sessionId, onEscape, s
     allowExternalLinks={externalLinks} />;
 }
 
+let accountId = getDataOwnerGeneration().dataOwnerId;
+let accountStay = 0;
+subscribeDataOwnerGeneration(() => {
+  const next = getDataOwnerGeneration().dataOwnerId;
+  if (next !== accountId) accountStay++;
+  accountId = next;
+});
+interface FormOwner { generation: ReturnType<typeof getDataOwnerGeneration>; stay: number }
+const captureFormOwner = (): FormOwner => ({ generation: getDataOwnerGeneration(), stay: accountStay });
+const isFormOwnerCurrent = (owner: FormOwner) => isDataOwnerGenerationCurrent(owner.generation);
+const isFormAccountPresent = (owner: FormOwner) => isFormOwnerCurrent(owner) || owner.stay === accountStay;
+
 function GhostCardCanvas({
   callId,
   html,
@@ -241,7 +254,7 @@ function GhostCardCanvas({
   const busyRef = useRef<GhostCardBusyState | null>(busy);
   busyRef.current = busy;
   const busyKey = busy ? `${busy.actionId}\n${busy.label ?? ''}` : '';
-  const busyAppliedRef = useRef(false);
+  const appliedBusyActionRef = useRef<string | null>(null);
   const pendingNotice = busy ? null : ghostCardPendingNotice(hostPending);
   const syncSettingsButtonRef = useRef<((doc: Document) => void) | null>(null);
   const attachClickBridgeRef = useRef<(() => void) | null>(null);
@@ -282,6 +295,18 @@ function GhostCardCanvas({
   const formState = useRef({ key: formKey, values: incoming, base: incoming, busy: false });
   const [formBusy, setFormBusy] = useState(false);
   const formDelivery = useRef(Promise.resolve(true));
+  const formDeliveryOwner = useRef(getDataOwnerGeneration());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const canReportForm = (owner: FormOwner) => isFormOwnerCurrent(owner) || (mountedRef.current && isFormAccountPresent(owner));
+  const trackFormDelivery = (delivery: Promise<boolean>, owner: FormOwner) => {
+    formDelivery.current = delivery;
+    formDeliveryOwner.current = owner.generation;
+    if (sessionId) trackGhostCardFormDelivery(sessionId, `${callId}:${editorId}`, delivery, () => !isFormAccountPresent(owner));
+  };
   if (formState.current.key !== formKey) {
     formState.current = { key: formKey, values: incoming, base: incoming, busy: false };
   }
@@ -396,8 +421,15 @@ function GhostCardCanvas({
     placeholder: string;
     top: number;
     left: number;
+    text: string;
+    owner: ReturnType<typeof getDataOwnerGeneration>;
+    phase: 'editing' | 'submitting' | 'retry';
   } | null>(null);
-  const [promptText, setPromptText] = useState('');
+  const promptOwner = promptAsk?.owner;
+  useLayoutEffect(() => {
+    if (!promptOwner) return;
+    return subscribeDataOwnerGeneration(() => setPromptAsk(null));
+  }, [promptOwner]);
   const [modelAsk, setModelAsk] = useState<{
     actionId: string;
     initial: GhostCardModelSelection | null;
@@ -618,9 +650,9 @@ function GhostCardCanvas({
     inFlightClickRef.current = click;
     setLocalClick(click);
     const doc = iframeRef.current?.contentDocument;
-    if (doc) {
+    if (doc && !busyRef.current) {
       applyGhostCardBusyVisual(doc, { actionId, ...(label ? { label } : {}), slow: false });
-      busyAppliedRef.current = true;
+      appliedBusyActionRef.current = actionId;
     }
     return click;
   }, []);
@@ -634,15 +666,18 @@ function GhostCardCanvas({
     const delivered = { ...click, startedAt: Date.now() };
     setLocalClick(current => current === click ? delivered : current);
   }, []);
-  const sendCardClick = useCallback((el: HTMLElement | null, targetCallId: string, actionId: string, prompt?: string) => {
+  const sendCardClick = useCallback(async (el: HTMLElement | null, targetCallId: string, actionId: string, prompt?: string) => {
     const click = beginLocalClick(el, actionId);
     const mailCard = !!readMailCard(htmlRef.current);
-    const fail = () => {
+    const owner = getDataOwnerGeneration();
+    const result = await dispatchGhostCardAction(targetCallId, actionId, { prompt, recoverPending: !mailCard });
+    if (result.ok) deliveredLocalClick(click);
+    else {
       endLocalClick(click);
-      toast.error(tRef.current(mailCard ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
-    };
-    void dispatchGhostCardAction(targetCallId, actionId, prompt !== undefined ? { prompt } : {})
-      .then(result => { if (result.ok) deliveredLocalClick(click); else fail(); }, fail);
+      if (!result.pending && isDataOwnerGenerationCurrent(owner))
+        toast.error(tRef.current(mailCard ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
+    }
+    return result;
   }, [beginLocalClick, endLocalClick, deliveredLocalClick]);
 
   const attachClickBridge = useCallback(() => {
@@ -745,6 +780,7 @@ function GhostCardCanvas({
           formState.current.busy = true;
           setFormBusy(true);
           const mailSubmit = !!readMailCard(activeHtml);
+          const owner = captureFormOwner();
           const click = beginLocalClick(el, actionId);
           const finish = (ok: boolean) => {
             formState.current.busy = false;
@@ -754,25 +790,30 @@ function GhostCardCanvas({
           };
           const deliveryKey = `${activeCallId}:${editorId}`;
           const delivery = formDelivery.current;
+          const ignoreFailedEdit = mailSubmit
+            || (!isDataOwnerGenerationCurrent(formDeliveryOwner.current) && isDataOwnerIdCurrent(formDeliveryOwner.current));
           void delivery.then(async ok => {
-            if (!mailSubmit && !ok) return { ok: false };
-            if (sessionId && await pendingGhostCardFormDelivery(sessionId, mailSubmit ? deliveryKey : undefined) === false) return { ok: false };
+            if (!ignoreFailedEdit && !ok) return { ok: false };
+            if (sessionId && await pendingGhostCardFormDelivery(sessionId, ignoreFailedEdit ? deliveryKey : undefined) === false) return { ok: false };
+            if (!isFormOwnerCurrent(owner)) return { ok: false };
             const entry = getGhostCardSnapshot().byCallId.get(activeCallId);
             const latest = entry?.status === 'ready' ? readGhostCardForm(entry.html) : null;
             const values = latest && entry?.status === 'ready' && readGhostCardFormChange(entry.html) === formState.current.key
               ? mergeGhostCardFormValues(formState.current.values, formState.current.base, Object.fromEntries(latest.map(f => [f.name, f.value])))
               : formState.current.values;
-            const result = await dispatchGhostCardAction(activeCallId, actionId, { formValues: values });
-            if (mailSubmit && result.ok && !ok && formDelivery.current === delivery) {
+            const result = await dispatchGhostCardAction(activeCallId, actionId, { formValues: values, recoverPending: !mailSubmit });
+            if (ignoreFailedEdit && result.ok && !ok && formDelivery.current === delivery) {
               formDelivery.current = Promise.resolve(true);
               if (sessionId) releaseGhostCardFormDelivery(sessionId, deliveryKey);
             }
             return result;
           }).then(result => {
-            if (!result.ok) toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
+            if (!result.ok && !result.pending && canReportForm(owner))
+              toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
             finish(result.ok);
           }).catch(() => {
-            toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
+            if (canReportForm(owner))
+              toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
             finish(false);
           });
           return;
@@ -809,16 +850,18 @@ function GhostCardCanvas({
           const f = iframeEl.getBoundingClientRect();
           const r = el.getBoundingClientRect();
           promptSourceElRef.current = el;
-          setPromptText('');
           setPromptAsk({
             actionId,
+            text: '',
+            phase: 'editing',
+            owner: getDataOwnerGeneration(),
             placeholder: el.dataset.ghostPrompt || '',
             top: f.top - o.top + r.bottom + 6,
             left: Math.max(0, Math.min(f.left - o.left + r.left, Math.max(0, o.width - 292))),
           });
           return;
         }
-        sendCardClick(el, activeCallId, actionId);
+        void sendCardClick(el, activeCallId, actionId);
       });
     });
     doc.querySelectorAll<HTMLElement>('button[data-ghost-task-archive]').forEach((el) => {
@@ -916,7 +959,7 @@ function GhostCardCanvas({
     const resync = () => {
       clearGhostCardBusyMarks(doc);
       updateGhostCardDocument(doc, cardSrcDoc);
-      busyAppliedRef.current = false;
+      appliedBusyActionRef.current = null;
     };
     if (fromLoad) {
       doc.documentElement.dataset.xdtDocLoaded = '1';
@@ -932,7 +975,7 @@ function GhostCardCanvas({
     const current = busyRef.current;
     if (current) {
       applyGhostCardBusyVisual(doc, current);
-      busyAppliedRef.current = true;
+      appliedBusyActionRef.current = current.actionId;
     }
   }, [mail, cardSrcDoc, syncSettingsButton, attachClickBridge]);
   useLayoutEffect(() => {
@@ -941,12 +984,12 @@ function GhostCardCanvas({
   useLayoutEffect(() => {
     const doc = iframeRef.current?.contentDocument;
     if (!doc?.body) return;
-    if (busyRef.current) {
-      applyGhostCardBusyVisual(doc, busyRef.current);
-      busyAppliedRef.current = true;
-      measureHeight();
-    } else if (busyAppliedRef.current) {
+    if (appliedBusyActionRef.current && appliedBusyActionRef.current !== busyRef.current?.actionId) {
       syncCardDocument(false, true);
+      measureHeight();
+    } else if (busyRef.current) {
+      applyGhostCardBusyVisual(doc, busyRef.current);
+      appliedBusyActionRef.current = busyRef.current.actionId;
       measureHeight();
     }
   }, [busyKey, syncCardDocument, measureHeight]);
@@ -969,8 +1012,11 @@ function GhostCardCanvas({
     }
   }, [measuredHeight]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setPromptAsk(null);
+  }, [callId, sessionId, html, remote?.deviceId]);
+
+  useEffect(() => {
     setImgMenu(null);
     setAudioMenu(null);
     setModelAsk(null);
@@ -993,11 +1039,19 @@ function GhostCardCanvas({
   };
 
   const submitPrompt = (overrideText?: string): void => {
-    const text = (overrideText ?? promptText).trim();
-    if (!text || !promptAsk) return;
-    sendCardClick(promptSourceElRef.current, callId, promptAsk.actionId, text);
-    setPromptAsk(null);
-    setPromptText('');
+    if (!promptAsk || promptAsk.phase === 'submitting' || !isDataOwnerGenerationCurrent(promptAsk.owner)) return;
+    const text = overrideText ?? promptAsk.text;
+    if (!text.trim()) return;
+    const submitted = { ...promptAsk, text, phase: 'submitting' as const };
+    setPromptAsk(submitted);
+    void sendCardClick(promptSourceElRef.current, callId, submitted.actionId, text.trim()).then(async result => {
+      if (result.retryAfter) await result.retryAfter;
+      setPromptAsk(current => {
+        if (current !== submitted) return current;
+        if (!result.retryAfter || !isDataOwnerGenerationCurrent(submitted.owner)) return null;
+        return { ...submitted, phase: 'retry' };
+      });
+    });
   };
 
   return (
@@ -1013,27 +1067,28 @@ function GhostCardCanvas({
           const remoteSource = remoteRef.current;
           if (remoteSource && inline) return;
           setFormBusy(true);
+          const owner = captureFormOwner();
           const delivery = formDelivery.current.then(async () => {
+            if (!isFormOwnerCurrent(owner)) return false;
             if (!remoteSource) return dispatchGhostCardAction(callId,
               `mail:${inline ? 'image' : 'attach'}:${mail.key}`, { formValues: formState.current.values }).then(r => r.ok);
             const picked = await window.electronAPI.ghosts.uploadRemoteMailAttachment(remoteSource.deviceId);
-            if (!picked.ok) return false;
+            if (!picked.ok || !isFormOwnerCurrent(owner)) return false;
             if (!picked.attachment) return true;
             return dispatchGhostCardAction(callId, `mail:attach:${mail.key}`,
               { formValues: formState.current.values, mailAttachment: picked.attachment }).then(r => r.ok);
           });
-          formDelivery.current = delivery;
-          if (sessionId) trackGhostCardFormDelivery(sessionId, `${callId}:${editorId}`, delivery);
-          void delivery.then(ok => { if (!ok) toast.error(t('chat.ghostCall.attachmentNotAdded')); }).finally(() => setFormBusy(false));
+          trackFormDelivery(delivery, owner);
+          void delivery.then(ok => { if (!ok && canReportForm(owner)) toast.error(t('chat.ghostCall.attachmentNotAdded')); }).finally(() => setFormBusy(false));
         } : undefined}
         onChange={values => {
           formState.current.values = values;
           if (changeAction) {
-            const delivery = formDelivery.current.then(() => dispatchGhostCardAction(callId, changeAction, { formValues: values, formChange: true })
-              .then(result => result.ok));
-            formDelivery.current = delivery;
-            if (sessionId) trackGhostCardFormDelivery(sessionId, `${callId}:${editorId}`, delivery);
-            void delivery.then(ok => { if (!ok) toast.error(t('chat.ghostCall.formSyncFailed')); });
+            const owner = captureFormOwner();
+            const delivery = formDelivery.current.then(() => isFormOwnerCurrent(owner)
+              && dispatchGhostCardAction(callId, changeAction, { formValues: values, formChange: true }).then(result => result.ok));
+            trackFormDelivery(delivery, owner);
+            void delivery.then(ok => { if (!ok && canReportForm(owner)) toast.error(t('chat.ghostCall.formSyncFailed')); });
           }
         }} /> : null}
       <div className={formFields ? 'relative overflow-hidden rounded-b-xl border-t border-border' : 'relative overflow-hidden rounded-xl'}>
@@ -1093,13 +1148,14 @@ function GhostCardCanvas({
         />
       ))}
 
-      {promptAsk ? (
+      {promptAsk && promptAsk.phase !== 'submitting' ? (
         <GhostCardPromptPanel
           top={promptAsk.top}
           left={promptAsk.left}
           placeholder={promptAsk.placeholder}
-          text={promptText}
-          onTextChange={setPromptText}
+          text={promptAsk.text}
+          submitDisabled={promptAsk.phase === 'retry' && busy !== null}
+          onTextChange={text => setPromptAsk(current => current === promptAsk ? { ...current, text } : current)}
           onSubmit={submitPrompt}
           onCancel={() => setPromptAsk(null)}
         />

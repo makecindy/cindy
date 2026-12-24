@@ -1,6 +1,7 @@
 import { isRemoteResourcesUnsupported } from './remoteResourcesUnsupported';
 export { isRemoteResourcesUnsupported } from './remoteResourcesUnsupported';
 import { deviceDisplayName } from '@/device-link/deviceName';
+import { REMOTE_MANIFEST_REUSE_MS } from './remoteResourceAvailability';
 import {
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -104,7 +105,7 @@ export function planRemoteHomeCollectionDiscovery(
   previous: readonly RemoteHomeCollection[],
   validatedAt: ReadonlyMap<string, number>,
   now: number,
-  reuseMs: number,
+  reuseMs = REMOTE_MANIFEST_REUSE_MS,
 ): RemoteResourceDiscoveryTarget[] | null {
   let hasActiveTarget = false;
   const next = targets.map((target) => {
