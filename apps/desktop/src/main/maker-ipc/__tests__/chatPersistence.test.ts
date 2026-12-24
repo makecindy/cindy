@@ -437,6 +437,11 @@ it('reads only pending sends of the forgotten room and skips directory scans on 
   expect(journal.read('d', 's')).toMatchObject({ roomId: 'second' });
 });
 
+function changeJournalDirectoryTimestamp(endpoint: string) {
+  const root = path.join(state.root, state.owner.dataOwnerId, 'chat-send-journal', createHash('sha256').update(endpoint).digest('hex'));
+  fs.utimesSync(root, 1, 1);
+}
+
 it('rebuilds room membership from disk after restart or an independent atomic write', () => {
   const current = () => true;
   const first = chatSendJournal('https://chat.example', current);
@@ -447,6 +452,7 @@ it('rebuilds room membership from disk after restart or an independent atomic wr
   expect(first.read('a', 's')).toBeNull();
   first.save('b', 's', {}, 'third');
   first.save('c', 's', {}, 'second');
+  changeJournalDirectoryTimestamp('https://chat.example');
   restarted.save('d', 's', {}, 'second');
   restarted.forgetRoom('second');
   expect(first.read('b', 's')).toMatchObject({ roomId: 'third' });
@@ -488,6 +494,7 @@ it('discards a preload when the journal changes and never cleans a stale owner',
   writer.save('a', 's', {}, 'first');
   const journal = chatSendJournal('https://chat.example', () => state.owner === owner, { preloadRooms: true });
   writer.save('b', 's', {}, 'first');
+  changeJournalDirectoryTimestamp('https://chat.example');
   await journal.roomIndexPreload;
   journal.forgetRoom('first');
   expect(writer.read('b', 's')).toBeNull();
