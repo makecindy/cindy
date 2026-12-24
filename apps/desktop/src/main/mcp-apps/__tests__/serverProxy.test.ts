@@ -899,6 +899,9 @@ describe('remote MCP initialize failure diagnostics', () => {
     it.each([
       [401, 'Bearer resource_metadata="SECRET"', 'oauth'],
       [401, 'Basic realm="SECRET"', 'unauthorized'],
+      [401, 'Basic realm="private, Bearer access"', 'unauthorized'],
+      [401, 'Basic realm="private\\", Bearer access", Bearer = "SECRET"', 'unauthorized'],
+      [401, 'Basic realm="private, access", bEaReR realm="SECRET"', 'oauth'],
       [401, '', 'unauthorized'],
       [503, '', 'server'],
       [502, '', 'server'],

@@ -76,6 +76,21 @@ export interface McpAppInitializeDiagnostic {
 
 const bearerChallenges = new WeakSet<object>();
 
+function includesBearerScheme(header: string): boolean {
+  let quoted = false;
+  let start = 0;
+  for (let i = 0; i <= header.length; i++) {
+    if (quoted && header[i] === '\\') i++;
+    else if (header[i] === '"') quoted = !quoted;
+    else if (!quoted && (header[i] === ',' || i === header.length)) {
+      // A comma can also introduce an auth-param named Bearer.
+      if (/^\s*Bearer(?!\s*=)(?:\s|$)/i.test(header.slice(start, i))) return true;
+      start = i + 1;
+    }
+  }
+  return false;
+}
+
 export function hasBearerChallenge(error: unknown): boolean {
   return typeof error === 'object' && error !== null && bearerChallenges.has(error);
 }
@@ -228,7 +243,7 @@ export class AppConnection {
               initializeHttpStatus = response.status;
               const challenge = response.headers.get('www-authenticate');
               initializeHasAuthChallenge = challenge !== null;
-              bearerChallenge = response.status === 401 && /(?:^|,)\s*Bearer(?:\s|,|$)/i.test(challenge ?? '');
+              bearerChallenge = response.status === 401 && includesBearerScheme(challenge ?? '');
             } else {
               initializeHttpStatus = undefined;
               initializeHasAuthChallenge = false;
