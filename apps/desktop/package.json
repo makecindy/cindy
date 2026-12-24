@@ -187,6 +187,7 @@
     "mermaid": "^11.16.1",
     "node-machine-id": "^1.1.12",
     "node-pty": "^1.0.0",
+    "parse5": "8.0.1",
     "pdfjs-dist": "^6.2.108",
     "picomatch": "^4.0.5",
     "postcss": "8.5.28",
