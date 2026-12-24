@@ -86,8 +86,21 @@ export interface ProviderShareGuestRequestSources {
   };
   findReceivedShare(shareId: string): ProviderShareReceived | null | undefined;
   directoryRegion(share: ProviderShareReceived): Region;
+  remoteStatuses?: ProviderShareGuestRemoteStatuses;
   pollMs?: number;
   warn?(message: string, meta: Record<string, unknown>): void;
+}
+
+interface RemoteShareStatus {
+  controllers: Set<string>;
+  status: ProviderShareRequestState['status'];
+  retireAt: number;
+}
+
+export type ProviderShareGuestRemoteStatuses = WeakMap<ProviderShareGuestSession['pending'], Map<string, RemoteShareStatus>>;
+
+export function createProviderShareGuestRemoteStatuses(): ProviderShareGuestRemoteStatuses {
+  return new WeakMap();
 }
 
 const REQUEST_POLL_MS = 4_000;
@@ -122,12 +135,7 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     return (resolved.api ?? sources.api).preview(resolved.invitation).catch(error => handleMembershipError(session, error));
   }
 
-  type RemoteShareStatus = {
-    controllers: Set<string>;
-    status: ProviderShareRequestState['status'];
-    retireAt: number;
-  };
-  const remoteShareStatuses = new WeakMap<ProviderShareGuestSession['pending'], Map<string, RemoteShareStatus>>();
+  const remoteShareStatuses = sources.remoteStatuses ?? createProviderShareGuestRemoteStatuses();
   const REMOTE_SHARE_STATUS_LIMIT = 64;
   const REMOTE_SHARE_STATUS_GRACE_MS = 60_000;
 
@@ -157,6 +165,7 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
   async function receiveRemote(
     raw: { operation?: unknown; link?: unknown; requestId?: unknown },
     controller = '',
+    guard: () => void = noGuard,
   ) {
     const { operation, link, requestId } = raw;
     if (operation === 'status') {
@@ -174,12 +183,12 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     const rt = sources.session();
     try {
       if (operation === 'preview') {
-        const result = await preview(link);
+        const result = await preview(link, guard);
         if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
         if (result.state !== 'unused') return { status: 'invalid' };
         return { status: 'preview', owner: result.owner.displayName, provider: result.providerLabel };
       }
-      const result = await sendRequest(link, noGuard, controller);
+      const result = await sendRequest(link, guard, controller);
       if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
       if (result.status !== 'pending') return { status: result.status };
       return { status: 'pending', pairingCode: result.pairingCode, requestId: result.requestId, expiresAt: result.expiresAt };

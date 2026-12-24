@@ -80,11 +80,18 @@ export function createShareVaultSession(sources: ShareVaultSources) {
     controller.abort();
   };
 
-  function current() {
-    if (controller.signal.aborted || signal.aborted || sources.current() !== epoch
+  function identity() {
+    if (signal.aborted || sources.current() !== epoch
       || epoch.owner !== owner || epoch.ownerGeneration !== ownerGeneration
-      || epoch.device !== device || epoch.codec !== codec || epoch.signal !== signal
-      || writer.state().generation !== generation || writer.state().phase !== 'open') {
+      || epoch.device !== device || epoch.codec !== codec || epoch.signal !== signal) {
+      retire();
+      vaultUnavailable();
+    }
+  }
+
+  function current() {
+    identity();
+    if (controller.signal.aborted || writer.state().generation !== generation || writer.state().phase !== 'open') {
       retire();
       vaultUnavailable();
     }
@@ -127,7 +134,7 @@ export function createShareVaultSession(sources: ShareVaultSources) {
     return value;
   }
 
-  return { epoch, owner, device, codec, signal: controller.signal, current, retire, capture, transact };
+  return { epoch, owner, device, codec, afterHandover: generation !== 0, signal: controller.signal, identity, current, retire, capture, transact };
 }
 
 export type ShareVaultSession = ReturnType<typeof createShareVaultSession>;
