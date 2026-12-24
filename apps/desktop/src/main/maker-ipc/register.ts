@@ -1601,6 +1601,7 @@ import {
 import {
   buildSessionCreatedBy,
   parseSessionCreatedBy,
+  resolveDispatchGroupOrigin,
   serializeSessionCreatedBy,
   type SessionCreatedBy,
 } from '../../shared/sessionOrigin.js';
@@ -16116,16 +16117,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               }
             }
             const inheritedOrigin = parseSessionCreatedBy(row?.createdBySession ?? null);
-            const activeGroup = resolvedBotId ? undefined : readGroupToolSource(dispatcherSessionId);
-            const resolvedGroupId = resolvedBotId ? undefined : (activeGroup?.groupId ?? inheritedOrigin?.groupId);
-            const resolvedGroupName = resolvedGroupId ? (activeGroup?.name ?? inheritedOrigin?.groupName) : undefined;
             createdBySession = buildSessionCreatedBy({
               sessionId: dispatcherSessionId,
               title: row?.title ?? originInfo?.senderSessionTitle,
               botId: resolvedBotId,
               botName: resolvedBotName,
-              groupId: resolvedGroupId,
-              groupName: resolvedGroupName,
+              ...resolveDispatchGroupOrigin(resolvedBotId, readGroupToolSource(dispatcherSessionId), inheritedOrigin),
               messageClientId: originInfo?.senderMessageClientId,
             }) ?? undefined;
           }
