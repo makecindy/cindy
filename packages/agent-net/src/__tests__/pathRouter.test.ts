@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { CandidateExchange, normalizeCandidates } from '../candidates.js';
 import { PathRouter, type DirectAddress } from '../pathRouter.js';
 
 const target = (address: string) => ({ address, port: 42000 });
@@ -42,4 +43,16 @@ it('continues the relay sweep across supplements and retries a recovered route',
     expect(probes).toHaveLength(49);
     expect(probes.at(-1)).toEqual(extra[7]);
   } finally { router.stop(); vi.useRealTimers(); }
+});
+
+it('keeps the third and fourth VPN ULAs in the first four probes across publication', () => {
+  const { probes, router } = relayRouter();
+  const vpn = ['fd00::1', 'fd00::2', 'fd7a:115c:a1e0::7', 'fd00::4'].map(target);
+  const local = [...vpn, ...bridges.slice(0, 2)].map((item, i) => ({
+    ...item, interfaceName: ['wg0', 'wg1', 'tailscale0', 'wg2', 'br-1', 'br-2'][i],
+  }));
+  const first = new CandidateExchange().start(normalizeCandidates(local, false));
+  router.setCandidates(first);
+  expect(probes).toHaveLength(4);
+  expect(probes).toEqual(expect.arrayContaining(vpn));
 });

@@ -1,5 +1,5 @@
 import { candidatePriorityRank, isPrivateCandidateAddress } from './types.js';
-import type { DirectAddress } from './pathRouter.js';
+import { PROBES_PER_ROUND, type DirectAddress } from './pathRouter.js';
 
 const BATCH_SIZE = 16;
 const MAX_BATCHES = 8;
@@ -31,7 +31,8 @@ export class CandidateExchange {
     let privateV6 = 0;
     for (const candidate of candidates) {
       const ula = candidate.address.includes(':') && isPrivateCandidateAddress(candidate.address);
-      if (first.length < BATCH_SIZE && (!ula || privateV6 < privateLimit)) {
+      // Keep the ranked first round intact even when several VPN interfaces use ULAs.
+      if (first.length < PROBES_PER_ROUND || (first.length < BATCH_SIZE && (!ula || privateV6 < privateLimit))) {
         first.push(candidate);
         if (ula) privateV6++;
       } else if (this.pending.length < BATCH_SIZE * (MAX_BATCHES - 1)) {
