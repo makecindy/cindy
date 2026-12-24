@@ -807,6 +807,46 @@ describe('Responses → Anthropic request translation', () => {
     }]);
   });
 
+  it('drops thinking-only assistant turns when assistant text is whitespace-only and has no tool calls', () => {
+    const thinking = { type: 'thinking', thinking: 'waiting', signature: 'sig_1234567890' };
+    const thinkingEncoded = encodeThinkingBlock(thinking)!;
+
+    const dropped = translateResponsesRequest({
+      model: 'claude-sonnet-5',
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+        { type: 'reasoning', encrypted_content: thinkingEncoded },
+        { role: 'assistant', content: [{ type: 'output_text', text: '\n' }] },
+        { role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+      ],
+    });
+    expect(dropped.request.messages).toEqual([{
+      role: 'user',
+      content: [
+        { type: 'text', text: 'start team' },
+        { type: 'text', text: '<subagent_notification>done</subagent_notification>' },
+      ],
+    }]);
+
+    const withTool = translateResponsesRequest({
+      model: 'claude-sonnet-5',
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'check' }] },
+        { type: 'reasoning', encrypted_content: thinkingEncoded },
+        { role: 'assistant', content: [{ type: 'output_text', text: '\n' }] },
+        { type: 'function_call', call_id: 'c1', name: 'read', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'c1', output: 'ok' },
+      ],
+    });
+    expect(withTool.request.messages[1]).toEqual({
+      role: 'assistant',
+      content: [
+        thinking,
+        { type: 'tool_use', id: 'c1', name: 'read', input: {} },
+      ],
+    });
+  });
+
   it('preserves refusal parts from assistant history as text', () => {
     const result = translateResponsesRequest({
       model: 'claude',

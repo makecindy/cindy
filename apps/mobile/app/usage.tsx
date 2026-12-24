@@ -19,6 +19,7 @@ import {
   refreshUsageWidgets,
   usageWidgetsSupported,
 } from '@/widgets/usageWidgetSync';
+import { automaticUsageComputers } from '@/widgets/usageWidgetAutomatic';
 import { UsageWidgetGuide } from '@/widgets/UsageWidgetGuide';
 import { Text } from '@/components/AppText';
 import { MainWindowEmptyState } from '@/components/MobilePrimitives';
@@ -189,6 +190,7 @@ export default function UsageScreen() {
   const autoState = autoId ? store?.states[autoId] : undefined;
   const autoName = computers.find(computer => computer.id === autoId)?.name
     ?? (autoState?.kind === 'snapshot' ? autoState.deviceName : undefined);
+  const standsInFor = scope === 'auto' ? automaticUsageComputers(store).standsInFor : undefined;
   const singleId = typeof scope === 'object' ? scope.deviceId : autoId;
   const singleState = singleId ? store?.states[singleId] : undefined;
   const singleName = typeof scope === 'object'
@@ -275,6 +277,11 @@ export default function UsageScreen() {
           : singleName && singleState?.kind === 'snapshot'
             ? <Text style={[styles.computerName, { color: colors.textPrimary }]} numberOfLines={1}>{singleName}</Text>
             : null}
+        {standsInFor ? (
+          <Text testID="usage.standsInFor" style={[styles.standsInFor, { color: colors.textSecondary }]}>
+            {t('devices.usageAutomaticAway', { name: standsInFor })}
+          </Text>
+        ) : null}
         <RecapTicket device={typeof scope === 'object' ? scope.deviceId : undefined} refresh={recapRefresh} />
         {renderBody()}
       </ScrollView>
@@ -291,5 +298,6 @@ const styles = StyleSheet.create({
   },
   menu: { alignSelf: 'flex-start', maxWidth: '100%', marginVertical: -spacing.sm },
   trigger: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  standsInFor: { ...textStyles.caption, marginTop: -spacing.md },
   computerName: { ...textStyles.body, fontWeight: fontWeight.semibold, flexShrink: 1 },
 });

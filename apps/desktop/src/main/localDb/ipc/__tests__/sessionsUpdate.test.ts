@@ -3806,7 +3806,27 @@ describe('a budget-only change through updateSessionInDb and through persistSess
   });
 });
 
+it('reads the next automatic run of a task unless its last turn explicitly notified', async () => {
+  h.sqlite!.exec('CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
+  h.sqlite!.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT)');
+  const bind = h.sqlite!.prepare('INSERT INTO schedules VALUES (?, ?, ?, ?, ?)');
+  bind.run('soon', 'active', 0, 'codex-local', 5_000);
+  bind.run('in-flight', 'active', 0, 'codex-local', null);
+  bind.run('manual', 'active', 1, 'codex-local', 1_000);
+  bind.run('paused', 'paused', 0, 'codex-local', 1_000);
+  bind.run('elsewhere', 'active', 0, 'pi-local', 1_000);
+  expect((await readSessionInboxFacts('codex-local'))?.autoRuns).toEqual([{ nextFireAt: 5_000 }, { nextFireAt: null }]);
+  expect(await readSessionInboxFacts('cc-local')).not.toHaveProperty('autoRuns');
+  h.sqlite!.prepare("INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, status, read_at) VALUES ('bad', 'soon', 'codex-local', 1, 'failed', 2)").run();
+  expect(await readSessionInboxFacts('codex-local')).not.toHaveProperty('autoRuns');
+  h.sqlite!.prepare("DELETE FROM schedule_runs").run();
+  h.sqlite!.prepare("UPDATE sessions SET last_turn_inbox_policy = 'notify' WHERE id = 'codex-local'").run();
+  expect(await readSessionInboxFacts('codex-local')).not.toHaveProperty('autoRuns');
+});
+
 it('counts an unread teammate main conversation without counting its channel result', async () => {
+  h.sqlite!.exec('CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
+  h.sqlite!.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT)');
   const dir = '/cindy-test/owners/owner/bots/teammate/workspace';
   const insert = h.sqlite!.prepare(
     "INSERT INTO sessions (id, source, working_dir, created_at, updated_at) VALUES (?, 'bot', ?, 1, 1)",

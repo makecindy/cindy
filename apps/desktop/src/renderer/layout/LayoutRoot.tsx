@@ -23,7 +23,6 @@ import {
 } from '../../shared/layoutTree';
 import { RIGHT_SIDEBAR_MIN_WIDTH } from '../hooks/useRightSidebarResize';
 import { SidebarPresentationContext, useSidebarPresentation } from './sidebarPresentation';
-import { sidebarExpansionWidth } from './sidebarExpansion';
 import {
   clearAllRightTabsPreferredWidths,
   readRightTabsPreferredWidth,
@@ -1141,30 +1140,10 @@ export function LayoutRoot({
   const lastExpansionEntry = expansionEntries.at(-1);
   const expandsRight = lastExpansionEntry?.node.type === 'pane' &&
     lastExpansionEntry.node.panelKind === 'right-tabs';
-  const skipNextNativeCollapseRef = useRef(false);
   const sidebarPresentation = useSidebarPresentation(
     layoutRootRef,
     rightTabsCollapsed || suppressNonChatPanels,
     sidebarExpansionReady && expandsRight,
-    () => sidebarExpansionWidth(layoutRootRef.current?.getBoundingClientRect().width ?? 0,
-      expansionEntries.filter((entry) => !containsChat(entry.node)).map((entry) => {
-        const isRightTabs = entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs';
-        const rightTarget = isRightTabs
-          ? effectiveRightTabsTarget(expansionEntries, entry, rightTabsWidthScope, scopedRightTabsWidth)
-          : null;
-        return {
-          share: rightTarget?.share ?? entry.share,
-          min: paneMinPx(entry.node),
-          sidebar: isRightTabs,
-          preferredWidth: rightTarget
-            ? rightTarget.preferredWidth
-            : entry.node.type === 'pane'
-              ? entry.node.preferredWidth
-              : undefined,
-        };
-      })),
-    skipNextNativeCollapseRef,
-    rightTabsWidthScope,
   );
   const pendingSidebarResizeRef = useRef<{
     scope: RightTabsWidthScope;
@@ -1203,8 +1182,7 @@ export function LayoutRoot({
   };
 
   captureSidebarResizeSnapshot.current = () => {
-    if (!sidebarExpansionReady || !expandsRight || rightTabsCollapsed || suppressNonChatPanels ||
-        sidebarPresentation.frozenWidth !== undefined) return null;
+    if (!sidebarExpansionReady || !expandsRight || rightTabsCollapsed || suppressNonChatPanels) return null;
     const root = layoutRootRef.current;
     const width = root?.querySelector<HTMLElement>('[data-panel-drag-root="right-tabs"]')?.getBoundingClientRect().width ?? 0;
     const chat = root?.querySelector<HTMLElement>('[data-panel-drag-root="chat-main"]');
@@ -1278,9 +1256,6 @@ export function LayoutRoot({
       activeNonChatFloorPx > 0
         ? `min(${CHAT_MIN_PX}px, max(0px, calc(100cqw - ${activeNonChatFloorPx}px)))`
         : `min(${CHAT_MIN_PX}px, 100cqw)`,
-    ...(sidebarPresentation.frozenWidth === undefined ? {} : {
-      flex: 'none', width: sidebarPresentation.frozenWidth,
-    }),
   } as CSSProperties;
 
   useEffect(() => {
@@ -1327,8 +1302,7 @@ export function LayoutRoot({
       !onRightTabsAutoCollapse ||
       rightTabsCollapsed ||
       suppressNonChatPanels ||
-      maximizedKind !== null ||
-      sidebarPresentation.frozenWidth !== undefined
+      maximizedKind !== null
     ) {
       return;
     }
@@ -1352,7 +1326,6 @@ export function LayoutRoot({
       if (!windowShrank) return;
       if (wasWideEnough || winWidth < threshold) {
         collapsedTriggered = true;
-        skipNextNativeCollapseRef.current = true;
         autoCollapseCbRef.current?.();
       }
     };
@@ -1366,7 +1339,6 @@ export function LayoutRoot({
     maximizedKind,
     onRightTabsAutoCollapse,
     rightTabsCollapsed,
-    sidebarPresentation.frozenWidth,
     suppressNonChatPanels,
   ]);
   const maximizeCtx = useMemo<PanelMaximizeState>(
@@ -1538,18 +1510,11 @@ export function LayoutRoot({
       saveScopedOtherPaneGeometry(nextScope, nextWidth, nextOtherPanePixels);
     }
   };
-  if (
-    rightTabsCollapsed &&
-    sidebarPresentation.frozenWidth !== undefined &&
-    widthAnchor.current !== null &&
-    widthAnchor.current.scope !== 'default' &&
-    Math.abs(sidebarPresentation.frozenWidth - widthAnchor.current.width) > 0.5
-  ) {
-    saveScopedOtherPaneGeometry(
-      widthAnchor.current.scope,
-      sidebarPresentation.frozenWidth,
-      captureOtherPanePixels(widthAnchor.current),
-    );
+  if (rightTabsCollapsed && widthAnchor.current && widthAnchor.current.scope !== 'default') {
+    const width = layoutRootRef.current?.getBoundingClientRect().width ?? 0;
+    if (width > 0 && Math.abs(width - widthAnchor.current.width) > 0.5) {
+      saveScopedOtherPaneGeometry(widthAnchor.current.scope, width, captureOtherPanePixels(widthAnchor.current));
+    }
   }
   const expandedWidth = sidebarPresentation.expandedWidth;
   if (expandedWidth === undefined) widthAnchor.current = null;

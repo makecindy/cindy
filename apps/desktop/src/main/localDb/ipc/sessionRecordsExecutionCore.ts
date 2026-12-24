@@ -439,6 +439,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       archivedAt?: number | null;
       unusedOnly?: boolean;
       projectGuard?: ProjectArchiveGuard;
+      markHandledSilent?: boolean;
       preserveFiles?: boolean;
       linkedArchive?: { parentId: string; finish: () => Promise<boolean | void> };
     } = {},
@@ -503,6 +504,13 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       });
       if (patch.title !== undefined) {
         setObj.titleSource = 'user';
+      }
+      if (
+        options.markHandledSilent === true &&
+        patch.inboxHandled !== undefined &&
+        !(patch.inboxHandled && typeof patch.inboxHandled === 'object')
+      ) {
+        setObj.lastTurnInboxPolicy = 'silent';
       }
       checkArchiveNotBusy();
       const guardedTerminal = !!options.delivery && (patch.status === 'archived' || patch.status === 'deleted');
@@ -639,7 +647,12 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
         ...(patch.status === 'active' && { lastTurnInboxPolicy: updated.lastTurnInboxPolicy }),
       } : {};
       const { inboxHandled, ...fieldPatch } = patch;
-      const handledPatch = inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {};
+      const handledPatch = inboxHandled !== undefined
+        ? {
+            inboxHandledAt: updated.inboxHandledAt,
+            ...(setObj.lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy: updated.lastTurnInboxPolicy } : {}),
+          }
+        : {};
       const broadcastPatch =
         fieldPatch.pinnedAt === undefined ? fieldPatch : {
           ...fieldPatch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),

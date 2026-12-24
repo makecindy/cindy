@@ -1640,6 +1640,13 @@ describe('Chat Server result delivery and refresh', () => {
       expect(posts()[0]![2].mentions).toEqual([botId]);
     });
 
+    it('does not infer the thread root author when a thread reply comes from a rich answer without an active source', async () => {
+      fixture.handle.mockImplementation(quoteResponse(quoted(), 'mentioned'));
+      expect(await service.chatServer!.reply({ groupId: roomId, rootId: quotedId, text: 'Pick A', clientId: 'thread-rich-answer',
+        mentions: { all: false, botIds: [] }, skipRootAuthorInference: true })).toMatchObject({ ok: true });
+      expect(posts()[0]![2].mentions).toEqual([]);
+    });
+
     it.each(['standard', 'topic'])('replies to a specific message in the same %s thread with only final mentions', async mode => {
       const rootId = '70000000-0000-4000-8000-000000000002';
       const original = quoted({ threadRootId: rootId });
@@ -3150,6 +3157,8 @@ describe('Chat Server result delivery and refresh', () => {
     expect(blocks.filter(b => b.namespace === 'cindy.task').map(b => (b.data as { taskId: string }).taskId)).toEqual(['task-a', 'task-b']);
     const processBlock = blocks.find(b => b.namespace === 'cindy.work-record') as { data?: { startedTasks?: Array<{ taskId: string }> } } | undefined;
     expect(processBlock?.data?.startedTasks?.map(t => t.taskId)).toEqual(['task-silent', 'already-carded']);
+    expect(Object.values(taskCardStore.value)).toContainEqual(expect.objectContaining({
+      taskId: 'task-b', openerTaskId: 'lane', allowsTaskReturn: false, returnAuthorized: true }));
   });
 
   it('lets a silent local task return to its Desktop opener without tracking a public card', async () => {
@@ -3346,9 +3355,10 @@ describe('Chat Server result delivery and refresh', () => {
       return;
     }
     const reference = threadImage ? t('bots.groupChat.assistant.replyingTo').replace('{{name}}', 'Speaker').replace('{{text}}', 'screen.png') + '\n' : '';
-    const message = `${words}\n\n${t('bots.groupChat.task.othersSaid')}\n${reference}Ann：Mind the changelog too`;
-    expect(input).toMatchObject({ targetSessionId: 'task-1', message, persistedContent: message,
-      origin: { kind: 'session', senderSessionId: '', senderBotId: 'local-bot',
+    const message = `${words}\n\n${t('bots.groupChat.task.othersSaid')}\n${reference}Ann：Mind the\nchangelog too`;
+    const persistedContent = `${words}\n\n${t('bots.groupChat.task.othersSaid')}\n${reference}Ann：Mind the changelog too`;
+    expect(input).toMatchObject({ targetSessionId: 'task-1', message, persistedContent,
+      origin: { kind: 'session', senderSessionId: '', senderBotId: 'local-bot', displayText: persistedContent,
         groupThread: { groupId: roomId, groupName: 'Room', speakerId, speakerName: 'Owner' } } });
     expect(input.attachments).toEqual([photo]);
     if (!onlyImage) expect(verifiedOwnerRequestText(input.autoReviewUserText)).toBe(words);
@@ -3362,6 +3372,83 @@ describe('Chat Server result delivery and refresh', () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(fixture.handle.mock.calls.filter(([route, method]) => method === 'POST' && route === `/conversations/${roomId}/messages`)
       .map(([, , body]) => [body.threadRootId ?? null, body.content.at(-1).text])).toEqual([[rootId, 'Owner turn']]);
+  });
+
+  it('delivers a recent task-thread attachment even when its text is omitted, without repeating it or downloading excluded files', async () => {
+    const rootId = '70000000-0000-4000-8000-000000000001';
+    const peerId = '30000000-0000-4000-8000-000000000002';
+    const file = (n: number) => ({ type: 'media', mediaId: `80000000-0000-4000-8000-${String(n).padStart(12, '0')}`, caption: `lesson-${n}.docx` });
+    const downloaded = (n: number) => ({ id: file(n).mediaId, name: file(n).caption, category: 'file',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 12,
+      path: path.join(os.tmpdir(), file(n).caption), url: null });
+    fixture.download.mockReset().mockImplementation(async (_room: string, mediaId: string) => downloaded(Number(mediaId.slice(-12))));
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', displayName: 'Bot', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', role: 'member', guestAccess: 'tools', accessRevision: 1, avatar: null },
+      { id: selfId, kind: 'human', name: 'Me', displayName: 'Me', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Me', role: 'owner', guestAccess: 'none', accessRevision: 1, avatar: null },
+      { id: peerId, kind: 'human', name: 'Ann', displayName: 'Ann', nickname: null, state: 'joined', ownerActorId: peerId, ownerName: 'Ann', role: 'member', guestAccess: 'none', accessRevision: 1, avatar: null },
+    ];
+    deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
+    taskCardStore.value = { [rootId]: { roomId, botId, threadRootId: null, taskId: 'task-1', openerTaskId: 'opener', deviceId: null,
+      title: 'Fix login', requesterName: 'Me', botName: 'Bot', state: 'running', revision: 1, createdAt: Date.now(), requesterId: selfId } };
+    const msg = (n: number, authorId: string, content: unknown[], extra: Record<string, unknown> = {}) => {
+      const actor = members.find(m => m.id === authorId)!;
+      return { id: `50000000-0000-4000-8000-${String(n).padStart(12, '0')}`, seq: String(n), authorId,
+        author: { kind: actor.kind, name: actor.name }, origin: 'user', deleted: false, threadRootId: rootId,
+        content, createdAt: '2026-10-03T00:00:00Z', ...extra };
+    };
+    const long = (n: number) => {
+      const marker = `LONG_${n}_END`;
+      return '长'.repeat(4000 - marker.length) + marker;
+    };
+    const earlyNote = 'EARLY_ATTACHMENT_NOTE';
+    const history = [
+      msg(1, peerId, [file(1)]),
+      ...Array.from({ length: 10 }, (_, i) => msg(i + 2, peerId, [{ type: 'text', text: `filler ${i + 2}` }])),
+      msg(12, peerId, [file(2), { type: 'text', text: earlyNote }]),
+      ...Array.from({ length: 9 }, (_, i) => msg(i + 13, peerId, [{ type: 'text', text: long(i + 1) }])),
+      msg(22, peerId, [file(3)], { deleted: true }),
+      msg(100, selfId, [{ type: 'text', text: 'Please read the file' }]),
+    ];
+    const requests = [
+      { ...execution, id: '40000000-0000-4000-8000-000000000101', source_message_id: msg(100, selfId, []).id, requester_id: selfId, access_mode: 'owner' as const, context_seq: '100' },
+      { ...execution, id: '40000000-0000-4000-8000-000000000102', source_message_id: msg(200, selfId, []).id, requester_id: selfId, access_mode: 'owner' as const, context_seq: '200' },
+    ];
+    const queue = [requests[0]];
+    fixture.handle.mockImplementation((route: string, method: string) => {
+      if (route === '/executions/claim') return { body: { execution: queue.shift() ?? null } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route.endsWith('/members')) return { body: members };
+      const single = /\/messages\/([0-9a-f-]{36})$/.exec(route);
+      if (single && method === 'GET') return { body: history.find(m => m.id === single[1]) ?? {} };
+      if (route.includes('/messages?threadRootId=')) {
+        const params = new URLSearchParams(route.split('?')[1]);
+        return { body: history.filter(m => m.threadRootId === params.get('threadRootId') && BigInt(m.seq) < BigInt(params.get('before')!)) };
+      }
+      if (route.startsWith(`/conversations/${roomId}/messages?limit=`) && route.includes('before=')) {
+        const before = BigInt(new URLSearchParams(route.split('?')[1]).get('before')!);
+        return { body: history.filter(m => BigInt(m.seq) < before && !m.threadRootId) };
+      }
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') return { body: { id: '70000000-0000-4000-8000-0000000000c1', revision: 1 } };
+      return response(route);
+    });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(deps.dispatch).toHaveBeenCalledTimes(1);
+    const first = vi.mocked(deps.dispatch).mock.calls[0]![0];
+    expect(first.targetSessionId).toBe('task-1');
+    expect(first.attachments).toEqual([downloaded(2)]);
+    expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
+    expect(first.message).toContain(long(9));
+    expect(first.message).not.toContain('LONG_1_END');
+    expect(first.message).not.toContain(earlyNote);
+    expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: first.clientId, resultText: 'Done' })).toBe(true);
+    history.push(msg(200, selfId, [{ type: 'text', text: 'Continue' }]));
+    queue.push(requests[1]!);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(deps.dispatch).toHaveBeenCalledTimes(2);
+    const second = vi.mocked(deps.dispatch).mock.calls[1]![0];
+    expect(second.attachments).toBeUndefined();
+    expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
   });
 
   describe('the group Cindy', () => {
@@ -3562,6 +3649,41 @@ describe('Chat Server result delivery and refresh', () => {
         await vi.advanceTimersByTimeAsync(12_000);
         expect(dispatched().at(-1)!.attachments).toEqual([downloaded(1), downloaded(2)]);
       });
+
+      it.each(['main', 'thread'] as const)('delivers a recent-window attachment even when its text is omitted, without repeating it or downloading excluded files (%s)', async scope => {
+        const root = message(1, peerId, 'Topic root');
+        const inThread = scope === 'thread' ? { threadRootId: root.id } : {};
+        if (scope === 'thread') history.push(root);
+        const push = (n: number, text: string, extra: Record<string, unknown> = {}) =>
+          history.push(message(n, peerId, text, { ...inThread, ...extra }));
+        const long = (n: number) => {
+          const marker = `LONG_${n}_END`;
+          return '长'.repeat(4000 - marker.length) + marker;
+        };
+        const earlyNote = 'EARLY_ATTACHMENT_NOTE';
+        push(1, '', { content: [file(1)] });
+        for (let n = 2; n <= 11; n++) push(n, `filler ${n}`);
+        push(12, '', { content: [file(2), { type: 'text', text: earlyNote }] });
+        for (let n = 13; n <= 21; n++) push(n, long(n - 12));
+        push(22, '', { deleted: true, content: [file(3)] });
+        const source = message(100, selfId, '@Cindy read the file', inThread);
+        history.push(source);
+        queue.push(request(100));
+        await vi.advanceTimersByTimeAsync(12_000);
+        const first = dispatched()[0]!;
+        expect(first.attachments).toEqual([downloaded(2)]);
+        expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
+        expect(first.message).toContain(t('bots.groupChat.assistant.earlierOmitted'));
+        expect(first.message).toContain(long(9));
+        expect(first.message).not.toContain('LONG_1_END');
+        expect(first.message).not.toContain(earlyNote);
+        await service.settleLaneTurn({ ...terminal, sessionId: first.targetSessionId, activeInputClientId: first.clientId, resultText: 'Done' });
+        history.push(message(200, selfId, 'Continue', inThread));
+        queue.push(request(200));
+        await vi.advanceTimersByTimeAsync(12_000);
+        expect(dispatched()[1]!.attachments).toBeUndefined();
+        expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
+      });
     });
     it('backs off a refused lane lookup and recovers without replaying the active turn', async () => {
       const source = message(5, selfId, 'hello');
@@ -3658,6 +3780,10 @@ describe('Chat Server result delivery and refresh', () => {
     });
 
     it('delivers your request into the group task and answers with that turn', async () => {
+      const deliveredAssistantSessions: string[] = [];
+      deps.onGroupAssistantReplyDelivered = vi.fn((sessionId: string) => {
+        deliveredAssistantSessions.push(sessionId);
+      });
       history.push(message(2, peerId, 'The build is red\nagain'));
       await ask(5, '@Cindy please fix it');
       expect(fixture.requests.some(r => r.url.endsWith('/v1/executions/claim') && r.actor === cindyId)).toBe(true);
@@ -3665,19 +3791,90 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deps.ensureGroupAssistantSession).toHaveBeenCalledExactlyOnceWith({ title: 'Group chat·Cindy · please fix it', projectDir: null });
       const [input] = dispatched();
       expect(input).toMatchObject({ groupAssistantTask: true, targetSessionId: 'group-task-1', resumeWithStoredPermissionMode: true,
-        message: `@Cindy please fix it\n\n${t('bots.groupChat.assistant.groupRecent')}\nAnn：The build is red again`,
+        message: `@Cindy please fix it\n\n${t('bots.groupChat.assistant.groupRecent')}\nAnn：The build is red\nagain`,
+        persistedContent: `@Cindy please fix it\n\n${t('bots.groupChat.assistant.groupRecent')}\nAnn：The build is red again`,
         origin: { kind: 'session', senderSessionId: '', groupRequest: { groupId: roomId, groupName: 'Room', speakerId: selfId, speakerName: 'Chris' } } });
-      expect(input!.persistedContent).toBe(input!.message);
       expect(input!.clientId.startsWith('bot-group:')).toBe(false);
       expect(verifiedOwnerRequestText(input!.autoReviewUserText)).toBe('@Cindy please fix it');
       expect(buildMessageSourceNote(messageSourceSenderFromMeta({ origin: input!.origin })))
         .toContain(`由「Chris」(member_id: ${selfId})在群聊「Room」(group_id: ${roomId})里交给群里的 Cindy，发言人就是本机用户`);
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: 'typed-here', resultText: 'Mine' })).toBe(false);
+      expect(deliveredAssistantSessions).toEqual([]);
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: input!.clientId, resultText: 'Fixed in #12' })).toBe(true);
       expect(deliveries()).toHaveLength(1);
       expect(deliveries()[0][2].content[0]).toEqual({ type: 'text', text: 'Fixed in #12' });
+      expect(deliveredAssistantSessions).toEqual(['group-task-1']);
       expect(fixture.requests.filter(r => r.url.includes('/executions/') && r.url.endsWith(request(5).id)).every(r => r.actor === cindyId)).toBe(true);
       expect(deps.abortLane).not.toHaveBeenCalled();
+    });
+
+    it('preserves full multi-line thread content for the model while keeping persisted preview compact', async () => {
+      const root = message(1, peerId, 'Crash report thread');
+      const reportTail = '### 4. Third-party DLLs\n- None\n[38] Cindy.exe+0x2D3D194';
+      const longReport = `### 1. Runtime\n${'frame-details '.repeat(120)}\n\n### 3. Stack\n\`\`\`text\n[00] Cindy.exe+0x1BF2B0F\n\`\`\`\n\n${reportTail}`;
+      history.push(
+        root,
+        message(2, selfId, '@Cindy look into it', { threadRootId: root.id }),
+        message(3, peerId, longReport, { threadRootId: root.id }),
+        message(4, selfId, '@Cindy check this report', { threadRootId: root.id }),
+      );
+      queue.push(request(2));
+      await vi.advanceTimersByTimeAsync(12_000);
+      await service.settleLaneTurn({ ...terminal, sessionId: dispatched()[0]!.targetSessionId, activeInputClientId: dispatched()[0]!.clientId, resultText: 'Need dump' });
+      queue.push(request(4));
+      await vi.advanceTimersByTimeAsync(12_000);
+      const followUp = dispatched()[1]!;
+      expect(followUp.message).toContain(longReport);
+      expect(followUp.message).toContain(reportTail);
+      expect(followUp.persistedContent).not.toContain(reportTail);
+      expect(followUp.persistedContent).toContain('…');
+      expect(followUp.origin).toMatchObject({ displayText: followUp.persistedContent });
+    });
+
+    it('attaches a read_group_messages hint with message_ids when a single background message exceeds the per-message limit', async () => {
+      const huge = message(2, peerId, `HEAD\n${'x'.repeat(17_000)}\nTAIL`);
+      history.push(huge);
+      await ask(5, '@Cindy summarize the log');
+      const [input] = dispatched();
+      expect(input!.message).toContain('HEAD\n');
+      expect(input!.message).not.toContain('\nTAIL');
+      expect(input!.message).toContain(`read_group_messages with message_ids: [${JSON.stringify(huge.id)}]`);
+    });
+
+    it.each(['main', 'thread'] as const)('passes full quoted text for an earlier long message in %s without duplicating messages already in full background', async scope => {
+      const root = message(1, peerId, 'Topic root');
+      const threadExtra = scope === 'thread' ? { threadRootId: root.id } : {};
+      const tailMarker = 'FINAL_STACK_FRAME_0x2D3D29A';
+      const longEarlier = `Earlier report\n${'detail-line\n'.repeat(40)}${tailMarker}`;
+      const earlier = message(2, peerId, longEarlier, threadExtra);
+      const quote = buildBotGroupQuoteCard({
+        messageId: earlier.id,
+        authorName: 'Ann',
+        authorKind: 'user',
+        excerpt: longEarlier.replace(/\s+/g, ' ').slice(0, 280),
+        sequence: 2,
+        attachmentCount: 0,
+        attachmentName: null,
+      });
+      history.push(
+        ...(scope === 'thread' ? [root] : []),
+        earlier,
+        message(3, selfId, '@Cindy first turn', threadExtra),
+        message(4, selfId, '', { ...threadExtra, content: [quote, { type: 'text', text: '@Cindy check the quoted report' }] }),
+      );
+      queue.push(request(3));
+      await vi.advanceTimersByTimeAsync(12_000);
+      const firstInput = dispatched()[0]!;
+      expect(firstInput.message).toContain(tailMarker);
+      await service.settleLaneTurn({ ...terminal, sessionId: firstInput.targetSessionId, activeInputClientId: firstInput.clientId, resultText: 'First done' });
+
+      queue.push(request(4));
+      await vi.advanceTimersByTimeAsync(12_000);
+      const secondInput = dispatched()[1]!;
+      expect(secondInput.message).toContain(longEarlier);
+      expect(secondInput.message).toContain(tailMarker);
+      expect(secondInput.persistedContent).not.toContain(tailMarker);
+      expect(secondInput.message.split(tailMarker)).toHaveLength(2);
     });
 
     it.each([
@@ -6280,7 +6477,7 @@ describe('Chat Server result delivery and refresh', () => {
     const userIntent = createAutoReviewIntentProjection().restore([{ clientId: input.clientId, role: 'user',
       content: input.persistedContent, agentMeta: { autoReviewUserText: input.autoReviewUserText, delivery: 'turn' } }]);
     const requestText = vi.fn<AutoPermissionReviewerDeps['requestText']>(async () => '{"verdict":"allow","reason":"Read requested repository history"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     await expect(reviewer({ sessionId: 'lane', agentKind: 'pi', model: 'test-model', userIntent,
       action: { kind: 'exec', command: 'git log -1' }, workspaceRoots: [], platform: 'darwin' }))
       .resolves.toMatchObject({ verdict: 'allow' });
