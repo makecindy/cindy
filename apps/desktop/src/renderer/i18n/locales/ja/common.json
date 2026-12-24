@@ -10918,7 +10918,8 @@
             "composer_completion": "入力補完",
             "composer_attachment": "添付ファイルの操作",
             "sidebar_section": "サイドバーのコンテンツ",
-            "window_titlebar": "ウィンドウのタイトルバー"
+            "window_titlebar": "ウィンドウのタイトルバー",
+            "message_selection": "AI の返信の選択部分"
           },
           "kinds": {
             "button": "ボタン",

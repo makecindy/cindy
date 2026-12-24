@@ -11082,7 +11082,8 @@
             "composer_completion": "saisie semi-automatique",
             "composer_attachment": "actions sur les pièces jointes",
             "sidebar_section": "section latérale",
-            "window_titlebar": "barre de titre de la fenêtre"
+            "window_titlebar": "barre de titre de la fenêtre",
+            "message_selection": "sélection dans une réponse IA"
           },
           "kinds": {
             "button": "bouton",

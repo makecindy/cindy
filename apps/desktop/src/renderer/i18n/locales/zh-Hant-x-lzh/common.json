@@ -10884,7 +10884,8 @@
             "composer_completion": "輸入補全入口",
             "composer_attachment": "附件操作區",
             "sidebar_section": "側欄內容區",
-            "window_titlebar": "視窗標題列"
+            "window_titlebar": "視窗標題列",
+            "message_selection": "AI 回覆正文的選區"
           },
           "kinds": {
             "button": "按鈕",
