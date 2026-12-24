@@ -277,7 +277,12 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                 placeholder={tokenPlaceholder}
               />
               {!(tokenDraft ?? storedToken)?.trim() && !headers.some(h => h.name.trim()) && (
-                <Button variant="secondary" disabled={saving} onClick={() => void handleSave(true)}>
+                <Button
+                  variant="secondary"
+                  disabled={saving}
+                  data-settings-search-action="Save the MCP server being edited and start OAuth sign-in"
+                  onClick={() => void handleSave(true)}
+                >
                   {t('settings.mcp.oauthSave')}
                 </Button>
               )}

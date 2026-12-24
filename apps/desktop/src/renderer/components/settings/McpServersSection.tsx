@@ -87,7 +87,12 @@ export function McpRow({
         </span>
         {description && <span className="text-13 text-[var(--text-secondary)]">{description}</span>}
         {config.oauthState && onEdit && (
-          <button type="button" onClick={onEdit} className="self-start text-13 text-[var(--text-secondary)] underline">
+          <button
+            type="button"
+            data-settings-search-action="Open the selected MCP server editor to manage OAuth sign-in"
+            onClick={onEdit}
+            className="self-start text-13 text-[var(--text-secondary)] underline"
+          >
             {config.oauthState === 'connected' ? t('settings.mcp.oauthConnected') : t('settings.mcp.oauthSignIn')}
           </button>
         )}
