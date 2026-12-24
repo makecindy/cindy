@@ -13,7 +13,8 @@ const disabledSkills = (config: Record<string, unknown>) => new Set([...strings(
 
 function sourcePath(value: string, base: string, home: string, env: NodeJS.ProcessEnv) {
   const expanded = value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (match, a, b) => env[a ?? b] ?? match);
-  return path.resolve(base, expanded === '~' ? home : expanded.startsWith('~/') ? path.join(home, expanded.slice(2)) : expanded);
+  const homeRelative = expanded === '~' || expanded.startsWith('~/') || (process.platform === 'win32' && expanded.startsWith('~\\'));
+  return path.resolve(base, homeRelative ? (expanded === '~' ? home : path.join(home, expanded.slice(2))) : expanded);
 }
 
 async function readJson(file: string, budget: ImportReadBudget): Promise<Record<string, unknown>> {

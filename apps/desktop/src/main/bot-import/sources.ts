@@ -26,8 +26,11 @@ async function directories(folder: string): Promise<string[]> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
 }
 
+const isHomePath = (value: string) => value === '~' || value.startsWith('~/') || (process.platform === 'win32' && value.startsWith('~\\'));
+const expandHome = (home: string, value: string) => value === '~' ? home : path.join(home, value.slice(2));
+
 function sourcePath(home: string, value: string, relativeTo: string): string {
-  return value === '~' ? home : value.startsWith('~/') ? path.join(home, value.slice(2)) : path.resolve(relativeTo, value);
+  return isHomePath(value) ? expandHome(home, value) : path.resolve(relativeTo, value);
 }
 
 async function config(root: string, file: string, budget = createImportBudget(), ancestors: string[] = [], readText = optionalText, cache?: Map<string, Record<string, unknown>>): Promise<Record<string, unknown>> {
@@ -174,7 +177,7 @@ async function connections(items: ImportItem[], source: ImportSource, values: Re
         throw new CompanionImportError('SOURCE_CONFIG_INVALID');
       const rawCwd = string(record.cwd) || source.workspace;
       cwd = rawCwd.includes('${')
-        ? rawCwd.startsWith('~/') ? path.join(deps.home, rawCwd.slice(2)) : rawCwd
+        ? isHomePath(rawCwd) ? expandHome(deps.home, rawCwd) : rawCwd
         : sourcePath(deps.home, rawCwd, source.workspace);
     }
     items.push({ view: { id: entryId('mcp', name), category: 'connections', name, selected: true, enabled, dependsOn: [...references].map(key => entryId('env', key)) },
