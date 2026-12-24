@@ -13,7 +13,7 @@ import {
 import { i18n } from "@/i18n";
 import { errorText } from "@/debug/fileDiagnostics";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
-import { isMediaTransferCancelled, withMediaTransferStage } from "./attachmentFailure";
+import { type MediaDownloadAuthorizationError, isMediaTransferCancelled, withMediaTransferStage } from "./attachmentFailure";
 
 const EXPIRY_SAFETY_WINDOW_MS = 60 * 1000;
 
@@ -37,12 +37,20 @@ export function mediaLoadFailureKey(
 export interface MobileRemoteMediaFetchResult {
   playbackPreview?: 'mobile' | 'compact';
   version?: string;
+  downloadResumeKey?: string;
+  invalidateDownloadCache?: () => Promise<unknown>;
   cacheDownload?: (downloadUrl: string) => Promise<MobileRemoteMediaFetchResult | null>;
   ossKey: string;
   mimeType: string;
   size: number;
   inlineBase64?: string;
   preview?: boolean;
+}
+
+export function peerFileDownloadResumeKey(owner: string, device: string, url: string, metadata: Pick<MobileRemoteMediaFetchResult, "version" | "size">) {
+  return validFileVersion(metadata.version)
+    ? JSON.stringify([owner, device, url, metadata.version, metadata.size])
+    : undefined;
 }
 
 export interface MobileRemoteMediaPresignResult {
@@ -64,6 +72,9 @@ export interface MobileResolvedRemoteMedia {
   expiresAt: string;
   previewable: boolean;
   sourceVersion?: string;
+  downloadResumeKey?: string;
+  invalidateDownloadCache?: () => Promise<unknown>;
+  onDownloadDenied?: (error: MediaDownloadAuthorizationError) => void;
   inlineBase64?: string;
   preview?: boolean;
 }
@@ -122,6 +133,7 @@ export const REMOTE_MEDIA_NEVER_EXPIRES = "9999-12-31T00:00:00.000Z";
 export type ResolveRemoteMediaFn = (
   media: Pick<NormalizedToolMedia, "url" | "previewable"> & {
     kind: NormalizedToolMedia["kind"] | "file";
+    fileExport?: boolean;
     adaptivePlayback?: boolean;
     thumbnail?: boolean;
     videoCompat?: FilePeerVideoCompat;
@@ -369,6 +381,8 @@ export async function resolveMobileRemoteMedia(
   }
   const signedMedia: MobileResolvedRemoteMedia = {
     url: signed.getUrl,
+    ...(fetched.downloadResumeKey ? { downloadResumeKey: fetched.downloadResumeKey } : {}),
+    ...(fetched.invalidateDownloadCache ? { invalidateDownloadCache: fetched.invalidateDownloadCache } : {}),
     ...(isLocalAgentNetMediaReceipt(signed) ? { protectLocalFile: signed.protectLocalFile } : {}),
     ossKey: fetched.ossKey,
     mimeType: fetched.mimeType,

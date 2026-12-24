@@ -7,6 +7,7 @@ import {
   subscribeMobileAuthOwner,
   type MobileAuthOwnerGeneration,
 } from '@/auth/authOwnerGeneration';
+import { MediaDownloadAuthorizationError } from './attachmentFailure';
 import { releasePeerMedia } from '@/device-link/peerFileRegistry';
 
 import {
@@ -28,6 +29,7 @@ export interface ShareTempDownloadOptions {
   resumeKey?: string;
   expectedSize?: number;
   maxRetries?: number;
+  reportAuthorizationFailure?: boolean;
 }
 
 interface ResumableDownloadState {
@@ -38,6 +40,7 @@ interface ResumableDownloadState {
   savedAt: number;
 }
 
+const rejectedDownloadUrls = new WeakMap<MobileAuthOwnerGeneration, Set<string>>();
 const pendingResumes = new Map<string, ResumableDownloadState>();
 let ownerSubscriptionInstalled = false;
 
@@ -184,6 +187,11 @@ async function downloadCancellable(
   const isCurrent = () => isOwnerActive(owner);
   const expectedSize = options?.expectedSize;
   const resumeKey = options?.resumeKey;
+  const authorizationError = () => new MediaDownloadAuthorizationError(async () => {
+    if (resumeKey && isCurrent()) await discardPendingResume(resumeKey);
+  });
+  const isRejectedUrl = () => options?.reportAuthorizationFailure && rejectedDownloadUrls.get(owner)?.has(url);
+  if (isRejectedUrl()) throw authorizationError();
   const maxRetries = resumeKey ? Math.max(0, options?.maxRetries ?? 2) : 0;
   if (resumeKey) prunePendingResumes();
   const saved = resumeKey ? pendingResumes.get(resumeKey) : undefined;
@@ -210,6 +218,10 @@ async function downloadCancellable(
   let resetFromZero = false;
   try {
     for (;;) {
+      if (isRejectedUrl()) {
+        keepCheckpoint = offset > 0;
+        throw authorizationError();
+      }
       const end = useRanges && expectedSize !== undefined
         ? Math.min(offset + DOWNLOAD_RANGE_BYTES, expectedSize) - 1
         : undefined;
@@ -232,8 +244,14 @@ async function downloadCancellable(
         throw error;
       }
       if (signal.aborted || !isCurrent()) throw new Error("DOWNLOAD_CANCELLED");
-      if (resumeKey && isAuthExpiredStatus(result.status)) {
-        if (offset > 0 && isCurrent()) keepCheckpoint = true;
+      if (isAuthExpiredStatus(result.status)) {
+        keepCheckpoint = offset > 0;
+        if (options?.reportAuthorizationFailure) {
+          let rejected = rejectedDownloadUrls.get(owner);
+          if (!rejected) rejectedDownloadUrls.set(owner, rejected = new Set());
+          rejected.add(url);
+          throw authorizationError();
+        }
         throw new Error("DOWNLOAD_FAILED");
       }
       if (resumeKey && isRetryableDownloadStatus(result.status)) {
@@ -357,7 +375,7 @@ export async function copyRemoteFile(
     target.writeSync(Uint8Array.from(atob(parsed.payload), (char) => char.charCodeAt(0)));
     return target;
   }
-  if (signal || maxBytes !== undefined || onProgress || options?.resumeKey) {
+  if (signal || maxBytes !== undefined || onProgress || options?.resumeKey || options?.reportAuthorizationFailure) {
     return downloadCancellable(url, target, signal ?? new AbortController().signal, maxBytes, onProgress, options);
   }
   return File.downloadFileAsync(url, target, { idempotent: true });
@@ -389,7 +407,7 @@ export async function downloadRemoteMediaShareTemp(
       if (options?.resumeKey) await discardPendingResume(options.resumeKey);
       return null;
     }
-    const directDownload = Platform.OS === 'android' && !signal && !onProgress && !options?.resumeKey && /^https?:\/\//i.test(url);
+    const directDownload = Platform.OS === 'android' && !signal && !onProgress && !options?.resumeKey && !options?.reportAuthorizationFailure && /^https?:\/\//i.test(url);
     const root = new Directory(Paths.cache, SHARE_TMP_DIR_NAME);
     const dir = directDownload ? new Directory(root, 'direct-downloads') : root;
     dir.create({ intermediates: true, idempotent: true });
@@ -415,8 +433,9 @@ export async function downloadRemoteMediaShareTemp(
       return null;
     }
     return file.exists ? file.uri : null;
-  } catch {
+  } catch (error) {
     try { if (ownedDownload?.exists) ownedDownload.delete(); } catch { }
+    if (error instanceof MediaDownloadAuthorizationError) throw error;
     return null;
   } finally {
     if (ownedDownload) activeDirectShareDownloads.delete(ownedDownload.uri);

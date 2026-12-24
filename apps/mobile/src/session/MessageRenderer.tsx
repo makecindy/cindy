@@ -78,9 +78,8 @@ import { useAuth } from '@/auth/AuthContext';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isScopedPeer } from '@cindy/device-link';
 import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
-import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
-import { isMediaTransferCancelled, mediaTransferFailureKey, withMediaTransferStage } from './attachmentFailure';
-import { peerVideoDownload } from '@/device-link/peerVideoDownload';
+import { exportMessageFile } from './exportMessageFile';
+import { isMediaTransferCancelled, mediaTransferFailureKey } from './attachmentFailure';
 import { usePluginResultCard } from './usePluginResultCard';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
@@ -10525,46 +10524,16 @@ function FilePayloadBody({
     const valid = () => !controller.signal.aborted && exportCurrent.current === identity && exportGeneration.current === generation;
     exportAbort.current = controller;
     exportBusy.current = true; setExporting(true);
-    let releaseResolved: (() => void) | undefined;
     try {
-      const resolved = await resolveAttachmentPreviewSource(
-        payload,
-        onResolveRemoteMedia,
-        controller.signal,
-        false,
-        undefined,
-        { stream: false },
-      );
-      releaseResolved = 'protectLocalFile' in resolved ? resolved.protectLocalFile?.() : undefined;
-      if (!valid()) return;
-      const mimeType = resolved.mimeType;
-      const ossKey = 'ossKey' in resolved && typeof resolved.ossKey === 'string' && resolved.ossKey ? resolved.ossKey : undefined;
-      const size = 'size' in resolved && typeof resolved.size === 'number' ? resolved.size : undefined;
-      const resumeKey = ossKey
-        ? `file-export:${identity}:${ossKey}:${size ?? ''}`
-        : undefined;
-      const downloadCopy = (uri: string) => downloadRemoteMediaShareTemp(
-        uri,
-        mimeType ?? 'application/octet-stream',
-        payload.title,
-        controller.signal,
-        undefined,
-        { resumeKey, ...(size && size > 0 ? { expectedSize: size } : {}) },
-      );
-      const shared = peerVideoDownload(resolved.url);
-      const localUri = resolved.url.startsWith('file://')
-        ? resolved.url
-        : await (shared ? shared(controller.signal, () => {}, downloadCopy) : downloadCopy(resolved.url));
-      if (!valid()) return;
-      if (!localUri) throw withMediaTransferStage(new Error('DOWNLOAD_FAILED'), 'download');
-      const sharing = await import('expo-sharing');
-      if (valid()) await sharing.shareAsync(localUri, { mimeType });
+      await exportMessageFile(payload, onResolveRemoteMedia, controller.signal, valid, async (uri, mimeType) => {
+        const sharing = await import('expo-sharing');
+        if (valid()) await sharing.shareAsync(uri, { mimeType });
+      });
     } catch (error) {
       if (valid() && !isMediaTransferCancelled(error)) {
         Alert.alert(t(mediaTransferFailureKey(error, 'files.browser.shareFailed')));
       }
     } finally {
-      releaseResolved?.();
       if (exportAbort.current === controller) exportAbort.current = null;
       if (valid()) { exportBusy.current = false; setExporting(false); }
     }

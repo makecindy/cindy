@@ -66,7 +66,7 @@ export async function resolveAttachmentPreviewSource(
   signal: AbortSignal,
   forceRefresh = false,
   videoCompat?: FilePeerVideoCompat,
-  options?: { stream?: boolean },
+  options?: { stream?: boolean; fileExport?: boolean },
 ) {
   const audio = payload.kind === 'media' && payload.media.kind === 'audio';
   if (payload.kind === 'media' && (audio
@@ -87,6 +87,7 @@ export async function resolveAttachmentPreviewSource(
       kind,
       url,
       previewable: false,
+      ...(options?.fileExport ? { fileExport: true } : {}),
       ...(videoCompat ? { videoCompat } : {}),
       ...(stream !== undefined ? { stream } : {}),
     },

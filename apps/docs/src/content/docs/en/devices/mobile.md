@@ -93,7 +93,7 @@ If Cindy can’t prepare the file, check that the computer running the task is o
 
 Tap the file card in the group message. If your phone can’t preview the file, such as an Excel workbook, tap **Export / Share** below the notice. Use the system menu to save the file or open it in another app. A filename in the message text may be plain text.
 
-If the download fails, tap **Export / Share** again after you reconnect. If access is denied, check that your current account still has access to the group and the attachment.
+If the download fails, tap **Export / Share** again after you reconnect. If access is denied, check that your current account still has access to the group and the attachment. If the download link is rejected, tapping **Export / Share** again requests a fresh link. The download can resume if you are using the same account and the file has not changed.
 
 ## Start a task on Apple Watch
 

@@ -6,6 +6,10 @@ import {
   retainRemoteFilePreview,
   createExpoRemoteMediaDiskCacheIO,
 } from '@/session/remoteMediaDiskCacheExpo';
+import { createCachedRemoteMediaQueue } from '@/session/cachedRemoteMediaQueue';
+import { peerFileDownloadResumeKey } from '@/session/remoteMedia';
+import { exportMessageFile } from '@/session/exportMessageFile';
+import { createPeerFileCache } from '@/device-link/peerFileCache';
 import { createRemoteMediaDiskCache } from '@/session/remoteMediaDiskCache';
 import { clearPeerMedia, recordPeerMedia, canStagePeerMedia } from '@/device-link/peerFileRegistry';
 import {
@@ -35,6 +39,12 @@ const io = vi.hoisted(() => ({
 
 vi.mock('react-native', () => ({ Platform: { get OS() { return io.os; } } }));
 
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA256' },
+  digestStringAsync: async () => 'e'.repeat(64),
+  randomUUID: () => 'export-test-copy',
+}));
+
 vi.mock('expo-file-system/legacy', () => ({
   createDownloadResumable: (url: string, uri: string, options?: unknown, progress?: typeof io.progress) => {
     io.createCalls.push({ url, uri, options });
@@ -50,7 +60,7 @@ vi.mock('expo-file-system/legacy', () => ({
 }));
 
 vi.mock('expo-file-system', () => ({
-  Paths: { cache: 'file:///app/cache' },
+  Paths: { cache: 'file:///app/cache', availableDiskSpace: 10 * 1024 ** 3 },
   Directory: class {
     uri: string;
     constructor(parent: { uri: string } | string, name: string) {
@@ -919,5 +929,149 @@ describe('resumable signed-URL downloads', () => {
     const finalBytes = io.contents.get(uri!);
     expect(finalBytes?.subarray(0, checkpoint).every(byte => byte === 5)).toBe(true);
     expect(finalBytes?.slice(checkpoint)).toEqual(v2Suffix);
+  });
+});
+
+
+describe('message file export', () => {
+  const checkpoint = 8 * 1024 * 1024;
+  const size = checkpoint + 4;
+  const oldUrl = 'https://oss.example/export?sig=original';
+  const newUrl = 'https://oss.example/export?sig=refreshed';
+  const payload = { kind: 'file' as const, title: 'archive.zip', sourcePath: '/files/archive.zip', body: '' };
+  const metadata = { size, mimeType: 'application/zip', version: 'a'.repeat(64) };
+  const firstRange = `bytes=0-${checkpoint - 1}`;
+  const secondRange = `bytes=${checkpoint}-${size - 1}`;
+  const requests = () => io.createCalls.map(({ url, options }) => [
+    url, (options as { headers?: Record<string, string> })?.headers?.Range,
+  ]);
+
+  async function setup() {
+    setMobileAuthOwner('export-account');
+    const device = 'export-test-device';
+    const cache = await createPeerFileCache('export-account');
+    const cacheDownload = vi.fn((url: string, signed: string, signal?: AbortSignal) =>
+      cache.download(device, url, metadata, signed, () => !signal?.aborted, signal));
+    const fetchRemoteMedia = vi.fn(async (url: string, opts?: { signal?: AbortSignal; skipCache?: boolean }) => ({
+      ...metadata,
+      ossKey: opts?.skipCache ? 'oss/refreshed-archive' : 'oss/archive',
+      downloadResumeKey: peerFileDownloadResumeKey('export-account', device, url, metadata),
+      invalidateDownloadCache: () => cache.invalidate(device, url),
+      cacheDownload: (signed: string) => cacheDownload(url, signed, opts?.signal),
+    }));
+    const sign = vi.fn()
+      .mockResolvedValueOnce({ getUrl: oldUrl, expiresAt: '2099-01-01T00:00:00Z' })
+      .mockResolvedValue({ getUrl: newUrl, expiresAt: '2099-01-01T00:00:00Z' });
+    const { queue } = createCachedRemoteMediaQueue(() => ({
+      fetchRemoteMedia,
+      apiFetch: sign,
+      diskSource: url => url,
+    }));
+    const share = vi.fn(async (_uri: string, _mimeType: string | undefined) => {});
+    const click = (signal = new AbortController().signal) =>
+      exportMessageFile(payload, (media, opts) => queue.request(media, opts), signal, () => !signal.aborted, share);
+    return { click, fetchRemoteMedia, sign, share, cacheDownload };
+  }
+
+  function rejectSecondRange(status: number) {
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, new Uint8Array(checkpoint).fill(42));
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockResolvedValueOnce({ status })
+      .mockResolvedValue({ status });
+  }
+
+  it.each([401, 403])('refreshes a rejected %s download on the next export and resumes the verified bytes', async status => {
+    const { click, fetchRemoteMedia, sign, share, cacheDownload } = await setup();
+    rejectSecondRange(status);
+    await expect(click()).rejects.toThrow();
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]);
+    expect(share).not.toHaveBeenCalled();
+    if (status === 403) cacheDownload.mockResolvedValueOnce(null);
+    io.resumable.mockImplementationOnce(async (_url: string, uri: string) => {
+      io.contents.set(uri, new Uint8Array([1, 2, 3, 4]));
+      return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+    });
+    await click();
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange], [newUrl, secondRange]]);
+    expect(fetchRemoteMedia.mock.lastCall?.[1]).toMatchObject({ skipCache: true });
+    expect(sign).toHaveBeenCalledTimes(2);
+    expect(sign).toHaveBeenLastCalledWith('/api/device-link/media/presign-get',
+      expect.objectContaining({ body: { key: 'oss/refreshed-archive' } }));
+    expect(share).toHaveBeenCalledOnce();
+    const [file, mime] = share.mock.calls[0]!;
+    expect(mime).toBe(metadata.mimeType);
+    const bytes = io.contents.get(file);
+    expect(bytes?.length).toBe(size);
+    expect(bytes?.subarray(0, checkpoint).every(byte => byte === 42)).toBe(true);
+    expect(bytes?.subarray(checkpoint)).toEqual(new Uint8Array([1, 2, 3, 4]));
+  });
+
+  it('does not download after failed authorization or if authorization repeats the rejected URL', async () => {
+    const { click, sign, share } = await setup();
+    rejectSecondRange(403);
+    await expect(click()).rejects.toThrow('DOWNLOAD_AUTHORIZATION_FAILED');
+    sign
+      .mockRejectedValueOnce(new Error('presign unavailable'))
+      .mockResolvedValueOnce({ getUrl: oldUrl, expiresAt: '2099-01-01T00:00:00Z' });
+    await expect(click()).rejects.toThrow('presign unavailable');
+    await expect(click()).rejects.toThrow('DOWNLOAD_AUTHORIZATION_FAILED');
+    expect(sign).toHaveBeenCalledTimes(3);
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]);
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it('cancels the download in the resolver and discards the verified prefix', async () => {
+    const { click, share } = await setup();
+    const controller = new AbortController();
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, new Uint8Array(checkpoint));
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const exporting = click(controller.signal);
+    await vi.waitFor(() => expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]));
+    controller.abort();
+    await expect(exporting).rejects.toThrow();
+    await vi.waitFor(() => expect(io.contents.size).toBe(0));
+    expect(io.cancel).toHaveBeenCalledOnce();
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]);
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it('clears the saved checkpoint when cancelled during reauthorization', async () => {
+    const { click, sign, share } = await setup();
+    rejectSecondRange(403);
+    await expect(click()).rejects.toThrow('DOWNLOAD_AUTHORIZATION_FAILED');
+    expect(io.contents.size).toBe(1);
+    sign.mockImplementationOnce(() => new Promise(() => {}));
+    const controller = new AbortController();
+    const exporting = click(controller.signal);
+    await vi.waitFor(() => expect(sign).toHaveBeenCalledTimes(2));
+    controller.abort();
+    await expect(exporting).rejects.toThrow();
+    await vi.waitFor(() => expect(io.contents.size).toBe(0));
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]);
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it('keeps the signed download fallback on a cache miss and refreshes after a fallback denial', async () => {
+    const { click, sign, share, cacheDownload } = await setup();
+    cacheDownload.mockResolvedValue(null);
+    rejectSecondRange(401);
+    await expect(click()).rejects.toThrow('DOWNLOAD_AUTHORIZATION_FAILED');
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]);
+    expect(share).not.toHaveBeenCalled();
+    io.resumable.mockImplementationOnce(async (_url: string, uri: string) => {
+      io.contents.set(uri, new Uint8Array([1, 2, 3, 4]));
+      return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+    });
+    await click();
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange], [newUrl, secondRange]]);
+    expect(sign).toHaveBeenCalledTimes(2);
+    expect(share).toHaveBeenCalledWith(expect.stringMatching(/\/archive\.zip$/), metadata.mimeType);
   });
 });

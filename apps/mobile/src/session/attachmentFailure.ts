@@ -2,6 +2,12 @@ import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 
 export type MediaTransferStage = 'prepare' | 'upload' | 'download';
 
+export class MediaDownloadAuthorizationError extends Error {
+  constructor(readonly discardCheckpoint: () => Promise<void>) {
+    super('DOWNLOAD_AUTHORIZATION_FAILED');
+  }
+}
+
 const TRANSFER_STAGE_SYMBOL = Symbol.for('cindy.mediaTransferStage');
 const VALID_STAGES = new Set<MediaTransferStage>(['prepare', 'upload', 'download']);
 

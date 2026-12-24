@@ -113,9 +113,10 @@ import type { RewindPreviewPayload } from "@/session/rewindPreview";
 import { mobileProviderPickerListArgs } from "./deviceProvidersCache";
 import { normalizePluginEngines, pluginUsageReader, type MobilePluginEngine } from "@/session/pluginEngines";
 import type { RemoteMediaSshContext } from "@/session/fileBrowserGallery";
-import type {
-  MobileRemoteMediaFetchOptions,
-  MobileRemoteMediaFetchResult,
+import {
+  peerFileDownloadResumeKey,
+  type MobileRemoteMediaFetchOptions,
+  type MobileRemoteMediaFetchResult,
 } from "@/session/remoteMedia";
 import type {
   RemoteSchedule,
@@ -1121,20 +1122,28 @@ export function createMobileMakerTransport({
     };
     const withDownload = (result: MobileRemoteMediaFetchResult): MobileRemoteMediaFetchResult => {
       if (stream || opts?.thumbnail || peerPreview || !result.ossKey || !validFileVersion(result.version)) return result;
-      return { ...result, cacheDownload: async (downloadUrl) => {
-        const active = () => fileIsCurrent() && !opts?.signal?.aborted;
-        if (!active()) throw new Error('FILE_PEER_CANCELLED');
-        const cache = await getFileCache().catch(() => null);
-        const local = await cache?.download(deviceId, cacheUrl, result, downloadUrl, active, opts?.signal).catch((error: unknown) => {
-          throw isMediaTransferCancelled(error) ? error : withMediaTransferStage(error, 'download');
-        });
-        if (!active()) {
-          const uri = local && peerMediaUri(local);
-          if (uri) releasePeerMedia(uri);
-          throw new Error('FILE_PEER_CANCELLED');
-        }
-        return local ?? null;
-      } };
+      return {
+        ...result,
+        downloadResumeKey: peerFileDownloadResumeKey(fileCacheOwner, deviceId, cacheUrl, result),
+        invalidateDownloadCache: async () => {
+          const cache = await getFileCache();
+          if (fileIsCurrent()) await cache?.invalidate(deviceId, cacheUrl);
+        },
+        cacheDownload: async (downloadUrl) => {
+          const active = () => fileIsCurrent() && !opts?.signal?.aborted;
+          if (!active()) throw new Error('FILE_PEER_CANCELLED');
+          const cache = await getFileCache().catch(() => null);
+          const local = await cache?.download(deviceId, cacheUrl, result, downloadUrl, active, opts?.signal).catch((error: unknown) => {
+            throw isMediaTransferCancelled(error) ? error : withMediaTransferStage(error, 'download');
+          });
+          if (!active()) {
+            const uri = local && peerMediaUri(local);
+            if (uri) releasePeerMedia(uri);
+            throw new Error('FILE_PEER_CANCELLED');
+          }
+          return local ?? null;
+        },
+      };
     };
     const trace = opts?.thumbnail ? 0 : nextFileTrace();
     if (trace) opts?.onFileTrace?.(trace);

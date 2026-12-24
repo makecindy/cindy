@@ -136,6 +136,7 @@ export function createCachedRemoteMediaQueue(
       const owner = getMobileAuthOwner();
       const bareDiskSource = deps.diskSource(media.url);
       const assertCurrent = () => {
+        if (opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
         if (!isMobileAuthOwnerCurrent(owner) || current().diskSource(media.url) !== bareDiskSource) {
           throw new Error('MEDIA_SOURCE_CHANGED');
         }
@@ -192,7 +193,13 @@ export function createCachedRemoteMediaQueue(
         } } : {}),
         presignGet: (ossKey) => deps.apiFetch<MobileRemoteMediaPresignResult>(
           '/api/device-link/media/presign-get',
-          { baseUrl: deviceLinkMediaApiBaseUrl(ossKey), method: 'POST', body: { key: ossKey }, assertCurrent },
+          {
+            baseUrl: deviceLinkMediaApiBaseUrl(ossKey),
+            method: 'POST',
+            body: { key: ossKey },
+            assertCurrent,
+            ...(opts?.signal ? { signal: opts.signal } : {}),
+          },
         ),
       }, {
         ...opts,
