@@ -6793,6 +6793,114 @@ test('home devices sort online alphabetically with ordinal duplicate names and k
   assert.deepEqual(app.state.creationHosts.map(h => h.id), ['mac-a']);
 });
 
+async function openGroupOutsideHomeFilter(t, tag, respond) {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + tag);
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const store = new Map();
+  app.cache = { read: async k => store.get(JSON.stringify(k)), write: async (k, v) => store.set(JSON.stringify(k), v), forget: async () => {} };
+  app.companions = new Companions(app);
+  const links = [], calls = [];
+  let linked = false;
+  app.client = {
+    isLinkReady: () => linked,
+    openLink: async host => { links.push(['open', host]); linked = true; return { capabilities: [] }; },
+    closeLink: host => { links.push(['close', host]); linked = false; },
+    invoke: async (host, { channel, args }) => {
+      if (host !== 'mac-a' || !channel.startsWith('maker:remote-resources:')) return { ok: true, result: [] };
+      const action = channel.split(':').at(-1);
+      calls.push(action);
+      return respond(action, args[0]);
+    },
+  };
+  app.show({ account: 'u1', relay: 'online', linked: true,
+    devices: [{ id: 'mac-a', title: 'Mac A', offline: false }, { id: 'mac-b', title: 'Mac B', offline: false }] });
+  const key = JSON.stringify(['group', 'mac-a', 'local']);
+  for (const id of ['mac-a', 'mac-b']) app.home.peers.set(id, { id, client: app.client, loaded: true, opened: true, filter: 'active',
+    bots: { rows: [] }, groups: { rows: id === 'mac-b' ? [] : [
+      { id: 'local', key, host: id, group: true, localGroup: true, title: 'Mac A Group', memberLinks: [], updated: 100 }] } });
+  app.companions.publish();
+  app.setHomeScope('mac-b');
+  await app.home.sync();
+  assert.equal(app.home.peers.has('mac-a'), false);
+  links.length = calls.length = 0;
+  linked = false;
+  await app.openCompanion(key);
+  return { app, key, links, calls, listed: () => app.state.companions.some(row => row.key === key) };
+}
+const localGroupPage = ref => ({ ok: true, result: { ref, blocks: [{ primitive: 'bot-group-chat', data: { id: 'local', name: 'Mac A Group',
+  members: [], messages: [{ id: 'm1', sequence: 1, kind: 'message', authorKind: 'bot', authorName: 'Writer', content: 'hello', createdAt: 100 }] } }] } });
+const hostFailure = code => ({ ok: false, error: { code, message: code } });
+
+test('a local group outside the home filter opens, and a reply survives leaving or failing', async t => {
+  const sent = [];
+  let answer;
+  const { app, key, links } = await openGroupOutsideHomeFilter(t, 'local-group-reply', (action, request) => {
+    if (action === 'get') return localGroupPage(request.ref);
+    sent.push(request.input);
+    return new Promise(resolve => { answer = resolve; });
+  });
+  assert.deepEqual(app.state.cloudMessages.map(row => row.title), ['hello']);
+  const leaveWhileSending = async () => {
+    const sending = app.sendRoom('hi', [], [], '');
+    await until(() => !!answer);
+    app.closeCloudCompanion();
+    return sending;
+  };
+
+  const failing = assert.rejects(leaveWhileSending(), { code: 'INVOKE_TIMEOUT' });
+  await until(() => !!answer && !app.companions.open);
+  answer(hostFailure('INVOKE_TIMEOUT'));
+  await failing;
+  await app.openCompanion(key);
+  assert.equal(app.state.cloudPending?.text, 'hi');
+
+  answer = undefined;
+  const retried = leaveWhileSending();
+  await until(() => !!answer && !app.companions.open);
+  answer({ ok: true, result: {} });
+  await retried;
+  await app.openCompanion(key);
+  assert.equal(app.state.cloudPending, undefined);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].clientId, sent[1].clientId);
+
+  assert.deepEqual(links, [['open', 'mac-a']]);
+  assert.equal(app.home.peers.has('mac-a'), false);
+  assert.deepEqual(app.state.liveHosts, ['mac-b']);
+});
+
+test('a local group outside the home filter is removed only when its computer confirms it is gone', async t => {
+  const row = { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'local' }, display: { title: 'Mac A Group', timestamp: 100, lastReadAt: 50 } };
+  for (const [name, list, kept] of [
+    ['list-fails', hostFailure('INVOKE_TIMEOUT'), true],
+    ['still-listed', { ok: true, result: { items: [row] } }, true],
+    ['not-listed', { ok: true, result: { items: [] } }, false],
+  ]) {
+    const { app, calls, listed } = await openGroupOutsideHomeFilter(t, 'local-group-' + name, action => action === 'list' ? list : hostFailure('NOT_FOUND'));
+    assert.equal(listed(), kept, name);
+    assert.equal(!!app.companions.open, kept, name);
+    assert.equal(app.state.cloudError, kept, name);
+    assert.equal(app.state.cloudLoading, false, name);
+    assert.deepEqual(calls, ['get', 'list'], name);
+  }
+});
+
+test('a local group outside the home filter closes when its computer revokes access', async t => {
+  let revoked = false;
+  const { app, listed } = await openGroupOutsideHomeFilter(t, 'local-group-revoked', (_action, request) =>
+    revoked ? hostFailure('ACCESS_REVOKED') : localGroupPage(request.ref));
+  assert.equal(app.state.cloudMessages.length, 1);
+  revoked = true;
+  await app.cloudHistory(false);
+  assert.equal(listed(), false);
+  assert.deepEqual(app.state.cloudMessages, []);
+  assert.deepEqual(app.state.devices.map(device => device.id), ['mac-b']);
+});
+
 test('task list folds repeated automation runs before project collapse while inbox keeps runs unfolded', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

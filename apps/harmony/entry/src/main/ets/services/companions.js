@@ -1,13 +1,14 @@
 import cryptoFramework from '@ohos.security.cryptoFramework';
 import util from '@ohos.util';
 import { CompanionAvatars, portraitFields, publicAvatar } from './companionAvatar';
+import { openControllerLink } from './controllerLink';
 import { BOT_GROUP_CLIENT_PRIMITIVES, formatBotMessageGroupTime, resolveTeammateStatus, isManagedBotAvatarUrl, chatApiBaseUrl, REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './protocol.generated';
 import { feedbackText, feedbackError } from './interfaceFeedback';
 import { request } from './platform';
 
 import { serverMessage, compareRoomRows, conversationRows } from './companionTimeline';
 import { RoomActions } from './roomActions';
-import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, topicReplies, compareTopicRoots, lostRoom } from './groupChats';
+import { ServerGroups, hostGroups, hostGroupHistory, hostGroupSend, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, topicReplies, compareTopicRoots, lostRoom } from './groupChats';
 const rowKey = (host, bot) => JSON.stringify([host, bot]);
 const collection = 'teammates';
 const notificationFocusTimeoutMs = 1000;
@@ -319,6 +320,27 @@ export class Companions {
     this.open = null;
     this.app.show({ homeMove: '', homeTarget: '', cloudThread: '', cloudRoot: undefined, cloudPending: undefined, cloudCompanion: undefined, cloudProfile: undefined, cloudMessages: [], cloudOlder: false, cloudLoading: false, cloudError: false });
   }
+  async hostCall(host, channel, args, check) {
+    const app = this.app, client = app.client;
+    const guard = () => {
+      check?.();
+      if (app.companions !== this) throw feedbackError('room_switched');
+      if (!client || app.client !== client || !app.available(host)) throw feedbackError('room_offline');
+    };
+    guard();
+    try {
+      if (!app.home.peers.get(host)?.opened && !client.isLinkReady?.(host)) await openControllerLink(client, host);
+      return await app.requestHost(client, host, channel, args, guard);
+    } catch (error) {
+      if (app.companions === this && app.client === client && ['ACCESS_REVOKED', 'REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(host);
+      throw error;
+    }
+  }
+  sendHostGroup(room, body) {
+    const peer = this.app.home.peers.get(room.host);
+    return peer?.groupSend ? peer.groupSend(room.id, body)
+      : hostGroupSend((channel, args) => this.hostCall(room.host, channel, args), room.id, body, this.app.locale);
+  }
   notificationRow({ conversation, chatActorId, thread }) {
     if (chatActorId !== this.groups.self || this.groups.personal.hidden(conversation)) return;
     const group = this.groups.rows.get(conversation);
@@ -488,13 +510,15 @@ export class Companions {
       return;
     }
     const current = () => this.app.companions === this && this.open === room;
+    const hostCall = (channel, args) => this.hostCall(room.host, channel, args);
     room.loading = true;
     this.app.show({ cloudLoading: true, cloudError: false });
     try {
       if (room.group && room.host) {
         const peer = this.app.home.peers.get(room.host);
-        if (!peer?.groupHistory) throw Object.assign(feedbackError('room_unavailable'), { code: 'NOT_FOUND' });
-        const { messages, profile } = await peer.groupHistory(room.id);
+        const { messages, profile } = peer?.groupHistory
+          ? await peer.groupHistory(room.id)
+          : await hostGroupHistory(hostCall, room.id, this.app.locale);
         if (current()) {
           room.hostProfile = profile;
           room.messages = new Map(messages.map(m => [m.id, m]));
@@ -609,6 +633,13 @@ export class Companions {
             if (error.code === 'SERVER_OWNED_GROUP') this.groups.known.add(room.id);
             const list = this.app.home.peers.get(room.host)?.groups;
             if (list) list.rows = list.rows.filter(row => row.id !== room.id);
+            else if (error.code !== 'SERVER_OWNED_GROUP') {
+              const rows = await hostGroups(hostCall, { id: room.host, hasGroups: true }, this.app.locale).catch(() => undefined);
+              if (!current()) return;
+              const hosted = this.hosted.get(room.host);
+              if (rows && hosted) hosted.groups = rows;
+              this.app.show({ cloudError: true });
+            }
           } else this.groups.rows.delete(room.id);
           this.publish();
           return;
