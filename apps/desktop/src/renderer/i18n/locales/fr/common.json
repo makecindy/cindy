@@ -12134,6 +12134,12 @@
       "subtitle": "Connectez vos propres serveurs MCP distants. Les serveurs HTTP/Streamable HTTP fonctionnent avec Claude et Codex ; SSE est réservé à Claude.",
       "cancel": "Annuler",
       "save": "Enregistrer",
+      "initialize": {
+        "oauth": "Autorisation Bearer requise. Vérifiez le jeton OAuth.",
+        "unauthorized": "Accès refusé. Vérifiez les identifiants.",
+        "server": "Erreur du serveur. Réessayez plus tard.",
+        "network": "Échec de connexion. Vérifiez le réseau et l’URL."
+      },
       "editAria": "Modifier",
       "deleteAria": "Supprimer",
       "addCustom": {
