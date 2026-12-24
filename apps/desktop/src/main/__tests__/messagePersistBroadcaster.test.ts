@@ -5486,12 +5486,12 @@ it('reports the images a finished command names, once and only for a successful 
 });
 
 it.each([
-  ['full result before the tool call', ['full', 'use', 'summary'], false, ['/tmp/a.png']],
-  ['full result between the call and its summary', ['use', 'full', 'summary'], false, ['/tmp/a.png']],
-  ['summary before the full result', ['use', 'summary', 'full'], false, ['/tmp/a.png']],
-  ['failed command with an early full result', ['full', 'use', 'summary'], true, undefined],
-] as const)('reports command images exactly once when events arrive as: %s', (_name, order, isError, expected) => {
-  const id = `interleaved-${_name}`;
+  ['call, full result, summary', ['use', 'full', 'summary'], ['/tmp/a.png']],
+  ['call, summary, full result', ['use', 'summary', 'full'], ['/tmp/a.png']],
+  ['full result before the call, then summary', ['full', 'use', 'summary'], undefined],
+  ['full result and summary before the call', ['full', 'summary', 'use'], undefined],
+] as const)('reports command images once, and only when the call was seen first: %s', (name, order, expected) => {
+  const id = `ordered-${name}`;
   const text = 'saved /tmp/a.png';
   const reported: string[][] = [];
   for (const step of order) {
@@ -5499,7 +5499,7 @@ it.each([
       ? onToolUseEvent(SESSION, { toolUseId: id, toolName: 'Bash', input: { command: 'shoot /tmp/a.png' } }, null)
       : step === 'summary'
         ? onToolResultEvent(SESSION, { toolUseIds: [id], summary: text }, null)
-        : onToolResultFullEvent(SESSION, { toolUseId: id, fullText: text, isError }, null);
+        : onToolResultFullEvent(SESSION, { toolUseId: id, fullText: text }, null);
     const paths = (result as { commandImages?: { paths: string[] } } | null | undefined)?.commandImages?.paths;
     if (paths) reported.push(paths);
   }
@@ -5512,25 +5512,6 @@ it('still reports command images when the summary already stored the same text',
   const result = onToolResultFullEvent(SESSION, { toolUseId: 'summary-first-shot', fullText: 'saved /tmp/a.png' }, null);
   expect(result?.commandImages?.paths).toEqual(['/tmp/a.png']);
   expect(onToolResultFullEvent(SESSION, { toolUseId: 'summary-first-shot', fullText: 'saved /tmp/a.png' }, null)).toBeNull();
-});
-
-it('attaches command images to a step whose full result arrived before its tool call', async () => {
-  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
-  const persistence = await import('../messagePersistBroadcaster.desktop.js');
-  type Args = Parameters<typeof persistSessionStreamEventCore>;
-  const session = { id: SESSION, agentKind: 'claude-code', workDir: '/work', remoteHostId: null } as Args[1];
-  const emit = (type: 'tool_use' | 'tool_result' | 'tool_result_full', data: Record<string, unknown>) => persistSessionStreamEventCore({
-    persistence, orcaTeamServiceForEvents: null, log: { warn: vi.fn() }, broadcastSubagentRunsChanged: vi.fn(),
-  }, session, { event: { type, source: 'claude-code', data }, eventAgentMeta: null });
-  vi.mocked(materializeToolProcessMedia).mockClear();
-
-  emit('tool_result_full', { toolUseId: 'late-use', fullText: 'saved' });
-  emit('tool_use', { toolUseId: 'late-use', toolName: 'Bash', input: { command: 'shoot /tmp/late.png' } });
-  emit('tool_result', { toolUseIds: ['late-use'], summary: 'saved' });
-  await vi.waitFor(() => expect(materializeToolProcessMedia).toHaveBeenCalled());
-  expect(vi.mocked(materializeToolProcessMedia).mock.calls[0]![0]).toEqual([
-    { kind: 'image', path: resolvePath('/tmp/late.png'), createdAfter: expect.any(Number) },
-  ]);
 });
 
 it.each([[null, true], ['ssh-host', false]] as const)('attaches new command images to their step for local files only (SSH host: %s)', async (remoteHostId, attached) => {

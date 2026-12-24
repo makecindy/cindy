@@ -1212,7 +1212,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     toolUseCreatedAt: Map<string, number>;
     toolUseInfo?: Map<string, { toolName: string; mcpToolName?: string; input?: unknown; commandImages?: CommandImageScope }>;
     toolResultIdByToolUseId: Map<string, string>;
-    pendingFullTextByToolUseId: Map<string, { text: string; createdAt: number; isError?: boolean }>;
+    pendingFullTextByToolUseId: Map<string, { text: string; createdAt: number }>;
     toolResultContentByClientId: Map<string, string>;
   }
 
@@ -1856,7 +1856,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   const toolResultIdByToolUseId = new Map<string, Map<string, string>>();
   const pendingFullTextByToolUseId = new Map<
     string,
-    Map<string, { text: string; createdAt: number; isError?: boolean }>
+    Map<string, { text: string; createdAt: number }>
   >();
   const MAX_TOOL_RESULT_CONTENT_ENTRIES_PER_SESSION = 64;
   const MAX_TOOL_RESULT_CONTENT_ENTRY_CHARS = 64 * 1024;
@@ -1951,7 +1951,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     data: { summary?: unknown; toolUseIds?: unknown },
     agentMeta: AgentMeta | null,
     scope: 'turn' | 'background' = 'turn',
-  ): { persistId: string; content: string; commandImages?: CommandImageSource } | null {
+  ): { persistId: string; content: string } | null {
     const summary = typeof data.summary === 'string' ? data.summary : '';
     const ids = Array.isArray(data.toolUseIds)
       ? data.toolUseIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
@@ -1982,7 +1982,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       backgroundState?.toolUseCreatedAt ?? toolUseCreatedAtBySession.get(sessionId);
     let createdAt = Date.now();
     let usedBufferedContent = false;
-    let commandImages: CommandImageSource | undefined;
 
     let content = summary;
     for (const id of ids) {
@@ -1992,19 +1991,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         createdAt = clampAfterToolUse(sessionId, id, buffered.createdAt, createdAtMap);
         usedBufferedContent = true;
       }
-      if (buffered && !buffered.isError && !commandImages) {
-        const toolInfo =
-          backgroundState?.toolUseInfo?.get(id) ?? toolUseInfoBySession.get(sessionId)?.get(id);
-        const startedAt = createdAtMap?.get(id);
-        if (toolInfo?.commandImages && startedAt !== undefined) {
-          commandImages = commandImageSource(toolInfo.commandImages, buffered.text, startedAt);
-          delete toolInfo.commandImages;
-        }
-      }
       pending.delete(id);
     }
-    const withCommandImages = (result: { persistId: string; content: string }) =>
-      commandImages ? { ...result, commandImages } : result;
     if (usedBufferedContent) {
       createdAt = clampAfterLatestToolUse(sessionId, ids, createdAt, createdAtMap);
     }
@@ -2033,10 +2021,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         ) {
           return null;
         }
-        return withCommandImages({
+        return {
           persistId: existing,
           content: contentWithProcessMedia(contentMap, existing, prev),
-        });
+        };
       }
       const cappedPrev = prevMeta?.capped ?? capToolResultTextForPersist(prev!);
       const capped = persistableToolResultContent(sessionId, content);
@@ -2052,10 +2040,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
       if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', existing);
       if (backgroundState) releaseBackgroundStateForToolUses(sessionId, backgroundState, ids);
-      return withCommandImages({
+      return {
         persistId: existing,
         content: contentWithProcessMedia(contentMap, existing, content),
-      });
+      };
     }
 
     const persistId = createId();
@@ -2073,7 +2061,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     });
     if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', persistId);
     if (backgroundState) releaseBackgroundStateForToolUses(sessionId, backgroundState, ids);
-    return withCommandImages({ persistId, content });
+    return { persistId, content };
   }
 
   async function persistToolProcessMedia(
@@ -2215,7 +2203,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', persistId);
         return { persistId, content: fullText, ...(commandImages ? { commandImages } : {}) };
       }
-      pending.set(toolUseId, { text: fullText, createdAt, isError });
+      pending.set(toolUseId, { text: fullText, createdAt });
       return null;
     }
 
