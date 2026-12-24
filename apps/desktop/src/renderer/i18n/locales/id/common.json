@@ -5173,6 +5173,7 @@
             "sliderAria": "Sesuaikan ambang pemadatan otomatis",
             "restoreAria": "Pulihkan rasio pemadatan otomatis default",
             "timing": "Berlaku untuk semua engine yang tersedia untuk model dan sumber ini pada pemakaian berikutnya, tanpa menghentikan balasan yang sedang berjalan.",
+            "codexCeiling": "Codex membatasi ambang pemadatan otomatis hingga {{max}}% dari total jendela konteks.",
             "nativeValue": "Bawaan mesin"
           },
           "antigravityHydrogenDescription": "Dirancang untuk pengkodean sehari-hari dan eksekusi cepat.",
@@ -9239,6 +9240,10 @@
         "searchPlaceholderChannels": "Cari berdasarkan nama kanal",
         "emptyLocal": "Belum ada grup tercatat. @sebut bot sekali di grup dan grup akan muncul di sini.",
         "emptyChannels": "Belum ada kanal terbuka. Aktifkan kanal tempat bot bekerja di Kanal server dulu.",
+        "topicVideos": {
+          "label": "Terima video yang dikutip di utas",
+          "hint": "Balas video di utas grup ini dan sebut bot dengan @ agar video diutamakan sebagai lampiran (maksimal 30 MB). Mengirim video saja tidak memulai tugas."
+        },
         "members": {
           "label": "Anggota juga boleh bertanya",
           "hint": "Saat aktif, anggota lain yang @menyebut bot juga mendapat jawaban memakai proyek dan model grup ini. Pertanyaan mereka berjalan paling tinggi di Tinjauan otomatis, jadi tindakan tetap butuh persetujuanmu; pertanyaanmu sendiri memakai izin grup ini.",
@@ -9277,7 +9282,7 @@
       },
       "sections": {
         "defaults": "Pengaturan default untuk Tugas baru",
-        "defaultsHint": "Digunakan saat pesan memulai Tugas baru.",
+        "defaultsHint": "Digunakan saat pesan memulai Tugas baru. Jika Anda mengganti model, Tugas yang ada ikut berganti mulai pesan berikutnya.",
         "chats": "Grup dan pesan langsung",
         "chatsHint": "Buka baris untuk menetapkan proyek, model, dan izinnya sendiri. Pengaturan yang belum ditetapkan akan menggunakan pengaturan default di atas.",
         "more": "Pengaturan lainnya",
@@ -9291,6 +9296,35 @@
         "emptyDescription": "Hubungkan satu sekarang. Kamu bisa menambahkan lebih banyak nanti.",
         "addTitle": "Tambahkan bot",
         "officialBadge": "Resmi"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} Tugas yang ada tidak mengikuti model ini",
+        "notFollowing_other": "{{count}} Tugas yang ada tidak mengikuti model ini",
+        "follow": "Ganti juga ke model ini",
+        "followed_one": "{{count}} Tugas akan memakai model ini mulai pesan berikutnya",
+        "followed_other": "{{count}} Tugas akan memakai model ini mulai pesan berikutnya",
+        "followFailed": "Model Tugas yang ada tidak dapat diganti. Coba lagi."
+      },
+      "changeAll": {
+        "title": "Ganti semua model",
+        "hint": "Ganti bot, proyek, dan Tugas yang ada ke satu model",
+        "model": "Model baru",
+        "bots": "Bot",
+        "none": "Tidak ada",
+        "projects": "Proyek",
+        "projectsHint": "Proyek tanpa model sendiri mengikuti default dan ikut berganti",
+        "projectsValue_one": "{{count}} dengan model sendiri",
+        "projectsValue_other": "{{count}} dengan model sendiri",
+        "tasks": "Tugas yang ada",
+        "tasksHint": "Memakai model baru mulai pesan berikutnya",
+        "tasksValue_one": "{{count}} Tugas",
+        "tasksValue_other": "{{count}} Tugas",
+        "unchanged": "Model yang dipilih khusus untuk grup atau pesan pribadi tidak berubah, begitu pula semua izin.",
+        "confirm": "Ganti semua",
+        "done_one": "Semua sudah diganti. {{count}} Tugas yang ada akan memakai model baru mulai pesan berikutnya.",
+        "done_other": "Semua sudah diganti. {{count}} Tugas yang ada akan memakai model baru mulai pesan berikutnya.",
+        "partial": "Tidak dapat diganti: {{names}}. Tugas yang ada belum berganti. Coba lagi.",
+        "unsupported": "{{names}} tidak mendukung model ini dan tetap seperti semula."
       }
     },
     "shortcuts": {
@@ -9706,6 +9740,10 @@
         "globalOccupied": "Sudah dipakai aplikasi lain. Pilih kombinasi lain."
       },
       "items": {
+        "show-main-window": {
+          "label": "Tampilkan jendela utama",
+          "description": "Tampilkan {{appName}} di depan saat menggunakan aplikasi lain"
+        },
         "away-guard": {
           "label": "Buka Layar privasi",
           "description": "Langsung tutupi semua layar saat AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac"
@@ -10238,6 +10276,7 @@
         "rerecord": "Rekam lagi"
       },
       "yielded": {
+        "savedVoice": "Input suara akun ini memakai kombinasi tombol ini. Pintasan yang kamu simpan akan berfungsi lagi saat kombinasi ini tersedia.",
         "shortcut": "Tombol default mengalah pada pintasan “{{name}}” yang sudah kamu tetapkan. Klik untuk menetapkan tombol baru.",
         "voice": "Tombol default mengalah pada pintasan input suara kamu. Klik untuk menetapkan tombol baru."
       },
@@ -14541,6 +14580,7 @@
       "working": "Memperbarui…",
       "actionFailed": "Tindakan tidak selesai. Coba lagi nanti.",
       "deleteFailed": "Penghapusan tidak selesai.",
+      "localCopyDeleted": "Hanya salinan Rekan di komputer ini yang dihapus.",
       "restart": "Mulai ulang Rekan",
       "restartDescription": "Hentikan proses yang sedang berjalan dan siapkan awal baru. Riwayat obrolan, memori, dan berkas tetap disimpan.",
       "restarting": "Memulai ulang…",
@@ -14857,7 +14897,10 @@
         "allBotsHint": "Hanya Rekan",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Buka obrolan langsung",
-        "copyName": "Salin nama"
+        "copyName": "Salin nama",
+        "myBuddyTag": "Rekan saya",
+        "inThreadHint": "Topik ini",
+        "recentHint": "Terbaru"
       },
       "composer": {
         "label": "Pesan obrolan grup",
@@ -15412,10 +15455,9 @@
           "noTeammates": "Kamu belum punya Rekan",
           "createTeammate": "Buat Rekan",
           "back": "Kembali ke pengaturan grup",
-          "about": "Tentang",
+          "about": "Info grup",
           "edit": "Ubah",
-          "add": "Tambah",
-          "aboutEmpty": "Tambahkan topik dan deskripsi grup supaya anggota baru langsung tahu isi obrolannya.",
+          "aboutEmpty": "Kamu bisa mengubah nama, topik, dan deskripsi grup.",
           "showMore": "Bentangkan",
           "showLess": "Ciutkan",
           "you": "Kamu",
@@ -15469,7 +15511,7 @@
           "unarchiveRowHint": "Aktifkan lagi pesan baru dan kerja Rekan",
           "dissolveRowHint": "Tidak bisa dipulihkan, semua orang tidak bisa lagi mengirim pesan",
           "editTitle": "Ubah info grup",
-          "topicHint": "Tampil di baris pertama bagian Tentang",
+          "topicHint": "Tampil di baris pertama bagian Info grup",
           "descriptionHint": "Rekan membaca deskripsi terbaru setiap kali membalas.",
           "companionTitle": "{{name}} di grup ini",
           "yourTeammate": "Rekan-mu",
@@ -18209,6 +18251,7 @@
       "viewAvailableEngines": "Lihat engine yang tersedia untuk model ini…",
       "effortStatus": {
         "unknown": "Koneksi ini tidak menyediakan informasi tingkat penalaran.",
+        "unknownManual": "Anda dapat memilih tingkat penalaran secara manual di pengaturan lanjutan model ini.",
         "fixed": "Tetap",
         "none": "Tidak ada tingkat yang dapat diubah"
       },
@@ -19749,6 +19792,7 @@
       "overloadBusy": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Klik “Coba lagi”, atau ganti ke model lain.",
       "overloadBusyNoRetry": "Layanan model sedang sibuk, kapasitas upstream sementara tidak tersedia. Coba lagi nanti, atau ganti ke model lain.",
       "streamInterrupted": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara; klik “Coba lagi”.",
+      "streamInterruptedSavedReply": "Balasan terputus. Teks yang sudah diterima telah disimpan.",
       "streamInterruptedNoRetry": "Output model terputus di tengah. Biasanya karena gangguan upstream sementara. Coba lagi nanti.",
       "networkShowRaw": "Detail error",
       "networkHideRaw": "Sembunyikan detail",
@@ -21268,6 +21312,7 @@
     },
     "layout": {
       "new": "Baru",
+      "newHint": "Tugas baru adalah tugas biasa dan tidak otomatis ditugaskan ke Rekan",
       "automations": "Otomasi",
       "markAllAsRead": "Tandai semua sudah dibaca",
       "markedAsRead_one": "{{count}} run ditandai sudah dibaca",
@@ -21641,6 +21686,7 @@
       },
       "renameFailed": "Gagal mengganti nama",
       "pinFailed": "Operasi gagal",
+      "projectPinSaveFailed": "Tidak dapat menyimpan status semat proyek. Jika ini terus terjadi, unggah log dari Pengaturan → Tentang.",
       "muteNotificationsFailed": "Gagal memperbarui pengaturan notifikasi",
       "deleteFailed": "Gagal menghapus. Coba lagi.",
       "deleteUnconfirmed": "Penghapusan belum terkonfirmasi. Segarkan daftar tugas nanti untuk memeriksa.",
@@ -27755,6 +27801,8 @@
     "reading": "Membaca pengaturan di “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Versi Cindy di “{{name}}” terlalu lama dan tidak mendukung pemindahan. Perbarui Cindy di komputer itu, lalu coba lagi",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Pengaturan tidak dapat dibaca. Periksa koneksi komputer ini, lalu coba lagi.",
+      "SETUP_READ_FAILED": "Pengaturan dari “{{name}}” tidak dapat dibaca. Coba lagi.",
       "SETUP_SOURCE_UNAVAILABLE": "Pengaturan di “{{name}}” tidak bisa dibaca. Pemindahan memerlukan komputer itu online dan “Izinkan perangkat dengan akun sama mengendalikan komputer ini” menyala",
       "SETUP_SNAPSHOT_INVALID": "Pengaturan dari “{{name}}” tidak bisa dikenali. Ini terjadi jika versi Cindy di kedua komputer berbeda; perbarui keduanya ke versi yang sama, lalu coba lagi",
       "SETUP_PLAN_EXPIRED": "Daftar ini sudah kedaluwarsa. Baca lagi pengaturan di “{{name}}”",

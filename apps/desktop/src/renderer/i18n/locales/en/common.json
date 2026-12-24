@@ -5187,6 +5187,7 @@
             "sliderAria": "Adjust the automatic compaction threshold",
             "restoreAria": "Restore the default automatic compaction ratio",
             "timing": "Applies to all available engines for this model and source on subsequent runs, without interrupting a response.",
+            "codexCeiling": "Codex caps the auto-compaction threshold at {{max}}% of the total context window.",
             "nativeValue": "Engine native"
           },
           "antigravityHydrogenDescription": "Designed for everyday coding and fast execution.",
@@ -9254,6 +9255,10 @@
         "searchPlaceholderChannels": "Search by channel name",
         "emptyLocal": "No groups recorded yet. @mention the bot once in a group and it will show up here.",
         "emptyChannels": "No channels are open yet. Turn on the channels the bot works in under Server channels first.",
+        "topicVideos": {
+          "label": "Receive videos quoted in threads",
+          "hint": "Reply to a video and @mention the bot in a thread in this group to prioritize that video as an attachment (up to 30 MB). A video alone won’t start a session."
+        },
         "members": {
           "label": "Members can ask too",
           "hint": "When on, other members who @mention the bot also get answers, using this group’s project and model. Their questions run at Auto review at most, so actions still need your approval; your own questions use this group’s permissions.",
@@ -9292,7 +9297,7 @@
       },
       "sections": {
         "defaults": "Defaults for new sessions",
-        "defaultsHint": "Used when a message starts a new session.",
+        "defaultsHint": "Used when a message starts a new session. If you change the model, existing sessions switch from their next message.",
         "chats": "Groups and DMs",
         "chatsHint": "Open a row to give it its own project, model, and permissions. Anything not set uses the defaults above.",
         "more": "More settings",
@@ -9306,6 +9311,35 @@
         "emptyDescription": "Connect one now. You can add more later.",
         "addTitle": "Add a bot",
         "officialBadge": "Official"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} existing session doesn’t follow this model",
+        "notFollowing_other": "{{count}} existing sessions don’t follow this model",
+        "follow": "Switch to this model",
+        "followed_one": "{{count}} session will use this model from its next message",
+        "followed_other": "{{count}} sessions will use this model from their next message",
+        "followFailed": "Couldn’t switch the existing sessions. Try again."
+      },
+      "changeAll": {
+        "title": "Change all models",
+        "hint": "Switch bots, projects, and existing sessions to one model",
+        "model": "New model",
+        "bots": "Bots",
+        "none": "None",
+        "projects": "Projects",
+        "projectsHint": "Projects without their own model follow the default and switch too",
+        "projectsValue_one": "{{count}} with its own model",
+        "projectsValue_other": "{{count}} with their own model",
+        "tasks": "Existing sessions",
+        "tasksHint": "Use the new model from the next message",
+        "tasksValue_one": "{{count}} session",
+        "tasksValue_other": "{{count}} sessions",
+        "unchanged": "Models chosen for a specific group or DM stay the same, and so do all permissions.",
+        "confirm": "Change all",
+        "done_one": "All changed. {{count}} existing session will use the new model from its next message.",
+        "done_other": "All changed. {{count}} existing sessions will use the new model from their next message.",
+        "partial": "Couldn’t change: {{names}}. Existing sessions haven’t switched yet. Try again.",
+        "unsupported": "{{names}} can’t use this model and stayed the same."
       }
     },
     "shortcuts": {
@@ -9721,6 +9755,10 @@
         "globalOccupied": "Already in use by another app. Choose a different combination."
       },
       "items": {
+        "show-main-window": {
+          "label": "Show main window",
+          "description": "Bring {{appName}} to the front from any app"
+        },
         "away-guard": {
           "label": "Open privacy screen",
           "description": "Cover every display right away while AI keeps working; a key press or click locks the Mac"
@@ -10253,6 +10291,7 @@
         "rerecord": "Record again"
       },
       "yielded": {
+        "savedVoice": "Voice input uses this key combination for this account. Your saved shortcut will work again once the keys are free.",
         "shortcut": "Default key yielded to your existing “{{name}}” binding. Click to assign a new key.",
         "voice": "Default key yielded to your voice input shortcut. Click to assign a new key."
       },
@@ -14558,6 +14597,7 @@
       "working": "Updating…",
       "actionFailed": "The action did not finish. Try again shortly.",
       "deleteFailed": "The buddy was not deleted.",
+      "localCopyDeleted": "Only the buddy’s copy on this computer was deleted.",
       "restart": "Restart buddy",
       "restartDescription": "Stop the current run and prepare a fresh start. Conversation history, memories, and files are kept.",
       "restarting": "Restarting…",
@@ -14874,7 +14914,10 @@
         "allBotsHint": "Buddies only",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Open direct chat",
-        "copyName": "Copy name"
+        "copyName": "Copy name",
+        "myBuddyTag": "My buddy",
+        "inThreadHint": "This thread",
+        "recentHint": "Recent"
       },
       "composer": {
         "label": "Group chat message",
@@ -15432,10 +15475,9 @@
           "noTeammates": "You don't have a buddy yet",
           "createTeammate": "Create buddy",
           "back": "Back to Group Settings",
-          "about": "About",
+          "about": "Group Info",
           "edit": "Edit",
-          "add": "Add",
-          "aboutEmpty": "Add a topic and description so new members know what this group is for.",
+          "aboutEmpty": "You can edit the group name, topic, and description.",
           "showMore": "Show more",
           "showLess": "Show less",
           "you": "You",
@@ -15489,7 +15531,7 @@
           "unarchiveRowHint": "Resume messages and buddy work",
           "dissolveRowHint": "Can't be undone; no one can send messages",
           "editTitle": "Edit Group Info",
-          "topicHint": "Shown first in the About section",
+          "topicHint": "Shown first in the Group Info section",
           "descriptionHint": "Buddies read the latest description every time they reply.",
           "companionTitle": "{{name}} in this group",
           "yourTeammate": "Your buddy",
@@ -18230,6 +18272,7 @@
       "viewAvailableEngines": "View available engines for this model…",
       "effortStatus": {
         "unknown": "This connection didn’t provide effort levels.",
+        "unknownManual": "You can manually choose an effort level in this model’s Advanced settings.",
         "fixed": "Fixed",
         "none": "No adjustable levels"
       },
@@ -19770,6 +19813,7 @@
       "overloadBusy": "The model provider is temporarily busy and has no available capacity. Click Retry or switch to another model.",
       "overloadBusyNoRetry": "The model provider is temporarily busy and has no available capacity. Try again later or switch to another model.",
       "streamInterrupted": "The reply stream from the model provider was interrupted mid-response. Click Retry to try again.",
+      "streamInterruptedSavedReply": "The reply was interrupted. The text received so far has been saved.",
       "streamInterruptedNoRetry": "The reply stream from the model provider was interrupted mid-response. Try again later.",
       "networkShowRaw": "Error Details",
       "networkHideRaw": "Hide Details",
@@ -21289,6 +21333,7 @@
     },
     "layout": {
       "new": "New",
+      "newHint": "New sessions are regular sessions and are not assigned to a buddy automatically",
       "automations": "Automations",
       "markAllAsRead": "Mark all as read",
       "markedAsRead_one": "Marked {{count}} run as read",
@@ -21662,6 +21707,7 @@
       },
       "renameFailed": "Rename failed",
       "pinFailed": "Operation failed",
+      "projectPinSaveFailed": "Couldn’t save the project’s pin status. If this keeps happening, upload logs from Settings → About.",
       "muteNotificationsFailed": "Failed to update notification settings",
       "deleteFailed": "Delete failed. Try again.",
       "deleteUnconfirmed": "Deletion has not been confirmed yet. Refresh the session list later to check.",
@@ -27800,6 +27846,8 @@
     "reading": "Reading settings on “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Cindy on “{{name}}” is too old to move from. Update Cindy on that computer, then try again",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Couldn't read settings. Check this computer’s connection and try again.",
+      "SETUP_READ_FAILED": "Couldn't read settings from “{{name}}”. Try again.",
       "SETUP_SOURCE_UNAVAILABLE": "Couldn't read settings on “{{name}}”. That computer needs to be online with “Allow same-account devices to control this machine” turned on",
       "SETUP_SNAPSHOT_INVALID": "Settings from “{{name}}” couldn't be read. This happens when the two computers run different Cindy versions; update both to the same version, then try again",
       "SETUP_PLAN_EXPIRED": "This list has expired. Read the settings on “{{name}}” again",

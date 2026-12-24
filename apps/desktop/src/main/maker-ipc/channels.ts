@@ -177,6 +177,8 @@ export const MAKER_INVOKE = {
   IM_CHAT_SETTINGS_LIST: 'maker:im-chat-settings:list',
   IM_CHAT_SETTINGS_SET: 'maker:im-chat-settings:set',
   IM_CHAT_SETTINGS_RESUME_MEMBERS: 'maker:im-chat-settings:resume-members',
+  IM_EXISTING_TASKS_LIST: 'maker:im-existing-tasks:list',
+  IM_EXISTING_TASKS_FOLLOW_DEFAULT: 'maker:im-existing-tasks:follow-default',
   SUBAGENT_MODEL_SETTINGS_GET: 'maker:subagent-model-settings:get',
   SUBAGENT_MODEL_SETTINGS_SET: 'maker:subagent-model-settings:set',
   SUBAGENT_MODEL_SETTINGS_RESET: 'maker:subagent-model-settings:reset',

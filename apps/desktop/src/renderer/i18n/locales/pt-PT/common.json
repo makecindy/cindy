@@ -5262,6 +5262,7 @@
             "defaultBadge": "Predefinido",
             "sliderAria": "Ajustar o limiar de compactação automática",
             "restoreAria": "Restaurar a proporção de compactação automática predefinida",
+            "codexCeiling": "O Codex limita o limiar de compactação automática a {{max}}% da janela de contexto total.",
             "nativeValue": "Nativo do motor"
           },
           "antigravityHydrogenDescription": "Concebido para programação diária e execução rápida.",
@@ -9349,6 +9350,10 @@
         "searchPlaceholderChannels": "Pesquisar pelo nome do canal",
         "emptyLocal": "Ainda não há grupos registados. Mencione o bot uma vez num grupo e ele aparece aqui.",
         "emptyChannels": "Ainda não há canais abertos. Ative primeiro em Canais do servidor os canais onde o bot trabalha.",
+        "topicVideos": {
+          "label": "Receber vídeos citados em conversas",
+          "hint": "Responda a um vídeo numa conversa deste grupo e mencione o bot com @ para dar prioridade ao vídeo em anexo (até 30 MB). Um vídeo por si só não inicia uma tarefa."
+        },
         "members": {
           "label": "Os membros também podem perguntar",
           "hint": "Ativado, os outros membros que mencionarem o bot também recebem resposta, com o projeto e o modelo deste grupo. As perguntas deles correm no máximo com revisão automática, por isso as ações continuam a precisar da sua aprovação; as suas perguntas usam as permissões do grupo.",
@@ -9389,7 +9394,7 @@
       },
       "sections": {
         "defaults": "Padrões de novas tarefas",
-        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa.",
+        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa. Se mudar o modelo, as tarefas existentes também mudam a partir da mensagem seguinte.",
         "chats": "Grupos e mensagens diretas",
         "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
         "more": "Mais configurações",
@@ -9403,6 +9408,40 @@
         "emptyDescription": "Ligue um agora. Pode adicionar mais depois.",
         "addTitle": "Adicionar bot",
         "officialBadge": "Oficial"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} tarefa existente não segue este modelo",
+        "notFollowing_other": "{{count}} tarefas existentes não seguem este modelo",
+        "notFollowing_many": "{{count}} tarefas existentes não seguem este modelo",
+        "follow": "Mudar também para este modelo",
+        "followed_one": "{{count}} tarefa usará este modelo a partir da mensagem seguinte",
+        "followed_other": "{{count}} tarefas usarão este modelo a partir da mensagem seguinte",
+        "followed_many": "{{count}} tarefas usarão este modelo a partir da mensagem seguinte",
+        "followFailed": "Não foi possível mudar o modelo das tarefas existentes. Tente novamente."
+      },
+      "changeAll": {
+        "title": "Mudar todos os modelos",
+        "hint": "Passe bots, projetos e tarefas existentes para um só modelo",
+        "model": "Novo modelo",
+        "bots": "Bots",
+        "none": "Nenhum",
+        "projects": "Projetos",
+        "projectsHint": "Os projetos sem modelo próprio seguem o predefinido e também mudam",
+        "projectsValue_one": "{{count}} com modelo próprio",
+        "projectsValue_other": "{{count}} com modelo próprio",
+        "projectsValue_many": "{{count}} com modelo próprio",
+        "tasks": "Tarefas existentes",
+        "tasksHint": "Usam o novo modelo a partir da mensagem seguinte",
+        "tasksValue_one": "{{count}} tarefa",
+        "tasksValue_other": "{{count}} tarefas",
+        "tasksValue_many": "{{count}} tarefas",
+        "unchanged": "Os modelos escolhidos para um grupo ou conversa privada específica não mudam, nem as permissões.",
+        "confirm": "Mudar tudo",
+        "done_one": "Tudo mudado. {{count}} tarefa existente usará o novo modelo a partir da mensagem seguinte.",
+        "done_other": "Tudo mudado. {{count}} tarefas existentes usarão o novo modelo a partir da mensagem seguinte.",
+        "done_many": "Tudo mudado. {{count}} tarefas existentes usarão o novo modelo a partir da mensagem seguinte.",
+        "partial": "Não foi possível mudar: {{names}}. As tarefas existentes ainda não mudaram. Tente novamente.",
+        "unsupported": "{{names}} não suporta este modelo e fica como estava."
       }
     },
     "shortcuts": {
@@ -9818,6 +9857,10 @@
         "globalOccupied": "Já está a ser utilizada por outra aplicação. Escolha uma combinação diferente."
       },
       "items": {
+        "show-main-window": {
+          "label": "Mostrar janela principal",
+          "description": "Traga o {{appName}} para primeiro plano a partir de qualquer aplicação"
+        },
         "away-guard": {
           "label": "Abrir ecrã de privacidade",
           "description": "Tapa de imediato todos os ecrãs enquanto a IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac"
@@ -10350,6 +10393,7 @@
         "rerecord": "Gravar novamente"
       },
       "yielded": {
+        "savedVoice": "A entrada de voz desta conta usa esta combinação de teclas. O seu atalho voltará a funcionar quando a combinação estiver livre.",
         "shortcut": "O atalho predefinido cedeu lugar à sua definição «{{name}}». Clique para atribuir outra tecla.",
         "voice": "O atalho predefinido cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
       },
@@ -14681,6 +14725,7 @@
       "working": "A atualizar…",
       "actionFailed": "A ação não foi concluída. Tente novamente dentro de momentos.",
       "deleteFailed": "O amigo não foi eliminado.",
+      "localCopyDeleted": "Apenas a cópia do amigo neste computador foi eliminada.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Pare a execução atual e prepare um novo início. O histórico de conversas, as memórias e os ficheiros são mantidos.",
       "restarting": "A reiniciar…",
@@ -15002,7 +15047,10 @@
         "allBotsHint": "Apenas amigos",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Abrir conversa direta",
-        "copyName": "Copiar nome"
+        "copyName": "Copiar nome",
+        "myBuddyTag": "O meu amigo",
+        "inThreadHint": "Este tópico",
+        "recentHint": "Recente"
       },
       "composer": {
         "label": "Mensagem da conversa de grupo",
@@ -15556,10 +15604,9 @@
           "noTeammates": "Ainda não tem nenhum amigo",
           "createTeammate": "Criar amigo",
           "back": "Voltar às definições do grupo",
-          "about": "Sobre",
+          "about": "Informações do grupo",
           "edit": "Editar",
-          "add": "Adicionar",
-          "aboutEmpty": "Adicione um tema e uma descrição para que os novos membros saibam para que serve este grupo.",
+          "aboutEmpty": "Pode editar o nome, o tema e a descrição do grupo.",
           "showMore": "Mostrar mais",
           "showLess": "Mostrar menos",
           "you": "Eu",
@@ -15613,7 +15660,7 @@
           "unarchiveRowHint": "Retomar as mensagens e o trabalho dos amigos",
           "dissolveRowHint": "Não pode ser anulado; ninguém pode enviar mensagens",
           "editTitle": "Editar informações do grupo",
-          "topicHint": "Apresentado primeiro na secção Sobre",
+          "topicHint": "Apresentado primeiro na secção Informações do grupo",
           "descriptionHint": "Os amigos leem a descrição mais recente sempre que respondem.",
           "companionTitle": "{{name}} neste grupo",
           "yourTeammate": "O seu amigo",
@@ -18400,6 +18447,7 @@
       "viewAvailableEngines": "Ver motores disponíveis para este modelo…",
       "effortStatus": {
         "unknown": "Esta ligação não forneceu níveis de esforço.",
+        "unknownManual": "Pode escolher manualmente o nível de esforço nas definições avançadas deste modelo.",
         "fixed": "Fixo",
         "none": "Sem níveis ajustáveis"
       },
@@ -19927,6 +19975,7 @@
       "overloadBusy": "O fornecedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Clica em «Tentar novamente» ou muda de modelo.",
       "overloadBusyNoRetry": "O fornecedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Tenta mais tarde ou muda de modelo.",
       "streamInterrupted": "A resposta do fornecedor de modelos foi interrompida a meio da transmissão. Clica em «Tentar novamente».",
+      "streamInterruptedSavedReply": "A resposta foi interrompida. O texto recebido até agora foi guardado.",
       "streamInterruptedNoRetry": "A resposta do fornecedor de modelos foi interrompida a meio da transmissão. Tenta novamente mais tarde.",
       "networkShowRaw": "Detalhes do erro",
       "networkHideRaw": "Ocultar detalhes",
@@ -21510,6 +21559,7 @@
     },
     "layout": {
       "new": "Novo",
+      "newHint": "As novas tarefas são tarefas normais e não são atribuídas automaticamente a um amigo",
       "automations": "Automatizações",
       "markAllAsRead": "Marcar tudo como lido",
       "markedAsRead_one": "{{count}} execução marcada como lida",
@@ -21888,6 +21938,7 @@
       },
       "renameFailed": "Não foi possível mudar o nome",
       "pinFailed": "Falha na operação",
+      "projectPinSaveFailed": "Não foi possível guardar o estado de fixação do projeto. Se voltar a acontecer, envie os registos em Definições → Acerca de.",
       "muteNotificationsFailed": "Falha ao atualizar as definições de notificações",
       "deleteFailed": "Falha ao eliminar. Tente novamente.",
       "deleteUnconfirmed": "A eliminação ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
@@ -28105,6 +28156,8 @@
     "reading": "A ler as definições de “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "O Cindy em “{{name}}” é demasiado antigo para transferir. Atualize o Cindy nesse computador e tente novamente",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Não foi possível ler as definições. Verifique a ligação deste computador e tente novamente.",
+      "SETUP_READ_FAILED": "Não foi possível ler as definições de «{{name}}». Tente novamente.",
       "SETUP_SOURCE_UNAVAILABLE": "Não foi possível ler as definições de “{{name}}”. Esse computador tem de estar online com “Permitir que dispositivos da mesma conta controlem este computador” ativado",
       "SETUP_SNAPSHOT_INVALID": "Não foi possível ler as definições de “{{name}}”. Isto acontece quando os dois computadores usam versões diferentes do Cindy; atualize ambos para a mesma versão e tente novamente",
       "SETUP_PLAN_EXPIRED": "Esta lista expirou. Volte a ler as definições de “{{name}}”",
