@@ -28780,6 +28780,7 @@
       "retiredStrategies": "Nicht mehr angeboten",
       "effort": "Denkintensität",
       "effortHint": "Standard für Quellen ohne eigene Einstellung; unterstützt ein Modell diese Stufe nicht, wird die nächstgelegene verwendet.",
+      "autoEffortFollow": "Modell folgen",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
       "invalidKey": "Ungültiger API-Schlüssel",

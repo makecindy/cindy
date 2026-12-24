@@ -28606,6 +28606,7 @@
       "retiredStrategies": "今已不設",
       "effort": "思之深淺",
       "effortHint": "未別設之源皆從此檔；所擇模型不支此檔時，自動就近配檔而行。",
+      "autoEffortFollow": "從模",
       "weight": "權",
       "weightAria": "「{{name}}」之權",
       "invalidKey": "密鑰已失效",

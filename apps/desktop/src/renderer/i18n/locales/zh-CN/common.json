@@ -28608,6 +28608,7 @@
       "retiredStrategies": "不再提供",
       "effort": "推理强度",
       "effortHint": "未单独设置来源的默认档位；选中的模型不支持目标档位时，自动匹配最接近的档位。",
+      "autoEffortFollow": "跟随模型",
       "weight": "权重",
       "weightAria": "「{{name}}」的权重",
       "invalidKey": "密钥失效",

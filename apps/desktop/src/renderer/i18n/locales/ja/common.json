@@ -28606,6 +28606,7 @@
       "retiredStrategies": "提供終了",
       "effort": "推論強度",
       "effortHint": "個別設定のないソースの既定値です。モデルが非対応の場合は最も近い対応レベルを使用します。",
+      "autoEffortFollow": "モデルに従う",
       "weight": "重み",
       "weightAria": "「{{name}}」の重み",
       "invalidKey": "API キーが無効です",
