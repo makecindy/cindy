@@ -108,7 +108,10 @@ const SCHEDULER_DDL = [
       last_fired_at INTEGER,
       last_finished_at INTEGER,
       next_fire_at INTEGER,
-      expire_at INTEGER
+      expire_at INTEGER,
+      lifecycle TEXT NOT NULL DEFAULT 'oneshot',
+      resident_config TEXT,
+      resident_lease TEXT
     )
   `,
   'CREATE INDEX idx_schedules_active_next ON schedules(status, next_fire_at)',

@@ -1810,7 +1810,7 @@ export class Scheduler extends EventEmitter {
       }
     }
     this.updateInflightAttempt(runId, 'persisting', schedule);
-    if (!this.inflightAttempts.has(runId)) {
+    if (!this.inflightAttempts.has(runId) || this.claimTeardownAbortedRunIds.has(runId)) {
       this.logger?.info?.('scheduler: attempt released before run persisted; dropping fire', {
         schedulerInstanceId: this.schedulerInstanceId,
         processId: this.processId,
@@ -4269,7 +4269,7 @@ export class Scheduler extends EventEmitter {
     for (const attempt of prewarming) {
       this.finishInflightAttempt(attempt.runId);
     }
-    if (runIds.length === 0 && prewarmingRunIds.size === 0) return;
+    if (runIds.length === 0 && prewarmingRunIds.size === 0 && claimRunIds.length === 0) return;
     const pendingCount = (): number => {
       let n = 0;
       const current = this.inflightByschedule.get(scheduleId);
