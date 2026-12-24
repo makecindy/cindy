@@ -846,3 +846,27 @@ it.each(['no-db', 'no-session', 'session-missing', 'remote-session'] as const)(
     expect(state.info).toHaveBeenCalledWith('request size control skipped', expect.objectContaining({ reason, imageCount: 1 }));
   },
 );
+
+it('reports the desktop scan failure in the proxy 413 diagnostics', async () => {
+  const controller = createRequestSizeController(() => state.resolved, { prepare: async () => null });
+  const warn = vi.fn();
+  const proxy = await createAnthropicCompatProxy({
+    upstream: 'http://127.0.0.1', transformRequest: [], maxRequestBodyBytes: 4096, logger: { warn },
+    requestSizeController: { ...controller, control: (body, format, policy) =>
+      controller.control(body, format, { ...policy, triggerBytes: 3500, targetBytes: 1600 }) },
+  });
+  try {
+    const body = '{"model":"fixture","input":[{"type":"input_image","image_url":"data:image/png;base64,' + 'A'.repeat(5000) + '"';
+    const response = await fetch(proxy.url + '/v1/responses', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body,
+    });
+    expect(response.status).toBe(413);
+    const failure = expect.objectContaining({
+      reqId: 1, stage: 'media_scan', firstFailureStage: 'media_scan', rawJsonParseable: false, processedBytes: null,
+    });
+    expect(state.info).toHaveBeenCalledWith('request size control skipped', failure);
+    expect(warn).toHaveBeenCalledWith('✖ request body exceeds proxy limit → 413', failure);
+  } finally {
+    await proxy.dispose();
+  }
+});

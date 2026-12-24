@@ -2467,7 +2467,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       parsed: unknown,
       format: WireFormat,
       signal: AbortSignal,
-      options?: { parsedBody?: unknown; spoolSource?: { filePath: string; bytes: number } },
+      options?: { propagateControlErrors?: boolean; parsedBody?: unknown; spoolSource?: { filePath: string; bytes: number } },
     ) => {
       if (!requestSizeController) return null;
       const route = requestSizeController.route?.(requestCtx, parsed) ?? {};
@@ -2480,7 +2480,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       }
       const learned = sizeControlEnabled ? getLearnedRequestSizeRoute(sizeIdentity.key) : undefined;
       return withParsedBodyHint(body, options?.parsedBody, () => requestSizeController.control(body, format, {
-        route, signal, context: requestCtx, allowRemoval: sizeControlEnabled,
+        route, signal, allowRemoval: sizeControlEnabled,
+        context: options?.propagateControlErrors ? { ...requestCtx, propagateControlErrors: true } : requestCtx,
         ...learned, ...(learned ? { reason: 'learned' } : {}),
       }));
     };
@@ -2543,13 +2544,15 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         Object.assign(baseDiagnostics, { stage: currentStage });
         const decoded = await decodeZstdJsonRequest({
           headers, filePath: body.filePath, bytes: body.bytes, maxBodyBytes, signal: body.signal,
+          onInvalidJson: async (raw, parseable) => {
+            currentStage = 'json_parse';
+            baseDiagnostics.decodedBytes = raw.length;
+            baseDiagnostics.decodedSha256 = await sha256HexChunked(raw);
+            baseDiagnostics.rawJsonParseable = parseable;
+          },
         });
         if (typeof decoded === 'string') {
-          return skip(decoded, undefined, {
-            stage: 'decode',
-            firstFailureStage: 'decode',
-            rawJsonParseable: false,
-          });
+          return skip(decoded, undefined, { stage: currentStage, firstFailureStage: currentStage });
         }
         Object.assign(baseDiagnostics, {
           decodedBytes: decoded.body.length,
@@ -2565,6 +2568,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         let controlled;
         try {
           controlled = await controlRequestBody(decoded.body, decoded.parsed, format, body.signal, {
+            propagateControlErrors: true,
             parsedBody: decoded.parsed,
           });
         } catch (error) {
@@ -2730,6 +2734,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           let controlled;
           try {
             controlled = await controlRequestBody(raw, parsedHint, format, body.signal, {
+              propagateControlErrors: true,
               spoolSource: { filePath: body.filePath, bytes: body.bytes },
             });
           } catch (error) {

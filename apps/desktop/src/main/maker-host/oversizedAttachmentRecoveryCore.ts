@@ -291,6 +291,7 @@ function createRequestSizeController(
       } catch (error) {
         if (error instanceof Error && error.message === 'REQUEST_TEXT_TOO_LARGE') throw error;
         await skipped('error', error);
+        if (policy.context?.propagateControlErrors) throw error;
         return null;
       }
     },

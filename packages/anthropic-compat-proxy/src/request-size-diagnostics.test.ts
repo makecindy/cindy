@@ -496,3 +496,17 @@ it('reports controlRequestSize stages and digests through an optional observer w
     processedSha256: null,
   });
 });
+
+it('retains decoded diagnostics for malformed JSON inside a complete zstd frame', async () => {
+  const harness = await createHarness();
+  const raw = payload().subarray(0, -1);
+  const sent = zstdCompressSync(raw);
+  expect(sent.length).toBeGreaterThan(harness.limit);
+  expect((await post(harness.proxy.url, sent, { 'content-encoding': 'zstd' }, false)).status).toBe(413);
+  for (const message of ['request size control skipped', '✖ request body exceeds proxy limit → 413']) {
+    expect(harness.logs.find(log => log.message === message)?.ctx).toMatchObject({
+      reqId: 1, decodedBytes: raw.length, decodedSha256: sha256(raw), rawJsonParseable: false,
+      stage: 'json_parse', firstFailureStage: 'json_parse', processedBytes: null,
+    });
+  }
+});
