@@ -196,6 +196,11 @@ export function TaskInbox({
     for (const session of sortedSessions) {
       if (session.status === 'deleted') continue;
       const rowKey = sessionRowKey(session);
+      if (session.status === 'archived') {
+        workingByRow.set(rowKey, false);
+        result.get('archived')!.push(session);
+        continue;
+      }
       const section = taskInboxSection(
         session,
         {
@@ -221,7 +226,13 @@ export function TaskInbox({
       if (section) result.get(section)!.push(session);
     }
     result.get('snoozed')!.sort((a, b) => taskSnoozeUntil(a) - taskSnoozeUntil(b));
-    result.get('archived')!.sort((a, b) => sessionArchivedActivityMs(b) - sessionArchivedActivityMs(a));
+    const archived = result.get('archived')!;
+    if (archived.length > 1) {
+      result.set('archived', archived
+        .map((session) => ({ session, activityAt: sessionArchivedActivityMs(session) }))
+        .sort((a, b) => b.activityAt - a.activityAt)
+        .map(({ session }) => session));
+    }
     return { groups: result, workingByRow };
   }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
   const pendingCount = groups.get('inbox')!.length;

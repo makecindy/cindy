@@ -573,6 +573,36 @@ it('lights for a due remote result and clears as soon as the host acknowledges i
   }
 });
 
+it('keeps archived rows in stable order without reading live inbox signals', () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 14, 0, minute)).toISOString();
+  const sessions = [
+    { id: 'archived-older-activity', status: 'archived', lastActivityAt: at(1), archivedAt: at(5) },
+    { id: 'running', status: 'active', lastActivityAt: at(4) },
+    { id: 'handled-im', status: 'active', lastActivityAt: at(3), inboxHandledAt: at(6), imInboxBound: true },
+    { id: 'archived-newer-activity', status: 'archived', lastActivityAt: at(2), archivedAt: at(5) },
+  ].map((session) => ({ ...session, title: session.id })) as Session[];
+  const [older, running, handled, newer] = sessions;
+  const isTeammateTask = vi.fn((_session: Session) => false);
+  const view = render(<TaskInbox sessions={sessions}
+    priorityContext={{ runningSessionIds: new Set([running.id]), attentionSessionIds: new Set(),
+      waitingSessionIds: new Set([older.id]) }}
+    isTeammateTask={isTeammateTask} now={Date.parse(at(10))}
+    runningSessionIds={new Set([running.id])} attachedSessionIds={new Set()} notifications={new Set()}
+    onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+  const archived = view.container.querySelector('[data-task-inbox-section="archived"]')!;
+  expect(Array.from(archived.querySelectorAll('[data-testid="row"]'), (row) => row.textContent))
+    .toEqual([newer.id, older.id, handled.id]);
+  const assessed = isTeammateTask.mock.calls.map(([session]) => session.id);
+  expect(assessed).toContain(running.id);
+  expect(assessed).toContain(handled.id);
+  expect(assessed).not.toContain(older.id);
+  expect(assessed).not.toContain(newer.id);
+  expect(getInboxWorkingRow(sessionRowKey(running))).toBe(true);
+  for (const session of [older, newer, handled]) {
+    expect(getInboxWorkingRow(sessionRowKey(session))).toBe(false);
+  }
+});
+
 it('renders EnvironmentHealthStrip only when alerts exist, supports expand, action, and dismiss', () => {
   const onAction = vi.fn();
   const onDismiss = vi.fn();
