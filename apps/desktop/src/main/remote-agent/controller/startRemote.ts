@@ -763,8 +763,8 @@ async function prepareAndStartRemoteAgentSession(
         workspace,
         authorize: (action) => executor.check(action),
         confirm: (...args) => executor.confirm(...args),
-        push: async (frames) => {
-          await active?.push(frames);
+        push: async (frames, timing) => {
+          await active?.push(frames, timing);
         },
         log: deps.log,
         onProcessesEnded: () => touch(),

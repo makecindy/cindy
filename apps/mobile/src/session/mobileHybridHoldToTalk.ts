@@ -33,6 +33,13 @@ import {
   updateMobileVoiceInputHistoryEntryForHost,
 } from '@/session/mobileVoiceHistoryStore';
 import {
+  applyMobileVoiceInteractionSoundToCredential,
+  beginMobileVoiceInteractionSoundRead,
+  getMobileVoiceInteractionSoundScopeEpoch,
+  hydrateMobileVoiceInteractionSounds,
+  readCachedMobileVoiceInteractionSound,
+} from '@/session/mobileVoiceInteractionSoundStore';
+import {
   currentMobileVoiceUiLanguage,
   resolveMobileVoiceRefinementSourceLanguage,
 } from '@/session/mobileVoiceLanguage';
@@ -101,7 +108,6 @@ export type CreateMobileHybridHoldToTalkDriverOptions = {
     uiLanguage: string;
     sourceLanguage: string;
   }) => void;
-  limitSeconds?: number;
 };
 
 export function createMobileHybridHoldToTalkDriver(
@@ -111,7 +117,7 @@ export function createMobileHybridHoldToTalkDriver(
   let activeSession: MobileVoiceControllerSession | null = null;
   let backgroundStoppingSession: MobileVoiceControllerSession | null = null;
   let startPromise: Promise<HoldToTalkOutcome | null> | null = null;
-  let limitPausePromise: Promise<HoldDraft> | null = null;
+  let stoppingSession: MobileVoiceControllerSession | null = null;
   let permissionAbort: AbortController | null = null;
   let latestSettled = '';
   let latestPending = '';
@@ -139,7 +145,7 @@ export function createMobileHybridHoldToTalkDriver(
   const resetRunState = (): void => {
     activeSession = null;
     startPromise = null;
-    limitPausePromise = null;
+    stoppingSession = null;
     overlaySink = null;
     finishPendingKind = null;
     overdueRefinement = undefined;
@@ -156,14 +162,15 @@ export function createMobileHybridHoldToTalkDriver(
   };
 
   return {
-    limitSeconds: options.limitSeconds ?? 180,
     start(overlay, readInteractionSound): Promise<HoldToTalkOutcome | null> {
       const seq = ++runSeq;
+      const soundScopeEpoch = getMobileVoiceInteractionSoundScopeEpoch();
       permissionAbort?.abort();
       permissionAbort = new AbortController();
       const abortSignal = permissionAbort.signal;
-      if (activeSession) {
-        const previous = activeSession;
+      const previous = activeSession ?? stoppingSession;
+      if (previous) {
+        stoppingSession = null;
         activeSession = null;
         void previous.cancel().catch(() => undefined);
       }
@@ -173,7 +180,6 @@ export function createMobileHybridHoldToTalkDriver(
         void previousBackground.cancel().catch(() => undefined);
       }
       overlaySink = overlay;
-      limitPausePromise = null;
       finishPendingKind = null;
       overdueRefinement = undefined;
       latestSettled = '';
@@ -234,6 +240,7 @@ export function createMobileHybridHoldToTalkDriver(
         }
         void hydrateMobileVoiceDictionary(deviceId).catch(() => undefined);
         void hydrateMobileSpokenLocale();
+        void hydrateMobileVoiceInteractionSounds().catch(() => undefined);
 
         const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(deviceId) ?? Promise.resolve(null));
         if (runSeq !== seq || abortSignal.aborted) {
@@ -249,18 +256,24 @@ export function createMobileHybridHoldToTalkDriver(
           localVoiceInputHistory = history;
         }, () => undefined);
 
-        const credential = prewarmedVoice?.credential ?? createMobileCindyVoiceCredential(deviceId);
+        const credential = applyMobileVoiceInteractionSoundToCredential(
+          prewarmedVoice?.credential ?? createMobileCindyVoiceCredential(deviceId),
+          deviceId,
+        );
         const defaultEndCue = credential.settings?.playInteractionSound === true;
-        let endCueEnabled = !readInteractionSound && defaultEndCue;
         if (readInteractionSound) {
+          const acceptSound = beginMobileVoiceInteractionSoundRead(deviceId);
           void readInteractionSound(deviceId).then(
-            (enabled) => { endCueEnabled = enabled ?? defaultEndCue; },
+            (enabled) => {
+              if (soundScopeEpoch === getMobileVoiceInteractionSoundScopeEpoch() && typeof enabled === 'boolean') {
+                acceptSound(enabled);
+              }
+            },
             (error) => {
               const errorCode = classifySyncErrorCode(error);
               mobileDebugLog(errorCode === 'SYNC_ABORTED' ? 'debug' : 'warn', 'voice', 'end cue settings read failed', {
                 stage: 'get-settings', errorCode,
               });
-              endCueEnabled = defaultEndCue;
             },
           );
         }
@@ -297,7 +310,7 @@ export function createMobileHybridHoldToTalkDriver(
             sampleRate: credential.asr.pcmSampleRate ?? 16_000,
           }),
           cloudFlushBudgetMs: HOLD_SEND_CLOUD_FLUSH_BUDGET_MS,
-          connectionProvider: (providerId) => voiceContext.createAsrConnection(providerId),
+          connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
           refinerTargetProvider: (providerId, targetOptions) =>
             voiceContext.createRefinerTarget(providerId, targetOptions),
           refineRequestBudget: () => voiceContext.refineRequestBudget(),
@@ -344,7 +357,10 @@ export function createMobileHybridHoldToTalkDriver(
             if (runSeq === seq) overdueRefinement = refinedText;
           },
           onReadyForEndCue: () => {
-            if (endCueEnabled) playMobileVoiceInputEndCue();
+            const cachedSound = soundScopeEpoch === getMobileVoiceInteractionSoundScopeEpoch()
+              ? readCachedMobileVoiceInteractionSound(deviceId)
+              : undefined;
+            if (cachedSound ?? defaultEndCue) playMobileVoiceInputEndCue();
           },
           recordHistory: (text) => recordMobileVoiceInputHistoryForHost(deviceId, text),
           updateHistoryEntry: (entryId, text) =>
@@ -387,62 +403,23 @@ export function createMobileHybridHoldToTalkDriver(
       return promise;
     },
 
-    async pauseForLimit(): Promise<void> {
-      const seq = runSeq;
-      if (limitPausePromise) {
-        await limitPausePromise.catch(() => undefined);
-        return;
-      }
-      if (!activeSession && startPromise) {
-        await startPromise.catch(() => null);
-      }
-      if (runSeq !== seq) return;
-      const session = activeSession;
-      activeSession = null;
-      limitPausePromise = (async (): Promise<HoldDraft> => {
-        if (!session) return readDraft();
-        let finalDraft: string | undefined;
-        try {
-          finalDraft = await session.stop({ cloudFlushBudgetMs: HOLD_EDIT_CLOUD_FLUSH_BUDGET_MS });
-        } catch {
-          finalDraft = undefined;
-        }
-        if (runSeq !== seq) return { text: '', finalized: false };
-        const draft = readDraft(finalDraft, session);
-        latestSettled = draft.text;
-        latestPending = '';
-        latestLevel = 0;
-        latestPhase = 'listening';
-        pushOverlay();
-        return { ...draft, failed: finalDraft === undefined };
-      })();
-      await limitPausePromise;
-    },
-
     async finish(kind: HoldToTalkExternalActionKind): Promise<HoldToTalkOutcome> {
       const seq = runSeq;
-      if (kind === 'limitReached') {
-        await this.pauseForLimit?.();
-        return { kind: 'cancelled' };
-      }
       finishPendingKind = kind;
 
-      const interruptedBeforeCapture = kind === 'interrupted' && !activeSession && !limitPausePromise && startPromise !== null;
-      if (kind === 'cancel' || interruptedBeforeCapture) {
+      const interruptedBeforeCapture = kind === 'interrupted' && !activeSession && startPromise !== null;
+      if (kind === 'cancel' || interruptedBeforeCapture || (kind === 'interrupted' && stoppingSession)) {
+        const restored = kind === 'interrupted' && stoppingSession ? readDraft(undefined, stoppingSession) : null;
         runSeq += 1;
         permissionAbort?.abort();
         permissionAbort = null;
-        const session = activeSession;
+        const session = activeSession ?? stoppingSession;
         resetRunState();
         discardPendingPrewarm();
-        if (session) await session.cancel().catch(() => undefined);
+        const cancelling = session?.cancel().catch(() => undefined);
+        if (restored) return resolveHoldDraft('interrupted', restored);
+        await cancelling;
         return { kind: 'cancelled' };
-      }
-
-      if (limitPausePromise) {
-        const draft = await limitPausePromise.catch(() => readDraft());
-        if (runSeq !== seq) return { kind: 'cancelled' };
-        return concludeRun(kind, draft);
       }
 
       if (!activeSession && startPromise) {
@@ -484,6 +461,7 @@ export function createMobileHybridHoldToTalkDriver(
         }
       }
 
+      stoppingSession = session;
       latestPhase = 'finishing';
       pushOverlay();
 
@@ -496,6 +474,7 @@ export function createMobileHybridHoldToTalkDriver(
           }
           : kind === 'interrupted'
             ? {
+              interrupted: true,
               cloudFlushBudgetMs: HOLD_INTERRUPT_CLOUD_FLUSH_BUDGET_MS,
               refinementDeadlineMs: 0,
               stableWaitMs: HOLD_INTERRUPT_STABLE_WAIT_MS,
@@ -512,6 +491,7 @@ export function createMobileHybridHoldToTalkDriver(
         resetRunState();
         return resolveHoldDraft(kind, { ...draft, failed: true });
       } finally {
+        if (stoppingSession === session) stoppingSession = null;
         if (runSeq === seq && finishPendingKind === kind) finishPendingKind = null;
       }
     },
@@ -520,7 +500,7 @@ export function createMobileHybridHoldToTalkDriver(
       runSeq += 1;
       permissionAbort?.abort();
       permissionAbort = null;
-      const session = activeSession;
+      const session = activeSession ?? stoppingSession;
       const backgroundSession = backgroundStoppingSession;
       backgroundStoppingSession = null;
       resetRunState();
