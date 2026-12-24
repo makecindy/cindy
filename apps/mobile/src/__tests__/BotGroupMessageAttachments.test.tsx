@@ -780,6 +780,21 @@ it('renders nested reply levels inside one selectable text run', async () => {
   expect(host.querySelectorAll('[data-testid="message.markdownTextRun"]')).toHaveLength(1);
 });
 
+it('gives standalone list markers a minimum width instead of a fixed one', async () => {
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  await act(async () => root!.render(createElement(MarkdownBody, {
+    layout: buildMessageContentLayout({ screenWidth: 360 }), selectable: false,
+    text: '100. ![shot](https://example.com/shot.png)\n\n- [x] ![done](https://example.com/done.png)',
+  })));
+  const markerStyle = (text: string) => [...host!.querySelectorAll<HTMLElement>('div')]
+    .find(element => element.childElementCount === 0 && element.textContent === text)!.style;
+  expect(markerStyle('100.').minWidth).toBe('20px');
+  expect(markerStyle('100.').width).toBe('');
+  expect(markerStyle('100.').flexShrink).toBe('0');
+  expect(markerStyle('✓').width).toBe('16px');
+  expect(markerStyle('✓').minWidth).toBe('');
+});
+
 it('keeps an Android paragraph, multiline quote and list in one selectable text root', async () => {
   const originalOS = Platform.OS;
   Platform.OS = 'android';

@@ -11,7 +11,7 @@ import {
   recordPeerMediaPlayback,
   releasePeerMedia,
 } from "./peerFileRegistry";
-import { videoPreviewForRoute } from './peerVideoQuality';
+import { videoPreviewForRoute, videoPreviewForStalledStart } from './peerVideoQuality';
 import { exportAbsoluteMediaFile } from './absoluteMediaExport';
 import { isTransientRemoteError, withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
@@ -23,6 +23,7 @@ import {
   isComposerPluginInvalidParamsError,
   isLegacyComposerPluginDevice,
   markLegacyComposerPluginDevice,
+  hydrateComposerPluginIcons,
   prepareComposerPluginListRequest,
   readCachedComposerPluginCommands,
   rememberComposerPluginCommands,
@@ -1013,13 +1014,18 @@ export function createMobileMakerTransport({
   ): Promise<ComposerPlugin[]> => {
     if (!isCurrent()) throw new Error('Plugin catalog read superseded');
     const legacyArgs = workingDir ? [workingDir] : [];
-    const request = isLegacyComposerPluginDevice(deviceId, fileOwner)
-      ? null
-      : prepareComposerPluginListRequest(deviceId, fileOwner, opts);
+    const pendingIcons = hydrateComposerPluginIcons(fileOwner);
     const scope = captureComposerPluginCatalogScope(deviceId);
     const assertReadCurrent = () => {
       if (!isCurrent() || !scope.isConnectionCurrent()) throw new Error('Plugin catalog read superseded');
     };
+    if (pendingIcons) {
+      await pendingIcons;
+      assertReadCurrent();
+    }
+    const request = isLegacyComposerPluginDevice(deviceId, fileOwner)
+      ? null
+      : prepareComposerPluginListRequest(deviceId, fileOwner, opts);
     let knownIconSnapshot = request?.knownIconSnapshot;
     let result: unknown;
     try {
@@ -1081,7 +1087,7 @@ export function createMobileMakerTransport({
         : undefined;
     const cachePlayback = !!opts?.playback && !opts.skipCache && !isScopedPeer(deviceId) && !isSharedTaskPeer(deviceId);
     const videoCache = cachePlayback ? getFileCache().catch(() => null) : undefined;
-    const cachedVideo = videoCache?.then(async cache => {
+    const cachedVideo = opts?.adaptivePlayback === 'stalled' ? undefined : videoCache?.then(async cache => {
       if (!cache) return;
       const complete = await cache.lookupVideo(deviceId, cacheUrl);
       if (complete) return complete;
@@ -1104,7 +1110,10 @@ export function createMobileMakerTransport({
         : undefined;
       const inlineOriginal = mediaStart === 'image' && !isSharedTaskPeer(deviceId) && peerStreamPath(deviceId) === 'relay';
       const playbackPreview = mediaStart === 'video' && opts?.adaptivePlayback && !videoCompat && !isSharedTaskPeer(deviceId)
-        ? videoPreviewForRoute(deviceId, peerStreamPath(deviceId), peerStreamRtt(deviceId)) : undefined;
+        ? opts.adaptivePlayback === 'stalled'
+          ? videoPreviewForStalledStart(deviceId, peerStreamPath(deviceId))
+          : videoPreviewForRoute(deviceId, peerStreamPath(deviceId), peerStreamRtt(deviceId))
+        : undefined;
       return call<DeviceFileResult>(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [
         {
           url,

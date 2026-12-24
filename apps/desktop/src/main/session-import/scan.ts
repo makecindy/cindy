@@ -68,6 +68,7 @@ interface ScanSnapshot {
   result: ImportScanResult;
   sessions: Map<string, SourceSession>;
   imported: Set<string>;
+  probeTimedOut: boolean;
 }
 
 let cached: ScanSnapshot | null = null;
@@ -321,14 +322,14 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
     readExistingKeys(scopeKey),
   ]);
   const { result, sessions, imported } = mergeScannedSessions({ settled, existing, env });
-  await scanCandidateDirectories(result.candidates, env, force);
+  const probeTimedOut = await scanCandidateDirectories(result.candidates, env, force);
   log.info('session import scan complete', {
     ms: Date.now() - startedAt,
     candidates: result.candidates.length,
     hidden: result.hiddenCounts,
     errors: result.sourceErrors.map((e) => e.id),
   });
-  return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported };
+  return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported, probeTimedOut };
 }
 
 async function snapshot(force: boolean): Promise<ScanSnapshot> {
@@ -338,7 +339,7 @@ async function snapshot(force: boolean): Promise<ScanSnapshot> {
   if (inFlight?.scope === s) {
     const active = inFlight;
     const snapshotResult = await active.promise;
-    if (force && !active.force && scope() === s && snapshotResult.result.candidates.some(c => c.missingDir === null)) {
+    if (force && !active.force && scope() === s && (snapshotResult.probeTimedOut || snapshotResult.result.candidates.some(c => c.missingDir === null))) {
       return snapshot(true);
     }
     if (s !== scope()) throw Error('account changed during import scan');

@@ -57,16 +57,21 @@ describe('remoteMediaResolveQueue', () => {
     ));
     const queue = createRemoteMediaResolveQueue({ resolve });
     const media = { kind: 'video' as const, url };
-    const adaptive = { ...media, adaptivePlayback: true };
+    const adaptive = { ...media, adaptivePlayback: true as const };
+    const stalled = { ...media, adaptivePlayback: 'stalled' as const };
     const [preview, original] = await Promise.all([queue.request(adaptive), queue.request(media)]);
     expect(preview.playbackPreview).toBe('mobile');
     expect(original.playbackPreview).toBeUndefined();
     expect(queue.peekFresh(url)).toEqual(original);
     await queue.request(adaptive);
     expect(resolve).toHaveBeenCalledTimes(2);
+    await queue.request(stalled);
+    await queue.request(stalled);
+    expect(resolve).toHaveBeenCalledTimes(3);
     queue.evict(url);
     await queue.request(adaptive);
-    expect(resolve).toHaveBeenCalledTimes(3);
+    await queue.request(stalled);
+    expect(resolve).toHaveBeenCalledTimes(5);
   });
 
   it('uses the reserved slot for an existing video preview on tap without duplicate work', async () => {
