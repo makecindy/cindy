@@ -116,6 +116,54 @@ describe('WechatTaskStore', () => {
     );
     expect(JSON.stringify(tx.mock.calls[0]?.[1])).not.toContain('new-peer-context');
   });
+
+  it('excludes later task outbox rows while an earlier chunk is backed off or sending', async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const sql = new Database(':memory:');
+    try {
+      sql.pragma('foreign_keys = ON');
+      sql.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY NOT NULL);
+        INSERT INTO sessions(id) VALUES('session-1');`);
+      sql.exec(
+        readFileSync(
+          path.resolve(process.cwd(), 'drizzle/0082_daffy_calypso.sql'),
+          'utf8',
+        ).replaceAll('--> statement-breakpoint', ''),
+      );
+      const key = randomBytes(32);
+      const context = encryptWechatContextToken('ctx', key, 'epoch-1', 'task-1');
+      sql.prepare(`INSERT INTO wechat_sync_state(binding_epoch, is_active, sync_cursor, updated_at)
+        VALUES('epoch-1', 1, '', 100)`).run();
+      sql.prepare(`INSERT INTO wechat_inbox(id, binding_epoch, platform_message_id, platform_seq, peer_id,
+        received_at, platform_created_at, expires_at, status, session_id, conversation_epoch, payload_json,
+        context_nonce, context_ciphertext, context_tag)
+        VALUES('task-1', 'epoch-1', 'm1', 1, 'peer-1', 100, 100, 1800100, 'delivery_pending', 'session-1', 0, '{}', ?, ?, ?)`).run(
+        context.nonce, context.ciphertext, context.tag,
+      );
+      sql.prepare(`INSERT INTO wechat_outbox(id, binding_epoch, task_id, client_id, kind, chunk_index, text, media_json, status, attempts, next_retry_at, created_at)
+        VALUES('out-0', 'epoch-1', 'task-1', 'c0', 'final', 0, 'hello', '[]', 'pending', 1, 5000, 100),
+              ('out-1', 'epoch-1', 'task-1', 'c1', 'final', 1, '', '[{"absPath":"/a.txt","clientId":"m1"}]', 'pending', 0, 100, 100)`).run();
+      const db = {
+        tx: vi.fn(),
+        query: vi.fn(async (q: string, params: unknown[] = []) => sql.prepare(q).all(...params)),
+        queryOne: vi.fn(async (q: string, params: unknown[] = []) => sql.prepare(q).get(...params)),
+        exec: vi.fn(async (q: string, params: unknown[] = []) => sql.prepare(q).run(...params)),
+        drizzle: {} as DbClient['drizzle'],
+        vecAvailable: false,
+        dispose: vi.fn(),
+      } as unknown as DbClient;
+      const store = new WechatTaskStore(db, key);
+      expect(await store.listDueOutbox('epoch-1', 2_000)).toEqual([]);
+      sql.prepare("UPDATE wechat_outbox SET status = 'sending', next_retry_at = 100 WHERE id = 'out-0'").run();
+      expect(await store.listDueOutbox('epoch-1', 2_000)).toEqual([]);
+      sql.prepare("UPDATE wechat_outbox SET status = 'delivered', delivered_at = 2000 WHERE id = 'out-0'").run();
+      expect((await store.listDueOutbox('epoch-1', 2_000)).map((row) => row.id)).toEqual(['out-1']);
+    } finally {
+      sql.close();
+    }
+  });
 });
 
 function fakeDb(tx: ReturnType<typeof vi.fn>, query: ReturnType<typeof vi.fn> = vi.fn()): DbClient {

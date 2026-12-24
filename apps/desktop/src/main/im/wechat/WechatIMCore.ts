@@ -218,6 +218,9 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     drain: Promise<void>;
     scope?: DomesticImScope;
     generation: number;
+    sentNotices: Map<string, { id: string; delivered: boolean }>;
+    unsavedResults: Map<string, { save: () => Promise<unknown>; retryAt: number }>;
+    outboxReady: boolean;
     releaseLeaseListener?: () => void;
   } | null = null;
   #authorizationAbort: AbortController | null = null;
@@ -903,34 +906,28 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       ? [output.text.trimEnd(), imText('imBot.text.shared.images.notSent', { count: unsentImages })].filter(Boolean).join('\n\n')
       : output.text;
     const chunks = chunkWechatText(normalizeFinalOutputText(text));
-    if (chunks.length === 0) chunks.push('');
+    const media = mediaAbsPaths.slice(0, MAX_REPLY_IMAGES).map((absPath) => ({ absPath, clientId: randomUUID() }));
     const kind =
       output.terminal === 'done'
         ? ('final' as const)
         : output.terminal === 'aborted'
           ? ('interrupted' as const)
           : ('error' as const);
+    const overflow = chunks.length ? Math.min(media.length, Math.max(0, chunks.length + media.length - 100)) : 0;
+    const row = (chunkIndex: number, text: string, items?: typeof media) => ({
+      id: randomUUID(), clientId: randomUUID(), kind, chunkIndex, text,
+      ...(items?.length ? { mediaJson: JSON.stringify(items) } : {}),
+    });
+    const outbox = [
+      ...chunks.map((chunk, index) => row(index, chunk, overflow && index === chunks.length - 1 ? media.slice(0, overflow) : undefined)),
+      ...media.slice(overflow).map((item, index) => row(chunks.length + index, '', [item])),
+    ];
+    if (outbox.length === 0) outbox.push(row(0, ''));
     const result = await this.#requireStore().commitTerminal({
       bindingEpoch: active.task.bindingEpoch,
       taskId: active.task.id,
       now: this.#now(),
-      outbox: chunks.map((chunk, index) => ({
-        id: randomUUID(),
-        clientId: randomUUID(),
-        kind,
-        chunkIndex: index,
-        text: chunk,
-        ...(index === 0 && mediaAbsPaths.length
-          ? {
-              mediaJson: JSON.stringify(
-                mediaAbsPaths.slice(0, MAX_REPLY_IMAGES).map((absPath) => ({
-                  absPath,
-                  clientId: randomUUID(),
-                })),
-              ),
-            }
-          : {}),
-      })),
+      outbox,
     });
     if (!result.committed) throw new Error('WECHAT_TERMINAL_COMMIT_REJECTED');
     active.terminalCommitted = true;
@@ -1097,6 +1094,9 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       this.#outboxLoop(binding, transport, signal, generation, scope),
     ]).then(() => undefined);
     const epoch = { binding, credentials, transport, abort, signal, drain, generation, scope,
+      sentNotices: new Map<string, { id: string; delivered: boolean }>(),
+      unsavedResults: new Map<string, { save: () => Promise<unknown>; retryAt: number }>(),
+      outboxReady: false,
       releaseLeaseListener: scope ? () => scope.signal.removeEventListener('abort', revoke) : undefined };
     const revoke = (): void => {
       void this.#queueLifecycle(async () => {
@@ -1942,25 +1942,38 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   ): Promise<void> {
     while (!signal.aborted && this.#isGenerationCurrent(generation)) {
       scope?.assertCurrent();
-      const now = this.#now();
-      if (now >= this.#nextExpiryCheckAt) {
-        this.#nextExpiryCheckAt = Infinity;
-        const scan = await this.#requireStore().expirePendingTasks({
-          bindingEpoch: binding.bindingEpoch,
-          now,
-          expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
-        });
+      let wait = 1_000;
+      try {
+        const now = this.#now();
+        if (now >= this.#nextExpiryCheckAt) {
+          this.#nextExpiryCheckAt = Infinity;
+          const scan = await this.#requireStore().expirePendingTasks({
+            bindingEpoch: binding.bindingEpoch,
+            now,
+            expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
+          });
+          scope?.assertCurrent();
+          this.#publishExpiryHistory(scan?.history, generation);
+          this.#nextExpiryCheckAt = Math.min(this.#nextExpiryCheckAt, scan?.nextExpiryAt ?? Infinity);
+          this.#recountAttempts = EXPIRY_RECOUNT_ATTEMPTS;
+        }
+        if (this.#epoch && !this.#epoch.outboxReady) {
+          await this.#requireStore().resetInterruptedOutbox(binding.bindingEpoch);
+          this.#epoch.outboxReady = true;
+        }
+        await this.#flushOutbox(transport, binding.bindingEpoch, signal);
+        if (this.#recountAttempts > 0 && !signal.aborted) {
+          const recounted = await this.#recountQueuedTasks(binding.bindingEpoch, signal, generation, scope);
+          this.#recountAttempts = recounted ? 0 : this.#recountAttempts - 1;
+        }
+      } catch (error) {
         scope?.assertCurrent();
-        this.#publishExpiryHistory(scan?.history, generation);
-        this.#nextExpiryCheckAt = Math.min(this.#nextExpiryCheckAt, scan?.nextExpiryAt ?? Infinity);
-        this.#recountAttempts = EXPIRY_RECOUNT_ATTEMPTS;
+        if (signal.aborted) return;
+        this.#nextExpiryCheckAt = 0;
+        wait = 5_000;
+        this.log.warn('WeChat reply delivery will retry', { code: machineErrorCode(error) });
       }
-      await this.#flushOutbox(transport, binding.bindingEpoch, signal);
-      if (this.#recountAttempts > 0 && !signal.aborted) {
-        const recounted = await this.#recountQueuedTasks(binding.bindingEpoch, signal, generation, scope);
-        this.#recountAttempts = recounted ? 0 : this.#recountAttempts - 1;
-      }
-      await delay(1_000, signal);
+      await delay(wait, signal);
     }
   }
 
@@ -2007,42 +2020,52 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     bindingEpoch: string,
     signal: AbortSignal,
   ): Promise<void> {
-    if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
+    const epoch = this.#epoch;
+    if (!epoch?.outboxReady || !this.#isSendEpochCurrent(bindingEpoch, signal)) return;
     const store = this.#requireStore();
-    const sentNotices = new Set<string>();
+    const { sentNotices, unsavedResults: unsaved } = epoch;
+    const failedTasks = new Set<string>();
+    for (const [id, { save, retryAt }] of [...unsaved]) {
+      if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
+      if (retryAt <= this.#now() && unsaved.delete(id)) await this.#saveOutboxResult(unsaved, id, save);
+    }
     for (const item of await store.listDueOutbox(bindingEpoch, this.#now())) {
       if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
+      if (failedTasks.has(item.taskId)) continue;
+      let delivered = false;
       for (let immediateAttempt = 0; immediateAttempt < 3; immediateAttempt += 1) {
         if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
         if (!(await store.claimOutbox(bindingEpoch, item.id))) break;
         if (!this.#isSendEpochCurrent(bindingEpoch, signal)) {
-          await store.recordOutboxFailure({
+          const nextRetryAt = this.#now();
+          await this.#saveOutboxResult(unsaved, item.id, () => store.recordOutboxFailure({
             bindingEpoch,
             outboxId: item.id,
-            nextRetryAt: this.#now(),
+            nextRetryAt,
             terminal: false,
             errorCode: 'ABORTED',
-          });
+          }));
           return;
         }
         try {
-          await this.#sendOutboxItem(transport, bindingEpoch, item, signal, sentNotices);
-          await store.markOutboxDelivered(bindingEpoch, item.id, this.#now());
+          const noticeKey = await this.#sendOutboxItem(transport, bindingEpoch, item, signal, sentNotices);
+          const deliveredAt = this.#now();
+          await this.#saveOutboxResult(unsaved, item.id, () => store.markOutboxDelivered(bindingEpoch, item.id, deliveredAt));
+          const entry = noticeKey ? sentNotices.get(noticeKey) : undefined;
+          if (entry) entry.delivered = true;
+          delivered = true;
           break;
         } catch (error) {
           const failure = classifyOutboxSendError(error);
           const retryNow = failure.retryable && immediateAttempt < 2;
-          await store.recordOutboxFailure({
+          const nextRetryAt = this.#now() + (failure.retryable && !retryNow ? retryDelay(item.attempts + immediateAttempt + 1) : 0);
+          await this.#saveOutboxResult(unsaved, item.id, () => store.recordOutboxFailure({
             bindingEpoch,
             outboxId: item.id,
-            nextRetryAt: failure.retryable
-              ? retryNow
-                ? this.#now()
-                : this.#now() + retryDelay(item.attempts + immediateAttempt + 1)
-              : this.#now(),
+            nextRetryAt,
             terminal: !failure.retryable,
             errorCode: failure.code,
-          });
+          }));
           if (failure.code === 'AUTH_REPLACED' || failure.code === 'AUTH_EXPIRED') {
             this.#setState({
               ...this.#state,
@@ -2054,6 +2077,20 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           if (!retryNow) break;
         }
       }
+      if (!delivered) failedTasks.add(item.taskId);
+    }
+  }
+
+  async #saveOutboxResult(
+    unsaved: Map<string, { save: () => Promise<unknown>; retryAt: number }>,
+    id: string,
+    save: () => Promise<unknown>,
+  ): Promise<void> {
+    try {
+      await save();
+    } catch (error) {
+      unsaved.set(id, { save, retryAt: this.#now() + 5_000 });
+      this.log.warn('WeChat reply result was not saved', { code: machineErrorCode(error) });
     }
   }
 
@@ -2062,16 +2099,17 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     bindingEpoch: string,
     item: Awaited<ReturnType<WechatTaskStore['listDueOutbox']>>[number],
     signal: AbortSignal,
-    sentNotices: Set<string>,
-  ): Promise<void> {
+    sentNotices: Map<string, { id: string; delivered: boolean }>,
+  ): Promise<string | undefined> {
     this.#assertSendEpochCurrent(bindingEpoch, signal);
     const { peerId, contextToken } = await this.#requireStore().getOutboxTarget(bindingEpoch, item.taskId);
     this.#assertSendEpochCurrent(bindingEpoch, signal);
     const mediaItems = parseOutboxMedia(item.mediaJson);
     const delayed = (item.text || mediaItems.length > 0) &&
       this.#now() - item.createdAt >= DELAYED_REPLY_NOTICE_AFTER_MS;
+    const noticeKey = delayed ? JSON.stringify([bindingEpoch, item.taskId, item.kind, item.createdAt, contextToken]) : undefined;
     const sendDelayedNotice = async (): Promise<void> => {
-      if (!delayed) return;
+      if (!noticeKey) return;
       const noticeId = createHash('sha256').update(JSON.stringify([
         'wechat-delayed-reply', bindingEpoch, item.taskId, item.kind, item.createdAt,
         contextToken, Math.floor(this.#now() / DELAYED_REPLY_NOTICE_AFTER_MS),
@@ -2094,7 +2132,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           question = Array.from(payload.text.replace(/\s+/g, ' ').trim()).slice(0, 120).join('');
         }
       } catch { }
-      if (!sentNotices.has(noticeId)) {
+      const prev = sentNotices.get(noticeKey);
+      if (!prev || (prev.delivered && prev.id !== noticeId)) {
         await transport.sendMessage({
           peerId,
           text: question ? `${notice}\n${imText('imBot.text.wechat.reply.delayedReplyQuestion', { question })}` : notice,
@@ -2102,7 +2141,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           clientId: noticeId,
         }, signal);
         this.#assertSendEpochCurrent(bindingEpoch, signal);
-        sentNotices.add(noticeId);
+        if (sentNotices.size >= 512 && !sentNotices.has(noticeKey)) sentNotices.delete(sentNotices.keys().next().value!);
+        sentNotices.set(noticeKey, { id: noticeId, delivered: false });
       }
     };
     if (item.text) {
@@ -2137,6 +2177,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         signal,
       );
     }
+    return noticeKey;
   }
 
   async #toTaskInput(
