@@ -751,6 +751,8 @@
     "redo": "Wiederherstellen",
     "wrap": "Zeilenumbruch",
     "lineNumbers": "Zeilennummern",
+    "copyCurrentPage": "Aktuelle Seite kopieren",
+    "copyCurrentPageDone": "Aktuelle Seite kopiert ({{page}} von {{count}})",
     "rendered": "Dokument anzeigen"
   },
   "modelMismatch": {

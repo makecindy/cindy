@@ -369,6 +369,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
       model: string;
       providerId: string | null | undefined;
       sdkSessionId?: string | null;
+      contextTokens?: number;
       effort?: string;
       fastMode?: boolean | 'ultrafast';
       agentDeviceId?: string | null;
@@ -2046,6 +2047,10 @@ export async function performSessionAgentSwitch(
               ? { agentDeviceId: targetAgentDeviceId }
               : {}),
           };
+      if (parked && !relocatedNativeId) {
+        const parkedTokens = parked.parkedContextTokens ?? 0;
+        switchPatch.contextTokens = Number.isFinite(parkedTokens) && parkedTokens > 0 ? parkedTokens : 0;
+      }
       if (groupRelocationCommit) {
         preparedAttribution = switchAttributionFor();
         preparedBoundary = boundaryFor(preparedAttribution);
@@ -2631,7 +2636,7 @@ export function applyPendingAgentSwitchIfIdle(
           deps.log.warn('agent-switch: could not save the blocked queued input', { sessionId });
         }
       }
-      if (intent.sameAgentSelection && (requiresReselection || automaticContextUsageUnknown)) {
+      if (automaticContextUsageUnknown || (intent.sameAgentSelection && requiresReselection)) {
         if (!isUserPendingAgentSwitchIntent(intent) && deps.pendingSwitches?.get(sessionId) === intent) {
           const revision = deps.pendingSwitches.revision?.(sessionId);
           if (automaticContextUsageUnknown && deps.pendingSwitches.clearIfRevision && revision !== undefined) {

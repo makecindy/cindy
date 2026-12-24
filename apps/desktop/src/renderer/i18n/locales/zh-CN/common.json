@@ -2689,21 +2689,13 @@
         "width": "内容宽度",
         "hint": "按对话区扣除两侧留白后的宽度计算。窄栏会自动调整。"
       },
+      "selectionMenuPlacement": {
+        "label": "选中文字时的菜单位置",
+        "auto": "自动",
+        "below": "优先下方"
+      },
       "title": "外观",
       "modeLabel": "显示模式",
-      "limitedAppearance": {
-        "label": "界面特效",
-        "mascot": "节日猫咪",
-        "options": {
-          "off": "无",
-          "christmas": "圣诞白雪"
-        },
-        "menu": {
-          "hideMascot": "隐藏猫咪",
-          "closeAll": "关闭所有",
-          "openSettings": "前往外观设置"
-        }
-      },
       "appIcon": {
         "label": "Dock 图标",
         "description": "选择应用在 Dock 中使用的图标",
@@ -3035,6 +3027,12 @@
           "label": "离开多久后打开隐私屏",
           "hint": "键盘鼠标没人碰这么久后，盖上隐私屏。默认与系统熄屏时间一致。",
           "system": "按系统熄屏时间"
+        },
+        "appearance": {
+          "label": "隐私屏外观",
+          "hint": "默认显示插画、标志和状态提示，纯黑只显示黑屏。",
+          "default": "默认画面",
+          "black": "纯黑"
         },
         "hintWindows": "开启后阻止电脑空闲休眠。本机任务运行或即将开始时保持屏幕常亮。没有任务时，屏幕仍可能熄灭或锁定。离开后改由隐私屏遮住屏幕，屏幕未锁定时 AI 可以继续操作；有人按键或点按会锁定。",
         "hintLinux": "系统不再自动熄屏和锁定，离开后改由隐私屏遮住屏幕，AI 可以继续操作；有人按键或点按才会锁定。",
@@ -5127,7 +5125,6 @@
           "pricing": "报价",
           "pricingLabel": "报价",
           "noPricing": "该路由没有报价数据",
-          "mediaPrice": "每百万 tokens {{price}}，按实际用量计费",
           "perMtok": "/ 百万 tokens",
           "discount": "折扣",
           "reasoningToggle": "自动 · 思考开关",
@@ -5656,7 +5653,13 @@
         "manualAdd": "手动添加模型",
         "manualId": "模型 ID",
         "saveProvider": "保存供应商",
-        "removeModel": "移除模型"
+        "removeModel": "移除模型",
+        "manualContextWindow": "上下文上限（选填）",
+        "manualContextWindowHint": "按模型实际支持的容量填写 token 数，或使用 K、M、万；未知可留空。",
+        "manualContextWindowUnverified": "上下文窗口未核实",
+        "manualContextWindowUnverifiedHint": "上下文窗口未核实。可在此选填，也可保存后在模型的「高级设置」中填写。",
+        "editContextWindow": "填写上限",
+        "manualContextWindowValue": "上下文上限：{{tokens}} tokens"
       },
       "byok": {
         "managed": "由企业管理连接与模型",
@@ -6532,6 +6535,8 @@
       },
       "emptySlot": "未选择",
       "customHint": "所选模型按顺序尝试；内置审核模型不可用时，也用于自动审核兜底。所选供应商会收到审核上下文，包括消息与引用内容、Agent 的公开文字（仅作参考）、任务与操作详情及拦截记录、身份与权限、文件路径和操作系统。",
+      "autoReviewBillingHint": "Cindy 应用的自动审核会先使用内置审核模型，再用辅助模型：先是付费的 Cindy AI 审核模型，其次是可用的内置 OpenAI 订阅审核模型。因此，只更换辅助模型并不能避免审核消耗 Cindy AI 余额。自定义辅助链只会在这些内置候选都不可用后才被尝试。引擎自身的原生审核与这里的应用自动审核是两回事。",
+      "autoReviewDisableCindyHint": "如果完全不用 Cindy AI，请在模型供应商中停用 Cindy AI 供应商，并在自定义中选择其他供应商的模型。停用供应商是全局的：该供应商的模型在所有地方都不可用，不只是自动审核和辅助功能，自动推荐也无法使用。即便如此，可用的 OpenAI 订阅审核模型仍会先于你的自定义兜底被尝试。",
       "compatibilityHint": "这里只列出兼容的文本模型。仅生图来源和暂不支持的协议（包括 Google 原生协议）不会出现。使用 Gemini 文本模型时，添加采用 OpenAI Chat 的 Google Gemini API 连接。",
       "claudeSubscriptionHint": "Claude 订阅适用于内置 Claude Code 引擎。要在此使用 Claude 模型，请选择已配置 API 密钥的兼容供应商。API 用量与订阅分开计费。",
       "signInHint": "登录 Cindy 后可使用自动推荐；未登录时请在自定义中选择已配置的其他供应商模型。",
@@ -6709,6 +6714,15 @@
       "choose": "选择目录",
       "clear": "清除默认目录",
       "failed": "保存默认工作目录失败，请重试"
+    },
+    "taskEditor": {
+      "title": "外部编辑器",
+      "label": "首选编辑器",
+      "hint": "在本机任务的目录名旁显示按钮，用所选编辑器打开当前目录或 worktree。",
+      "off": "隐藏按钮",
+      "saveFailed": "无法保存编辑器偏好",
+      "open": "用 {{editor}} 打开当前工作目录",
+      "openFailed": "无法用 {{editor}} 打开此目录，请确认已安装该应用且目录仍然存在。"
     },
     "linkOpen": {
       "title": "打开链接",
@@ -11956,6 +11970,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "保存并用 OAuth 登录",
+      "oauthSignIn": "OAuth 登录",
+      "oauthConnected": "OAuth 已连接",
+      "oauthFailed": "已保存。OAuth 登录失败，请核对地址后重试。",
+      "oauthRemote": "如需 OAuth，请在这台电脑的设置 → 外部工具中登录。",
       "title": "外部工具",
       "subtitle": "接入你自己的远程 MCP 服务器。HTTP / Streamable HTTP 服务器 Claude 和 Codex 均可调用；SSE 仅支持 Claude。",
       "cancel": "取消",
@@ -13423,7 +13442,7 @@
       "filterRgUnavailable": "远端机器未安装 ripgrep，文件名筛选不可用",
       "filterIndexFailed": "文件索引失败",
       "filterTruncated": "结果过多，仅显示前 {{limit}} 条；请使用更具体的关键词",
-      "deviceTooOld": "对方设备的 {{appName}} 版本过旧，不支持远程文件浏览，请升级后重试",
+      "channelNotAllowed": "远端设备未提供或未允许远程文件浏览",
       "loadFailed": "文件树加载失败",
       "unsupportedDropFile": "暂时不支持展示该格式的文件",
       "multipleDropFilesUnsupported": "一次只能拖入一个文件"
@@ -15495,6 +15514,11 @@
           "accessChatHint": "只根据群里的消息回答，不读你的记忆和私人资料，也不调用工具。",
           "accessToolsTitle": "可以用工具和资料",
           "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。",
+          "ownedMemberAccessChatHint": "其他成员提问时，只根据群里的消息回答，不读你的记忆和私人资料，也不调用工具。",
+          "ownedMemberAccessToolsHint": "其他成员提问时，可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。",
+          "memberAccessNoneHint": "群里只有所属成员能让它回应。",
+          "memberAccessChatHint": "其他成员提问时，只根据群里的消息回答，不读所属成员的记忆和私人资料，也不调用工具。",
+          "memberAccessToolsHint": "其他成员提问时，可以使用它已有的工具和所属成员的私人资料，结果全群可见。原有的操作审批照常。",
           "capabilitiesRow": "{{name}} 的工具与授权",
           "accessMenu": "在本群的权限",
           "botControls": {
@@ -16652,6 +16676,8 @@
       "nestedCount_other": "{{count}} 个任务",
       "viewAllTasks_other": "查看全部 {{count}} 个",
       "collapseNested": "收起伙伴任务",
+      "needsResponse_other": "{{count}} 项需回应",
+      "expandNested": "展开伙伴任务",
       "separateWindowNotice": "请在主窗口中查看实时任务进展。",
       "addAutomation": "新建",
       "noAutomations": "暂无关联自动化任务",
@@ -18511,6 +18537,7 @@
       "taskInactive": "这个任务当前无法接收消息。",
       "inputNotSupported": "这台电脑暂不支持向这个任务发送这类消息。",
       "taskClearedBeforeSend": "任务已清空或正在清空，消息仍保存在本机。",
+      "pluginEngineLeadOnly": "那台电脑只接收 Lead 所在电脑发给这个插件引擎任务的消息。",
       "invalidInput": "这条消息有无效内容，电脑未接收。",
       "maintenanceRetry": "Cindy 后台服务正在准备维护。草稿已保留，请稍后重试。",
       "profileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
@@ -19732,6 +19759,7 @@
       "networkReconnecting": "网络连接中断，正在重新连接（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "模型供应商暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}），预计 {{resetAt}} 后可重试…",
       "overloadBusy": "模型供应商暂时繁忙，当前没有可用容量。可点击「重试」，或换一个模型。",
       "overloadBusyNoRetry": "模型供应商暂时繁忙，当前没有可用容量。可稍后重试，或换一个模型。",
       "streamInterrupted": "模型供应商返回回复时中途中断，可点击「重试」。",
@@ -20465,6 +20493,7 @@
       "addPrToHeader": "添加到顶栏",
       "prAlreadyInHeader": "已在顶栏",
       "prAddedToHeader": "已添加到顶栏，状态会跟着任务走",
+      "prAssociated": "已关联到任务",
       "prAssociatedNotInHeader": "已关联，未在顶栏",
       "prSaved": "已保存关联",
       "prSavedNotInHeader": "已保存关联；顶栏前三条已满，可在任务顶栏的 PR 管理里固定它",
@@ -21453,6 +21482,7 @@
         "acp": "插件引擎"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "项目",
         "flat": "平铺",
         "device": "设备",
@@ -21461,6 +21491,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "项目内按 worktree 分组",
         "device": "最外层",
         "dialogue": "没有项目的任务",
         "automation": "自动化运行的任务",
@@ -21909,6 +21940,7 @@
       },
       "railNavCount": "{{count}} 个任务",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "项目",
         "dialogue": "对话",
         "automation": "自动化",
@@ -25738,6 +25770,7 @@
       "cleared": "目标已清除"
     },
     "wake": "唤醒目标",
+    "wakeByMessage": "发送一条消息即可继续。",
     "networkResumeNotice": "网络已恢复，继续推进目标"
   },
   "review": {
@@ -28537,6 +28570,10 @@
   "crashDiagnosis": {
     "title": "Cindy 上次意外退出了",
     "description": "要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。强制退出或断电也可能导致意外退出。",
+    "windowProcessKilled": {
+      "title": "Cindy 上次的窗口进程被外部终止了",
+      "description": "窗口进程被其他程序或系统强制结束，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。"
+    },
     "diagnose": "诊断问题",
     "later": "暂不处理",
     "logExcerpt": "相关日志（节选，可能不完整）",

@@ -59,6 +59,7 @@ interface Recovery {
   region: Region;
   next: number;
   group?: { revision: number; promise: Promise<void> };
+  wait?: Promise<void>;
   departures: Set<Promise<void>>;
 }
 
@@ -180,24 +181,65 @@ export function createHostCrossRegionGuest(ports: HostCrossRegionGuestPorts) {
     if (scope.current()) await received.refresh(region);
   }
 
+  function join(region: Region, current: Recovery, initial: Promise<void>, initialSeen: Iterable<Promise<void>> = []): Promise<void> {
+    if (current.wait) return current.wait;
+    const signal = current.signal;
+    const seen = new Set<Promise<void>>(initialSeen);
+    let run!: Promise<void>;
+    run = (async () => {
+      try {
+        let active: Promise<void> | null = initial;
+        while (active) {
+          seen.add(active);
+          await active;
+          if (signal.aborted) return;
+          const latest = received.recovery(region);
+          if (!latest || latest.signal !== signal) return;
+          const departures = [...current.departures].filter(entry => !seen.has(entry));
+          if (departures.length) {
+            for (const entry of departures) seen.add(entry);
+            active = Promise.all(departures).then(() => {});
+            continue;
+          }
+          if (current.group?.revision === latest.revision && !seen.has(current.group.promise)) {
+            active = current.group.promise;
+            continue;
+          }
+          if (latest.pending && !seen.has(latest.pending)) {
+            active = latest.pending;
+            continue;
+          }
+          active = null;
+        }
+      } finally {
+        if (current.wait === run) current.wait = undefined;
+      }
+    })();
+    current.wait = run;
+    return run;
+  }
+
   function throttled(region: Region, group = false): Promise<void> | undefined {
     const state = received.recovery(region);
     if (!state) return undefined;
     const current = recoveryFor(region);
-    if (current.departures.size) return Promise.all(current.departures).then(() => {});
-    if (current.group?.revision === state.revision) return current.group.promise;
-    if (state.pending) return state.pending;
+    if (current.departures.size) {
+      const departures = [...current.departures];
+      return join(region, current, Promise.all(departures).then(() => {}), departures);
+    }
+    if (current.group?.revision === state.revision) return join(region, current, current.group.promise);
+    if (state.pending) return join(region, current, state.pending);
     const now = clock.mono();
     if (now < current.next) return undefined;
     current.next = now + interval;
-    if (!group) return received.refresh(region);
+    if (!group) return join(region, current, received.refresh(region));
     const scope = begin();
     received.invalidate(region);
     const promise = markPresent(scope, region).then(() => scope.current() ? received.refresh(region) : undefined);
     current.group = { revision: received.recovery(region)?.revision ?? state.revision, promise };
     const clear = () => { if (current.group?.promise === promise) current.group = undefined; };
     void promise.then(clear, clear);
-    return promise;
+    return join(region, current, promise);
   }
 
   async function requestCard(scope: Scope, invitation: string, dispatch: Dispatch): Promise<string> {
@@ -254,17 +296,17 @@ export function createHostCrossRegionGuest(ports: HostCrossRegionGuestPorts) {
         const region = ports.peerRegion();
         if (!received.received().some(share => share.memberId === memberId)) return false;
         const scope = begin();
-        let peer = session(region);
-        if (!peer || !(peer.expiresAt > clock.wall())) {
-          await received.refresh(region);
-          scope.live();
-          peer = session(region);
-        }
-        if (!peer || !(peer.expiresAt > clock.wall())) notConnected('Cross-region share is not connected');
         const current = recoveryFor(region);
         const finished = Promise.withResolvers<void>();
         current.departures.add(finished.promise);
         try {
+          let peer = session(region);
+          if (!peer || !(peer.expiresAt > clock.wall())) {
+            await received.refresh(region);
+            scope.live();
+            peer = session(region);
+          }
+          if (!peer || !(peer.expiresAt > clock.wall())) notConnected('Cross-region share is not connected');
           received.invalidate(region);
           await ports.peerRequest(peer.base, `/received/${encodeURIComponent(memberId)}/leave`, {},
             { credential: peer.credential, beforeDispatch: () => { scope.live(); guard(); } });

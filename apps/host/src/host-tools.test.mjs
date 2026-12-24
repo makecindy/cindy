@@ -864,6 +864,59 @@ test('host tool service enforces send_to_session create circuit breaker for conc
   assert.equal(calls, 4);
 });
 
+test('Node Host missing cross-device dependencies return initiator diagnostics, not peer upgrade guidance', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-tools-diagnostics-'));
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(col => `"${col.name}" ${col.getSQLType()}${col.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
+  }
+  const now = Date.now();
+  sqlite.prepare(
+    'INSERT INTO sessions (id, title, agent_kind, model, working_dir, created_at, updated_at, status, source, created_by_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run('s0', 's0', 'codex', 'm', profile, now, now, 'active', 'desktop', null);
+  configureHostOwner({ userDataDir: profile, ownerId: 'diagnostics-owner' });
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'diagnostics-owner');
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({
+    profileDir: profile,
+    ownerId: 'diagnostics-owner',
+    owner: () => getActiveDataOwnerPushStamp(),
+    current: () => true,
+    deviceId: () => 'host-dev-1',
+    getGhost: () => null,
+    getSession: () => undefined,
+    confirmations,
+    taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
+    groupTasks: async () => { throw new Error('local send must not run'); },
+    t: key => key,
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const agent = helper.toHostTools({ agentKind: 'codex', workingDir: profile, sessionId: 's0' });
+  t.after(async () => {
+    await agent.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const body = result => JSON.parse(result.content[0].text);
+  for (const [tool, args] of [
+    ['list_history_devices', {}],
+    ['list_sessions', { device: 'all' }],
+    ['send_to_session', { target_session_id: 'peer::task-1', message: 'hi' }],
+  ]) {
+    const result = body(await agent.call(tool, args));
+    assert.equal(result.ok, false, tool);
+    assert.equal(result.errorCode, 'REMOTE_UNSUPPORTED', tool);
+    assert.match(result.data.hint, /当前宿主尚不支持/, tool);
+    assert.match(result.data.hint, /重连.*无效/, tool);
+    assert.doesNotMatch(result.data.hint, /需要对方升级/, tool);
+  }
+});
+
 test('Node Host host_devices enforces session isolation, restricted surface, and stale owner denial', async () => {
   const sqlite = new Database(':memory:');
   for (const table of [sessions, botSessionLinks, botProfiles]) {

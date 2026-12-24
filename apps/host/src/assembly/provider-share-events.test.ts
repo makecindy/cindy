@@ -323,6 +323,7 @@ test('the share event and roster shells stay dormant: no production importer, ch
     path.join('desktop', 'src', 'main', 'host-window-adapters', 'providerShareWindowPushCore.ts'),
     path.join('desktop', 'src', 'main', 'host-window-adapters', 'providerShareRosterSaveCore.ts'),
     path.join('desktop', 'src', 'main', 'host-window-adapters', 'providerShareWindowDispatchCore.ts'),
+    path.join('desktop', 'src', 'main', 'host-window-adapters', 'providerShareHostProxyCore.ts'),
   ];
   const users = ['host', 'desktop'].flatMap(app => fs.readdirSync(path.join(apps, app, 'src'), { recursive: true }).map(String)
     .map(file => path.join(app, 'src', file))

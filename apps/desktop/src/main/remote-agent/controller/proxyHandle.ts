@@ -1236,7 +1236,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     onClosed(reason, message, runId = deps.client?.runId, errorCode) {
       if (disposed) return;
-      const recoveryReason = reason === 'read-failed' && errorCode === 'REMOTE_AGENT_SHARE_UNAVAILABLE'
+      const recoveryReason = errorCode === 'REMOTE_AGENT_SHARE_UNAVAILABLE'
         ? REMOTE_RUN_MANUAL_RECOVERY_REASON : undefined;
       lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}), recoveryReason };
       const pendingAccountMessage = claude && !liveQuotaProgress?.cancelled && !liveQuotaProgress?.observed

@@ -2689,21 +2689,13 @@
         "width": "コンテンツの幅",
         "hint": "チャット欄の左右の余白を除いた幅に対する割合です。狭い欄では自動で調整されます。"
       },
+      "selectionMenuPlacement": {
+        "label": "テキスト選択メニューの位置",
+        "auto": "自動",
+        "below": "下側を優先"
+      },
       "title": "外観",
       "modeLabel": "表示モード",
-      "limitedAppearance": {
-        "label": "画面エフェクト",
-        "mascot": "ホリデーの猫",
-        "options": {
-          "off": "なし",
-          "christmas": "ホワイトクリスマス"
-        },
-        "menu": {
-          "hideMascot": "猫を非表示",
-          "closeAll": "すべてオフ",
-          "openSettings": "外観設定を開く"
-        }
-      },
       "appIcon": {
         "label": "Dock アイコン",
         "description": "Dock に表示するアプリのアイコンを選択します",
@@ -3035,6 +3027,12 @@
           "label": "プライバシースクリーンを表示するまでの時間",
           "hint": "キーボードとマウスにこの時間触れなかったときにプライバシースクリーンを表示します。デフォルトはシステムの画面オフの時間です。",
           "system": "画面オフの時間"
+        },
+        "appearance": {
+          "label": "プライバシースクリーンの外観",
+          "hint": "デフォルトではイラスト、ロゴ、状態が表示されます。真っ黒では黒い画面だけを表示します。",
+          "default": "デフォルト",
+          "black": "真っ黒"
         },
         "hintWindows": "操作がなくてもパソコンがスリープしないようにします。このパソコンのタスクの実行中や開始直前は、画面をオンに保ちます。タスクがないときは、画面がオフになったりロックされたりすることがあります。離席中はプライバシースクリーンが画面を覆い、画面がロックされていない間は AI が作業を続けられます。キーを押すかクリックするとロックされます。",
         "hintLinux": "システムが自動で画面をオフにしたりロックしたりしなくなります。離席中はプライバシースクリーンが画面を覆い、AI は作業を続けます。キーを押すかクリックするとロックされます。",
@@ -5127,7 +5125,6 @@
           "pricing": "料金",
           "pricingLabel": "料金",
           "noPricing": "このルートの料金データがありません",
-          "mediaPrice": "100万トークンあたり {{price}}、実際の使用量に応じて課金",
           "perMtok": "/ 100万 tokens",
           "discount": "割引",
           "reasoningToggle": "自動 · 思考のオン／オフ",
@@ -5656,7 +5653,13 @@
         "manualAdd": "モデルを手動で追加",
         "manualId": "モデル ID",
         "saveProvider": "プロバイダーを保存",
-        "removeModel": "モデルを削除"
+        "removeModel": "モデルを削除",
+        "manualContextWindow": "コンテキスト上限（任意）",
+        "manualContextWindowHint": "モデルの実際の容量に応じてトークン数、または K・M を入力してください。不明な場合は空欄のままで構いません。",
+        "manualContextWindowUnverified": "コンテキストウィンドウ未確認",
+        "manualContextWindowUnverifiedHint": "コンテキストウィンドウは未確認です。ここで任意に入力するか、保存後にモデルの「詳細設定」から設定できます。",
+        "editContextWindow": "上限を設定",
+        "manualContextWindowValue": "コンテキスト上限: {{tokens}} tokens"
       },
       "byok": {
         "managed": "組織が接続とモデルを管理",
@@ -6532,6 +6535,8 @@
       },
       "emptySlot": "未選択",
       "customHint": "選んだ順に試し、内蔵モデルが使えない場合は自動レビューにも使います。選択したプロバイダーに送るレビュー情報には、メッセージと引用内容、Agent の公開テキスト（参考用）、タスク・操作の詳細（ブロック済みの操作を含む）、依頼者の識別・権限情報、ファイルパス、OS が含まれます。",
+      "autoReviewBillingHint": "アプリの自動レビューは、補助モデルより先に内蔵レビューモデルを使います。まず有料の Cindy AI レビューモデル、次に利用可能な内蔵の OpenAI サブスクリプションレビューモデルです。そのため、補助モデルだけを変更しても、レビューで Cindy AI の残高が使われないわけではありません。カスタムの補助チェーンは、これらの内蔵候補が利用できなくなってから試されます。エンジン自体のネイティブレビューは、このアプリの自動レビューとは別です。",
+      "autoReviewDisableCindyHint": "Cindy AI を一切使わない場合は、モデルプロバイダーで Cindy AI プロバイダーを無効にし、「カスタム」で他のプロバイダーのモデルを選んでください。プロバイダーの無効化は全体に適用されます。そのプロバイダーのモデルは、レビューや補助機能だけでなく、どこでも利用できません。自動おすすめも利用できません。それでも、利用可能な OpenAI サブスクリプションのレビューモデルは、カスタムのフォールバックより先に試されます。",
       "compatibilityHint": "互換性のあるテキストモデルのみ表示されます。画像専用の接続と、Google ネイティブなどの未対応プロトコルは表示されません。Gemini のテキストモデルには、OpenAI Chat を使用する Google Gemini API 接続を追加してください。",
       "claudeSubscriptionHint": "Claude のサブスクリプションは内蔵の Claude Code エンジンで利用できます。ここで Claude モデルを使うには、API キーを設定済みの対応プロバイダーを選んでください。API の利用料金はサブスクリプションとは別に請求されます。",
       "signInHint": "Cindy にログインすると自動おすすめを使えます。未ログイン時は「カスタム」で設定済みの他のプロバイダーのモデルを選択してください。",
@@ -6744,6 +6749,15 @@
       "choose": "ディレクトリを選択",
       "clear": "既定を解除",
       "failed": "既定の作業ディレクトリを保存できませんでした。もう一度お試しください。"
+    },
+    "taskEditor": {
+      "title": "外部エディター",
+      "label": "優先エディター",
+      "hint": "ローカルタスクのフォルダー名の横にボタンを表示し、現在のディレクトリまたは worktree をこのエディターで開けるようにします。",
+      "off": "ボタンを非表示",
+      "saveFailed": "エディター設定を保存できませんでした",
+      "open": "{{editor}}で現在の作業ディレクトリを開く",
+      "openFailed": "{{editor}}でこのディレクトリを開けません。アプリがインストールされ、ディレクトリがまだ存在することを確認してください。"
     },
     "linkOpen": {
       "title": "リンクを開く",
@@ -11956,6 +11970,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "保存して OAuth でログイン",
+      "oauthSignIn": "OAuth でログイン",
+      "oauthConnected": "OAuth 接続済み",
+      "oauthFailed": "保存しました。OAuth ログインに失敗しました。URL を確認して再試行してください。",
+      "oauthRemote": "OAuth が必要な場合は、この端末の設定 → 外部ツールでログインしてください。",
       "title": "外部ツール",
       "subtitle": "独自のリモート MCP サーバーを接続します。HTTP / Streamable HTTP サーバーは Claude と Codex の両方で利用できます。SSE は Claude 専用です。",
       "cancel": "キャンセル",
@@ -13423,7 +13442,7 @@
       "filterRgUnavailable": "リモートマシンに ripgrep がインストールされていないため、ファイル名フィルタは利用できません",
       "filterIndexFailed": "ファイルのインデックス作成に失敗しました",
       "filterTruncated": "結果が多すぎます。先頭 {{limit}} 件のみ表示。キーワードを絞ってください",
-      "deviceTooOld": "相手のデバイスの {{appName}} のバージョンが古く、リモートファイルブラウズに対応していません。アップデート後にもう一度お試しください",
+      "channelNotAllowed": "リモートデバイスはリモートファイルブラウズを提供していないか、許可していません",
       "loadFailed": "ファイルツリーの読み込みに失敗しました",
       "unsupportedDropFile": "この形式のファイルはまだプレビューできません",
       "multipleDropFilesUnsupported": "一度にドラッグできるファイルは1つだけです"
@@ -15495,6 +15514,11 @@
           "accessChatHint": "グループのメッセージだけを元に答えます。あなたの記憶や個人情報は読まず、ツールも使いません。",
           "accessToolsTitle": "ツールと情報も使える",
           "accessToolsHint": "{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。",
+          "ownedMemberAccessChatHint": "他のメンバーが尋ねたときは、グループのメッセージだけを元に答えます。あなたの記憶や個人情報は読まず、ツールも使いません。",
+          "ownedMemberAccessToolsHint": "他のメンバーが尋ねたときは、{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。",
+          "memberAccessNoneHint": "このグループで応答を求められるのは所有者のみです。",
+          "memberAccessChatHint": "他のメンバーが尋ねたときは、グループのメッセージだけを元に答えます。所有者の記憶や個人情報は読まず、ツールも使いません。",
+          "memberAccessToolsHint": "他のメンバーが尋ねたときは、既存ツールと所有者の個人情報を使えます。結果は全員に表示されます。既存の承認ルールは引き続き適用されます。",
           "capabilitiesRow": "{{name}} のツールと権限",
           "accessMenu": "このグループでの権限",
           "botControls": {
@@ -16652,6 +16676,8 @@
       "nestedCount_other": "タスク {{count}} 件",
       "viewAllTasks_other": "全 {{count}} 件を見る",
       "collapseNested": "タスクを折りたたむ",
+      "needsResponse_other": "{{count}} 件が対応待ち",
+      "expandNested": "タスクを表示",
       "separateWindowNotice": "リアルタイムの進捗はメインウィンドウで確認してください。",
       "addAutomation": "新規",
       "noAutomations": "関連する自動化はありません",
@@ -18511,6 +18537,7 @@
       "taskInactive": "このタスクは現在メッセージを受信できません。",
       "inputNotSupported": "このコンピューターでは、このタスクにこの種類のメッセージを送信できません。",
       "taskClearedBeforeSend": "タスクはクリア済みか、クリア中です。メッセージはこの端末に保存されています。",
+      "pluginEngineLeadOnly": "相手のコンピューターは、このプラグインエンジンのタスクへのメッセージを Lead の端末からのみ受け付けます。",
       "invalidInput": "内容が無効なため、コンピューターはメッセージを受け付けませんでした。",
       "maintenanceRetry": "ホストはメンテナンスの準備中です。下書きは保持されています。しばらくしてから再試行してください。",
       "profileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
@@ -19732,6 +19759,7 @@
       "networkReconnecting": "接続が中断されました。再接続中（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "モデルプロバイダーが一時的に混雑しています。自動再試行中（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "リクエストがレート制限されました。自動的に再試行しています（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "リクエストがレート制限されました。自動的に再試行しています（{{attempt}}/{{maxAttempts}}）。{{resetAt}} 以降に再試行できる見込みです。",
       "overloadBusy": "モデルプロバイダーが一時的に混雑しており、空き容量がありません。「再試行」を押すか、別のモデルに切り替えてください。",
       "overloadBusyNoRetry": "モデルプロバイダーが一時的に混雑しており、空き容量がありません。しばらくしてから再試行するか、別のモデルに切り替えてください。",
       "streamInterrupted": "モデルプロバイダーからの応答ストリームが途中で中断されました。「再試行」を押してください。",
@@ -20465,6 +20493,7 @@
       "addPrToHeader": "上部に追加",
       "prAlreadyInHeader": "上部に追加済み",
       "prAddedToHeader": "上部に追加しました。ステータスはこのタスクに紐づきます。",
+      "prAssociated": "このタスクに関連付けました",
       "prAssociatedNotInHeader": "関連付け済み・上部には非表示",
       "prSaved": "関連付けを保存しました",
       "prSavedNotInHeader": "関連付けを保存しました。上部の3件は埋まっています。タスク上部の PR 管理からこの PR を固定できます。",
@@ -21453,6 +21482,7 @@
         "acp": "プラグインエンジン"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "flat": "フラット表示",
         "device": "デバイス",
@@ -21461,6 +21491,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "プロジェクト内で worktree ごとに表示",
         "device": "最上位",
         "dialogue": "プロジェクトのないタスク",
         "automation": "自動化の実行",
@@ -21909,6 +21940,7 @@
       },
       "railNavCount": "{{count}} 件のタスク",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "dialogue": "チャット",
         "automation": "自動化",
@@ -25735,6 +25767,7 @@
       "cleared": "目標をクリアしました"
     },
     "wake": "目標を起こす",
+    "wakeByMessage": "メッセージを送信すると続行できます。",
     "networkResumeNotice": "ネットワークが復旧しました。目標を再開します"
   },
   "review": {
@@ -28534,6 +28567,10 @@
   "crashDiagnosis": {
     "title": "Cindy が予期せず終了しました",
     "description": "原因を診断しますか？終了情報と機密情報を除いたログをタスクの下書きにまとめます。確認してから送信できます。強制終了や停電でも発生することがあります。",
+    "windowProcessKilled": {
+      "title": "Cindy のウィンドウプロセスが外部から終了されました",
+      "description": "別のプログラムまたはシステムによってウィンドウプロセスが強制終了され、Cindy が閉じました。原因を診断しますか？終了情報と機密情報を除いたログをタスクの下書きにまとめます。確認してから送信できます。"
+    },
     "diagnose": "問題を診断",
     "later": "今はしない",
     "logExcerpt": "関連ログ（抜粋、不完全な場合があります）",
