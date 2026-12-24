@@ -1961,6 +1961,7 @@ function CCAgentSessionContent({
     errorRetryText,
     queueHeadRetry,
     inputNotDispatched,
+    blockedQueueHeadClientId,
     failedLocalCodexProviderId,
     worktreeRestoreRecheckKey,
     errorCanContinue,
@@ -2847,6 +2848,7 @@ function CCAgentSessionContent({
       queuedCount: visiblePendingQueue.length,
       queuePaused,
       queueInteractionLocks,
+      queueHeadBlocked: blockedQueueHeadClientId !== null,
     }),
   });
   const composerStatus = runningWorkflow
@@ -3545,6 +3547,7 @@ function CCAgentSessionContent({
   }, [markCurrentUnreadFailedScheduleRun, remoteDeviceId, sessionId]);
   const showRemoteConnectionNotice =
     remoteSync.suspectStall ||
+    remoteSync.syncHalted ||
     remoteConn === 'reconnecting' ||
     remoteConn === 'identity-untrusted' ||
     remoteConn === 'host-offline' ||
@@ -6804,9 +6807,11 @@ function CCAgentSessionContent({
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
-  const missingWorkdirClientId = !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
-    ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
-    : undefined;
+  const missingWorkdirClientId = blockedQueueHeadClientId ?? (
+    !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
+      ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
+      : undefined
+  );
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
   const pendingAskUserRequestIds = useMemo(() => {
     if (!pendingAskUserQueue || pendingAskUserQueue.length === 0) return undefined;
@@ -6854,8 +6859,9 @@ function CCAgentSessionContent({
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
-      retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery}
-      missingWorkdirClientId={missingWorkdirClientId}
+      retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery ||
+        (!!botChatIdentity && !retained && !remoteDeviceId && entry.remoteDelivery?.state === 'unconfirmed')}
+      missingWorkdirClientId={retained ? undefined : missingWorkdirClientId}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
       onMove={(clientId, visibleTargetIndex) => {
@@ -7491,7 +7497,9 @@ function CCAgentSessionContent({
                     ? 'host-offline'
                     : remoteConn === 'degraded'
                       ? 'degraded'
-                      : 'reconnecting'
+                      : remoteConn === 'reconnecting'
+                        ? 'reconnecting'
+                        : 'sync-halted'
             }
             issue={remoteLinkIssue}
             onResync={remoteSync.resync}

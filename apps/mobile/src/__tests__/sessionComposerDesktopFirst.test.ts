@@ -88,15 +88,6 @@ describe('mobile session composer desktop-first surface', () => {
     expect(composer.slice(input)).toMatch(/toolbar=\{holdToTalk\.minimized[\s\S]*?<MinimizedVoiceToolbar[\s\S]*?: controls\.toolbar\}/);
   });
 
-  it('bounds collapsed attachment errors and measures expanded ones inside the scrollable body', () => {
-    const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
-    const composer = source.slice(source.indexOf('function SessionComposerInput('), source.indexOf('function SessionSearchSheet('));
-    expect(composer).toMatch(/numberOfLines=\{composerCardActive \? 2 : 1\}[^>]*testID="session\.attachmentStatus"/);
-    expect(composer).toContain('{!composerCardActive && attachmentStatus}');
-    expect(composer).toMatch(/accessoryAbove=\{<>\{controls\.attachmentTray\}\{attachmentStatus\}<\/>\}\s+onAccessoryAboveHeightChange=\{setComposerAttachmentTrayHeight\}/);
-    expect(composer).toMatch(/const composerShellScrolls = [^\n]*\|\| !!attachmentError/);
-  });
-
   it('keeps minimized speech inside the task and new-task composer card', () => {
     for (const path of ['app/sessions/[sessionId].tsx', 'app/sessions/new.tsx']) {
       const source = readTextLf(resolve(process.cwd(), path), 'utf8');
@@ -844,5 +835,32 @@ describe('mobile session composer desktop-first surface', () => {
     );
     expect(sharedSource).toContain('paddingTop: COMPOSER_CARD_PADDING_TOP,');
     expect(sharedSource).toContain('paddingTop: COMPOSER_CARD_PADDING_TOP_IOS }');
+  });
+
+  it('caps attachment errors to two lines and reserves their height so the composer stays visible', () => {
+    const session = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    expect(session).toContain('const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;');
+    expect(session).toContain('const COMPOSER_COLLAPSED_ERROR_HEIGHT = lineHeight.caption + spacing.xs;');
+    const composer = session.slice(session.indexOf('function SessionComposerInput('), session.indexOf('function SessionSearchSheet('));
+    expect(composer).toContain(
+      '<Text numberOfLines={composerCardActive ? COMPOSER_ATTACHMENT_ERROR_MAX_LINES : 1} style={styles.attachmentErrorText} testID="session.attachmentStatus">',
+    );
+    expect(composer).toContain('{!composerCardActive && attachmentStatus}');
+    expect(composer).toContain('const attachmentErrorReserve = attachmentError && !composerCardActive ? COMPOSER_COLLAPSED_ERROR_HEIGHT : 0;');
+    expect(composer).toMatch(/accessoryAbove=\{<>\{controls\.attachmentTray\}\{attachmentStatus\}<\/>\}\s+onAccessoryAboveHeightChange=\{setComposerAttachmentTrayHeight\}/);
+    expect(composer).toMatch(/const composerShellScrolls = [^\n]*\|\| !!attachmentError/);
+    expect(session).toContain(
+      'COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + attachmentErrorReserve + rowChrome + composerAttachmentTrayHeight',
+    );
+    expect(session).toContain('}, [attachmentError, composerAttachmentTrayHeight, composerCardActive, headerHeight, voiceStatusVisible]);');
+    const create = readTextLf(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8');
+    expect(create).toContain('const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;');
+    expect(create).toContain(
+      '<Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.errorText} testID="newSession.attachmentStatus">',
+    );
+    expect(create).toContain('hasAttachmentError={attachmentError !== null}');
+    expect(create).toContain('+ (hasAttachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0);');
+    const group = readTextLf(resolve(process.cwd(), 'src/session/BotGroupComposer.tsx'), 'utf8');
+    expect(group).toContain('{hint ? <Text numberOfLines={2} accessibilityLiveRegion="polite" style={styles.hint}>{hint}</Text>');
   });
 });

@@ -263,6 +263,33 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(states).toEqual([source === 'selected']);
   });
 
+  it('maps local picker copy failures to readable copy without exposing sandbox paths', async () => {
+    const harness = mount('session-a');
+    runtime.pickDocument.mockRejectedValue(Object.assign(
+      new Error('[E_FILE_NOT_COPIED] Could not copy file at file:///private/var/mobile/Containers/Data/Application/abc/tmp/report.xlsx to file:///cache/device-link-upload-1'),
+      { code: 'E_FILE_NOT_COPIED' },
+    ));
+    await act(async () => { await harness.first.addDocument(); });
+    const [message] = vi.mocked(harness.options.onError).mock.calls.at(-1)!;
+    expect(message).toBe('composer.upload.copyFailed');
+    expect(message).not.toContain('/private/var');
+  });
+
+  it('maps local upload copy failures to readable copy while keeping the failed upload retryable', async () => {
+    const failingUpload = vi.fn<NonNullable<UseMobileLocalAttachmentsOptions['upload']>>(async () => {
+      throw Object.assign(new Error('OUTBOX_FILE_COPY_FAILED'), { code: 'OUTBOX_FILE_COPY_FAILED' });
+    });
+    const harness = mount('session-a', failingUpload);
+    runtime.pickDocument.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///file.xlsx', name: 'file.xlsx', size: 120 }] });
+    await act(async () => {
+      await harness.first.addDocument();
+      await harness.latest().waitForPendingUploads();
+    });
+    expect(harness.options.onError).toHaveBeenLastCalledWith(i18n.t('composer.upload.copyFailed'), expect.objectContaining({ uploadLocalId: expect.any(String) }));
+    expect(vi.mocked(harness.options.onError).mock.calls.at(-1)![0]).not.toContain('OUTBOX_FILE_COPY_FAILED');
+    expect(harness.latest().pendingUploads).toEqual([expect.objectContaining({ name: 'file.xlsx', failed: true })]);
+  });
+
   it.each(['library', 'camera', 'document', 'fallback-library'] as const)('reports %s input before a slot exists and ignores late selections after scope exit', async source => {
     const harness = mount('session-a');
     let finish!: (value: unknown) => void;
@@ -503,7 +530,7 @@ it.each(['retry', 'remove'])('keeps a failed document recoverable after a native
   expect(runtime.discarded).toHaveLength(1);
   expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error, stage: 'composer' }));
   expect(harness.options.onError).toHaveBeenLastCalledWith(
-    i18n.t('composer.upload.snapshotFailed'), { uploadLocalId: failed.localId },
+    i18n.t('composer.upload.copyFailed'), { uploadLocalId: failed.localId },
   );
   if (action === 'retry') {
     await act(async () => { harness.latest().retryPendingUpload(failed.localId); await flush(); });
@@ -528,12 +555,15 @@ it('does not present a copy error when the document picker is cancelled', async 
   expect(runtime.recordFailure).not.toHaveBeenCalled();
 });
 
-it('keeps document picker errors out of the composer and reports the original failure', async () => {
+it.each([
+  ['E_FILE_NOT_COPIED', 'composer.upload.copyFailed'],
+  [undefined, 'composer.upload.noFileRead'],
+] as const)('keeps document picker paths out of the composer and reports the original failure (%s)', async (code, message) => {
   const harness = mount('session-a');
-  const error = Object.assign(new Error('file:///cache/DocumentPicker/private.xlsx'), { code: 'E_FILE_NOT_COPIED' });
+  const error = Object.assign(new Error('file:///cache/DocumentPicker/private.xlsx'), { code });
   runtime.pickDocument.mockRejectedValueOnce(error);
   await act(async () => { await harness.first.addDocument(); });
-  expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.noFileRead');
+  expect(harness.options.onError).toHaveBeenLastCalledWith(message);
   expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'file', stage: 'composer' });
   expect(harness.latest().pendingUploads).toHaveLength(0);
 });

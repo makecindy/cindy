@@ -427,6 +427,32 @@ describe('Pi subscription connection reader (#12298)', () => {
     expect(disconnected.reader('xai')).toBe(false);
   });
 
+  it('reads a created OpenAI subscription pool from hasConnectedSubscriptionPool', () => {
+    const connected = build({
+      providers: [{ id: 'openai-sub-12345678', auth: { method: 'oauth' }, subscriptionPool: 'openai' }],
+      poolConnected: true,
+    });
+    expect(connected.reader('openai-sub-12345678')).toBe(true);
+    expect(connected.hasConnectedSubscriptionPool)
+      .toHaveBeenCalledWith('openai-sub-12345678', { includeBoundAccounts: true });
+
+    const disconnected = build({
+      providers: [{ id: 'openai-sub-12345678', auth: { method: 'oauth' }, subscriptionPool: 'openai' }],
+      poolConnected: false,
+    });
+    expect(disconnected.reader('openai-sub-12345678')).toBe(false);
+
+    const withoutPoolReader = createPiSubscriptionConnectionReader({
+      getActiveCatalog: () => catalogOf([
+        { id: 'openai-sub-12345678', auth: { method: 'oauth' }, subscriptionPool: 'openai' },
+      ]),
+      hasGrokOAuthLogin: () => false,
+      codexAccountState: () => ({ authenticated: false }),
+      hasCodexOAuthLoginReadOnly: () => true,
+    });
+    expect(withoutPoolReader('openai-sub-12345678')).toBe(false);
+  });
+
   it('reads an independent Codex account from its own login state', () => {
     const { reader, codexAccountState } = build({
       providers: [{ id: 'openai-a', auth: { method: 'oauth', native: 'codex' } }],

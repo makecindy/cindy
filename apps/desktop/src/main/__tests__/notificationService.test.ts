@@ -455,6 +455,22 @@ describe('notificationService — channels 分发', () => {
     expect(notificationCtor).toHaveBeenLastCalledWith(expect.objectContaining({ silent: false }));
   });
 
+  it('keeps the system notification sound muted when the event sound volume is zero', async () => {
+    const { initNotificationService } = await freshService();
+    const { DEFAULT_AGENT_ISLAND_SOUND_SETTINGS, hasAgentIslandNotificationSound } = await import('../../shared/agentIsland');
+    const settings = { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS, volume: 0 };
+    initNotificationService({
+      ...baseDeps(makeFeishuIm(null)),
+      isTaskAlertShownElsewhere: (kind) => kind !== 'error',
+      shouldSilenceTaskNotification: (kind) => hasAgentIslandNotificationSound(settings, kind),
+    });
+    await invokeHandler({
+      sessionId: 'quiet-error', title: 'Task', kind: 'error', alertEventId: 'turn:1:error',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    expect(notificationCtor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ silent: true }));
+  });
+
   it('arbitrates desktop toast suppression and disconnected-display fallback via isTaskAlertShownElsewhere', async () => {
     const { initNotificationService } = await freshService();
     let ownedElsewhere = true;

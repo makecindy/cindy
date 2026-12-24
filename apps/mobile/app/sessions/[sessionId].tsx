@@ -1,6 +1,8 @@
+import { useComposerKeyboardVoice } from '@/session/useComposerKeyboardVoice';
 import { RenderDiagnosticBoundary } from '@/debug/renderErrorBoundary';
 import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
 import { startSlashPaletteLoad } from '@/session/loadSlashPalette';
+import { useAtResourcePalette } from '@/session/useAtResourcePalette';
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { useMobileReplyReadAloud } from '@/voice-call/useMobileReplyReadAloud';
 import { isProviderSafetyRefusalError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
@@ -822,12 +824,7 @@ import {
   type MobileOutboxItem,
   type MobileRecoverableDraftItem,
 } from '@/session/sessionOutbox';
-import {
-  AT_RESOURCE_QUERY_DEBOUNCE_MS,
-  buildComposerPaletteCacheKey,
-  readAtResourceScanCache,
-  writeAtResourceScanCache,
-} from '@/session/composerPaletteCache';
+import { buildComposerPaletteCacheKey } from '@/session/composerPaletteCache';
 import {
   buildAgentCapabilitiesCacheKey,
   commitAgentCapabilities,
@@ -1135,6 +1132,8 @@ const COMPOSER_STATUS_ROW_RESERVED_HEIGHT = 28;
 const COMPOSER_STACK_GAP_HEIGHT = 4;
 const COMPOSER_INPUT_ROW_CHROME_HEIGHT = composerRowChrome.collapsed;
 const COMPOSER_CARD_ROW_CHROME_HEIGHT = composerRowChrome.expanded;
+const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;
+const COMPOSER_COLLAPSED_ERROR_HEIGHT = lineHeight.caption + spacing.xs;
 const REOPEN_MESSAGE_WINDOW_LIMITS = [20, 10, 5, 1] as const;
 const TAIL_RETRY_HIDE_TIMEOUT_MS = 15_000;
 const nativeConversationShareAvailable = Platform.OS === 'ios';
@@ -2325,6 +2324,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     [],
   );
   const remoteMediaQueueRef = useRef<CachedRemoteMediaQueue | null>(null);
+  const remoteMediaMountedRef = useRef(true);
+  useEffect(() => {
+    remoteMediaMountedRef.current = true;
+    return () => {
+      remoteMediaMountedRef.current = false;
+    };
+  }, []);
   const createRemoteMediaQueue = useCallback(() => createCachedRemoteMediaQueue(() => {
     const deps = remoteMediaDepsRef.current;
     return {
@@ -5950,7 +5956,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const resolveRemoteMedia = useCallback(
     (media: RemoteMediaRequest, opts?: RemoteMediaRequestOptions) =>
-      (remoteMediaQueueRef.current ??= createRemoteMediaQueue()).queue.request(media, opts),
+      remoteMediaMountedRef.current
+        ? (remoteMediaQueueRef.current ??= createRemoteMediaQueue()).queue.request(media, opts)
+        : Promise.reject(new Error(i18n.t('composer.attachments.mediaFetchCancelled'))),
     [createRemoteMediaQueue],
   );
 
@@ -6898,6 +6906,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       void finishVoiceRecording(options);
     };
   }, [finishVoiceRecording]);
+
+  const onKeyboardVoice = useComposerKeyboardVoice({
+    active: () => voiceRecordingActiveRef.current,
+    start: startVoiceRecording,
+    stop: () => { void finishVoiceRecording({ sendAfterTranscribe: false }); },
+    cancel: cancelVoiceForGestureTermination,
+  });
 
   const toggleVoiceRecording = useCallback(() => {
     if (voiceRecordingActiveRef.current || voiceState === 'listening') {
@@ -12635,13 +12650,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       let url: string;
       if (target.relPath === null || sshContext) {
         url = await fetchRemoteAbsFileToUrl(
-          { maker, deviceId, openLink, presignGet, stream: false, deleteOssObject },
+          { maker, deviceId, openLink, presignGet, stream: false, latest: true, deleteOssObject },
           target.absPath,
           sshContext,
         );
       } else {
         url = await exportRemoteFileToUrl(
-          { maker, deviceId, openLink, presignGet, deleteOssObject },
+          { maker, deviceId, openLink, presignGet, latest: true, deleteOssObject },
           workdir,
           target.relPath,
           0,
@@ -13620,14 +13635,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 deviceId,
                 ...(deletion.confirms(result.clientIds) ? [{ keepReadingPosition: true }] : []),
               );
+              deletion.retain(result.clientIds);
             } catch (err) {
+              deletion.release();
               if (isSessionRunningRemoteError(err)) {
                 Alert.alert(t('session.screen.deleteMessageBusy'));
               } else {
                 setError(formatRemoteError(err));
               }
             } finally {
-              deletion.release();
               setMessageActionBusy(null);
             }
           })();
@@ -13868,6 +13884,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ) : null}
         <SessionChromeLayer
           hiddenFromAccessibility={sessionListDrawerOverlayMounted}
+          height={topChromeHeight}
           left={paneLayout.detail.x}
           viewport={detailViewport}
           width={paneLayout.detail.width}
@@ -15711,6 +15728,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 remoteUnavailableReason={remoteUnavailableReason}
                 voiceState={voiceState}
                 voiceStartPending={voiceStartPending}
+                onKeyboardVoice={onKeyboardVoice}
                 voiceCaretPlacementPending={voiceCaretPlacementPending}
                 voiceError={voiceError}
                 voiceSpeakerFiltered={voiceSpeakerFiltered}
@@ -16246,21 +16264,11 @@ function SessionComposerPalette({
   const [slashPaletteLoading, setSlashPaletteLoading] = useState(false);
   const [slashFailed, setSlashFailed] = useState(false);
   const [slashRetry, setSlashRetry] = useState(0);
-  const [atRetry, setAtRetry] = useState(0);
   const partialSlash = useRef<{ key: string; items: MobileSlashCommand[] } | null>(null);
-  const [atResources, setAtResources] = useState<MobileAtResourceItem[]>([]);
-  const [atPaletteLoading, setAtPaletteLoading] = useState(false);
-  const [atFailed, setAtFailed] = useState(false);
-  const [atResourcesTruncated, setAtResourcesTruncated] = useState(false);
-
-  const atLoadSeqRef = useRef(0);
   const setSlashCommands = useCallback((commands: MobileSlashCommand[]) => {
     commandsRef.current = commands;
     setLocalSlashCommands(commands);
   }, [commandsRef]);
-  useEffect(() => () => {
-    atLoadSeqRef.current += 1;
-  }, []);
   const composerTrigger = useMemo(() => detectComposerTrigger(draft), [draft]);
   const visibleSlashCommands = useMemo(
     () => canUseComposer && composerTrigger.kind === 'slash'
@@ -16272,11 +16280,20 @@ function SessionComposerPalette({
       : [],
     [canUseComposer, canUseSideChats, composerTrigger, slashCommands, t],
   );
+  const atPalette = useAtResourcePalette({
+    deviceId,
+    sessionId: currentSession?.id,
+    agentKind: currentSession ? agentKindForSession(currentSession) : 'claude-code',
+    workingDir: canUseRemoteSessionControls ? currentSession?.workingDir : undefined,
+    query: composerTrigger.kind === 'at' ? composerTrigger.query : undefined,
+    maker,
+    openLink,
+  });
   const visibleAtResources = useMemo(
     () => canUseComposer && composerTrigger.kind === 'at'
-      ? filterAtResources(atResources, composerTrigger.query, 5)
+      ? filterAtResources(atPalette.items, composerTrigger.query, 5)
       : [],
-    [atResources, canUseComposer, composerTrigger],
+    [atPalette.items, canUseComposer, composerTrigger],
   );
 
   const slashSessionId = currentSession?.id ?? null;
@@ -16323,98 +16340,6 @@ function SessionComposerPalette({
     });
   }, [slashRetry, canUseRemoteSessionControls, composerTrigger.kind, slashSessionId, slashSessionAgentKind, slashSessionAgentDeviceId, slashSessionWorkingDir, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
 
-  useEffect(() => {
-    if (!canUseRemoteSessionControls || composerTrigger.kind !== 'at' || !currentSession?.workingDir || !deviceId) {
-      atLoadSeqRef.current += 1;
-      setAtResources([]);
-      setAtPaletteLoading(false);
-      setAtFailed(false);
-      setAtResourcesTruncated(false);
-      return;
-    }
-    const agentKind = agentKindForSession(currentSession);
-    const paletteCacheKey = buildComposerPaletteCacheKey(deviceId, agentKind, currentSession.workingDir);
-    const query = composerTrigger.query.trim();
-    const cachedScan = readAtResourceScanCache(paletteCacheKey);
-    if (cachedScan) {
-      setAtResources([...cachedScan.result.items]);
-      setAtResourcesTruncated(cachedScan.result.truncated);
-      setAtFailed(false);
-      if (cachedScan.fresh && !cachedScan.result.truncated) {
-        atLoadSeqRef.current += 1;
-        setAtPaletteLoading(false);
-        return;
-      }
-    }
-    const remoteQuery = cachedScan?.result.truncated ? query || undefined
-      : undefined;
-    const seq = ++atLoadSeqRef.current;
-    if (!cachedScan) {
-      setAtResources([]);
-      setAtResourcesTruncated(false);
-    }
-    setAtPaletteLoading(!cachedScan);
-    setAtFailed(false);
-    const timer = setTimeout(() => {
-      void withTransientRemoteRetry(async () => {
-        await openLink(deviceId);
-        return maker.scanAtResources(agentKind, {
-          workingDir: currentSession.workingDir!,
-          cap: 2000,
-          query: remoteQuery,
-        });
-      })
-        .then((result) => {
-          if (atLoadSeqRef.current !== seq) return;
-          if (!result.success) {
-            if (!cachedScan) {
-              setAtResources([]);
-              setAtResourcesTruncated(false);
-            }
-            setAtFailed(true);
-            return;
-          }
-          const items = Array.isArray(result.items) ? result.items : [];
-          const truncated = result.truncated === true;
-          setAtResources(items);
-          setAtResourcesTruncated(truncated);
-          setAtFailed(false);
-          if (!remoteQuery) {
-            writeAtResourceScanCache(paletteCacheKey, { items, truncated });
-            if (truncated && query) {
-              void withTransientRemoteRetry(async () => {
-                await openLink(deviceId);
-                return maker.scanAtResources(agentKind, {
-                  workingDir: currentSession.workingDir!,
-                  cap: 2000,
-                  query,
-                });
-              })
-                .then((followup) => {
-                  if (atLoadSeqRef.current !== seq) return;
-                  if (!followup.success) { setAtFailed(true); return; }
-                  setAtResources(Array.isArray(followup.items) ? followup.items : []);
-                  setAtResourcesTruncated(followup.truncated === true);
-                })
-                .catch(() => { if (atLoadSeqRef.current === seq) setAtFailed(true); });
-            }
-          }
-        })
-        .catch(() => {
-          if (atLoadSeqRef.current !== seq) return;
-          if (!cachedScan) {
-            setAtResources([]);
-            setAtResourcesTruncated(false);
-          }
-          setAtFailed(true);
-        })
-        .finally(() => {
-          if (atLoadSeqRef.current === seq) setAtPaletteLoading(false);
-        });
-    }, query === '' ? 0 : AT_RESOURCE_QUERY_DEBOUNCE_MS);
-    return () => { clearTimeout(timer); atLoadSeqRef.current += 1; };
-  }, [atRetry, canUseRemoteSessionControls, composerTrigger, currentSession, deviceId, maker, openLink]);
-
 
   return (
     <>
@@ -16432,7 +16357,7 @@ function SessionComposerPalette({
           {!shareSelectionActive && canUseComposer && composerTrigger.kind === 'slash' ? (
             <ComposerPalettePanel
               emptyText={t('session.common.noMatchingCommands')}
-              failed={slashFailed}
+              failure={slashFailed ? 'retryable' : null}
               onRetry={() => setSlashRetry(value => value + 1)}
               loading={slashPaletteLoading}
               maxHeight={nativeShellLayout.paletteMaxHeight}
@@ -16459,10 +16384,10 @@ function SessionComposerPalette({
 
           {!shareSelectionActive && canUseComposer && composerTrigger.kind === 'at' ? (
             <ComposerPalettePanel
-              emptyText={atResourcesTruncated ? t('session.common.keepTypingToNarrow') : t('session.common.noMatchingResources')}
-              failed={atFailed}
-              onRetry={() => setAtRetry(value => value + 1)}
-              loading={atPaletteLoading}
+              emptyText={atPalette.truncated ? t('session.common.keepTypingToNarrow') : t('session.common.noMatchingResources')}
+              failure={atPalette.failure}
+              onRetry={atPalette.retry}
+              loading={atPalette.loading}
               maxHeight={nativeShellLayout.paletteMaxHeight}
               testID="session.atPalette"
             >
@@ -16537,6 +16462,7 @@ interface SessionComposerInputProps {
   composerSendUnavailableReason: string | null;
   voiceState: MobileVoiceState;
   voiceStartPending: boolean;
+  onKeyboardVoice: ReturnType<typeof useComposerKeyboardVoice>;
   voiceCaretPlacementPending: boolean;
   voiceError: string | null;
   voiceSpeakerFiltered: boolean;
@@ -16584,7 +16510,7 @@ function SessionComposerInput({
   promptRecommendation,
   onDismissPromptRecommendation,
   preserveEditsBeforeSendClear,
-  source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
+  source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, onKeyboardVoice, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
   onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
 }: SessionComposerInputProps) {
@@ -16755,10 +16681,11 @@ function SessionComposerInput({
     const rowChrome = composerCardActive
       ? COMPOSER_CARD_ROW_CHROME_HEIGHT
       : COMPOSER_INPUT_ROW_CHROME_HEIGHT;
+    const attachmentErrorReserve = attachmentError && !composerCardActive ? COMPOSER_COLLAPSED_ERROR_HEIGHT : 0;
     return (
-      COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + rowChrome + composerAttachmentTrayHeight
+      COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + attachmentErrorReserve + rowChrome + composerAttachmentTrayHeight
     );
-  }, [composerAttachmentTrayHeight, composerCardActive, headerHeight, voiceStatusVisible]);
+  }, [attachmentError, composerAttachmentTrayHeight, composerCardActive, headerHeight, voiceStatusVisible]);
   const composerInputMaxContentHeight = useMemo(() => {
     const availableHeight = nativeShellLayout.composerMaxHeight - composerChromeHeight;
     return Math.min(
@@ -16928,7 +16855,7 @@ function SessionComposerInput({
     voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement,
   });
   const attachmentStatus = attachmentError ? (
-    <Text numberOfLines={composerCardActive ? 2 : 1} style={styles.attachmentErrorText} testID="session.attachmentStatus">
+    <Text numberOfLines={composerCardActive ? COMPOSER_ATTACHMENT_ERROR_MAX_LINES : 1} style={styles.attachmentErrorText} testID="session.attachmentStatus">
       {attachmentError}
     </Text>
   ) : null;
@@ -17038,6 +16965,8 @@ function SessionComposerInput({
                     ]}>
                       <ResizableComposerInputRow resize={composerResize}
                         key={sessionId}
+                        onKeyboardVoice={onKeyboardVoice}
+                        keyboardVoiceEnabled={canUseComposer && voiceUiAvailable}
                         frameOutside={nativeComposerFrameAvailable}
                         bodyScrollGesture={composerResize.scrollGesture}
                         bodyScrollRef={composerScrollViewRef}

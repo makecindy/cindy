@@ -1155,16 +1155,20 @@ export class RemoteDesktopController {
       if (handle) this.lastReplacedDisplay = replaced;
       const original = this.originalResolution;
       if (original) {
-        if ((await this.deps.displayPresent?.(original.displayId)) !== false)
-          await (this.deps.restoreResolution ?? this.deps.resolution)!(
-            original.displayId,
-            original.modeId,
-            () => {
-              if (this.active || this.originalResolution !== original)
-                throw new Error('DESKTOP_LEASE_EXPIRED');
-            },
-            original,
-          );
+        try {
+          if ((await this.deps.displayPresent?.(original.displayId)) !== false)
+            await (this.deps.restoreResolution ?? this.deps.resolution)!(
+              original.displayId,
+              original.modeId,
+              () => {
+                if (this.active || this.originalResolution !== original)
+                  throw new Error('DESKTOP_LEASE_EXPIRED');
+              },
+              original,
+            );
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== 'DESKTOP_DISPLAY_CHANGED') throw error;
+        }
         if (this.originalResolution === original) this.originalResolution = null;
       }
       return replaced;

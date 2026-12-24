@@ -1168,6 +1168,71 @@ it('selects a subscription account when switching existing Pi history into the O
   expect(start).toHaveBeenCalledTimes(2);
 });
 
+it('keeps the selected created or legacy OpenAI subscription providerId for Pi sessions', async () => {
+  const createdId = 'openai-sub-12345678';
+  const legacyId = 'openai-old';
+  const apiId = 'openai-api';
+  h.pools.openai = {
+    strategy: 'order',
+    disconnected: true,
+    legacyCodexAccounts: { [legacyId]: 'legacy-own' },
+    accounts: [account('first'), account('legacy-own'), account('legacy-extra')],
+  };
+  h.created[createdId] = { kind: 'openai', name: 'Work Codex', account: 'first' };
+  h.placement['openai:first'] = createdId;
+  h.placement['openai:legacy-own'] = legacyId;
+  h.placement['openai:legacy-extra'] = legacyId;
+  h.rpc.mockImplementation(async () => ({
+    data: [{ id: 'gpt-6.3-astra' }, { id: 'gpt-6.1-terra' }, { id: 'gpt-6-luna' }],
+    nextCursor: null,
+  }));
+
+  const start = vi.fn<BaseAgent['startSession']>(async () => ({ id: 'pi-pool', close: async () => {} } as unknown as AgentSessionHandle));
+  const fork = vi.fn<BaseAgent['forkSdkSession']>(async () => ({ newSdkSessionId: 'pi-pool-fork', uuidMap: new Map() }));
+  const agent = withSubscriptionAccounts({ kind: 'pi', startSession: start, forkSdkSession: fork } as unknown as BaseAgent);
+
+  const createdHandle = await agent.startSession({
+    sessionId: 'pi-created-pool',
+    providerId: createdId,
+    model: 'chatgpt/gpt-6.3-astra',
+  } as StartSessionOptions);
+  expect(start.mock.lastCall?.[0].providerId).toBe(createdId);
+  expect(start.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/first');
+  await agent.forkSdkSession({
+    sourceSdkSessionId: 'pi-pool',
+    workingDir: '/tmp',
+    providerId: createdId,
+    model: 'chatgpt/gpt-6.3-astra',
+  } as ForkSdkSessionOptions);
+  expect(fork.mock.lastCall?.[0].providerId).toBe(createdId);
+  expect(fork.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/first');
+  await createdHandle.close();
+
+  h.pools.openai.accounts[1].paused = true;
+  const legacyHandle = await agent.startSession({
+    sessionId: 'pi-legacy-pool',
+    providerId: legacyId,
+    model: 'chatgpt/gpt-6.1-terra',
+  } as StartSessionOptions);
+  expect(start.mock.lastCall?.[0].providerId).toBe(legacyId);
+  expect(start.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/legacy-extra');
+  await legacyHandle.close();
+
+  h.pools.openai.accounts[0].paused = true;
+  h.apiMembers = [{ ...account('mixed-key'), connectionId: apiId, providerId: createdId }];
+  setCustomProviderKeyReader(id => id === apiId ? 'synthetic-key' : null);
+  try {
+    const mixedHandle = await agent.startSession({
+      sessionId: 'pi-mixed-key',
+      providerId: createdId,
+      model: 'chatgpt/gpt-6-luna',
+    } as StartSessionOptions);
+    expect(start.mock.lastCall?.[0].providerId).toBe(apiId);
+    expect(start.mock.lastCall?.[0].model).toBe('gpt-6-luna');
+    await mixedHandle.close();
+  } finally { setCustomProviderKeyReader(() => null); }
+});
+
 it('does not fall back to legacy authentication for an unbound Pi resume with a disconnected pool', async () => {
   h.pools.openai = { strategy: 'order', disconnected: true, accounts: [account('default')] };
   const start = vi.fn<BaseAgent['startSession']>();
@@ -8299,6 +8364,19 @@ describe('native account assignment on the executing computer', () => {
     h.bindings.set('task:bound-key', { providerId: 'openai', accountId: 'key-fixture' });
     await expect(readBoundSubscriptionBelowReserve('openai', 'bound-key', 'gpt-5', 10)).resolves.toBe(false);
     await expect(readBoundSubscriptionBelowReserve('openai', 'unbound', 'gpt-5', 10)).resolves.toBeUndefined();
+  });
+
+  it('reads the bound account window against the reserve with an inclusive boundary and task-before-native binding', async () => {
+    const resetsAt = Date.now() / 1000 + 7200;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      claudeUsage: { updatedAt: Date.now(), fiveHour: { utilization: dir.endsWith('second') ? 90 : 10, resetsAt } },
+    }));
+    h.bindings.set('task:task-1', { providerId: 'anthropic', accountId: 'second' });
+    h.bindings.set('native:sdk-1', { providerId: 'anthropic', accountId: 'default' });
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'task-1', 'claude-sonnet-5', 10, 'sdk-1')).resolves.toBe(true);
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'task-1', 'claude-sonnet-5', 9, 'sdk-1')).resolves.toBe(false);
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'other', 'claude-sonnet-5', 9, 'sdk-1')).resolves.toBe(false);
+    await expect(readBoundSubscriptionBelowReserve('anthropic', 'other', 'claude-sonnet-5', 10)).resolves.toBeUndefined();
   });
 
   it('forces fresh usage on post-limit task lookup and preserves pre-pool default fallback', async () => {
