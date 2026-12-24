@@ -28,13 +28,13 @@ import { HomeDevices } from './homeDevices';
 import { readHomeDisplay, homeTask, cachedHomeTitle, isHomeTaskListSession } from './homeList';
 import { modelBrand, providerBrand } from './modelBrand';
 import { mergeRetainedCatalog, missingPickerChannel, modelControls, modelParameters, needsRetainedModel, orderProviderCatalog, retainedRoute, selectedModel } from './modelPicker';
-import { buildFavoriteMutation, buildUnifiedPickerCatalog, computeModelWarning, formatContextWindow, MODEL_GROUPS_FILTER_ID, normalizeFavorites, normalizeModelGroups, normalizePluginEngines, providerDisplayTitle, providerSectionTitle, safeParseFavorites } from './unifiedModelPicker';
+import { buildFavoriteMutation, buildUnifiedPickerCatalog, computeModelWarning, formatContextWindow, MODEL_GROUPS_FILTER_ID, normalizeFavorites, normalizeModelGroups, normalizePluginEngines, pluginEnginePermissionModes, providerDisplayTitle, providerSectionTitle, safeParseFavorites } from './unifiedModelPicker';
 import { messageMedia } from './media';
 import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
-import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, modelKey, modelNeedsReselection, mobileQuotaSource, MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, parseModelFavorites, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent, dbToMakerEngineKind } from './protocol.generated';
+import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, modelKey, modelNeedsReselection, mobileQuotaSource, MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, parseModelFavorites, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent, dbToMakerAgentKind, dbToMakerEngineKind } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
@@ -995,9 +995,9 @@ export class Workspace {
       throw error;
     }
   }
-  async requestHost(client, host, channel, args, guard) {
+  async requestHost(client, host, channel, args, guard, timeoutMs) {
     guard();
-    const timeout = (['maker:fork','maker:regenerate-title','maker:goal:set','maker:goal:resume','maker:session:enable-orca','maker:session:disable-orca','maker:worker:create'].includes(channel) || channel.startsWith('maker:rewind:')) ? resolveRemoteInvokeTimeoutMs(channel, args, 'mobile') : undefined;
+    const timeout = timeoutMs ?? ((['maker:fork','maker:regenerate-title','maker:goal:set','maker:goal:resume','maker:session:enable-orca','maker:session:disable-orca','maker:worker:create'].includes(channel) || channel.startsWith('maker:rewind:')) ? resolveRemoteInvokeTimeoutMs(channel, args, 'mobile') : undefined);
     const response = await client.invoke(host, { channel, args }, timeout, { beforeDispatch: guard });
     guard();
     if (!response.ok) {
@@ -1194,7 +1194,7 @@ export class Workspace {
     await Promise.all([this.companions?.refresh(), ...reads]);
   }
   loadCompanionCall(key, visible = true) { return this.companions?.loadCall(key, visible); }
-  async companionAvatar(row, visible) { return await this.companions?.avatars.load(row, visible) || ''; }
+  async companionAvatar(row, visible, cachedOnly) { return await this.companions?.avatars.load(row, visible, cachedOnly) || ''; }
   createHomeCompanion(host, kind, name, members, portrait, requestId) { return this.companions.createOn(host, kind, name, members, portrait, requestId); }
   seenCompanionMessage(id, key, thread) { this.companions?.seenMessage(id, key, thread); }
   async openCompanion(key, fromRoom) {
@@ -2155,8 +2155,10 @@ export class Workspace {
       }
     }
     if (!options) {
-      const caps = await read('maker:get-capabilities', [agent]);
-      const reported = kind === 'model' ? caps?.availableModels : caps?.permissionModes;
+      const reported = agent === 'acp' ? (kind === 'permission' ? pluginEnginePermissionModes(await read('maker:list-plugin-engines', []).catch(err => {
+        if (!['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'NOT_FOUND'].includes(err?.code)) throw err;
+        return [];
+      }), this.state.provider || this.taskRow?.providerId) : []) : (await read('maker:get-capabilities', [agent]))?.[kind === 'model' ? 'availableModels' : 'permissionModes'];
       options = (reported || []).filter(o => o?.id && !(forWorker && this.taskRow?.remoteHostId && isSubscriptionDirectRoute(o.id))).map(o => {
         const currentSource = o.id === this.state.model && this.state.provider ? providerBrand({ id:this.state.provider }) : undefined;
         return { id: o.id, kind: kind === 'model' ? 'model' : undefined, title: o.displayName || o.label || o.id, summary: o.description || '', model: o.id,
@@ -3236,7 +3238,7 @@ export class Workspace {
     const { agentReferences, replyQuote, ...textMetadata } = metadata || {};
     const createdAt = new Date().toISOString();
     const createOpts = {
-      agentKind: row.agentKind === 'codex' || row.agentKind === 'pi' ? row.agentKind : 'claude-code', workingDir: row.workingDir,
+      agentKind: dbToMakerAgentKind(row.agentKind), workingDir: row.workingDir,
       model: row.model, effort: row.effort || '', permissionMode: permissionModeOrAsk(row.permissionMode),
       fastMode: row.fastMode, planMode: pending.modelText ? false : row.planMode, projectDir: row.projectDir || undefined,
       providerId: row.providerId || undefined, remoteHostId: row.remoteHostId || undefined,

@@ -18,7 +18,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -2656,8 +2656,8 @@ test('route a notification, accept a share and recover one attachment-only messa
   app.startVoice();await app.back();complete('迟到的语音','');assert.equal(app.state.draft,'');
 });
 
-async function roomFixture(tag, request) {
-  globalThis.harmonyPorts = { request };
+async function roomFixture(tag, request, ports) {
+  globalThis.harmonyPorts = { request, ...ports };
   const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + tag);
   const app = new Workspace(() => {}, true);
   const values = new Map();
@@ -2838,6 +2838,172 @@ test('cold group appears while actors and local order are pending, and late resu
   await refresh;
   assert.deepEqual(app.state.companions, []);
   assert.deepEqual(writes, []);
+});
+
+test('topic group main list shows the latest two snapshot replies per topic without extra reads or deleted text', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(30), bot = roomUuid(31);
+  const topic = { id: roomUuid(32), kind: 'group', state: 'joined', name: 'Topics', head: '7', revision: 1, created_at: '2026-01-01' };
+  const plain = { ...topic, id: roomUuid(33), name: 'Plain', head: '3' };
+  const members = [{ id: bot, kind: 'bot', state: 'joined', name: 'Editor' }, { id: self, kind: 'human', state: 'joined', name: 'Me', role: 'owner' }];
+  const rootA = { ...roomMessage(1, bot, 0), replyCount: 4 }, rootC = { ...roomMessage(5, bot, 5), replyCount: 2 }, rootD = roomMessage(9, bot, 9);
+  const reply = (n, author, text, extra) => ({ ...roomMessage(n, author, n, [{ type: 'text', text }]), threadRootId: rootA.id, ...extra });
+  let topicMessages = [rootA, reply(4, self, 'r4\nnext line'), reply(2, bot, 'r2'), reply(3, bot, 'r3'), reply(6, bot, 'secret', { deleted: true }), reply(7, bot, 'joined', { origin: 'system' }), rootC];
+  let mode = 'topic';
+  const reads = new Map();
+  let threadPage = [reply(8, bot, 'r8', { deleted: true }), reply(4, self, 'edited'), reply(3, bot, 'r3')];
+  const app = await roomFixture('topic-replies', async url => {
+    const path = url.split('/v1')[1];
+    reads.set(path, (reads.get(path) || 0) + 1);
+    if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true } };
+    if (path === '/actors') return [];
+    if (path === '/conversations?limit=100') return [topic, plain];
+    if (path === '/conversations/' + topic.id + '/snapshot') return { room: { ...topic, chat_mode: mode }, members, messages: topicMessages };
+    if (path === '/conversations/' + plain.id + '/snapshot') return { room: plain, members, messages: [{ ...roomMessage(2, bot, 1), replyCount: 1 }, reply(3, bot, 'plain reply')] };
+    if (path === '/conversations/' + topic.id + '/messages?limit=100') return [rootD, rootC, rootA];
+    if (path === '/conversations/' + topic.id + '/messages?limit=100&threadRootId=' + rootA.id) return threadPage;
+    if (path === '/conversations/' + plain.id + '/messages?limit=100') return [{ ...roomMessage(2, bot, 1), replyCount: 1 }];
+    if (path.endsWith('/executions')) return [];
+    assert.fail('Unexpected path ' + path);
+  });
+  await app.refreshCompanions();
+  const c = app.companions, key = id => JSON.stringify(['group', '', id]);
+  const me = c.groups.rows.get(topic.id).memberNames.get(self);
+  assert.ok(app.state.companions.every(row => !('topicReplies' in row)));
+  await app.openCompanion(key(plain.id));
+  assert.ok(app.state.cloudMessages.every(row => !row.topicReplies));
+  await app.openCompanion(key(topic.id));
+  const shown = () => app.state.cloudMessages.map(row => [row.id, row.replyCount, row.topicReplies?.map(r => r.author + ':' + r.text)]);
+  assert.deepEqual(shown(), [[rootA.id, 4, ['Editor:r3', me + ':r4 next line']], [rootC.id, 2, []], [rootD.id, 0, undefined]]);
+  assert.deepEqual(app.state.cloudMessages[0].topicReplies.map(r => r.authorId), [bot, self]);
+  assert.ok(app.state.cloudMessages[0].topicReplies.every(r => /\d{2}:\d{2}/.test(r.time)));
+  assert.ok(!JSON.stringify(app.state).includes('secret'));
+  const messageReads = reads.get('/conversations/' + topic.id + '/messages?limit=100');
+  topic.head = '8';
+  topicMessages = [...topicMessages, reply(8, bot, 'r8', { createdAt: undefined })];
+  await app.refreshCompanions();
+  assert.deepEqual(shown()[0][2], [me + ':r4 next line', 'Editor:r8']);
+  assert.deepEqual(app.state.cloudMessages[0].topicReplies.map(r => 'time' in r), [true, false]);
+  assert.equal(reads.get('/conversations/' + topic.id + '/messages?limit=100'), messageReads);
+  const snapshots = reads.get('/conversations/' + topic.id + '/snapshot'), before = app.state.cloudMessages;
+  await app.refreshCompanions();
+  assert.equal(reads.get('/conversations/' + topic.id + '/snapshot'), snapshots);
+  assert.equal(app.state.cloudMessages, before);
+  await app.openRoomThread(rootA.id);
+  assert.ok(app.closeRoomThread());
+  await until(() => !app.state.cloudLoading);
+  assert.deepEqual(shown()[0][2], ['Editor:r3', me + ':edited']);
+  threadPage = [];
+  await app.openRoomThread(rootA.id);
+  assert.ok(app.closeRoomThread());
+  await until(() => !app.state.cloudLoading);
+  assert.deepEqual(shown()[0][2], []);
+  assert.equal(reads.get('/conversations/' + topic.id + '/snapshot'), snapshots);
+  topic.head = '9'; mode = 'standard';
+  await app.refreshCompanions();
+  assert.deepEqual(shown(), [[rootA.id, 4, undefined], [rootC.id, 2, undefined], [rootD.id, 0, undefined]]);
+});
+
+test('topic reply previews drop only the topics changed elsewhere and recover from existing reads', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(60), bot = roomUuid(61);
+  const members = [{ id: bot, kind: 'bot', state: 'joined', name: 'Editor' }, { id: self, kind: 'human', state: 'joined', name: 'Me', role: 'owner' }];
+  const reply = (n, root) => ({ ...roomMessage(n, bot, n, [{ type: 'text', text: 'r' + n }]), threadRootId: roomUuid(root) });
+  const neighbor = [2, ['r6', 'r7']];
+  for (const [tag, dropped, added, revision, expected] of [
+    ['deleted', 5, 0, 1, [2, ['r3', 'r4']]],
+    ['added', 0, 8, 1, [4, ['r5', 'r8']]],
+    ['swapped', 5, 8, 2, [3, ['r4', 'r8']]],
+    ['unchanged', 0, 0, 1, [3, ['r4', 'r5']]],
+    ['unversioned', 0, 0, undefined, [3, ['r4', 'r5']]],
+  ]) for (const recovery of ['snapshot', 'thread']) {
+    const room = { id: roomUuid(62), kind: 'group', state: 'joined', name: 'Topics', head: '7', revision: 1, created_at: '2026-01-01' };
+    const base = '/conversations/' + room.id, reads = [];
+    let replies = [reply(3, 1), reply(4, 1), reply(5, 1), reply(6, 2), reply(7, 2)], rootRevision = 1;
+    const roots = () => [2, 1].map(n => ({ ...roomMessage(n, bot, n), revision: n === 1 ? rootRevision : 1,
+      replyCount: replies.filter(r => r.threadRootId === roomUuid(n)).length }));
+    const app = await roomFixture('topic-resume-' + tag + '-' + recovery, async url => {
+      const path = url.split('/v1')[1];
+      reads.push(path);
+      if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true } };
+      if (path === '/actors') return [];
+      if (path === '/conversations?limit=100') return [room];
+      if (path === base + '/snapshot') return { room: { ...room, chat_mode: 'topic' }, members, messages: [...roots(), ...replies] };
+      if (path === base + '/messages?limit=100') return roots();
+      if (path === base + '/messages?limit=100&threadRootId=' + roomUuid(1)) return replies.filter(r => r.threadRootId === roomUuid(1)).reverse();
+      if (path.endsWith('/executions')) return [];
+      assert.fail('Unexpected path ' + path);
+    });
+    const settled = async () => { await new Promise(setImmediate); await until(() => !app.state.cloudLoading); };
+    const shown = () => app.state.cloudMessages.map(row => [row.replyCount, row.topicReplies.map(r => r.text)]);
+    await app.refreshCompanions();
+    await app.openCompanion(JSON.stringify(['group', '', room.id]));
+    assert.deepEqual(shown(), [[3, ['r4', 'r5']], neighbor], tag);
+    replies = replies.filter(r => r.id !== roomUuid(dropped));
+    if (added) replies.push(reply(added, 1));
+    rootRevision = revision;
+    reads.length = 0;
+    app.background();
+    app.foreground();
+    await settled();
+    const changed = dropped || added;
+    assert.deepEqual(shown(), [changed ? [expected[0], []] : expected, neighbor], tag);
+    assert.deepEqual(reads.toSorted(), [base + '/executions', base + '/messages?limit=100'], tag);
+    if (recovery === 'snapshot') {
+      if (changed) room.head = '8';
+      await app.refreshCompanions();
+    } else {
+      await app.openRoomThread(roomUuid(1));
+      assert.ok(app.closeRoomThread());
+      await settled();
+    }
+    assert.deepEqual(shown(), [expected, neighbor], tag + ' ' + recovery);
+    await app.cloudHistory(false);
+    assert.deepEqual(shown(), [expected, neighbor], tag + ' ' + recovery);
+  }
+});
+
+test('topic reply previews skip quote cards and keep the new reply body', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { topicReplies } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#topic-quote');
+  const root = roomUuid(40), author = roomUuid(42), old = 'old words '.repeat(25);
+  const quote = { type: 'card', namespace: 'cindy.quote', schemaRevision: 1, fallback: '> Editor: ' + old,
+    data: { messageId: roomUuid(41), authorName: 'Editor', authorKind: 'bot', excerpt: old, attachmentCount: 0, attachmentName: null } };
+  const replies = [
+    { ...roomMessage(2, author, 1, [quote, { type: 'text', text: 'new reply\nsecond line' }]), threadRootId: root },
+    { ...roomMessage(3, author, 2, [quote]), threadRootId: root },
+  ];
+  assert.ok(quote.fallback.length > 160);
+  assert.deepEqual(topicReplies(replies, new Map([[author, 'Me']])).get(root).map(r => r.author + ':' + r.text), ['Me:new reply second line']);
+});
+
+test('topic reply avatars read only the cached portrait and leave other avatar loads untouched', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=', 'base64');
+  const image = 'data:image/png;base64,' + png.toString('base64');
+  const gate = Promise.withResolvers(), started = Promise.withResolvers();
+  let requests = 0, downloads = 0;
+  const app = await roomFixture('topic-avatar-cache', async () => { requests++; throw new Error('No network expected'); },
+    { downloadAvatarBytes: async () => { downloads++; started.resolve(); await gate.promise; return png; } });
+  const cached = { key: 'cached', host: '', id: roomUuid(50), title: 'Cached', avatar: 'C', cloudImage: 'https://unit.invalid/cached.png' };
+  const missing = { ...cached, key: 'missing', id: roomUuid(51), cloudImage: 'https://unit.invalid/missing.png' };
+  app.show({ cloudProfile: { title: 'Topics', members: [cached, missing] } });
+  await app.cache.write([app.session.id, '', cached.cloudImage, 'companion-avatar'], image);
+  assert.equal(await app.companionAvatar(cached, () => true, true), image);
+  assert.equal(await app.companionAvatar(missing, () => true, true), '');
+  assert.equal(await app.companionAvatar({ ...cached, key: 'unlisted' }, () => true, true), '');
+  assert.equal(await app.companionAvatar(cached, () => false, true), '');
+  assert.deepEqual([requests, downloads], [0, 0]);
+  const normal = app.companionAvatar(missing, () => true);
+  await started.promise;
+  assert.equal(await app.companionAvatar(missing, () => true, true), '');
+  gate.resolve();
+  assert.equal(await normal, image);
+  assert.equal(await app.companionAvatar(missing, () => true, true), image);
+  app.session = { id: 'other-user' };
+  assert.equal(await app.companionAvatar(cached, () => true, true), '');
+  assert.deepEqual([requests, downloads], [0, 1]);
 });
 
 test('direct preview paging yields between home refreshes and restarts when the head changes', async t => {
@@ -4178,6 +4344,297 @@ test('Harmony push serializes token updates and ignores a late result from an ol
   release();
   await late;
   assert.equal(app.state.pushEnabled,false);
+});
+
+test('plugin engine tasks map acp away from built-in channels and keep engine-specific permissions and plan mode isolated', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#acp-palette-caps');
+  const ws = new Workspace(() => {});
+  ws.session = { id: 'user' };
+  ws.taskRow = { id: 't-acp', workingDir: '/project', workspaceKind: 'project', agentKind: 'acp', providerId: 'acp-plugin:demo:eng-a', permissionMode: 'ask' };
+  ws.show({ device: 'h', task: 't-acp', taskTools: true, linked: true, agent: 'acp', provider: 'acp-plugin:demo:eng-a', permission: 'ask', taskDirectory: '/project' });
+  const calls = [];
+  let agentsError = null;
+  let enginesError = null;
+  let pluginEngines = [
+    {
+      key: 'demo:eng-a',
+      providerId: 'acp-plugin:demo:eng-a',
+      name: 'Engine A',
+      models: [{ id: 'm1', displayName: 'M1' }],
+      permissionModes: [
+        { id: 'ask', displayName: 'Default permissions' },
+        { id: 'bypassPermissions', displayName: 'Full access' },
+      ],
+      defaultPermissionMode: 'ask',
+    },
+    {
+      key: 'demo:eng-plan',
+      providerId: 'acp-plugin:demo:eng-plan',
+      name: 'Engine Plan',
+      models: [{ id: 'm2', displayName: 'M2' }],
+      permissionModes: [
+        { id: 'ask', displayName: 'Default permissions' },
+        { id: 'plan', displayName: 'Plan' },
+      ],
+      defaultPermissionMode: 'ask',
+    },
+    {
+      key: 'demo:malformed-empty',
+      permissionModes: [{ id: 'plan', displayName: 'Plan' }],
+    },
+  ];
+  ws.invoke = async (ch, args = []) => {
+    calls.push([ch, args]);
+    if (ch === 'maker:scan-at-resources') {
+      if (!['claude-code', 'codex', 'pi'].includes(args[0])) {
+        return { success: false, error: 'agentKind required', items: [], truncated: false };
+      }
+      return { success: true, items: [{ type: 'file', relPath: 'src/app.ts', name: 'app.ts' }], truncated: false };
+    }
+    if (ch === 'maker:list-agent-commands') {
+      if (args[0] === 'acp') return { success: false, error: "Agent 'acp' is not registered", commands: [] };
+      return { success: true, commands: [{ name: 'compact', description: 'Compact' }] };
+    }
+    if (ch === 'maker:list-agent-skills') {
+      return { success: true, skills: [{ kind: 'agent-skill', name: 'review', description: 'Review' }] };
+    }
+    if (ch === 'maker:list-desktop-commands') return { success: true, commands: [{ kind: 'desktop', name: 'goal' }] };
+    if (ch === 'maker:list-available-agents') {
+      if (agentsError) throw agentsError;
+      return ['codex'];
+    }
+    if (ch === 'maker:get-capabilities') {
+      if (args[0] !== 'codex') throw Object.assign(new Error('agent_not_registered'), { code: 'INVALID_PARAMS' });
+      return {
+        supportsOrcaWorkerPermissionMode: true,
+        planMode: { supported: true },
+        permissionModes: [
+          { id: 'ask', label: 'Ask' },
+          { id: 'acceptEdits', label: 'Accept Edits' },
+          { id: 'plan', label: 'Plan' },
+        ],
+      };
+    }
+    if (ch === 'maker:list-plugin-engines') {
+      if (enginesError) throw enginesError;
+      return pluginEngines;
+    }
+    if (ch === 'maker:plugins:get-state') return { effectiveEnabled: true };
+    if (ch === 'maker:worker-roles:get') return { roles: [{ role: 'worker', task: '' }] };
+    if (ch === 'maker:orca:execution-devices') return { devices: [] };
+    if (ch === 'maker:set-permission-mode') return { ok: true };
+    if (ch === 'maker:set-plan-mode') assert.fail('acp task must not call maker:set-plan-mode');
+    assert.fail(`unexpected channel: ${ch}`);
+  };
+
+  const actions = ws.taskActions();
+  const atFiles = await actions.palette('Check @');
+  assert.equal(atFiles.length, 1);
+  assert.match(atFiles[0].id, /@src\/app\.ts/);
+  assert.equal(calls.find(([ch]) => ch === 'maker:scan-at-resources')[1][0], 'claude-code');
+
+  const slash = await actions.palette('/');
+  assert.ok(slash.some((c) => c.title === '/review'));
+  assert.equal(calls.some(([ch]) => ch === 'maker:list-agent-commands'), false);
+  assert.equal(calls.find(([ch]) => ch === 'maker:list-agent-skills')[1][0], 'acp');
+
+  const permOptions = await ws.preferences('permission');
+  assert.deepEqual(permOptions.map((o) => o.id), ['ask', 'bypassPermissions']);
+
+  const modes = await actions.modes();
+  assert.deepEqual(modes, { plan: false, collab: true });
+  await assert.rejects(actions.plan(true));
+
+  const collab = await actions.collaboration();
+  assert.equal(collab.canAdd, true);
+  assert.ok(calls.some(([ch, a]) => ch === 'maker:get-capabilities' && a[0] === 'codex'));
+  assert.equal(calls.some(([ch, a]) => ch === 'maker:get-capabilities' && (a[0] === 'acp' || a[0] === 'claude-code')), false);
+
+  ws.show({ provider: 'acp-plugin:demo:eng-plan@openai' });
+  const switchedActions = ws.taskActions();
+  assert.deepEqual(await switchedActions.modes(), { plan: true, collab: true });
+  await switchedActions.plan(true);
+  assert.ok(calls.some(([ch, a]) => ch === 'maker:set-permission-mode' && a[1] === 'plan'));
+
+  ws.taskRow = { ...ws.taskRow, providerId: '' };
+  ws.show({ provider: '' });
+  const emptyProviderPerms = await ws.preferences('permission');
+  assert.deepEqual(emptyProviderPerms.map((o) => o.id), ['ask', 'bypassPermissions']);
+  assert.equal((await ws.taskActions().modes()).plan, false);
+
+  ws.taskRow = { ...ws.taskRow, providerId: 'acp-plugin:demo:eng-a' };
+  ws.show({ provider: 'acp-plugin:demo:eng-a' });
+  const beforeOffline = calls.length;
+  agentsError = Object.assign(new Error('offline'), { code: 'OFFLINE' });
+  await assert.rejects(ws.taskActions().modes(), err => err?.code === 'OFFLINE');
+  assert.deepEqual(calls.slice(beforeOffline).map(([ch]) => ch), ['maker:list-available-agents']);
+  agentsError = null;
+
+  enginesError = Object.assign(new Error('timeout'), { code: 'TIMEOUT' });
+  await assert.rejects(ws.preferences('permission'), err => err?.code === 'TIMEOUT');
+  await assert.rejects(ws.taskActions().modes(), err => err?.code === 'TIMEOUT');
+
+  enginesError = Object.assign(new Error('not allowed'), { code: 'CHANNEL_NOT_ALLOWED' });
+  const unsupportedPerms = await ws.preferences('permission');
+  assert.deepEqual(unsupportedPerms.map((o) => o.id), ['ask', 'bypassPermissions']);
+  assert.equal((await ws.taskActions().modes()).plan, false);
+  enginesError = null;
+
+  pluginEngines = [];
+  ws.taskRow = { ...ws.taskRow, providerId: 'acp-plugin:demo:missing' };
+  ws.show({ provider: 'acp-plugin:demo:missing' });
+  const fallbackPerms = await ws.preferences('permission');
+  assert.deepEqual(fallbackPerms.map((o) => o.id), ['ask', 'bypassPermissions']);
+  assert.equal((await ws.taskActions().modes()).plan, false);
+});
+
+test('acp slash completion fails without caching when skill lookup fails and keeps built-in engines unchanged', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#acp-slash-error');
+  const ws = new Workspace(() => {});
+  ws.session = { id: 'user' };
+  ws.taskRow = { id: 't-acp', workingDir: '/project', workspaceKind: 'project', agentKind: 'acp', providerId: 'acp-plugin:demo:eng-a', permissionMode: 'ask' };
+  ws.show({ device: 'h', task: 't-acp', taskTools: true, linked: true, agent: 'acp', provider: 'acp-plugin:demo:eng-a', permission: 'ask', taskDirectory: '/project' });
+  let skillCalls = 0;
+  let builtinCalls = 0;
+  let skillOutcome = () => ({ success: false, skills: [], error: 'scan failed' });
+  let builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+  let desktopOutcome = () => ({ success: true, commands: [{ kind: 'desktop', name: 'goal' }] });
+  ws.invoke = async (ch) => {
+    if (ch === 'maker:list-agent-commands') {
+      builtinCalls++;
+      return builtinOutcome();
+    }
+    if (ch === 'maker:list-agent-skills') {
+      skillCalls++;
+      return skillOutcome();
+    }
+    if (ch === 'maker:list-desktop-commands') return desktopOutcome();
+    assert.fail(`unexpected channel: ${ch}`);
+  };
+
+  const actions = ws.taskActions();
+  await assert.rejects(actions.palette('/'));
+  assert.equal(builtinCalls, 0);
+  assert.equal(skillCalls, 1);
+
+  skillOutcome = () => ({ success: true, skills: [{ kind: 'agent-skill', name: 'review', description: 'Review' }] });
+  const recovered = await actions.palette('/');
+  assert.equal(skillCalls, 2);
+  assert.ok(recovered.some((c) => c.title === '/review'));
+
+  ws.paletteCache = undefined;
+  skillOutcome = () => Promise.reject(Object.assign(new Error('offline'), { code: 'OFFLINE' }));
+  await assert.rejects(actions.palette('/'), (err) => err?.code === 'OFFLINE');
+  assert.equal(skillCalls, 3);
+
+  desktopOutcome = () => ({ success: true, commands: [] });
+  skillOutcome = () => ({ success: true, skills: [] });
+  assert.deepEqual(await actions.palette('/'), []);
+  assert.equal(skillCalls, 4);
+  assert.deepEqual(await actions.palette('/'), []);
+  assert.equal(skillCalls, 4);
+
+  for (const engine of ['claude-code', 'codex', 'pi']) {
+    ws.taskRow = { ...ws.taskRow, agentKind: engine };
+    ws.show({ agent: engine });
+    ws.paletteCache = undefined;
+    const beforeBuiltin = builtinCalls;
+    const beforeSkill = skillCalls;
+    builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+    skillOutcome = () => ({ success: false, skills: [] });
+    const builtInOnly = await ws.taskActions().palette('/');
+    assert.equal(builtinCalls, beforeBuiltin + 1);
+    assert.equal(skillCalls, beforeSkill + 1);
+    assert.ok(builtInOnly.some((c) => c.title === '/compact'));
+
+    ws.paletteCache = undefined;
+    builtinOutcome = () => ({ success: false, commands: [] });
+    skillOutcome = () => ({ success: false, skills: [] });
+    await assert.rejects(ws.taskActions().palette('/'));
+    assert.equal(builtinCalls, beforeBuiltin + 2);
+    assert.equal(skillCalls, beforeSkill + 2);
+    builtinOutcome = () => ({ success: true, commands: [{ name: 'compact', description: 'Compact' }] });
+    const retried = await ws.taskActions().palette('/');
+    assert.equal(builtinCalls, beforeBuiltin + 3);
+    assert.equal(skillCalls, beforeSkill + 3);
+    assert.ok(retried.some((c) => c.title === '/compact'));
+  }
+});
+
+test('shared task owner sending in an acp task succeeds while guest path and real permission denial stay intact', async t => {
+  globalThis.harmonyPorts = {
+    request: async (url) => {
+      if (url.endsWith('/api/device-link/shared-tasks')) {
+        return {
+          sharedTasks: [
+            { sharedTaskId: 'st-owner', sessionId: 'sess-owner', hostDeviceId: 'host-1', ownerAccountId: 'acct-owner', title: 'Owner ACP', revision: 1 },
+            { sharedTaskId: 'st-guest', sessionId: 'sess-guest', hostDeviceId: 'host-2', ownerAccountId: 'acct-other', title: 'Guest ACP', revision: 1 },
+          ],
+        };
+      }
+      return {};
+    },
+  };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#acp-shared-owner');
+  const app = new Workspace(() => {});
+  t.after(() => { app.guestTasks.close(); });
+  app.session = { id: 'acct-owner' };
+  app.token = async () => 'tok-owner';
+  app.available = (id) => id === 'host-1';
+  const calls = [];
+  let denyNextSend = false;
+  app.client = {
+    isLinkReady: () => true,
+    hasServerCapability: () => true,
+    closeLink: () => {},
+    async invoke(peer, { channel, args }) {
+      calls.push([peer, channel, args]);
+      if (channel === 'local-db:sessions:get') {
+        return { ok: true, result: { id: args[0], agentKind: 'acp', source: 'desktop', workingDir: '/repo' } };
+      }
+      if (channel === 'device-link:subscribe' || channel === 'device-link:unsubscribe') return { ok: true, result: {} };
+      if (channel === 'local-db:messages:list') return { ok: true, result: [] };
+      if (channel === 'maker:input:enqueue') {
+        if (denyNextSend) {
+          return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'Access revoked' } };
+        }
+        const isSharedPeer = peer !== 'host-1' && peer !== 'host-2';
+        if (!isSharedPeer && args[1]?.createOpts?.agentKind === 'acp') {
+          return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'Plugin engine input requires the Worker Lead computer' } };
+        }
+        return { ok: true, result: { accepted: true } };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  await app.guestTasks.open('st-owner');
+  assert.equal(app.guestTasks.active?.guest, false);
+  assert.equal(app.guestTasks.active?.peer, 'host-1');
+  await app.guestTasks.send('Owner message');
+  assert.equal(app.guestTasks.active?.id, 'st-owner');
+  const ownerSend = calls.find(([p, ch]) => p === 'host-1' && ch === 'maker:input:enqueue');
+  assert.equal(ownerSend[2][1].createOpts.agentKind, 'claude-code');
+
+  denyNextSend = true;
+  await assert.rejects(app.guestTasks.send('Revoked message'), (err) => err?.code === 'PERMISSION_DENIED');
+  assert.equal(app.guestTasks.active, undefined);
+
+  denyNextSend = false;
+  await app.guestTasks.open('st-guest');
+  assert.equal(app.guestTasks.active?.guest, true);
+  const guestPeer = app.guestTasks.active?.peer;
+  assert.ok(guestPeer && guestPeer !== 'host-2' && guestPeer.includes('"st-guest"'));
+  await app.guestTasks.send('Guest message');
+  assert.equal(app.guestTasks.active?.id, 'st-guest');
+  const guestSend = calls.find(([p, ch]) => p === guestPeer && ch === 'maker:input:enqueue');
+  assert.equal(guestSend[2][1].createOpts.agentKind, 'claude-code');
+  app.guestTasks.close();
 });
 
 test('home actions use the advertised owner and acknowledge only visible group messages', async t => {
@@ -7892,4 +8349,81 @@ test('Harmony direct cloud companion room respects companion.session-clear.v1 an
   assert.equal(room.messages.has(roomUuid(99)), false);
   assert.equal(room.messages.has(roomUuid(98)), false);
   assert.equal(room.before, null);
+});
+
+test('Harmony schedule create sets notify.desktop from supportsScheduleDesktopNotification capability', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#schedule-notify-cap');
+
+  const runCreate = async (capabilitiesHandler) => {
+    const peerCalls = [];
+    const app = new Workspace(() => {});
+    app.session = { id: 'acct-sched-cap' };
+    app.directoryReady = true;
+    app.show({
+      account: 'acct-sched-cap', relay: 'online', linked: true,
+      devices: [{ id: 'host-1', title: 'Standalone Host', offline: false }],
+    });
+    app.client = {
+      isLinkReady: () => true,
+      invoke: async (host, { channel, args }, timeout) => {
+        peerCalls.push([host, channel, args, timeout]);
+        if (channel === 'maker:schedule:list') return { ok: true, result: [] };
+        if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
+        if (channel === 'maker:get-capabilities') return capabilitiesHandler(args, timeout);
+        if (channel === 'maker:schedule:create') return { ok: true, result: { id: 'sch-new' } };
+        return { ok: true, result: {} };
+      },
+    };
+    const schView = app.management.open('schedules', 'host-1');
+    await schView.list();
+    let caught = null;
+    try {
+      await schView.writeSchedule('', {
+        name: 'Digest',
+        prompt: 'Check PRs',
+        cron: '0 9 * * 1-5',
+        zone: 'Asia/Shanghai',
+        workingDir: '',
+        model: '',
+      });
+    } catch (error) {
+      caught = error;
+    } finally {
+      schView.close();
+    }
+    const createCall = peerCalls.find(([, ch]) => ch === 'maker:schedule:create');
+    const capCall = peerCalls.find(([, ch]) => ch === 'maker:get-capabilities');
+    const capCallIndex = peerCalls.findIndex(([, ch]) => ch === 'maker:get-capabilities');
+    const createCallIndex = peerCalls.findIndex(([, ch]) => ch === 'maker:schedule:create');
+    return {
+      notify: createCall?.[2]?.[0]?.notify,
+      capTimeout: capCall?.[3],
+      sawCapBeforeCreate: capCallIndex !== -1 && capCallIndex < createCallIndex,
+      createCalled: Boolean(createCall),
+      errorCode: caught?.code ?? null,
+    };
+  };
+
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: true, result: { supportsScheduleDesktopNotification: false } })),
+    { notify: { desktop: false }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: true, result: { supportsScheduleDesktopNotification: true } })),
+    { notify: { desktop: true }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => { throw Object.assign(new Error('timeout'), { code: 'INVOKE_TIMEOUT' }); }),
+    { notify: { desktop: true }, capTimeout: 4_000, sawCapBeforeCreate: true, createCalled: true, errorCode: null },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } })),
+    { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'DEVICE_OFFLINE' },
+  );
+  assert.deepEqual(
+    await runCreate(async () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } })),
+    { notify: undefined, capTimeout: 4_000, sawCapBeforeCreate: false, createCalled: false, errorCode: 'ACCESS_REVOKED' },
+  );
 });
