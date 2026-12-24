@@ -6,31 +6,52 @@ import {
   retainRemoteFilePreview,
   createExpoRemoteMediaDiskCacheIO,
 } from '@/session/remoteMediaDiskCacheExpo';
+import { createCachedRemoteMediaQueue } from '@/session/cachedRemoteMediaQueue';
+import { exportMessageFile } from '@/session/exportMessageFile';
+import { createPeerFileCache } from '@/device-link/peerFileCache';
 import { createRemoteMediaDiskCache } from '@/session/remoteMediaDiskCache';
-import { clearPeerMedia, recordPeerMedia, canStagePeerMedia } from '@/device-link/peerFileRegistry';
+import { clearPeerMedia, recordPeerMedia, canStagePeerMedia, peerFileDownloadResumeKey } from '@/device-link/peerFileRegistry';
+import {
+  invalidateMobileAuthOwnerForSwitch,
+  setMobileAuthOwner,
+  __testing as authOwnerTesting,
+} from '@/auth/authOwnerGeneration';
 
 const io = vi.hoisted(() => ({
   os: 'android',
   size: 5,
   sizes: new Map<string, number>(),
+  contents: new Map<string, Uint8Array>(),
+  missing: new Set<string>(),
   copying: new Set<string>(),
   copied: new Set<string>(),
   download: vi.fn(),
   remove: vi.fn(),
   move: vi.fn(),
   resumable: vi.fn(),
+  createCalls: [] as Array<{ url: string; uri: string; options?: unknown }>,
   cancel: vi.fn(async () => undefined),
-  deleteAsync: vi.fn(async () => undefined),
+  deleteAsync: vi.fn(async (_uri: string, _options?: { idempotent?: boolean }) => undefined),
   writeBase64: vi.fn(async (uri: string, base64: string) => { io.sizes.set(uri, Math.floor(base64.length * 3 / 4)); }),
   progress: (_value: { totalBytesWritten: number; totalBytesExpectedToWrite?: number }) => {},
 }));
 
 vi.mock('react-native', () => ({ Platform: { get OS() { return io.os; } } }));
 
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA256' },
+  digestStringAsync: async () => 'e'.repeat(64),
+  randomUUID: () => 'export-test-copy',
+}));
+
 vi.mock('expo-file-system/legacy', () => ({
-  createDownloadResumable: (url: string, uri: string, _options?: unknown, progress?: typeof io.progress) => {
+  createDownloadResumable: (url: string, uri: string, options?: unknown, progress?: typeof io.progress) => {
+    io.createCalls.push({ url, uri, options });
     io.progress = progress ?? (() => {});
-    return { downloadAsync: () => io.resumable(url, uri), cancelAsync: io.cancel };
+    return {
+      downloadAsync: () => io.resumable(url, uri),
+      cancelAsync: io.cancel,
+    };
   },
   deleteAsync: io.deleteAsync,
   writeAsStringAsync: io.writeBase64,
@@ -38,7 +59,7 @@ vi.mock('expo-file-system/legacy', () => ({
 }));
 
 vi.mock('expo-file-system', () => ({
-  Paths: { cache: 'file:///app/cache' },
+  Paths: { cache: 'file:///app/cache', availableDiskSpace: 10 * 1024 ** 3 },
   Directory: class {
     uri: string;
     constructor(parent: { uri: string } | string, name: string) {
@@ -63,17 +84,58 @@ vi.mock('expo-file-system', () => ({
       io.copied.add(target.uri);
       io.sizes.set(target.uri, this.size);
     }
-    get size() { return io.copying.has(this.uri) ? 0 : (io.sizes.get(this.uri) ?? io.size); }
-    get exists() { return true; }
+    get size() {
+      if (io.copying.has(this.uri)) return 0;
+      const buf = io.contents.get(this.uri);
+      if (buf !== undefined) return buf.byteLength;
+      return io.sizes.get(this.uri) ?? io.size;
+    }
+    get exists() { return !io.missing.has(this.uri); }
     async base64() { return 'aGVsbG8='; }
     async text() { return ''; }
-    writeSync(value: string | Uint8Array) { io.sizes.set(this.uri, value.length); }
+    open() {
+      let offset = 0;
+      const uri = this.uri;
+      return {
+        get offset() { return offset; },
+        set offset(v: number) { offset = v; },
+        async readBytes(length: number) {
+          const buf = io.contents.get(uri) ?? new Uint8Array();
+          const slice = buf.slice(offset, offset + length);
+          offset += slice.byteLength;
+          return slice;
+        },
+        writeBytesSync(bytes: Uint8Array) {
+          const existing = io.contents.get(uri) ?? new Uint8Array();
+          const next = new Uint8Array(Math.max(existing.byteLength, offset + bytes.byteLength));
+          next.set(existing);
+          next.set(bytes, offset);
+          io.contents.set(uri, next);
+          io.sizes.set(uri, next.byteLength);
+          offset += bytes.byteLength;
+        },
+        close() {},
+      };
+    }
+    writeSync(value: string | Uint8Array) {
+      io.sizes.set(this.uri, value.length);
+      if (value instanceof Uint8Array) io.contents.set(this.uri, new Uint8Array(value));
+    }
     moveSync(target: { uri: string }) {
       io.sizes.set(target.uri, this.size);
       io.sizes.delete(this.uri);
+      const buf = io.contents.get(this.uri);
+      if (buf !== undefined) {
+        io.contents.set(target.uri, buf);
+        io.contents.delete(this.uri);
+      }
       io.move(this.uri, target.uri);
     }
-    delete() { io.sizes.delete(this.uri); io.remove(this.uri); }
+    delete() {
+      io.sizes.delete(this.uri);
+      io.contents.delete(this.uri);
+      io.remove(this.uri);
+    }
     static downloadFileAsync = io.download;
   },
 }));
@@ -83,7 +145,10 @@ beforeEach(() => {
   io.os = 'android';
   io.size = 5;
   io.sizes.clear();
+  io.contents.clear();
+  io.missing.clear();
   clearPeerMedia();
+  authOwnerTesting.reset();
   io.copying.clear();
   io.copied.clear();
   io.remove.mockClear();
@@ -93,8 +158,12 @@ beforeEach(() => {
     return target;
   });
   io.resumable.mockReset().mockResolvedValue({ status: 200 });
+  io.createCalls.length = 0;
   io.cancel.mockClear();
-  io.deleteAsync.mockClear();
+  io.deleteAsync.mockReset().mockImplementation(async (uri: string) => {
+    io.sizes.delete(uri);
+    io.contents.delete(uri);
+  });
   io.writeBase64.mockClear();
 });
 
@@ -502,5 +571,508 @@ describe('share temp downloads', () => {
       'https://example.com/a.pdf', 'application/pdf', 'a.pdf', new AbortController().signal,
     )).toBeNull();
     expect(io.deleteAsync).toHaveBeenCalledOnce();
+  });
+});
+
+describe('resumable signed-URL downloads', () => {
+  const checkpoint = 8 * 1024 * 1024;
+  const size = checkpoint + 4;
+  const range = () => (io.createCalls.at(-1)?.options as { headers?: Record<string, string> })?.headers?.Range;
+
+  it.each(['ios', 'android'])('resumes from a validated checkpoint after %s drops the response', async os => {
+    io.os = os;
+    const prefix = new Uint8Array(checkpoint).fill(7);
+    const suffix = new Uint8Array([8, 9, 10, 11]);
+    const progress: Array<[number, number]> = [];
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, prefix);
+        io.progress({ totalBytesWritten: checkpoint, totalBytesExpectedToWrite: checkpoint });
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        if (os === 'android') io.contents.set(uri, new Uint8Array([5, 0, 3]));
+        io.progress({ totalBytesWritten: 3, totalBytesExpectedToWrite: 4 });
+        throw new Error('network reset');
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, suffix);
+        io.progress({ totalBytesWritten: 4, totalBytesExpectedToWrite: 4 });
+        return { status: 206, headers: { 'content-range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+      });
+    const options = { resumeKey: `video-v1-${os}`, expectedSize: size, maxRetries: 0 };
+    const download = (signature: string) => downloadRemoteMediaShareTemp(
+      `https://oss.example/video.mp4?sig=${signature}`, 'video/mp4', 'video.mp4',
+      new AbortController().signal, (...bytes) => progress.push(bytes), options,
+    );
+    expect(await download('old')).toBeNull();
+    const uri = await download('new');
+    expect(uri).toMatch(/\/video\.mp4$/);
+    expect(io.createCalls.map(call => (call.options as { headers?: Record<string, string> })?.headers?.Range))
+      .toEqual([`bytes=0-${checkpoint - 1}`, `bytes=${checkpoint}-${size - 1}`, `bytes=${checkpoint}-${size - 1}`]);
+    expect(io.contents.get(uri!)?.subarray(0, checkpoint).every(byte => byte === 7)).toBe(true);
+    expect(io.contents.get(uri!)?.slice(checkpoint)).toEqual(suffix);
+    expect(progress).toContainEqual([size, size]);
+  });
+
+  it('retries from byte zero when the first failed response left an unverified body', async () => {
+    const full = new Uint8Array([7, 8, 9, 10]);
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, new Uint8Array([5, 0, 3]));
+        throw new Error('error response disconnected');
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        expect(range()).toBe('bytes=0-3');
+        io.contents.set(uri, full);
+        return { status: 206, headers: { 'Content-Range': 'bytes 0-3/4' } };
+      });
+    const uri = await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4', 'video/mp4', 'video.mp4',
+      undefined, undefined, { resumeKey: 'video-unverified', expectedSize: 4 },
+    );
+    expect(uri).toMatch(/\/video\.mp4$/);
+    expect(io.contents.get(uri!)).toEqual(full);
+  });
+
+  it.each([200, 416])('accepts a complete body when a Range request returns %s', async status => {
+    const full = new Uint8Array([7, 8, 9, 10]);
+    const complete = async (_url: string, uri: string) => {
+      io.contents.set(uri, full);
+      return { status: 200 };
+    };
+    io.resumable.mockImplementationOnce(async (url, uri) => {
+      expect(range()).toBe('bytes=0-3');
+      return status === 416 ? { status } : complete(url, uri);
+    }).mockImplementationOnce(async (url, uri) => {
+      expect(range()).toBeUndefined();
+      return complete(url, uri);
+    });
+    const uri = await downloadRemoteMediaShareTemp(
+      'https://oss.example/no-range.bin', 'application/octet-stream', 'no-range.bin',
+      undefined, undefined, { resumeKey: `video-range-${status}`, expectedSize: 4 },
+    );
+    expect(uri).toMatch(/\/no-range\.bin$/);
+    expect(io.contents.get(uri!)).toEqual(full);
+    expect(io.resumable).toHaveBeenCalledTimes(status === 416 ? 2 : 1);
+  });
+
+  it('clears saved partial state and deletes the temp file when cancelled', async () => {
+    const controller = new AbortController();
+    io.resumable.mockImplementationOnce(async (_url: string, uri: string) => {
+      io.sizes.set(uri, 50);
+      io.progress({ totalBytesWritten: 50, totalBytesExpectedToWrite: 100 });
+      controller.abort();
+      throw new Error('aborted');
+    });
+    const result = await downloadRemoteMediaShareTemp(
+      'https://oss.example/cancel.mp4',
+      'video/mp4',
+      'cancel.mp4',
+      controller.signal,
+      undefined,
+      { resumeKey: 'device:cancel:1', expectedSize: 100, maxRetries: 2 },
+    );
+    expect(result).toBeNull();
+    expect(io.resumable).toHaveBeenCalledOnce();
+    expect(io.deleteAsync).toHaveBeenCalled();
+  });
+
+  it.each([401, 403])('preserves only a verified checkpoint on HTTP %s without retrying the rejected URL, then resumes with a refreshed signature', async status => {
+    setMobileAuthOwner('acct-1');
+    const prefix = new Uint8Array(checkpoint).fill(7);
+    const suffix = new Uint8Array([8, 9, 10, 11]);
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, prefix);
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async () => ({ status }))
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, suffix);
+        return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+      });
+    const options = { resumeKey: `acct-1:video:v1-${status}`, expectedSize: size, maxRetries: 2 };
+    expect(await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=expired', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, options,
+    )).toBeNull();
+    expect(io.resumable).toHaveBeenCalledTimes(2);
+    const uri = await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=refreshed', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, options,
+    );
+    expect(uri).toMatch(/\/video\.mp4$/);
+    expect(io.createCalls.map(call => (call.options as { headers?: Record<string, string> })?.headers?.Range))
+      .toEqual([`bytes=0-${checkpoint - 1}`, `bytes=${checkpoint}-${size - 1}`, `bytes=${checkpoint}-${size - 1}`]);
+    const finalBytes = io.contents.get(uri!);
+    expect(finalBytes?.byteLength).toBe(size);
+    expect(finalBytes?.subarray(0, checkpoint).every(byte => byte === 7)).toBe(true);
+    expect(finalBytes?.slice(checkpoint)).toEqual(suffix);
+  });
+
+  it.each([401, 403])('does not retry or retain a checkpoint when HTTP %s happens at byte zero', async status => {
+    setMobileAuthOwner('acct-1');
+    io.resumable.mockResolvedValueOnce({ status });
+    const result = await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=bad', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined,
+      { resumeKey: `acct-1:zero-${status}`, expectedSize: size, maxRetries: 2 },
+    );
+    expect(result).toBeNull();
+    expect(io.resumable).toHaveBeenCalledOnce();
+    expect(io.deleteAsync).toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'truncated', 'oversized', 'size-changed'] as const)(
+    'restarts safely from byte zero when the saved checkpoint is %s', async fault => {
+      setMobileAuthOwner('acct-1');
+      const prefix = new Uint8Array(checkpoint).fill(3);
+      const freshPrefix = new Uint8Array(checkpoint).fill(9);
+      const suffix = new Uint8Array([1, 2, 3, 4]);
+      const nextSize = fault === 'size-changed' ? size + 2 : size;
+      const nextSuffix = fault === 'size-changed' ? new Uint8Array([1, 2, 3, 4, 5, 6]) : suffix;
+      let savedTempUri = '';
+      io.resumable
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          savedTempUri = uri.replace(/\.part$/, '');
+          io.contents.set(uri, prefix);
+          return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+        })
+        .mockImplementationOnce(async () => ({ status: 403 }))
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          io.contents.set(uri, freshPrefix);
+          return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${nextSize}` } };
+        })
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          io.contents.set(uri, nextSuffix);
+          return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${nextSize - 1}/${nextSize}` } };
+        });
+      const resumeKey = `acct-1:fault-${fault}`;
+      expect(await downloadRemoteMediaShareTemp(
+        'https://oss.example/video.mp4?sig=old', 'video/mp4', 'video.mp4',
+        new AbortController().signal, undefined, { resumeKey, expectedSize: size, maxRetries: 0 },
+      )).toBeNull();
+      expect(savedTempUri).toBeTruthy();
+      expect(io.contents.has(savedTempUri)).toBe(true);
+      if (fault === 'missing') {
+        io.contents.delete(savedTempUri);
+        io.sizes.delete(savedTempUri);
+        io.missing.add(savedTempUri);
+      } else if (fault === 'truncated') {
+        io.contents.set(savedTempUri, prefix.slice(0, 1024));
+      } else if (fault === 'oversized') {
+        io.contents.set(savedTempUri, new Uint8Array(checkpoint + 5).fill(3));
+      }
+      const uri = await downloadRemoteMediaShareTemp(
+        'https://oss.example/video.mp4?sig=new', 'video/mp4', 'video.mp4',
+        new AbortController().signal, undefined, { resumeKey, expectedSize: nextSize, maxRetries: 0 },
+      );
+      expect(uri).toMatch(/\/video\.mp4$/);
+      expect(io.createCalls.map(call => (call.options as { headers?: Record<string, string> })?.headers?.Range))
+        .toEqual([
+          `bytes=0-${checkpoint - 1}`,
+          `bytes=${checkpoint}-${size - 1}`,
+          `bytes=0-${checkpoint - 1}`,
+          `bytes=${checkpoint}-${nextSize - 1}`,
+        ]);
+      const finalBytes = io.contents.get(uri!);
+      expect(finalBytes?.byteLength).toBe(nextSize);
+      expect(finalBytes?.subarray(0, checkpoint).every(byte => byte === 9)).toBe(true);
+      expect(finalBytes?.slice(checkpoint)).toEqual(nextSuffix);
+    },
+  );
+
+  it('restarts safely from byte zero if the verified temp file is lost or truncated before appending', async () => {
+    setMobileAuthOwner('acct-1');
+    const prefix = new Uint8Array(checkpoint).fill(2);
+    const freshPrefix = new Uint8Array(checkpoint).fill(6);
+    const suffix = new Uint8Array([4, 5, 6, 7]);
+    let savedTempUri = '';
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        savedTempUri = uri.replace(/\.part$/, '');
+        io.contents.set(uri, prefix);
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async () => ({ status: 403 }))
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(savedTempUri, prefix.slice(0, 16));
+        io.contents.set(uri, suffix);
+        return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, freshPrefix);
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, suffix);
+        return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+      });
+    const options = { resumeKey: 'acct-1:mid-truncate', expectedSize: size, maxRetries: 0 };
+    expect(await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=old', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, options,
+    )).toBeNull();
+    const uri = await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=new', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, options,
+    );
+    expect(uri).toMatch(/\/video\.mp4$/);
+    const finalBytes = io.contents.get(uri!);
+    expect(finalBytes?.byteLength).toBe(size);
+    expect(finalBytes?.subarray(0, checkpoint).every(byte => byte === 6)).toBe(true);
+    expect(finalBytes?.slice(checkpoint)).toEqual(suffix);
+  });
+
+  it.each(['switch-account', 'revoke', 'cancel-preaborted', 'cancel-midflight'] as const)(
+    'clears saved checkpoint and temp file on %s', async reason => {
+      setMobileAuthOwner('acct-1');
+      const prefix = new Uint8Array(checkpoint).fill(4);
+      const freshPrefix = new Uint8Array(checkpoint).fill(8);
+      const suffix = new Uint8Array([10, 11, 12, 13]);
+      let savedTempUri = '';
+      io.resumable
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          savedTempUri = uri.replace(/\.part$/, '');
+          io.contents.set(uri, prefix);
+          return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+        })
+        .mockImplementationOnce(async () => ({ status: 403 }));
+      const resumeKey = `shared:cleanup-${reason}`;
+      const options = { resumeKey, expectedSize: size, maxRetries: 0 };
+      expect(await downloadRemoteMediaShareTemp(
+        'https://oss.example/video.mp4?sig=old', 'video/mp4', 'video.mp4',
+        new AbortController().signal, undefined, options,
+      )).toBeNull();
+      expect(io.contents.has(savedTempUri)).toBe(true);
+
+      if (reason === 'switch-account') {
+        setMobileAuthOwner('acct-2');
+      } else if (reason === 'revoke') {
+        invalidateMobileAuthOwnerForSwitch();
+      } else if (reason === 'cancel-preaborted') {
+        const aborted = new AbortController();
+        aborted.abort();
+        expect(await downloadRemoteMediaShareTemp(
+          'https://oss.example/video.mp4?sig=new', 'video/mp4', 'video.mp4',
+          aborted.signal, undefined, options,
+        )).toBeNull();
+      } else {
+        const controller = new AbortController();
+        io.resumable.mockImplementationOnce(async () => {
+          controller.abort();
+          throw new Error('aborted');
+        });
+        expect(await downloadRemoteMediaShareTemp(
+          'https://oss.example/video.mp4?sig=new', 'video/mp4', 'video.mp4',
+          controller.signal, undefined, options,
+        )).toBeNull();
+      }
+      await vi.waitFor(() => expect(io.deleteAsync).toHaveBeenCalledWith(savedTempUri, { idempotent: true }));
+      expect(io.contents.has(savedTempUri)).toBe(false);
+
+      if (reason === 'revoke') setMobileAuthOwner('acct-1');
+      io.resumable
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          io.contents.set(uri, freshPrefix);
+          return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+        })
+        .mockImplementationOnce(async (_url: string, uri: string) => {
+          io.contents.set(uri, suffix);
+          return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+        });
+      const uri = await downloadRemoteMediaShareTemp(
+        'https://oss.example/video.mp4?sig=fresh', 'video/mp4', 'video.mp4',
+        new AbortController().signal, undefined, options,
+      );
+      expect(uri).toMatch(/\/video\.mp4$/);
+      expect(range()).toBe(`bytes=${checkpoint}-${size - 1}`);
+      expect(io.createCalls.filter(call => (call.options as { headers?: Record<string, string> })?.headers?.Range === `bytes=0-${checkpoint - 1}`)).toHaveLength(2);
+      const finalBytes = io.contents.get(uri!);
+      expect(finalBytes?.subarray(0, checkpoint).every(byte => byte === 8)).toBe(true);
+      expect(finalBytes?.slice(checkpoint)).toEqual(suffix);
+    },
+  );
+  it('does not reuse a checkpoint from one version for a different resumeKey', async () => {
+    setMobileAuthOwner('acct-1');
+    const v1Prefix = new Uint8Array(checkpoint).fill(1);
+    const v2Prefix = new Uint8Array(checkpoint).fill(5);
+    const v2Suffix = new Uint8Array([9, 8, 7, 6]);
+    let savedV1Uri = '';
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        savedV1Uri = uri.replace(/\.part$/, '');
+        io.contents.set(uri, v1Prefix);
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async () => ({ status: 403 }))
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, v2Prefix);
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, v2Suffix);
+        return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+      });
+    expect(await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=old', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, { resumeKey: 'acct-1:video:v1', expectedSize: size, maxRetries: 0 },
+    )).toBeNull();
+    expect(io.contents.has(savedV1Uri)).toBe(true);
+    const uri = await downloadRemoteMediaShareTemp(
+      'https://oss.example/video.mp4?sig=new', 'video/mp4', 'video.mp4',
+      new AbortController().signal, undefined, { resumeKey: 'acct-1:video:v2', expectedSize: size, maxRetries: 0 },
+    );
+    expect(io.createCalls[2]?.options).toEqual({ headers: { Range: `bytes=0-${checkpoint - 1}` } });
+    const finalBytes = io.contents.get(uri!);
+    expect(finalBytes?.subarray(0, checkpoint).every(byte => byte === 5)).toBe(true);
+    expect(finalBytes?.slice(checkpoint)).toEqual(v2Suffix);
+  });
+});
+
+
+describe('message file export', () => {
+  const checkpoint = 8 * 1024 * 1024;
+  const size = checkpoint + 4;
+  const oldUrl = 'https://oss.example/export?sig=original';
+  const newUrl = 'https://oss.example/export?sig=refreshed';
+  const payload = { kind: 'file' as const, title: 'archive.zip', sourcePath: '/files/archive.zip', body: '' };
+  const metadata = { size, mimeType: 'application/zip', version: 'a'.repeat(64) };
+  const firstRange = `bytes=0-${checkpoint - 1}`;
+  const secondRange = `bytes=${checkpoint}-${size - 1}`;
+  const requests = () => io.createCalls.map(({ url, options }) => [
+    url, (options as { headers?: Record<string, string> })?.headers?.Range,
+  ]);
+
+  async function setup() {
+    setMobileAuthOwner('export-account');
+    const device = 'export-test-device';
+    const cache = await createPeerFileCache('export-account');
+    const cacheDownload = vi.fn((url: string, signed: string, signal?: AbortSignal) =>
+      cache.download(device, url, metadata, signed, () => !signal?.aborted, signal));
+    const fetchRemoteMedia = vi.fn(async (url: string, opts?: { signal?: AbortSignal; skipCache?: boolean }) => ({
+      ...metadata,
+      ossKey: opts?.skipCache ? 'oss/refreshed-archive' : 'oss/archive',
+      downloadResumeKey: peerFileDownloadResumeKey('export-account', device, url, metadata),
+      invalidateDownloadCache: () => cache.invalidate(device, url),
+      cacheDownload: (signed: string) => cacheDownload(url, signed, opts?.signal),
+    }));
+    const sign = vi.fn()
+      .mockResolvedValueOnce({ getUrl: oldUrl, expiresAt: '2099-01-01T00:00:00Z' })
+      .mockResolvedValue({ getUrl: newUrl, expiresAt: '2099-01-01T00:00:00Z' });
+    const { queue } = createCachedRemoteMediaQueue(() => ({
+      fetchRemoteMedia,
+      apiFetch: (path, options) => path === '/api/device-link/media'
+        ? Promise.resolve(undefined)
+        : sign(path, options),
+      diskSource: url => url,
+    }));
+    const share = vi.fn(async (_uri: string, _mimeType: string | undefined) => {});
+    const click = (signal = new AbortController().signal) =>
+      exportMessageFile(payload, (media, opts) => queue.request(media, opts), signal, () => !signal.aborted, share);
+    return { click, fetchRemoteMedia, sign, share, cacheDownload };
+  }
+
+  function rejectSecondRange(status: number) {
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, new Uint8Array(checkpoint).fill(42));
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockResolvedValueOnce({ status })
+      .mockResolvedValue({ status });
+  }
+
+  it.each([401, 403])('refreshes a rejected %s download on the next export and resumes the verified bytes', async status => {
+    const { click, fetchRemoteMedia, sign, share, cacheDownload } = await setup();
+    rejectSecondRange(status);
+    await expect(click()).rejects.toThrow();
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]);
+    expect(share).not.toHaveBeenCalled();
+    if (status === 403) cacheDownload.mockResolvedValueOnce(null);
+    io.resumable.mockImplementationOnce(async (_url: string, uri: string) => {
+      io.contents.set(uri, new Uint8Array([1, 2, 3, 4]));
+      return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+    });
+    await click();
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange], [newUrl, secondRange]]);
+    expect(fetchRemoteMedia.mock.lastCall?.[1]).toMatchObject({ skipCache: true });
+    expect(sign).toHaveBeenCalledTimes(2);
+    expect(sign).toHaveBeenLastCalledWith('/api/device-link/media/presign-get',
+      expect.objectContaining({ body: { key: 'oss/refreshed-archive' } }));
+    expect(share).toHaveBeenCalledOnce();
+    const [file, mime] = share.mock.calls[0]!;
+    expect(mime).toBe(metadata.mimeType);
+    const bytes = io.contents.get(file);
+    expect(bytes?.length).toBe(size);
+    expect(bytes?.subarray(0, checkpoint).every(byte => byte === 42)).toBe(true);
+    expect(bytes?.subarray(checkpoint)).toEqual(new Uint8Array([1, 2, 3, 4]));
+  });
+
+  it('does not download after failed authorization or if authorization repeats the rejected URL', async () => {
+    const { click, sign, share } = await setup();
+    rejectSecondRange(403);
+    await expect(click()).rejects.toThrow('DOWNLOAD_AUTHORIZATION_FAILED');
+    sign
+      .mockRejectedValueOnce(new Error('presign unavailable'))
+      .mockResolvedValueOnce({ getUrl: oldUrl, expiresAt: '2099-01-01T00:00:00Z' });
+    await expect(click()).rejects.toThrow('presign unavailable');
+    await expect(click()).rejects.toThrow('DOWNLOAD_AUTHORIZATION_FAILED');
+    expect(sign).toHaveBeenCalledTimes(3);
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]);
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it('cancels the download in the resolver and discards the verified prefix', async () => {
+    const { click, share } = await setup();
+    const controller = new AbortController();
+    io.resumable
+      .mockImplementationOnce(async (_url: string, uri: string) => {
+        io.contents.set(uri, new Uint8Array(checkpoint));
+        return { status: 206, headers: { 'Content-Range': `bytes 0-${checkpoint - 1}/${size}` } };
+      })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const exporting = click(controller.signal);
+    await vi.waitFor(() => expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]));
+    controller.abort();
+    await expect(exporting).rejects.toThrow();
+    await vi.waitFor(() => expect(io.contents.size).toBe(0));
+    expect(io.cancel).toHaveBeenCalledOnce();
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]);
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it('clears the saved checkpoint when cancelled during reauthorization', async () => {
+    const { click, sign, share } = await setup();
+    rejectSecondRange(403);
+    await expect(click()).rejects.toThrow('DOWNLOAD_AUTHORIZATION_FAILED');
+    expect(io.contents.size).toBe(1);
+    sign.mockImplementationOnce(() => new Promise(() => {}));
+    const controller = new AbortController();
+    const exporting = click(controller.signal);
+    await vi.waitFor(() => expect(sign).toHaveBeenCalledTimes(2));
+    controller.abort();
+    await expect(exporting).rejects.toThrow();
+    await vi.waitFor(() => expect(io.contents.size).toBe(0));
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]);
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it('keeps the signed download fallback on a cache miss and refreshes after a fallback denial', async () => {
+    const { click, sign, share, cacheDownload } = await setup();
+    cacheDownload.mockResolvedValue(null);
+    rejectSecondRange(401);
+    await expect(click()).rejects.toThrow('DOWNLOAD_AUTHORIZATION_FAILED');
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange]]);
+    expect(share).not.toHaveBeenCalled();
+    io.resumable.mockImplementationOnce(async (_url: string, uri: string) => {
+      io.contents.set(uri, new Uint8Array([1, 2, 3, 4]));
+      return { status: 206, headers: { 'Content-Range': `bytes ${checkpoint}-${size - 1}/${size}` } };
+    });
+    await click();
+    expect(requests()).toEqual([[oldUrl, firstRange], [oldUrl, secondRange], [newUrl, secondRange]]);
+    expect(sign).toHaveBeenCalledTimes(2);
+    expect(share).toHaveBeenCalledWith(expect.stringMatching(/\/archive\.zip$/), metadata.mimeType);
   });
 });

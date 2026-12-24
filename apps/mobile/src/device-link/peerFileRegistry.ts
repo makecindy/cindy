@@ -1,7 +1,13 @@
-import { FILE_PEER_MAX_BYTES } from '@cindy/device-link';
+import { FILE_PEER_MAX_BYTES, validFileVersion } from '@cindy/device-link';
 import type { InvokeResultPayload, DeviceFileResult } from '@cindy/device-link';
 import type { FilePeerPreview, FilePeerRange, FilePeerVideoCompat } from '@cindy/device-link';
 import type { PeerAttachment } from '@cindy/device-link';
+export function peerFileDownloadResumeKey(owner: string, device: string, url: string, metadata: Pick<DeviceFileResult, 'version' | 'size'>) {
+  return validFileVersion(metadata.version)
+    ? JSON.stringify([owner, device, url, metadata.version, metadata.size])
+    : undefined;
+}
+
 export interface PeerUploadOptions {
   requireDirectStream?: boolean;
   requireAgentNetStream?: boolean;
