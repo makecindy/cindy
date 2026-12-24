@@ -10,9 +10,11 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwne
 import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 import { ApiError } from '@/lib/httpClient';
 import { aroundClientId } from '@/lib/messageService';
+import { extractIpcError } from '@/utils/ipcError';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
+import type { Message } from '@/lib/ccAgent.types';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
@@ -20,9 +22,9 @@ import { BotGroupTimelineItem } from './BotGroupTimelineItem';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { botDmThreadReadKey, markBotRead } from './botReadState';
 
-function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean) {
+function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean, deviceId?: string) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const key = JSON.stringify([owner.dataOwnerId, owner.generation, rootSessionId, rootClientId]);
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId ?? null, rootSessionId, rootClientId]);
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ key: string; status: 'missing' | 'failed' | 'pending' } | { key: string; status: 'ready'; message: ChatMessage }>();
   const snapshot = useSyncExternalStore(
@@ -41,13 +43,16 @@ function useRootMessage(rootSessionId: string, rootClientId: string, visible: bo
     const isCurrent = () => !cancelled && isDataOwnerGenerationCurrent(owner);
     const read = async (retry: boolean) => {
       try {
-        const rows = await aroundClientId(rootSessionId, rootClientId, { radius: 0 });
+        const rows = deviceId
+          ? await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:messages:around-client-id', [rootSessionId, rootClientId, { radius: 0 }]) as Message[]
+          : await aroundClientId(rootSessionId, rootClientId, { radius: 0 });
         if (!isCurrent()) return;
         const message = mapServerMessages(rows).find(row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'));
         setResult(message ? { key, status: 'ready', message } : { key, status: 'missing' });
       } catch (error) {
         if (!isCurrent()) return;
-        if (error instanceof ApiError && error.code === 'NOT_FOUND') {
+        const code = error instanceof ApiError ? error.code : extractIpcError(error)?.code;
+        if (code === 'NOT_FOUND') {
           setResult({ key, status: 'missing' });
         } else if (retry) {
           retryTimer = setTimeout(() => { if (isCurrent()) void read(false); }, 250);
@@ -59,7 +64,7 @@ function useRootMessage(rootSessionId: string, rootClientId: string, visible: bo
     setResult({ key, status: 'pending' });
     void read(true);
     return () => { cancelled = true; clearTimeout(retryTimer); };
-  }, [attempt, key, needsFetch, owner, rootClientId, rootSessionId]);
+  }, [attempt, deviceId, key, needsFetch, owner, rootClientId, rootSessionId]);
   return { root, status: current?.status ?? 'pending', retry: () => setAttempt(count => count + 1) };
 }
 
@@ -69,9 +74,10 @@ export type BotDmThreadPanelState =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
+export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true, deviceId }: {
   bot: BotChatIdentity;
   rootSessionId: string;
+  deviceId?: string;
   sidebarSessionId?: string;
   rootClientId: string;
   state: BotDmThreadPanelState;
@@ -89,7 +95,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const { t, i18n } = useTranslation();
   const viewerAccountId = useOptionalAuthUser()?.id ?? null;
   const pluginUi = usePluginUiMessageCandidates();
-  const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible);
+  const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible, deviceId);
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
   const jump = useMemo(() => threadSessionId && focusMessageId ? {
@@ -100,7 +106,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const consumeJump = useCallback(() => setConsumed(jump), [jump]);
 
   useEffect(() => {
-    if (!threadSessionId || !visible) return;
+    if (!threadSessionId || !visible || deviceId) return;
     const markRead = () => {
       if (document.visibilityState !== 'visible') return;
       markBotRead(botDmThreadReadKey(threadSessionId), Math.max(Date.now(), lastAssistantAt ?? 0));
@@ -112,7 +118,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
       document.removeEventListener('visibilitychange', markRead);
       window.removeEventListener('focus', markRead);
     };
-  }, [lastAssistantAt, threadSessionId, visible]);
+  }, [deviceId, lastAssistantAt, threadSessionId, visible]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

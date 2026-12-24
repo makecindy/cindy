@@ -485,6 +485,44 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(mocks.focusTabWindow).toHaveBeenCalledWith(tabId, { userInitiated: true });
   });
 
+  it('keeps remote topic tabs bound to their owning device and switches the target when reopened for another device', async () => {
+    const tabId = await openDmThreadTab({
+      botId: 'bot-1',
+      rootSessionId: 'session-dm-remote',
+      rootClientId: 'msg-client-remote',
+      threadSessionId: 'thread-remote-1',
+      title: 'Remote follow up',
+      deviceId: 'home',
+      deviceName: 'Home',
+      botName: 'Writer',
+    });
+    expect(hydrateDmThreadTabState(getBucket('session-dm-remote').tabs[0]!.state)).toEqual({
+      botId: 'bot-1',
+      rootSessionId: 'session-dm-remote',
+      rootClientId: 'msg-client-remote',
+      threadSessionId: 'thread-remote-1',
+      title: 'Remote follow up',
+      deviceId: 'home',
+      deviceName: 'Home',
+      botName: 'Writer',
+    });
+    const sameId = await openDmThreadTab({
+      botId: 'bot-1',
+      rootSessionId: 'session-dm-remote',
+      rootClientId: 'msg-client-remote',
+      threadSessionId: 'thread-remote-2',
+      deviceId: 'other',
+      deviceName: 'Other',
+      botName: 'Writer',
+    });
+    expect(sameId).toBe(tabId);
+    expect(hydrateDmThreadTabState(getBucket('session-dm-remote').tabs[0]!.state)).toMatchObject({
+      deviceId: 'other',
+      deviceName: 'Other',
+      threadSessionId: 'thread-remote-2',
+    });
+  });
+
   it('filters the "+" tab creation menu for group buckets vs task buckets', () => {
     const groupMenu = renderHook(() =>
       useTabCreationMenu({
