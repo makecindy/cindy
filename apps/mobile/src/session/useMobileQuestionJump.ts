@@ -4,7 +4,9 @@ import type { MobileMakerTransport } from '../device-link/mobileMakerTransport';
 import { mobileDebugLog } from '../debug/mobileDebugLog';
 import { classifyNavIndexError } from './mobileNavIndex';
 import type { MessageReadingPosition } from './messageReadingPosition';
-import { locateMobileQuestion, type MobileQuestionReadingLocation } from './mobileQuestionJump';
+import {
+  extendMobileQuestionLocation, locateMobileQuestion, MOBILE_QUESTION_NEWER_AUTO_LIMIT, type MobileQuestionReadingLocation,
+} from './mobileQuestionJump';
 import type { RemoteMessage } from './types';
 
 const noSection = () => null;
@@ -26,12 +28,15 @@ export function useMobileQuestionReading({
   const locationRef = useRef<MobileQuestionReadingLocation | null>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
   const seq = useRef(0);
+  const newer = useRef({ remaining: MOBILE_QUESTION_NEWER_AUTO_LIMIT, busy: false });
+  const allowNewer = useCallback(() => { newer.current.remaining = MOBILE_QUESTION_NEWER_AUTO_LIMIT; }, []);
   const setLocation = useCallback((next: MobileQuestionReadingLocation | null) => {
     if (locationRef.current === next) return;
     locationRef.current?.section.setActive(false);
     locationRef.current = next;
+    allowNewer();
     setReadingLocation(next);
-  }, []);
+  }, [allowNewer]);
   const cancelJump = useCallback(() => { seq.current += 1; }, []);
   const exit = useCallback(() => {
     cancelJump();
@@ -99,7 +104,32 @@ export function useMobileQuestionReading({
     }
     onHistoryError(error ?? null);
   }, [section, visibleSnapshot?.hasMore]);
-  return { active, snapshot: visibleSnapshot, position, begin, exit, setLocation, loadOlder, historyRevision };
+  const loadNewer = useCallback(async (around: MobileMakerTransport['aroundMessagesByClientId']) => {
+    const location = locationRef.current;
+    const budget = newer.current;
+    if (!location || !remoteHistoryAvailable || budget.busy || budget.remaining <= 0) return;
+    budget.busy = true;
+    budget.remaining -= 1;
+    const requested = seq.current;
+    const isCurrent = () => seq.current === requested && locationRef.current === location;
+    let result: Awaited<ReturnType<typeof extendMobileQuestionLocation>> = null;
+    try {
+      result = await extendMobileQuestionLocation({ location, around, isCurrent });
+    } catch (error) {
+      const failure = classifyNavIndexError(error);
+      if (isCurrent() && failure.kind !== 'aborted') {
+        mobileDebugLog('warn', 'device-link', '[nav-index]', { stage: 'reading-newer', code: failure.code });
+      }
+    } finally {
+      budget.busy = false;
+    }
+    if (!isCurrent()) return;
+    if (result === 'connected') setLocation(null);
+    else if (result === null) budget.remaining = 0;
+  }, [remoteHistoryAvailable, setLocation]);
+  return {
+    active, snapshot: visibleSnapshot, position, begin, exit, setLocation, loadOlder, loadNewer, allowNewer, historyRevision,
+  };
 }
 
 export function useMobileQuestionJump(input: {

@@ -756,6 +756,7 @@ interface MessageActions {
   onForkMessage?: (clientId: string, draft?: MobileMessageDraft) => void;
   onDeleteMessage?: (clientId: string) => void;
   onLoadEarlier?: () => void | Promise<void>;
+  onLoadNewer?: () => void | Promise<void>;
   onOpenForkOrigin?: () => void;
   onOpenOriginSession?: (sessionId: string, focusClientId?: string) => void;
   onOpenOrcaWorker?: (sessionId: string) => void;
@@ -847,6 +848,7 @@ export function MessageRenderer({
   onForkMessage,
   onDeleteMessage,
   onLoadEarlier,
+  onLoadNewer,
   onLoadToolInput,
   onRetryImageDelivery,
   onOpenForkOrigin,
@@ -1688,6 +1690,27 @@ export function MessageRenderer({
       : null;
   }, [getCurrentHistoryTopOffsetAdjustment]);
 
+  const onLoadNewerRef = useRef(onLoadNewer);
+  onLoadNewerRef.current = onLoadNewer;
+  const loadingNewerRef = useRef(false);
+  const lastLoadNewerKeyRef = useRef<string | null>(null);
+  const requestLoadNewer = useCallback(() => {
+    const load = onLoadNewerRef.current;
+    const state = listRef.current?.getState();
+    if (!load || !state || loadingNewerRef.current || !historyActiveRef.current) return;
+    const key = `${scrollMetricsRef.current.contentHeight}:${state.data.length}`;
+    if (lastLoadNewerKeyRef.current === key) return;
+    lastLoadNewerKeyRef.current = key;
+    loadingNewerRef.current = true;
+    const finished = () => { loadingNewerRef.current = false; };
+    void Promise.resolve(load()).then(finished, finished);
+  }, []);
+  const loadNewerNearEnd = useCallback(() => {
+    if (!onLoadNewerRef.current || reopeningAnchorRef.current?.source === 'focus') return;
+    const { contentHeight, offsetY, viewportHeight } = scrollMetricsRef.current;
+    if (viewportHeight > 0 && contentHeight - offsetY - viewportHeight <= viewportHeight) requestLoadNewer();
+  }, [requestLoadNewer]);
+
   const reconcileReopeningAnchor = useCallback(() => {
     if (!historyPositioningRef.current || !reopeningAnchorRef.current || reopeningFrameRef.current !== null) return;
     const step = () => {
@@ -1726,8 +1749,10 @@ export function MessageRenderer({
           targetMeasured: measured,
           tolerance: MOBILE_ANCHOR_VERIFY_TOLERANCE,
         });
-        pending.settle = settle.sample;
-        if (settle.settled) {
+        const waiting = loadingNewerRef.current;
+        if (settle.sample.target < resolvedTarget - MOBILE_ANCHOR_VERIFY_TOLERANCE) requestLoadNewer();
+        pending.settle = waiting ? undefined : settle.sample;
+        if (!waiting && settle.settled) {
           reopeningAnchorRef.current = null;
           return;
         }
@@ -1741,7 +1766,7 @@ export function MessageRenderer({
       listRef.current?.scrollToOffset({ offset: target, animated: false });
     };
     reopeningFrameRef.current = requestAnimationFrame(step);
-  }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll]);
+  }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll, requestLoadNewer]);
 
   const releaseAndroidPrependViewportOwnership = useCallback((generation: number) => {
     clearAndroidPrependDrainCapTimer();
@@ -3329,6 +3354,7 @@ export function MessageRenderer({
     const resumedProcessFollow = processViewport.scroll(metrics.offsetY, previousOffsetY, isDragSample || isMomentumScrollingRef.current,
       metrics.contentHeight - metrics.offsetY - metrics.viewportHeight <= 1);
     scrollMetricsRef.current = metrics;
+    loadNewerNearEnd();
     const reopening = reopeningAnchorRef.current;
     if (reopening) {
       const state = listRef.current?.getState();
@@ -3444,7 +3470,7 @@ export function MessageRenderer({
           || historyTouchStartYRef.current !== null,
       });
       const preserveFollowIntent = nearBottomRef.current && !isMomentumScrollingRef.current;
-      const nearBottom = preserveReopeningAnchor || preserveHistoryBrowseIntent || processViewport.inspecting.current || inlineEditorCountRef.current > 0
+      const nearBottom = detachedReadingRef.current || preserveReopeningAnchor || preserveHistoryBrowseIntent || processViewport.inspecting.current || inlineEditorCountRef.current > 0
         ? false
         : repinnedByViewportExpand || resumedProcessFollow || preserveFollowIntent || resolveMobileNearBottomOnScroll({
           wasNearBottom: nearBottomRef.current,
@@ -3620,6 +3646,7 @@ export function MessageRenderer({
       anchoredTurnTopKeyRef.current = null;
     }
     lastAutoLoadEarlierKeyRef.current = null;
+    lastLoadNewerKeyRef.current = null;
     attemptAutoLoadEarlier(nativeMetrics);
     handoffHistoryPrependToUser();
   }, [attemptAutoLoadEarlier, clearProgrammaticScroll, handoffHistoryPrependToUser, richContent, takeOverEntryPosition]);
@@ -3907,6 +3934,7 @@ export function MessageRenderer({
       pendingViewportExpandPreviousHeightRef.current = 0;
     }
     scrollMetricsRef.current = { ...previous, contentHeight: height };
+    loadNewerNearEnd();
     if (disclosureResizePendingRef.current.size > 0) {
       const disclosureMetrics = normalizeMessageScrollMetrics(scrollMetricsRef.current);
       const disclosureContentHeight = disclosureMetrics.contentHeight;
@@ -4375,6 +4403,7 @@ export function MessageRenderer({
     reopeningAnchorRef.current = null;
     userScrollForOlderRef.current = true;
     lastAutoLoadEarlierKeyRef.current = null;
+    lastLoadNewerKeyRef.current = null;
     nearBottomRef.current = false;
     setIsAwayFromBottom(true);
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
@@ -4450,6 +4479,7 @@ export function MessageRenderer({
     scrollToIndexProgrammatically,
   ]);
 
+  const previousWindowDetachedRef = useRef(detachedReading);
   useEffect(() => {
     const decision = evaluateMessageWindowUpdate({
       previousKeys: previousItemKeysRef.current,
@@ -4477,9 +4507,10 @@ export function MessageRenderer({
       if (initialAnchorDoneRef.current && historyPositioningRef.current && nearBottomRef.current) {
         runStickToLatestVerify();
       }
-    } else if (decision.showNewMessageIndicator) {
+    } else if (decision.showNewMessageIndicator && !detachedReading && !previousWindowDetachedRef.current) {
       setHasNewMessages(true);
     }
+    previousWindowDetachedRef.current = detachedReading;
     previousItemKeysRef.current = itemKeys;
   }, [
     focusedItemKey,

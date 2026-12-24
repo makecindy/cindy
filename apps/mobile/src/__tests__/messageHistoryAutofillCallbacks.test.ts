@@ -14,7 +14,7 @@ let anchorRestoreSource = '';
 const pagingCallbacks = new Map<string, string>();
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)
-    && ['requestLoadEarlier', 'flushQueuedLoadEarlier', 'scheduleQueuedLoadEarlierFlush', 'releaseAndroidPrependViewportOwnership', 'handoffHistoryPrependToUser', 'scheduleHistoryPrependUserHandoffSettle', 'maybeFinishHistoryPrependTransaction', 'finishHistoryPrependTransaction'].includes(node.name.getText(source))) {
+    && ['requestLoadNewer', 'loadNewerNearEnd', 'requestLoadEarlier', 'flushQueuedLoadEarlier', 'scheduleQueuedLoadEarlierFlush', 'releaseAndroidPrependViewportOwnership', 'handoffHistoryPrependToUser', 'scheduleHistoryPrependUserHandoffSettle', 'maybeFinishHistoryPrependTransaction', 'finishHistoryPrependTransaction'].includes(node.name.getText(source))) {
     pagingCallbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'attemptAutoLoadEarlier'
@@ -420,5 +420,55 @@ describe('history pagination across interrupted gestures', () => {
     vi.advanceTimersByTime(64);
     expect(h.bindings.scheduleHistoryAnchorRestore).not.toHaveBeenCalled();
     expect(h.bindings.readingOlderRef.current).toBe(false);
+  });
+});
+
+describe('loading messages after a jump', () => {
+  function setup() {
+    const load = vi.fn(async () => {});
+    const bindings = {
+      onLoadNewerRef: { current: load as typeof load | undefined },
+      loadingNewerRef: { current: false },
+      lastLoadNewerKeyRef: { current: null as string | null },
+      historyActiveRef: { current: true },
+      reopeningAnchorRef: { current: null as Record<string, string> | null },
+      scrollMetricsRef: { current: { contentHeight: 2000, offsetY: 0, viewportHeight: 600 } },
+      listRef: { current: { getState: () => ({ data: ['q1', 'q2', 'q3'] }) } },
+    };
+    const compiled = ts.transpileModule([...pagingCallbacks].filter(([name]) => ['requestLoadNewer', 'loadNewerNearEnd'].includes(name))
+      .map(([name, body]) => `const ${name} = ${body};`).join('\n'), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    const nearEnd = () => (new Function(...Object.keys(bindings), `${compiled}\nreturn loadNewerNearEnd;`)(
+      ...Object.values(bindings)) as () => void)();
+    return { bindings, load, nearEnd };
+  }
+
+  it('loads only within one screen of the end, once per content size', async () => {
+    const h = setup();
+    h.nearEnd();
+    expect(h.load).not.toHaveBeenCalled();
+    h.bindings.scrollMetricsRef.current.offsetY = 900;
+    h.nearEnd();
+    h.nearEnd();
+    expect(h.load).toHaveBeenCalledOnce();
+    await Promise.resolve();
+    await Promise.resolve();
+    h.nearEnd();
+    expect(h.load).toHaveBeenCalledOnce();
+    h.bindings.scrollMetricsRef.current.contentHeight = 2100;
+    h.nearEnd();
+    expect(h.load).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for a jump to finish positioning and does nothing in the live tail', () => {
+    const h = setup();
+    h.bindings.scrollMetricsRef.current.offsetY = 1400;
+    h.bindings.reopeningAnchorRef.current = { source: 'focus' };
+    h.nearEnd();
+    h.bindings.reopeningAnchorRef.current = null;
+    h.bindings.onLoadNewerRef.current = undefined;
+    h.nearEnd();
+    expect(h.load).not.toHaveBeenCalled();
   });
 });
