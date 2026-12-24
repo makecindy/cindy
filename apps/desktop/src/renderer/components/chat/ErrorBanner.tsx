@@ -59,7 +59,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
 import { extractIpcError } from '@/utils/ipcError';
-import { safeAttachmentDisplayName } from '../../../shared/attachmentSafety';
+import { parseAttachmentSourceUnavailable } from '../../../shared/attachmentSafety';
 import { buildCodexSyncWarning } from '@/utils/codexAuthSync';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useCodexRuntimeRoute } from '@/hooks/useCodexRuntimeRoute';
@@ -392,10 +392,9 @@ export function ErrorBanner({
           ? t(errorReasonI18nKey)
           : undefined;
   const ipcRefusal = extractIpcError(new Error(error));
-  const isAttachmentSourceUnavailable = ipcRefusal?.code === 'ATTACHMENT_SOURCE_UNAVAILABLE';
-  const unavailableAttachmentName = isAttachmentSourceUnavailable
-    ? safeAttachmentDisplayName(ipcRefusal.message)
-    : undefined;
+  const attachmentSourceUnavailable = parseAttachmentSourceUnavailable(ipcRefusal);
+  const isAttachmentSourceUnavailable = attachmentSourceUnavailable !== null;
+  const unavailableAttachmentName = attachmentSourceUnavailable?.name;
   const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
   const usageUnknown = ipcRefusal?.code === 'MODEL_CONTEXT_USAGE_UNKNOWN';
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
