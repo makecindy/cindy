@@ -13,6 +13,8 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   multiRemove: vi.fn(async (keys: string[]) => { keys.forEach((key) => disk.delete(key)); }),
 } }));
 import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, forgetRemoteResource, isRemoteResourceUnread, markRemoteResourceRead, readRemoteResourceSnapshot, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { keepPendingCompanionRead, readPendingCompanionRead } from '@/device-link/pendingCompanionReads';
 import { chatReadAt, chatRoomRow, resolveChatRowPreview, type ChatSnapshot } from '@/chat/chatServerClient';
 const rows = (deviceId: string, lastReplyAt: number) => [{
   key: `${deviceId}:bot:writer`, host: { deviceId, deviceName: deviceId },
@@ -329,4 +331,62 @@ it('trims oversized plugin icon caches for disk without JSON.parse round-trippin
     parseSpy.mockRestore();
     stringifySpy.mockRestore();
   }
+});
+
+it('restores topic unread fields after a restart and leaves them absent in an older snapshot', async () => {
+  const counted = rows('home', 100)[0];
+  const topics = { unreadCount: 0, topicUnreadCount: 2, topicPreview: 'Draft two is ready', topicTimestamp: 300 };
+  await cacheRemoteResourceItems('alice', 'teammates', [{ ...counted, item: { ...counted.item, display: { ...counted.item.display, ...topics } } }]);
+  const saved = disk.get('cindy.remoteResources.v1.alice')!;
+  await clearRemoteResourceCache();
+  disk.set('cindy.remoteResources.v1.alice', saved);
+  disk.set('cindy.remoteResources.v1.bob', JSON.stringify({ items: { teammates: rows('home', 100) } }));
+  expect((await readRemoteResourceSnapshot('alice')).items.teammates[0].item.display).toMatchObject(topics);
+  const older = (await readRemoteResourceSnapshot('bob')).items.teammates[0].item.display;
+  for (const field of Object.keys(topics)) expect(older).not.toHaveProperty(field);
+});
+
+it('only moves the main chat read position forward and still raises a later reply', async () => {
+  const counted = (lastReplyAt: number, lastReadAt: number, topicUnreadCount: number) => {
+    const row = rows('home', lastReplyAt)[0];
+    return [{ ...row, item: { ...row.item, display: { ...row.item.display, lastReadAt, unreadCount: 1, topicUnreadCount } } }];
+  };
+  await cacheRemoteResourceItems('alice', 'teammates', counted(200, 100, 2));
+  expect(isRemoteResourceUnread('alice', 'home', 'writer', 200)).toBe(true);
+  await markRemoteResourceRead('alice', 'home', 'writer', 200);
+  expect(isRemoteResourceUnread('alice', 'home', 'writer', 200)).toBe(false);
+  await cacheRemoteResourceItems('alice', 'teammates', counted(300, 100, 2));
+  expect(isRemoteResourceUnread('alice', 'home', 'writer', 300)).toBe(true);
+  await markRemoteResourceRead('alice', 'home', 'writer', 300);
+  await cacheRemoteResourceItems('alice', 'teammates', counted(300, 100, 2));
+  expect(isRemoteResourceUnread('alice', 'home', 'writer', 300)).toBe(false);
+  expect((await readRemoteResourceSnapshot('alice')).items.teammates[0].item.display.topicUnreadCount).toBe(2);
+  await cacheRemoteResourceItems('alice', 'teammates', counted(400, 300, 0));
+  expect(isRemoteResourceUnread('alice', 'home', 'writer', 400)).toBe(true);
+});
+
+it.each([
+  { name: 'the computer’s read position when it counts unread replies', display: { lastReadAt: 100, unreadCount: 1 }, unread: true },
+  { name: 'the latest reply when the computer has no read record', display: { lastReadAt: 0, unreadCount: 0 }, unread: false },
+  { name: 'the latest reply when the computer counts nothing', display: { lastReadAt: 100 }, unread: false },
+])('starts a new phone from $name', async ({ display, unread }) => {
+  const [row] = rows('home', 200);
+  await cacheRemoteResourceItems('alice', 'teammates', [{ ...row!, item: { ...row!.item, display: { ...row!.item.display, ...display } } }]);
+  expect(isRemoteResourceUnread('alice', 'home', 'writer', 200)).toBe(unread);
+  expect(isRemoteResourceUnread('alice', 'home', 'writer', 201)).toBe(true);
+});
+it('lets a read being saved finish before clearing, and drops the ones still waiting', async () => {
+  const target = { storageKey: 'cindy.remoteResources.v1.alice.pendingReads', deviceId: 'home', botId: 'writer' };
+  let write!: () => void;
+  const held = new Promise<void>(resolve => { write = resolve; });
+  vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => { await held; disk.set(key, value); });
+  const saving = keepPendingCompanionRead(target, 100);
+  await vi.waitFor(() => expect(AsyncStorage.setItem).toHaveBeenCalledWith(target.storageKey, expect.any(String)));
+  const waiting = keepPendingCompanionRead({ ...target, botId: 'other' }, 200);
+  const cleared = clearRemoteResourceCache();
+  write();
+  await Promise.all([saving, waiting, cleared]);
+  expect(disk.has(target.storageKey)).toBe(false);
+  await keepPendingCompanionRead(target, 300);
+  expect(await readPendingCompanionRead(target)).toBe(300);
 });

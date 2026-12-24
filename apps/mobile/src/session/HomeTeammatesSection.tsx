@@ -69,6 +69,7 @@ import {
   shouldOpenCloudCompanionRoute,
   type TeammatePinState,
 } from './teammateNavigation';
+import { hasTopicUnread, teammateUnread } from './teammateUnread';
 import { botPinFallbackKey, useTeammateLocalPins } from './teammatePinStore';
 import { dedupeMigratedTeammateRows } from './companionHomeResolution';
 import { taskTeammateKey } from './teammateTaskSource';
@@ -449,10 +450,16 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const showStrip = (effectiveViewMode === 'icons' && !collapsed) || collapsedAvatars;
   const headerOnly = collapsed && !collapsedAvatars;
   const [showAll, setShowAll] = useRetainedHomeState(getHomeViewSession(), 'teammatesShowAll', false);
-  const preview = search ? entries : entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT);
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
+  const { folded, hidden } = useMemo(() => {
+    const split = { folded: entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT), hidden: [] as typeof entries };
+    for (const entry of extra) (entry.kind === 'bot' && hasTopicUnread(entry.row.item.display) ? split.folded : split.hidden).push(entry);
+    return split;
+  }, [entries, extra]);
+  const hasMore = hidden.length > 0;
+  const preview = !hasMore ? entries : showAll ? entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT) : folded;
   const summaryOnHeader = collapsed || showStrip;
-  const summaryEntries = summaryOnHeader ? entries : showAll ? null : extra;
+  const summaryEntries = summaryOnHeader ? entries : showAll ? null : hidden;
   const { unread, mentioned, hasNonGroupUnread, waiting, errorLabel } = useAttentionSummary(
     visible ? summaryEntries : null,
     activities,
@@ -710,7 +717,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, [onNestedTaskKeys, reachableTaskKeys]);
   const title = t('devices.companions.title');
   const create = (trigger: ReactElement) => showCreate ? creator.renderTrigger(trigger) : null;
-  const hasMore = extra.length > 0;
   const body = shown ? <DisclosureItem clip testID="home.teammates">
     <SwipeableSectionHeader
       rowKey="teammates:header"
@@ -832,18 +838,18 @@ function useAttentionSummary(
     let hasNonGroupUnread = false;
     for (const entry of entries ?? []) {
       const { row } = entry;
-      const mainUnread = isRemoteResourceUnread(userId, row.host.deviceId, row.item.ref.id,
-        row.item.display.lastReplyAt, entry.kind === 'group' ? row.lastReplySequence : undefined);
       if (entry.kind === 'bot') {
         const tmKey = teammateKeyForRow ? teammateKeyForRow(row) : undefined;
         const summary = activeTasksByTeammate && tmKey ? activeTasksByTeammate.get(tmKey) : undefined;
         const taskDoneAck = tmKey ? { partnerKey: tmKey, acknowledgements: taskDoneAckByKey } : undefined;
-        if (mainUnread || hasUnacknowledgedPartnerTaskDone(summary, taskDoneAck)) {
+        if (teammateUnread(userId, row.host.deviceId, row.item.ref.id, row.item.display).unread || hasUnacknowledgedPartnerTaskDone(summary, taskDoneAck)) {
           unread = true;
           hasNonGroupUnread = true;
         }
         continue;
       }
+      const mainUnread = isRemoteResourceUnread(userId, row.host.deviceId, row.item.ref.id,
+        row.item.display.lastReplyAt, row.lastReplySequence);
       const groupUnread = row.chatUnread
         ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0
         : mainUnread;
@@ -923,6 +929,7 @@ function StripCell({ entry, pinned, selected, online, connected, quiet, taskSumm
         const { display } = row.item;
         return <BotStripCell deviceId={row.host.deviceId} botId={row.item.ref.id} selected={selected}
           title={resolveRemoteText(display.title, i18n.language)} pinned={pinned} lastReplyAt={display.lastReplyAt}
+          lastReadAt={display.lastReadAt} unreadCount={display.unreadCount} topicUnreadCount={display.topicUnreadCount}
           avatarKind={display.avatar?.kind} avatarValue={display.avatar?.value}
           avatarFallback={display.avatar?.fallbackText} avatarColor={display.avatar?.color}
           sessionId={teammateConversationSessionId(entry.row)} activityPhase={display.teammateActivity?.phase}
@@ -937,9 +944,10 @@ function StripCell({ entry, pinned, selected, online, connected, quiet, taskSumm
 }
 
 const StripAvatar = memo(RemoteCompanionAvatar);
-const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, title, pinned, lastReplyAt,
+const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, title, pinned, lastReplyAt, lastReadAt, unreadCount, topicUnreadCount,
   avatarKind, avatarValue, avatarFallback, avatarColor, connected, quiet, working, onPress, onLongPress, onTogglePin, sessionId, activityPhase, failed, taskSummary, ackKey }: {
   deviceId: string; botId: string; selected?: boolean; title: string; pinned: boolean; lastReplyAt?: number;
+  lastReadAt?: number; unreadCount?: number; topicUnreadCount?: number;
   sessionId?: string | null; activityPhase?: string; failed: boolean;
   avatarKind?: string; avatarValue?: string; avatarFallback?: string; avatarColor?: string;
   connected: boolean | null; quiet: boolean; working: boolean;
@@ -955,8 +963,8 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   const { user } = useAuth();
   const userId = user?.id ?? '';
   const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(userId);
-  const readUnread = useCallback(() => isRemoteResourceUnread(userId, deviceId, botId, lastReplyAt),
-    [userId, deviceId, botId, lastReplyAt]);
+  const readUnread = useCallback(() => teammateUnread(userId, deviceId, botId, { lastReplyAt, lastReadAt, unreadCount, topicUnreadCount }).unread,
+    [userId, deviceId, botId, lastReplyAt, lastReadAt, unreadCount, topicUnreadCount]);
   const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
   const baseStatus = useTeammateStatus({ sessionId, deviceId, activities: activityPhase ? [{ phase: activityPhase }] : [],
     online: connected, quietOffline: quiet, working, failed, unread });

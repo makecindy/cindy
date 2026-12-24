@@ -14,6 +14,7 @@ import { resolveSidebarActiveFill } from './HomeActiveSelectionContext';
 import { formatRemoteSessionSidebarTime } from './sessionList';
 import { SessionRightSpinner } from './SessionRightSpinner';
 import { SESSION_ROW_LONG_PRESS_MS } from './sessionRowGestures';
+import { unreadCountLabel } from './teammateUnread';
 
 export const COMPANION_ROW_HEIGHT = 78;
 export const COMPANION_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
@@ -100,7 +101,7 @@ export function CompanionListRow({
           : <View style={styles.previewSlot}>{preview}</View>}
         {unread ? unreadCount !== undefined
           ? <Text style={[styles.unreadCount, mentioned && styles.unreadCountMentioned]} accessibilityLabel={unreadLabel} testID="companion.row.unread">
-            {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
+            {`${mentioned ? '@ ' : ''}${unreadCountLabel(unreadCount)}`}
           </Text>
           : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
       </View>
@@ -131,7 +132,7 @@ export function CompanionListRow({
   );
 }
 
-function CompanionTime({ iso }: { iso: string }) {
+export function CompanionTime({ iso }: { iso: string }) {
   const styles = useThemedStyles(makeStyles);
   useMinuteNow();
   return <Text numberOfLines={1} style={styles.time}>

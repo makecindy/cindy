@@ -376,6 +376,19 @@ describe('progressive push snapshots', () => {
     expect(Object.fromEntries(query)).toEqual({ deviceId: 'mac', resourceCollectionId: 'teammates',
       resourceId: 'bot/1', resourceKind: 'bot', notificationResponse: 'id:1' });
   });
+
+  const topicLink = { deviceId: 'mac', resourceCollectionId: 'teammates', resourceId: 'bot', resourceKind: 'bot',
+    resourceThreadRootSessionId: 'chat', resourceThreadRootClientId: 'root/1' };
+  const openedParams = (params: Record<string, string>) => Object.fromEntries(new URLSearchParams(
+    notificationRecoveryRoute(`/sessions/topic?${new URLSearchParams(params)}`, 'id:1').split('?')[1]));
+  it('opens the topic a host names, and ignores a topic that is only partly named', () => {
+    expect(openedParams(topicLink)).toEqual({ ...topicLink, notificationResponse: 'id:1' });
+    const { resourceThreadRootSessionId: _session, resourceThreadRootClientId: _client, ...teammate } = topicLink;
+    expect(openedParams({ ...teammate, resourceThreadRootSessionId: 'chat' })).toEqual({ ...teammate, notificationResponse: 'id:1' });
+    expect(openedParams({ ...teammate, resourceThreadRootClientId: 'root/1' })).toEqual({ ...teammate, notificationResponse: 'id:1' });
+    expect(openedParams({ deviceId: 'mac', resourceThreadRootSessionId: 'chat', resourceThreadRootClientId: 'root/1' }))
+      .toEqual({ deviceId: 'mac', notificationResponse: 'id:1' });
+  });
 });
 
 describe('superseded recovery reads', () => {

@@ -11,13 +11,14 @@ import { hasUncreatedHostSession } from '@/session/durableOutbox';
 import { createDeviceLinkStateStore, DeviceLinkStateStoreContext, type DeviceLinkStateSnapshot, type DeviceLinkStateStore } from '@/device-link/deviceLinkStateStore';
 
 const h = vi.hoisted(() => ({
+  disk: new Map<string, string>(),
   get: vi.fn(),
   language: "en", focused: true,
   appState: 'active' as 'active' | 'background' | 'inactive',
   appStateListeners: new Set<(state: 'active' | 'background' | 'inactive') => void>(),
   t: (key: string) => key, metadataVerified: true,
   resourceId: 'bot-1', sessionId: 'task-1', openSearch: '', resourceHistorySessionId: '', resourceThreadRootSessionId: '', resourceThreadRootClientId: '',
-  entry: {} as { sessionEntry?: string; taskListEntry?: string },
+  entry: {} as Record<string, string | undefined>, io: {} as { hold?: Promise<void>; failRead?: boolean },
   markRead: vi.fn(), forget: vi.fn(), reportRead: vi.fn(),
   store: { getSessionDeviceId: vi.fn(), upsertDeviceSession: vi.fn(), rebindCompanionSessionDevice: vi.fn(() => true) },
   router: { replace: vi.fn(), setParams: vi.fn() },
@@ -25,6 +26,16 @@ const h = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, accountGeneration: 1 },
   link: { openLink: vi.fn(), invoke: vi.fn(), connectionEpoch: 1, status: 'online', onRemoteResourceChanged: vi.fn(() => () => {}), subscribe: vi.fn(), unsubscribe: vi.fn() },
 }));
+vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
+  getItem: async (key: string) => {
+    const saved = h.disk.get(key) ?? null;
+    await h.io.hold;
+    if (h.io.failRead) throw new Error('disk');
+    return saved;
+  },
+  setItem: async (key: string, value: string) => { h.disk.set(key, value); },
+  removeItem: async (key: string) => { h.disk.delete(key); },
+} }));
 vi.mock('@/session/useCachedCompanionSession', () => ({ useCachedCompanionSession: () => null }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: h.t, i18n: { language: h.language } }) }));
@@ -50,7 +61,11 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
 vi.mock('@/device-link/remoteStatus', async () => ({ ...await vi.importActual<typeof import('@/device-link/remoteStatus')>('@/device-link/remoteStatus'), formatRemoteError: String }));
 vi.mock('@/device-link/remoteResources', () => ({ getRemoteResource: h.get, invokeRemoteResourceAction: h.reportRead }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, forgetRemoteResource: h.forget }));
+vi.mock('@/device-link/remoteResourceCache', async () => {
+  const { getActiveSelfHostedRelay } = await import('@/device-link/selfHostedRelayRouting');
+  return { markRemoteResourceRead: h.markRead, forgetRemoteResource: h.forget,
+    remoteResourceStorageKey: (userId: string) => `cache.${userId}.${getActiveSelfHostedRelay()?.relayId ?? ''}` };
+});
 vi.mock('@/device-link/focusedTopicSubscription', () => ({ startFocusedTopicSubscription: () => () => {} }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: h.store }));
 import { useRemoteResourceSession } from '@/session/useRemoteResourceSession';
@@ -75,6 +90,19 @@ function screenReadGate(contentRecoveryKey: string | null, contentSyncedKey: str
     return gate;
   `)(contentRecoveryKey, contentSyncedKey);
 }
+function screenReadHandler(companionChat: boolean, companionTopicsCovering: boolean): unknown {
+  let handler: ts.Expression | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxAttribute(node) && node.name.getText(screen) === 'onCompanionReadThrough'
+      && node.initializer && ts.isJsxExpression(node.initializer)) handler = node.initializer.expression;
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  if (!handler) throw new Error('Missing production companion read handler');
+  return new Function('companionChat', 'companionTopicsCovering', 'companionEntry', `return ${handler.getText(screen)};`)(
+    companionChat, companionTopicsCovering, { markReadThrough: 'mark' });
+}
+import { sessionReturnsToTaskList } from '@/session/sessionDrawerNavigation';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let result: ReturnType<typeof useRemoteResourceSession>;
 let root: Root | undefined;
@@ -104,7 +132,7 @@ function peerSnapshot(
     getPresenceAvailability: (id) => id === 'mac' ? available : null,
   };
 }
-beforeEach(() => { vi.clearAllMocks(); h.entry = {}; h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.resourceHistorySessionId = ''; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
+beforeEach(() => { vi.clearAllMocks(); h.io = {}; h.disk.clear(); h.reportRead.mockReset(); h.entry = {}; h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.resourceHistorySessionId = ''; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 
 describe('companion task visibility refresh', () => {
@@ -714,6 +742,215 @@ describe('reporting reads to the computer', () => {
     expect(h.markRead).not.toHaveBeenCalled();
   });
 
+  const enterTopic = (id = 'topic-1') => {
+    h.sessionId = id; h.resourceThreadRootSessionId = 'task-1'; h.resourceThreadRootClientId = 'root-1';
+    h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 400, lastReadAt: 400 } });
+    h.link.invoke.mockResolvedValue({ dmThreadsSupported: true, sessions: ['topic-1', 'topic-2'].map(topic => ({ id: topic, role: 'thread', status: 'active',
+      threadRoot: { rootSessionId: 'task-1', rootClientId: 'root-1' } })) });
+  };
+  const open = async (canMarkRead = true) => {
+    if (root) await act(async () => root!.unmount());
+    container = document.createElement('div'); root = createRoot(container);
+    await act(async () => root!.render(createElement(Probe, { canMarkRead })));
+    await act(async () => {});
+  };
+  const sent = () => h.reportRead.mock.calls.map(call => call[2].input);
+
+  it('sends an undelivered topic read again once the connection returns, without seeing the reply again', async () => {
+    enterTopic();
+    h.reportRead.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ effects: [] });
+    await open();
+    await act(async () => result.markReadThrough(250));
+    expect(sent()).toEqual([{ at: 250, threadSessionId: 'topic-1' }]);
+    h.link.connectionEpoch = 2;
+    await act(async () => root!.render(createElement(Probe, { canMarkRead: false })));
+    await act(async () => {});
+    expect(sent()).toEqual([{ at: 250, threadSessionId: 'topic-1' }, { at: 250, threadSessionId: 'topic-1' }]);
+    h.link.connectionEpoch = 3;
+    await act(async () => root!.render(createElement(Probe, { canMarkRead: false })));
+    await act(async () => {});
+    expect(sent()).toHaveLength(2);
+    expect(h.markRead).not.toHaveBeenCalled();
+  });
+
+  it('sends an undelivered read the next time that same topic opens and never for another chat', async () => {
+    enterTopic();
+    h.reportRead.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ effects: [] });
+    await open();
+    await act(async () => result.markReadThrough(250));
+    h.reportRead.mockClear();
+    enterTopic('topic-2'); await open();
+    expect(sent()).toEqual([]);
+    h.sessionId = 'task-1'; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; await open();
+    expect(sent()).toEqual([]);
+    enterTopic(); await open(false);
+    expect(sent()).toEqual([{ at: 250, threadSessionId: 'topic-1' }]);
+    h.reportRead.mockClear();
+    await open(false);
+    expect(sent()).toEqual([]);
+  });
+
+  it('keeps a newer undelivered read when an earlier one is confirmed late', async () => {
+    enterTopic();
+    let confirm!: (value: unknown) => void;
+    h.reportRead.mockReturnValueOnce(new Promise(resolve => { confirm = resolve; })).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ effects: [] });
+    await open();
+    await act(async () => result.markReadThrough(250));
+    await act(async () => result.markReadThrough(350));
+    await act(async () => confirm({ effects: [] }));
+    h.reportRead.mockClear();
+    await open(false);
+    expect(sent()).toEqual([{ at: 350, threadSessionId: 'topic-1' }]);
+  });
+
+  it('settles an undelivered main chat read from the computer’s own later position', async () => {
+    const main = (lastReadAt: number) => h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 300, lastReadAt } });
+    main(100);
+    h.reportRead.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ effects: [] });
+    await open();
+    await act(async () => result.markReadThrough(200));
+    h.reportRead.mockClear();
+    main(300); await open(false);
+    expect(sent()).toEqual([]);
+    main(100); await open(false);
+    expect(sent()).toEqual([]);
+  });
+
+  it('counts a partly accepted read only up to the computer’s answer and clears it the next time the end is seen', async () => {
+    enterTopic();
+    h.reportRead.mockResolvedValueOnce({ effects: [], lastReadAt: 249 }).mockResolvedValue({ effects: [], lastReadAt: 350 });
+    await open();
+    await act(async () => result.markReadThrough(350));
+    await act(async () => {});
+    expect(sent()).toEqual([{ at: 350, threadSessionId: 'topic-1' }]);
+    expect(h.disk.size).toBe(0);
+    await act(async () => result.markReadThrough(350));
+    expect(sent()).toEqual([{ at: 350, threadSessionId: 'topic-1' }, { at: 350, threadSessionId: 'topic-1' }]);
+    await act(async () => result.markReadThrough(350));
+    expect(sent()).toHaveLength(2);
+  });
+
+  it('leaves the rest of a partly accepted read alone until the end is seen again', async () => {
+    enterTopic();
+    h.reportRead.mockResolvedValueOnce({ effects: [], lastReadAt: 249 }).mockResolvedValue({ effects: [], lastReadAt: 350 });
+    await open();
+    await act(async () => result.markReadThrough(350));
+    await act(async () => result.retry());
+    await act(async () => {});
+    expect(result.ready).toBe(true);
+    expect(sent()).toHaveLength(1);
+    await open(false);
+    await act(async () => {});
+    expect(result.ready).toBe(true);
+    expect(sent()).toHaveLength(1);
+    await act(async () => root!.render(createElement(Probe, { canMarkRead: true })));
+    expect(sent()).toHaveLength(1);
+    await act(async () => result.markReadThrough(350));
+    expect(sent()).toHaveLength(2);
+  });
+
+  it('never repeats a read on its own while the computer keeps answering with an earlier position', async () => {
+    enterTopic();
+    vi.useFakeTimers();
+    try {
+      h.reportRead.mockResolvedValue({ effects: [], lastReadAt: 100 });
+      await open();
+      await act(async () => { result.markReadThrough(350); result.markReadThrough(350); });
+      expect(sent()).toHaveLength(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(sent()).toHaveLength(1);
+      await act(async () => result.markReadThrough(350));
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(sent()).toHaveLength(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not let a late partial answer replace a newer read', async () => {
+    enterTopic();
+    let answer!: (value: unknown) => void;
+    h.reportRead.mockReturnValueOnce(new Promise(resolve => { answer = resolve; })).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ effects: [], lastReadAt: 450 });
+    await open();
+    await act(async () => result.markReadThrough(350));
+    await act(async () => result.markReadThrough(450));
+    await act(async () => answer({ effects: [], lastReadAt: 249 }));
+    h.reportRead.mockClear();
+    await open(false);
+    expect(sent()).toEqual([{ at: 450, threadSessionId: 'topic-1' }]);
+  });
+
+  describe('when the relay changes', () => {
+    const relay = async (relayId: string | null) => {
+      const { setActiveSelfHostedRelay } = await import('@/device-link/selfHostedRelayRouting');
+      await act(async () => setActiveSelfHostedRelay(relayId ? { relayId, name: relayId, baseUrl: `https://${relayId}.test`, credential: 'c', signing: null } as never : null));
+    };
+    const pendingOn = (relayId: string) => h.disk.get(`cache.owner.${relayId}.pendingReads`);
+    afterEach(() => relay(null));
+
+    it('settles an answer that was under way only where it was asked', async () => {
+      await relay('b'); enterTopic();
+      h.reportRead.mockRejectedValueOnce(new Error('offline'));
+      await open();
+      await act(async () => result.markReadThrough(200));
+      await relay('a');
+      let answer!: (value: unknown) => void;
+      h.reportRead.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+      h.link.connectionEpoch += 1;
+      await open();
+      await act(async () => result.markReadThrough(250));
+      expect(pendingOn('a')).toContain('250');
+      h.get.mockReturnValue(new Promise(() => {}));
+      await relay('b');
+      await act(async () => answer({ effects: [], lastReadAt: 250 }));
+      expect(pendingOn('a')).toBeUndefined();
+      expect(pendingOn('b')).toContain('200');
+    });
+
+    it('does not send a stored read to the relay that was switched to while it loaded', async () => {
+      await relay('a'); enterTopic();
+      h.reportRead.mockRejectedValueOnce(new Error('offline'));
+      await open();
+      await act(async () => result.markReadThrough(250));
+      h.reportRead.mockClear();
+      let load!: () => void;
+      h.io.hold = new Promise(resolve => { load = resolve; });
+      await open(false);
+      await relay('b');
+      h.io.hold = undefined;
+      await act(async () => load());
+      await act(async () => {});
+      expect(h.reportRead).not.toHaveBeenCalled();
+      expect(pendingOn('a')).toContain('250');
+    });
+  });
+
+  it('keeps the other undelivered reads when the saved list cannot be loaded', async () => {
+    enterTopic();
+    h.reportRead.mockRejectedValue(new Error('offline'));
+    await open();
+    await act(async () => result.markReadThrough(250));
+    const saved = [...h.disk.values()];
+    enterTopic('topic-2'); await open();
+    h.io.failRead = true;
+    await act(async () => result.markReadThrough(300));
+    expect(sent()).toHaveLength(2);
+    expect([...h.disk.values()]).toEqual(saved);
+  });
+
+  it.each(['background', 'loading'])('does not count a topic as read while it is %s', async reason => {
+    enterTopic();
+    h.reportRead.mockResolvedValue({ effects: [] });
+    await open(reason !== 'loading');
+    if (reason === 'background') h.appState = 'background';
+    try {
+      await act(async () => {
+        if (reason === 'background') h.appStateListeners.forEach(listener => listener('background'));
+        result.markReadThrough(250);
+      });
+      expect(h.reportRead).not.toHaveBeenCalled();
+      expect(h.disk.size).toBe(0);
+    } finally { h.appState = 'active'; }
+  });
+
   it('re-verifies companion readiness when appForegroundState reconciles active while raw AppState stays background', async () => {
     vi.useFakeTimers();
     const { noteUserForegroundInteraction, resetAppForegroundStateForTests } = await import('@/platform/appForegroundState');
@@ -743,5 +980,81 @@ describe('reporting reads to the computer', () => {
       h.appStateListeners.clear();
       resetAppForegroundStateForTests();
     }
+  });
+});
+
+it('gives the main chat no way to mark replies as read while the topic list covers it', () => {
+  expect(screenReadHandler(true, false)).toBe('mark');
+  expect(screenReadHandler(true, true)).toBeUndefined();
+  expect(screenReadHandler(false, false)).toBeUndefined();
+});
+
+describe('opening a topic from a notification', () => {
+  const thread = (patch: Record<string, unknown> = {}) => ({ id: 'topic-1', role: 'thread', status: 'active',
+    threadRoot: { rootSessionId: 'task-1', rootClientId: 'root-1' }, ...patch });
+  const plainTask = { resourceCollectionId: undefined, resourceKind: undefined, resourceId: undefined,
+    resourceThreadRootSessionId: undefined, resourceThreadRootClientId: undefined, sessionEntry: 'drillDown' };
+  const openTopic = async (notified: boolean) => {
+    h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'task-1'; h.resourceThreadRootClientId = 'root-1';
+    h.entry = notified ? { notificationResponse: 'id:1' } : {};
+    container = document.createElement('div'); root = createRoot(container);
+    await act(async () => root!.render(createElement(Probe, { canMarkRead: true })));
+    await act(async () => {});
+  };
+  beforeEach(() => {
+    h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: {} });
+  });
+
+  it.each([
+    ['archived', [thread({ status: 'archived' })]],
+    ['deleted', []],
+    ['left without its first message', [thread({ threadRoot: null })]],
+  ])('shows the ordinary task when the topic was %s', async (_name, sessions) => {
+    h.link.invoke.mockResolvedValue({ dmThreadsSupported: true, sessions });
+    await openTopic(true);
+    expect(h.router.setParams).toHaveBeenCalledExactlyOnceWith(plainTask);
+    expect(result.error).toBeNull();
+    h.entry = { ...h.entry, ...plainTask };
+    await act(async () => root!.render(createElement(Probe, { canMarkRead: true })));
+    expect(result).toMatchObject({ ready: true, canCompose: true, error: null, threadRootSessionId: '' });
+    expect(sessionReturnsToTaskList({ ...h.entry, taskListEntry: 'sidebar' }, false, false)).toBe(false);
+    expect(h.router.replace).not.toHaveBeenCalled();
+  });
+
+  it('shows the ordinary task when the teammate itself is gone', async () => {
+    h.get.mockRejectedValue(Object.assign(new Error('gone'), { code: 'NOT_FOUND' }));
+    await openTopic(true);
+    expect(h.router.setParams).toHaveBeenCalledExactlyOnceWith(plainTask);
+    expect(h.router.replace).not.toHaveBeenCalled();
+  });
+
+  it('keeps today’s error for an unavailable topic opened inside the app', async () => {
+    h.link.invoke.mockResolvedValue({ dmThreadsSupported: true, sessions: [] });
+    await openTopic(false);
+    expect(result.error).toContain('devices.resources.noConversation');
+    expect(h.router.setParams).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the connection drops', () => h.link.invoke.mockRejectedValue(new Error('NOT_CONNECTED'))],
+    ['the profile fails to load', () => h.link.invoke.mockRejectedValue(new Error('timeout'))],
+    ['the profile comes back empty', () => h.link.invoke.mockResolvedValue(null)],
+    ['access is revoked', () => h.get.mockRejectedValue(Object.assign(new Error('revoked'), { code: 'ACCESS_REVOKED' }))],
+  ])('does not mistake a topic for an unavailable one when %s', async (_name, fail) => {
+    fail();
+    await openTopic(true);
+    expect(h.router.setParams).not.toHaveBeenCalled();
+    expect(result.ready).toBe(false);
+  });
+
+  it('stays on a topic that was already open when it is archived later', async () => {
+    h.link.invoke.mockResolvedValue({ dmThreadsSupported: true, sessions: [thread()] });
+    await openTopic(true);
+    expect(result.ready).toBe(true);
+    h.link.invoke.mockResolvedValue({ dmThreadsSupported: true, sessions: [thread({ status: 'archived' })] });
+    await act(async () => result.retry());
+    await act(async () => {});
+    expect(h.router.setParams).not.toHaveBeenCalled();
+    expect(result.error).toContain('devices.resources.noConversation');
   });
 });

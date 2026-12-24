@@ -5,12 +5,13 @@ import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import { deviceDisplayName, knownMobileDeviceName } from './deviceName';
 import { jsonValuesEqual } from './jsonValuesEqual';
 import { isMobileRemoteCollectionSupported, normalizeRemoteCollectionItems, type ChatRowPreviewDescriptor, type HostedRemoteCollectionItem, type RemoteHomeCollection, type RemoteResourceHostTarget } from './remoteResources';
+import { drainPendingCompanionReads } from './pendingCompanionReads';
 import { getActiveSelfHostedRelay, subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 
 const PREFIX = 'cindy.remoteResources.v1.';
 const LEGACY_FAILURE_READ_PREFIX = 'cindy.groupFailureReads.v1.';
 
-function storageKeyForUser(userId: string): string {
+export function remoteResourceStorageKey(userId: string): string {
   const relay = getActiveSelfHostedRelay();
   if (!relay) return PREFIX + userId;
   return `${PREFIX}${userId}.${coldStartRelayKey(relay)}`;
@@ -209,7 +210,7 @@ export async function readRemoteResourceSnapshot(userId: string): Promise<Snapsh
   const cached = snapshots.get(userId);
   if (cached) return cached;
   const expected = epoch;
-  const raw = await AsyncStorage.getItem(storageKeyForUser(userId)).catch(() => null);
+  const raw = await AsyncStorage.getItem(remoteResourceStorageKey(userId)).catch(() => null);
   let value = empty();
   try { if (raw && raw.length <= MAX_CHARS) value = normalize(JSON.parse(raw)); } catch { }
   if (epoch !== expected) return empty();
@@ -261,6 +262,7 @@ function estimateRowChars(row: HostedRemoteCollectionItem): number {
   if (cached !== undefined) return cached;
   let estimate = 240 + (row.item.display.avatar?.value.length ?? 0);
   if (typeof row.item.display.preview === 'string') estimate += row.item.display.preview.length;
+  if (typeof row.item.display.topicPreview === 'string') estimate += row.item.display.topicPreview.length;
   if (row.chatPreview) {
     estimate += 64 + row.chatPreview.name.length + (row.chatPreview.kind === 'message' ? row.chatPreview.text.length : 0);
   }
@@ -439,7 +441,7 @@ async function drainWriteQueue(userId: string, queue: { pending: PendingWrite[];
       }
       if (changed || unsaved.has(userId)) {
         if (changed) emit();
-        const storageKey = storageKeyForUser(userId);
+        const storageKey = remoteResourceStorageKey(userId);
         let saved = true;
         try {
           await AsyncStorage.setItem(storageKey, serializeDiskSnapshot(snapshot));
@@ -519,7 +521,8 @@ export const cacheRemoteResourceItems = (userId: string, collectionId: string, i
     const key = remoteResourceReadKey(row.host.deviceId, row.item.ref.id);
     if (key.length > 600) continue;
     if ((row.item.ref.kind === 'bot' || row.item.ref.kind === 'bot-group') && s.read[key] === undefined) {
-      const initial = row.item.display.lastReplyAt ?? 0;
+      const { lastReadAt = 0, lastReplyAt = 0, unreadCount } = row.item.display;
+      const initial = unreadCount !== undefined && lastReadAt > 0 ? lastReadAt : lastReplyAt;
       if (Number.isFinite(initial) && initial >= 0) {
         s.read[key] = initial;
         changed = true;
@@ -614,7 +617,7 @@ export function cachedBotItem(userId: string, collectionId: string, deviceId: st
 }
 export async function clearRemoteResourceCache(): Promise<void> {
   epoch += 1; snapshots.clear(); unsaved.clear(); followIndex = null; emit();
-  await Promise.allSettled([...writeQueues.values()].map((queue) => queue.running));
+  await Promise.allSettled([...[...writeQueues.values()].map((queue) => queue.running), drainPendingCompanionReads()]);
   const keys = await AsyncStorage.getAllKeys().catch(() => []);
   await AsyncStorage.multiRemove(keys.filter((key) => key.startsWith(PREFIX) || key.startsWith(LEGACY_FAILURE_READ_PREFIX))).catch(() => undefined);
 }

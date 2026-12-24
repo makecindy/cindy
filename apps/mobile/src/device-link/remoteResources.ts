@@ -1,6 +1,7 @@
 import { isRemoteResourcesUnsupported } from './remoteResourcesUnsupported';
 export { isRemoteResourcesUnsupported } from './remoteResourcesUnsupported';
 import { deviceDisplayName } from '@/device-link/deviceName';
+import { normalizeUnreadCount } from './unreadCount';
 import { REMOTE_MANIFEST_REUSE_MS } from './remoteResourceAvailability';
 import {
   REMOTE_RESOURCE_GET_CHANNEL,
@@ -219,6 +220,10 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
   const subtitle = normalizeRemoteText(record.subtitle, 4_096);
   const preview = normalizeRemoteText(record.preview, 4_096);
   const timestamp = normalizeRemoteTimestamp(record.timestamp);
+  const unreadCount = normalizeUnreadCount(record.unreadCount);
+  const topicUnreadCount = normalizeUnreadCount(record.topicUnreadCount);
+  const topicPreview = normalizeRemoteText(record.topicPreview, 4_096);
+  const topicTimestamp = normalizeRemoteTimestamp(record.topicTimestamp);
   const avatar = normalizeRemoteAvatar(record.avatar);
   const status = normalizeRemoteStatus(record.status);
   const generation = recordOf(record.generation);
@@ -238,6 +243,10 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
     ...(timestamp !== undefined ? { timestamp } : {}),
     ...(normalizeRemoteTimestamp(record.lastReplyAt) !== undefined ? { lastReplyAt: record.lastReplyAt as number } : {}),
     ...(normalizeRemoteTimestamp(record.lastReadAt) !== undefined ? { lastReadAt: record.lastReadAt as number } : {}),
+    ...(unreadCount !== undefined ? { unreadCount } : {}),
+    ...(topicUnreadCount !== undefined ? { topicUnreadCount } : {}),
+    ...(topicPreview ? { topicPreview } : {}),
+    ...(topicTimestamp !== undefined ? { topicTimestamp } : {}),
     ...(inboxSnooze ? { inboxSnooze } : {}),
     ...(pinned !== undefined ? { pinned } : {}),
     ...(pinnedAt !== undefined ? { pinnedAt } : {}),

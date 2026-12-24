@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RemoteResource } from '@cindy/device-link';
 import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { getRemoteResource, invokeRemoteResourceAction } from '@/device-link/remoteResources';
@@ -11,7 +12,9 @@ import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailabil
 import { createRemoteReadRecovery } from '@/device-link/remoteReadRecovery';
 import { createRemoteSyncCoordinator, retryRemoteSyncRead, type RemoteSyncRun } from '@/device-link/remoteSyncTask';
 import { isAutoRecoveringRemoteError, formatRemoteError } from '@/device-link/remoteStatus';
-import { forgetRemoteResource, markRemoteResourceRead } from '@/device-link/remoteResourceCache';
+import { forgetRemoteResource, markRemoteResourceRead, remoteResourceStorageKey } from '@/device-link/remoteResourceCache';
+import { keepPendingCompanionRead, readPendingCompanionRead, settlePendingCompanionRead } from '@/device-link/pendingCompanionReads';
+import { getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { rememberResolvedCompanionSession } from './companionHomeResolution';
 import { remoteSessionStore } from './remoteSessionStore';
@@ -26,7 +29,7 @@ export function useRemoteResourceSession(
   const { sessionEntry, taskListEntry, ...params } = useLocalSearchParams<{
     resourceCollectionId?: string; resourceId?: string; resourceKind?: string; openSearch?: string;
     resourceHistorySessionId?: string; resourceThreadRootSessionId?: string; resourceThreadRootClientId?: string;
-    sessionEntry?: string; taskListEntry?: string;
+    notificationResponse?: string; sessionEntry?: string; taskListEntry?: string;
   }>();
   const savedCompanion = useCachedCompanionSession(deviceId, sessionId);
   const collectionId = typeof params.resourceCollectionId === 'string' ? params.resourceCollectionId : savedCompanion ? 'teammates' : '';
@@ -35,6 +38,7 @@ export function useRemoteResourceSession(
   const historyEntry = params.openSearch === '1';
   const threadRootSessionId = typeof params.resourceThreadRootSessionId === 'string' ? params.resourceThreadRootSessionId : '';
   const threadRootClientId = typeof params.resourceThreadRootClientId === 'string' ? params.resourceThreadRootClientId : '';
+  const notified = !!params.notificationResponse;
   const threadEntry = !!(threadRootSessionId || threadRootClientId);
   const transcriptEntry = params.resourceHistorySessionId === sessionId;
   const { invoke, openLink, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLinkActions();
@@ -76,22 +80,56 @@ export function useRemoteResourceSession(
   const readable = useMemo(() => ({ binding, resource, allowed: ready && canMarkRead }), [binding, resource, ready, canMarkRead]);
   const currentReadable = useRef(readable);
   currentReadable.current = readable;
-  const reportedRead = useRef({ binding, at: 0 });
-  const markReadThrough = useCallback((at: number) => {
-    if (transcriptEntry || currentReadable.current !== readable || !readable.allowed || getEffectiveAppState() !== 'active'
-      || resourceKind !== 'bot' || !resource || !Number.isFinite(at) || at <= 0) return;
-    if (!threadEntry) void markRemoteResourceRead(user?.id ?? '', deviceId, resourceId, at);
-    const hostRead = resource.display.lastReadAt;
-    if (reportedRead.current.binding !== binding) reportedRead.current = { binding, at: 0 };
-    if (typeof hostRead !== 'number' || at <= reportedRead.current.at || (!threadEntry && at <= hostRead)) return;
-    reportedRead.current = { binding, at };
+  const userId = user?.id ?? '';
+  const relayGeneration = useSyncExternalStore(subscribeSelfHostedRelayRoute, getSelfHostedRelayRouteGeneration);
+  const readTarget = useMemo(() => {
+    const owner = getMobileAuthOwner();
+    return {
+      storageKey: `${remoteResourceStorageKey(userId)}.pendingReads`,
+      deviceId, botId: resourceId, ...(threadEntry ? { threadSessionId: sessionId } : {}),
+      current: () => !!userId && current.current === binding && isMobileAuthOwnerCurrent(owner)
+        && getSelfHostedRelayRouteGeneration() === relayGeneration,
+    };
+  }, [binding, relayGeneration, userId, deviceId, resourceId, threadEntry, sessionId]);
+  const reportedRead = useRef<{ target: object; at: number } | null>(null);
+  const reportRead = useCallback((at: number, hostRead: number | undefined) => {
+    if (typeof hostRead !== 'number' || !readTarget.current()) return;
+    if (reportedRead.current?.target === readTarget && at <= reportedRead.current.at) return;
+    const report = { target: readTarget, at };
+    reportedRead.current = report;
+    if (!threadEntry && at <= hostRead) {
+      void settlePendingCompanionRead(readTarget, hostRead).catch(() => undefined);
+      return;
+    }
+    void keepPendingCompanionRead(readTarget, at).catch(() => undefined);
     void invokeRemoteResourceAction(invoke, { deviceId, deviceName }, {
       collectionId, actionId: 'read', resourceRef: { collectionId, kind: resourceKind, id: resourceId },
       input: { at: Math.floor(at), ...(threadEntry ? { threadSessionId: sessionId } : {}) },
-    }, i18n.language).catch(() => {
-      if (reportedRead.current.binding === binding && reportedRead.current.at === at) reportedRead.current = { binding, at: 0 };
+    }, i18n.language).then((response) => {
+      const accepted = (response as { lastReadAt?: unknown } | null | undefined)?.lastReadAt;
+      if (typeof accepted === 'number' && accepted < Math.floor(at)) report.at = accepted;
+      void settlePendingCompanionRead(readTarget, at).catch(() => undefined);
+    }, () => {
+      if (reportedRead.current === report) reportedRead.current = null;
     });
-  }, [binding, collectionId, deviceId, deviceName, i18n.language, invoke, readable, resource, resourceId, resourceKind, sessionId, user?.id, transcriptEntry, threadEntry]);
+  }, [collectionId, deviceId, deviceName, i18n.language, invoke, readTarget, resourceId, resourceKind, sessionId, threadEntry]);
+  const hostReadAt = resource?.display.lastReadAt;
+  const resendsPendingRead = ready && resourceKind === 'bot';
+  useEffect(() => {
+    if (!resendsPendingRead) return;
+    let disposed = false;
+    void readPendingCompanionRead(readTarget).then((at) => {
+      if (!disposed && at > 0 && getEffectiveAppState() === 'active') reportRead(at, hostReadAt);
+    }).catch(() => undefined);
+    return () => { disposed = true; };
+  }, [resendsPendingRead, readTarget, reportRead, hostReadAt]);
+  const markReadThrough = useCallback((at: number) => {
+    if (transcriptEntry || currentReadable.current !== readable || !readable.allowed || getEffectiveAppState() !== 'active'
+      || resourceKind !== 'bot' || !resource || !Number.isFinite(at) || at <= 0) return;
+    if (!threadEntry) void markRemoteResourceRead(userId, deviceId, resourceId, at);
+    reportRead(at, resource.display.lastReadAt);
+  }, [deviceId, readable, reportRead, resource, resourceId, resourceKind, transcriptEntry, threadEntry, userId]);
+  const verifiedTopic = useRef('');
   useFocusEffect(useCallback(() => {
     if (!collectionId || !resourceId || !resourceKind || !deviceId || !online) return;
     setVerified(null);
@@ -104,6 +142,9 @@ export function useRemoteResourceSession(
       pathname: '/resources/[collectionId]/[resourceId]',
       params: { collectionId, resourceId, resourceKind, deviceId, deviceName },
     }, { sessionEntry: threadEntry ? 'drillDown' : sessionEntry, taskListEntry }));
+    const opensAsTask = () => threadEntry && notified && verifiedTopic.current !== identity;
+    const openAsTask = () => router.setParams({ resourceCollectionId: undefined, resourceKind: undefined, resourceId: undefined,
+      resourceThreadRootSessionId: undefined, resourceThreadRootClientId: undefined, sessionEntry: 'drillDown' });
     const load = async (run: RemoteSyncRun) => {
       if (getEffectiveAppState() !== 'active') return;
       const expected = ++generation;
@@ -123,8 +164,10 @@ export function useRemoteResourceSession(
           if (resourceKind !== 'bot' || !profile?.dmThreadsSupported || !profile.sessions?.some(row =>
             row.id === sessionId && row.role === 'thread' && row.status === 'active'
             && row.threadRoot?.rootSessionId === threadRootSessionId && row.threadRoot.rootClientId === threadRootClientId)) {
+            if (opensAsTask() && Array.isArray(profile?.sessions)) { openAsTask(); return; }
             throw new Error(t('devices.resources.noConversation'));
           }
+          verifiedTopic.current = identity;
           setDisplay({ identity, resource });
           setFailure(null);
           setVerified(binding);
@@ -198,7 +241,7 @@ export function useRemoteResourceSession(
         if (denied.includes(String(code)) || denied.some(value => message.includes(`[${value}]`))) {
           setDisplay(null);
           if (user?.id) void forgetRemoteResource(user.id, resourceId);
-          openResourceResolver();
+          if (notFound && opensAsTask()) openAsTask(); else openResourceResolver();
         }
       }
     };
@@ -216,7 +259,7 @@ export function useRemoteResourceSession(
     const appState = subscribeAppForegroundState((state) => { generation += 1; setVerified(null); if (state === 'active') { coordinator.setContext(binding); refresh(); } else coordinator.setContext('background'); });
     refresh();
     return () => { disposed = true; recovery.dispose(); coordinator.setContext('disposed'); setVerified(null); offPush(); offTopic(); appState.remove(); if (timer) clearTimeout(timer); };
-  }, [attempt, binding, historyEntry, transcriptEntry, threadEntry, threadRootSessionId, threadRootClientId, collectionId, deviceId, deviceName, identity, invoke, openLink, i18n.language, onCanonicalRedirect, onRemoteResourceChanged, resourceId, resourceKind, router, sessionEntry, sessionId, online, subscribe, t, taskListEntry, unsubscribe, user?.id]));
+  }, [attempt, binding, historyEntry, transcriptEntry, threadEntry, notified, threadRootSessionId, threadRootClientId, collectionId, deviceId, deviceName, identity, invoke, openLink, i18n.language, onCanonicalRedirect, onRemoteResourceChanged, resourceId, resourceKind, router, sessionEntry, sessionId, online, subscribe, t, taskListEntry, unsubscribe, user?.id]));
   const error = failure?.binding === binding && !failure.waitForDeleteReceipt ? failure.message : null;
   return { resource, ready, canCompose, threadRootSessionId, threadRootClientId, readOnly: transcriptEntry, markReadThrough, beginDeletion, error, retry };
 }

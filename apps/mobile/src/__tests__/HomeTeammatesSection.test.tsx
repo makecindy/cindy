@@ -1264,3 +1264,57 @@ it('attempts failed fallback pin cleanup only once per owner and scopes in-fligh
     await Promise.resolve();
   });
 });
+
+const topicRow = (id: string, topicUnreadCount?: number) => ({ ...item, key: `host:${id}`, item: { ...item.item,
+  ref: { ...item.item.ref, id }, display: { title: id, ...(topicUnreadCount === undefined ? {} : { unreadCount: 0, topicUnreadCount }) } } });
+const renderTopicRows = (items: any[], overrides = {}) => render(0, { viewMode: 'list', context: { navigation: null, route: null,
+  shared: { roster: { ...roster, items }, groups } } as any, ...overrides });
+const shownRows = () => [...node.querySelectorAll('[data-testid^="entry.bot."]')].map(row => row.getAttribute('data-testid')!.slice('entry.bot.'.length));
+
+it('brings a teammate with an unread topic out of the folded rows and folds it back once read', async () => {
+  const items = (count: number) => [topicRow('one', 0), topicRow('two', 0), topicRow('three', 0), topicRow('four', 0), topicRow('five', count)];
+  await renderTopicRows(items(2));
+  expect(shownRows()).toEqual(['one', 'two', 'three', 'five']);
+  expect(byId('home.teammatesMoreAttention')).toBeNull();
+  await act(async () => byId('home.teammatesShowAll')!.click());
+  expect(shownRows()).toEqual(['one', 'two', 'three', 'four', 'five']);
+  await act(async () => byId('home.teammatesShowAll')!.click());
+  await renderTopicRows(items(0));
+  expect(shownRows()).toEqual(['one', 'two', 'three']);
+});
+
+it('drops the fold when every remaining teammate has an unread topic and stays folded for an older computer', async () => {
+  await renderTopicRows([topicRow('one', 0), topicRow('two', 0), topicRow('three', 0), topicRow('four', 1)]);
+  expect(shownRows()).toEqual(['one', 'two', 'three', 'four']);
+  expect(byId('home.teammatesShowAll')).toBeNull();
+  await renderTopicRows([topicRow('one'), topicRow('two'), topicRow('three'), topicRow('four')]);
+  expect(shownRows()).toEqual(['one', 'two', 'three']);
+  expect(byId('home.teammatesShowAll')).not.toBeNull();
+});
+
+it('lights the folded header and the avatar for a teammate whose only unread is in a topic', async () => {
+  h.collapsed = true;
+  await renderTopicRows([topicRow('one', 0)]);
+  expect(byId('home.teammatesAttention')).toBeNull();
+  expect(node.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+  await renderTopicRows([topicRow('one', 1)]);
+  expect(byId('home.teammatesAttention')).not.toBeNull();
+  expect(byId('home.teammatesStrip.bot.host.one')!.querySelector('[data-testid="teammate.status.unread"]')).not.toBeNull();
+});
+
+it.each([
+  { name: 'only its main chat is unread', unread: true, display: { lastReadAt: 100, unreadCount: 1, topicUnreadCount: 0 }, lit: true },
+  { name: 'the latest reply was already read here', display: { lastReadAt: 100, unreadCount: 1, topicUnreadCount: 0 }, lit: false },
+  { name: 'the computer has read what this phone still calls new', unread: true, display: { lastReadAt: 100, unreadCount: 0, topicUnreadCount: 0 }, lit: false },
+])('uses the row’s count for the header, show-all and avatar dots when $name', async ({ unread, display, lit }: { unread?: boolean; display: object; lit: boolean }) => {
+  const last = { ...item, key: 'host:last', item: { ...item.item, ref: { ...item.item.ref, id: 'last' }, display: { title: 'last', ...display } } };
+  if (unread) h.unreadIds.add('last');
+  try {
+    await renderTopicRows([topicRow('one', 0), topicRow('two', 0), topicRow('three', 0), last]);
+    expect(byId('home.teammatesMoreAttention') !== null).toBe(lit);
+    h.collapsed = true;
+    await renderTopicRows([topicRow('one', 0), topicRow('two', 0), topicRow('three', 0), last]);
+    expect(byId('home.teammatesAttention') !== null).toBe(lit);
+    expect(byId('home.teammatesStrip.bot.host.last')!.querySelector('[data-testid="teammate.status.unread"]') !== null).toBe(lit);
+  } finally { h.unreadIds.clear(); }
+});
