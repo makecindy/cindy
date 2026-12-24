@@ -754,6 +754,8 @@
     "redo": "Rétablir",
     "wrap": "Retour à la ligne",
     "lineNumbers": "Numéros de ligne",
+    "copyCurrentPage": "Copier la page actuelle",
+    "copyCurrentPageDone": "Page actuelle copiée ({{page}} sur {{count}})",
     "rendered": "Afficher le document"
   },
   "modelMismatch": {
