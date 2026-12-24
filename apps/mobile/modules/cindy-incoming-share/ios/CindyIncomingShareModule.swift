@@ -281,8 +281,8 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
         from: url,
         containerDir: containerURL,
         privateRoots: privateRoots,
-        allowedInboxDir: inboxURL,
         tempInboxDir: tempInboxURL,
+        allowedInboxDir: inboxURL,
         isCancelled: lifetime.isExpired,
         onCoordinatorChange: lifetime.setCoordinator
       ) { encoded in

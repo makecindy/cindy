@@ -67,8 +67,8 @@ enum IncomingShareOpenFileIntake {
   static func isAllowedSourceURL(
     _ url: URL,
     privateRoots: [URL],
-    allowedInboxDir: URL?,
-    tempInboxDir: URL? = nil
+    tempInboxDir: URL? = nil,
+    allowedInboxDir: URL?
   ) -> Bool {
     guard url.isFileURL else { return false }
     let resolved = url.resolvingSymlinksInPath().standardizedFileURL
@@ -186,8 +186,8 @@ enum IncomingShareOpenFileIntake {
     from url: URL,
     containerDir: URL,
     privateRoots: [URL],
-    allowedInboxDir: URL?,
     tempInboxDir: URL? = nil,
+    allowedInboxDir: URL?,
     maxCopyBytes: Int64 = maxCopyBytes,
     availableBytes: (() -> Int64?)? = nil,
     isCancelled: () -> Bool = { false },
@@ -233,7 +233,7 @@ enum IncomingShareOpenFileIntake {
     func copyAttempt(_ sourceURL: URL) -> Bool {
       let resolved = sourceURL.resolvingSymlinksInPath().standardizedFileURL
       guard isAllowedSourceURL(
-        resolved, privateRoots: privateRoots, allowedInboxDir: allowedInboxDir, tempInboxDir: tempInboxDir
+        resolved, privateRoots: privateRoots, tempInboxDir: tempInboxDir, allowedInboxDir: allowedInboxDir
       ) else {
         copyFailureReason = "disallowed_uri"
         return false
