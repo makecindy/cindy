@@ -1094,7 +1094,11 @@ function requestWorkerSettings(
     () => workflows.getCollaborationSettings(),
     { respectDenialCooldown },
   ).then((settings) => {
-      if (entry.settingsEpoch !== epoch || entry.settingsAppliedSeq > requestId) {
+      if (
+        entry.settingsEpoch !== epoch ||
+        entry.settingsAppliedSeq > requestId ||
+        getStickySessionDeviceId(leadSessionId) !== leadDeviceId
+      ) {
         return { status: 'failed' as const, hardLimit: null };
       }
       const raw = settings as Record<string, unknown> | null;
