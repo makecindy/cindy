@@ -3452,6 +3452,37 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([false, true])('session.agentSwitchWithBoundary commits the route row and the boundary together (inline=%s)', async (useInlineWorker) => {
+    await withClient(async (client) => {
+      await seedSession(client, 's1');
+      await client.exec("UPDATE sessions SET sdk_session_id = 'native-old', agent_device_id = 'old-pc', list_message_count = 2 WHERE id = 's1'");
+      const row = { sql: 'update "sessions" set "agent_device_id" = ?, "sdk_session_id" = ? where "sessions"."id" = ?', params: ['mini', null, 's1'] };
+      const boundary = { id: 'b1', clientId: 'agent-switch:b1', content: '{"handoff":"SUMMARY","consumed":false}', createdAt: 900 };
+      await client.tx('session.agentSwitchWithBoundary', { sessionId: 's1', row, boundary });
+      await expect(client.queryOne('SELECT agent_device_id, sdk_session_id, list_message_count FROM sessions WHERE id = ?', ['s1']))
+        .resolves.toEqual({ agent_device_id: 'mini', sdk_session_id: null, list_message_count: 3 });
+      await expect(client.queryOne('SELECT role, content, created_at FROM messages WHERE client_id = ?', ['agent-switch:b1']))
+        .resolves.toEqual({ role: 'agent_switch', content: boundary.content, created_at: 900 });
+
+      await client.exec("UPDATE sessions SET agent_device_id = 'old-pc', sdk_session_id = 'native-old' WHERE id = 's1'");
+      await expect(client.tx('session.agentSwitchWithBoundary', { sessionId: 's1', row, boundary: { ...boundary, id: 'b2' } })).rejects.toThrow();
+      await expect(client.queryOne('SELECT agent_device_id, sdk_session_id, list_message_count FROM sessions WHERE id = ?', ['s1']))
+        .resolves.toEqual({ agent_device_id: 'old-pc', sdk_session_id: 'native-old', list_message_count: 3 });
+      await expect(client.query('SELECT id FROM messages WHERE role = ?', ['agent_switch'])).resolves.toEqual([{ id: 'b1' }]);
+
+      for (const foreign of [
+        { ...row, params: ['mini', null, 's2'] },
+        { sql: 'update "messages" set "content" = ? where "sessions"."id" = ?', params: ['x', 's1'] },
+        { sql: 'update "sessions" set "agent_device_id" = ? where 1 = 1 or "sessions"."id" = ?', params: ['mini', 's1'] },
+      ]) {
+        await expect(client.tx('session.agentSwitchWithBoundary', { sessionId: 's1', row: foreign, boundary: { ...boundary, id: 'b3', clientId: 'agent-switch:b3' } }))
+          .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      }
+      await expect(client.queryOne('SELECT agent_device_id FROM sessions WHERE id = ?', ['s1'])).resolves.toEqual({ agent_device_id: 'old-pc' });
+      await expect(client.query('SELECT id FROM messages WHERE role = ?', ['agent_switch'])).resolves.toEqual([{ id: 'b1' }]);
+    }, { useInlineWorker });
+  });
+
   it('session.agentSwitchFallback missing boundary rolls back sdk id clear', async () => {
     await withClient(async (client) => {
       await seedSession(client, 's1');
