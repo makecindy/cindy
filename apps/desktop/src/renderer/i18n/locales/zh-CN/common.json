@@ -15776,7 +15776,7 @@
       "learned": {
         "group": "学会的技能",
         "loadFailed": "无法加载学会的技能。",
-        "empty": "还没有学会的技能。夜间学习会把反复用到的做法整理成技能，你也可以在对话里让它记下来。",
+        "empty": "还没有学会的技能。你可以在对话里让它把一套做法记成技能。",
         "meta": "自己学会的 · 更新于 {{date}}",
         "metaUndated": "自己学会的",
         "missing": "这个技能已不存在。",
@@ -18295,6 +18295,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "只读快照",
+      "readOnlySnapshotDescription": "浏览器只能读取指定文档站，桌面操作工具暂不可用。检出隔离副本后，所选权限档生效。",
       "triggerAria": "选择权限模式：{{label}}",
       "listAria": "权限模式",
       "autoFallback": "自动审批暂时不可用，已切换为默认权限；需要时会询问你。",

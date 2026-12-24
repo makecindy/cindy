@@ -15991,7 +15991,7 @@
       "learned": {
         "group": "Skills appris",
         "loadFailed": "Impossible de charger les skills appris.",
-        "empty": "Aucun skill appris pour l’instant. L’apprentissage nocturne transforme les façons de faire récurrentes en skills, ou demandez-lui d’en retenir une dans la conversation.",
+        "empty": "Aucun skill appris pour l’instant. Vous pouvez lui demander dans la conversation de retenir une méthode en tant que skill.",
         "meta": "Appris · Mis à jour le {{date}}",
         "metaUndated": "Appris",
         "missing": "Ce skill n’existe plus.",
@@ -18554,6 +18554,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantané en lecture seule",
+      "readOnlySnapshotDescription": "Le navigateur peut uniquement lire les sites de documentation autorisés. Les outils de bureau sont indisponibles. Le mode d’autorisation choisi s’applique après l’extraction d’une copie isolée.",
       "triggerAria": "Sélectionner le mode d'autorisation : {{label}}",
       "listAria": "Modes d'autorisation",
       "autoFallback": "La revue automatique est temporairement indisponible. Passage aux autorisations par défaut ; une confirmation sera demandée si nécessaire.",
