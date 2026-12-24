@@ -202,7 +202,7 @@ export function McpServersSection() {
           role="alert"
           message={t('bots.capabilities.mcpLoadFailed')}
           actions={
-            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+            <Button variant="secondary" size="sm" data-settings-search-action="Retry loading the MCP server list after a failed read" onClick={() => void refetch()}>
               {t('bots.retry')}
             </Button>
           }
