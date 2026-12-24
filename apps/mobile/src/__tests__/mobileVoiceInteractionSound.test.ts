@@ -2,6 +2,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AsrProvider } from '@cindy/voice-input-core';
 
 const storage = new Map<string, string>();
+const soundStoragePrefix = 'xdt.mobileVoiceInteractionSound.v1';
+const soundScopeIndex = `${soundStoragePrefix}.scopes`;
+let beforeStorageWrite: ((key: string) => Promise<void>) | undefined;
+
+function delayStorageWrite(key: string) {
+  let markStarted!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  beforeStorageWrite = async (writingKey) => {
+    if (writingKey !== key) return;
+    markStarted();
+    await pending;
+  };
+  return { started, release };
+}
+
 const mockCreateController = vi.fn();
 const mockPlayEndCue = vi.fn();
 const mockCreateAsrProvider = vi.fn();
@@ -10,6 +27,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: async (key: string) => storage.get(key) ?? null,
     setItem: async (key: string, value: string) => {
+      await beforeStorageWrite?.(key);
       storage.set(key, value);
     },
     removeItem: async (key: string) => {
@@ -102,6 +120,7 @@ function makeFakeAsr(): AsrProvider {
 
 beforeEach(() => {
   storage.clear();
+  beforeStorageWrite = undefined;
   mockCreateController.mockReset();
   mockPlayEndCue.mockReset();
   mockCreateAsrProvider.mockReset();
@@ -158,6 +177,66 @@ describe('mobileVoiceInteractionSound', () => {
     await reloadedAgain.clearAllMobileVoiceInteractionSounds();
     expect(reloadedAgain.resolveMobileVoiceInteractionSound('host-2')).toBe(true);
     expect(reloadedAgain.resolveMobileVoiceInteractionSound('host-3')).toBe(true);
+    expect(storage.size).toBe(0);
+  });
+
+  it.each(['data', 'index'])('keeps per-account settings when switching during a %s write', async (phase) => {
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-b');
+    await store.setMobileVoiceInteractionSound('host-3', false);
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.setMobileVoiceInteractionSound('host-1', false);
+
+    const accountKey = `${soundStoragePrefix}.scope.user-a`;
+    if (phase === 'index') storage.set(soundScopeIndex, JSON.stringify(['user-b']));
+    const delayed = delayStorageWrite(phase === 'data' ? accountKey : soundScopeIndex);
+    const writing = store.setMobileVoiceInteractionSound('host-2', false);
+    await delayed.started;
+    store.setMobileVoiceInteractionSoundAccountScope('user-b');
+    await store.hydrateMobileVoiceInteractionSounds();
+    delayed.release();
+    await writing;
+
+    expect(store.resolveMobileVoiceInteractionSound('host-1')).toBe(true);
+    expect(store.resolveMobileVoiceInteractionSound('host-2')).toBe(true);
+    expect(store.resolveMobileVoiceInteractionSound('host-3')).toBe(false);
+
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.hydrateMobileVoiceInteractionSounds();
+    expect(store.resolveMobileVoiceInteractionSound('host-1')).toBe(false);
+
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.hydrateMobileVoiceInteractionSounds();
+    expect(store.resolveMobileVoiceInteractionSound('host-1')).toBe(false);
+    expect(store.resolveMobileVoiceInteractionSound('host-2')).toBe(false);
+    expect(store.resolveMobileVoiceInteractionSound('host-3')).toBe(true);
+    expect(JSON.parse(storage.get(soundScopeIndex) ?? 'null')).toEqual(['user-b', 'user-a']);
+  });
+
+  it.each(['data', 'index'])('clears persisted settings even with a %s write in flight', async (phase) => {
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.setMobileVoiceInteractionSound('host-1', false);
+
+    if (phase === 'index') store.setMobileVoiceInteractionSoundAccountScope('user-b');
+    const delayed = delayStorageWrite(
+      phase === 'data' ? `${soundStoragePrefix}.scope.user-a` : soundScopeIndex,
+    );
+    const writing = store.setMobileVoiceInteractionSound('host-2', false);
+    await delayed.started;
+    const clearing = store.clearAllMobileVoiceInteractionSounds();
+    const hydrating = store.hydrateMobileVoiceInteractionSounds();
+    delayed.release();
+    await clearing;
+    await hydrating;
+
+    expect(storage.size).toBe(0);
+    expect(store.resolveMobileVoiceInteractionSound('host-1')).toBe(true);
+    expect(store.resolveMobileVoiceInteractionSound('host-2')).toBe(true);
+    await writing;
     expect(storage.size).toBe(0);
   });
 

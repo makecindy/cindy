@@ -897,7 +897,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearAllMobileVoiceCredentials().catch(() => undefined),
       clearAllMobileVoiceInputHistories().catch(() => undefined),
       clearAllMobileVoiceDictionaryCaches().catch(() => undefined),
-      clearAllMobileVoiceInteractionSounds().catch(() => undefined),
       clearCachedSessionMessages(),
       clearMobileChatHistoryStore(),
       clearHistoryDisk(),
