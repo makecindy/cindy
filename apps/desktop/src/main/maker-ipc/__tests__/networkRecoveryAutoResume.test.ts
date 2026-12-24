@@ -1,6 +1,6 @@
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
-import { parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
-import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity } from '../../remote-agent/controller/readRecovery.js';
+import { parseProviderSharePeer, parseRemoteAgentRequest, providerShareGuestPeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
+import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity, type RecoveredRemoteEvent, type RemoteRunReadCheckpoint } from '../../remote-agent/controller/readRecovery.js';
 import { ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { EventEmitter } from 'node:events';
 import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
@@ -1593,6 +1593,293 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('superseded');
     expect(effects).toEqual(['messages', 'checkpoint', 'schedule', 'turn', 'take', 'release', 'discard']);
     expect(poll).toHaveBeenCalledTimes(2);
+  });
+
+  describe('multi-page remote read recovery', () => {
+  const PAGE_SIZE = 512 * 1024;
+  const RETENTION_MS = 60_000;
+  const runId = '12345678-1234-4234-8234-123456789012';
+  const sessionId = 'remote-read-pages';
+  const token = 1;
+  const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
+  type PersistInput = { checkpoint: RemoteRunReadCheckpoint; events: readonly RecoveredRemoteEvent[] };
+  type Persist = (input: PersistInput & { isCurrent: () => boolean }) => Promise<RemoteRunReadCheckpoint>;
+
+  function pagedRun(pageCount: number, outcome: 'completed' | 'cancelled' | 'failed' = 'completed') {
+    const terminalItems: unknown[] = outcome === 'completed'
+      ? [{ t: 'event', event: { type: 'done', data: {} } }]
+      : outcome === 'cancelled'
+        ? [{ t: 'event', event: { type: 'done', data: { cancelled: true } } }]
+        : [{ t: 'event', event: { type: 'error', data: { willRetry: false } } },
+          { t: 'event', event: { type: 'done', data: {} } }];
+    const pages: Buffer[] = [];
+    const texts: string[] = [];
+    for (let index = 0; index < pageCount; index++) {
+      const prefix = `page-${index}:`;
+      const emptyLine = Buffer.from(JSON.stringify({ t: 'event', event: { type: 'text', data: { text: prefix } } }) + '\n');
+      const terminal = index === pageCount - 1
+        ? Buffer.concat(terminalItems.map(item => Buffer.from(JSON.stringify(item) + '\n'))) : Buffer.alloc(0);
+      const fill = PAGE_SIZE - terminal.length - emptyLine.length;
+      if (fill < 0) throw new Error('Fixture page is too small');
+      const text = prefix + 'x'.repeat(fill);
+      const line = Buffer.from(JSON.stringify({ t: 'event', event: { type: 'text', data: { text } } }) + '\n');
+      if (line.length !== PAGE_SIZE - terminal.length) throw new Error('Fixture page size mismatch');
+      texts.push(text);
+      pages.push(Buffer.concat([line, terminal]));
+    }
+    return { bytes: Buffer.concat(pages), texts, pages };
+  }
+
+  function createLogPoll(bytes: Buffer, clock: { now: number }, closedAt: number) {
+    return vi.fn(async ([raw]: unknown[]) => {
+      const request = parseRemoteAgentRequest(raw);
+      if (request.op !== 'poll') throw new Error('Expected a poll request');
+      const cursor = request.runs[0].cursor;
+      if (clock.now - closedAt > RETENTION_MS) return { runs: [{ runId, cursor, missing: true }] };
+      const end = Math.min(cursor + PAGE_SIZE, bytes.length);
+      const data = bytes.subarray(cursor, end);
+      return {
+        runs: [{
+          runId,
+          ...(end !== cursor ? { from: cursor } : {}),
+          cursor: end,
+          ...(data.length ? { data: data.toString('base64') } : {}),
+          ...(end === bytes.length ? { done: true } : {}),
+        }],
+      };
+    });
+  }
+
+  function createRemoteReadWake(options: {
+    poll: ReturnType<typeof vi.fn>;
+    persist?: Persist;
+    isCurrent?: () => boolean;
+    isSavedValid?: () => boolean;
+  }) {
+    const remoteRead: RemoteRunReadCheckpoint = {
+      runId, cursor: 0, nativeId: 'native', deviceId: 'remote-host', target: 'remote-host',
+    };
+    const record = {
+      id: 'wait', remoteRead, startupInterruptedAt: 1,
+      expiresAt: Date.now() + NETWORK_RECOVERY_MAX_WAIT_MS,
+      item: makeQueuedItem('startup-continue'),
+    };
+    const savedNetworkRecoveryWaits = new Map([[sessionId, { token, record }]]);
+    const persist = vi.fn<Persist>(options.persist ?? (async ({ checkpoint }) => checkpoint));
+    const take = vi.fn(async () => true);
+    const save = vi.fn(async () => true);
+    const discardRemoteReadRecovery = vi.fn();
+    const continueAfterNetworkRecovery = vi.fn(async () => 'resumed' as const);
+    const settleInterruptedRemoteSchedule = vi.fn(async () => undefined);
+    const markSessionTurnEndedDurable = vi.fn(async () => true);
+    const releaseInterruptedRemoteRead = vi.fn();
+    const resumeInterruptedScheduleRun = vi.fn(async () => null);
+    const isCurrent = () => options.isCurrent?.() ?? true;
+    const wake = createStartupNetworkWake({
+      activeOwnerScopeKey: () => 'owner', networkRecoverySuspended: false,
+      agentInputCoordinatorHolder: {
+        isNetworkRecoveryWaitCurrent: () => isCurrent(),
+        discardRemoteReadRecovery,
+        continueAfterNetworkRecovery,
+      },
+      savedNetworkRecoveryWaits,
+      isSavedNetworkRecoveryWaitValid: async () => options.isSavedValid?.() ?? true,
+      isLocalSleepWait: () => false,
+      remoteRunReaders: new WeakMap(), createRemoteRunReader,
+      remoteAgentInvoker: () => options.poll, remoteBackgroundInvoke: vi.fn(),
+      networkRecoveryStore: { take, save },
+      pendingSchedulerAutoResumeRunBySession: new Map(),
+      getSchedulerIfInitialized: () => ({}), schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {},
+      resumeInterruptedScheduleRun,
+      getSessionRowSnapshot: async () => ({
+        agentKind: 'cc', agentDeviceId: 'remote-host', sdkSessionId: 'native',
+        status: 'active', workingDir: '/tmp/project', activeTurnStartedAt: 1,
+      }),
+      parseProviderShareAgentDeviceId: () => null,
+      isPluginEngineKind: () => false, dbToMakerAgentKind: () => 'claude-code',
+      persistRemoteReadMessages: persist,
+      markSessionTurnEndedDurable, settleInterruptedRemoteSchedule, releaseInterruptedRemoteRead,
+    });
+    return {
+      wake, poll: options.poll, persist, take, save, discardRemoteReadRecovery,
+      continueAfterNetworkRecovery, settleInterruptedRemoteSchedule,
+      markSessionTurnEndedDurable, releaseInterruptedRemoteRead,
+      savedNetworkRecoveryWaits, record,
+    };
+  }
+
+  it('reads every page of a finished run before its retained log expires', async () => {
+    const pageCount = 6;
+    const log = pagedRun(pageCount);
+    const clock = { now: Date.now() };
+    const closedAt = clock.now;
+    const order: string[] = [];
+    const seenOffsets = new Set<number>();
+    const messages: string[] = [];
+    const poll = createLogPoll(log.bytes, clock, closedAt);
+    const pollInner = poll.getMockImplementation()!;
+    poll.mockImplementation(async (request: unknown[]) => {
+      order.push('poll');
+      return await pollInner(request);
+    });
+    const persist = vi.fn<Persist>(async ({ checkpoint, events }) => {
+      order.push('persist');
+      for (const { offset, event } of events) {
+        if (event.type !== 'text') continue;
+        if (seenOffsets.has(offset)) throw new Error('Duplicate recovered message');
+        seenOffsets.add(offset);
+        messages.push((event.data as { text: string }).text);
+      }
+      return checkpoint;
+    });
+    const h = createRemoteReadWake({ poll, persist });
+    let result: Awaited<ReturnType<typeof h.wake>> | undefined;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      result = await h.wake(sessionId, token, info, clock.now);
+      if (result !== 'capacity-wait') break;
+      clock.now += NETWORK_RECOVERY_PROBE_BACKOFF_MS[0];
+    }
+    expect(result).toBe('superseded');
+    expect(clock.now - closedAt).toBeLessThan(RETENTION_MS);
+    expect(h.continueAfterNetworkRecovery).not.toHaveBeenCalled();
+    expect(h.take).toHaveBeenCalledExactlyOnceWith(sessionId, 'wait');
+    expect(h.discardRemoteReadRecovery).toHaveBeenCalledExactlyOnceWith(sessionId, token, true);
+    expect(poll).toHaveBeenCalledTimes(pageCount);
+    expect(persist).toHaveBeenCalledTimes(pageCount);
+    expect(persist.mock.calls.map(([input]) => input.checkpoint.cursor))
+      .toEqual(Array.from({ length: pageCount }, (_, index) => (index + 1) * PAGE_SIZE));
+    expect(persist.mock.calls.at(-1)![0].checkpoint).toMatchObject({
+      cursor: pageCount * PAGE_SIZE, readOutcome: 'completed',
+    });
+    expect(order).toEqual(Array.from({ length: pageCount }, () => ['poll', 'persist']).flat());
+    expect(messages).toEqual(log.texts);
+    expect(seenOffsets.size).toBe(pageCount);
+    expect(h.savedNetworkRecoveryWaits.has(sessionId)).toBe(false);
+  });
+
+  it.each([
+    ['no run entry', async () => ({ runs: [] })],
+    ['unchanged cursor', async () => ({ runs: [{ runId, from: 0, cursor: 0 }] })],
+  ] as const)('backs off on an empty page (%s) without busy polling', async (_name, emptyPoll) => {
+    const poll = vi.fn(emptyPoll);
+    const h = createRemoteReadWake({ poll });
+    await expect(h.wake(sessionId, token, info, Date.now())).resolves.toBe('capacity-wait');
+    expect(poll).toHaveBeenCalledOnce();
+    expect(h.persist).not.toHaveBeenCalled();
+    expect(h.record.remoteRead.cursor).toBe(0);
+  });
+
+  it('backs off after a failed page save and retries from the same cursor', async () => {
+    const log = pagedRun(2);
+    const clock = { now: Date.now() };
+    const poll = createLogPoll(log.bytes, clock, clock.now);
+    let fail = true;
+    const persist = vi.fn<Persist>(async ({ checkpoint }) => {
+      if (fail) {
+        fail = false;
+        throw new Error('Storage unavailable');
+      }
+      return checkpoint;
+    });
+    const h = createRemoteReadWake({ poll, persist });
+    await expect(h.wake(sessionId, token, info, clock.now)).resolves.toBe('capacity-wait');
+    expect(poll).toHaveBeenCalledOnce();
+    expect(persist).toHaveBeenCalledOnce();
+    expect(h.record.remoteRead.cursor).toBe(0);
+    clock.now += NETWORK_RECOVERY_PROBE_BACKOFF_MS[0];
+    await expect(h.wake(sessionId, token, info, clock.now)).resolves.toBe('superseded');
+    expect(poll).toHaveBeenCalledTimes(3);
+    expect(persist.mock.calls.map(([input]) => input.checkpoint.cursor))
+      .toEqual([PAGE_SIZE, PAGE_SIZE, 2 * PAGE_SIZE]);
+    expect(h.continueAfterNetworkRecovery).not.toHaveBeenCalled();
+  });
+
+  it.each(['completed', 'cancelled', 'failed'] as const)(
+    'stops after a bounded batch and resumes the same run with the %s terminal page', async outcome => {
+      const pageCount = 18;
+      const log = pagedRun(pageCount, outcome);
+      const clock = { now: Date.now() };
+      const poll = createLogPoll(log.bytes, clock, clock.now);
+      const persist = vi.fn<Persist>(async ({ checkpoint }) => checkpoint);
+      const h = createRemoteReadWake({ poll, persist });
+      await expect(h.wake(sessionId, token, info, clock.now)).resolves.toBe('capacity-wait');
+      expect(poll).toHaveBeenCalledTimes(8);
+      expect(persist).toHaveBeenCalledTimes(8);
+      expect(h.record.remoteRead.cursor).toBe(8 * PAGE_SIZE);
+      clock.now += NETWORK_RECOVERY_PROBE_BACKOFF_MS[0];
+      await expect(h.wake(sessionId, token, info, clock.now)).resolves.toBe('capacity-wait');
+      expect(poll).toHaveBeenCalledTimes(16);
+      expect(h.record.remoteRead.cursor).toBe(16 * PAGE_SIZE);
+      clock.now += NETWORK_RECOVERY_PROBE_BACKOFF_MS[0];
+      await expect(h.wake(sessionId, token, info, clock.now)).resolves.toBe('superseded');
+      expect(poll).toHaveBeenCalledTimes(pageCount);
+      expect(persist).toHaveBeenCalledTimes(pageCount);
+      expect(persist.mock.calls.at(-1)![0].checkpoint.readOutcome).toBe(outcome);
+      expect(h.continueAfterNetworkRecovery).not.toHaveBeenCalled();
+      const expectedError = outcome === 'completed' ? undefined
+        : outcome === 'cancelled' ? 'The original remote run was cancelled.' : 'The original remote run failed.';
+      if (expectedError) {
+        expect(h.settleInterruptedRemoteSchedule).toHaveBeenCalledWith(h.record, expectedError);
+        expect(h.discardRemoteReadRecovery).toHaveBeenCalledWith(sessionId, token, expectedError);
+        expect(h.save).toHaveBeenLastCalledWith(expect.objectContaining({
+          error: expectedError, autoResumeStoppedAt: expect.any(Number),
+        }), expect.any(Function));
+      } else {
+        expect(h.discardRemoteReadRecovery).toHaveBeenCalledExactlyOnceWith(sessionId, token, true);
+      }
+    });
+
+  it.each(['current', 'valid'] as const)('stops reading further pages when the task becomes invalid (%s)', async reason => {
+    const log = pagedRun(6);
+    const clock = { now: Date.now() };
+    const poll = createLogPoll(log.bytes, clock, clock.now);
+    let current = true;
+    let valid = true;
+    const persist = vi.fn<Persist>(async ({ checkpoint }) => {
+      if (reason === 'current') current = false;
+      else valid = false;
+      return checkpoint;
+    });
+    const h = createRemoteReadWake({ poll, persist, isCurrent: () => current, isSavedValid: () => valid });
+    await expect(h.wake(sessionId, token, info, clock.now)).resolves.toBe('superseded');
+    expect(poll).toHaveBeenCalledOnce();
+    expect(persist).toHaveBeenCalledOnce();
+    expect(h.continueAfterNetworkRecovery).not.toHaveBeenCalled();
+  });
+
+  it('stops at an unresolved request boundary for manual recovery without replaying tools', async () => {
+    const firstPage = pagedRun(2).pages[0];
+    const request = { t: 'request', requestId: 'eeeecafe-1234-4234-8234-123456789012',
+      request: { type: 'http', method: 'POST', path: '/tool', headers: [] } };
+    const line = (row: unknown) => Buffer.from(JSON.stringify(row) + '\n');
+    const before = line({ t: 'event', event: { type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'tool-1', input: { command: 'echo ok' } } } });
+    const beforeResult = line({ t: 'event', event: { type: 'tool_result', data: { toolUseId: 'tool-1', summary: 'ok' } } });
+    const after = line({ t: 'event', event: { type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'tool-2', input: { command: 'echo later' } } } });
+    const bytes = Buffer.concat([firstPage, before, beforeResult, line(request), after]);
+    const clock = { now: Date.now() };
+    const poll = createLogPoll(bytes, clock, clock.now);
+    const persisted: RecoveredRemoteEvent[] = [];
+    const persist = vi.fn<Persist>(async ({ checkpoint, events }) => {
+      persisted.push(...events);
+      return checkpoint;
+    });
+    const h = createRemoteReadWake({ poll, persist });
+    await expect(h.wake(sessionId, token, info, clock.now)).resolves.toBe('superseded');
+    expect(poll).toHaveBeenCalledTimes(2);
+    expect(h.continueAfterNetworkRecovery).not.toHaveBeenCalled();
+    const error = expect.stringContaining('continuing manually');
+    expect(h.settleInterruptedRemoteSchedule).toHaveBeenCalledExactlyOnceWith(h.record, error);
+    expect(h.discardRemoteReadRecovery).toHaveBeenCalledExactlyOnceWith(sessionId, token, error);
+    expect(persist.mock.calls.at(-1)![0].checkpoint).toMatchObject({
+      cursor: PAGE_SIZE + before.length + beforeResult.length, readOutcome: 'unresolved-request',
+    });
+    expect(persisted.map(({ offset, event }) => [offset, event.type])).toEqual([
+      [0, 'text'],
+      [PAGE_SIZE, 'tool_use'],
+      [PAGE_SIZE + before.length, 'tool_result'],
+    ]);
+    expect(new Set(persisted.map(({ offset, projectionIndex }) => `${offset}:${projectionIndex ?? 0}`)).size).toBe(3);
+  });
   });
 
   it.each(['owner', 'permission', 'storage'] as const)('logs a redacted reason when remote read recovery is rejected by %s', async rejection => {
