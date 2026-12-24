@@ -588,3 +588,22 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     expect(remoteById.get('dispatched-1')).not.toHaveProperty('ownerBotId');
   });
 });
+
+it('holds an unread result in Working until its next automatic run and releases failures at once', async () => {
+  const delivered = Date.parse('2026-12-23T03:00:00.000Z');
+  const rows = ['soon', 'tomorrow', 'failed'].map((id) => makeRow(id, {
+    lastActivityAt: delivered, inboxHandledAt: null, ...(id === 'failed' ? { terminalErrorAt: delivered } : {}),
+  }));
+  const soon = [{ nextFireAt: delivered + 300_000 }];
+  const sections = async (now: number) => {
+    const res = await projectTaskInboxView(rows, { view: 'all' }, {
+      now: () => now,
+      readActivity: async (id) => idleActivity(id, id === 'failed' ? {} : { phase: 'completed', attention: true }),
+      followingSessionIds: new Set(rows.map((row) => row.id)),
+      autoRunTimings: new Map([['soon', soon], ['failed', soon], ['tomorrow', [{ nextFireAt: delivered + 86_400_000 }]]]),
+    });
+    return Object.fromEntries(res.tasks.map((task) => [task.id, task.section]));
+  };
+  expect(await sections(delivered)).toEqual({ soon: 'working', tomorrow: 'inbox', failed: 'inbox' });
+  expect(await sections(delivered + 360_000)).toEqual({ soon: 'inbox', tomorrow: 'inbox', failed: 'inbox' });
+});

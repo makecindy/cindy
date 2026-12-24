@@ -4145,6 +4145,15 @@ describe('forkSessionAtMessage', () => {
     expect(txArgs.targetCreatedAt).toBe(3000);
     expect(txArgs.newMessageIds).toHaveLength(3);
     expect(txArgs.newSession.forkedAtMessageId).toBe('asst-mid-cid');
+    const uuidV7Re = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    for (let i = 0; i < txArgs.newMessageIds.length; i += 1) {
+      expect(txArgs.newMessageIds[i]!.id).toMatch(uuidV7Re);
+      expect(txArgs.newMessageIds[i]!.clientId).toMatch(uuidV7Re);
+      if (i > 0) {
+        expect(txArgs.newMessageIds[i - 1]!.id < txArgs.newMessageIds[i]!.id).toBe(true);
+        expect(txArgs.newMessageIds[i - 1]!.clientId < txArgs.newMessageIds[i]!.clientId).toBe(true);
+      }
+    }
   });
 
   it.each([false, true])('assistant target (claude): resolves synthetic block uuid through JSONL request id (secondary=%s)', async (secondary) => {
@@ -4706,5 +4715,21 @@ describe('Codex native boundary helpers skip synthetic assistant cards', () => {
         'thread-x',
       ),
     ).toBeUndefined();
+  });
+
+  it('createMonotonicUuidV7 stays strictly monotonic and RFC 9562 v7 across 12-bit counter rollover and clock rollback', async () => {
+    const { createMonotonicUuidV7 } = await import('../maker-orchestration/fork');
+    const uuidV7Re = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const baseMs = Date.now() + 60_000;
+    const seen = new Set<string>();
+    let prev = '';
+    for (let i = 0; i < 5_000; i += 1) {
+      const id = createMonotonicUuidV7(i === 4_500 ? baseMs - 10_000 : baseMs);
+      expect(id).toMatch(uuidV7Re);
+      expect(seen.has(id)).toBe(false);
+      seen.add(id);
+      if (prev) expect(prev < id).toBe(true);
+      prev = id;
+    }
   });
 });

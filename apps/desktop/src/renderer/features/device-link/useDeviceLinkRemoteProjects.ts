@@ -57,6 +57,7 @@ import {
   clearPeerUpstreamDisconnected,
   isPeerUpstreamDisconnected,
   isPeerUpstreamDisconnectedError,
+  isPeerUpgradingError,
   isPermanentRemoteRejection,
   isRemoteSessionSyncPaused,
   pauseRemoteSessionSync,
@@ -170,6 +171,7 @@ export function startSessionListTokenRefresh(
 }
 
 const RESEED_DEBOUNCE_MS = 300;
+const UPGRADING_SUBSCRIBE_RETRY_MS = 250;
 const INITIAL_DISCOVERY_WAIT_MS = 10_000;
 const SCHEDULE_EVENT_QUIET_MS = 10_000;
 const SCHEDULE_EVENT_MAX_WAIT_MS = 30_000;
@@ -707,38 +709,58 @@ export function useDeviceLinkRemoteProjects(
         return false;
       };
       const controlEpoch = control.epoch(deviceId);
-      const upstreamFence = capturePeerUpstreamAttempt(deviceId);
-      try {
-        await window.electronAPI.deviceLink.subscribe(deviceId, ['sessions']);
-        if (canBootstrap(deviceId, lifecycleEpoch)) {
-          clearPeerUpstreamDisconnected(deviceId);
-        }
-        if (sessionsSubscribeRetry.delete(deviceId) && mode === 'resubscribe') {
-          log.debug(`subscribe(sessions) recovered for ${deviceId.slice(0, 8)}`);
-        }
-      } catch (err) {
-        if (!canContinue()) return;
-        if (control.denied(deviceId, controlEpoch, err)) return;
-        if (isAccessRevoked(err)) return void handleRevoked(deviceId);
-        if (!disposed) log.debug(`subscribe(sessions) failed for ${deviceId.slice(0, 8)}`, err);
-        if (isPeerUpstreamDisconnectedError(err)) {
-          if (recordPeerUpstreamDisconnected(deviceId, err, upstreamFence)) {
-            sessionsSubscribeRetry.add(deviceId);
-            if (mode === 'full') remoteProjectsStore.markBootstrapFailed(deviceId);
-          } else if (mode === 'full') {
-            remoteProjectsStore.clearBootstrapLoading(deviceId);
+      const maxSubscribeAttempts =
+        mode === 'full' && !isPeerUpstreamDisconnected(deviceId) ? 2 : 1;
+      for (let subscribeAttempt = 0; subscribeAttempt < maxSubscribeAttempts; subscribeAttempt++) {
+        const upstreamFence = capturePeerUpstreamAttempt(deviceId);
+        try {
+          await window.electronAPI.deviceLink.subscribe(deviceId, ['sessions']);
+          if (canBootstrap(deviceId, lifecycleEpoch)) {
+            clearPeerUpstreamDisconnected(deviceId);
           }
-          return;
-        }
-        if (isPermanentRemoteRejection(err)) {
-          sessionsSubscribeRetry.delete(deviceId);
-          clearPeerUpstreamDisconnected(deviceId);
-        } else {
-          sessionsSubscribeRetry.add(deviceId);
-          if (isPeerUpstreamDisconnected(deviceId)) {
-            if (mode === 'full') remoteProjectsStore.markBootstrapFailed(deviceId);
+          if (sessionsSubscribeRetry.delete(deviceId) && mode === 'resubscribe') {
+            log.debug(`subscribe(sessions) recovered for ${deviceId.slice(0, 8)}`);
+          }
+          break;
+        } catch (err) {
+          if (!canContinue()) return;
+          if (control.denied(deviceId, controlEpoch, err)) return;
+          if (isAccessRevoked(err)) return void handleRevoked(deviceId);
+          if (!disposed) log.debug(`subscribe(sessions) failed for ${deviceId.slice(0, 8)}`, err);
+          if (isPeerUpgradingError(err)) {
+            if (subscribeAttempt + 1 < maxSubscribeAttempts) {
+              await new Promise((resolve) => setTimeout(resolve, UPGRADING_SUBSCRIBE_RETRY_MS));
+              if (!canContinue()) return;
+              continue;
+            }
+            if (recordPeerUpstreamDisconnected(deviceId, err, upstreamFence, { includeUpgrading: true })) {
+              sessionsSubscribeRetry.add(deviceId);
+              if (mode === 'full') remoteProjectsStore.markBootstrapFailed(deviceId);
+            } else if (mode === 'full') {
+              remoteProjectsStore.clearBootstrapLoading(deviceId);
+            }
             return;
           }
+          if (isPeerUpstreamDisconnectedError(err)) {
+            if (recordPeerUpstreamDisconnected(deviceId, err, upstreamFence)) {
+              sessionsSubscribeRetry.add(deviceId);
+              if (mode === 'full') remoteProjectsStore.markBootstrapFailed(deviceId);
+            } else if (mode === 'full') {
+              remoteProjectsStore.clearBootstrapLoading(deviceId);
+            }
+            return;
+          }
+          if (isPermanentRemoteRejection(err)) {
+            sessionsSubscribeRetry.delete(deviceId);
+            clearPeerUpstreamDisconnected(deviceId);
+          } else {
+            sessionsSubscribeRetry.add(deviceId);
+            if (isPeerUpstreamDisconnected(deviceId)) {
+              if (mode === 'full') remoteProjectsStore.markBootstrapFailed(deviceId);
+              return;
+            }
+          }
+          break;
         }
       }
       if (mode === 'resubscribe') {
@@ -1040,7 +1062,7 @@ export function useDeviceLinkRemoteProjects(
       if (name !== undefined) {
         if (!peerReadable(deviceId) || unresponsiveDevicesStore.has(deviceId)) return;
         log.debug(`sessions refresh trigger=recover-${trigger} window=${windowRole} peer=${deviceId.slice(0, 8)}`);
-        void subscribeAndBootstrap(deviceId, name);
+        void subscribeAndBootstrap(deviceId, name, trigger === 'link-reopened');
         return;
       }
       if (

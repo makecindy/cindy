@@ -12053,6 +12053,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (전원 연결 시)",
+      "keepAwakeOnBattery": "배터리 사용 시 절전 모드 방지",
+      "batteryHint": "이 옵션을 끄면 배터리 사용 시 시스템의 절전 설정을 따릅니다.",
+      "batteryPrivacyHint": "프라이버시 화면이 켜져 있으면 배터리로 작동할 때도 절전 모드로 전환되지 않습니다.",
       "title": "자리를 비울 때",
       "mode": {
         "system": {

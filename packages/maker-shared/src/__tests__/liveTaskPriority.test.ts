@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { INDEFINITE_SNOOZE_UNTIL, isTeammateOwnInboxTask, taskSnoozeUntil, LIVE_TASK_PRIORITY, liveTaskPriorityRank, taskInboxSection } from '../liveTaskPriority';
+import { autoRunHoldUntil, INDEFINITE_SNOOZE_UNTIL, isTimedAutoRun, taskInboxWakeAt, isTeammateOwnInboxTask, taskSnoozeUntil, LIVE_TASK_PRIORITY, liveTaskPriorityRank, taskInboxSection } from '../liveTaskPriority';
 
 describe('liveTaskPriorityRank', () => {
   it('puts waiting (including error) ahead of unread, then running, then rest', () => {
@@ -192,4 +192,84 @@ it('preserves an unhandled non-silent delivery when a later silent round complet
   expect(taskInboxSection({ ...task, inboxHandledAt: task.lastActivityAt }, signals, now)).toBeNull();
   expect(taskInboxSection({ ...task, inboxHandledAt: '2026-12-17T03:00:00Z' }, signals, now)).toBeNull();
   expect(taskInboxSection(task, { ...signals, teammate: true }, now)).toBeNull();
+});
+
+describe('a result with another automatic run within ten minutes', () => {
+  const minute = 60_000;
+  const delivered = Date.parse('2026-12-23T03:00:00Z');
+  const at = (offset: number) => new Date(delivered + offset).toISOString();
+  const task = { status: 'active', lastActivityAt: at(0), inboxHandledAt: null };
+  const next = (...offsets: Array<number | null>) =>
+    offsets.map(offset => ({ nextFireAt: offset === null ? null : delivered + offset }));
+  const result = { running: false, waiting: false, unread: true, following: true };
+  const section = (
+    signals: Partial<Parameters<typeof taskInboxSection>[1]>, elapsed: number, row: object = task,
+  ) => taskInboxSection(row, { ...result, ...signals }, delivered + elapsed);
+
+  it('stays in Working until that run is due, then reaches Pending if it never starts', () => {
+    const autoRuns = next(5 * minute);
+    expect(section({ autoRuns }, 0)).toBe('working');
+    expect(section({ autoRuns, unread: false }, minute)).toBe('working');
+    expect(section({ autoRuns, running: true }, 5 * minute)).toBe('working');
+    expect(section({ autoRuns }, 6 * minute - 1)).toBe('working');
+    expect(section({ autoRuns }, 6 * minute)).toBe('inbox');
+    expect(section({ autoRuns, unread: false }, 6 * minute)).toBe('inbox');
+  });
+
+  it('counts the ten minutes from delivery, so later runs never pull a pending result back out', () => {
+    expect(section({ autoRuns: next(10 * minute) }, 0)).toBe('working');
+    expect(section({ autoRuns: next(10 * minute + 1) }, 0)).toBe('inbox');
+    expect(section({ autoRuns: next(60 * minute) }, 55 * minute)).toBe('inbox');
+    expect(section({ autoRuns: next(12 * minute) }, 8 * minute)).toBe('inbox');
+    expect(section({ autoRuns: next(24 * 60 * minute, 5 * minute) }, 0)).toBe('working');
+  });
+
+  it('goes to Pending at once when it needs the user, failed, or explicitly notifies', () => {
+    const autoRuns = next(minute);
+    expect(section({ autoRuns, waiting: true }, 0)).toBe('inbox');
+    expect(section({ autoRuns, waiting: true, running: true }, 0)).toBe('inbox');
+    expect(section({ autoRuns, turnInboxPolicy: 'notify' }, 0)).toBe('inbox');
+    expect(section({ autoRuns }, 0, { ...task, lastTurnInboxPolicy: 'notify' })).toBe('inbox');
+  });
+
+  it('waits briefly for the next time to arrive after a run and not when no automation is bound', () => {
+    for (const autoRuns of [next(null), next(-3 * minute)]) {
+      expect(section({ autoRuns }, 0)).toBe('working');
+      expect(section({ autoRuns }, 30_000)).toBe('inbox');
+    }
+    expect(section({ autoRuns: [] }, 0)).toBe('inbox');
+    expect(section({}, 0)).toBe('inbox');
+    expect(section({ autoRuns: next(minute) }, 0, { status: 'active' })).toBe('inbox');
+  });
+
+  it('leaves archived, snoozed, silent, muted, teammate and handled IM tasks where they were', () => {
+    const autoRuns = next(minute);
+    expect(section({ autoRuns }, 0, { ...task, status: 'archived' })).toBe('archived');
+    expect(section({ autoRuns }, 0, { ...task, snoozedUntil: at(60 * minute) })).toBe('snoozed');
+    expect(section({ autoRuns, projectMuted: true }, 0)).toBeNull();
+    expect(section({ autoRuns, teammate: true }, 0)).toBeNull();
+    expect(section({ autoRuns, unread: false }, 0, { ...task, imInboxBound: true, inboxHandledAt: at(1) })).toBe('archived');
+  });
+
+  it('keeps an unhandled result held by the same rule after a later silent round, and hides a handled one', () => {
+    const silent = { ...task, lastTurnInboxPolicy: 'silent' as const };
+    const autoRuns = next(minute);
+    expect(section({ autoRuns, turnInboxPolicy: 'silent' }, 0)).toBe('working');
+    expect(section({ autoRuns, turnInboxPolicy: 'silent', unread: false }, 6 * minute)).toBe('inbox');
+    expect(section({ turnInboxPolicy: 'silent' }, 0)).toBe('inbox');
+    expect(section({ autoRuns }, 0, silent)).toBe('working');
+    expect(section({ autoRuns, turnInboxPolicy: 'silent' }, 0, { ...task, inboxHandledAt: at(0) })).toBeNull();
+    expect(section({ autoRuns, turnInboxPolicy: 'silent', waiting: true }, 0)).toBe('inbox');
+  });
+
+  it('reports when the section changes and ignores paused or manual automations', () => {
+    const autoRuns = next(5 * minute);
+    expect(autoRunHoldUntil(task, autoRuns)).toBe(delivered + 6 * minute);
+    expect(taskInboxWakeAt(task, autoRuns, delivered)).toBe(delivered + 6 * minute);
+    expect(taskInboxWakeAt({ ...task, snoozedUntil: at(minute) }, autoRuns, delivered)).toBe(delivered + minute);
+    expect(taskInboxWakeAt(task, autoRuns, delivered + 6 * minute)).toBe(Infinity);
+    expect(taskInboxWakeAt(task, undefined, delivered)).toBe(Infinity);
+    expect([{ status: 'active' }, { status: 'active', manual: true }, { status: 'paused' }].map(isTimedAutoRun))
+      .toEqual([true, false, false]);
+  });
 });

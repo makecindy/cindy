@@ -152,7 +152,7 @@ import {
   type OwnershipLock,
 } from './ownership';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
-import type { DeviceLinkIdentityConflict, DeviceLinkPeerLinksSnapshot } from '../../shared/deviceLinkIpc';
+import type { DeviceLinkIdentityConflict, DeviceLinkPeerLinksSnapshot, KeepAwakePowerSource, KeepAwakeState } from '../../shared/deviceLinkIpc';
 import { createPeerLinksPushScheduler } from './peerLinksPush';
 import {
   createTransportTimeoutReopenLoop,
@@ -171,6 +171,7 @@ import {
 } from './settings-store.desktop';
 import { effectiveControllerRevocationVersion } from './settings-store';
 import { keepAwakeController } from './power-blocker';
+import { getKeepAwakeState, watchKeepAwakePowerSource } from './keepAwakePowerMonitor';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { createDnsFallbackLookup } from './dnsFallbackLookup';
 import {
@@ -859,7 +860,7 @@ const externalSettingsPoller = createExternalSettingsPoller({
   formatDeviceRef: shortDeviceRef,
   log,
 });
-let appliedKeepAwake: boolean | null = null;
+let appliedKeepAwake: KeepAwakeState | undefined;
 let appliedRemotePowerControlEnabled: boolean | null = null;
 let pendingQuitOwnershipRelease: Promise<void> | null = null;
 type OpenLinkWaiter = { guard?: () => void };
@@ -1620,9 +1621,13 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   onOnlineCallback = options.onOnline;
   installAgentNetMediaRouting();
   const initialSettings = readDeviceLinkSettings();
-  const initialKeepAwake = initialSettings.keepAwake;
-  keepAwakeController.apply(initialKeepAwake);
-  appliedKeepAwake = initialKeepAwake;
+  if (!client) {
+    const stopWatching = watchKeepAwakePowerSource(() => {
+      if (appliedKeepAwake) applyKeepAwakeSettings(readDeviceLinkSettings());
+    });
+    onQuit('keep-awake-power-monitor', stopWatching);
+  }
+  applyKeepAwakeSettings(initialSettings);
   appliedRemotePowerControlEnabled = initialSettings.remotePowerControlEnabled === true;
   setWolRemoteHandler({
     handle: (raw, controllerDeviceId, context) =>
@@ -3220,11 +3225,20 @@ export async function setRemoteTerminalEnabled(enabled: boolean): Promise<void> 
   log.info(`remote terminal ${enabled ? 'enabled' : 'disabled'}`);
 }
 
-export async function setKeepAwakeEnabled(enabled: boolean): Promise<void> {
-  await writeDeviceLinkSetting('keepAwake', enabled);
-  keepAwakeController.apply(enabled);
-  appliedKeepAwake = enabled;
-  log.info(`keep-awake ${enabled ? 'enabled' : 'disabled'}`);
+export async function setKeepAwakeEnabled(enabled: boolean, source?: KeepAwakePowerSource): Promise<void> {
+  if (source === 'battery') await writeDeviceLinkSetting('keepAwakeOnBattery', enabled);
+  else await writeDeviceLinkSetting('keepAwake', enabled, { preserveBattery: source === 'ac' });
+  applyKeepAwakeSettings(readDeviceLinkSettings());
+}
+
+function applyKeepAwakeSettings(settings: ReturnType<typeof readDeviceLinkSettings>): void {
+  const next = getKeepAwakeState(settings);
+  const previous = appliedKeepAwake;
+  if (previous?.keepAwake === next.keepAwake && previous.keepAwakeOnBattery === next.keepAwakeOnBattery
+    && previous.hasBattery === next.hasBattery) return;
+  keepAwakeController.apply(next.keepAwake, next.keepAwakeOnBattery);
+  appliedKeepAwake = next;
+  if (previous) broadcast(DEVICE_LINK_PUSH.KEEP_AWAKE_CHANGED, next);
 }
 
 export async function setRemotePowerControlEnabled(enabled: boolean): Promise<void> {
@@ -3350,13 +3364,7 @@ function pollExternalKeepAwakeChange(
   prefetchedSettings?: ReturnType<typeof readDeviceLinkSettings>,
 ): void {
   const settings = prefetchedSettings ?? readDeviceLinkSettings();
-  const { keepAwake } = settings;
-  if (keepAwake !== appliedKeepAwake) {
-    appliedKeepAwake = keepAwake;
-    keepAwakeController.apply(keepAwake);
-    log.info(`keep-awake ${keepAwake ? 'enabled' : 'disabled'} (external settings change)`);
-    broadcast(DEVICE_LINK_PUSH.KEEP_AWAKE_CHANGED, { keepAwake });
-  }
+  applyKeepAwakeSettings(settings);
   const remotePowerControlEnabled = settings.remotePowerControlEnabled === true;
   if (remotePowerControlEnabled !== appliedRemotePowerControlEnabled) {
     appliedRemotePowerControlEnabled = remotePowerControlEnabled;
