@@ -29,9 +29,23 @@ export function keepInboxCountedTasks(
   });
 }
 
+export interface StartupInterruptedTask {
+  sessionId: string;
+  title: string;
+  startedAt: number;
+  direct: boolean;
+  interruptions: string[];
+}
+
+export interface StartupInterruptedActivity {
+  waiting: boolean;
+  unresolved: string[] | null;
+  tasks: StartupInterruptedTask[];
+}
+
 export function projectHostTaskActivity(
   snapshots: readonly AgentIslandSessionSnapshot[],
-  options: { includeCompanion?: boolean } = {},
+  options: { includeCompanion?: boolean; interrupted?: readonly StartupInterruptedTask[] } = {},
 ): HostTaskActivity {
   const candidates = snapshots.filter(
     (row) =>
@@ -40,12 +54,16 @@ export function projectHostTaskActivity(
   );
   const rank = { 'needs-interaction': 0, completed: 1, error: 1, running: 2 };
   candidates.sort((a, b) => rank[a.phase] - rank[b.phase]);
+  const interrupted = options.interrupted ?? [];
+  const waiting = new Set(candidates.filter(row => row.phase === 'needs-interaction').map(row => row.sessionId));
+  for (const task of interrupted) waiting.add(task.sessionId);
   const first = candidates[0];
+  const interruptedFirst = first?.phase !== 'needs-interaction' ? interrupted[0] : undefined;
   const companion = options.includeCompanion && first && first.phase !== 'running'
     ? hostTaskActivityCompanion(first.companion)
     : undefined;
-  const waitingCount = candidates.filter((row) => row.phase === 'needs-interaction').length;
-  const unreadCount = candidates.filter((row) => row.phase === 'completed' || row.phase === 'error').length;
+  const waitingCount = waiting.size;
+  const unreadCount = candidates.filter(row => !waiting.has(row.sessionId) && (row.phase === 'completed' || row.phase === 'error')).length;
   const runningCount = candidates.filter((row) => row.phase === 'running').length;
   const ongoingRow = waitingCount === 0 && unreadCount > 0 && runningCount > 0
     ? candidates.find((row) => row.phase === 'running')
@@ -55,7 +73,9 @@ export function projectHostTaskActivity(
     waitingCount,
     unreadCount,
     runningCount,
-    selected: first
+    selected: interruptedFirst
+      ? { sessionId: interruptedFirst.sessionId, title: [...interruptedFirst.title].slice(0, 100).join(''), status: 'attention' }
+      : first
       ? {
           sessionId: first.sessionId,
           title: [...first.title].slice(0, 100).join(''),

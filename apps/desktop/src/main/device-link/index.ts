@@ -25,7 +25,7 @@ import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalServi
 import os from 'node:os';
 import { isCindyApp } from '@cindy/maker-shared/device-list';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
-import { createTaskActivityPublisher, projectHostTaskActivity } from './taskActivity.js';
+import { createTaskActivityPublisher, projectHostTaskActivity, type StartupInterruptedActivity } from './taskActivity.js';
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
 import { tryPeerInvoke, stopFilePeers, stopFilePeerStreams, setFilePeerStreamTransport } from './filePeer';
 import { filePeerSessionStream } from './filePeerSessionRoute.js';
@@ -1259,7 +1259,9 @@ export interface DeviceLinkServiceOptions {
     getLocalTaskOverview(): AgentIslandSessionSnapshot[];
     getNotificationRequestIds?(sessionId: string): string[];
     subscribeTaskOverview(listener: () => void): () => void;
+    setStartupInterruptedTasks?(tasks: StartupInterruptedActivity['tasks']): void;
   };
+  readStartupInterruptedActivity?: () => Promise<StartupInterruptedActivity>;
   onUpdateRelaunchBusyChanged?: (busy: boolean) => void;
   onOnline?: () => void;
   onControlledStateChanged?: () => void;
@@ -1267,6 +1269,10 @@ export interface DeviceLinkServiceOptions {
 
 let stopNetworkWatch: (() => void) | null = null;
 let taskActivityShareChanged: (() => void) | null = null;
+
+export function refreshDeviceLinkTaskActivity(): void {
+  taskActivityShareChanged?.();
+}
 let delegatedToDaemon = false;
 let daemonEdgeState: RemoteDaemonEdgeState | null = null;
 let onOnlineCallback: (() => void) | undefined;
@@ -1687,7 +1693,13 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const scope = `${baseUrl}:${userId}:${authManager.getDeviceId() ?? ''}`;
     if (activityEndpointUnsupportedScope === scope) return;
     if (activityRejectedAuthToken === token) return;
-    const body = projectHostTaskActivity(readDeviceLinkSettings().remoteControlEnabled ? island.getLocalTaskOverview() : []);
+    const owner = activeOwnerScopeKey();
+    const remoteControlEnabled = readDeviceLinkSettings().remoteControlEnabled;
+    const startup = remoteControlEnabled ? await options.readStartupInterruptedActivity?.() : undefined;
+    if (signal.aborted || owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
+      || remoteControlEnabled !== readDeviceLinkSettings().remoteControlEnabled) return;
+    island.setStartupInterruptedTasks?.(startup?.tasks ?? []);
+    const body = projectHostTaskActivity(remoteControlEnabled ? island.getLocalTaskOverview() : [], { interrupted: startup?.tasks });
     const key = JSON.stringify([baseUrl, userId, body]);
     if (lastActivityUpload?.key === key && Date.now() - lastActivityUpload.at < 55_000) return;
     try {

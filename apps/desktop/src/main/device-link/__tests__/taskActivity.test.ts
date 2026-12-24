@@ -121,3 +121,17 @@ it('coalesces bursts, uploads the latest state and aborts the previous connectio
   expect(send).toHaveBeenCalledTimes(2);
   publisher.dispose();
 });
+
+it('projects startup interruptions as waiting without counting a Lead twice', () => {
+  const interrupted = [{
+    sessionId: 'lead', title: 'My task', startedAt: 1, direct: true, interruptions: ['lead:1', 'worker:2'],
+  }];
+  expect(projectHostTaskActivity([row('lead', 'error', true)], { interrupted })).toMatchObject({
+    waitingCount: 1,
+    unreadCount: 0,
+    selected: { sessionId: 'lead', title: 'My task', status: 'attention' },
+  });
+  expect(projectHostTaskActivity([row('lead', 'needs-interaction')], { interrupted }).waitingCount).toBe(1);
+  expect(projectHostTaskActivity([row('lead', 'needs-interaction')]).waitingCount).toBe(1);
+  expect(projectHostTaskActivity([])).toMatchObject({ waitingCount: 0, unreadCount: 0, selected: null });
+});
