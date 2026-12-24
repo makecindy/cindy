@@ -396,10 +396,13 @@ export function AppearanceSection() {
   const {
     customizedKeys,
     uiFamily,
+    uiFontResource,
     codeFamily,
+    codeFontResource,
     uiSize,
     codeSize,
     terminalFamily,
+    terminalFontResource,
     terminalSize,
     setUiFamily,
     setCodeFamily,
@@ -723,6 +726,7 @@ export function AppearanceSection() {
               <FontFamilyPicker data-setting-id={appearanceSettings.fontUiFamilyLabel.id}
                 ariaLabel={t('settings.appearance.font.uiFamily.aria')}
                 value={uiFamily}
+                resource={uiFontResource}
                 presets={UI_FONT_PRESETS}
                 previewSample={t('settings.appearance.font.previewSamples.ui')}
                 previewFallbackFamily="var(--app-font-ui-default)"
@@ -747,6 +751,7 @@ export function AppearanceSection() {
               <FontFamilyPicker data-setting-id={appearanceSettings.fontCodeFamilyLabel.id}
                 ariaLabel={t('settings.appearance.font.codeFamily.aria')}
                 value={codeFamily}
+                resource={codeFontResource}
                 presets={CODE_FONT_PRESETS}
                 previewSample={CODE_FONT_PREVIEW_SAMPLE}
                 previewLanguage="typescript"
@@ -772,6 +777,7 @@ export function AppearanceSection() {
               <FontFamilyPicker data-setting-id={appearanceSettings.fontTerminalFamilyLabel.id}
                 ariaLabel={t('settings.appearance.font.terminalFamily.aria')}
                 value={terminalFamily}
+                resource={terminalFontResource}
                 presets={TERMINAL_FONT_PRESETS}
                 previewSample={t('settings.appearance.font.previewSamples.terminal')}
                 previewFallbackFamily={DEFAULT_TERMINAL_FONT_FAMILY}
