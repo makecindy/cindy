@@ -17,7 +17,7 @@ class CindyIncomingShareModule : Module() {
   private fun slot(): IncomingShareSlot =
     IncomingShareSlot.forContext(requireNotNull(appContext.reactContext))
 
-  private fun clearFailure(error: IOException): CodedException {
+  private fun failure(error: IOException): CodedException {
     val code = when (error.message) {
       "Incoming share slot is busy", "Incoming share slot is locked" -> "INCOMING_SHARE_BUSY"
       else -> "INCOMING_SHARE_ACK_FAILED"
@@ -56,12 +56,20 @@ class CindyIncomingShareModule : Module() {
     }
 
     Function("readSnapshot") {
-      slot().read(wait = false)
+      try {
+        slot().read(wait = false)
+      } catch (error: IOException) {
+        throw failure(error)
+      }
     }
 
     AsyncFunction("readSnapshotAsync") Coroutine { ->
       withContext(Dispatchers.IO) {
-        slot().read(wait = true)
+        try {
+          slot().read(wait = true)
+        } catch (error: IOException) {
+          throw failure(error)
+        }
       }
     }
 
@@ -69,7 +77,7 @@ class CindyIncomingShareModule : Module() {
       try {
         slot().clear(expected, wait = false, retryTimeoutMs = 150L)
       } catch (error: IOException) {
-        throw clearFailure(error)
+        throw failure(error)
       }
     }
 
@@ -78,7 +86,7 @@ class CindyIncomingShareModule : Module() {
         try {
           slot().clear(expected, wait = true)
         } catch (error: IOException) {
-          throw clearFailure(error)
+          throw failure(error)
         }
       }
     }

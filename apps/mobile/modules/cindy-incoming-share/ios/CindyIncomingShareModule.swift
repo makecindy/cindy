@@ -1,36 +1,12 @@
 import ExpoModulesCore
 import UIKit
-import Darwin
 
 private func incomingShareFailureException(_ error: Error) -> Exception {
-  if let posix = error as? POSIXError {
-    let code = posix.code.rawValue
-    if code == EAGAIN || code == EWOULDBLOCK {
-      return Exception(
-        name: "IncomingShareError",
-        description: "Incoming share slot is busy",
-        code: "INCOMING_SHARE_BUSY"
-      )
-    }
-    if code == ENOENT || code == EINVAL {
-      return Exception(
-        name: "IncomingShareError",
-        description: "Incoming share data is missing",
-        code: "INCOMING_SHARE_DATA_LOST"
-      )
-    }
-    if code == ECANCELED {
-      return Exception(
-        name: "IncomingShareError",
-        description: "Incoming share operation was cancelled",
-        code: "INCOMING_SHARE_SYSTEM_CANCELLED"
-      )
-    }
-  }
+  let info = IncomingShareFailure.info(for: error)
   return Exception(
     name: "IncomingShareError",
-    description: "Incoming share operation failed",
-    code: "INCOMING_SHARE_ACK_FAILED"
+    description: info.description,
+    code: info.code
   )
 }
 
@@ -225,10 +201,14 @@ public final class CindyIncomingShareModule: Module {
     }.runOnQueue(.main)
 
     let read = { (wait: Bool) throws -> String? in
-      try self.withBackgroundLockGuard(wait: wait) { storage in
-        IncomingShareSlot.read(try storage.snapshot()) {
-          try storage.clear($0)
-        }.flatMap { String(data: $0, encoding: .utf8) }
+      do {
+        return try self.withBackgroundLockGuard(wait: wait) { storage in
+          IncomingShareSlot.read(try storage.snapshot()) {
+            try storage.clear($0)
+          }.flatMap { String(data: $0, encoding: .utf8) }
+        }
+      } catch {
+        throw incomingShareFailureException(error)
       }
     }
     let ioQueue = DispatchQueue(label: "cindy.incoming-share.read")

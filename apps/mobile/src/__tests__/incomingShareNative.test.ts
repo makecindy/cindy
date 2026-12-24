@@ -245,6 +245,43 @@ it.each<[{ code?: string }, string]>([
   expect(JSON.stringify(debugLog.mock.calls)).not.toContain(sensitive);
 });
 
+it.each<[{ code: string; message: string }, string]>([
+  [{ code: 'INCOMING_SHARE_BUSY', message: 'Incoming share slot is busy' }, 'INCOMING_SHARE_BUSY'],
+  [{ code: 'INCOMING_SHARE_DATA_LOST', message: 'Incoming share data is missing' }, 'INCOMING_SHARE_DATA_LOST'],
+  [{ code: 'INCOMING_SHARE_SYSTEM_CANCELLED', message: 'Incoming share operation was cancelled' }, 'INCOMING_SHARE_SYSTEM_CANCELLED'],
+])('classifies snapshot reread failure after clear returns false %j as %s', async (props, expected) => {
+  const privateText = 'private share body';
+  const raw = JSON.stringify([{ type: 'text', value: privateText }]);
+  native.readSnapshot.mockReturnValueOnce(raw);
+  const payloads = getSharedPayloads();
+  const rereadError = Object.assign(new Error(props.message), {
+    name: 'IncomingShareError',
+    code: props.code,
+  });
+  native.clearSnapshot.mockReturnValue(false);
+  native.readSnapshot.mockImplementation(() => { throw rereadError; });
+  expect(() => clearSharedPayloads(payloads)).toThrow(expected);
+  expect(debugLog).toHaveBeenCalledWith(
+    'warn',
+    'files',
+    `Incoming share acknowledgement failed (IncomingShareError:${props.code})`,
+  );
+  expect(JSON.stringify(debugLog.mock.calls)).not.toContain(privateText);
+
+  debugLog.mockClear();
+  native.readSnapshot.mockReturnValueOnce(raw);
+  const asyncPayloads = getSharedPayloads();
+  native.clearSnapshotAsync.mockResolvedValue(false);
+  native.readSnapshotAsync.mockRejectedValue(rereadError);
+  await expect(clearSharedPayloadsAsync(asyncPayloads)).rejects.toThrow(expected);
+  expect(debugLog).toHaveBeenCalledWith(
+    'warn',
+    'files',
+    `Incoming share async acknowledgement failed (IncomingShareError:${props.code})`,
+  );
+  expect(JSON.stringify(debugLog.mock.calls)).not.toContain(privateText);
+});
+
 it('preserves literal file-URL text without consulting or deleting the filesystem', () => {
   fs.listings.set(root, []);
   native.readSnapshot.mockReturnValue(JSON.stringify([{ type: 'text', value: uri }]));
