@@ -95,7 +95,7 @@ import { invalidateAgentSkillListCache } from '../maker-ipc/agentSkillListCacheC
 import { currentLocalSkillImportIdentity, importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.desktop.js';
 import * as skillInstallService from '../skillhub/installService.desktop.js';
 import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
-import { scanAllSkills, type Skill } from '../skillhub/scanner.js';
+import { scanAllSkills, type ScanResult, type Skill } from '../skillhub/scanner.js';
 import { joinSharedSkillPreparation } from '../skillhub/sharedSkillPreparation.js';
 import { pack as packSkillZip } from '../skillhub/zipPacker.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -116,6 +116,7 @@ const log = createLogger('setup-migration');
 
 export interface RegisterSetupMigrationOptions {
   hostClient?: boolean;
+  scanHostSkills?(): Promise<unknown>;
   setHostPluginEnabled?: ReturnType<typeof import('./apply.js').hostSetupPluginEnable>;
   getMaker(): Maker;
   getManagedSkillRoots(): readonly string[];
@@ -428,6 +429,15 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   const market = () => getPluginMarketService();
 
   const scanSkills = async (): Promise<Skill[]> => {
+    if (options.hostClient) {
+      const result = await options.scanHostSkills?.() as (Partial<ScanResult> & { success?: boolean }) | undefined;
+      if (result?.success !== true || !Array.isArray(result.skills) || result.sources?.some(
+        source => source.scope === 'global' && source.kind === 'skill' && source.status.state === 'error',
+      )) {
+        throw Object.assign(new Error('Host skill scan failed'), { code: 'SKILL_SCAN_FAILED' });
+      }
+      return result.skills;
+    }
     await joinSharedSkillPreparation(options.prepareSharedSkills, 'setup-migration');
     const result = await scanAllSkills(
       { projects: [] },
@@ -687,6 +697,9 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         await setGhostEnabledForUser(ghost.instanceKey, enabled, ghost.approval);
       },
       installSkill: async (name, catalogScope, writer) => {
+        if (options.hostClient) {
+          throw Object.assign(new Error('Host migration skill installation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
+        }
         const result = await skillInstallService.install(
           { name, ...(catalogScope ? { catalogScope } : {}) },
           () => {},
@@ -705,7 +718,9 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         broadcastSkillsChanged();
         return { absolutePath: result.absolutePath };
       },
-      setSkillEnabled,
+      setSkillEnabled: options.hostClient ? async () => {
+        throw Object.assign(new Error('Host migration skill activation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
+      } : setSkillEnabled,
       findSkill: setupSkillLookup(globalSkills, (name) => getSkillInstallLockOwner(name)),
       pluginSetupMissing,
     },
