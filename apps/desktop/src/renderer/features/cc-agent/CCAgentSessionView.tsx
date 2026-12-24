@@ -233,8 +233,7 @@ import { toAskQuestionContextMessages } from '@/components/chat/AskUserQuestionB
 import { findAskQuestionContextTarget } from '@cindy/maker-shared/interaction';
 import type { VoiceQuestionTarget } from '@/components/new-chat/voiceQuestionSelection';
 import { PluginSetupPrompt } from '@/components/new-chat/PluginSetupPrompt';
-import { PlanViewerCard } from '@/components/new-chat/PlanViewerCard';
-import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
+import { PlanReviewCards } from '@/components/new-chat/PlanReviewCards';
 import { InteractionPromptHost } from '@/components/interaction-portal';
 import { BrandLoadingMark } from '@/components/branding/BrandLoadingMark';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
@@ -1333,6 +1332,13 @@ function CCAgentSessionContent({
     worktreeCreation,
   });
   const officialWorktree = useWorktreeForSession(sessionId);
+  const registeredWorktree = useWorktreeForSession(sessionId, { includeInvalid: true });
+  const readOnlySnapshot = Boolean(
+    registeredWorktree?.pendingCommit && session && session.workingDir === registeredWorktree.path &&
+    !session.deviceLinkDeviceId && !session.remoteHostId && !session.agentDeviceId && !session.orcaRole &&
+    session.source !== 'bot' && session.source !== 'review' &&
+    ['cc', 'codex', 'pi'].includes(session.agentKind ?? ''),
+  );
   const liveWorktree = useTaskInfoWorktree(
     session ?? {
       id: sessionId ?? '',
@@ -7734,23 +7740,17 @@ function CCAgentSessionContent({
                     <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-13">{JSON.stringify(pendingPluginSetup ?? pendingIssueConfirm ?? pendingRenameSessionsConfirm ?? pendingGhostGrantConfirm ?? pendingRemoteDesktopConfirmation, null, 2)}</pre>
                   </div>
                 ) : pendingPlanReview ? (
-                  <>
-                    <PlanViewerCard
-                      pending={pendingPlanReview}
-                      viewerState={planViewerState}
-                      workingDir={session?.workingDir ?? ''}
-                      lastExpandedState={lastExpandedPlanViewerState}
-                      onStateChange={setPlanViewerState}
-                      onPlanContentChange={updatePlanContent}
-                      onCancel={() => cancelPlanReview(pendingPlanReview.requestId)}
-                    />
-                    <PlanActionCard
-                      keyboardShortcutsEnabled={ownsHardwareTaskActions}
-                      requestId={pendingPlanReview.requestId}
-                      onRespond={respondToPlanReview}
-                      onCancel={cancelPlanReview}
-                    />
-                  </>
+                  <PlanReviewCards
+                    pending={pendingPlanReview}
+                    viewerState={planViewerState}
+                    workingDir={session?.workingDir ?? ''}
+                    lastExpandedState={lastExpandedPlanViewerState}
+                    onStateChange={setPlanViewerState}
+                    onPlanContentChange={updatePlanContent}
+                    onCancel={cancelPlanReview}
+                    onRespond={respondToPlanReview}
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
+                  />
                 ) : pendingPermission ? (
                   <PermissionPrompt
                     permission={pendingPermission}
@@ -7938,6 +7938,7 @@ function CCAgentSessionContent({
                   initialProviderId={session?.providerId ?? null}
                   initialEffort={session?.effort}
                   initialPermissionMode={session?.permissionMode}
+                  readOnlySnapshot={readOnlySnapshot && !pluginEngineTask}
                   localAppToolPolicy={session?.localAppToolPolicy}
                   planModeEnabled={planModeEnabled}
                   onPlanModeChange={
