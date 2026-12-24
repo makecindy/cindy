@@ -15,6 +15,7 @@ import {
   hasAsciiEllipsis,
   makeEnglishCopyExemptChecker,
   makeExemptChecker,
+  normalizeApostrophes,
   textDigest,
   occursIn,
   stripNonProse,
@@ -277,9 +278,10 @@ test('glossary.json: forbidden 不能与自己的标准译法冲突', () => {
     for (const [locale, words] of Object.entries(term.forbidden ?? {})) {
       const standard = term.translations?.[locale];
       if (!standard) continue;
-      const texts = words.map((w) => (typeof w === 'string' ? w : w.text));
+      const normalizedStandard = normalizeApostrophes(standard);
+      const texts = words.map((w) => normalizeApostrophes(typeof w === 'string' ? w : w.text));
       assert.ok(
-        !texts.includes(standard),
+        !texts.includes(normalizedStandard),
         `术语 ${term.id} 在 ${locale} 把标准译法「${standard}」同时列为禁用,规则自相矛盾`,
       );
     }
@@ -318,17 +320,22 @@ test('glossary.json: 声明的译法必须是现状主流，否则要写明为�
       if (locale === glossary.sourceLocale) continue;
       const declared = term.translations?.[locale];
       if (!declared) continue;
-      const accepted = [declared, ...(term.alsoAllowed?.[locale] ?? []).map((v) => v.text)];
+      const accepted = [declared, ...(term.alsoAllowed?.[locale] ?? []).map((v) => v.text)].map(
+        normalizeApostrophes,
+      );
       const hit = keys.filter((k) => {
         const value = corpus[locale].get(k);
-        return value && accepted.some((a) => value.includes(a));
+        if (!value) return false;
+        const normalized = normalizeApostrophes(value);
+        return accepted.some((a) => normalized.includes(a));
       }).length;
       const ratio = hit / keys.length;
       if (ratio >= MIN_RATIO) continue;
       if (term.minorityByDesign?.[locale]?.trim()) continue;
+      const pct = (Math.floor(ratio * 1000) / 10).toFixed(1);
       problems.push(
         `${term.id}/${locale}: 声明「${declared}」只覆盖 ${hit}/${keys.length} ` +
-          `(${Math.round(ratio * 100)}%)，既非主流又没写 minorityByDesign 理由`,
+          `(${pct}%)，既非主流又没写 minorityByDesign 理由`,
       );
     }
   }
@@ -343,7 +350,7 @@ test('glossary.json: 同一 locale 下 forbidden 词不跨术语重复', () => {
       for (const entry of words) {
         const word = typeof entry === 'string' ? entry : entry.text;
         const scope = typeof entry === 'string' ? '' : `@${entry.whenEn}`;
-        const slot = `${locale}\t${word}${scope}`;
+        const slot = `${locale}\t${normalizeApostrophes(word)}${scope}`;
         const prev = owner.get(slot);
         assert.equal(
           prev,
@@ -837,4 +844,36 @@ test('countStraightProseQuotes: camelCase 与 shell 示例仍不计', () => {
 test('countStraightProseQuotes: 本语言引号本来就不计入', () => {
   assert.equal(countStraightProseQuotes('Pulse “Guardar” para continuar'), 0);
   assert.equal(countStraightProseQuotes('Appuyez sur « Enregistrer »'), 0);
+});
+
+test('normalizeApostrophes: 仅将排版弯撇号 U+2019 折合为直撇号 U+0027', () => {
+  assert.equal(normalizeApostrophes('en cours d’exécution'), "en cours d'exécution");
+  assert.equal(normalizeApostrophes("en cours d'exécution"), "en cours d'exécution");
+  assert.equal(normalizeApostrophes('l’organisation d’aujourd’hui'), "l'organisation d'aujourd'hui");
+  assert.equal(normalizeApostrophes('‘代理’'), "‘代理'");
+  assert.equal(normalizeApostrophes(''), '');
+});
+
+test('occursIn / countOccurrences: 弯撇号 U+2019 与直撇号 U+0027 双向等价，不折合左单引号 U+2018', () => {
+  assert.equal(occursIn('Tâche en cours d’exécution', "en cours d'exécution"), true);
+  assert.equal(occursIn("Tâche en cours d'exécution", 'en cours d’exécution'), true);
+  assert.equal(occursIn("Application de l'organisation", 'Application de l’organisation'), true);
+  assert.equal(occursIn('Application de l’organisation', "Application de l'organisation"), true);
+  assert.equal(occursIn('Les tâches en cours continueront.', "en cours d'exécution"), false);
+  assert.equal(occursIn("FooApplication de l'organisation", 'Application de l’organisation'), false);
+  assert.equal(occursIn('‘代理’', "'代理'"), false);
+
+  assert.equal(
+    countOccurrences("en cours d’exécution et en cours d'exécution", "en cours d'exécution"),
+    2,
+  );
+  assert.equal(
+    countOccurrences(
+      "Application de l'organisation et Application de l’organisation",
+      'Application de l’organisation',
+    ),
+    2,
+  );
+  assert.equal(countOccurrences('Les tâches en cours continueront.', "en cours d'exécution"), 0);
+  assert.equal(countOccurrences("Don’t stop, don't stop", "don't", { caseInsensitive: true }), 2);
 });
