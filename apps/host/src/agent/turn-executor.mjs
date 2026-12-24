@@ -2035,7 +2035,11 @@ export function createTurnExecutor(deps) {
         }, beforeClose);
         if (turn?.running && !turn.terminal) {
           const arrivedEvents = new Promise(resolve => setImmediate(resolve));
-          if (canCloseStoppedMarker()) void closeStoppedMarker(() => arrivedEvents.then(() => deps.isStoppingRuntime()));
+          if (canCloseStoppedMarker()) {
+            void closeStoppedMarker(session?.isTurnRunning?.() === true
+              ? undefined
+              : () => arrivedEvents.then(() => deps.isStoppingRuntime()));
+          }
           await arrivedEvents;
         }
         if (turn && session?.isTurnRunning?.() !== true &&
