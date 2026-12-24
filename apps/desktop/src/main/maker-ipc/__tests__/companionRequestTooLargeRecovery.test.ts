@@ -6,6 +6,9 @@ import {
   type CompanionRequestTooLargeRecoveryDeps,
 } from '../companionRequestTooLargeRecovery';
 
+import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn';
+import { readPiRequestBodyRejectionError, type OverflowSourceMessage } from '../contextOverflowRollover';
+
 const recoveredBodyTooLarge =
   '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large: >40000000 bytes exceeds proxy limit of 33554432 bytes"}}';
 
@@ -39,6 +42,7 @@ function makeHarness(overrides: Partial<CompanionRequestTooLargeRecoveryDeps> = 
       rowid: 20,
     },
     latestRebuildMeta: null,
+    history: [],
     hasLiveSession: vi.fn(() => true),
     tryCompactLive: vi.fn(async () => ({ tokensBefore: 120_000, estimatedTokensAfter: 25_000 })),
     rebuildSession: vi.fn(async () => {
@@ -200,13 +204,16 @@ describe('compactOversizedCompanionSession', () => {
     '413 {"error":{"type":"request_too_large","message":"Request text exceeds the local 32 MiB request budget after image recovery."}}',
     recoveredBodyTooLarge,
   ])('blocks repeated recovery immediately after a prior rebuild: %s', async sdkError => {
+    const history: OverflowSourceMessage[] = [
+      { role: 'user', clientId: 'request-a', content: 'First request', createdAt: 200, rowid: 20 },
+      { role: 'error', clientId: 'first-error', content: { sdkError, diagnosticOnly: true }, createdAt: 240, rowid: 24 },
+      { role: 'user', clientId: 'continue', content: `${UI_ACTION_TRIGGER_PREFIX} continue`, createdAt: 250, rowid: 26 },
+      { role: 'error', clientId: 'retry-error', content: { sdkError }, createdAt: 250, rowid: 27 },
+    ];
     const h = makeHarness({
-      latestError: {
-        sdkError,
-        createdAt: 300,
-        rowid: 30,
-      },
-      latestRebuildMeta: { createdAt: 250, rowid: 25 },
+      history,
+      latestError: readPiRequestBodyRejectionError(history, undefined, 'xd', true),
+      latestRebuildMeta: { createdAt: 250, rowid: 25, sourceUserClientId: 'request-a' },
     });
     await expect(compactOversizedCompanionSession(h.deps)).rejects.toThrow(COMPACT_STILL_TOO_LARGE_MARKER);
     expect(h.deps.tryCompactLive).not.toHaveBeenCalled();
@@ -216,6 +223,27 @@ describe('compactOversizedCompanionSession', () => {
     expect(h.isErrorCleared()).toBe(false);
     expect(h.sent).toEqual([]);
     expect(h.queue).toEqual([{ clientId: 'queued-1', text: 'Continue after compaction' }]);
+  });
+
+  it.each([250, 300])('recovers the first 413 of a new request after a prior rebuild at %i', async createdAt => {
+    const history: OverflowSourceMessage[] = [
+      { role: 'user', clientId: 'request-a', content: 'First request', createdAt: 200, rowid: 20 },
+      { role: 'error', clientId: 'first-error', content: { sdkError: recoveredBodyTooLarge, diagnosticOnly: true }, createdAt: 240, rowid: 24 },
+      { role: 'assistant', clientId: 'answer-a', content: 'Finished the first request', createdAt: 250, rowid: 26 },
+      { role: 'user', clientId: 'request-b', content: 'Independent request', createdAt, rowid: 27 },
+      { role: 'error', clientId: 'error-b', content: { sdkError: recoveredBodyTooLarge }, createdAt, rowid: 28 },
+    ];
+    const h = makeHarness({
+      history,
+      latestError: readPiRequestBodyRejectionError(history, undefined, 'xd', true),
+      latestRebuildMeta: { createdAt: 250, rowid: 25, sourceUserClientId: 'request-a' },
+    });
+    await expect(compactOversizedCompanionSession(h.deps)).resolves.toEqual({
+      tokensBefore: 120_000,
+      estimatedTokensAfter: 25_000,
+    });
+    expect(h.deps.persistCompactRecovery).toHaveBeenCalledOnce();
+    expect(h.sent).toEqual(['Continue after compaction']);
   });
 
   it.each([

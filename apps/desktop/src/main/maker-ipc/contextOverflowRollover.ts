@@ -246,7 +246,7 @@ export function shouldRebuildForContextPressure(
   return tokens >= window;
 }
 
-function isSyntheticUser(message: OverflowSourceMessage): boolean {
+export function isSyntheticUser(message: OverflowSourceMessage): boolean {
   if (message.role !== 'user') return false;
   return message.historyOnly === true || extractPlainText(message.content).startsWith(SYNTHETIC_TRIGGER_PREFIX);
 }

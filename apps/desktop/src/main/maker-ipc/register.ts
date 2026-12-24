@@ -29222,6 +29222,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             row: recoveryRow,
             latestError: latestRejection,
             latestRebuildMeta,
+            history,
             hasLiveSession: () => {
               const live = maker.getSession(sessionId);
               return Boolean(live && !live.getUsageSnapshot().needsRollover);

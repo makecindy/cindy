@@ -6,6 +6,7 @@ import {
   isRequestBodyTooLargeErrorMessage,
 } from '@cindy/maker-shared/context-overflow-error';
 import { createIpcError } from '../../shared/ipc-errors.js';
+import { isSyntheticUser, type OverflowSourceMessage } from './contextOverflowRollover.js';
 
 export { COMPACT_RECOVERY_FAILED_MARKER, COMPACT_STILL_TOO_LARGE_MARKER };
 
@@ -23,7 +24,8 @@ export interface CompanionRequestTooLargeRecoveryDeps {
     contextTokens?: number | null;
   };
   latestError: { sdkError?: string; createdAt?: number; rowid?: number } | null;
-  latestRebuildMeta?: { createdAt?: number; rowid?: number } | null;
+  latestRebuildMeta?: { createdAt?: number; rowid?: number; sourceUserClientId?: string | null } | null;
+  history: OverflowSourceMessage[];
   hasLiveSession(): boolean;
   tryCompactLive(
     instructions?: string,
@@ -41,13 +43,17 @@ export interface CompanionRequestTooLargeRecoveryDeps {
   };
 }
 
-function isAfterPriorRebuild(
-  latestError: CompanionRequestTooLargeRecoveryDeps['latestError'],
-  latestRebuildMeta: CompanionRequestTooLargeRecoveryDeps['latestRebuildMeta'],
-): boolean {
-  if (latestRebuildMeta?.createdAt === undefined || latestError?.createdAt === undefined) {
+function isAfterRebuildOfSameRequest({
+  latestError,
+  latestRebuildMeta,
+  history,
+}: CompanionRequestTooLargeRecoveryDeps): boolean {
+  if (!latestRebuildMeta?.sourceUserClientId || latestRebuildMeta.createdAt === undefined ||
+    latestError?.createdAt === undefined) {
     return false;
   }
+  const request = history.findLast(message => message.role === 'user' && !isSyntheticUser(message));
+  if (request?.clientId !== latestRebuildMeta.sourceUserClientId) return false;
   return (
     latestError.createdAt > latestRebuildMeta.createdAt ||
     (latestError.createdAt === latestRebuildMeta.createdAt &&
@@ -66,8 +72,8 @@ export async function compactOversizedCompanionSession(
   let sawTooLarge = isRequestBodyTooLargeAfterRecovery(sdkError);
 
   if (
-    isAfterPriorRebuild(deps.latestError, deps.latestRebuildMeta) &&
-    (sawTooLarge || isRecoveredRequestBodyTooLargeErrorMessage(sdkError))
+    (sawTooLarge || isRecoveredRequestBodyTooLargeErrorMessage(sdkError)) &&
+    isAfterRebuildOfSameRequest(deps)
   ) {
     deps.log.warn('companion 413 recovery blocked: request text still exceeds limit after rebuild', {
       sessionId: deps.sessionId,
