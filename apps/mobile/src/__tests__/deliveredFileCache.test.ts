@@ -44,7 +44,7 @@ afterEach(() => {
   disk.downloads.length = 0;
 });
 
-function computer(options: { presignFails?: boolean; device?: string; offline?: boolean; mimeType?: string } = {}) {
+function computer(options: { presignFails?: boolean; device?: string; offline?: boolean; mimeType?: string; uploadCompletesOnFirstPoll?: boolean } = {}) {
   const uploads = vi.fn();
   const removed = vi.fn();
   let polls = 0;
@@ -58,7 +58,7 @@ function computer(options: { presignFails?: boolean; device?: string; offline?: 
     if (args.prepareOnly) return { ...metadata, transferRequired: true, supportsFileExport: true };
     if (!args.fileExport) { uploads(); return { ...metadata, ossKey: 'oss-clip' }; }
     if (args.fileExport.action === 'start') { uploads(); polls = 0; return { transferId: 't', uploaded: 0 }; }
-    if (args.fileExport.action === 'status') return ++polls === 1
+    if (args.fileExport.action === 'status') return !options.uploadCompletesOnFirstPoll && ++polls === 1
       ? { transferId: 't', uploaded: SIZE / 2 } : { ...metadata, ossKey: 'oss-clip' };
     return { ok: true };
   });
@@ -189,7 +189,7 @@ it('keeps the copy of an image open when the same image is opened again at the s
 
 it('keeps a recently opened image while many others are opened, and drops it once idle', async () => {
   const photo = (index: number) => ({ kind: 'image' as const, url: `xdt-file://open?path=/out/photo-${index}.png&v=1`, previewable: false });
-  const { browse } = computer({ mimeType: 'image/png' });
+  const { browse } = computer({ mimeType: 'image/png', uploadCompletesOnFirstPoll: true });
   const files = browse();
   vi.useFakeTimers({ toFake: ['Date'] });
   try {

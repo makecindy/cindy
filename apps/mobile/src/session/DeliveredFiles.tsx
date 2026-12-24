@@ -7,6 +7,7 @@ import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import type { PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
+import { isMediaTransferCancelled, mediaTransferFailureKey } from './attachmentFailure';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { useMessageHistoryActive } from './messageHistoryActivity';
 import { formatRemoteMediaSize, type ResolveRemoteMediaFn } from './remoteMedia';
@@ -27,14 +28,14 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
   const focused = useMessageHistoryActive();
   const request = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
-  const [failed, setFailed] = useState('');
+  const [failed, setFailed] = useState<{ name: string; key: ReturnType<typeof mediaTransferFailureKey> } | null>(null);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => () => request.current?.abort(), []);
   const share = async (selection: PayloadToolFile[]) => {
     if (request.current || !resolve) return;
     const controller = new AbortController();
     request.current = controller;
-    setFailed('');
+    setFailed(null);
     let current = 0;
     let presenting = false;
     try {
@@ -48,14 +49,19 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
         presenting = true;
         if (!controller.signal.aborted) setProgress('');
       });
-    } catch {
-      if (!controller.signal.aborted) setFailed(selection[current]?.name ?? selection[current]?.title ?? '');
+    } catch (error) {
+      if (!controller.signal.aborted && !isMediaTransferCancelled(error)) {
+        setFailed({
+          name: selection[current]?.name ?? selection[current]?.title ?? '',
+          key: mediaTransferFailureKey(error, 'files.browser.shareFailed'),
+        });
+      }
     } finally {
       if (!controller.signal.aborted) setProgress(null);
       request.current = null;
     }
   };
-  const failureText = failed ? failed + ' · ' + t('files.browser.shareFailed') : '';
+  const failureText = failed ? failed.name + ' · ' + t(failed.key) : '';
   const lastFailure = useRef('');
   useEffect(() => {
     if (lastFailure.current === failureText) return;

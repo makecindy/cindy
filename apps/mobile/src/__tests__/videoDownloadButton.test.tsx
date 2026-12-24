@@ -3,6 +3,7 @@ import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as videoDownloads from '@/device-link/peerVideoDownload';
+import { withMediaTransferStage } from '@/session/attachmentFailure';
 import { VideoDownloadButton } from '@/session/VideoDownloadButton';
 const h = vi.hoisted(() => ({ download: vi.fn(), share: vi.fn(), alert: vi.fn(), generation: 0, focused: true }));
 vi.mock('expo-router', () => ({ useIsFocused: () => h.focused }));
@@ -56,7 +57,7 @@ it.each([
   render(source, true, mimeType); await click();
   expect(h.download).not.toHaveBeenCalled();
   expect(h.share).not.toHaveBeenCalled();
-  expect(h.alert).toHaveBeenCalledWith('files.preview.downloadFailed');
+  expect(h.alert).toHaveBeenCalledWith('files.preview.streamingNotDownloadable');
   render('https://media.invalid/clip.mp4'); await click();
   expect(h.share).toHaveBeenCalledOnce();
 });
@@ -135,4 +136,30 @@ it('uses the original video cache to fill a download while showing a preview', a
     expect(h.download).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
   } finally { lookup.mockRestore(); }
+});
+
+it.each([
+  ['prepare', withMediaTransferStage(new Error('META_FAILED'), 'prepare'), 'files.preview.prepareFailed'],
+  ['upload', withMediaTransferStage(new Error('HOST_EXPORT_FAILED'), 'upload'), 'files.preview.uploadFailed'],
+  ['offline', withMediaTransferStage(new Error('NOT_CONNECTED'), 'prepare'), 'message.lightbox.deviceOffline'],
+  ['agent-net', withMediaTransferStage(new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE'), 'upload'), 'message.lightbox.agentNetUnavailable'],
+  ['missing', withMediaTransferStage(new Error('MEDIA_SOURCE_MISSING'), 'prepare'), 'files.presentation.preview.failure.notFound'],
+] as const)('alerts the specific reason key for %s resolve errors', async (_label, error, key) => {
+  const resolveOriginal = vi.fn(async () => { throw error; });
+  act(() => root.render(el(VideoDownloadButton, { source: 'http://127.0.0.1/preview', mimeType: 'video/mp4', resolveOriginal })));
+  await click();
+  expect(h.alert).toHaveBeenCalledWith(key);
+  expect(h.share).not.toHaveBeenCalled();
+});
+
+it('alerts download stage failure when local fetch returns null and suppresses cancellation alerts', async () => {
+  h.download.mockResolvedValueOnce(null);
+  render('https://media.invalid/clip.mp4');
+  await click();
+  expect(h.alert).toHaveBeenCalledWith('files.preview.downloadStageFailed');
+  h.alert.mockClear();
+  const resolveOriginal = vi.fn(async () => { throw new Error('FILE_PEER_CANCELLED'); });
+  act(() => root.render(el(VideoDownloadButton, { source: 'http://127.0.0.1/preview', mimeType: 'video/mp4', resolveOriginal })));
+  await click();
+  expect(h.alert).not.toHaveBeenCalled();
 });

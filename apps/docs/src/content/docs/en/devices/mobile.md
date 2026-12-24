@@ -98,13 +98,13 @@ In a task or a companion chat, ask Cindy to send the PDFs. Pictures in the file 
 
 Tap the share icon beside a file to save or forward it. For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
 
-If the download fails, check that the computer running the task is online and the original files are still there, then tap share again. Companion attachments already synced to the cloud remain available when that computer goes offline.
+If Cindy can’t prepare the file, check that the computer running the task is online and the original file is still there. If the computer couldn’t export the file, keep it online and try again. If the phone couldn’t download the file, reconnect the phone and tap share again. Companion attachments already synced to the cloud remain available when that computer goes offline.
 
 ## Save a group chat attachment on your phone
 
 Tap the file card in the group message. If your phone can’t preview the file, such as an Excel workbook, tap **Export / Share** below the notice. Use the system menu to save the file or open it in another app. A filename in the message text may be plain text.
 
-If the download fails, tap **Export / Share** again after you reconnect. If access is denied, check that your current account still has access to the group and the attachment.
+If the download fails, tap **Export / Share** again after you reconnect. If access is denied, check that your current account still has access to the group and the attachment. If the download link is rejected, tapping **Export / Share** again requests a fresh link. The download can resume if you are using the same account and the file has not changed.
 
 ## Start a task on Apple Watch
 
