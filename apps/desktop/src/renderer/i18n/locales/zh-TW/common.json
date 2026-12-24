@@ -25278,6 +25278,8 @@
         "invalid": "有設定需要修正。",
         "conflict": "這組常用團隊已在別處更新。",
         "writeFailed": "無法儲存團隊變更。",
+        "clearExecutionDevice": "改由 SSH 主機執行",
+        "clearCompanion": "移除夥伴",
         "fix": {
           "executionDevice": "請檢查這個成員的執行裝置。",
           "companion": "請檢查選中的夥伴。",

@@ -25710,6 +25710,8 @@
         "invalid": "Algumas definições precisam de atenção.",
         "conflict": "Esta equipa guardada foi atualizada noutro local.",
         "writeFailed": "Não foi possível guardar as alterações à equipa.",
+        "clearExecutionDevice": "Executar no anfitrião SSH",
+        "clearCompanion": "Remover amigo",
         "fix": {
           "executionDevice": "Verifique o computador onde este membro é executado.",
           "companion": "Verifique o amigo selecionado.",

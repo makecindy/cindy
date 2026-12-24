@@ -25278,6 +25278,8 @@
         "invalid": "有规制须正。",
         "conflict": "此常用团队已于他处更新。",
         "writeFailed": "未能存团队之改。",
+        "clearExecutionDevice": "改由 SSH 主机运行",
+        "clearCompanion": "移除同伴",
         "fix": {
           "executionDevice": "请察此成员所用之机。",
           "companion": "请察所选同伴。",
