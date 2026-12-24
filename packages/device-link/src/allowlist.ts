@@ -350,6 +350,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'maker:usage:account',
   'maker:usage:codex-rate-limits',
   'maker:subscription-accounts',
+  'maker:provider-account-usage',
   'maker:subscription-pool:quota',
   'maker:usage:codex-rate-limit-reset',
   'maker:usage:codex-reset-auto-use',

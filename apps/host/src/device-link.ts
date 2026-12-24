@@ -2498,6 +2498,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     refuseWhileHeld,
     isProfileHeld: () => Boolean(businessWriteHold?.()),
     isControllerAuthorized: controllerAllowed,
+    captureControllerRead: peer => captureResourceAccess(peer, false),
     emitScoped,
     defaultCatalogLocations: async () => {
       if (!deps.canRegister() || !deps.listAccountDeviceViews) return { status: 'complete', locations: [] };
@@ -3878,6 +3879,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         });
       }
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);
+    },
+    async invokeRemoteSubscriptionUsage(peer: string, channel: string, args: unknown[], assertRequestCurrent: () => void) {
+      const assertAccess = captureSameAccountDeviceAccess(peer, false, true);
+      return invokeSameAccountRead(peer, channel, args, {
+        assertCurrent() { assertAccess(); assertRequestCurrent(); },
+        signal: new AbortController().signal,
+      });
     },
     invokeTaskMigration(deviceId: string, channel: string, args: unknown[], options?: TaskMigrationOutboundOptions) {
       const work = taskCopyOutbound.invoke(deviceId, channel, args, options);

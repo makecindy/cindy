@@ -7,6 +7,7 @@ import { getDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../dev
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  PROVIDER_ACCOUNT_USAGE_CHANNEL,
   isPluginEngineProviderIdShape,
   pluginLoginErrorKeys,
   codexAccountErrorKeys,
@@ -38,6 +39,8 @@ import {
 } from './runtime.js';
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
+import type { readLocalProviderAccountUsage } from '../quota-overview/service.js';
+import { parseProviderAccountUsageQuery } from '../../shared/providerAccountQuota.js';
 import { readLegacySubscriptionQuota } from './legacyQuota.js';
 import { CodexAccountReadClosedError, isAccountServiceUnreachable, PluginAccountLoginError } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -58,7 +61,7 @@ function isOwnComputerContext(context: DeviceLinkInvokeContext | null): boolean 
   return !!context && !context.sharedTask && !isProviderSharePeer(context.controllerDeviceId);
 }
 
-export function registerSubscriptionAccountsIpc(): void {
+export function registerSubscriptionAccountsIpc(readProviderAccountUsage: typeof readLocalProviderAccountUsage): void {
   setRemoteSubscriptionPoolQuotaReader((channel, args) =>
     readLegacySubscriptionQuota(readLegacySubscriptionPoolUsage, channel, args, readSubscriptionSessionUsage),
   );
@@ -105,6 +108,17 @@ export function registerSubscriptionAccountsIpc(): void {
       ...(usage !== undefined ? { schedulingVersion: 1 } : {}),
     };
   });
+  ipcMain.handle(PROVIDER_ACCOUNT_USAGE_CHANNEL, async (event, raw: unknown) => {
+    const context = getDeviceLinkInvokeContext();
+    if (context && !isOwnComputerContext(context)) throwIpcError('PERMISSION_DENIED', 'Subscription usage requires the owner');
+    if (!context) assertTrustedAppRendererEvent(event);
+    const query = parseProviderAccountUsageQuery(raw);
+    if (!query) throwIpcError('INVALID_PARAMS', 'Invalid provider quota query');
+    const owner = activeOwnerScopeKey();
+    const result = await readProviderAccountUsage(query.providerId);
+    if (owner !== activeOwnerScopeKey()) throwIpcError('PERMISSION_DENIED', 'Account owner changed');
+    return result;
+  });
   ipcMain.handle(SUBSCRIPTION_ACCOUNTS_CHANNEL, async (event, raw: unknown) => {
     const context = getDeviceLinkInvokeContext();
     if (context?.sharedTask)
@@ -136,14 +150,15 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read the task account');
       }
     }
-    if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { action?: unknown }).action === 'usage') {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'action' in raw
+      && raw.action === 'usage') {
       if (context && !isOwnComputerContext(context))
         throwIpcError('PERMISSION_DENIED', 'Subscription usage requires the owner');
       const value = raw as Record<string, unknown>;
       const providerId = value.providerId;
       if (
         !Object.keys(value).every((key) => key === 'action' || key === 'providerId')
-        || (providerId !== undefined && (typeof providerId !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(providerId)))
+        || (providerId !== undefined && !isSubscriptionPoolProviderIdShape(providerId))
       ) {
         throwIpcError('INVALID_PARAMS', 'Invalid subscription usage query');
       }

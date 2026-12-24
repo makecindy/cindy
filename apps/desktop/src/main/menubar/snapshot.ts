@@ -86,6 +86,8 @@ export interface MenubarWindowInput {
   models?: readonly string[];
   claudeScopeId?: string;
   usedPercent: number;
+  observedAtMs?: number | null;
+  observationUnconfirmed?: boolean;
   resetsAtMs: number | null;
   expiresAtMs?: number;
   bucketRef?: string;
@@ -126,16 +128,20 @@ export interface MenubarSubscriptionInput {
   plan: string | null;
   capacityPlan?: string | null;
   windows: MenubarWindowInput[];
+  localPoolAccountId?: string;
+  quotaReadStatus?: 'stale';
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
   limitResetAtMs?: number | null;
   balances?: readonly MenubarCurrencyBalance[];
   quotaFacts?: {
     unlimited?: boolean;
-    balances?: readonly { currency: string; remaining: number | null; total: number | null; resetsAt: number | null }[];
+    unlimitedResetsAtMs?: number | null;
+    balances?: readonly { currency: string; remaining: number | null; total: number | null; resetsAt: number | null; expiresAt?: number }[];
     windowMinutes?: number;
   };
   credits: number | null;
   creditsUnlimited: boolean;
+  quotaObservedAtMs?: number | null;
   prepaidUsd: number | null;
   updatedAtMs: number | null;
   accountKeys?: readonly string[];
@@ -358,7 +364,9 @@ function isShortWindowBlocked({ limit, cycleLimit }: Pick<SubscriptionState, 'li
     && isShortQuotaWindow(limit.window);
 }
 
-function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
+function windowState(input: MenubarWindowInput, nowMs: number): WindowState {
+  const window = input.expiresAtMs !== undefined && input.resetsAtMs !== null && input.expiresAtMs < input.resetsAtMs
+    ? { ...input, resetsAtMs: null } : input;
   const span = Math.max(1, window.windowMinutes) * 60_000;
   const leftMs = window.resetsAtMs === null ? span : Math.max(0, window.resetsAtMs - nowMs);
   const elapsed = Math.min(1, Math.max(0, 1 - leftMs / span));
@@ -639,9 +647,9 @@ function quotaWindowScope(window: MenubarWindowInput) {
   return { label: window.displayLabel ?? window.label, models: window.models };
 }
 
-function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
-  const deadline = window.resetsAtMs ?? window.expiresAtMs;
-  return Number.isFinite(window.usedPercent) && (deadline === undefined || deadline > nowMs);
+export function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
+  return Number.isFinite(window.usedPercent) && (window.resetsAtMs === null || window.resetsAtMs > nowMs)
+    && (window.expiresAtMs === undefined || window.expiresAtMs > nowMs);
 }
 
 function groupPoolWindows(family: MenubarFamily, windows: WindowState[]): WindowPoolGroup[] | null {

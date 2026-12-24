@@ -21,7 +21,9 @@ import type { createRemoteAgentHost, RemoteAgentGroupRelayDeps } from '../host/r
 export function captureRelaySubscriptionIpc(register = registerSubscriptionAccountsIpc) {
   const handlers = new Map<string, Parameters<typeof ipcMain.handle>[1]>();
   const registration = vi.spyOn(ipcMain, 'handle').mockImplementation((channel, handler) => { handlers.set(channel, handler); });
-  try { register(); } finally { registration.mockRestore(); }
+  try {
+    register(async () => { throw new Error('Unexpected provider account usage read in relay test'); });
+  } finally { registration.mockRestore(); }
   return (controllerDeviceId: string, channel: string, args: unknown[]) => {
     const handler = handlers.get(channel);
     if (!handler) throw new Error(`Unexpected subscription invocation: ${channel}`);

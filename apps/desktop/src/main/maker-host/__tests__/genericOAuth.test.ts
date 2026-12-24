@@ -3,6 +3,7 @@ import { githubCopilotOAuth, providerPresetOAuth } from '@cindy/model-providers'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import type { OAuthProviderDescriptor, ProviderView } from '@cindy/model-providers';
+import { createGenericOAuthService } from '../generic-oauth.js';
 import { fetchSavedOAuthProviderModels } from '../provider-model-fetch.js';
 
 import {
@@ -449,6 +450,38 @@ describe('临期刷新（单飞）', () => {
     seedBlob('acme', { access_token: 'ok', expires_at: nowMs + 10 * 60_000 });
     await refreshGenericOAuthIfNeeded('acme', OAUTH);
     expect(fetchCalls).toHaveLength(0);
+  });
+
+  it.each([
+    ['Kimi', providerPresetOAuth('kimi-coding')!, { access_token: 'fixture-new', expires_in: 3600 }],
+    ['Copilot', githubCopilotOAuth(), { token: 'fixture-new', expires_at: 100_000 }],
+  ] as const)('commits a %s refresh only while its captured profile generation is current', async (_, descriptor, response) => {
+    const previous = JSON.stringify({ access_token: 'fixture-old', refresh_token: 'fixture-refresh', expires_at: nowMs + 1000 });
+    storage.map.set('account', previous);
+    let generation = 0;
+    const service = createGenericOAuthService({
+      fetchImpl: async () => Response.json(response),
+      captureRefreshGuard: () => {
+        const started = generation;
+        return () => { if (generation !== started) throw new Error('profile changed'); };
+      },
+    });
+    const write = vi.fn((id: string, value: string, assertCommit?: () => void) => {
+      assertCommit?.();
+      storage.map.set(id, value);
+      return true;
+    });
+    service.configureGenericOAuth({ storage: { ...storage, write }, now: () => nowMs });
+    const obsolete = service.refreshGenericOAuthIfNeeded('account', descriptor);
+    generation++;
+    await obsolete;
+    expect(storage.map.get('account')).toBe(previous);
+    expect(service.readCachedGenericOAuthAccessToken('account', descriptor)).toBe('fixture-old');
+
+    await service.refreshGenericOAuthIfNeeded('account', descriptor);
+    expect(write).toHaveBeenLastCalledWith('account', expect.any(String), expect.any(Function));
+    expect(JSON.parse(storage.map.get('account')!)).toMatchObject({ access_token: 'fixture-new' });
+    expect(service.readCachedGenericOAuthAccessToken('account', descriptor)).toBe('fixture-new');
   });
 
   it('刷新期间登出 → 不回写（撤销登出是禁止的）', async () => {

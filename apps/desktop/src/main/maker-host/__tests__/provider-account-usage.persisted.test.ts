@@ -60,6 +60,26 @@ describe('persisted provider usage hydration', () => {
   });
   afterEach(resetProviderAccountUsageForTest);
 
+  it('does not join an earlier Host quota request after a profile hold cycle', async () => {
+    let profileHoldGeneration = 0;
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'fixture', generation: 1, profileHoldGeneration }));
+    const started = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<Response>();
+    fetcher.mockImplementationOnce(() => {
+      started.resolve();
+      return late.promise;
+    });
+    const read = () => readKimiCodingAccountUsage({ providerId: 'kimi-custom' });
+    const obsolete = read();
+    await started.promise;
+    profileHoldGeneration += 2;
+    const current = read();
+    late.resolve(Response.json({ usages: { limit_5h: { ...payload.usages.limit_5h, used_ratio: '0.91' } } }));
+    expect(await obsolete).toMatchObject({ status: 'unavailable' });
+    expect(await current).toMatchObject({ status: 'ready', snapshot: { windows: [{ usedPercent: 23 }] } });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['windows missing', { kind: 'kimi-coding-quota' }],
     ['windows not an array', { kind: 'kimi-coding-quota', windows: 'broken' }],

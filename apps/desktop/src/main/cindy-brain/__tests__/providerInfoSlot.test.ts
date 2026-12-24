@@ -87,6 +87,22 @@ describe('provider-info cache projection', () => {
       .toBe('unlimited');
   });
 
+  it('expires cached unlimited and balance-only quota at their deadlines', () => {
+    const quota = (quotaFacts: MenubarSubscriptionInput['quotaFacts'], nowMs: number) => projectProviderInfo(
+      { providerId: 'copilot' }, reading({ source: source({ family: 'copilot', quotaFacts }) }), new Date(nowMs).toISOString(),
+    ).quota;
+    const unlimited = { unlimited: true, unlimitedResetsAtMs: now };
+    expect(quota(unlimited, now - 1)?.status).toBe('unlimited');
+    expect(quota(unlimited, now)?.status).toBe('stale');
+    const balance = { currency: 'credits', remaining: 0, total: 5, resetsAt: now / 1000 + 60, expiresAt: now };
+    const later = { currency: 'premiumRequests', remaining: 2, total: null, resetsAt: now / 1000 + 30 };
+    const facts = { balances: [balance, later] };
+    expect(quota(facts, now - 1)?.balances).toHaveLength(2);
+    expect(quota(facts, now)).toMatchObject({ status: 'available', windows: [],
+      balances: [{ currency: later.currency, remaining: 2, total: null, resetsAt: now + 30_000 }] });
+    expect(quota(facts, now + 30_000)).toEqual({ status: 'stale', updatedAt: now - 30_000, windows: [] });
+  });
+
   it('uses ACP model matching without publishing raw plugin labels', () => {
     const out = projectProviderInfo({ providerId: 'acp-plugin:engine', modelId: 'target' }, reading({
       source: source({ family: 'plugin', windows: [

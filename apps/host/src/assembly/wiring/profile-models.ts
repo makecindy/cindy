@@ -3,6 +3,7 @@ import type { createProviderGroupBindings } from '../../../../desktop/src/main/p
 import type { createProviderGroupStore } from '../../../../desktop/src/main/provider-group/storeCore.js';
 import type { createHostAuxiliaryModels } from '../../agent/auxiliary-models.js';
 import type { createByokProjection } from '../../agent/byok-projection.js';
+import type { HostUsageService } from '../../agent/usage-service.js';
 import { installHostByokMediaRuntime } from '../../agent/byok-media.js';
 import type { createHostProviderConfig } from '../../agent/provider-config.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
@@ -13,12 +14,13 @@ import { hostCindyCodexHome, scanHostLocalCli } from '../../agent/local-cli-scan
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { readDefaultSubscriptionPoolUsage } from '../../device-link-usage-plugins.js';
 import { hostClaudeOAuthPorts } from '../../ipc-bindings/maker-provider-auth.js';
+import { readHostProviderAccountUsage } from '../../provider-account-usage.js';
 import { resolveHostRegion } from '../../profile-path.mjs';
 import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
 
 export interface ProfileModelsServices extends Pick<SharedWiringServices,
-  'account' | 'accountUser' | 'agentGraph' | 'hostLog' | 'inputQueue'
+  'account' | 'accountUser' | 'agentGraph' | 'currentGateway' | 'hostLog' | 'inputQueue'
   | 'profileDir' | 'serverApi' | 'taskWriteAdmission'
 > {
   readonly byokProjection: ReturnType<typeof createByokProjection> | null;
@@ -29,6 +31,7 @@ export interface ProfileModelsServices extends Pick<SharedWiringServices,
   readonly hostProviderBindings: ReturnType<typeof createProviderGroupBindings>;
   readonly hostProviderGroups: ReturnType<typeof createProviderGroupStore>;
   readonly hostProviderSettings: Pick<HostAssemblySources['providerCustom'], 'providerSettingsQueues' | 'withAvailabilityPolicyMutation' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'>;
+  readonly hostUsageService: Pick<HostUsageService, 'readClaudeSubscription' | 'readXaiSubscription'> | null;
   readonly ownerLocations: Omit<ReturnType<NonNullable<HostAssemblySources['ownerLocationResets']>>, keyof HostAssemblySources['localDbAdmission']>;
   readonly profileWritableListeners: Set<() => void>;
   readonly providerConfig: ReturnType<typeof createHostProviderConfig> | null;
@@ -111,7 +114,19 @@ export function wireProfileModels(ports: ProfileModelsServices) {
       },
       isOwnerBoundaryPending: isAppSessionBoundaryPending,
     },
-    subscriptionPoolQuota: { readUsage: readDefaultSubscriptionPoolUsage },
+    subscriptionPoolQuota: {
+      readUsage: readDefaultSubscriptionPoolUsage,
+      readProviderAccountUsage: providerId => {
+        const generation = ports.inputQueue.profileHoldGeneration();
+        return readHostProviderAccountUsage(
+          () => ports.providerConfig?.publicViewsReadOnly(Boolean(ports.currentGateway())) ?? Promise.resolve([]),
+          ports.hostUsageService,
+          id => ports.providerConfig?.codexAccounts.codexAccountState(id).authenticated === true,
+          providerId,
+          () => !ports.inputQueue.isHeldForDesktop() && ports.inputQueue.profileHoldGeneration() === generation,
+        );
+      },
+    },
     byok: () => { ports.refreshByokOwner(); return ports.byokProjection; },
     providerCatalog: {
       listPresets: () => getActiveCatalog().presets ?? [],

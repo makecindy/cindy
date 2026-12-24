@@ -27,6 +27,7 @@ import { createLiziMcpProviders } from '@cindy/mcps';
 import { handlePluginHostToolRequest } from '../../desktop/src/main/cindy-brain/hostToolSlot.ts';
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
+import { PROVIDER_ACCOUNT_USAGE_CHANNEL } from '../../desktop/src/shared/subscriptionAccounts.ts';
 import { Scheduler } from '@cindy/maker-scheduler';
 
 test('plugin confirmations bind the reply to the selected authenticated controller', async () => {
@@ -186,6 +187,49 @@ test('Node history provider reads the current owner database and refuses a stale
     assert.equal(body(await call()).ok, false, 'an owner change during the read never returns the old account data');
     assert.equal(body(await call()).ok, false);
   } finally { service.close(); confirmations.close(); clearCurrentDbClient(database); }
+});
+
+test('Node usage tools read local and authorized remote provider quota for owner tasks and approved plugins', async () => {
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+  }
+  sqlite.exec("INSERT INTO sessions(id,title,source,status,created_at,updated_at) VALUES ('task','Task','desktop','active',1,1)");
+  const database = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(database, 'owner');
+  const ghost = { enabled: true, approvedHostToolGroups: ['usage'], approval: { state: 'approved', revision: 'r1' },
+    manifest: { schemaVersion: 3, id: 'quota', name: 'Quota', version: '1.0.0', kind: 'chip', entry: 'main.js', agent: { hostTools: ['usage'] } } };
+  const calls = [];
+  let ownerCurrent = true;
+  const confirmations = createHostConfirmations({ current: () => ownerCurrent });
+  const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner', current: () => ownerCurrent,
+    deviceId: () => 'self', owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => ghost,
+    getSession: () => undefined, confirmations, t: key => key,
+    taskActions: { input: () => ({ key: 'owner-turn', ownerInput: true, boundary: 'fixture' }) },
+    readProviderAccountUsage: async id => { calls.push(['local', id]); return { accounts: [], status: 'stale' }; },
+    invokeRemoteSubscriptionUsage: async (peer, channel, args, preSend) => {
+      preSend();
+      calls.push([peer, channel, args]);
+      if (peer === 'switch') ownerCurrent = false;
+      return { ok: true, result: { accounts: [], status: 'unavailable', identity: 'private' } };
+    },
+  });
+  const agent = service.providers.find(p => p.name === 'cindy_helper').toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'task' });
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  const plugin = async (args) => body(await service.request('quota', {
+    type: 'host-tool-request', server: 'cindy_helper', tool: 'get_provider_account_usage', args,
+  }, () => true));
+  try {
+    assert.deepEqual(body(await agent.call('get_provider_account_usage', { providerId: 'kimi-code', device: 'self' })),
+      { ok: true, accounts: [], status: 'stale' });
+    assert.deepEqual(await plugin({ providerId: 'acp-plugin:demo:cli', device: 'paired' }),
+      { ok: true, scope: 'remote', device: 'paired', accounts: [], status: 'unavailable' });
+    assert.deepEqual(calls, [['local', 'kimi-code'], ['paired', PROVIDER_ACCOUNT_USAGE_CHANNEL, [{ providerId: 'acp-plugin:demo:cli' }]]]);
+    ghost.manifest.agent.hostTools = [];
+    assert.equal((await plugin({})).errorCode, 'PERMISSION_DENIED');
+    assert.equal(calls.length, 2);
+    await assert.rejects(agent.call('get_provider_account_usage', { device: 'switch' }), /OWNER_SCOPE_CHANGED/);
+  } finally { await agent.close(); service.close(); confirmations.close(); clearCurrentDbClient(database); sqlite.close(); }
 });
 
 test('Node reports an unavailable scheduler as unsupported by the execution environment', async () => {
