@@ -9726,6 +9726,10 @@
         "globalOccupied": "Already in use by another app. Choose a different combination."
       },
       "items": {
+        "show-main-window": {
+          "label": "Show main window",
+          "description": "Bring {{appName}} to the front from any app"
+        },
         "away-guard": {
           "label": "Open privacy screen",
           "description": "Cover every display right away while AI keeps working; a key press or click locks the Mac"
@@ -10258,6 +10262,7 @@
         "rerecord": "Record again"
       },
       "yielded": {
+        "savedVoice": "Voice input uses this key combination for this account. Your saved shortcut will work again once the keys are free.",
         "shortcut": "Default key yielded to your existing “{{name}}” binding. Click to assign a new key.",
         "voice": "Default key yielded to your voice input shortcut. Click to assign a new key."
       },
@@ -15438,10 +15443,9 @@
           "noTeammates": "You don't have a buddy yet",
           "createTeammate": "Create buddy",
           "back": "Back to Group Settings",
-          "about": "About",
+          "about": "Group Info",
           "edit": "Edit",
-          "add": "Add",
-          "aboutEmpty": "Add a topic and description so new members know what this group is for.",
+          "aboutEmpty": "You can edit the group name, topic, and description.",
           "showMore": "Show more",
           "showLess": "Show less",
           "you": "You",
@@ -15495,7 +15499,7 @@
           "unarchiveRowHint": "Resume messages and buddy work",
           "dissolveRowHint": "Can't be undone; no one can send messages",
           "editTitle": "Edit Group Info",
-          "topicHint": "Shown first in the About section",
+          "topicHint": "Shown first in the Group Info section",
           "descriptionHint": "Buddies read the latest description every time they reply.",
           "companionTitle": "{{name}} in this group",
           "yourTeammate": "Your buddy",

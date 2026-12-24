@@ -9711,6 +9711,10 @@
         "globalOccupied": "Sudah dipakai aplikasi lain. Pilih kombinasi lain."
       },
       "items": {
+        "show-main-window": {
+          "label": "Tampilkan jendela utama",
+          "description": "Tampilkan {{appName}} di depan saat menggunakan aplikasi lain"
+        },
         "away-guard": {
           "label": "Buka Layar privasi",
           "description": "Langsung tutupi semua layar saat AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac"
@@ -10243,6 +10247,7 @@
         "rerecord": "Rekam lagi"
       },
       "yielded": {
+        "savedVoice": "Input suara akun ini memakai kombinasi tombol ini. Pintasan yang kamu simpan akan berfungsi lagi saat kombinasi ini tersedia.",
         "shortcut": "Tombol default mengalah pada pintasan “{{name}}” yang sudah kamu tetapkan. Klik untuk menetapkan tombol baru.",
         "voice": "Tombol default mengalah pada pintasan input suara kamu. Klik untuk menetapkan tombol baru."
       },
@@ -15418,10 +15423,9 @@
           "noTeammates": "Kamu belum punya Rekan",
           "createTeammate": "Buat Rekan",
           "back": "Kembali ke pengaturan grup",
-          "about": "Tentang",
+          "about": "Info grup",
           "edit": "Ubah",
-          "add": "Tambah",
-          "aboutEmpty": "Tambahkan topik dan deskripsi grup supaya anggota baru langsung tahu isi obrolannya.",
+          "aboutEmpty": "Kamu bisa mengubah nama, topik, dan deskripsi grup.",
           "showMore": "Bentangkan",
           "showLess": "Ciutkan",
           "you": "Kamu",
@@ -15475,7 +15479,7 @@
           "unarchiveRowHint": "Aktifkan lagi pesan baru dan kerja Rekan",
           "dissolveRowHint": "Tidak bisa dipulihkan, semua orang tidak bisa lagi mengirim pesan",
           "editTitle": "Ubah info grup",
-          "topicHint": "Tampil di baris pertama bagian Tentang",
+          "topicHint": "Tampil di baris pertama bagian Info grup",
           "descriptionHint": "Rekan membaca deskripsi terbaru setiap kali membalas.",
           "companionTitle": "{{name}} di grup ini",
           "yourTeammate": "Rekan-mu",
