@@ -114,6 +114,7 @@ export interface CcMeta {
   backgroundBashResult?: { taskId: string; summary?: string };
   observedThinking?: string | null;
   piToolResultUnconfirmed?: true;
+  toolResultIsError?: boolean;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;
