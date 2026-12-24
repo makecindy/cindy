@@ -327,9 +327,10 @@ function readCanonicalChatPreview(
   canonicalSessionId: string | null,
   clearedAt: number | null,
   repliesOnly = false,
+  assertCurrent?: () => void,
 ) {
   return readBotDirectoryChatPreview(db, canonicalSessionId, clearedAt,
-    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), repliesOnly);
+    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), repliesOnly, assertCurrent);
 }
 
 export async function readBotSettingsProfile(botId: string) {
@@ -442,10 +443,11 @@ const BOT_REMOTE_SOURCE_BATCH = 200;
 
 async function readFollowedTaskIds(
   client: ReturnType<typeof getDbClient>,
-  userDataDir: string,
+  owner: ReturnType<typeof captureBotOperationOwner>,
   botIds: readonly string[],
 ): Promise<Map<string, string[]>> {
-  const scopes = await readBotResponsibleSessionIds(userDataDir, botIds, client);
+  const scopes = await readBotResponsibleSessionIds(owner.userDataDir, botIds, client, owner.assertCurrent);
+  owner.assertCurrent();
   const candidates = [...new Set([...scopes.values()].flatMap((ids) => ids ?? []))];
   const followable = new Map<string, number>();
   for (let start = 0; start < candidates.length; start += FOLLOWED_TASK_ID_BATCH) {
@@ -456,6 +458,7 @@ async function readFollowedTaskIds(
       inArray(sessions.source, ['desktop', 'plugin']),
       or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
     ));
+    owner.assertCurrent();
     for (const row of rows) followable.set(row.id, row.updatedAt);
   }
   return new Map(botIds.map((botId) => [botId, (scopes.get(botId) ?? [])
@@ -463,7 +466,7 @@ async function readFollowedTaskIds(
       const updatedAt = followable.get(id);
       return updatedAt === undefined ? [] : [{ id, updatedAt }];
     })
-    .sort((left, right) => right.updatedAt - left.updatedAt)
+    .sort((left, right) => right.updatedAt - left.updatedAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
     .slice(0, MAX_FOLLOWED_TASK_LINKS)
     .map((row) => row.id)
     .sort()]));
@@ -480,11 +483,18 @@ function selectBotRemoteProfiles(db: ReturnType<typeof getDbClient>['drizzle']) 
 
 type BotRemoteProfileRow = Awaited<ReturnType<ReturnType<typeof selectBotRemoteProfiles>['where']>>[number];
 
-async function readBotRemoteResourceSources(
+interface BotRemoteSourceReadPoint {
+  hiddenAt: number | null;
+  linkChecked: boolean;
+  canonicalSessionId: string | null;
+  clearedAt: number | null;
+}
+
+async function readBotRemoteResourceSourcesOnce(
   client: ReturnType<typeof getDbClient>,
   owner: ReturnType<typeof captureBotOperationOwner>,
   rows: readonly BotRemoteProfileRow[],
-): Promise<BotRemoteResourceSource[]> {
+): Promise<{ sources: BotRemoteResourceSource[]; points: Map<string, BotRemoteSourceReadPoint> }> {
   const db = client.drizzle;
   const reconciled = await reconcileBotCanonicalLinks(rows.map(({ profile }) => profile.id), client,
     (message, fields) => log.warn(message, fields), () => owner.assertCurrent());
@@ -504,19 +514,25 @@ async function readBotRemoteResourceSources(
     for (const { id, ...row } of canonicalRows) canonicalById.set(id, row);
     owner.assertCurrent();
   }
-  const following = await readFollowedTaskIds(client, owner.userDataDir,
+  const following = await readFollowedTaskIds(client, owner,
     present.flatMap(({ profile }) => profile.status === 'active' ? [profile.id] : []));
   owner.assertCurrent();
   const sources: BotRemoteResourceSource[] = [];
+  const points = new Map<string, BotRemoteSourceReadPoint>();
   for (const { profile, capabilitiesJson } of present) {
     owner.assertCurrent();
-    const canonicalSessionId = reconciled.get(profile.id)?.canonicalSessionId ?? null;
+    const link = reconciled.get(profile.id);
+    const canonicalSessionId = link?.canonicalSessionId ?? null;
     const canonical = canonicalSessionId ? canonicalById.get(canonicalSessionId) : undefined;
+    const clearedAt = canonical?.clearedAt ?? null;
+    points.set(profile.id, { hiddenAt: profile.hiddenAt, linkChecked: link?.status !== 'conflict', canonicalSessionId, clearedAt });
     if (canonicalSessionId) await flushAssistantSamplingMetadata(canonicalSessionId);
     owner.assertCurrent();
-    const latest = await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null);
+    const latest = await readCanonicalChatPreview(db, canonicalSessionId, clearedAt, false, owner.assertCurrent);
+    owner.assertCurrent();
     const invitation = botInvitationProgress(parseJson(capabilitiesJson ?? '{}').invitation);
-    const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, true);
+    const reply = latest.role === 'assistant' ? latest
+      : await readCanonicalChatPreview(db, canonicalSessionId, clearedAt, true, owner.assertCurrent);
     owner.assertCurrent();
     sources.push({
       ...(invitation ? { invitation } : {}),
@@ -545,7 +561,77 @@ async function readBotRemoteResourceSources(
       followingSessionIds: following.get(profile.id) ?? [],
     });
   }
-  return sources;
+  return { sources, points };
+}
+
+async function staleBotRemoteSourceIds(
+  client: ReturnType<typeof getDbClient>,
+  owner: ReturnType<typeof captureBotOperationOwner>,
+  points: ReadonlyMap<string, BotRemoteSourceReadPoint>,
+): Promise<Set<string>> {
+  const ids = [...points.keys()];
+  const current = new Map<string, Array<{ hiddenAt: number | null; sessionId: string | null; status: string | null; clearedAt: number | null }>>();
+  for (let start = 0; start < ids.length; start += BOT_REMOTE_SOURCE_BATCH) {
+    const rows = await client.drizzle.select({
+      id: botProfiles.id, hiddenAt: botProfiles.hiddenAt,
+      sessionId: botSessionLinks.sessionId, status: sessions.status, clearedAt: sessions.clearedAt,
+    }).from(botProfiles)
+      .leftJoin(botSessionLinks, and(eq(botSessionLinks.botId, botProfiles.id), eq(botSessionLinks.role, 'canonical')))
+      .leftJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+      .where(inArray(botProfiles.id, ids.slice(start, start + BOT_REMOTE_SOURCE_BATCH)));
+    owner.assertCurrent();
+    for (const { id, ...row } of rows) current.set(id, [...current.get(id) ?? [], row]);
+  }
+  const stale = new Set<string>();
+  for (const [id, point] of points) {
+    const rows = current.get(id);
+    if (!rows || rows[0]!.hiddenAt !== point.hiddenAt) {
+      stale.add(id);
+      continue;
+    }
+    if (!point.linkChecked) continue;
+    const live = rows.filter((row) => row.sessionId !== null && row.status !== null && row.status !== 'deleted');
+    if (point.canonicalSessionId === null ? live.length > 0
+      : live.length !== 1 || live[0]!.sessionId !== point.canonicalSessionId || live[0]!.clearedAt !== point.clearedAt) {
+      stale.add(id);
+    }
+  }
+  return stale;
+}
+
+const BOT_REMOTE_SOURCE_READ_ATTEMPTS = 3;
+
+async function readBotRemoteResourceSources(
+  client: ReturnType<typeof getDbClient>,
+  owner: ReturnType<typeof captureBotOperationOwner>,
+  rows: readonly BotRemoteProfileRow[],
+  reselect: (ids: readonly string[]) => Promise<BotRemoteProfileRow[]>,
+): Promise<BotRemoteResourceSource[]> {
+  const settled = new Map<string, BotRemoteResourceSource>();
+  let pending = rows;
+  for (let attempt = 0; pending.length; attempt++) {
+    if (attempt === BOT_REMOTE_SOURCE_READ_ATTEMPTS) throwIpcError('REVISION_CONFLICT', '伙伴列表正在变化，请稍后重试');
+    const { sources, points } = await readBotRemoteResourceSourcesOnce(client, owner, pending);
+    const stale = await staleBotRemoteSourceIds(client, owner, points);
+    for (const source of sources) if (!stale.has(source.id)) settled.set(source.id, source);
+    pending = stale.size ? await reselect([...stale]) : [];
+    owner.assertCurrent();
+  }
+  return rows.flatMap(({ profile }) => settled.get(profile.id) ?? []);
+}
+
+async function reselectBotRemoteProfiles(
+  client: ReturnType<typeof getDbClient>,
+  ids: readonly string[],
+  visibleOnly: boolean,
+): Promise<BotRemoteProfileRow[]> {
+  const rows: BotRemoteProfileRow[] = [];
+  for (let start = 0; start < ids.length; start += BOT_REMOTE_SOURCE_BATCH) {
+    const chunk = ids.slice(start, start + BOT_REMOTE_SOURCE_BATCH);
+    rows.push(...await selectBotRemoteProfiles(client.drizzle)
+      .where(visibleOnly ? and(inArray(botProfiles.id, chunk), isNull(botProfiles.hiddenAt)) : inArray(botProfiles.id, chunk)));
+  }
+  return rows;
 }
 
 function readBotInvitationLocale(value: unknown): SupportedLocale {
@@ -585,7 +671,8 @@ export async function listBotRemoteResourceSources(): Promise<BotRemoteResourceS
   const rows = await selectBotRemoteProfiles(client.drizzle)
     .where(isNull(botProfiles.hiddenAt)).orderBy(desc(botProfiles.updatedAt));
   owner.assertCurrent();
-  const sources = await readBotRemoteResourceSources(client, owner, rows);
+  const sources = await readBotRemoteResourceSources(client, owner, rows,
+    (ids) => reselectBotRemoteProfiles(client, ids, true));
   owner.assertCurrent();
   return sources;
 }
@@ -596,7 +683,8 @@ export async function getBotRemoteResourceSource(botId: string): Promise<BotRemo
   const rows = await selectBotRemoteProfiles(client.drizzle).where(eq(botProfiles.id, botId)).limit(1);
   if (!rows.length) throwIpcError('NOT_FOUND', 'Bot 不存在');
   owner.assertCurrent();
-  const [source] = await readBotRemoteResourceSources(client, owner, rows);
+  const [source] = await readBotRemoteResourceSources(client, owner, rows,
+    (ids) => reselectBotRemoteProfiles(client, ids, false));
   owner.assertCurrent();
   if (!source) throwIpcError('NOT_FOUND', 'Bot 不存在');
   return source;

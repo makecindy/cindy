@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { botProfileDir } from '../botProfileFolder.js';
-import { collectTaskResponsibilityScopes, createdSessionIds, readTaskResponsibilities, responsibleSessionIds, setTaskResponsibility } from '../botTaskResponsibility.js';
+import { collectTaskResponsibilityScopes, createdSessionIds, readBotResponsibleSessionIds, readTaskResponsibilities, responsibleSessionIds, setTaskResponsibility } from '../botTaskResponsibility.js';
 
 vi.mock('../../device-link/crossProcessLock.js', () => ({
   withCrossProcessLock: async (_file: string, _options: unknown, run: (lock: { held: true }) => unknown) => run({ held: true }),
@@ -80,3 +80,38 @@ it('keeps a Bot that released its only background task as that task\'s origin', 
   }));
   expect(scopes).toEqual([{ botId: 'origin', directories: [], sessionIds: [], delegatedSessionIds: ['child'] }]);
 });
+
+describe('roster task responsibility reads', () => {
+  function delegationClient(batches: Array<Array<{ botId: string; childSessionId: string }> | Error>) {
+    let call = 0;
+    const where = async () => {
+      const batch = batches[call++];
+      if (batch instanceof Error) throw batch;
+      return batch ?? [];
+    };
+    return { drizzle: { select: () => ({ from: () => ({ where }) }) } } as never;
+  }
+  const roster = Array.from({ length: 201 }, (_, index) => `bot-${index}`);
+
+  it('keeps the companions of a delegation batch that succeeded when a later batch fails', async () => {
+    await setTaskResponsibility(root, 'bot-0', 'created-0', true, () => {}, { created: true });
+    await setTaskResponsibility(root, 'bot-200', 'created-200', true, () => {}, { created: true });
+    const scopes = await readBotResponsibleSessionIds(root, roster, delegationClient([
+      [{ botId: 'bot-0', childSessionId: 'child-0' }],
+      new Error('database unavailable'),
+    ]));
+    expect(scopes.get('bot-0')).toEqual(['child-0', 'created-0']);
+    expect(scopes.get('bot-199')).toEqual([]);
+    expect(scopes.get('bot-200')).toBeNull();
+  });
+
+  it('reports an account switch during a failed delegation read instead of an empty responsibility', async () => {
+    let switched = false;
+    const read = readBotResponsibleSessionIds(root, roster, delegationClient([new Error('database unavailable')]), () => {
+      if (switched) throw Object.assign(new Error('account switched'), { code: 'PRECONDITION_FAILED' });
+    });
+    switched = true;
+    await expect(read).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+});
+

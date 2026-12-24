@@ -6904,7 +6904,7 @@ describe('Teammate model selection shares profile persistence and route reconcil
 });
 
 
-function observeBotReadConcurrency(onRead?: (sql: string, rows: unknown[][]) => void) {
+function observeBotReadConcurrency(onRead?: (sql: string, rows: unknown[][], params: unknown[]) => void) {
   let active = 0;
   let peak = 0;
   const transport: DbTransport = {
@@ -6914,7 +6914,7 @@ function observeBotReadConcurrency(onRead?: (sql: string, rows: unknown[][]) => 
       peak = Math.max(peak, ++active);
       try {
         const rows = h.sqlite!.prepare(sql).raw().all(...params) as unknown[][];
-        onRead?.(sql, rows);
+        onRead?.(sql, rows, params);
         await new Promise<void>((resolve) => setImmediate(resolve));
         return rows as R;
       } finally { active--; }
@@ -7122,13 +7122,16 @@ describe('Bot capability Skill catalog', () => {
 });
 
 it('batches remote companion roster reads so only chat previews scale per companion', async () => {
+  const canonicalIds = new Map<string, string>();
   for (let i = 1; i <= 12; i++) {
     const created = await invoke('local-db:bots:create', { id: `roster-${i}`, name: `Roster ${i}`, identitySource: '', capabilities: { permissions: 'auto' } });
     const canonical = await invoke('local-db:bots:create-canonical-session', { botId: created.id, expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+    canonicalIds.set(created.id, canonical.session.id);
     await createMessage(canonical.session.id, { clientId: `roster-${i}-ask`, role: 'user', content: `Ask ${i}`, createdAt: 1000 + i });
     await createMessage(canonical.session.id, { clientId: `roster-${i}-reply`, role: 'assistant', content: `Reply ${i}`, createdAt: 2000 + i });
+    h.sqlite!.prepare('UPDATE bot_profiles SET updated_at = ? WHERE id = ?').run(Date.now() + 1_000_000 + i, created.id);
   }
-  const expected = await Promise.all((await listBotRemoteResourceSources()).map((source) => getBotRemoteResourceSource(source.id)));
+  await createMessage(canonicalIds.get('roster-12')!, { clientId: 'roster-12-follow-up', role: 'user', content: 'Follow up 12', createdAt: 3000 });
   const realTx = h.tx!;
   const txNames: string[] = [];
   h.tx = async (name, args, assertCommit) => { txNames.push(name); return realTx(name, args, assertCommit); };
@@ -7136,12 +7139,122 @@ it('batches remote companion roster reads so only chat previews scale per compan
   const peak = observeBotReadConcurrency(() => { reads++; });
   try {
     const rows = await listBotRemoteResourceSources();
-    expect(rows).toEqual(expected);
-    expect(rows.length).toBeGreaterThanOrEqual(12);
+    const roster = rows.filter((row) => row.id.startsWith('roster-'));
+    expect(roster.map((row) => row.id)).toEqual(Array.from({ length: 12 }, (_, index) => `roster-${12 - index}`));
+    for (const row of roster) {
+      const i = Number(row.id.slice('roster-'.length));
+      expect(row).toMatchObject({
+        name: `Roster ${i}`,
+        status: 'active',
+        canonicalSessionId: canonicalIds.get(row.id),
+        lastMessagePreview: i === 12 ? 'Follow up 12' : `Reply ${i}`,
+        lastMessageAt: i === 12 ? 3000 : 2000 + i,
+        lastMessageRole: i === 12 ? 'user' : 'assistant',
+        lastReplyAt: 2000 + i,
+        hiddenAt: null,
+        needsAttention: false,
+        followingSessionIds: [],
+      });
+    }
     expect(txNames).toEqual(['bots.reconcileCanonicalLinks']);
     const previewReads = rows.reduce((sum, row) => sum + (!row.canonicalSessionId ? 0 : row.lastMessageRole === 'assistant' ? 1 : 2), 0);
-    expect(reads).toBe(3 + previewReads);
+    expect(previewReads).toBeGreaterThanOrEqual(13);
+    expect(reads).toBe(4 + previewReads);
     expect(peak()).toBe(1);
+  } finally {
+    h.tx = realTx;
+  }
+});
+
+async function remoteRosterPair() {
+  const sessionsById = new Map<string, string>();
+  for (const [id, rank] of [['race-a', 2], ['race-b', 1]] as const) {
+    await invoke('local-db:bots:create', { id, name: id, identitySource: '', capabilities: { permissions: 'auto' } });
+    const canonical = await invoke('local-db:bots:create-canonical-session', { botId: id, expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+    await createMessage(canonical.session.id, { clientId: `${id}-reply`, role: 'assistant', content: `Reply ${id}`, createdAt: 2000 });
+    h.sqlite!.prepare('UPDATE bot_profiles SET updated_at = ? WHERE id = ?').run(Date.now() + 1_000_000 * rank, id);
+    sessionsById.set(id, canonical.session.id);
+  }
+  return sessionsById;
+}
+
+function afterFirstPreviewOf(sessionId: string, change: () => void) {
+  let done = false;
+  observeBotReadConcurrency((sql, _rows, params) => {
+    if (done || !/from "messages"/i.test(sql) || !params.includes(sessionId)) return;
+    done = true;
+    change();
+  });
+}
+
+it('drops a companion hidden after the roster snapshot but before its preview is read', async () => {
+  const sessionsById = await remoteRosterPair();
+  afterFirstPreviewOf(sessionsById.get('race-a')!, () => {
+    h.sqlite!.prepare('UPDATE bot_profiles SET hidden_at = ? WHERE id = ?').run(Date.now(), 'race-b');
+  });
+  const rows = await listBotRemoteResourceSources();
+  expect(rows.map((row) => row.id)).toContain('race-a');
+  expect(rows.map((row) => row.id)).not.toContain('race-b');
+});
+
+it('drops a companion deleted after its link was reconciled instead of delivering a stale link', async () => {
+  const sessionsById = await remoteRosterPair();
+  afterFirstPreviewOf(sessionsById.get('race-a')!, () => {
+    h.sqlite!.pragma('foreign_keys = OFF');
+    h.sqlite!.prepare("DELETE FROM bot_profiles WHERE id = 'race-b'").run();
+    h.sqlite!.pragma('foreign_keys = ON');
+  });
+  const rows = await listBotRemoteResourceSources();
+  expect(rows.map((row) => row.id)).toContain('race-a');
+  expect(rows.map((row) => row.id)).not.toContain('race-b');
+  await expect(getBotRemoteResourceSource('race-b')).rejects.toThrow('[NOT_FOUND]');
+});
+
+it('rereads a companion whose chat was cleared during the roster read so the cleared preview stays gone', async () => {
+  const sessionsById = await remoteRosterPair();
+  afterFirstPreviewOf(sessionsById.get('race-a')!, () => {
+    h.sqlite!.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(Date.now(), sessionsById.get('race-b'));
+  });
+  const rows = await listBotRemoteResourceSources();
+  expect(rows.find((row) => row.id === 'race-a')).toMatchObject({ lastMessagePreview: 'Reply race-a', lastReplyAt: 2000 });
+  expect(rows.find((row) => row.id === 'race-b')).toMatchObject({
+    canonicalSessionId: sessionsById.get('race-b'), lastMessagePreview: null, lastMessageAt: null, lastReplyAt: 0,
+  });
+});
+
+it('fails the whole roster refresh when link reconciliation is unavailable instead of reporting companions without chats', async () => {
+  const sessionsById = await remoteRosterPair();
+  const realTx = h.tx!;
+  let failures = 1;
+  h.tx = async (name, args, assertCommit) => {
+    if (name === 'bots.reconcileCanonicalLinks' && failures-- > 0) {
+      throw Object.assign(new Error('db worker queue is full'), { code: 'DB_TRANSPORT_NOT_SENT' });
+    }
+    return realTx(name, args, assertCommit);
+  };
+  try {
+    await expect(listBotRemoteResourceSources()).rejects.toMatchObject({ code: 'DB_TRANSPORT_NOT_SENT' });
+    const rows = await listBotRemoteResourceSources();
+    for (const id of ['race-a', 'race-b']) {
+      expect(rows.find((row) => row.id === id)).toMatchObject({
+        canonicalSessionId: sessionsById.get(id), lastMessagePreview: `Reply ${id}`, lastReplyAt: 2000,
+      });
+    }
+  } finally {
+    h.tx = realTx;
+  }
+});
+
+it('fails the roster refresh when link reconciliation leaves a companion without a result', async () => {
+  await remoteRosterPair();
+  const realTx = h.tx!;
+  h.tx = async (name, args, assertCommit) => {
+    const result = await realTx(name, args, assertCommit);
+    return name === 'bots.reconcileCanonicalLinks'
+      ? (result as Array<{ botId: string }>).filter((item) => item.botId !== 'race-b') as never : result;
+  };
+  try {
+    await expect(listBotRemoteResourceSources()).rejects.toThrow('[INTERNAL]');
   } finally {
     h.tx = realTx;
   }

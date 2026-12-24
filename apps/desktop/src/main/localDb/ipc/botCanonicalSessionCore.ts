@@ -81,29 +81,26 @@ export async function reconcileBotCanonicalLinks(
   assertCurrent: () => void = () => {},
 ): Promise<Map<string, CanonicalLinkReconciliation | null>> {
   const reconciled = new Map<string, CanonicalLinkReconciliation | null>();
-  const failClosed = (botId: string, error: string) => {
-    warn('canonical link reconciliation failed closed', { botId, error });
-    reconciled.set(botId, { status: 'conflict', canonicalSessionId: null });
-  };
   for (let start = 0; start < botIds.length; start += RECONCILE_CANONICAL_LINKS_BATCH) {
     assertCurrent();
     const chunk = botIds.slice(start, start + RECONCILE_CANONICAL_LINKS_BATCH);
-    let results: BotsReconcileCanonicalLinksResult;
-    try {
-      results = await client.tx<BotsReconcileCanonicalLinksResult>('bots.reconcileCanonicalLinks', {
-        botIds: [...chunk],
-        now: Date.now(),
-      });
-    } catch (error) {
-      for (const botId of chunk) failClosed(botId, String(error));
-      continue;
+    const results = await client.tx<BotsReconcileCanonicalLinksResult>('bots.reconcileCanonicalLinks', {
+      botIds: [...chunk],
+      now: Date.now(),
+    }, undefined, assertCurrent);
+    assertCurrent();
+    const byBot = new Map(results.map((result) => [result.botId, result]));
+    if (byBot.size !== chunk.length || chunk.some((botId) => !byBot.has(botId))) {
+      throwIpcError('INTERNAL', 'canonical link reconciliation result is incomplete');
     }
-    for (const result of results) {
-      if (result.status === 'failed' && result.code === 'NOT_FOUND') reconciled.set(result.botId, null);
-      else if (result.status === 'failed') failClosed(result.botId, result.error);
-      else reconciled.set(result.botId, { status: result.status, canonicalSessionId: result.canonicalSessionId });
+    for (const botId of chunk) {
+      const result = byBot.get(botId)!;
+      if (result.status === 'failed' && result.code === 'NOT_FOUND') reconciled.set(botId, null);
+      else if (result.status === 'failed') {
+        warn('canonical link reconciliation failed closed', { botId, error: result.error });
+        reconciled.set(botId, { status: 'conflict', canonicalSessionId: null });
+      } else reconciled.set(botId, { status: result.status, canonicalSessionId: result.canonicalSessionId });
     }
-    for (const botId of chunk) if (!reconciled.has(botId)) failClosed(botId, 'missing reconciliation result');
   }
   return reconciled;
 }

@@ -97,30 +97,35 @@ export async function readBotResponsibilityScope(
   };
 }
 
+const RESPONSIBILITY_DELEGATION_BATCH = 200;
+
 export async function readBotResponsibleSessionIds(
-  userDataDir: string, botIds: readonly string[], client = getDbClient(),
+  userDataDir: string, botIds: readonly string[], client = getDbClient(), assertCurrent: () => void = () => {},
 ): Promise<Map<string, string[] | null>> {
-  let delegated: Map<string, string[]> | null = null;
-  if (botIds.length) {
+  const scopes = new Map<string, string[] | null>();
+  for (let start = 0; start < botIds.length; start += RESPONSIBILITY_DELEGATION_BATCH) {
+    const chunk = botIds.slice(start, start + RESPONSIBILITY_DELEGATION_BATCH);
+    let delegated: Map<string, string[]> | null;
     try {
-      delegated = await listBotDelegationChildIdsForBots(botIds, client);
+      delegated = await listBotDelegationChildIdsForBots(chunk, client);
     } catch {
       delegated = null;
     }
-  }
-  const scopes = new Map<string, string[] | null>();
-  for (const botId of botIds) {
-    const delegatedIds = delegated?.get(botId);
-    if (!delegatedIds) {
-      scopes.set(botId, null);
-      continue;
-    }
-    try {
-      const records = await readTaskResponsibilities(userDataDir, botId);
-      const created = [...new Set([...createdSessionIds(records), ...delegatedIds])].sort();
-      scopes.set(botId, created.filter(id => records[id]?.responsible !== false));
-    } catch {
-      scopes.set(botId, null);
+    assertCurrent();
+    for (const botId of chunk) {
+      const delegatedIds = delegated?.get(botId);
+      if (!delegatedIds) {
+        scopes.set(botId, null);
+        continue;
+      }
+      try {
+        const records = await readTaskResponsibilities(userDataDir, botId);
+        const created = [...new Set([...createdSessionIds(records), ...delegatedIds])].sort();
+        scopes.set(botId, created.filter(id => records[id]?.responsible !== false));
+      } catch {
+        scopes.set(botId, null);
+      }
+      assertCurrent();
     }
   }
   return scopes;
