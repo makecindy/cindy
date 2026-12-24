@@ -7,6 +7,7 @@ import {
   commitAgentCapabilities,
   evictAgentCapabilitiesForDevice,
   fetchAgentCapabilities,
+  getCachedAgentCapabilities,
   getAgentCapabilitiesGeneration,
   markAgentCapabilitiesStaleForDevice,
   resetAgentCapabilitiesCache,
@@ -173,6 +174,19 @@ it.each([{ stale: true, remainingMs: 5000 }, { stale: false, remainingMs: 0 }])(
     expect(read).toHaveBeenCalledTimes(2);
   },
 );
+
+it('never keeps a stale response, even when its retry is stale too', async () => {
+  vi.useFakeTimers();
+  const read = vi.fn(async (): Promise<unknown> => ({
+    hasFastMode: true, providerContinuity: { stale: true, remainingMs: 5000 },
+  }));
+  const { result } = renderHook(() => useModelPickerCapabilities(true, 'host', read));
+  const failed = expect(result.current('codex', 'other')).rejects.toBeInstanceOf(ModelComputerUnresponsiveError);
+  await vi.advanceTimersByTimeAsync(MODEL_SELECTION_RETRY_DELAY_MS + 10);
+  await failed;
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey('other', 'codex'))).toBeNull();
+});
 
 it('counts transport time against the lifetime of a cold response', async () => {
   vi.useFakeTimers();

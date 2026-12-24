@@ -3097,6 +3097,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerPickerCapabilities = useModelPickerCapabilities(
     modelSheetOpen && canConfigureSessionModel, deviceId, loadComposerAgentCapabilities,
   );
+  const modelPickerAbortRef = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    if (!modelSheetOpen || !canConfigureSessionModel) return;
+    const controller = new AbortController();
+    modelPickerAbortRef.current = controller;
+    return () => {
+      modelPickerAbortRef.current = null;
+      controller.abort();
+    };
+  }, [modelSheetOpen, canConfigureSessionModel, deviceId, loadComposerAgentCapabilities]);
   const currentProviderId = currentSession?.providerId ?? null;
   const sessionProviderGroup = useSessionProviderGroup({
     enabled: agentLocationMovable && modelSheetOpen && !intentChangesAgentLocation(agentSwitchIntent),
@@ -11333,6 +11343,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const deviceAtStart = deviceId;
       const owner = getMobileAuthOwner();
       const isCurrent = () => deviceIdRef.current === deviceAtStart && isMobileAuthOwnerCurrent(owner);
+      const modelPickerSignal = modelPickerAbortRef.current?.signal;
       const group = sessionHostModelGroups?.find((item) => item.id === id);
       const sshHostId = currentSession.remoteHostId || undefined;
       const location = sshHostId
@@ -11425,7 +11436,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               fast: route.fastMode ?? overrides?.fast ?? false,
             },
             { deviceId: route.agentDeviceId ?? null, preserveModelGroupBinding: true },
-            modelSelectionCapabilityReader(deviceAtStart, loadComposerAgentCapabilities),
+            modelSelectionCapabilityReader(deviceAtStart, loadComposerAgentCapabilities, modelPickerSignal),
           );
       if (!applied || !isCurrent()) return false;
       const bindOptions = overrides?.taskEffort && overrides.effort

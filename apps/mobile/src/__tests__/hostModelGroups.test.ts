@@ -1328,7 +1328,7 @@ function existingTaskPicker(scenario: {
     pluginEngineTask: scenario.runningKind === 'acp', currentPluginEngineIsRemote: !!scenario.runningDevice && scenario.runningDevice !== 'desk',
     canUseRemoteSessionControls: true, controlBusy: false, sessionHostModelGroups: [], deviceId: 'desk',
     maker, nextAgentDeviceId: null, agentLocationMovable: true, selectComposerPluginEngine,
-    selectUnifiedComposerModel: vi.fn(), modelSelectionCapabilityReader, loadComposerAgentCapabilities: vi.fn(), sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
+    selectUnifiedComposerModel: vi.fn(), modelSelectionCapabilityReader, loadComposerAgentCapabilities: vi.fn(), modelPickerAbortRef: { current: null as AbortController | null }, sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
     deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
     stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [], knownDevices: [], remotePluginEngines: { engines: [] },
     resolveHostModelGroupLocationName, getCachedProviderShareCatalogs: () => undefined,
@@ -1515,6 +1515,26 @@ it('switches an existing task on an older computer even when its first capabilit
   }
 });
 
+it('stops reading an existing task\'s model capabilities once the picker is closed', async () => {
+  const { pick, bind, deps, result } = existingTaskPicker({
+    runningKind: 'codex', runningProvider: 'openai', runningDevice: null,
+    targetKind: 'codex', targetProvider: 'openai', targetDevice: 'closing-laptop',
+  });
+  result.supportsDeferredSessionSelection = false;
+  const picker = new AbortController();
+  deps.modelPickerAbortRef.current = picker;
+  let release!: (value: unknown) => void;
+  deps.loadComposerAgentCapabilities.mockReturnValue(new Promise(done => { release = done; }));
+  deps.selectUnifiedComposerModel.mockImplementation(async (config, source, read) =>
+    !!(await read(config.agent, source.deviceId)));
+  const switching = pick('r');
+  await Promise.resolve();
+  picker.abort();
+  release({ hasFastMode: true });
+  expect(await switching).toBe(false);
+  expect(bind).not.toHaveBeenCalled();
+});
+
 it('sanitizes custom route note on mobile and includes flattened note in hostModelGroupHint', () => {
   const groups = parseCompanionModelGroups({
     routes: [
@@ -1693,7 +1713,7 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     agentLocationMovable: true,
     selectComposerPluginEngine: vi.fn(),
     selectUnifiedComposerModel: vi.fn(),
-    modelSelectionCapabilityReader, loadComposerAgentCapabilities: vi.fn(),
+    modelSelectionCapabilityReader, loadComposerAgentCapabilities: vi.fn(), modelPickerAbortRef: { current: null as AbortController | null },
     sessionId: 'task',
     showTransientNotice: vi.fn(),
     t: (key: string) => key,

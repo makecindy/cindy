@@ -54,8 +54,8 @@ export function modelSelectionCapabilityReader(
       if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)
         || getAgentCapabilitiesAccessRevision(key) !== accessRevision) throw new Error('Capabilities read superseded');
       const value = normalizeMobileAgentCapabilities(raw);
-      if (!value || !commitAgentCapabilities(deviceId, agent, generation, value, raw)
-        || readProviderMetadataContinuity(raw)?.stale) throw new Error('Capabilities unavailable');
+      if (!value || readProviderMetadataContinuity(raw)?.stale
+        || !commitAgentCapabilities(deviceId, agent, generation, value, raw)) throw new Error('Capabilities unavailable');
       return value;
     };
     const readWithRetry = async () => {
