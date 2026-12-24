@@ -27681,7 +27681,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : await materializeQueuedOssAttachmentsDeferred(
             sid,
             parsed,
-            deviceLinkInvoke ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId } : undefined,
+            deviceLinkInvoke ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId } : { reportMissingSource: true },
           );
       const attachmentOwnerId = steeringStoredQueueItem
         ? null
@@ -28132,7 +28132,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
         parsed,
-        remote ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId } : undefined,
+        remote ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId } : { reportMissingSource: true },
       );
       const attachmentOwnerId = registerQueuedAttachmentOwnership(
         sid,
