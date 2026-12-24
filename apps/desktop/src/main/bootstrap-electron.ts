@@ -1467,6 +1467,7 @@ import {
   readWindowBehaviorSettings,
   writeLinuxCloseBehavior,
   writeAwayGuard,
+  writeAwayGuardAppearance,
   writeAwayGuardDelay,
   writeSwallowActivationClick,
   writeWindowsCloseBehavior,
@@ -4672,10 +4673,15 @@ registerMenubarIpc(async () => {
 registerAwayGuardIpc({
   read: () => {
     const settings = readWindowBehaviorSettings();
-    return { enabled: settings.awayGuard, delaySeconds: settings.awayGuardDelaySeconds };
+    return {
+      enabled: settings.awayGuard,
+      delaySeconds: settings.awayGuardDelaySeconds,
+      appearance: settings.awayGuardAppearance,
+    };
   },
   writeEnabled: writeAwayGuard,
   writeDelay: writeAwayGuardDelay,
+  writeAppearance: writeAwayGuardAppearance,
 });
 
 registerProcessMonitorIpc({
@@ -7061,6 +7067,7 @@ const registerIpcHandlers = () => {
       needsDisplay: () => displayDemand.needed(),
       enabled: () => readWindowBehaviorSettings().awayGuard,
       delaySeconds: () => readWindowBehaviorSettings().awayGuardDelaySeconds,
+      appearance: () => readWindowBehaviorSettings().awayGuardAppearance,
       screenLocked: isDesktopScreenLocked,
       seedScreenLocked: seedDesktopScreenLocked,
       msSinceOwnerInput: () => msSinceForeignDesktopInput(),
