@@ -5187,6 +5187,7 @@
             "defaultBadge": "Standard",
             "sliderAria": "Schwelle für die automatische Komprimierung anpassen",
             "restoreAria": "Standardmäßiges Verhältnis der automatischen Komprimierung wiederherstellen",
+            "codexCeiling": "Bei Codex liegt die Schwelle für die automatische Komprimierung bei höchstens {{max}} % des gesamten Kontextfensters.",
             "nativeValue": "Engine-Standard"
           },
           "antigravityHydrogenDescription": "Für alltägliche Programmieraufgaben und schnelle Ausführung.",
@@ -9255,6 +9256,10 @@
         "searchPlaceholderChannels": "Nach Kanalname suchen",
         "emptyLocal": "Noch keine Gruppe erfasst. Erwähne den Bot einmal in einer Gruppe, dann erscheint sie hier.",
         "emptyChannels": "Noch keine Kanäle freigegeben. Schalte zuerst unter Serverkanäle die Kanäle ein, in denen der Bot arbeitet.",
+        "topicVideos": {
+          "label": "In Threads zitierte Videos empfangen",
+          "hint": "Antworte in einem Thread dieser Gruppe auf ein Video und erwähne den Bot mit @, um das Video bevorzugt anzuhängen (bis 30 MB). Ein Video allein startet keine Aufgabe."
+        },
         "members": {
           "label": "Auch Mitglieder dürfen fragen",
           "hint": "Wenn aktiv, bekommen auch andere Mitglieder, die den Bot erwähnen, eine Antwort – mit Projekt und Modell dieser Gruppe. Ihre Fragen laufen höchstens mit Auto-Prüfung, Aktionen brauchen also weiter deine Bestätigung; deine eigenen Fragen nutzen die Berechtigungen der Gruppe.",
@@ -14559,6 +14564,7 @@
       "working": "Wird aktualisiert…",
       "actionFailed": "Die Aktion wurde nicht abgeschlossen. Versuch es gleich noch einmal.",
       "deleteFailed": "Der Freund wurde nicht gelöscht.",
+      "localCopyDeleted": "Nur die Kopie des Freundes auf diesem Computer wurde gelöscht.",
       "restart": "Freund neu starten",
       "restartDescription": "Stoppe den aktuellen Lauf und bereite einen Neustart vor. Gesprächsverlauf, Erinnerungen und Dateien bleiben erhalten.",
       "restarting": "Neustart läuft…",
@@ -15848,7 +15854,7 @@
       "learned": {
         "group": "Gelernte Skills",
         "loadFailed": "Die gelernten Skills konnten nicht geladen werden.",
-        "empty": "Noch keine gelernten Skills. Das nächtliche Lernen macht aus wiederkehrenden Vorgehensweisen Skills, oder du bittest deinen Freund im Chat, sich eine zu merken.",
+        "empty": "Noch keine gelernten Skills. Du kannst deinen Freund im Chat bitten, sich eine Vorgehensweise als Skill zu merken.",
         "meta": "Gelernt · Aktualisiert am {{date}}",
         "metaUndated": "Gelernt",
         "missing": "Diesen Skill gibt es nicht mehr.",
@@ -18384,6 +18390,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Schreibgeschützter Snapshot",
+      "readOnlySnapshotDescription": "Der Browser kann nur freigegebene Dokumentationsseiten lesen. Desktop-Tools sind vorübergehend nicht verfügbar. Der gewählte Berechtigungsmodus gilt nach dem Auschecken einer isolierten Kopie.",
       "triggerAria": "Berechtigungsmodus auswählen: {{label}}",
       "listAria": "Berechtigungsmodi",
       "autoFallback": "Die automatische Prüfung ist vorübergehend nicht verfügbar. Auf Standardberechtigungen umgestellt; bei Bedarf wirst du gefragt.",
@@ -18774,7 +18782,20 @@
       "approve": "Plan genehmigen und mit dem Programmieren beginnen",
       "feedbackPlaceholder": "Sag dem Agent, was er stattdessen tun soll",
       "cancel": "Diesen Plan verwerfen",
-      "submitFeedbackAria": "Feedback senden"
+      "submitFeedbackAria": "Feedback senden",
+      "selectionCommentRegion": "Kommentar zur Auswahl",
+      "addComment": "Kommentar hinzufügen",
+      "dismissSelection": "Auswahl verwerfen",
+      "commentPlaceholder": "Kommentar zum ausgewählten Text schreiben",
+      "commentInputAria": "Ausgewählten Text kommentieren",
+      "saveComment": "Kommentar speichern",
+      "cancelComment": "Abbrechen",
+      "commentsLabel": "Kommentare zur Auswahl",
+      "editComment": "Kommentar bearbeiten",
+      "deleteComment": "Kommentar löschen",
+      "editCommentPlaceholder": "Kommentar bearbeiten",
+      "feedbackQuoteLabel": "Zitierter Text",
+      "feedbackCommentLabel": "Kommentar"
     },
     "pastedText": {
       "pluginContextLabel": "Angehängter Kontext",
@@ -19317,6 +19338,7 @@
     "cindyServiceUnavailable": "Der Cindy-Sprachdienst ist nicht verfügbar. Prüfe dein Netzwerk oder wechsle die Dienstquelle.",
     "asrServiceUnavailable": "Verbindung zum Spracherkennungsdienst fehlgeschlagen. Prüfe dein Netzwerk und versuche es erneut.",
     "emptyTranscript": "Sprache wurde erkannt, aber kein Text. Versuche es erneut.",
+    "noSoundDetectedCheckMicrophone": "Es wurde kein Ton erkannt. Prüfe, ob dein Mikrofon eingeschaltet und das richtige Mikrofon ausgewählt ist, und versuche es dann erneut.",
     "speakerFiltered": "Stimme einer anderen Person ignoriert",
     "connectionInterrupted": "Die Sprachverbindung wurde unterbrochen. Prüfe dein Netzwerk und versuche es erneut.",
     "recognitionStalled": "Die Spracherkennung liefert keine Ergebnisse mehr. Versuche es erneut.",
@@ -19719,6 +19741,7 @@
       "overloadBusy": "Der Modellanbieter ist vorübergehend ausgelastet und hat keine freie Kapazität. Klicke auf „Erneut versuchen“ oder wechsle das Modell.",
       "overloadBusyNoRetry": "Der Modellanbieter ist vorübergehend ausgelastet und hat keine freie Kapazität. Versuche es später erneut oder wechsle das Modell.",
       "streamInterrupted": "Die Antwortübertragung des Modellanbieters wurde unterbrochen. Klicke auf „Erneut versuchen“.",
+      "streamInterruptedSavedReply": "Die Antwort wurde unterbrochen. Der bisher empfangene Text wurde gespeichert.",
       "streamInterruptedNoRetry": "Die Antwortübertragung des Modellanbieters wurde unterbrochen. Bitte versuche es später erneut.",
       "networkShowRaw": "Fehlerdetails",
       "networkHideRaw": "Details ausblenden",
@@ -21648,6 +21671,7 @@
       },
       "renameFailed": "Umbenennen fehlgeschlagen",
       "pinFailed": "Vorgang fehlgeschlagen",
+      "projectPinSaveFailed": "Der Anheftstatus des Projekts konnte nicht gespeichert werden. Wenn das wiederholt passiert, lade die Protokolle unter Einstellungen → Info hoch.",
       "muteNotificationsFailed": "Benachrichtigungseinstellungen konnten nicht aktualisiert werden",
       "deleteFailed": "Löschen fehlgeschlagen, bitte erneut versuchen",
       "deleteUnconfirmed": "Die Löschung wurde noch nicht bestätigt. Aktualisiere die Aufgabenliste später, um den Status zu prüfen.",
@@ -27786,6 +27810,8 @@
     "reading": "Einstellungen auf „{{name}}“ werden gelesen…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Cindy auf „{{name}}“ ist zu alt für die Übernahme. Aktualisiere Cindy auf dem anderen Computer und versuche es erneut",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Die Einstellungen konnten nicht gelesen werden. Prüfe die Verbindung dieses Computers und versuche es erneut.",
+      "SETUP_READ_FAILED": "Die Einstellungen von „{{name}}“ konnten nicht gelesen werden. Versuche es erneut.",
       "SETUP_SOURCE_UNAVAILABLE": "Die Einstellungen auf „{{name}}“ konnten nicht gelesen werden. Der Computer muss online sein und „Geräten desselben Kontos die Steuerung dieses Computers erlauben“ muss aktiviert sein",
       "SETUP_SNAPSHOT_INVALID": "Die Einstellungen von „{{name}}“ konnten nicht gelesen werden. Das passiert, wenn auf beiden Computern unterschiedliche Cindy-Versionen laufen; aktualisiere beide auf dieselbe Version und versuche es erneut",
       "SETUP_PLAN_EXPIRED": "Diese Liste ist abgelaufen. Lies die Einstellungen auf „{{name}}“ erneut",

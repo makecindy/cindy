@@ -482,4 +482,53 @@ describe('saved API sources (isolated fake credentials only)', () => {
     await put('.claude/settings.json', ' '.repeat(4 * 1024 * 1024 + 1));
     expect((await readLocalProviderSource('claude-code', context)).issue).toBe('limit');
   });
+  it('expands backslash tilde for Codex model_catalog_json on win32 without altering ~name or POSIX behavior', async () => {
+    await put('.codex/auth.json', { OPENAI_API_KEY: 'FAKE-API' });
+    await put('win-catalog.json', { models: [{ slug: 'catalog/win-model', contextWindow: 12345 }] });
+    await put('.codex/~other/catalog.json', { models: [{ slug: 'catalog/named', contextWindow: 12345 }] });
+
+    const winSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      await put('.codex/config.toml', 'model_catalog_json="~\\\\win-catalog.json"');
+      const winBackslash = await readLocalProviderSource('codex', context);
+      expect(winBackslash.issue).toBeUndefined();
+      expect(winBackslash.entries[0].endpoints[0].models).toEqual([
+        { id: 'catalog/win-model', name: 'catalog/win-model', contextWindow: 12345 },
+      ]);
+
+      await put('.codex/config.toml', 'model_catalog_json="~/win-catalog.json"');
+      const winForward = await readLocalProviderSource('codex', context);
+      expect(winForward.issue).toBeUndefined();
+      expect(winForward.entries[0].endpoints[0].models).toEqual([
+        { id: 'catalog/win-model', name: 'catalog/win-model', contextWindow: 12345 },
+      ]);
+
+      await put('.codex/config.toml', 'model_catalog_json="~other/catalog.json"');
+      const winNamed = await readLocalProviderSource('codex', context);
+      expect(winNamed.issue).toBeUndefined();
+      expect(winNamed.entries[0].endpoints[0].models).toEqual([
+        { id: 'catalog/named', name: 'catalog/named', contextWindow: 12345 },
+      ]);
+    } finally {
+      winSpy.mockRestore();
+    }
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      const posixSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      try {
+        await put('.codex/config.toml', 'model_catalog_json="~\\\\win-catalog.json"');
+        const posixBackslash = await readLocalProviderSource('codex', context);
+        expect(posixBackslash.issue).toBe('missing');
+
+        await put('.codex/config.toml', 'model_catalog_json="~/win-catalog.json"');
+        const posixForward = await readLocalProviderSource('codex', context);
+        expect(posixForward.issue).toBeUndefined();
+        expect(posixForward.entries[0].endpoints[0].models).toEqual([
+          { id: 'catalog/win-model', name: 'catalog/win-model', contextWindow: 12345 },
+        ]);
+      } finally {
+        posixSpy.mockRestore();
+      }
+    }
+  });
 });

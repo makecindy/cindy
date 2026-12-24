@@ -4935,8 +4935,7 @@ describe('mobile group threads', () => {
     expect(summary?.textContent).not.toContain('lastMinutes');
     expect(summary?.textContent).not.toContain('lastHours');
     expect(summary?.textContent).not.toContain('15:15');
-    if (unread) expect(byId(`botGroup.thread.${rootId}.unread`)).not.toBeNull();
-    else expect(byId(`botGroup.thread.${rootId}.unread`)).toBeNull();
+    expect(byId(`botGroup.thread.${rootId}.unread`)).toBeNull();
     await click(`botGroup.thread.${rootId}`); expect(h.push).toHaveBeenCalledOnce();
     await openTopicMenu(rootId);
     await click(`botGroup.thread.context.${rootId}.action.quote`);
@@ -8234,7 +8233,7 @@ it.each([false, true])('draws teammate task cards with their state and pull requ
   expect(h.linkingOpenURL).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/14252');
 });
 
-it('keeps default BotGroupQuote plain for companion DM while group timeline quotes use the accent card', async () => {
+it('keeps default BotGroupQuote plain for companion DM while group timeline quotes render as quiet compact hairlines above prose', async () => {
   await act(async () => root.render(el(testThemeContext.Provider, { value: 'light' },
     el(BotGroupQuote, {
       display: { state: 'live', authorName: 'Cindy', excerpt: '私聊引用原文', attachmentCount: 0, attachmentName: null },
@@ -8257,13 +8256,34 @@ it('keeps default BotGroupQuote plain for companion DM while group timeline quot
         content: '收到',
         quote: { messageId: 'm1', authorName: 'Cindy', authorKind: 'bot', excerpt: '群聊原文', attachmentCount: 0, attachmentName: null, sequence: 1 },
       }),
+      message('m3', 3, {
+        authorBotId: 'mimi',
+        authorName: '咪咪',
+        content: '我来跟进',
+        quote: { messageId: 'm2', authorName: '我', authorKind: 'user', excerpt: '收到', attachmentCount: 0, attachmentName: null, sequence: 2 },
+      }),
     ],
   }), 'ready', undefined, '');
-  const groupQuote = byId('botGroup.quote')!;
-  const groupStyle = JSON.parse(groupQuote.getAttribute('data-style') || '{}');
-  expect(groupStyle.backgroundColor).toBe(`${palettes.light.botUnread}0A`);
-  const groupAuthor = [...groupQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
-  expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
+  const quotes = [...node.querySelectorAll('[data-testid="botGroup.quote"]')];
+  expect(quotes).toHaveLength(2);
+  for (const groupQuote of quotes) {
+    const groupStyle = JSON.parse(groupQuote.getAttribute('data-style') || '{}');
+    expect(groupStyle.backgroundColor).toBeUndefined();
+    expect(groupStyle.flexDirection).toBe('row');
+    const slop = JSON.parse(groupQuote.getAttribute('data-hitslop') || '{}');
+    expect((groupStyle.minHeight ?? 0) + (slop.top ?? 0) + (slop.bottom ?? 0)).toBeGreaterThanOrEqual(44);
+  }
+  const [selfQuote, botQuote] = quotes;
+  const selfAuthor = [...selfQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
+  const selfExcerpt = [...selfQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === '群聊原文')!;
+  expect(JSON.parse(selfAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
+  expect(JSON.parse(selfExcerpt.getAttribute('data-style')!).color).toBe(palettes.light.textTertiary);
+
+  const selfBubble = byId('botGroup.message.userBubble')!;
+  expect(selfBubble.textContent!.indexOf('群聊原文')).toBeLessThan(selfBubble.textContent!.indexOf('收到'));
+  const botRow = byId('botGroup.row.m3')!;
+  expect(botRow.textContent!.indexOf('收到')).toBeLessThan(botRow.textContent!.indexOf('我来跟进'));
+  expect(botQuote.textContent).toContain('我');
 });
 
 it.each([
