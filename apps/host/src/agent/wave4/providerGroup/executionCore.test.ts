@@ -151,7 +151,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
     relocations: [] as string[], relocateFails: false, relocateFailures: 0, beforeRelocate: () => {}, afterRelocate: () => {}, queued: new Set<string>(),
     miniOnline: true, miniSeenAgo: 0, miniStale: false, desk: false, boundReserve: undefined as boolean | undefined, paused: false,
     afterBoundReserve: async () => {}, localReserve: undefined as boolean | undefined, localReads: [] as unknown[][],
-    relocateError: null as Error | null, source: 'user',
+    relocateError: null as Error | null, source: 'user', deviceRevoked: false, onLinkEpoch: () => {},
     recovery: { lease: {} as object, current: true, candidate: true, armed: [] as (number | null)[], cancelled: [] as number[], next: 100, afterRearm: () => {} },
     sleeps: [] as number[], onSleep: async (_ms: number, _signal: AbortSignal) => {},
     cooling: [] as Promise<void>[], opened: [] as ProviderGroupOwnerInputs[], warnings: [] as string[], commands: [] as HostProviderGroupCommandSources[],
@@ -199,7 +199,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
         lastSeenAt: new Date(Date.now() - seenAgo).toISOString(), online, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false });
       return { devices: [device('mini', state.miniOnline, state.miniSeenAgo), ...(state.desk ? [device('desk', true, 0)] : [])] };
     },
-    getRemoteLinkCloseEpoch: () => state.peerEpoch,
+    getRemoteLinkCloseEpoch: () => { state.onLinkEpoch(); return state.peerEpoch; },
     onRemoteLinkClosed: () => () => {}, onRemotePushChannel: () => () => {},
     getSelfDeviceId: () => 'fixture-device', remoteAgentTurnRunningProviders: () => [],
     invokeRemoteAgent: async () => assert.fail('unexpected remote agent call'),
@@ -239,7 +239,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
   const ports = {
     assertDeviceAuthorized(peer: string, command: string, sessionId: string, source?: unknown) {
       state.sources.push(source);
-      if (!state.authorized || peer !== 'controller' || command !== channel || sessionId !== id) throw new Error('device revoked');
+      if (!state.authorized || state.deviceRevoked || peer !== 'controller' || command !== channel || sessionId !== id) throw new Error('device revoked');
     },
     isMakerTurnRunning: (_sessionId: string) => false,
     async reserveTarget(...[turn, route, check]: Parameters<ProviderExecutionSources['reserveTarget']>) {
@@ -1629,4 +1629,68 @@ test('a continuation armed after the move is cancelled when the checks fail righ
   await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
   assert.deepEqual([run.calls, run.ends(), f.state.recovery.cancelled, f.state.recovery.armed.length], [['beforeFallback', 'fallback 102'], 1, [101], 2]);
   assert.equal(f.state.recovery.armed[1], null);
+});
+
+test('authority lost while the reserve is read refuses the turn before it spends the accepted rebalance', async t => {
+  const f = await rebalancing(t);
+  assert.equal(await f.decide('c1'), true);
+  const turn = await f.turnFor({ clientId: 'c1' });
+  let armed = true;
+  f.state.onLinkEpoch = () => {
+    if (!armed) return;
+    armed = false;
+    queueMicrotask(() => { f.state.authorized = false; });
+  };
+  let calls = 0;
+  await assert.rejects(f.core.execute(turn, async () => { calls++; return accepted('bad'); }), /caller revoked/);
+  assert.equal(armed, false);
+  assert.deepEqual([calls, f.state.relocations, f.binding()?.memberKey], [0, [], 'local']);
+  for (const key of ['local', MINI_KEY]) assert.equal(f.core.runtime.router.running('anthropic', key), 0);
+  f.state.authorized = true;
+  const sent: string[] = [];
+  assert.equal(await f.core.execute(await f.turnFor({ clientId: 'c1' }), f.send(sent, 'moved')), 'moved');
+  assert.deepEqual([sent, f.state.relocations.length, f.binding()?.memberKey], [[MINI_KEY], 1, MINI_KEY]);
+});
+
+test('a rebalance whose device loses access while history moves takes back its own binding write and sends nothing', async t => {
+  const f = await rebalancing(t);
+  assert.equal(await f.decide('c1'), true);
+  f.state.beforeRelocate = () => { f.state.deviceRevoked = true; };
+  const turn = await f.turnFor({ clientId: 'c1' });
+  let calls = 0;
+  await assert.rejects(runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel },
+    () => f.core.execute({ ...turn, source: getDeviceLinkInvokeContext() }, async () => { calls++; return accepted('bad'); })), /device revoked/);
+  const row = await f.row();
+  assert.deepEqual([calls, f.state.relocations, f.binding()?.memberKey, row.providerId, row.agentDeviceId], [0, [], 'local', 'anthropic', null]);
+  for (const key of ['local', MINI_KEY]) assert.equal(f.core.runtime.router.running('anthropic', key), 0);
+  f.state.deviceRevoked = false;
+  f.state.beforeRelocate = () => {};
+  const sent: string[] = [];
+  assert.equal(await f.core.execute(await f.turnFor(), f.send(sent, 'stayed')), 'stayed');
+  assert.deepEqual([sent, f.binding()?.memberKey], [['local'], 'local']);
+});
+
+for (const reason of ['paused', 'removed'] as const) {
+  test(`a continuation off a ${reason} computer whose device loses access while history moves takes back its own binding write and moves on the next authorized turn`, async t => {
+    const f = await continuing(t, { members: reason === 'paused' ? [LOCAL, { ...MINI, paused: true }] : [LOCAL] });
+    f.state.beforeRelocate = () => { f.state.deviceRevoked = true; };
+    const turn = await f.turnFor();
+    await assert.rejects(runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel },
+      () => f.core.execute({ ...turn, source: getDeviceLinkInvokeContext() }, f.send('bad'))), /device revoked/);
+    assert.deepEqual([f.sent, f.state.relocations, await f.where()], [[], [], ON_MINI]);
+    for (const key of ['local', MINI_KEY]) assert.equal(f.core.runtime.router.running('anthropic', key), 0);
+    f.state.deviceRevoked = false;
+    f.state.beforeRelocate = () => {};
+    assert.equal(await f.core.execute(await f.turnFor(), f.send('moved')), 'moved');
+    assert.deepEqual([f.sent, f.state.relocations, await f.where()], [['local'], moved(f.id), ON_LOCAL]);
+  });
+}
+
+test('a turn-failure move whose device loses access while history moves takes back its own binding write, arms nothing and ends once', async t => {
+  const f = await continuing(t);
+  f.state.beforeRelocate = () => { f.state.deviceRevoked = true; };
+  const run = hooked();
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel }, () => f.core.onTurnError(f.id, LIMIT, 7, run.hooks));
+  assert.deepEqual([run.calls, run.ends(), f.sent, f.state.relocations, continued(f.state.recovery.armed), await f.where()],
+    [['beforeFallback', 'fallback 7'], 1, [], [], 0, ON_MINI]);
 });

@@ -317,6 +317,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       const excluded = new Set<string>(), accounts = new Set<string>();
       let expected = original;
       const { stable, current } = grouped(write, id, providerId, config, () => isMixedOpenAiPoolRoute(id, providerId, nativeId), () => expected);
+      current();
       const { router } = scope;
       router.resetTurn(id);
       const relocate = ports.relocate;
