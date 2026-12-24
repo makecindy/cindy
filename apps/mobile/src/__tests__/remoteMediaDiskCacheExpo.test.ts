@@ -83,6 +83,8 @@ vi.mock('expo-file-system', () => ({
       io.copying.delete(target.uri);
       io.copied.add(target.uri);
       io.sizes.set(target.uri, this.size);
+      const contents = io.contents.get(this.uri);
+      if (contents) io.contents.set(target.uri, contents.slice());
     }
     get size() {
       if (io.copying.has(this.uri)) return 0;
