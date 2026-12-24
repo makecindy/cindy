@@ -180,6 +180,23 @@ describe('sidebar worktree grouping', () => {
     expect(entry.directSessions?.map((value) => value.id)).toEqual(['main-1', 'unknown-1']);
   });
 
+  it('groups a task without worktreePath from a worktree subdirectory into its worktree group', () => {
+    const sessions = fixtureSessions().map((value) =>
+      value.id === 'alpha-1'
+        ? { ...value, workingDir: `${ALPHA}/src`, worktreePath: null }
+        : value,
+    );
+    const entries = buildFixtureEntries('worktree', sessions);
+    const entry = projectEntry(entries);
+    expect(entry.worktreeGroups?.map((group) => group.name)).toEqual(['alpha', 'beta']);
+    expect(entry.worktreeGroups?.map((group) => group.path)).toEqual([ALPHA, BETA]);
+    expect(entry.worktreeGroups?.map((group) => group.sessions.map((value) => value.id))).toEqual([
+      ['alpha-2', 'alpha-1'],
+      ['beta-1'],
+    ]);
+    expect(entry.directSessions?.map((value) => value.id)).toEqual(['main-1', 'unknown-1']);
+  });
+
   it('orders groups and tasks with the existing sort modes', () => {
     const sessions = fixtureSessions().map((value) => {
       if (value.id === 'alpha-1') return { ...value, createdAt: '2026-12-24T04:30:00Z' };

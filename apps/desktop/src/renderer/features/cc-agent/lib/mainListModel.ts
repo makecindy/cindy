@@ -1,6 +1,6 @@
 import { projectKeyComparisonKey, type ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { normalizeWorkingDirForStorage, workingDirComparisonKey } from '../../../../shared/workingDir';
-import { groupingWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
+import { groupingWorktreeRoot } from '@cindy/maker-shared/worktree-paths';
 import type { Session } from '@/lib/ccAgent.types';
 import { withProjectSessions } from './projectGrouping';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
@@ -433,8 +433,7 @@ function sessionWorktreeGroupPath(session: Session): string | null {
   const explicit = session.worktreePath?.trim();
   if (explicit) return normalizeWorkingDirForStorage(explicit) ?? explicit;
   const workingDir = normalizeWorkingDirForStorage(session.workingDir);
-  if (workingDir && groupingWorktreeBaseRepo(workingDir)) return workingDir;
-  return null;
+  return workingDir ? groupingWorktreeRoot(workingDir) : null;
 }
 
 function worktreeGroupName(path: string): string {
