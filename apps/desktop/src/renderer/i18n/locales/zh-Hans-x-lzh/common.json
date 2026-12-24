@@ -18453,6 +18453,7 @@
       "taskInactive": "此差事今不能收讯。",
       "inputNotSupported": "此机尚不能向此差事传此类之讯。",
       "taskClearedBeforeSend": "差事已清或方清，讯犹存于此机。",
+      "pluginEngineLeadOnly": "彼机唯受 Lead 所在之机传于此法器引擎差事之讯。",
       "invalidInput": "此讯有误，此机未收。",
       "maintenanceRetry": "Cindy 后台服务将修，稿已留存，请稍后再试。",
       "profileInUseByDesktop": "此资料为独行之 Cindy 电脑端所用。先退其程，再传讯。",

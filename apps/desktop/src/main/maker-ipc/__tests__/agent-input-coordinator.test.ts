@@ -22,6 +22,7 @@ import type { ChatMessage } from '../../../renderer/lib/makerChatStore.js';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { createSharedTaskDelivery } from '../../mcp-integrations/sharedTaskDelivery.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
+import { toRemoteInputInvokeArgs } from '../../../shared/remoteInputWire.js';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { buildTaskDeepLink } from '../../../shared/deepLinkSchemes.js';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
@@ -1302,6 +1303,37 @@ describe('new images for a text-only local Codex task', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.coordinator.getProjection(sid)).toMatchObject({ pendingQueue: [], error: null, recovery: null });
+  });
+});
+
+describe('INPUT_ENQUEUE from another computer for an ordinary plugin engine task', () => {
+  const pluginTaskEnqueue = (h: ReturnType<typeof createHarness>) => createInputEnqueueHarness(h.coordinator, {
+    controllerDeviceId: 'other-computer',
+    getInputSessionRow: async () => ({ clearedAt: null, agentKind: 'acp' }),
+  }).enqueue;
+  const pluginItem = () => {
+    const item = makeItem('plugin-input', 'Keep going');
+    item.createOpts.agentKind = 'acp';
+    return item;
+  };
+
+  it('accepts and runs the input the sending computer puts on the wire', async () => {
+    const h = createHarness();
+    const enqueue = pluginTaskEnqueue(h);
+    const [sid, wireItem] = toRemoteInputInvokeArgs('maker:input:enqueue', ['plugin-task', pluginItem()] as const);
+    await enqueue({}, sid, wireItem);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it('still refuses a plugin engine value that bypasses the sending computer', async () => {
+    const h = createHarness();
+    const enqueue = pluginTaskEnqueue(h);
+    await expect(enqueue({}, 'plugin-task', pluginItem())).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+      message: expect.stringContaining('Plugin engine input requires the Worker Lead computer'),
+    });
+    expect(h.sendToAgent).not.toHaveBeenCalled();
   });
 });
 

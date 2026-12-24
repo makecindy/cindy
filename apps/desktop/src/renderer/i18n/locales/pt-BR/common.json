@@ -18712,6 +18712,7 @@
       "taskInactive": "Esta tarefa não pode receber mensagens no momento.",
       "inputNotSupported": "Este computador não oferece suporte ao envio deste tipo de mensagem para a tarefa.",
       "taskClearedBeforeSend": "A tarefa foi limpa ou está sendo limpa. A mensagem continua salva neste dispositivo.",
+      "pluginEngineLeadOnly": "O outro computador só aceita mensagens para esta tarefa com motor de plugin vindas do computador do Lead.",
       "invalidInput": "O computador recusou a mensagem porque o conteúdo é inválido.",
       "maintenanceRetry": "O host está se preparando para manutenção. Seu rascunho foi mantido. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
