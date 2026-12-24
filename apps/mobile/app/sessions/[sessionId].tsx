@@ -16634,7 +16634,8 @@ function SessionComposerInput({
     && !composerSendSlotIsStop
     && !composerShowSendButton
     && !voiceIsBusy
-    && !voiceStartPending;
+    && !voiceStartPending
+    && !voiceBubbleShown;
   const composerVoicePlacement = voiceUiAvailable
     ? resolveMobileComposerVoiceButtonPlacement({
       hasTrailingAction: composerSendSlotIsStop || composerShowSendButton || composerShowVoiceCallButton,
@@ -16656,7 +16657,7 @@ function SessionComposerInput({
       voiceStartPending,
       sending,
     }),
-    tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending,
+    tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending && !voiceBubbleShown,
     inputFocused: composerFocused,
     onHoldStart: () => {
       composerPillOpen.finishOpening();

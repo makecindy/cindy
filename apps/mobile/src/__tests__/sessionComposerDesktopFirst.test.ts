@@ -781,6 +781,8 @@ describe('mobile session composer desktop-first surface', () => {
     expect(composerInputSource).toContain('value={draft}');
     expect(composerInputSource).toContain('onChangeText={setComposerDraft}');
     expect(source).toContain('const draftMovedToBubble = voiceBubbleShown;');
+    expect(source).toContain('&& !sending && !voiceBubbleShown,');
+    expect(source).toMatch(/&& !voiceStartPending\s*&& !voiceBubbleShown;/);
     expect(source).toContain('editable={!composerLayout.input.disabled && !voiceBubbleShown}');
     expect(composerInputSource).toContain('collapsedOpensEditor={!voiceBubbleShown}');
     expect(composerInputSource).toContain('onCollapsedPress={voiceBubbleShown ? ignoreCollapsedPress');
