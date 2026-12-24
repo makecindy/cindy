@@ -370,7 +370,7 @@ html:lang(ko) {
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror :is(ul, ol) {
   margin: 0;
-  --composer-list-padding: 1.5em;
+  --composer-list-padding: max(1.5em, 3ch);
   --composer-list-marker-extra: 0em;
   padding-inline-start: 0;
 }
@@ -378,28 +378,28 @@ html:lang(ko) {
   --composer-list-marker-extra: 0.7em;
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='2'] {
-  --composer-list-padding: 2.2em;
+  --composer-list-padding: max(2.2em, 4ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='3'] {
-  --composer-list-padding: 2.8em;
+  --composer-list-padding: max(2.8em, 5ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='4'] {
-  --composer-list-padding: 3.4em;
+  --composer-list-padding: max(3.4em, 6ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='5'] {
-  --composer-list-padding: 4em;
+  --composer-list-padding: max(4em, 7ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='6'] {
-  --composer-list-padding: 4.6em;
+  --composer-list-padding: max(4.6em, 8ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='7'] {
-  --composer-list-padding: 5.2em;
+  --composer-list-padding: max(5.2em, 9ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='8'] {
-  --composer-list-padding: 5.8em;
+  --composer-list-padding: max(5.8em, 10ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ol[data-marker-digits='9'] {
-  --composer-list-padding: 6.4em;
+  --composer-list-padding: max(6.4em, 11ch);
 }
 :is([data-chat-input-root], [data-bot-group-composer]) .ProseMirror ul {
   list-style-type: disc;
@@ -460,7 +460,7 @@ html:lang(ko) {
   vertical-align: top;
 }
 .ProseMirror .composer-list-prefix-indent {
-  padding-left: 1em;
+  padding-inline-start: 1em;
 }
 .ProseMirror .composer-list-fallback-container {
   --composer-list-fallback-offset: calc(

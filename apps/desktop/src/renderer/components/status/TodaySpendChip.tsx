@@ -1305,7 +1305,7 @@ export function TodaySpendChip({
   );
 
   const sessionEstimateLabel = quotaCardSessionUsage?.costIsSubscriptionValue
-    ? 'todaySpend.codex.sessionValueLabel'
+    ? 'todaySpend.sessionValueEstimateLabel'
     : 'todaySpend.sessionEstimateLabel';
   const sessionSegment = sessionUsage.totalMoney?.amount
     ? t(
