@@ -6,6 +6,7 @@ import type { ProviderGroupConfig, ProviderGroupMember } from '../../../../../de
 import { LOCAL, MINI, claude, providerGroupFixture } from '../../../test-support/provider-group-fixture.js';
 import {
   createProviderGroupShareHandoff, type ProviderGroupShareAdmission, type ProviderGroupShareAdmitContext, type ProviderGroupShareExecutor,
+  type ProviderGroupShareTask, type ProviderGroupShareTaskRead,
 } from './shareHandoffCore.js';
 
 const NOTES = {
@@ -17,6 +18,7 @@ const NOTES = {
 
 const MODEL = 'claude-fable-5-2';
 const SESSION = 's-local';
+const TASK = Object.freeze({ agentKind: 'claude-code', model: MODEL });
 const shareMember = (shareId: string) => ({ ...LOCAL, key: `share:${shareId}:anthropic`, kind: 'share', agentDeviceId: `share:${shareId}`, providerId: 'anthropic' });
 const SHARE = shareMember('a');
 const CROSS = shareMember('b');
@@ -31,6 +33,7 @@ async function sharedFixture(t: TestContext, members: readonly object[]) {
   const state = {
     rows: [received('a'), received('b')], epoch: 1, revoked: new Set<string>(), captures: 0, crossUp: false, owner: 'owner-a',
     calls: [] as string[], written: [] as string[], released: [] as string[], fail: false, beforeWrite: async () => {}, afterWrite: async () => {}, beforeRelease: async () => {},
+    task: TASK as ProviderGroupShareTaskRead | null, tasks: [] as ProviderGroupShareTask[],
   };
   const f = await providerGroupFixture(t, {
     receivedShares: { list: () => state.rows, accessEpoch: () => state.epoch, state: () => 'confirmed' },
@@ -47,8 +50,9 @@ async function sharedFixture(t: TestContext, members: readonly object[]) {
   f.desktopReplace(f.files.groups, { groups: { anthropic: config } });
   const executor: ProviderGroupShareExecutor = {
     reachable: target => target.shareId === 'a' || state.crossUp,
-    async handoff(sessionId, target, check) {
+    async handoff(sessionId, target, check, _signal, task) {
       state.calls.push(`${sessionId} ${target.agentDeviceId}`);
+      state.tasks.push(task);
       await state.beforeWrite();
       check();
       state.written.push(`${sessionId} ${target.agentDeviceId}`);
@@ -71,6 +75,7 @@ async function sharedFixture(t: TestContext, members: readonly object[]) {
       return { assertCurrent() { if (state.epoch !== epoch || state.revoked.has(shareId)) throw new Error('[ACCESS_REVOKED] shared computer changed'); } };
     },
     executor: () => port,
+    readTask: () => state.task,
   });
   const owner = state.owner;
   const check = () => { if (state.owner !== owner) throw new Error('[PRECONDITION_FAILED] owner changed'); };
@@ -83,7 +88,7 @@ async function sharedFixture(t: TestContext, members: readonly object[]) {
 }
 
 const ctx = (exclude: ReadonlySet<string>, extra: Partial<ProviderGroupShareAdmitContext> = {}): ProviderGroupShareAdmitContext =>
-  ({ sessionId: SESSION, controller: null, exclude, ...extra });
+  ({ sessionId: SESSION, controller: null, exclude, ...TASK, ...extra });
 const keyOf = (pick: ProviderGroupPickResult) => pick.kind === 'member' ? pick.member.key : pick.kind;
 const member = (pick: ProviderGroupPickResult) => {
   assert.equal(pick.kind, 'member');
@@ -113,7 +118,7 @@ test('desktop and Host routers pick the same shared member for own and remote-co
 test('without a share executor the Host leaves shared members out up front: a mixed group runs here, a share-only group is unavailable, and a picked share is refused unread', async t => {
   const mixed = await sharedFixture(t, [SHARE, LOCAL]);
   mixed.setPort(null);
-  const left = mixed.core.unreachable(mixed.config);
+  const left = mixed.core.unreachable(mixed.config, TASK);
   assert.deepEqual([...left], [SHARE.key]);
   assert.equal(keyOf(await mixed.pick({ exclude: left })), 'local');
   const raw = member(await mixed.pick());
@@ -122,20 +127,20 @@ test('without a share executor the Host leaves shared members out up front: a mi
   assert.equal(mixed.state.captures, 0);
   const lone = await sharedFixture(t, [SHARE]);
   lone.setPort(null);
-  assert.equal(keyOf(await lone.pick({ exclude: lone.core.unreachable(lone.config) })), 'unavailable');
+  assert.equal(keyOf(await lone.pick({ exclude: lone.core.unreachable(lone.config, TASK) })), 'unavailable');
   assert.deepEqual([lone.state.calls, lone.state.written], [[], []]);
 });
 
 test('with same-region and cross-region executors a picked share becomes one fenced handoff that keeps its share identity', async t => {
   const { core, config, state, pick, check } = await sharedFixture(t, [CROSS, SHARE, LOCAL]);
   const signal = new AbortController().signal;
-  const down = core.unreachable(config);
+  const down = core.unreachable(config, TASK);
   assert.deepEqual([...down], [CROSS.key]);
   const first = shared(core.admit(member(await pick({ exclude: down })), ctx(down)));
   assert.deepEqual(first.target, { memberKey: SHARE.key, providerId: 'anthropic', agentDeviceId: 'share:a', shareId: 'a' });
   await core.handoff(SESSION, first, check, signal);
   state.crossUp = true;
-  const up = core.unreachable(config);
+  const up = core.unreachable(config, TASK);
   assert.equal(up.size, 0);
   const cross = shared(core.admit(member(await pick({ exclude: up })), ctx(up, { sessionId: 's-moved' })));
   assert.equal(cross.target.agentDeviceId, 'share:b');
@@ -148,7 +153,7 @@ test('failover moves from this computer to a shared one and back, each once, and
   const { core, config, state, pick, check } = await sharedFixture(t, [LOCAL, SHARE]);
   const signal = new AbortController().signal;
   assert.equal(keyOf(await pick()), 'local');
-  const away = new Set(['local', ...core.unreachable(config)]);
+  const away = new Set(['local', ...core.unreachable(config, TASK)]);
   const target = shared(core.admit(member(await pick({ exclude: away })), ctx(new Set(['local']))));
   state.fail = true;
   await assert.rejects(core.handoff(SESSION, target, check, signal), /REMOTE_AGENT_UNAVAILABLE/);
@@ -167,7 +172,7 @@ test('a task pinned to a shared computer continues there only while the share ca
   const kept = shared(core.admit(member(await pick({ exclude: pinned })), ctx(pinned)));
   await core.handoff(SESSION, kept, check, new AbortController().signal);
   setPort(null);
-  const blocked = new Set([...pinned, ...core.unreachable(config)]);
+  const blocked = new Set([...pinned, ...core.unreachable(config, TASK)]);
   assert.equal(keyOf(await pick({ exclude: blocked })), 'unavailable');
   assert.deepEqual(state.calls, [`${SESSION} share:a`]);
 });
@@ -175,7 +180,7 @@ test('a task pinned to a shared computer continues there only while the share ca
 test('access, owner, connection or abort changes stop the executor before it writes, a change after the write releases it, and admissions are single-use, per task and never forged', async t => {
   const { core, config, state, pick, check, setPort, executor } = await sharedFixture(t, [SHARE, LOCAL]);
   state.revoked.add('a');
-  assert.deepEqual([...core.unreachable(config)], [SHARE.key]);
+  assert.deepEqual([...core.unreachable(config, TASK)], [SHARE.key]);
   assert.deepEqual(core.admit(member(await pick()), ctx(new Set())), { kind: 'refused', reason: 'access' });
   state.revoked.clear();
   const admitted = async (sessionId = SESSION) => shared(core.admit(member(await pick()), ctx(new Set(), { sessionId })));
@@ -201,7 +206,7 @@ test('access, owner, connection or abort changes stop the executor before it wri
   state.beforeWrite = async () => {};
   assert.deepEqual(state.written, []);
   const elsewhere = await admitted('s-other');
-  const forged = { kind: 'share' as const, target: { ...elsewhere.target, shareId: 'zzz', agentDeviceId: 'share:zzz' }, access: { assertCurrent() {} }, executor };
+  const forged = { kind: 'share' as const, target: { ...elsewhere.target, shareId: 'zzz', agentDeviceId: 'share:zzz' }, access: { assertCurrent() {} }, executor, task: elsewhere.task };
   for (const attempt of [() => core.handoff(SESSION, elsewhere, check, signal), () => core.handoff('s-other', { ...elsewhere }, check, signal),
     () => core.handoff('s-9', forged, check, signal)]) await assert.rejects(attempt, /not admitted/);
   const late = await admitted();
@@ -256,4 +261,41 @@ test('one session hands off to a shared computer once at a time, including while
   released.resolve();
   assert.match(await failing, /REMOTE_AGENT_UNAVAILABLE/);
   assert.deepEqual([state.calls.length, state.released], [3, [`${SESSION} share:a`]]);
+});
+
+test('the handoff carries the engine and model frozen at admission with the stored cc read as claude-code, a change of either afterwards voids it, and a non-remote engine or a blank model is refused as invalid and left out before picking', async t => {
+  const { core, config, state, pick, check } = await sharedFixture(t, [SHARE, LOCAL]);
+  const signal = new AbortController().signal;
+  const context = ctx(new Set());
+  const admitted = shared(core.admit(member(await pick()), context));
+  assert.deepEqual(admitted.task, TASK);
+  assert.ok(Object.isFrozen(admitted.task));
+  (context as { model: string }).model = 'claude-opus-5-6';
+  await core.handoff(SESSION, admitted, check, signal);
+  for (const changed of [{ ...TASK, model: 'claude-opus-5-6' }, { ...TASK, agentKind: 'codex' }, null]) {
+    const before = shared(core.admit(member(await pick()), ctx(new Set())));
+    state.task = changed;
+    await assert.rejects(core.handoff(SESSION, before, check, signal), /another engine or model/);
+    state.task = TASK;
+    const during = shared(core.admit(member(await pick()), ctx(new Set())));
+    state.beforeWrite = async () => { state.task = changed; };
+    await assert.rejects(core.handoff(SESSION, during, check, signal), /another engine or model/);
+    state.beforeWrite = async () => {};
+    state.task = TASK;
+  }
+  assert.deepEqual([state.tasks, state.written.length, state.released.length], [[TASK, TASK, TASK, TASK], 1, 3]);
+  state.task = { ...TASK, agentKind: 'cc' };
+  const stored = shared(core.admit(member(await pick()), ctx(new Set(), { agentKind: 'cc' })));
+  assert.deepEqual([stored.task, [...core.unreachable(config, { agentKind: 'cc', model: MODEL })]], [TASK, []]);
+  await core.handoff(SESSION, stored, check, signal);
+  state.task = TASK;
+  assert.deepEqual([state.tasks.at(-1), state.written.length], [TASK, 2]);
+  const captures = state.captures;
+  for (const read of [{ agentKind: 'acp', model: MODEL }, { ...TASK, model: '' }, { ...TASK, model: '  ' }, { ...TASK, model: null }]) {
+    assert.deepEqual(core.admit(member(await pick()), ctx(new Set(), read)), { kind: 'refused', reason: 'invalid' });
+    const left = core.unreachable(config, read);
+    assert.deepEqual([...left], [SHARE.key]);
+    assert.equal(keyOf(await pick({ exclude: left })), 'local');
+  }
+  assert.deepEqual([state.captures, state.calls.length], [captures, 5]);
 });

@@ -42,6 +42,7 @@ import {
   createProviderExecutionCore, type ExecutionTurn, type ProviderExecutionPorts, type ProviderExecutionSources,
 } from './executionCore.js';
 import { createProviderGroupHostInputs, type ProviderGroupOwnerInputs, type ProviderGroupOwnerServices } from './hostInputsCore.js';
+import { createProviderGroupShareHandoff } from './shareHandoffCore.js';
 import { createProviderGroupRebalanceEligibility, type ProviderGroupEligibilitySources } from './ownerLoadCore.js';
 import { createProviderGroupHostRuntime, createProviderGroupWriterSlot } from './hostRuntimeCore.js';
 
@@ -139,7 +140,10 @@ const DAY = 24 * 60 * 60_000;
 const week = (used: number) => ({ updatedAt: Date.now(), fiveHour: null, sevenDay: { utilization: used, resetsAt: (Date.now() + DAY) / 1000 },
   scoped: [], rateLimitStatus: 'allowed', representativeClaim: null });
 
-interface Sources { execution?: boolean; relocate?: boolean; unusable?: boolean; localReserve?: boolean; lease?: boolean; shares?: boolean }
+interface Sources {
+  execution?: boolean; relocate?: boolean; unusable?: boolean; localReserve?: boolean; lease?: boolean; shares?: boolean;
+  shareExecutor?: 'none' | 'reachable';
+}
 
 async function fixture(t: TestContext, mixed = false, withGuest = false, sources: Sources = {}) {
   const id = 'turn-' + crypto.randomUUID(), ownerId = 'owner-' + id;
@@ -298,6 +302,13 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
         return state.localReserve;
       },
     }),
+    ...(sources.shareExecutor ? {
+      shareHandoff: createProviderGroupShareHandoff({
+        captureAccess: () => ({ assertCurrent() {} }),
+        readTask: () => ({ agentKind: 'cc', model: 'claude-fable-5-2' }),
+        executor: () => sources.shareExecutor === 'reachable' ? { reachable: () => true, handoff: async () => {}, release: async () => {} } : null,
+      }),
+    } : {}),
     ...(sources.lease === false ? {} : {
       recoveryLease: {
         leaseRecovery: (sessionId, token) => sessionId === id && token === 7 && state.recovery.current && state.recovery.candidate ? state.recovery.lease : null,
@@ -1112,7 +1123,7 @@ test('a turn already handed to the send path does not hold up the owner change, 
   assert.deepEqual([f.state.releases, f.core.isRunning(f.id)], [1, false]);
 });
 
-async function continuing(t: TestContext, group: { members?: (typeof LOCAL | typeof MINI)[]; autoSwitch?: boolean } = {}, sources: Sources = {}, on = MINI_KEY) {
+async function continuing(t: TestContext, group: { members?: readonly object[]; autoSwitch?: boolean; strategy?: string } = {}, sources: Sources = {}, on = MINI_KEY) {
   const f = await fixture(t, false, false, sources);
   await f.storage.groups.writeProviderGroup('anthropic', { members: [LOCAL, MINI], autoSwitch: true, ...group });
   await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: on }, Date.now(), host.lease.assertCurrent);
@@ -1752,8 +1763,8 @@ test('a continuation off a removed computer whose move loses the race to another
   assert.deepEqual([f.sent, f.state.relocations, seen.theirs?.at, f.binding(), row.agentDeviceId], [[], [], 1, seen.theirs, 'mini']);
 });
 
-async function sharedGroup(t: TestContext, members: readonly object[], bind?: string) {
-  const f = await fixture(t, false, false, { shares: true });
+async function sharedGroup(t: TestContext, members: readonly object[], bind?: string, sources: Sources = {}) {
+  const f = await fixture(t, false, false, { ...sources, shares: true });
   await f.storage.groups.writeProviderGroup('anthropic', { strategy: 'order', members, autoSwitch: true });
   if (bind) {
     await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: bind }, Date.now(), host.lease.assertCurrent);
@@ -1772,36 +1783,78 @@ async function sharedGroup(t: TestContext, members: readonly object[], bind?: st
   return { ...f, run };
 }
 
-test('Host execution keeps refusing a shared member the router picks: first, mixed, failover, pinned and before-send moves never dispatch, relocate or rebind to it', async t => {
-  const refusal = /UNSUPPORTED_CAPABILITY.*Provider execution authority unavailable/;
-  const lone = await sharedGroup(t, [SHARE]);
-  const pick = await lone.core.runtime.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: 'claude-fable-5-2', localTask: true, fresh: true });
-  assert.equal(pick.kind === 'member' && pick.member.key, SHARE.key);
-  const first = await lone.run(lone.turn);
-  assert.match(first.error!, refusal);
-  assert.deepEqual([first.routes, first.binding, first.device, first.moves], [[], null, null, 0]);
+for (const port of ['no share handoff port', 'a share handoff without an executor'] as const) {
+  test(`with ${port} a shared member is left out before picking: a mixed group runs here, and a lone share, a failover to it and a continuation pinned to it end unavailable without rebinding to it`, async t => {
+    const sources = port === 'no share handoff port' ? {} : { shareExecutor: 'none' as const };
+    const unavailable = /REMOTE_AGENT_GROUP_UNAVAILABLE/;
+    const lone = await sharedGroup(t, [SHARE], undefined, sources);
+    const pick = await lone.core.runtime.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: 'claude-fable-5-2', localTask: true, fresh: true });
+    assert.equal(pick.kind === 'member' && pick.member.key, SHARE.key);
+    const first = await lone.run(lone.turn);
+    assert.match(first.error!, unavailable);
+    assert.deepEqual([first.routes, first.binding, first.device, first.moves], [[], null, null, 0]);
 
-  const mixed = await sharedGroup(t, [SHARE, LOCAL]);
-  const local = await mixed.core.runtime.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: 'claude-fable-5-2', localTask: true,
-    fresh: true, exclude: new Set([SHARE.key]) });
-  assert.equal(local.kind === 'member' && local.member.key, 'local');
+    const mixed = await sharedGroup(t, [SHARE, LOCAL], undefined, sources);
+    const ran = await mixed.run(mixed.turn);
+    assert.deepEqual([ran.error, ran.routes, ran.binding, ran.device, ran.moves], [null, ['local@here'], 'local', null, 0]);
+
+    const failover = await sharedGroup(t, [LOCAL, SHARE], undefined, sources);
+    const retried = await failover.run({ ...failover.turn, phase: 'retry' }, () => limited);
+    assert.match(retried.error!, unavailable);
+    assert.deepEqual([retried.routes, retried.binding, retried.device, retried.moves], [['local@here'], 'local', null, 0]);
+
+    const pinned = await sharedGroup(t, [LOCAL, SHARE], SHARE.key, sources);
+    const continued = await pinned.run({ ...pinned.turn, row: await pinned.row(), phase: 'continue' });
+    assert.match(continued.error!, unavailable);
+    assert.deepEqual([continued.routes, continued.binding, continued.device, continued.moves], [[], SHARE.key, 'share:a', 0]);
+
+    const cooling = await sharedGroup(t, [LOCAL, SHARE], 'local', sources);
+    cooling.core.runtime.router.markCooling('anthropic', 'local', Date.now() + 60 * 60_000, 'claude-fable-5-2');
+    const moved = await cooling.run({ ...cooling.turn, row: await cooling.row(), phase: 'continue' });
+    assert.match(moved.error!, /REMOTE_AGENT_GROUP_COOLING/);
+    assert.deepEqual([moved.routes, moved.binding, moved.device, moved.moves], [[], 'local', null, 0]);
+  });
+}
+
+test('a share the injected executor can reach is still refused after the pick until the handoff is wired in, and nothing dispatches, moves or rebinds to it', async t => {
+  const refusal = /UNSUPPORTED_CAPABILITY.*Provider execution authority unavailable/;
+  const mixed = await sharedGroup(t, [SHARE, LOCAL], undefined, { shareExecutor: 'reachable' });
   const swallowed = await mixed.run(mixed.turn);
   assert.match(swallowed.error!, refusal);
-  assert.deepEqual([swallowed.routes, swallowed.binding, swallowed.device], [[], null, null]);
-
-  const failover = await sharedGroup(t, [LOCAL, SHARE]);
-  const retried = await failover.run({ ...failover.turn, phase: 'retry' }, () => limited);
-  assert.match(retried.error!, refusal);
-  assert.deepEqual([retried.routes, retried.binding, retried.device, retried.moves], [['local@here'], 'local', null, 0]);
-
-  const pinned = await sharedGroup(t, [LOCAL, SHARE], SHARE.key);
+  assert.deepEqual([swallowed.routes, swallowed.binding, swallowed.device, swallowed.moves], [[], null, null, 0]);
+  const pinned = await sharedGroup(t, [LOCAL, SHARE], SHARE.key, { shareExecutor: 'reachable' });
   const continued = await pinned.run({ ...pinned.turn, row: await pinned.row(), phase: 'continue' });
   assert.match(continued.error!, refusal);
   assert.deepEqual([continued.routes, continued.binding, continued.device, continued.moves], [[], SHARE.key, 'share:a', 0]);
+});
 
-  const cooling = await sharedGroup(t, [LOCAL, SHARE], 'local');
-  cooling.core.runtime.router.markCooling('anthropic', 'local', Date.now() + 60 * 60_000, 'claude-fable-5-2');
-  const moved = await cooling.run({ ...cooling.turn, row: await cooling.row(), phase: 'continue' });
-  assert.match(moved.error!, /REMOTE_AGENT_GROUP_COOLING/);
-  assert.deepEqual([moved.routes, moved.binding, moved.device, moved.moves], [[], 'local', null, 0]);
+const SHARED_FIRST = { members: [SHARE, LOCAL, MINI], strategy: 'order' };
+
+for (const reason of ['is out of quota', 'was paused', 'was removed', 'refused the turn before sending'] as const) {
+  test(`a continuation whose computer ${reason} skips a shared member it cannot hand off and moves to a member that can run it`, async t => {
+    const members = reason === 'was paused' ? [SHARE, LOCAL, { ...MINI, paused: true }] : reason === 'was removed' ? [SHARE, LOCAL] : SHARED_FIRST.members;
+    const f = await continuing(t, { ...SHARED_FIRST, members }, { shares: true });
+    if (reason === 'is out of quota') f.state.miniWeek = 100;
+    const attempts: string[] = [];
+    assert.equal(await f.core.execute(await f.turnFor(), async (route, send) => {
+      attempts.push(route.memberKey!);
+      if (route.agentDeviceId) return limited;
+      send();
+      return accepted('moved');
+    }), 'moved');
+    assert.deepEqual([attempts, f.state.relocations, await f.where()],
+      [reason === 'refused the turn before sending' ? [MINI_KEY, 'local'] : ['local'], moved(f.id), ON_LOCAL]);
+  });
+}
+
+test('a failed turn skips a shared member it cannot hand off and moves to a member that can run it, and with only that share left it is handed back unmoved', async t => {
+  const f = await continuing(t, SHARED_FIRST, { shares: true });
+  const run = hooked();
+  await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
+  assert.deepEqual([run.calls, f.sent, f.state.relocations, await f.where(), continued(f.state.recovery.armed)], [['continuing'], [], moved(f.id), ON_LOCAL, 1]);
+  const g = await continuing(t, { members: [SHARE, MINI], strategy: 'order' }, { shares: true });
+  const lone = hooked();
+  await g.core.onTurnError(g.id, LIMIT, 7, lone.hooks);
+  assert.deepEqual([lone.calls, g.state.relocations, g.state.recovery.armed, await g.where()],
+    [['accountsExhausted 7', 'beforeFallback', 'fallback 7'], [], [], ON_MINI]);
 });

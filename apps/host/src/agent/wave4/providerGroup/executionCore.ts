@@ -32,6 +32,7 @@ import { captureDomainAdmission, type DomainAdmissionLease } from '../../../asse
 import { isMixedOpenAiPoolRoute } from '../../send-preflight.js';
 import { reserveMixedAccount, type AcquireMixedAccount } from './mixedPoolCore.js';
 import { createProviderGroupContinuity, type ProviderGroupSleep } from './continuityCore.js';
+import type { ProviderGroupShareHandoff } from './shareHandoffCore.js';
 import type { ProviderGroupHostEligibilityContext } from './ownerLoadCore.js';
 import type { ProviderGroupHostRebalance } from './rebalanceCore.js';
 import { moveForRebalance, moveToMember, type ProviderGroupMemberMove, type ProviderGroupRebalanceMove, type ProviderGroupRelocation } from './rebalanceMoveCore.js';
@@ -106,6 +107,7 @@ export interface ProviderExecutionSources {
   readBoundSubscriptionBelowReserve?(providerId: string, sessionId: string, model: string, reservePercent: number,
     nativeSessionId?: string | null): Promise<boolean | undefined>;
   recoveryLease?: ProviderGroupRecoveryLease;
+  shareHandoff?: Pick<ProviderGroupShareHandoff, 'unreachable'>;
 }
 
 export interface ProviderExecutionPorts extends ProviderExecutionSources {
@@ -166,6 +168,9 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
   const beforeSend = new Set<Promise<void>>();
   const stopping = new AbortController();
   const continuity = createProviderGroupContinuity(ports.sleep);
+  const unreachable = (config: ProviderGroupConfig, agentKind: string, model: string): ReadonlySet<string> =>
+    ports.shareHandoff?.unreachable(config, { agentKind, model })
+    ?? new Set(config.members.flatMap(member => member.kind === 'share' ? [member.key] : []));
   let closed = false;
   function track() {
     let settle!: () => void;
@@ -344,6 +349,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         sessionId: id, providerId, config, agentKind, model, pick: { reservePercent, ...scoped },
         router, directory: runtime.directory, signal: AbortSignal.any([signal, stopping.signal]), check: current, cool,
         returned: device => connections.set(device, runtime.captureRemoteAccess(device)),
+        unreachable: () => unreachable(config, agentKind, model),
       }) : null;
       const member = (key: string) => config?.members.some(entry => entry.key === key) === true;
       const moveTo = mover(id, providerId, { agentKind, model }, stable, (...args) => relocate!(...args), binding => { expected = binding; });
@@ -442,6 +448,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         const route: ExecutionRoute = { providerId, agentDeviceId: null };
         if (config) {
           const exclude = new Set(excluded);
+          for (const key of unreachable(config, agentKind, model)) exclude.add(key);
           if (accounts.size && !excluded.has('local') && !config.autoSwitch) {
             for (const member of config.members) if (member.kind !== 'local') exclude.add(member.key);
           }
@@ -650,6 +657,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       const turn = continuity.open({
         sessionId: id, providerId, config, agentKind, model, pick: peer ? { ownComputer: true } : { localTask: true },
         router, directory: runtime.directory, signal: stopping.signal, check: current, cool, returned() {},
+        unreachable: () => unreachable(config, agentKind, model),
       });
       if (decision.connection) {
         let waited = false;
