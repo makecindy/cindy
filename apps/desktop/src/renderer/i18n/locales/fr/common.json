@@ -18943,7 +18943,20 @@
       "approve": "Approuver le plan et commencer à coder",
       "feedbackPlaceholder": "Dites à l'Agent quoi faire à la place",
       "cancel": "Ignorer ce plan",
-      "submitFeedbackAria": "Envoyer le retour"
+      "submitFeedbackAria": "Envoyer le retour",
+      "selectionCommentRegion": "Commenter le texte sélectionné",
+      "addComment": "Ajouter un commentaire",
+      "dismissSelection": "Ignorer la sélection",
+      "commentPlaceholder": "Écrivez un commentaire sur le texte sélectionné",
+      "commentInputAria": "Commenter le texte sélectionné",
+      "saveComment": "Enregistrer le commentaire",
+      "cancelComment": "Annuler",
+      "commentsLabel": "Commentaires sur le texte sélectionné",
+      "editComment": "Modifier le commentaire",
+      "deleteComment": "Supprimer le commentaire",
+      "editCommentPlaceholder": "Modifier le commentaire",
+      "feedbackQuoteLabel": "Texte cité",
+      "feedbackCommentLabel": "Commentaire"
     },
     "pastedText": {
       "pluginContextLabel": "Contexte joint",

@@ -233,8 +233,7 @@ import { toAskQuestionContextMessages } from '@/components/chat/AskUserQuestionB
 import { findAskQuestionContextTarget } from '@cindy/maker-shared/interaction';
 import type { VoiceQuestionTarget } from '@/components/new-chat/voiceQuestionSelection';
 import { PluginSetupPrompt } from '@/components/new-chat/PluginSetupPrompt';
-import { PlanViewerCard } from '@/components/new-chat/PlanViewerCard';
-import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
+import { PlanReviewCards } from '@/components/new-chat/PlanReviewCards';
 import { InteractionPromptHost } from '@/components/interaction-portal';
 import { BrandLoadingMark } from '@/components/branding/BrandLoadingMark';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
@@ -7737,23 +7736,17 @@ function CCAgentSessionContent({
                     <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-13">{JSON.stringify(pendingPluginSetup ?? pendingIssueConfirm ?? pendingRenameSessionsConfirm ?? pendingGhostGrantConfirm ?? pendingRemoteDesktopConfirmation, null, 2)}</pre>
                   </div>
                 ) : pendingPlanReview ? (
-                  <>
-                    <PlanViewerCard
-                      pending={pendingPlanReview}
-                      viewerState={planViewerState}
-                      workingDir={session?.workingDir ?? ''}
-                      lastExpandedState={lastExpandedPlanViewerState}
-                      onStateChange={setPlanViewerState}
-                      onPlanContentChange={updatePlanContent}
-                      onCancel={() => cancelPlanReview(pendingPlanReview.requestId)}
-                    />
-                    <PlanActionCard
-                      keyboardShortcutsEnabled={ownsHardwareTaskActions}
-                      requestId={pendingPlanReview.requestId}
-                      onRespond={respondToPlanReview}
-                      onCancel={cancelPlanReview}
-                    />
-                  </>
+                  <PlanReviewCards
+                    pending={pendingPlanReview}
+                    viewerState={planViewerState}
+                    workingDir={session?.workingDir ?? ''}
+                    lastExpandedState={lastExpandedPlanViewerState}
+                    onStateChange={setPlanViewerState}
+                    onPlanContentChange={updatePlanContent}
+                    onCancel={cancelPlanReview}
+                    onRespond={respondToPlanReview}
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
+                  />
                 ) : pendingPermission ? (
                   <PermissionPrompt
                     permission={pendingPermission}

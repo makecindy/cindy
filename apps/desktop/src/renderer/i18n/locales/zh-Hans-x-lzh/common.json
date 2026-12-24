@@ -18683,7 +18683,20 @@
       "approve": "准此谋而始编码",
       "feedbackPlaceholder": "告 Agent 当如何为之",
       "cancel": "罢此谋",
-      "submitFeedbackAria": "遣回馈"
+      "submitFeedbackAria": "遣回馈",
+      "selectionCommentRegion": "为选文加评",
+      "addComment": "加评",
+      "dismissSelection": "罢选",
+      "commentPlaceholder": "就选文作评",
+      "commentInputAria": "评选文",
+      "saveComment": "存评",
+      "cancelComment": "罢",
+      "commentsLabel": "选文之评",
+      "editComment": "修评",
+      "deleteComment": "删评",
+      "editCommentPlaceholder": "修评",
+      "feedbackQuoteLabel": "所引原文",
+      "feedbackCommentLabel": "己见"
     },
     "pastedText": {
       "pluginContextLabel": "所附资料",
