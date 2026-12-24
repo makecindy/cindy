@@ -25541,6 +25541,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "El modelo repitió la misma llamada a una herramienta {{count}} veces. Cindy detuvo este turno para evitar un bucle infinito. Envía un mensaje nuevo para continuar.",
       "toolUseLoopDetectedPingPongWithCount": "El modelo alternaba repetidamente entre llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno. Envía un mensaje nuevo para continuar.",
       "toolUseLoopDetectedRotationWithCount": "El modelo recorría repetidamente las mismas llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno para evitar que fuera infinito. Envía un mensaje nuevo para continuar.",
+      "toolUseLoopDetectedDetailTool": "Herramienta con error: {{tool}}",
+      "toolUseLoopDetectedDetailCode": "Código de error: {{code}}",
+      "toolUseLoopDetectedDetailMissing": "Parámetros faltantes: {{keys}}",
       "credentialSaveFailed": "No se pudieron guardar las credenciales del bot. Vuelve a intentarlo."
     },
     "validation": {

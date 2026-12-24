@@ -85,7 +85,13 @@ vi.mock('@/lib/makerChatStore', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { seconds?: number }) => options?.seconds === undefined ? key : key + ' ' + options.seconds,
+    t: (key: string, options?: { seconds?: number; tool?: string; code?: string; keys?: string }) => {
+      if (options?.seconds !== undefined) return key + ' ' + options.seconds;
+      if (key.startsWith('logic.errors.toolUseLoopDetectedDetail') && options) {
+        return key + ' ' + (options.tool ?? options.code ?? options.keys ?? '');
+      }
+      return key;
+    },
     i18n: { language: 'en', exists: (key: string) => [
       'chat.remoteError.REMOTE_AGENT_GROUP_USAGE_LIMIT',
       'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE',
@@ -1572,6 +1578,38 @@ describe('ErrorBanner OpenAI connection recovery', () => {
 
     expect(screen.getByText('logic.errors.toolUseLoopDetectedWithCount')).toBeTruthy();
     expect(screen.queryByText('tool_use_loop_detected: missing_required_field')).toBeNull();
+  });
+
+  it('shows failed tool and invalid-args reason in expandable tool-loop details', () => {
+    render(
+      <ErrorBanner
+        error="tool_use_loop_detected: missing_required_field PRIVATE_RAW"
+        errorReason="tool_use_loop_detected"
+        toolLoop={{
+          kind: 'consecutive',
+          count: 4,
+          invalidArgs: {
+            toolName: 'mcp:cindy_helper:call_tool',
+            errorCode: 'INVALID_ARGS',
+            missing: ['args'],
+            hint: 'PRIVATE_HINT',
+            sessionId: 'PRIVATE_SESSION',
+          },
+        } as never}
+        retryText="retry this turn"
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('logic.errors.toolUseLoopDetectedConsecutiveWithCount')).toBeTruthy();
+    expect(screen.queryByText(/mcp:cindy_helper:call_tool/)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    const details = document.querySelector('pre')?.textContent ?? '';
+    expect(details).toContain('mcp:cindy_helper:call_tool');
+    expect(details).toContain('INVALID_ARGS');
+    expect(details).toContain('args');
+    expect(details).not.toContain('PRIVATE_');
+    expect(details).not.toContain('missing_required_field');
   });
 
   it('describes a detection-window loop count instead of calling it failures', () => {

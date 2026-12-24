@@ -25113,6 +25113,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "模型重複呼叫同一個工具 {{count}} 次，Cindy 已停止本輪以避免無限迴圈。可以傳送新訊息繼續。",
       "toolUseLoopDetectedPingPongWithCount": "模型在多個工具呼叫之間來回循環，Cindy 偵測到本輪已有 {{count}} 次呼叫後停止了本輪。可以傳送新訊息繼續。",
       "toolUseLoopDetectedRotationWithCount": "模型持續輪轉呼叫多個工具，Cindy 偵測到本輪已有 {{count}} 次呼叫後停止了本輪。可以傳送新訊息繼續。",
+      "toolUseLoopDetectedDetailTool": "失敗工具：{{tool}}",
+      "toolUseLoopDetectedDetailCode": "錯誤碼：{{code}}",
+      "toolUseLoopDetectedDetailMissing": "缺少參數：{{keys}}",
       "credentialSaveFailed": "未能儲存機器人憑證，請重試"
     },
     "validation": {
