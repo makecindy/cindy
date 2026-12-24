@@ -124,8 +124,8 @@ export function usdMoney(
   };
 }
 
-export function legacyUsdMoney(amountUsd: number): RegionalMoney {
-  return usdMoney(amountUsd);
+export function legacyUsdMoney(amountUsd: number, isEstimate = false): RegionalMoney {
+  return { ...usdMoney(amountUsd), ...(isEstimate && { approximate: true, kind: 'value-estimate' }) };
 }
 
 export function aggregateDisplayCurrency(

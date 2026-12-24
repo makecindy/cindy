@@ -1031,6 +1031,7 @@ export class VoiceInputController {
         reason: error instanceof Error ? error.message : String(error),
         elapsedMs: performance.now() - request.startedAt,
       });
+      if (!request.settled) this.callbacks.onRefinementOverdue?.(this.overdueRefinement(runId, request));
       this.setState('done');
       return;
     }
@@ -1075,6 +1076,20 @@ export class VoiceInputController {
       });
     }
     this.setState('done');
+  }
+
+  private async overdueRefinement(runId: string, request: PendingRefinement): Promise<string | undefined> {
+    const { result } = await request.promise;
+    if (runId !== this.runId || this.currentRunCancelled || !result?.accepted || !result.refinedText) return undefined;
+    this.logger.record({
+      type: 'refine_accepted',
+      runId,
+      at: Date.now(),
+      basedOnText: result.basedOnText,
+      refinedText: result.refinedText,
+      elapsedMs: result.elapsedMs,
+    });
+    return result.refinedText;
   }
 
   private async waitForRefinement(

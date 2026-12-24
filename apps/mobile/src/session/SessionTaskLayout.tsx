@@ -534,7 +534,7 @@ export function SessionTaskLayout({ children }: {
           onSelectSession={selectSession}
           runNavigation={runSidebarNavigation}
           persistent={paneLayout.persistent}
-          open={paneLayout.persistent}
+          open={paneLayout.persistent && !paneLayout.sidebarCollapsed}
           width={paneLayout.sidebarWidth}
         />
       }>
