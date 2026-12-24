@@ -2775,6 +2775,11 @@
         "width": "Ancho del contenido",
         "hint": "Se calcula sobre el espacio entre los márgenes del chat. Los paneles estrechos se ajustan automáticamente."
       },
+      "selectionMenuPlacement": {
+        "label": "Posición del menú de selección de texto",
+        "auto": "Automático",
+        "below": "Preferir abajo"
+      },
       "title": "Apariencia",
       "modeLabel": "Modo de apariencia",
       "appIcon": {
@@ -6884,6 +6889,15 @@
       "choose": "Elegir directorio",
       "clear": "Borrar valor predeterminado",
       "failed": "No se pudo guardar el directorio de trabajo predeterminado. Inténtalo de nuevo."
+    },
+    "taskEditor": {
+      "title": "Editor externo",
+      "label": "Editor preferido",
+      "hint": "Muestra un botón junto al nombre de la carpeta en las tareas locales para abrir el directorio actual o el worktree en este editor.",
+      "off": "Ocultar botón",
+      "saveFailed": "No se pudo guardar la preferencia del editor",
+      "open": "Abrir el directorio de trabajo actual con {{editor}}",
+      "openFailed": "No se pudo abrir este directorio con {{editor}}. Comprueba que la aplicación esté instalada y que el directorio siga existiendo."
     },
     "linkOpen": {
       "title": "Abrir enlaces",

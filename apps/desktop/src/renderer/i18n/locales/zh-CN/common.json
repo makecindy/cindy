@@ -2689,6 +2689,11 @@
         "width": "内容宽度",
         "hint": "按对话区扣除两侧留白后的宽度计算。窄栏会自动调整。"
       },
+      "selectionMenuPlacement": {
+        "label": "选中文字时的菜单位置",
+        "auto": "自动",
+        "below": "优先下方"
+      },
       "title": "外观",
       "modeLabel": "显示模式",
       "appIcon": {
@@ -6708,6 +6713,15 @@
       "choose": "选择目录",
       "clear": "清除默认目录",
       "failed": "保存默认工作目录失败，请重试"
+    },
+    "taskEditor": {
+      "title": "外部编辑器",
+      "label": "首选编辑器",
+      "hint": "在本机任务的目录名旁显示按钮，用所选编辑器打开当前目录或 worktree。",
+      "off": "隐藏按钮",
+      "saveFailed": "无法保存编辑器偏好",
+      "open": "用 {{editor}} 打开当前工作目录",
+      "openFailed": "无法用 {{editor}} 打开此目录，请确认已安装该应用且目录仍然存在。"
     },
     "linkOpen": {
       "title": "打开链接",

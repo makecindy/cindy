@@ -2775,6 +2775,11 @@
         "width": "Largeur du contenu",
         "hint": "Proportion de l’espace entre les marges du chat. Les volets étroits s’ajustent automatiquement."
       },
+      "selectionMenuPlacement": {
+        "label": "Position du menu de sélection du texte",
+        "auto": "Automatique",
+        "below": "De préférence en dessous"
+      },
       "title": "Apparence",
       "modeLabel": "Mode d'apparence",
       "appIcon": {
@@ -6884,6 +6889,15 @@
       "choose": "Choisir un répertoire",
       "clear": "Effacer la valeur par défaut",
       "failed": "Impossible d’enregistrer le répertoire de travail par défaut. Réessayez."
+    },
+    "taskEditor": {
+      "title": "Éditeur externe",
+      "label": "Éditeur préféré",
+      "hint": "Afficher un bouton à côté du nom du dossier des tâches locales pour ouvrir le dossier actuel ou le worktree dans cet éditeur.",
+      "off": "Masquer le bouton",
+      "saveFailed": "Impossible d’enregistrer la préférence de l’éditeur",
+      "open": "Ouvrir le répertoire de travail actuel avec {{editor}}",
+      "openFailed": "Impossible d’ouvrir ce répertoire avec {{editor}}. Vérifiez que l’application est installée et que le répertoire existe toujours."
     },
     "linkOpen": {
       "title": "Ouverture des liens",
