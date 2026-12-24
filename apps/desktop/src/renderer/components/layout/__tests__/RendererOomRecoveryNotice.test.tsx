@@ -61,4 +61,20 @@ describe('RendererOomRecoveryNotice', () => {
     expect(window.location.hash).toBe('#view');
     expect(window.history.state).toEqual(state);
   });
+
+  it('separates message and action controls into dedicated layout containers for narrow-window wrapping', () => {
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/new']}>
+        <RendererOomRecoveryNotice />
+      </MemoryRouter>,
+    );
+    act(() => emit?.({ reason: 'oom', route: '/cc-agent/original' }));
+    const notice = screen.getByRole('status');
+    const message = notice.querySelector('.renderer-oom-recovery-notice__message');
+    const actions = notice.querySelector('.renderer-oom-recovery-notice__actions');
+    expect(message).not.toBeNull();
+    expect(actions).not.toBeNull();
+    expect(actions?.contains(screen.getByRole('button', { name: 'rendererOomRecovery.return' }))).toBe(true);
+    expect(actions?.contains(screen.getByRole('button', { name: 'rendererOomRecovery.close' }))).toBe(true);
+  });
 });

@@ -43,20 +43,22 @@ export function RendererOomRecoveryNotice() {
       <div className="renderer-oom-recovery-notice__message">
         {t('rendererOomRecovery.message')}
       </div>
-      <button type="button" onClick={returnToSession}>
-        {t('rendererOomRecovery.return')}
-      </button>
-      <button
-        type="button"
-        className="renderer-oom-recovery-notice__close"
-        aria-label={t('rendererOomRecovery.close')}
-        onClick={() => {
-          clearRecoveryUrl();
-          setPayload(null);
-        }}
-      >
-        ×
-      </button>
+      <div className="renderer-oom-recovery-notice__actions">
+        <button type="button" onClick={returnToSession}>
+          {t('rendererOomRecovery.return')}
+        </button>
+        <button
+          type="button"
+          className="renderer-oom-recovery-notice__close"
+          aria-label={t('rendererOomRecovery.close')}
+          onClick={() => {
+            clearRecoveryUrl();
+            setPayload(null);
+          }}
+        >
+          ×
+        </button>
+      </div>
     </div>
   );
 }

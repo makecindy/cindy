@@ -1,40 +1,75 @@
 .renderer-oom-recovery-notice {
   position: fixed;
   left: 50%;
-  bottom: 20px;
-  z-index: var(--z-toast, 90);
+  bottom: var(--space-5);
+  z-index: var(--z-toast);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2_5);
   box-sizing: border-box;
-  width: min(620px, calc(100vw - 32px));
-  max-width: min(620px, calc(100vw - 32px));
-  padding: 10px 12px;
+  width: min(620px, calc(100vw - var(--space-8)));
+  max-width: min(620px, calc(100vw - var(--space-8)));
+  max-height: calc(100vh - var(--space-10));
+  overflow-y: auto;
+  padding: var(--space-2_5) var(--space-3);
   transform: translateX(-50%);
   border: 1px solid var(--border-default);
-  border-radius: 12px;
+  border-radius: var(--radius-xl);
   background: var(--surface-elevated);
   box-shadow: var(--shadow-menu);
   color: var(--text-primary);
 }
 
 .renderer-oom-recovery-notice__message {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 240px;
+  min-width: min(100%, 200px);
+  max-width: 100%;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
+.renderer-oom-recovery-notice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-left: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+
 .renderer-oom-recovery-notice button {
+  max-width: 100%;
   min-width: 0;
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .renderer-oom-recovery-notice__close {
-  padding: 0 4px;
+  flex-shrink: 0;
+  padding: 0 var(--space-1);
   border: 0;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 18px;
+  font-size: var(--text-18);
+}
+
+@media (max-width: 480px) {
+  .renderer-oom-recovery-notice {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .renderer-oom-recovery-notice__message {
+    flex: 0 1 auto;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .renderer-oom-recovery-notice__actions {
+    width: 100%;
+    margin-left: 0;
+  }
 }
