@@ -175,6 +175,12 @@ describe('installed Computer Use contract', () => {
 
   it('rejects unavailable tools and incompatible arguments before dispatch', () => {
     expect(() => adaptComputerDriverArgs('missing', {}, schemas)).toThrow('does not advertise');
+    expect(() => adaptComputerDriverArgs('list_windows', {}, new Map())).toThrow(expect.objectContaining({
+      code: 'COMPUTER_DRIVER_INCOMPATIBLE',
+      message: expect.stringMatching(/does not advertise list_windows[\s\S]*request the window list again to re-probe[\s\S]*update or reinstall a compatible driver/i),
+    }));
+    expect(() => adaptComputerDriverArgs('missing', {}, new Map()))
+      .toThrow('Installed driver does not advertise missing. Check the driver installation/version.');
     const olderClick = new Map([['click', {
       properties: { pid: {}, window_id: {}, element_index: {}, snapshot_id: {} },
       additionalProperties: false,

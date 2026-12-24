@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { isScopedPeer, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { projectBotGroupProcess, readBotGroupProcessMessages, type BotGroupProcessRef, type BotGroupProcessMessage, type BotGroupMemberView } from '../../../shared/botGroupChat';
 import { WorkGroupBlock, TeammateWorkSegment, type WorkGroupChild } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
@@ -56,12 +57,20 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
   const [attempt, retry] = useState(0);
   const [subscriptionFailed, setSubscriptionFailed] = useState(false);
   const [loading, setLoading] = useState(true);
+  const revoked = useSyncExternalStore(revokedDevicesStore.subscribe,
+    () => !!deviceId && !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId));
   useEffect(() => {
+    if (revoked) {
+      setResult({ messages: [], failed: true });
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setSubscriptionFailed(false);
     const owner = getDataOwnerGeneration();
-    const current = () => !cancelled && isDataOwnerGenerationCurrent(owner);
+    const current = () => !cancelled && isDataOwnerGenerationCurrent(owner)
+      && (!deviceId || isScopedPeer(deviceId) || !revokedDevicesStore.has(deviceId));
     const read = (clientId: string) => deviceId
       ? window.electronAPI.deviceLink.invoke(deviceId, 'local-db:messages:around-client-id', [process.sessionId, clientId, { radius: 80 }], { background: true }) as Promise<BotGroupProcessMessage[]>
       : window.electronAPI.localDb.messages.aroundClientId(process.sessionId, clientId, { radius: 80 });
@@ -147,7 +156,7 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
       cancelled = true;
       stopUpdates();
     };
-  }, [process.sessionId, process.clientId, deviceId, attempt]);
+  }, [process.sessionId, process.clientId, deviceId, attempt, revoked]);
   const projection = projectBotGroupProcess(result?.messages ?? [], false);
   const failed = result?.failed || subscriptionFailed;
   if (!result) return null;

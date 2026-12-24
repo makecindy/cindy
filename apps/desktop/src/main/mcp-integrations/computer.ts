@@ -2395,7 +2395,12 @@ const MISSING_WINDOW_RE = /^No window with window_id \d+ exists\./;
 const STALE_CUA_SESSION_MARKER_RE =
   /session(?:\s+['"`][^'"`\r\n]+['"`])?\s+(?:has\s+)?ended\b|not connected/i;
 
+function isMissingListWindowsToolError(err: unknown): boolean {
+  return err instanceof ComputerContractError && err.missingTool === 'list_windows';
+}
+
 function shouldCleanupCuaMcpSessionAfterError(err: unknown): boolean {
+  if (isMissingListWindowsToolError(err)) return true;
   const message = err instanceof Error ? err.message : String(err);
   if (/timed out after/.test(message)) return true;
   return (
@@ -2578,10 +2583,10 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
             throw new ComputerDriverError('Driver tools/list pagination did not terminate.');
           if (cursor) seen.add(cursor);
         } while (cursor);
-        if (process.platform === 'win32' && probeFailed
+        if ((process.platform === 'win32' || process.platform === 'darwin') && probeFailed
           && entry.toolSchemas.has('apps') && entry.toolSchemas.has('computer')
           && !Array.from(entry.toolSchemas.keys()).some((name) => getComputerTool(name))) {
-          throw new ComputerContractError('Installed driver advertises only packed MCP tools after its help probe failed. Check the driver installation/version.');
+          throw new ComputerContractError('Installed driver advertises only packed MCP tools after its help probe failed. Request the window list again to re-probe the driver; if the tools are still missing, check for an update or reinstall a compatible driver.');
         }
       }),
       MCP_STARTUP_TIMEOUT_MS,
@@ -4427,6 +4432,7 @@ async function callComputerDriverToolImpl(
         throw Object.assign(new ComputerDriverError('Driver connection failed during an action. Its outcome is unknown; the action was not replayed. Take fresh state before continuing.', 'ACTION_OUTCOME_UNKNOWN', true),
           { inputProgress: (err as { inputProgress?: unknown })?.inputProgress });
       }
+      if (isMissingListWindowsToolError(err)) await cleanup.catch(() => undefined);
       if (shouldUseCliFallbackAfterError(name, err)) {
         try {
           return await callCuaCliTool(name);
