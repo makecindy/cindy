@@ -1005,7 +1005,7 @@ describe('AgentIslandService native publishing', () => {
     const service = new AgentIslandService({ getMainWindow: () => mainWindow,
       nativeHost: { failed: false, publish, playSound, suspend: () => undefined } });
     syncEnabledForTest(service, publish);
-    service.setSoundSettings({ enabled: true, sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+    service.setSoundSettings({ volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume, enabled: true, sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
       complete: customSound('complete.wav') } });
     const input = { sessionId: 'local-chat', botId: 'local-bot', deviceId: null,
       companion: { name: 'Cindy', avatar: '', avatarColor: 'blue' }, visible: true, unread: false,
@@ -1014,7 +1014,7 @@ describe('AgentIslandService native publishing', () => {
     service.handleUserPrompt({ sessionId: input.sessionId }, 'hello');
     playSound.mockClear();
     service.handleAgentEvent({ sessionId: input.sessionId }, doneEvent());
-    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
     if (!unread) {
       service.setCompanionChats([input]);
       expect(playSound).toHaveBeenCalledTimes(1);
@@ -1024,7 +1024,7 @@ describe('AgentIslandService native publishing', () => {
     }
     const runtimeToken = (service.getSessionActivitySnapshot(input.sessionId) as AgentIslandSessionActivity).completionToken!;
     service.setCompanionChats([{ ...input, unread: true, lastMessageAt: Date.now(), preview: 'Reply' }]);
-    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
     expect(await service.handleCompletionAction(input.sessionId, 'mark-read', runtimeToken)).toBe(false);
     const token = publish.mock.calls.at(-1)![0].sessions[0].completionToken!;
     expect(await service.handleCompletionAction(input.sessionId, 'mark-read', token)).toBe(true);
@@ -1307,6 +1307,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -1701,6 +1702,74 @@ describe('AgentIslandService native publishing', () => {
       changed.mockClear();
       await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
       expect(changed).toHaveBeenCalled();
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1, selected: { sessionId: 's1' } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-reads cached phone-share facts when a completed task gains its first automatic run', async () => {
+    vi.useFakeTimers();
+    const start = Date.parse('2026-01-01T00:00:00.000Z');
+    vi.setSystemTime(start);
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      mocks.readSessionInboxFacts.mockResolvedValue({
+        status: 'active', kind: 'task' as const, lastActivityAt: new Date(start).toISOString(),
+      });
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+      });
+      service.setEnabled(false);
+      service.subscribeTaskOverview(() => { service.getLocalTaskOverview(); });
+      service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'check the build');
+      service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, textEvent('Still building.', true));
+      service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
+      service.getForegroundTaskActivity();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+
+      mocks.readSessionInboxFacts.mockResolvedValue({
+        status: 'active', kind: 'task' as const, lastActivityAt: new Date(start).toISOString(),
+        autoRuns: [{ nextFireAt: start + 5 * 60_000 }],
+      });
+      service.handleScheduleEvent({ type: 'changed', scheduleId: 'watch' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a result out of the phone share until its next automatic run is overdue', async () => {
+    vi.useFakeTimers();
+    const start = Date.parse('2026-01-01T00:00:00.000Z');
+    vi.setSystemTime(start);
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const facts = (nextFireAt: number | null) => ({
+        status: 'active', kind: 'task' as const, lastActivityAt: new Date(start).toISOString(), autoRuns: [{ nextFireAt }],
+      });
+      mocks.readSessionInboxFacts.mockResolvedValue(facts(null));
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+      });
+      service.setEnabled(false);
+      service.subscribeTaskOverview(() => { service.getLocalTaskOverview(); });
+      service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'check the build');
+      service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, textEvent('Still building.', true));
+      service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
+      service.getForegroundTaskActivity();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0 });
+
+      mocks.readSessionInboxFacts.mockResolvedValue(facts(start + 5 * 60_000));
+      service.handleScheduleEvent({ type: 'changed', scheduleId: 'watch' });
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0 });
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
       expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1, selected: { sessionId: 's1' } });
     } finally {
       vi.useRealTimers();
@@ -3473,6 +3542,7 @@ describe('AgentIslandService native publishing', () => {
     service.registerIpc();
     const settings: AgentIslandSoundSettings = {
       enabled: true,
+      volume: 0.58,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
         start: { type: 'builtin', id: 'none' },
@@ -3494,12 +3564,171 @@ describe('AgentIslandService native publishing', () => {
     });
 
     expect(playSound).toHaveBeenCalledTimes(2);
-    expect(playSound).toHaveBeenNthCalledWith(1, { type: 'builtin', id: 'startup-chime' });
+    expect(playSound).toHaveBeenNthCalledWith(1, { type: 'builtin', id: 'startup-chime' }, 0.58);
     expect(playSound).toHaveBeenNthCalledWith(2, {
       type: 'custom',
       path: '/tmp/agent-island.wav',
       name: 'agent-island.wav',
+    }, 0.58);
+  });
+
+  it('previews built-in and local sounds at the configured volume in island and live-only modes', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice, volume: number) => boolean>(() => true);
+    const playSoundWithoutHelper = vi.fn<(sound: AgentIslandSoundChoice, volume: number) => void>();
+    const liveActivity = { sync: vi.fn(), ownsAlerts: () => true, setEnabled: vi.fn(), isSupported: () => true };
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound, suspend: () => undefined },
+      liveActivity: liveActivity as unknown as AgentIslandLiveActivity,
+      playSoundWithoutHelper,
     });
+    syncEnabledForTest(service, publish);
+    service.registerIpc();
+    const settings: AgentIslandSoundSettings = {
+      enabled: true,
+      volume: 0.35,
+      sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds },
+    };
+    await registeredIpcHandler(AGENT_ISLAND_SET_SOUND_SETTINGS_CHANNEL)(null, settings);
+    const preview = registeredIpcHandler(AGENT_ISLAND_PREVIEW_SOUND_CHANNEL);
+    const custom = { type: 'custom' as const, path: '/tmp/preview.wav', name: 'preview.wav' };
+
+    await preview(null, { type: 'builtin', id: 'startup-chime' });
+    await preview(null, custom);
+    expect(playSound.mock.calls).toEqual([
+      [{ type: 'builtin', id: 'startup-chime' }, 0.35],
+      [custom, 0.35],
+    ]);
+    expect(playSoundWithoutHelper).not.toHaveBeenCalled();
+
+    service.setEnabled(false);
+    playSound.mockClear();
+    await preview(null, { type: 'builtin', id: 'startup-chime' });
+    await preview(null, custom);
+    expect(playSoundWithoutHelper.mock.calls).toEqual([
+      [{ type: 'builtin', id: 'startup-chime' }, 0.35],
+      [custom, 0.35],
+    ]);
+    expect(playSound).not.toHaveBeenCalled();
+  });
+
+  it('uses the default 0.58 volume for sound settings saved without a volume', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn((state: AgentIslandDisplayState) => { void state; return true; });
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice, volume: number) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+    });
+    syncEnabledForTest(service, publish);
+    service.registerIpc();
+    const legacy = {
+      enabled: true,
+      sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds },
+    };
+    await registeredIpcHandler(AGENT_ISLAND_SET_SOUND_SETTINGS_CHANNEL)(null, legacy);
+    expect(publish.mock.calls.at(-1)?.[0].soundSettings.volume).toBe(0.58);
+    await registeredIpcHandler(AGENT_ISLAND_PREVIEW_SOUND_CHANNEL)(null, 'startup-chime');
+    expect(playSound).toHaveBeenCalledExactlyOnceWith({ type: 'builtin', id: 'startup-chime' }, 0.58);
+  });
+
+  it.each([false, true])('plays start, attention, complete and error sounds at the configured volume (liveOnly=%s)', async (liveOnly) => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice, volume: number) => boolean>(() => true);
+    const playSoundWithoutHelper = vi.fn<(sound: AgentIslandSoundChoice, volume: number) => void>();
+    const liveActivity = { sync: vi.fn(), ownsAlerts: () => liveOnly, setEnabled: vi.fn(), isSupported: () => true };
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound, suspend: () => undefined },
+      liveActivity: liveActivity as unknown as AgentIslandLiveActivity,
+      playSoundWithoutHelper,
+    });
+    if (liveOnly) service.setEnabled(false);
+    else syncEnabledForTest(service, publish);
+    const sounds: Record<string, AgentIslandSoundChoice> = {
+      start: { type: 'builtin', id: 'startup-chime' },
+      attention: { type: 'custom', path: '/tmp/attention.wav', name: 'attention.wav' },
+      complete: { type: 'builtin', id: 'gem-collect' },
+      error: { type: 'custom', path: '/tmp/error.wav', name: 'error.wav' },
+      select: { type: 'builtin', id: 'none' },
+    };
+    service.setSoundSettings({ enabled: true, volume: 0.4, sounds: sounds as AgentIslandSoundSettings['sounds'] });
+    const target = liveOnly ? playSoundWithoutHelper : playSound;
+
+    const startMeta = { sessionId: 'volume-start', agentKind: 'codex' as const };
+    service.handleUserPrompt(startMeta, 'start');
+    expect(target).toHaveBeenLastCalledWith(sounds.start, 0.4);
+
+    target.mockClear();
+    const attentionMeta = { sessionId: 'volume-attention', agentKind: 'codex' as const };
+    service.handleUserPrompt(attentionMeta, 'attention');
+    target.mockClear();
+    handleInteractionRequestForTest(service, attentionMeta, {
+      kind: 'permission', requestId: 'volume-permission', toolName: 'Bash', input: { command: 'pwd' },
+    });
+    expect(target).toHaveBeenLastCalledWith(sounds.attention, 0.4);
+
+    target.mockClear();
+    const completeMeta = { sessionId: 'volume-complete', agentKind: 'codex' as const };
+    service.handleUserPrompt(completeMeta, 'complete');
+    target.mockClear();
+    service.handleAgentEvent(completeMeta, doneEvent());
+    expect(target).toHaveBeenLastCalledWith(sounds.complete, 0.4);
+
+    target.mockClear();
+    const errorMeta = { sessionId: 'volume-error', agentKind: 'codex' as const };
+    service.handleUserPrompt(errorMeta, 'error');
+    target.mockClear();
+    service.handleAgentEvent(errorMeta, terminalErrorEvent('failed'));
+    expect(target).toHaveBeenLastCalledWith(sounds.error, 0.4);
+    expect(target).toHaveBeenCalledTimes(1);
+    if (liveOnly) expect(playSound).not.toHaveBeenCalled();
+    else expect(playSoundWithoutHelper).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'zero volume', enabled: true, volume: 0, complete: customSound('complete.wav'), silenced: [true, true, true] },
+    { name: 'disabled master switch', enabled: false, volume: 0.5, complete: customSound('complete.wav'), silenced: [false, false, false] },
+    { name: 'silent event choice', enabled: true, volume: 0.5, complete: { type: 'builtin' as const, id: 'none' as const }, silenced: [false, true, true] },
+  ].flatMap(spec => [false, true].map(liveOnly => ({ ...spec, liveOnly }))))('keeps alerts silent for $name (liveOnly=$liveOnly)', async ({ enabled, volume, complete, silenced, liveOnly }) => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice, volume: number) => boolean>(() => true);
+    const playSoundWithoutHelper = vi.fn<(sound: AgentIslandSoundChoice, volume: number) => void>();
+    const liveActivity = { sync: vi.fn(), ownsAlerts: () => liveOnly, setEnabled: vi.fn(), isSupported: () => true };
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound, suspend: () => undefined },
+      liveActivity: liveActivity as unknown as AgentIslandLiveActivity,
+      playSoundWithoutHelper,
+    });
+    if (liveOnly) service.setEnabled(false);
+    else syncEnabledForTest(service, publish);
+    service.registerIpc();
+    service.setSoundSettings({
+      enabled,
+      volume,
+      sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete },
+    });
+    service.handleUserPrompt({ sessionId: 'quiet-alert', agentKind: 'codex' }, 'run');
+    playSound.mockClear();
+    playSoundWithoutHelper.mockClear();
+    service.handleAgentEvent({ sessionId: 'quiet-alert', agentKind: 'codex' }, doneEvent());
+    expect(playSound).not.toHaveBeenCalled();
+    expect(playSoundWithoutHelper).not.toHaveBeenCalled();
+    expect([
+      service.shouldSilenceTaskNotification('done'),
+      service.shouldSilenceTaskNotification('needs-reply'),
+      service.shouldSilenceTaskNotification('error'),
+    ]).toEqual(silenced);
+    if (volume === 0) {
+      await registeredIpcHandler(AGENT_ISLAND_PREVIEW_SOUND_CHANNEL)(null, 'startup-chime');
+      expect(playSound).not.toHaveBeenCalled();
+      expect(playSoundWithoutHelper).not.toHaveBeenCalled();
+    }
   });
 
   it('accepts subtle reminders only from the app and preserves automatic cards when disabled', async () => {
@@ -3532,7 +3761,7 @@ describe('AgentIslandService native publishing', () => {
         nativeHost: { failed: false, publish, playSound } });
       syncEnabledForTest(service, publish);
       service.registerIpc();
-      service.setSoundSettings({ enabled: true, sounds: {
+      service.setSoundSettings({ volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume, enabled: true, sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: customSound('complete.wav'),
       } });
       handleInteractionRequestForTest(service, { sessionId: 'waiting' }, {
@@ -3545,7 +3774,7 @@ describe('AgentIslandService native publishing', () => {
       playSound.mockClear();
 
       service.handleAgentEvent({ sessionId: 'done' }, doneEvent());
-      expect(playSound).toHaveBeenCalledExactlyOnceWith(customSound('complete.wav'));
+      expect(playSound).toHaveBeenCalledExactlyOnceWith(customSound('complete.wav'), 0.58);
       expect(publish.mock.calls.at(-1)?.[0].mode).toBe(subtle ? 'compact' : 'expanded');
       registeredIpcHandler(AGENT_ISLAND_SET_SUBTLE_REMINDERS_CHANNEL)({}, subtle);
       expect(playSound).toHaveBeenCalledTimes(1);
@@ -3587,6 +3816,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -3599,8 +3829,8 @@ describe('AgentIslandService native publishing', () => {
     service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'run tests');
     service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
 
-    expect(playSound).toHaveBeenNthCalledWith(1, customSound('start.wav'));
-    expect(playSound).toHaveBeenNthCalledWith(2, customSound('complete.wav'));
+    expect(playSound).toHaveBeenNthCalledWith(1, customSound('start.wav'), 0.58);
+    expect(playSound).toHaveBeenNthCalledWith(2, customSound('complete.wav'), 0.58);
   });
 
   it('keeps event sounds and owns routine alerts when only the Live Activity is on', async () => {
@@ -3617,6 +3847,7 @@ describe('AgentIslandService native publishing', () => {
     });
     service.setEnabled(false);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, start: customSound('start.wav'), complete: customSound('complete.wav') },
     });
@@ -3625,7 +3856,7 @@ describe('AgentIslandService native publishing', () => {
     service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
 
     expect(liveActivity.sync).toHaveBeenLastCalledWith(expect.objectContaining({ taskUrl: 'cindy://session/s1' }));
-    expect(playSoundWithoutHelper.mock.calls).toEqual([[customSound('start.wav')], [customSound('complete.wav')]]);
+    expect(playSoundWithoutHelper.mock.calls).toEqual([[customSound('start.wav'), 0.58], [customSound('complete.wav'), 0.58]]);
     expect(playSound).not.toHaveBeenCalled();
     expect([service.ownsTaskAlert('done'), service.ownsTaskAlert('needs-reply'), service.ownsTaskAlert('error')])
       .toEqual([true, true, false]);
@@ -3647,7 +3878,7 @@ describe('AgentIslandService native publishing', () => {
       playSoundWithoutHelper: playSound,
     });
     service.setEnabled(!liveOnly);
-    service.setSoundSettings({ enabled: choice !== 'disabled', sounds: {
+    service.setSoundSettings({ volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume, enabled: choice !== 'disabled', sounds: {
       ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
       complete: choice === 'none' ? { type: 'builtin', id: 'none' } : customSound('complete.wav'),
     } });
@@ -3681,6 +3912,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -3691,7 +3923,7 @@ describe('AgentIslandService native publishing', () => {
 
     service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'run tests');
 
-    expect(playSound).toHaveBeenCalledWith(customSound('start.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('start.wav'), 0.58);
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       sessionId: 's1',
       phase: 'running',
@@ -3798,6 +4030,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -3847,9 +4080,9 @@ describe('AgentIslandService native publishing', () => {
       { type: 'status', source: 'claude-code', data: { isRunning: false, status: 'Done' } },
     );
 
-    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
     service.handleAgentEvent({ sessionId: 'claude-stop', agentKind: 'claude-code' }, doneEvent());
-    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       sessionId: 'claude-stop',
       phase: 'completed',
@@ -3870,6 +4103,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -3901,6 +4135,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -3941,7 +4176,7 @@ describe('AgentIslandService native publishing', () => {
     expect(playSound).not.toHaveBeenCalled();
     service.handleAgentEvent(meta, doneEvent());
     expect(playSound).toHaveBeenCalledTimes(1);
-    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       sessionId: meta.sessionId,
       phase: 'completed',
@@ -3962,6 +4197,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4004,7 +4240,7 @@ describe('AgentIslandService native publishing', () => {
     expect(playSound).not.toHaveBeenCalled();
     service.handleAgentEvent(meta, doneEvent());
     expect(playSound).toHaveBeenCalledTimes(1);
-    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
   });
 
   it('accepts replacement-turn interaction requests before its running status arrives', async () => {
@@ -4135,6 +4371,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4174,6 +4411,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4312,6 +4550,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4331,7 +4570,7 @@ describe('AgentIslandService native publishing', () => {
 
     service.handleUserPrompt(meta, 'manual replacement');
 
-    expect(playSound).toHaveBeenCalledWith(customSound('start.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('start.wav'), 0.58);
   });
 
   it('plays the completion sound when the completed visible session is smart-suppressed', async () => {
@@ -4348,6 +4587,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4371,8 +4611,8 @@ describe('AgentIslandService native publishing', () => {
     service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'run tests');
     service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
 
-    expect(playSound).toHaveBeenNthCalledWith(1, customSound('start.wav'));
-    expect(playSound).toHaveBeenNthCalledWith(2, customSound('complete.wav'));
+    expect(playSound).toHaveBeenNthCalledWith(1, customSound('start.wav'), 0.58);
+    expect(playSound).toHaveBeenNthCalledWith(2, customSound('complete.wav'), 0.58);
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       sessionId: 's1',
       phase: 'completed',
@@ -4396,6 +4636,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4420,7 +4661,7 @@ describe('AgentIslandService native publishing', () => {
     );
 
     expect(playSound).toHaveBeenCalledTimes(1);
-    expect(playSound).toHaveBeenCalledWith(customSound('error.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('error.wav'), 0.58);
     expect(isPlannedRemoteDaemonClose).toHaveBeenCalledWith('s1');
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       sessionId: 's1',
@@ -4476,6 +4717,7 @@ describe('AgentIslandService native publishing', () => {
       });
       syncEnabledForTest(service, publish);
       service.setSoundSettings({
+        volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
         enabled: true,
         sounds: {
           ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4530,6 +4772,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4546,7 +4789,7 @@ describe('AgentIslandService native publishing', () => {
     expect(service.resolveDeferredRemoteAuthRetryError(meta.sessionId)).toBe(true);
     expect(service.resolveDeferredRemoteAuthRetryError(meta.sessionId)).toBe(false);
     expect(playSound).toHaveBeenCalledTimes(1);
-    expect(playSound).toHaveBeenCalledWith(customSound('error.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('error.wav'), 0.58);
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       sessionId: 'remote-auth-failed',
       phase: 'error',
@@ -4605,6 +4848,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4639,6 +4883,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4648,7 +4893,7 @@ describe('AgentIslandService native publishing', () => {
     });
 
     service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'run tests');
-    expect(playSound).toHaveBeenCalledWith(customSound('start.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('start.wav'), 0.58);
     playSound.mockClear();
 
     service.setEnabled(false);
@@ -4673,6 +4918,7 @@ describe('AgentIslandService native publishing', () => {
     service.setCompletionDeferResolver(() => deferCompletion);
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4700,7 +4946,7 @@ describe('AgentIslandService native publishing', () => {
 
     service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
 
-    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       sessionId: 's1',
       phase: 'completed',
@@ -4725,6 +4971,7 @@ describe('AgentIslandService native publishing', () => {
     service.setCompletionDeferResolver(() => deferCompletion);
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4746,7 +4993,7 @@ describe('AgentIslandService native publishing', () => {
     deferCompletion = false;
     service.notifyQueueEmptied('lead');
 
-    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
     expect(onSessionActivityChange.mock.calls.at(-1)?.[0]).toEqual([
       expect.objectContaining({ sessionId: 'lead', phase: 'completed', attention: true }),
     ]);
@@ -4769,6 +5016,7 @@ describe('AgentIslandService native publishing', () => {
       service.setCompletionDeferResolver(() => deferCompletion);
       syncEnabledForTest(service, publish);
       service.setSoundSettings({
+        volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
         enabled: true,
         sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: customSound('complete.wav') },
       });
@@ -4783,7 +5031,7 @@ describe('AgentIslandService native publishing', () => {
       deferCompletion = false;
       service.notifyQueueEmptied('agy');
 
-      expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+      expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
       expect(service.getSessionActivitySnapshots()).toEqual([
         expect.objectContaining({ sessionId: 'agy', phase }),
       ]);
@@ -4879,7 +5127,7 @@ describe('AgentIslandService native publishing', () => {
       onSessionActivityChange,
     });
     syncEnabledForTest(service, publish);
-    service.setSoundSettings({ enabled: true, sounds: {
+    service.setSoundSettings({ volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume, enabled: true, sounds: {
       ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
       complete: customSound('complete.wav'),
     } });
@@ -4940,6 +5188,7 @@ describe('AgentIslandService native publishing', () => {
     const completionSound = customSound('complete.wav');
     const errorSound = customSound('error.wav');
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: completionSound, error: errorSound },
     });
@@ -4966,7 +5215,7 @@ describe('AgentIslandService native publishing', () => {
         expect(playSound).not.toHaveBeenCalled();
         expect(publish.mock.calls.at(-1)?.[0].pillSnapshot.unreadCompletedCount).toBe(0);
       } else {
-        expect(playSound).toHaveBeenCalledExactlyOnceWith(outcome === 'notify' ? completionSound : errorSound);
+        expect(playSound).toHaveBeenCalledExactlyOnceWith(outcome === 'notify' ? completionSound : errorSound, 0.58);
         expect(publish.mock.calls.at(-1)?.[0].sessions[0]?.phase).toBe(outcome === 'notify' ? 'completed' : 'error');
       }
     } finally {
@@ -4989,6 +5238,7 @@ describe('AgentIslandService native publishing', () => {
       });
       syncEnabledForTest(service, publish);
       service.setSoundSettings({
+        volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
         enabled: true,
         sounds: {
           ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -4999,7 +5249,7 @@ describe('AgentIslandService native publishing', () => {
       playSound.mockClear();
 
       service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'run tests');
-      expect(playSound).toHaveBeenCalledWith(customSound('start.wav'));
+      expect(playSound).toHaveBeenCalledWith(customSound('start.wav'), 0.58);
       playSound.mockClear();
 
       service.handleScheduleEvent({
@@ -5035,6 +5285,7 @@ describe('AgentIslandService native publishing', () => {
       });
       syncEnabledForTest(service, publish);
       service.setSoundSettings({
+        volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
         enabled: true,
         sounds: {
           ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -5052,14 +5303,14 @@ describe('AgentIslandService native publishing', () => {
         sessionId: 's1',
       });
       service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
-      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
       expect(publish.mock.calls.at(-1)?.[0].displayPolicy).toBe('closed');
       playSound.mockClear();
 
       service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'continued work');
       service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
 
-      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
       const lastState = publish.mock.calls.at(-1)?.[0];
       expect(lastState?.pillSnapshot.unreadCompletedCount).toBe(0);
       expect(lastState?.displayPolicy).toBe('closed');
@@ -5157,6 +5408,7 @@ describe('AgentIslandService native publishing', () => {
       });
       syncEnabledForTest(service, publish);
       service.setSoundSettings({
+        volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
         enabled: true,
         sounds: {
           ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -5207,6 +5459,7 @@ describe('AgentIslandService native publishing', () => {
     });
     syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: customSound('complete.wav') },
     });
@@ -5218,7 +5471,7 @@ describe('AgentIslandService native publishing', () => {
 
     service.handleAgentEvent(meta, doneEvent());
 
-    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
     expect(publish.mock.calls.at(-1)?.[0].pillSnapshot.unreadCompletedCount).toBe(1);
     expect(publish.mock.calls.at(-1)?.[0].totalCount).toBe(1);
   });
@@ -5238,6 +5491,7 @@ describe('AgentIslandService native publishing', () => {
       });
       syncEnabledForTest(service, publish);
       service.setSoundSettings({
+        volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
         enabled: true,
         sounds: {
           ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -5267,7 +5521,7 @@ describe('AgentIslandService native publishing', () => {
       service.handleUserPrompt({ sessionId: 's1', agentKind: 'codex' }, 'normal follow-up');
       service.handleAgentEvent({ sessionId: 's1', agentKind: 'codex' }, doneEvent());
 
-      expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
+      expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
       const lastState = publish.mock.calls.at(-1)?.[0];
       expect(lastState?.pillSnapshot.unreadCompletedCount).toBe(1);
       expect(lastState?.totalCount).toBe(1);
@@ -5291,7 +5545,7 @@ describe('AgentIslandService native publishing', () => {
     try {
       syncEnabledForTest(source, sourcePublish);
       syncEnabledForTest(remote, remotePublish);
-      for (const service of [source, remote]) service.setSoundSettings({ enabled: true, sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: customSound('complete.wav') } });
+      for (const service of [source, remote]) service.setSoundSettings({ volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume, enabled: true, sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: customSound('complete.wav') } });
       mocks.tapWindowBroadcast.mockImplementation((channel, raw) => {
         if (channel !== SESSION_ACTIVITY_CHANNEL) return;
         const p = raw as { sessionId: string; phase: 'running' | 'needs-interaction' | 'completed' | 'error'; compactDetail: string; attention: boolean; completionNotification?: 'pending' | 'teammate' | 'silent' };
@@ -5324,8 +5578,8 @@ describe('AgentIslandService native publishing', () => {
       await vi.advanceTimersByTimeAsync(2000);
       source.handleAgentEvent(meta, doneEvent());
       await vi.advanceTimersByTimeAsync(0);
-      expect(sourceSound).toHaveBeenCalledWith(customSound('complete.wav'));
-      expect(remoteSound).toHaveBeenCalledWith(customSound('complete.wav'));
+      expect(sourceSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
+      expect(remoteSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
       expect(desktopEvent).toHaveBeenCalledWith(expect.objectContaining({ kind: 'done' }));
     } finally {
       source.resetRuntimeState(); remote.resetRuntimeState(); desktop.resetRuntimeState();
@@ -5350,6 +5604,7 @@ describe('AgentIslandService native publishing', () => {
       });
       syncEnabledForTest(service, publish);
       service.setSoundSettings({
+        volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
         enabled: true,
         sounds: {
           ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -8049,7 +8304,7 @@ describe('Agent Island device sessions', () => {
     expect(playSound).not.toHaveBeenCalled();
 
     service.setDeviceSessions([deviceSession('completed'), deviceSession('completed', 'remote-2')]);
-    expect(playSound).toHaveBeenCalledWith(DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds.complete);
+    expect(playSound).toHaveBeenCalledWith(DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds.complete, 0.58);
     expect(onDeviceSessionEvent).not.toHaveBeenCalled();
     expect(service.getSessionActivitySnapshots()).toEqual([]);
     expect(mocks.tapWindowBroadcast).not.toHaveBeenCalledWith(
@@ -8091,7 +8346,7 @@ describe('Agent Island device sessions', () => {
     expect(playSound).not.toHaveBeenCalled();
 
     service.setDeviceSessions([deviceSession('completed'), deviceSession('completed', 'remote-2')]);
-    expect(playSound).toHaveBeenCalledWith(DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds.complete);
+    expect(playSound).toHaveBeenCalledWith(DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds.complete, 0.58);
   });
 
   it('registers the remote-session channel on platforms without the native island', async () => {
@@ -8136,6 +8391,7 @@ describe('Agent Island device sessions', () => {
     if (liveOnly) service.setEnabled(false);
     else syncEnabledForTest(service, publish);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: choice !== 'disabled',
       sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: { type: 'builtin', id: 'none' } },
     });
@@ -8177,7 +8433,7 @@ it.each([{ botTaskCoordination: true, botPrivateReply: false }, { botPrivateRepl
   const playSound = vi.fn(() => true);
   const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish, playSound } });
   syncEnabledForTest(service, publish);
-  service.setSoundSettings({ enabled: true, sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+  service.setSoundSettings({ volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume, enabled: true, sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
     complete: customSound('complete.wav'), error: customSound('error.wav') } });
   const meta = { sessionId: 'coordination', agentKind: 'codex' as const };
   service.handleAgentEvent(meta, { type: 'status', source: 'codex', data: { isRunning: true } });
@@ -8186,7 +8442,7 @@ it.each([{ botTaskCoordination: true, botPrivateReply: false }, { botPrivateRepl
   expect(playSound).not.toHaveBeenCalled();
   expect(service.getSessionActivitySnapshot(meta.sessionId)?.attention).not.toBe(true);
   service.handleAgentEvent(meta, terminalErrorEvent('User action required'));
-  expect(playSound).toHaveBeenCalledWith(customSound('error.wav'));
+  expect(playSound).toHaveBeenCalledWith(customSound('error.wav'), 0.58);
 });
 
 it('preserves async pushes across Stop until their own settlement', async () => {
@@ -8767,6 +9023,7 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
 
     service.setEnabled(true);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -8792,7 +9049,7 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
     expect(service.getTaskOverview().map((s) => s.sessionId)).toEqual(['auto-1']);
     expect(liveActivityStates.at(-1)).toMatchObject({ status: 'running', runningCount: 1 });
-    expect(playSound).toHaveBeenCalledWith(customSound('start.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('start.wav'), 0.58);
 
     playSound.mockClear();
     service.handleAgentEvent({ sessionId: 'auto-1', agentKind: 'codex' }, doneEvent());
@@ -8812,7 +9069,7 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     });
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
     expect(liveActivityStates.at(-1)).toMatchObject({ status: 'attention', attentionCount: 1 });
-    expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'), 0.58);
 
     service.handleInteractionDismissed('auto-1', 'q-auto');
     playSound.mockClear();
@@ -8873,6 +9130,7 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     });
     service.setEnabled(true);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: customSound('complete.wav') },
     });
@@ -8891,7 +9149,7 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     playSound.mockClear();
     service.handleAgentEvent({ sessionId: 'new-child', agentKind: 'codex' }, doneEvent());
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('new-child');
-    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
 
     resolveChildFacts({
       source: 'desktop', title: 'Child task', pinnedAt: null, hasCreatedBySession: true,
@@ -8993,6 +9251,7 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     });
     service.setEnabled(true);
     service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
       enabled: true,
       sounds: {
         ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -9031,7 +9290,7 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       input: { command: 'rm -rf tmp' },
     });
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-perm');
-    expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'), 0.58);
 
     service.handlePluginSetupInteraction('child-plugin', 'req-plugin', 'Configure plugin', 'plugin_setup');
     service.handlePluginSetupInteraction('child-handoff', 'req-handoff', 'Need user input', 'input_handoff');
@@ -9045,13 +9304,13 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       data: { message: 'upstream failed' },
     });
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-err');
-    expect(playSound).toHaveBeenCalledWith(customSound('error.wav'));
+    expect(playSound).toHaveBeenCalledWith(customSound('error.wav'), 0.58);
 
     playSound.mockClear();
     service.handleInteractionDismissed('child-perm', 'req-child-perm');
     service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, doneEvent());
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('child-perm');
-    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
   }, 20_000);
 
   it('re-hides a task-created session after approval and completion even if renderer pushed a snapshot during wait and main window stays open or closes', async () => {
@@ -9080,6 +9339,7 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       });
       service.setEnabled(true);
       service.setSoundSettings({
+        volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
         enabled: true,
         sounds: {
           ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
@@ -9106,7 +9366,7 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
         input: { command: 'ls' },
       });
       expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-perm');
-      expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'));
+      expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'), 0.58);
 
       playSound.mockClear();
       service.setSidebarVisibility({
@@ -9126,7 +9386,7 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, doneEvent());
       expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('child-perm');
       expect(published.at(-1)?.displaySurface).not.toBe('completionCard');
-      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
 
       playSound.mockClear();
       service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, {
@@ -9135,7 +9395,7 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, doneEvent());
       expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('child-perm');
       expect(published.at(-1)?.displaySurface).not.toBe('completionCard');
-      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
     }
   }, 20_000);
 

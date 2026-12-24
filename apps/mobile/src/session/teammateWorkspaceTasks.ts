@@ -1,6 +1,6 @@
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { BOT_GROUP_ASSISTANT_SESSION_LINK_REL, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
-import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import type { AutoRunTiming, TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { isSessionProjectNotificationsMuted, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { getActiveOrcaWorkersForLead, indexActiveOrcaWorkersByLead, orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
 import {
@@ -33,6 +33,7 @@ export interface MobileTeammateTaskSignals {
   hasPendingInteraction?(sessionId: string): boolean;
   isDeviceOnline?(deviceId: string): boolean;
   isFollowing?(session: RemoteSession): boolean;
+  getAutoRuns?(session: RemoteSession): readonly AutoRunTiming[] | undefined;
   isQuietRun?(session: RemoteSession): boolean;
   inboxContext?: MobileTaskInboxContext;
 }
@@ -40,13 +41,15 @@ export interface MobileTeammateTaskSignals {
 export function collectMobileOrcaLeadFollowingKeys(
   sessions: readonly RemoteSession[],
   hasActiveFollowUp: (sessionId: string, deviceId?: string | null) => boolean,
+  isLeadHeldFollowing: (sessionId: string) => boolean = () => false,
 ): ReadonlySet<string> {
   const keys = new Set<string>();
   const workerIndex = indexActiveOrcaWorkersByLead(sessions);
   for (const session of sessions) {
     if (session.status !== 'active' || session.orcaRole !== 'lead') continue;
     const workers = getActiveOrcaWorkersForLead(workerIndex, session);
-    if (!workers.some(worker => hasActiveFollowUp(worker.sessionId, worker.deviceId))) continue;
+    if (!isLeadHeldFollowing(session.id)
+      && !workers.some(worker => hasActiveFollowUp(worker.sessionId, worker.deviceId))) continue;
     keys.add(orcaLeadSessionKey(session.id, session.deviceLinkDeviceId));
     if (session.canonicalDeviceId) keys.add(orcaLeadSessionKey(session.id, session.canonicalDeviceId));
   }
@@ -119,6 +122,7 @@ export function classifyMobileTeammateTasks(
         quietRun: signals.isQuietRun?.(session),
         groupAssistant: options?.groupAssistant,
         turnInboxPolicy: activity?.turnInboxPolicy,
+        autoRuns: signals.getAutoRuns?.(session),
       },
     };
   });

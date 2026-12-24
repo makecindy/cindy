@@ -2137,7 +2137,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (!service || !current()) return denied;
           const result = await service.listAvailableModels({
             callerSessionId: id, executionDeviceId: device, agentDeviceId: provider === 'local' ? null : provider,
-            snapshotOnly: true, omitLocations: true,
+            snapshotOnly: true, omitLocations: true, includeHostRoutedPluginEngines: true,
           });
           await assertCurrent();
           group?.assertCurrent();
@@ -2151,7 +2151,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         return withAccountDataAccess(id, async assertCurrent => {
           const svc = tryGetOrcaCollabService();
           if (!svc) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Model catalog is not ready' };
-          const { overview, ...request } = params;
+          const { overview, ...query } = params;
+          const request = {
+            ...query,
+            includeHostRoutedPluginEngines: Boolean(id && !getPluginHostToolCaller()),
+          };
           if (!overview) return svc.listAvailableModels(request);
           const canRead = () => id && !getPluginHostToolCaller() && !isSessionSharedTaskActive(id)
             && !isSharedGuestTurnActive(id) && isActiveInputAccountScoped(id)
@@ -3365,8 +3369,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     toClaudeSdkConfig: (ctx) => ({
       type: 'sdk',
       name: 'cindy',
-      instance: createCindyGhostsMcpServer(
-        getCindyGhostsMcpDeps(ctx, {
+      instance: createCindyGhostsMcpServer({
+        ...getCindyGhostsMcpDeps(ctx, {
           pluginMarket: getPluginMarketService(),
           ...(deps.captureRemoteControlTargetAccess ? { pluginDevices: {
             getLocalDeviceId: getDeviceId,
@@ -3391,7 +3395,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           createMediaDownloadContext: deps.createMediaDownloadContext,
           isStartupToolSessionCurrent: deps.isStartupToolSessionCurrent,
         }),
-      ),
+        progressiveDisclosure: ctx.agentKind === 'codex',
+      }),
     }),
   });
 

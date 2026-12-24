@@ -757,6 +757,44 @@ async function loadRejectedRequestHooks(): Promise<{
   return { hooks, fire, commands };
 }
 
+it('inspects input item limits in the registered Pi retry command', async () => {
+  const { commands } = await loadRejectedRequestHooks();
+  const inspect = commands.get('cindy-retry-history')!;
+  const nonce = '3'.repeat(32);
+  const prefix = 'cindy:retry-history:' + nonce + ':';
+  const limit = 'Invalid input: Maximum of 1000 items allowed in input.';
+  for (const [errorMessage, requestTooLarge, provider] of [
+    ['400: ' + JSON.stringify({ code: 'InvalidParameter', message: limit }), true],
+    ['400 InvalidParameter: ' + limit, true],
+    [limit, true],
+    ['OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
+    ['Azure OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
+    ['OpenAI API error (400): ' + JSON.stringify({ message: 'Invalid input: expected string' }), false],
+    ['429: ' + limit, false],
+    [limit + 'images.', false],
+    ['cindy API error (400): ' + JSON.stringify({ message: limit }), true, 'cindy'],
+    ['cindy API error (400): 400 ' + limit, true, 'cindy'],
+    ['cindy API error (400): ' + JSON.stringify({ message: limit }), false, 'other'],
+    ['cindy API error (400): ' + JSON.stringify({ message: limit }), false],
+  ] as [string, boolean, string?][]) {
+    const notify = vi.fn();
+    await inspect(encodeURIComponent(JSON.stringify({ nonce, entryId: 'u' })), {
+      sessionManager: {
+        getLeafId: () => 'f',
+        getBranch: () => [
+          { id: 'u', type: 'message', message: { role: 'user', content: 'draft' } },
+          { id: 'f', type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], provider, errorMessage } },
+        ],
+      },
+      ui: { notify },
+    });
+    expect(notify).toHaveBeenCalledOnce();
+    const text = notify.mock.calls[0]![0] as string;
+    expect(text.startsWith(prefix)).toBe(true);
+    expect(JSON.parse(text.slice(prefix.length)).branch).toEqual({ parentId: null, requestTooLarge });
+  }
+});
+
 it.each([
   [{ shellPath: '/fixture/custom shell', shellCommandPrefix: ' export PROBE=ok\n' }, '/fixture/custom shell', ' export PROBE=ok\n'],
   [{ shellPath: '  ', shellCommandPrefix: 12 }, undefined, undefined],

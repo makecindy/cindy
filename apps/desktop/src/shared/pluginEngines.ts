@@ -286,6 +286,19 @@ function hasXaiHostProviderId(id: string): boolean {
   return id === 'xai' || id.startsWith('xai-') || id.startsWith('xai~');
 }
 
+export function stripXaiSubscriptionModelPrefix(modelId: string, providerId: string): string {
+  const trimmed = modelId.trim();
+  if (trimmed.startsWith('xai/')) return trimmed.slice('xai/'.length);
+  if (trimmed.startsWith('x-ai/')) return trimmed.slice('x-ai/'.length);
+  if (trimmed.startsWith(`${providerId}/`)) return trimmed.slice(providerId.length + 1);
+  return trimmed;
+}
+
+export function xaiSubscriptionModelAliases(modelId: string, providerId: string): string[] {
+  const id = stripXaiSubscriptionModelPrefix(modelId, providerId);
+  return [modelId, id, `xai/${id}`, `x-ai/${id}`, `${providerId}/${id}`];
+}
+
 export function matchesHostModelProviderAllowlist(
   providers: readonly string[] | undefined,
   providerId: string,
@@ -307,6 +320,7 @@ export function supportsPluginEngineHostProvider(
     return engine.byokModelRelay === true && routing?.protocols.includes('anthropic-messages') === true
       && matchesHostModelProviderAllowlist(routing.providers, hostProviderId, { enterpriseByok: true });
   }
+  if (isXaiSubscription(hostProviderId) && !routing?.protocols.includes('openai-responses')) return false;
   return !!routing?.protocols.length && (!routing.providers?.includes(BYOK_HOST_PROVIDER_CATEGORY)
     || matchesHostModelProviderAllowlist(routing.providers, hostProviderId, { xai: () => isXaiSubscription(hostProviderId) }));
 }
@@ -402,8 +416,18 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
     if (engine.boundByokModels !== undefined) return false;
     const routing = engine.hostModelRouting;
     if (!routing || !matchesHostModelProviderAllowlist(routing.providers, entry.providerId, { xai: isXaiSubscription })) return false;
-    return routing.protocols.some((protocol) => entryProtocols.has(protocol));
+    return routing.protocols.some((protocol) => entryProtocols.has(protocol)
+      && (!isXaiSubscription() || protocol === 'openai-responses'));
   });
+}
+
+function matchesHostRoutedOutboundApi(
+  supported: readonly string[],
+  providerId: string | undefined,
+  api: string | null | undefined,
+): boolean {
+  if (providerId && isHostModelXaiSubscription(providerId) && api !== 'openai-responses') return false;
+  return outboundApiProtocols(api).some(protocol => supported.includes(protocol));
 }
 
 function pickHostRoutedPluginHarnessCapability<
@@ -421,9 +445,8 @@ function pickHostRoutedPluginHarnessCapability<
   }
   const supported = engine.hostModelRouting?.protocols;
   if (!supported?.length) return undefined;
-  const supportedSet = new Set<string>(supported);
   const matches = (cap: TCap | undefined): boolean =>
-    Boolean(cap && outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol)));
+    Boolean(cap && matchesHostRoutedOutboundApi(supported, entry.providerId, cap.outboundApi));
   if (preferredAgent) {
     const preferred = entry.capabilities[preferredAgent];
     if (matches(preferred)) return preferred;
@@ -451,6 +474,9 @@ export function resolveHostRoutedPluginHarnessModelId(
   if (entry.providerId?.startsWith("byok-") && engine.boundByokModels !== undefined) return entry.modelId;
   const matched = pickHostRoutedPluginHarnessCapability(engine, entry, preferredAgent);
   if (matched) {
+    if (entry.providerId && isHostModelXaiSubscription(entry.providerId)) {
+      return matched.wireModelId ?? entry.modelId;
+    }
     if (preferredAgent && matched === entry.capabilities[preferredAgent]) {
       return matched.wireModelId ?? fallbackModelId ?? entry.modelId;
     }
@@ -520,10 +546,9 @@ export function resolveHostRoutedPluginHarnessEfforts(
 ): { efforts: PluginEngineEffort[]; defaultEffort: PluginEngineEffort | '' } {
   const supported = engine.hostModelRouting?.protocols;
   if (!supported?.length) return { efforts: [], defaultEffort: '' };
-  const supportedSet = new Set<string>(supported);
   const effortSet = new Set<PluginEngineEffort>();
   for (const cap of Object.values(entry.capabilities)) {
-    if (!cap || !outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol))) continue;
+    if (!cap || !matchesHostRoutedOutboundApi(supported, entry.providerId, cap.outboundApi)) continue;
     for (const effort of cap.efforts ?? []) {
       if (isPluginEngineEffort(effort)) effortSet.add(effort);
     }
