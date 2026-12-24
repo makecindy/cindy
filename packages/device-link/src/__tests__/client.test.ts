@@ -17650,12 +17650,23 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       ws.push({ ...retry!, src: 'phone' });
       await vi.advanceTimersByTimeAsync(1);
       h.client.sendInvokeResult('phone', 'old', { ok: true, result: [] });
-      for (let i = 1; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) h.client.sendPush('phone', 'local-db:messages:created', { i });
+      for (let i = 1; i < MAX_TRANSPORT_REASSEMBLIES; i++) h.client.sendPush('phone', 'local-db:messages:created', { i });
+      const queuedReads = MAX_TRANSPORT_PENDING_MESSAGES - MAX_TRANSPORT_REASSEMBLIES;
+      for (let i = 0; i < queuedReads; i++) {
+        const [read] = encodeReliableFrames({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'resources-' + i, dst: 'self',
+          payload: { channel: 'maker:remote-resources:list', args: [] } }, 'stream1', i + 3, 1, 4000);
+        ws.push({ ...read!, src: 'phone' });
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      for (let i = 0; i < queuedReads; i++) h.client.sendInvokeResult('phone', 'resources-' + i, { ok: true, result: [] });
+      expect(h.client.getReliableSendQueueDepth('phone')).toBe(MAX_TRANSPORT_PENDING_MESSAGES);
       now += 3_999;
       expect(() => h.client.sendInvokeResult('phone', 'live', { ok: true, result: 1 })).toThrow(/buffer is full/);
+      expect(h.client.hasPendingInvokeResult('phone', 'resources-0')).toBe(true);
       now += 2;
       const before = ws.sent.length;
       await open('phone', 'stream2');
+      expect(h.client.hasPendingInvokeResult('phone', 'resources-0')).toBe(false);
       h.client.sendInvokeResult('phone', 'deferred', { ok: true, result: [] });
       h.client.sendInvokeResult('phone', 'latest', { ok: true, result: 2 });
       expect(ws.sent.slice(before).filter(e => e.kind === 'invoke-result').map(e => e.id)).toEqual(['latest']);

@@ -1640,6 +1640,164 @@ describe('AgentNetSessionLinks', () => {
     }
   });
 
+  describe('SESSION_REPLACED recovery', () => {
+    async function setup(epoch: string | null = 'host') {
+      const { links, sessions, connect } = pair({
+        hostInvokeEpoch: () => epoch,
+        reopenLink: id => { void links.controller.openLink(id, openPayload); },
+      });
+      const seen: Array<{ id: string; channel: string; args: unknown[]; replay?: true }> = [];
+      let replaced = false;
+      let accept: (() => void) | undefined;
+      links.host.onFrame(env => {
+        if (env.kind === 'link-open') {
+          accept = () => links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'h' });
+          if (!replaced) accept();
+        }
+        if (env.kind !== 'invoke') return;
+        const payload = env.payload as InvokePayload & { [SESSION_INVOKE_REPLAY]?: true };
+        const replay = payload[SESSION_INVOKE_REPLAY];
+        seen.push({ id: env.id!, channel: payload.channel, args: payload.args ?? [], replay });
+        if (replaced) links.host.sendInvokeResult(env.src!, env.id!, replay
+          ? { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'result unavailable' } }
+          : { ok: true, result: 'applied' });
+      });
+      await links.controller.openLink('a-host', openPayload);
+      const replace = async (beforeAccept?: () => Promise<void>) => {
+        await vi.advanceTimersByTimeAsync(0);
+        sessions.controller!.dispose('SESSION_REPLACED');
+        sessions.host!.dispose('SESSION_REPLACED');
+        replaced = true;
+        connect();
+        const requests = vi.spyOn(sessions.controller!, 'request');
+        await vi.advanceTimersByTimeAsync(0);
+        await beforeAccept?.();
+        accept?.();
+        await vi.advanceTimersByTimeAsync(0);
+        return requests.mock.calls;
+      };
+      return { controller: links.controller, seen, replace };
+    }
+
+    it.each(['host', null])('resyncs ordered subscription changes on a new link with host epoch %s', async epoch => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      try {
+        const { controller, seen, replace } = await setup(epoch);
+        const sub = { channel: 'device-link:subscribe', args: [{ topics: ['sessions', 'session:a'], controllerName: 'test' }] };
+        const unsub = { channel: 'device-link:unsubscribe', args: [{ topics: ['session:a'] }] };
+        const results = Promise.allSettled([controller.invoke('a-host', sub), controller.invoke('a-host', unsub)]);
+        const retries = await replace();
+        expect(seen).toHaveLength(4);
+        expect(seen.slice(2)).toMatchObject([
+          { channel: sub.channel, args: [{ topics: ['sessions'], controllerName: 'test' }], replay: undefined },
+          { ...unsub, replay: undefined },
+        ]);
+        expect(new Set(seen.map(item => item.id)).size).toBe(4);
+        expect(retries.map(call => [call[2]?.lane, call[2]?.unordered])).toEqual([['control', false], ['control', false]]);
+        expect(await results).toEqual(Array(2).fill({ status: 'fulfilled', value: { ok: true, result: 'applied' } }));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['device-link:subscribe', 'device-link:unsubscribe'])('does not replay %s over a newer change on acceptance', async channel => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      try {
+        const { controller, seen, replace } = await setup();
+        const args = [{ topics: ['sessions'] }];
+        const opposite = channel === 'device-link:subscribe' ? 'device-link:unsubscribe' : 'device-link:subscribe';
+        const first = controller.invoke('a-host', { channel, args }).catch(error => error);
+        let last: Promise<InvokeResultPayload> | undefined;
+        controller.onPeerStreamAccepted(() => { last = controller.invoke('a-host', { channel: opposite, args }); });
+        await replace();
+        expect(seen.map(item => item.channel)).toEqual([channel, opposite]);
+        await expect(last).resolves.toEqual({ ok: true, result: 'applied' });
+        expect(await first).toMatchObject({ code: 'DEVICE_OFFLINE' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['device-link:subscribe', 'device-link:unsubscribe'])('respects changes before link acceptance when resyncing %s', async channel => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      try {
+        const { controller, seen, replace } = await setup();
+        const args = [{ topics: ['sessions'] }];
+        const opposite = channel === 'device-link:subscribe' ? 'device-link:unsubscribe' : 'device-link:subscribe';
+        const first = controller.invoke('a-host', { channel, args }).catch(error => error);
+        await replace(async () => {
+          const last = controller.invoke('a-host', { channel: opposite, args });
+          await vi.advanceTimersByTimeAsync(0);
+          await expect(last).resolves.toEqual({ ok: true, result: 'applied' });
+        });
+        expect(seen.map(item => item.channel)).toEqual([channel, opposite]);
+        expect(await first).toMatchObject({ code: 'DEVICE_OFFLINE' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['close', 'disable', 'cancel'] as const)('rechecks subscription intent after acceptance and %s', async change => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      try {
+        const { controller, seen, replace } = await setup();
+        const cancelled = new Error('subscription released');
+        let current = true;
+        const result = controller.invoke('a-host', {
+          channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }],
+        }, 5_000, { preSend: () => { if (!current) throw cancelled; } }).catch(error => error);
+        controller.onPeerStreamAccepted(() => {
+          if (change === 'close') controller.closeLink('a-host', 'user');
+          if (change === 'disable') {
+            controller.noteRemoteControlDisabled('a-host');
+            controller.noteRemoteControlEnabled('a-host');
+          }
+          if (change === 'cancel') current = false;
+        });
+        expect(await replace()).toHaveLength(0);
+        expect(seen).toHaveLength(1);
+        if (change === 'cancel') expect(await result).toBe(cancelled);
+        else expect(await result).toBeInstanceOf(DeviceLinkError);
+        expect(controller.hasPendingRequestsTo('a-host')).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([REMOTE_RESOURCE_LIST_CHANNEL, 'maker:schedule:list', 'local-db:history:query', 'sidebar-settings:get-project-aliases'])(
+      'reissues %s once as an unordered read with a fresh id', async channel => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+        try {
+          const { controller, seen, replace } = await setup();
+          const result = Promise.allSettled([controller.invoke('a-host', { channel, args: [{ collectionId: 'teammates' }] })]);
+          const retries = await replace();
+          expect(retries.map(call => call[2]?.unordered)).toEqual([true]);
+          expect(seen.map(item => item.replay)).toEqual([undefined, undefined]);
+          expect(seen[1]!.id).not.toBe(seen[0]!.id);
+          expect(await result).toEqual([{ status: 'fulfilled', value: { ok: true, result: 'applied' } }]);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each(['maker:send', 'device-link:wol:wake:v1'])('only looks up an in-flight %s and propagates a missing result', async channel => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      try {
+        const { controller, seen, replace } = await setup();
+        const args = channel === 'maker:send' ? ['task', 'hello'] : [{ op: 'wake' }];
+        const result = controller.invoke('a-host', { channel, args }).catch(error => error);
+        const retries = await replace();
+        expect(retries.map(call => call[2]?.unordered)).toEqual([false]);
+        expect(seen.map(item => item.replay)).toEqual([undefined, true]);
+        expect(seen[1]!.id).toBe(seen[0]!.id);
+        expect(await result).toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it('suppresses spurious offline flicker and retries an in-flight idempotent read once on SESSION_REPLACED while keeping DEVICE_OFFLINE fail-fast', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     try {
