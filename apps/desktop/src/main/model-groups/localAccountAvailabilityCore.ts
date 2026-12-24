@@ -10,6 +10,9 @@ export function localAccountAvailability(input: {
 }): { available: boolean; quotaLimit?: ModelGroupQuotaLimit } {
   if (!input.usable) return { available: false };
   if (!input.cooling) return { available: true };
-  const resets = activePoolCooldowns(input.coolingScopes, input.model, input.now).map((item) => item.retryAt);
-  return { available: false, quotaLimit: { untilMs: resets.length > 0 ? Math.max(...resets) : null } };
+  const quotaResets = activePoolCooldowns(input.coolingScopes, input.model, input.now)
+    .filter((item) => item.scope !== '')
+    .map((item) => item.retryAt);
+  if (quotaResets.length === 0) return { available: false };
+  return { available: false, quotaLimit: { untilMs: Math.max(...quotaResets) } };
 }

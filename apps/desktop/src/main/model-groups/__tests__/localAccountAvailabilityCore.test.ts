@@ -16,8 +16,26 @@ describe('localAccountAvailability', () => {
     })).toEqual({ available: false, quotaLimit: { untilMs: RESET } });
   });
 
-  it('still reports exhaustion when the reset time is unknown', () => {
-    expect(localAccountAvailability({ ...base, cooling: true })).toEqual({ available: false, quotaLimit: { untilMs: null } });
+  it('does not call a short failure cooldown out of quota', () => {
+    expect(localAccountAvailability({
+      ...base, cooling: true, coolingScopes: { '': NOW + 2 * 60_000 },
+    })).toEqual({ available: false });
+  });
+
+  it('uses only the quota reset when a failure cooldown is also active', () => {
+    expect(localAccountAvailability({
+      ...base, cooling: true, coolingScopes: { '': NOW + 2 * 60_000, 'claude:opus': RESET },
+    })).toEqual({ available: false, quotaLimit: { untilMs: RESET } });
+  });
+
+  it('does not claim exhaustion when no cooldown can be read', () => {
+    expect(localAccountAvailability({ ...base, cooling: true })).toEqual({ available: false });
+  });
+
+  it('ignores an expired quota scope', () => {
+    expect(localAccountAvailability({
+      ...base, cooling: true, coolingScopes: { 'claude:opus': NOW - 1 },
+    })).toEqual({ available: false });
   });
 
   it('does not describe a signed-out account as out of quota', () => {
