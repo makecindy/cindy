@@ -521,7 +521,7 @@ export function codexLocalAuthHostIdentity(key: string, policy?: 'isolated' | 'l
 }
 
 function codexContextProviderId(providerId: string | null | undefined, account?: NativeSubscriptionAccount) {
-  return providerId === 'openai' ? account?.sharedProviderId ?? providerId : providerId;
+  return providerId === 'openai' ? account?.sharedProviderId ?? account?.contextProviderId ?? providerId : providerId;
 }
 
 function localSessionHostIdentity(input: {
