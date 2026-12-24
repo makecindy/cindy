@@ -21816,6 +21816,7 @@
         "openInFinder": "在访达中打开",
         "openInExplorer": "在资源管理器中打开",
         "openInFileManager": "在文件管理器中打开",
+        "showHiddenProject": "重新在侧栏显示此项目？",
         "newInDirectory": "在此目录新建任务",
         "copyDeepLink": "复制项目链接",
         "search": "搜索任务"

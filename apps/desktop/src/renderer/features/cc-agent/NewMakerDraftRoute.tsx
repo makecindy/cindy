@@ -316,6 +316,8 @@ import { useWorktreeCreation, worktreeCreationStore } from '@/lib/worktreeCreati
 import { resolveTaskWorktreeName } from '@/lib/worktreeModelNaming';
 import { getWorktreeModelNamingEnabled } from '@/hooks/useWorktreeModelNamingPreference';
 import { useRefreshWorktreeForSession } from '@/contexts/WorktreeContext';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { crossAgentConvertService } from '@/lib/crossAgentConvertService';
 import {
   consumeNewMakerDialogueTargetRequest,
@@ -326,6 +328,7 @@ import {
   readNewMakerDialogueTargetRequest,
   readNewMakerFolderPickerRequest,
   readNewMakerWorkspaceTargetRequest,
+  type NewMakerWorkspaceTargetRequest,
   shouldPrefillDefaultNewTaskWorkingDir,
 } from './lib/newMakerRouteState';
 import { useCrossAgentMigrationDialog } from '@/hooks/useCrossAgentConvertPrompt';
@@ -409,6 +412,7 @@ import {
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  isDataOwnerPushStampCurrent,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
@@ -500,9 +504,10 @@ import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalo
 import { useSshCodexDraftSelection } from './useSshCodexDraftSelection';
 import { closeAllTabs as closeRightSidebarTabs } from '@/features/right-sidebar/store';
 import { revealOrcaWorkersTab } from '@/features/right-sidebar/plugins/orca-workers/actions';
-import { normalizeProjectKey, projectIdentityKeyForSession } from './lib/projectGrouping';
+import { normalizeProjectKey, projectIdentityKey, projectIdentityKeyForSession } from './lib/projectGrouping';
 import { selectDraftProject } from './lib/projectOrderHold';
 import { requestSidebarProjectRestore } from './lib/sidebarProjectRestore';
+import { isProjectHidden } from './lib/sidebarProjectVisibility';
 
 const log = createLogger('NewMakerDraftRoute');
 const IS_MAC_PLATFORM = typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin';
@@ -856,6 +861,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
   const { savedDraft, visibleWorkingDir } = useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY);
+  const { confirm } = useConfirmDialog();
   const [
     alternateModel,
     setAlternateModel,
@@ -4244,52 +4250,97 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     });
   }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate, visibleWorkingDir]);
 
-  useLayoutEffect(() => {
-    if (
-      !workspaceTargetRequest ||
-      handledWorkspaceTargetRequestRef.current === workspaceTargetRequest.requestId
-    ) {
-      return;
-    }
-    handledWorkspaceTargetRequestRef.current = workspaceTargetRequest.requestId;
+  const applyWorkspaceTarget = useStableCallback((request: NewMakerWorkspaceTargetRequest) => {
     if (!alternateModel?.agentDevice) setAlternateModel(null);
-    modePickerSelectionSeqRef.current += 1;
-    const currentDraft = getDraft();
-    const targetRemoteHostId = workspaceTargetRequest.remoteHostId ?? null;
-    const sameDevice = isSameNewMakerDevice(
-      workspaceTargetRequest.deviceId,
-      currentDraft,
-      targetRemoteHostId,
-    );
-    if (!workspaceTargetRequest.preserveWorkspaceIfSameDevice || !sameDevice) {
-      const workingDir = visibleWorkingDir(
-        workspaceTargetRequest.workingDir,
-        workspaceTargetRequest.deviceId,
-        targetRemoteHostId,
-      );
-      const remoteHostId = workingDir ? targetRemoteHostId : null;
-      if (workspaceTargetRequest.rememberDeviceWorkspace && dataOwnerId) {
-        rememberDeviceTaskWorkspace(dataOwnerId, workspaceTargetRequest.deviceId, {
-          remoteHostId,
-          workingDir,
-        });
+    const { workingDir, deviceId, deviceName, remoteHostId = null } = request;
+    if (!request.preserveWorkspaceIfSameDevice || !isSameNewMakerDevice(deviceId, getDraft(), remoteHostId)) {
+      if (request.rememberDeviceWorkspace && dataOwnerId) {
+        rememberDeviceTaskWorkspace(dataOwnerId, deviceId, { remoteHostId, workingDir });
       }
       patchCollab({ enabled: false });
       pendingImportRef.current = null;
       applyDraftTarget({
-        deviceId: workspaceTargetRequest.deviceId,
-        deviceName: workspaceTargetRequest.deviceName,
+        deviceId,
+        deviceName,
         remoteHostId,
         workingDir,
-        explicitNoProject: workingDir === null && workspaceTargetRequest.explicitNoProject,
+        explicitNoProject: workingDir === null && request.explicitNoProject,
         clearExtraDirs: true,
       });
     }
-    navigate(`${location.pathname}${location.search}${location.hash}`, {
-      replace: true,
-      state: consumeNewMakerWorkspaceTargetRequest(location.state),
+  });
+
+  const handleWorkspaceTarget = useStableCallback((request: NewMakerWorkspaceTargetRequest) => {
+    const selection = ++modePickerSelectionSeqRef.current;
+    const consume = () => {
+      handledWorkspaceTargetRequestRef.current = request.requestId;
+      navigate(`${location.pathname}${location.search}${location.hash}`, {
+        replace: true,
+        state: consumeNewMakerWorkspaceTargetRequest(location.state),
+      });
+    };
+    const { workingDir, deviceId, remoteHostId } = request;
+    if (!workingDir || visibleWorkingDir(workingDir, deviceId, remoteHostId)) {
+      applyWorkspaceTarget(request);
+      consume();
+      return;
+    }
+    if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) {
+      toast.error(t('ccAgent.sidebar.selectFolderFailed'));
+      consume();
+      return;
+    }
+    const owner = getDataOwnerGeneration();
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted && isDataOwnerGenerationCurrent(owner)
+      && selection === modePickerSelectionSeqRef.current;
+    const cancel = () => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      markSendInFlight(false);
+    };
+    const unsubscribe = subscribeDataOwnerGeneration(() => {
+      cancel();
+      consume();
     });
-  }, [applyDraftTarget, dataOwnerId, workspaceTargetRequest, location, navigate, visibleWorkingDir]);
+    markSendInFlight(true);
+    void (async () => {
+      try {
+        const accepted = await confirm({
+          title: t('ccAgent.sidebar.projectAction.showHiddenProject'),
+          description: workingDir,
+          textClassName: 'whitespace-pre-wrap [overflow-wrap:anywhere]',
+          confirmText: t('ccAgent.sidebar.projectAction.newInDirectory'),
+        }, controller.signal);
+        if (!accepted || !current()) return;
+        const key = projectIdentityKey('local', workingDir, null);
+        await requestSidebarProjectRestore(key);
+        if (!current()) return;
+        const snapshot = window.electronAPI.sidebarSettings.loadSnapshot();
+        if (
+          !isDataOwnerPushStampCurrent(snapshot) ||
+          isProjectHidden(key, new Set(snapshot.hiddenProjectKeys), window.electronAPI.platform)
+        ) {
+          toast.error(t('ccAgent.sidebar.selectFolderFailed'));
+          return;
+        }
+        applyWorkspaceTarget(request);
+      } catch {
+        if (current()) toast.error(t('ccAgent.sidebar.selectFolderFailed'));
+      } finally {
+        if (current()) consume();
+      }
+    })();
+    return () => {
+      unsubscribe();
+      cancel();
+    };
+  });
+
+  useLayoutEffect(() => {
+    if (!workspaceTargetRequest || handledWorkspaceTargetRequestRef.current === workspaceTargetRequest.requestId) return;
+    return handleWorkspaceTarget(workspaceTargetRequest);
+  }, [handleWorkspaceTarget, workspaceTargetRequest, location.key]);
 
   useLayoutEffect(() => {
     if (!dataOwnerId || dialogueTargetRequest || workspaceTargetRequest) return;
