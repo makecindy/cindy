@@ -181,6 +181,7 @@
       "off": "Desativada nesta rota",
       "unavailable": "Sem ligação, ou este modelo não pode ser escolhido agora",
       "limited": "Sem quota",
+      "limitedUntil": "Sem quota até {{reset}}",
       "belowReserve": "Atingiu a reserva mínima de quota",
       "belowReservePercent": "Atingiu a reserva mínima de quota de {{percent}}%",
       "tight": "A quota de 5 horas está quase cheia, por isso é ignorada por agora",

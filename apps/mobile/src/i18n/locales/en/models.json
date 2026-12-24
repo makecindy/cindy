@@ -176,6 +176,7 @@
       "off": "Off in this route",
       "unavailable": "Not connected, or this model cannot be selected now",
       "limited": "Out of quota",
+      "limitedUntil": "Out of quota until {{reset}}",
       "belowReserve": "Reached the minimum quota reserve",
       "belowReservePercent": "Reached the {{percent}}% minimum quota reserve",
       "tight": "Its 5-hour quota is almost full, so it is skipped for now",

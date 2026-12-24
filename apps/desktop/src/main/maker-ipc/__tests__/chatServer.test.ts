@@ -1640,6 +1640,13 @@ describe('Chat Server result delivery and refresh', () => {
       expect(posts()[0]![2].mentions).toEqual([botId]);
     });
 
+    it('does not infer the thread root author when a thread reply comes from a rich answer without an active source', async () => {
+      fixture.handle.mockImplementation(quoteResponse(quoted(), 'mentioned'));
+      expect(await service.chatServer!.reply({ groupId: roomId, rootId: quotedId, text: 'Pick A', clientId: 'thread-rich-answer',
+        mentions: { all: false, botIds: [] }, skipRootAuthorInference: true })).toMatchObject({ ok: true });
+      expect(posts()[0]![2].mentions).toEqual([]);
+    });
+
     it.each(['standard', 'topic'])('replies to a specific message in the same %s thread with only final mentions', async mode => {
       const rootId = '70000000-0000-4000-8000-000000000002';
       const original = quoted({ threadRootId: rootId });
