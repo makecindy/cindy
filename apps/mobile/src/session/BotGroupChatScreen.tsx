@@ -857,7 +857,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (at > 0) void markRemoteResourceRead(user?.id ?? '', deviceId, groupId, at);
     if (chat.markRead) void chat.markRead(incoming.map(message => message.id));
   }, [canAcknowledge, group, user?.id, deviceId, groupId, viewportOwner, latestSequence, chat.server, chat.markRead, threadRootId]);
-  // A thread shorter than the viewport emits no size or scroll event when its data changes, so the tail is measured directly.
   const confirmThreadTail = useCallback(async () => {
     const generation = ++tailConfirmation.current;
     const pending = () => generation === tailConfirmation.current && !!threadRootId && !!group && canAcknowledge()
@@ -2216,7 +2215,6 @@ async function measureGroupTailDistance(list: LegendListRef | null): Promise<num
   const [view, ...rows] = await Promise.all([list.getNativeScrollRef?.(), ...nodes].map(measureGroupWindow));
   const tail = rows.at(-1);
   if (!view || !tail) return null;
-  // Rows that overlap or leave a gap are still being repositioned after a height change.
   if (rows.some((row, index) => !row || index > 0 && Math.abs(row.y - rows[index - 1]!.y - rows[index - 1]!.height) > 2)) return null;
   return tail.y + tail.height - view.y - view.height;
 }
