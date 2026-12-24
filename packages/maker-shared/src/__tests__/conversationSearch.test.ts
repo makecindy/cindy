@@ -7,6 +7,7 @@ import {
   emptyConversationSearchResponse,
   filterResultsByRequestFilters,
   filterResultsByWorkingDirs,
+  foldConversationSearchCase,
   mergeConversationSearchFanout,
   remoteConversationSearchRequest,
   remoteIndexedSearchIgnoredWorkingDirs,
@@ -383,5 +384,15 @@ describe('remoteIndexedSearchIgnoredWorkingDirs', () => {
         ['/Work/Repo'],
       ),
     ).toBe(true);
+  });
+});
+
+describe('foldConversationSearchCase', () => {
+  it('folds Greek final sigma identically while preserving UTF-16 offset behavior', () => {
+    expect(foldConversationSearchCase('ΟΣ')).toBe('οσ');
+    expect(foldConversationSearchCase('ΟΣΑ')).toBe('οσα');
+    expect(foldConversationSearchCase('οδος')).toBe('οδοσ');
+    expect(foldConversationSearchCase('ΟΔΟΣ')).toBe('οδοσ');
+    expect(foldConversationSearchCase('ALİ')).toBe('ali\u0307');
   });
 });

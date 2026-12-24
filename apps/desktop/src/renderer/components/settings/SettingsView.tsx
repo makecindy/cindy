@@ -349,6 +349,11 @@ function SettingsViewContent() {
     startTransition(() => replaceSettingsSearch(next));
   }, [searchParams, replaceSettingsSearch]);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
+  const [contentScrollEl, setContentScrollEl] = useState<HTMLDivElement | null>(null);
+  const attachContentScrollRef = useCallback((node: HTMLDivElement | null) => {
+    contentScrollRef.current = node;
+    setContentScrollEl(node);
+  }, []);
   useLayoutEffect(() => {
     if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
   }, [activeTab, memoryPanelOpen, selectedPluginPage?.id]);
@@ -569,7 +574,7 @@ function SettingsViewContent() {
   const searchEntry = piExtensionsPanelOpen || memoryPanelOpen || (requestedEntry?.isVisible && !requestedEntry.isVisible(searchContext))
     ? null : requestedEntry;
   const searchNavigation = useMemo(() => ({ entry: searchEntry, activation: searchActivation }), [searchEntry, searchActivation]);
-  useSettingsSectionTarget(searchEntry?.targetId ?? null, contentScrollRef, searchParams.toString() + ':' + searchActivation, searchEntry?.fallbackTargetId);
+  useSettingsSectionTarget(searchEntry?.targetId ?? null, contentScrollEl, searchParams.toString() + ':' + searchActivation, searchEntry?.fallbackTargetId);
 
   if (shouldRedirectLegacyPluginTabs) {
     return <Navigate to="/settings?tab=ghosts" replace />;
@@ -604,7 +609,7 @@ function SettingsViewContent() {
         <Suspense fallback={<div role="status" className="px-4 py-6 text-sm text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
         <Activity mode={piExtensionsPanelOpen ? 'hidden' : 'visible'}>
         <div
-          ref={contentScrollRef}
+          ref={attachContentScrollRef}
           className={cn(
             settingsViewportClass,
             activeTab === 'import' || activeTab === 'ghosts' && !selectedPluginFields || activeTab === 'providers' || activeTab === 'model-groups'

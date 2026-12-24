@@ -962,6 +962,18 @@ describe('normalizeRemoteMessages', () => {
     }
   });
 
+  it('does not give a reused-ID step the result of a different tool next to it', () => {
+    const call = (id: string, toolUseId: string, toolName: string) => message({ id, role: 'tool_use', toolUseId, content: { toolName } });
+    const result = (id: string, toolUseId: string) => message({ id, role: 'tool_result', toolUseId, content: id });
+    const rows = normalizeRemoteMessages([
+      call('a', 'x', 'Read'), result('image one', 'x'),
+      call('bash', 'b', 'Bash'), call('b', 'x', 'Read'), result('exit code 0', 'b'),
+    ], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.key, row.secondaryBody, row.toolSettled])).toEqual([
+      ['a', 'image one', true], ['bash', 'exit code 0', true], ['b', undefined, false],
+    ]);
+  });
+
   it('does not reuse an earlier-turn image unless the caller preserves the receipt after its call', () => {
     const url = `cindy-media://blobs/${'f'.repeat(64)}.png`;
     const rows = [
