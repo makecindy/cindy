@@ -2372,6 +2372,14 @@ function leadingTextOfWireMessage(message: HandoffWireMessage): string | null {
   return firstText ? firstText.text : null;
 }
 
+export function isCompactSlashCommand(message: unknown): boolean {
+  if (typeof message !== 'string' && (!message || typeof message !== 'object' || !('content' in message))) {
+    return false;
+  }
+  const text = leadingTextOfWireMessage(message as HandoffWireMessage);
+  return text !== null && /^\s*\/compact(?:\s|$)/i.test(text);
+}
+
 export function isPureControlSlashCommand(message: HandoffWireMessage): boolean {
   const text = leadingTextOfWireMessage(message);
   if (text === null) return false;

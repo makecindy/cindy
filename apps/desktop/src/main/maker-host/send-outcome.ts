@@ -22,6 +22,7 @@ export const HOST_SEND_FAILURE_CODES = [
   'SEND_FAILED',
   'PLUGIN_TURN_SKIPPED',
   'PLUGIN_TURN_BLOCKED',
+  'COMPACT_NOOP',
 ] as const;
 
 export type HostSendFailureCode = (typeof HOST_SEND_FAILURE_CODES)[number];

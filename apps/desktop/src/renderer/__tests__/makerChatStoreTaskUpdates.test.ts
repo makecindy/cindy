@@ -58,13 +58,13 @@ vi.mock('@/lib/composerDraftStore', () => ({
 }));
 
 vi.mock('@/lib/makerTransport', () => ({
-  makerApiFor: () => ({
+  makerApiFor: vi.fn(() => ({
     input: {
       stop: vi.fn(async () => ({ queue: [], paused: false })),
       clearSession: vi.fn(async () => ({ queue: [], paused: false })),
     },
     closeSession: vi.fn(async () => undefined),
-  }),
+  })),
   getSessionFor: vi.fn(async () => ({})),
   listMessagesFor: vi.fn(async () => []),
   aroundMessagesFor: vi.fn(async () => []),
@@ -1511,6 +1511,95 @@ describe('getRunningSnapshot 后台 subagent 折算(真 store)', () => {
       makerChatStore.purgeSession(sid);
       dataOwnerGenerationTesting.reset();
       globalWindow.window = previousWindow;
+    }
+  });
+
+  it('only shows compactNothing toast for sessions where this window initiated compact, once across push and response, and clears after manual compact or account switch', async () => {
+    const { toast } = await import('@/lib/toast');
+    const { makerApiFor } = await import('@/lib/makerTransport');
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => '');
+    const sid = 'compact-noop-toast-' + Math.random().toString(36).slice(2, 8);
+    const otherSid = 'compact-noop-other-' + Math.random().toString(36).slice(2, 8);
+    const base = (sessionId: string) => ({
+      sessionId,
+      pendingQueue: [],
+      steeringQueueClientIds: [],
+      queuePaused: false,
+      queueExpanded: false,
+      queueInteractionLocks: [],
+      queueEditLocks: [],
+      queueAbortPending: false,
+      error: null,
+      recovery: null,
+      errorRetryText: null,
+      credentialSwitchWait: null,
+    });
+    const mockedMakerApiFor = vi.mocked(makerApiFor);
+    try {
+      setDataOwnerGeneration('account-a', 1);
+      makerChatStore.__applyInputProjectionForTest({ ...base(otherSid), compactNoop: true });
+      expect(infoSpy).not.toHaveBeenCalled();
+
+      const buttonProjection = { ...base(sid), compactNoop: true as const };
+      mockedMakerApiFor.mockReturnValueOnce({
+        input: {
+          compact: vi.fn(async () => {
+            makerChatStore.__applyInputProjectionForTest(buttonProjection);
+            return buttonProjection;
+          }),
+        },
+      } as never);
+      await makerChatStore.compactSession(sid, 'claude-sonnet-4-6', 'medium', 'ask', 'C:\\repo');
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+
+      infoSpy.mockClear();
+      mockedMakerApiFor.mockReturnValueOnce({
+        input: {
+          enqueue: vi.fn(async () => ({ ...base(sid), compactNoop: true as const })),
+        },
+      } as never);
+      await makerChatStore.sendMessage(sid, '/compact focus on tests', 'claude-sonnet-4-6', 'medium', 'ask', 'C:\\repo');
+      makerChatStore.__applyInputProjectionForTest({ ...base(sid), compactNoop: true });
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+
+      infoSpy.mockClear();
+      mockedMakerApiFor.mockReturnValueOnce({
+        input: {
+          compact: vi.fn(async () => base(sid)),
+        },
+      } as never);
+      await makerChatStore.compactSession(sid, 'claude-sonnet-4-6', 'medium', 'ask', 'C:\\repo');
+      handleStreamEvent(makerChatStore.getSnapshot(sid), {
+        sessionId: sid,
+        type: 'compact_boundary',
+        data: { boundaryId: 'b-1', trigger: 'manual', preTokens: 1000, postTokens: 200, durationMs: 50 },
+      } as never);
+      makerChatStore.__applyInputProjectionForTest({ ...base(sid), compactNoop: true });
+      expect(infoSpy).not.toHaveBeenCalled();
+
+      const queueCompact = async () => {
+        mockedMakerApiFor.mockReturnValueOnce({ input: { enqueue: vi.fn(async () => base(sid)) } } as never);
+        await makerChatStore.sendMessage(sid, '/compact', 'claude-sonnet-4-6', 'medium', 'ask', 'C:\\repo');
+      };
+      await queueCompact();
+      handleStreamEvent(makerChatStore.getSnapshot(sid), {
+        sessionId: sid,
+        type: 'compact_boundary',
+        data: { boundaryId: 'b-2', trigger: 'auto', preTokens: 1000, postTokens: 200, durationMs: 50 },
+      } as never);
+      makerChatStore.__applyInputProjectionForTest({ ...base(sid), compactNoop: true });
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+
+      infoSpy.mockClear();
+      await queueCompact();
+      makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary();
+      makerChatStore.__applyInputProjectionForTest({ ...base(sid), compactNoop: true });
+      expect(infoSpy).not.toHaveBeenCalled();
+    } finally {
+      infoSpy.mockRestore();
+      makerChatStore.purgeSession(sid);
+      makerChatStore.purgeSession(otherSid);
+      dataOwnerGenerationTesting.reset();
     }
   });
 });

@@ -14039,3 +14039,42 @@ for (const boundary of ['logout', 'account switch']) {
     void other;
   });
 }
+
+test('Host skips /compact on a freshly rebuilt Claude Code session with pending handoff and preserves handoff for the next turn (#24097)', { timeout: 10_000 }, async t => {
+  let pending = '[Session context rebuild · internal context]\nHost handoff.';
+  const lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({
+    sessionControlAdmission: { profile: 'test', current: () => lease },
+    pendingHandoff: {
+      peek: async () => pending,
+      consume: async () => { const value = pending; pending = null; return value; },
+    },
+  });
+  t.after(() => h.queue.dispose());
+  const id = 'host-compact-after-rebuild';
+  const afterCompact = await h.queue.compactInput(id, {
+    agentKind: 'claude-code',
+    workingDir: '/tmp',
+    model: 'stored-model',
+  });
+  assert.equal(afterCompact.turnInProgress, false);
+  assert.equal(afterCompact.error, null);
+  assert.equal(afterCompact.compactNoop, true);
+  assert.equal(h.queue.projection(id).compactNoop, undefined);
+  assert.equal(h.maker.getSession(id), null);
+  assert.equal(pending, '[Session context rebuild · internal context]\nHost handoff.');
+
+  await h.queue.enqueue(id, { clientId: 'c-args', text: '/compact keep summary' });
+  await waitFor(() => h.queue.projection(id).pendingQueue.length === 0 && !h.queue.projection(id).turnInProgress);
+  assert.equal(h.maker.getSession(id), null);
+  assert.equal(h.queue.projection(id).compactNoop, undefined);
+  assert.ok(h.queue.projection(id).withdrawnQueueClientIds?.includes('c-args'));
+  assert.equal(pending, '[Session context rebuild · internal context]\nHost handoff.');
+
+  await enqueue(h, id, { clientId: 'u-next', text: 'Continue on host' });
+  await waitFor(() => pending === null);
+  const sent = h.maker.getSession(id)?.sent ?? [];
+  assert.equal(sent.length, 1);
+  assert.match(String(sent[0]), /Host handoff\./);
+  assert.match(String(sent[0]), /Continue on host/);
+});

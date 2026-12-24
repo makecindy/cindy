@@ -2,6 +2,9 @@ import type { AgentInputSendResult } from './agent-input-coordinator.js';
 
 export function compactDispatchReceipt(result: AgentInputSendResult) {
   if (result.kind === 'session-dispatch' && result.dispatched) return { state: 'dispatched' } as const;
+  if (result.kind === 'host-send' && result.code === 'COMPACT_NOOP') {
+    return { state: 'noop', message: result.message } as const;
+  }
   if (result.kind === 'host-send' && result.code === 'SESSION_RUNNING') {
     return { state: 'waiting', message: `${result.code}: ${result.message}` } as const;
   }
