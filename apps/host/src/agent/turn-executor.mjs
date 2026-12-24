@@ -408,6 +408,10 @@ export function createTurnExecutor(deps) {
     }
   }
 
+  function groupClientIdFor(turn) {
+    return turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
+  }
+
   function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
     if (turn.terminal) return turn.settlement;
     turn.terminal = true;
@@ -479,7 +483,7 @@ export function createTurnExecutor(deps) {
             clientId: turn.clientId, status: 'interrupted' });
         }
         const failure = event?.data ?? error;
-        const groupClientId = turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
+        const groupClientId = groupClientIdFor(turn);
         const groupHeld = turn.groupInputId && (recoveryOwnsError || turn.groupResumeHeld);
         const groupTerminal = groupClientId && !groupHeld && !turn.interruptedByShutdown && deps.isCurrent() ? {
           sessionId, activeInputClientId: groupClientId, outcome: error ? 'error' : 'done',
@@ -2039,7 +2043,7 @@ export function createTurnExecutor(deps) {
         const closeStoppedMarker = beforeClose => closeOrdinaryMarkerWithoutFinish(id, turn, failure => {
           log.warn('stopped turn marker end failed', { sessionId: id, error: errorText(failure) });
         }, beforeClose);
-        if (turn?.running && !turn.terminal) {
+        if (turn?.running && !turn.terminal && groupClientIdFor(turn)) {
           const arrivedEvents = new Promise(resolve => setImmediate(resolve));
           if (canCloseStoppedMarker()) {
             void closeStoppedMarker(session?.isTurnRunning?.() === true

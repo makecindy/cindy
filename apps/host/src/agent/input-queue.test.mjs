@@ -9809,7 +9809,7 @@ test('a user stop still closes the marker when the Host starts quitting before t
       const id = `user-stop-then-quit-${doneArrives}-${resumed}`;
       const task = await undispatchedMarkerTask(id, { previousStart: resumed ? Date.now() - 60_000 : null });
       const { maker, handles } = createRealMarkerMaker(t);
-      const h = createHarness({ ...task.deps, getMaker: () => maker });
+      const h = createHarness({ ...task.deps, getMaker: () => maker, groupCardsActive: () => true });
       t.after(() => h.queue.dispose());
       await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
       await waitFor(() => handles[0]?.sent.length === 1);
@@ -9853,7 +9853,7 @@ for (const { engine, pending } of [
       const release = Promise.withResolvers();
       const hold = async () => { writing.resolve(); await release.promise; };
       const ended = [];
-      const h = createHarness({ ...task.deps, getMaker: () => maker,
+      const h = createHarness({ ...task.deps, getMaker: () => maker, groupCardsActive: () => true,
         markEnded: async (...args) => {
           const written = await task.deps.markEnded(...args);
           ended.push(written);
@@ -9904,6 +9904,31 @@ for (const { engine, pending } of [
     }
   });
 }
+
+test('stopping a direct Host turn closes its marker before a quit that starts right after the stop', async t => {
+  const id = 'direct-stop-then-quit';
+  const task = await undispatchedMarkerTask(id);
+  const maker = createFakeMaker();
+  const session = await maker.createSession({ id, agentKind: 'claude-code' });
+  const h = createHarness({ ...task.deps, getMaker: () => maker, groupCardsActive: () => true });
+  t.after(() => h.queue.dispose());
+  await h.queue.beginHostTurn(id);
+  assert.equal(isMarkerOpen(await task.marker()), true);
+  session.isTurnRunning = () => false;
+  const quit = Promise.withResolvers();
+  const offHubEvent = h.onHubEvent(event => {
+    if (event.type !== 'turn_stopped') return;
+    offHubEvent();
+    setImmediate(() => {
+      const quitting = beginSessionTurnEndedSuppression();
+      quit.resolve(h.queue.dispose().finally(quitting));
+    });
+  });
+  await h.queue.stop(id);
+  await quit.promise;
+  assert.equal(isMarkerOpen(await task.marker()), false, JSON.stringify(await task.marker()));
+  assert.equal(await task.restartContinuations(), 0);
+});
 
 test('real send transaction: unknown handle.send failure cancelled by shutdown keeps the marker open', async t => {
   const id = 'real-tx-shutdown-mid-send';
