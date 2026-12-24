@@ -9204,7 +9204,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       accessibilityLabel={composerLayout.attachment.active ? composerLayout.attachment.label : t('session.common.openContextPanel')}
       accessibilityHint={composerLayout.attachment.disabledReason ?? composerSendUnavailableReason ?? undefined}
       active={composerLayout.attachment.active}
-      disabled={composerLayout.attachment.disabled || (!canUseComposer && !composerLayout.attachment.active)}
+      disabled={composerLayout.attachment.disabled || voiceSendBubble.item !== null || (!canUseComposer && !composerLayout.attachment.active)}
       hitSlop={COMPOSER_CONTROL_HIT_SLOP}
       onPress={() => {
         setModelSheetOpen(false);
@@ -9238,7 +9238,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       pastePlaceholderCount={pastePlaceholderCount}
       pendingUploads={pendingUploads}
       previews={attachmentPreviews}
-      removeDisabled={composerLayout.attachment.remove.disabled}
+      removeDisabled={composerLayout.attachment.remove.disabled || voiceSendBubble.item !== null}
       removeDisabledReason={composerLayout.attachment.remove.disabledReason ?? undefined}
       testIDPrefix="session"
     />
@@ -9261,7 +9261,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       accessibilityHint={composerLayout.attachment.disabledReason ?? composerSendUnavailableReason ?? undefined}
       accessibilityLabel={composerLayout.attachment.active ? composerLayout.attachment.label : t('session.common.openContextPanel')}
       active={composerLayout.attachment.active}
-      disabled={composerLayout.attachment.disabled || (!canUseComposer && !composerLayout.attachment.active)}
+      disabled={composerLayout.attachment.disabled || voiceSendBubble.item !== null || (!canUseComposer && !composerLayout.attachment.active)}
       onPress={() => {
         setModelSheetOpen(false);
         setContextSheetView('main');
