@@ -43,12 +43,15 @@ import {
   createPiSubscriptionConnectionReader,
   buildPiNativeProvidersFromConfigs,
   buildPiSubscriptionNativeProviders,
+  getCachedPiGoogleAiUltraModels,
   mergePiNativeProviderResults,
+  parsePiBundledGoogleAiUltraModel,
   parsePiListModels,
   PI_XAI_COMPAT_FORWARD_PORT,
   piNativeKeyEnvVar,
   piNativeModelId,
   readPiBundledModels,
+  readPiGoogleAiUltraModels,
   resolvePiBundledApiByModelId,
   resolvePiBundledModelById,
   resolvePiCindyGatewayModelApi,
@@ -1977,10 +1980,48 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     }
   });
 
+  it('parses google-ai-ultra google-interactions models without accepting unrelated providers', () => {
+    expect(parsePiBundledGoogleAiUltraModel({
+      id: 'gemini-helium',
+      name: 'Gemini Helium',
+      provider: 'google-ai-ultra',
+      api: 'google-interactions',
+      reasoning: true,
+      thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      input: ['text', 'image'],
+      contextWindow: 1_048_576,
+      maxTokens: 65_536,
+    })).toEqual({
+      id: 'gemini-helium',
+      name: 'Gemini Helium',
+      reasoning: true,
+      thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      input: ['text', 'image'],
+      contextWindow: 1_048_576,
+      maxTokens: 65_536,
+    });
+    expect(parsePiBundledGoogleAiUltraModel({
+      id: 'gemini-helium',
+      provider: 'google',
+      api: 'google-generative-ai',
+    })).toBeNull();
+    expect(parsePiBundledGoogleAiUltraModel({
+      id: 'gemini-helium',
+      provider: 'google-ai-ultra',
+      api: 'google-generative-ai',
+    })).toBeNull();
+  });
+
   it.skipIf(
     process.platform !== 'darwin' || process.arch !== 'arm64' || !existsSync(bundledPiPath),
   )('reads full APIs from the exact bundled PI binary without network access', async () => {
     const catalog = await readPiBundledModels(bundledPiPath);
+    expect(catalog?.has('google-ai-ultra')).toBe(false);
+    const ultraModels = await readPiGoogleAiUltraModels(bundledPiPath, { cachedOnly: true });
+    expect(getCachedPiGoogleAiUltraModels(bundledPiPath)).toEqual(ultraModels);
+    if (ultraModels?.length) {
+      expect(ultraModels.some((model) => model.id === 'gemini-4-neon')).toBe(true);
+    }
     expect(catalog?.get('openai-codex')?.get('gpt-5.6-sol')?.api).toBe('openai-codex-responses');
     expect(catalog?.get('xai')?.get('grok-4.5')?.api).toBe('openai-responses');
     expect(catalog?.get('xai')?.get('grok-build-0.1')?.api).toBe('openai-responses');

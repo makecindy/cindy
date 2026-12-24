@@ -25,6 +25,8 @@ import {
   resolveBundledPiGatewayModelProfile,
 } from './pi-gateway-model-catalog.js';
 import { isExclusiveXaiModelId } from '../../shared/subscriptionModels.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
+import type { PiBundledGoogleAiUltraModel } from './pi-google-ai-ultra-catalog.js';
 import { resolvePiRuntimeModelDescriptor } from './catalog-to-descriptors.js';
 
 const log = createLogger('pi-host');
@@ -41,12 +43,32 @@ export type PiListedModelIds = ReadonlyMap<string, ReadonlySet<string>>;
 const piBundledModelsByBinary = new Map<string, Promise<PiBundledModelCatalog | null>>();
 const resolvedPiBundledModelsByBinary = new Map<string, PiBundledModelCatalog>();
 const listedIdsByCatalog = new WeakMap<PiBundledModelCatalog, PiListedModelIds>();
+const googleAiUltraModelsByCatalog = new WeakMap<
+  PiBundledModelCatalog,
+  readonly PiBundledGoogleAiUltraModel[]
+>();
 let latestPiBundledModelCatalog: PiBundledModelCatalog | null = null;
 
 export function listedPiModelIds(
   catalog: PiBundledModelCatalog | undefined,
 ): PiListedModelIds | undefined {
   return catalog ? listedIdsByCatalog.get(catalog) : undefined;
+}
+
+export function getCachedPiGoogleAiUltraModels(
+  binaryPath: string | null | undefined,
+): readonly PiBundledGoogleAiUltraModel[] | undefined {
+  if (!binaryPath) return undefined;
+  const catalog = resolvedPiBundledModelsByBinary.get(binaryPath);
+  return catalog ? googleAiUltraModelsByCatalog.get(catalog) : undefined;
+}
+
+export async function readPiGoogleAiUltraModels(
+  binaryPath: string,
+  options: { cachedOnly?: boolean } = {},
+): Promise<readonly PiBundledGoogleAiUltraModel[] | undefined> {
+  const catalog = await readPiBundledModels(binaryPath, options);
+  return catalog ? googleAiUltraModelsByCatalog.get(catalog) : undefined;
 }
 
 
@@ -148,6 +170,41 @@ function parsePiBundledModel(value: unknown): PiBundledModelInfo | null {
   };
 }
 
+export function parsePiBundledGoogleAiUltraModel(value: unknown): PiBundledGoogleAiUltraModel | null {
+  if (!isRecord(value)) return null;
+  if (
+    typeof value.id !== 'string' ||
+    value.id.length === 0 ||
+    value.provider !== PI_GOOGLE_AI_ULTRA_PROVIDER ||
+    value.api !== 'google-interactions'
+  )
+    return null;
+  const thinkingLevelMap = isRecord(value.thinkingLevelMap)
+    ? Object.fromEntries(
+        Object.entries(value.thinkingLevelMap).filter(
+          (entry): entry is [string, string | null] =>
+            entry[1] === null || typeof entry[1] === 'string',
+        ),
+      )
+    : undefined;
+  const input = Array.isArray(value.input)
+    ? value.input.filter((item): item is 'text' | 'image' => item === 'text' || item === 'image')
+    : [];
+  return {
+    id: value.id,
+    name: typeof value.name === 'string' && value.name.length > 0 ? value.name : value.id,
+    reasoning: value.reasoning === true,
+    ...(thinkingLevelMap && Object.keys(thinkingLevelMap).length > 0 ? { thinkingLevelMap } : {}),
+    input: input.length > 0 ? input : ['text', 'image'],
+    contextWindow:
+      typeof value.contextWindow === 'number' && value.contextWindow > 0
+        ? value.contextWindow
+        : 1_048_576,
+    maxTokens:
+      typeof value.maxTokens === 'number' && value.maxTokens > 0 ? value.maxTokens : 65_536,
+  };
+}
+
 async function readPiAvailableModels(
   binaryPath: string,
   configDir: string,
@@ -223,13 +280,26 @@ async function readPiAvailableModels(
         )
           continue;
         const catalog = new Map<string, Map<string, PiBundledModelInfo>>();
+        const ultraModels: PiBundledGoogleAiUltraModel[] = [];
+        const seenUltraIds = new Set<string>();
         for (const rawModel of message.data.models) {
           if (!isRecord(rawModel) || typeof rawModel.provider !== 'string') continue;
+          const ultraModel = parsePiBundledGoogleAiUltraModel(rawModel);
+          if (ultraModel) {
+            if (!seenUltraIds.has(ultraModel.id)) {
+              seenUltraIds.add(ultraModel.id);
+              ultraModels.push(ultraModel);
+            }
+            continue;
+          }
           const model = parsePiBundledModel(rawModel);
           if (!model) continue;
           const providerModels = catalog.get(rawModel.provider) ?? new Map();
           providerModels.set(model.id, model);
           catalog.set(rawModel.provider, providerModels);
+        }
+        if (ultraModels.length > 0) {
+          googleAiUltraModelsByCatalog.set(catalog, ultraModels);
         }
         finish(null, catalog);
         return;
@@ -297,6 +367,17 @@ export async function readPiBundledModels(
               baseUrl: 'http://127.0.0.1:1/v1',
               apiKey: 'cindy-pi-catalog-probe',
             },
+          },
+        }),
+      );
+      await fsp.writeFile(
+        path.join(configDir, 'auth.json'),
+        JSON.stringify({
+          [PI_GOOGLE_AI_ULTRA_PROVIDER]: {
+            type: 'oauth',
+            access: 'cindy-pi-catalog-probe',
+            refresh: 'cindy-pi-catalog-probe',
+            expires: 4_102_444_800_000,
           },
         }),
       );

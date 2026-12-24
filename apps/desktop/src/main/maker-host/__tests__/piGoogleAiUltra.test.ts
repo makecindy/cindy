@@ -142,6 +142,7 @@ vi.mock('../../../../../../packages/maker-core/src/agents/pi/rpc-client.js', () 
           success: true,
           data: {
             models: [
+              'gemini-helium',
               'gemini-4-hydrogen',
               'gemini-4-neon',
               'gemini-4-carbon',
@@ -246,7 +247,7 @@ describe('Pi Google AI Ultra', () => {
     expect(provider.agents).toEqual(['pi']);
     expect(provider.auth).toEqual({ method: 'oauth' });
     expect(provider.models.pi?.map(model => model.id)).toEqual([
-      'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.5-flash-lite',
+      'gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.5-flash-lite',
     ]);
     const native = buildPiGoogleAiUltraProvider({ file: '/fixture/auth.json', assertCurrent: () => undefined });
     expect(native).toMatchObject({
@@ -255,6 +256,12 @@ describe('Pi Google AI Ultra', () => {
       inheritModels: true,
     });
     expect(native.models).toEqual([
+      expect.objectContaining({
+        id: 'gemini-helium',
+        reasoning: true,
+        requiredThinkingDefault: 'medium',
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      }),
       expect.objectContaining({
         id: 'gemini-4-hydrogen',
         reasoning: true,
@@ -286,6 +293,113 @@ describe('Pi Google AI Ultra', () => {
       expect(spec).not.toHaveProperty('efforts');
       expect(spec).not.toHaveProperty('defaultEffort');
     }
+  });
+
+  it('projects bundled Pi Ultra models dynamically for newer and older Pi binaries', () => {
+    const newerCatalog = withPiGoogleAiUltra({ version: 'fixture', providers: [] }, [
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini Neon',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'],
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+      {
+        id: 'gemini-5-preview',
+        name: 'Gemini 5 Preview',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'],
+        contextWindow: 2_000_000,
+        maxTokens: 131_072,
+      },
+      {
+        id: 'gemini-helium',
+        name: 'Gemini Helium',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'],
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ]);
+    const newerModels = newerCatalog.providers[0]!.models.pi!;
+    expect(newerModels.map(model => ({ id: model.id, name: model.name, efforts: model.efforts, contextWindow: model.contextWindow, maxOutput: model.maxOutput }))).toEqual([
+      {
+        id: 'gemini-5-preview',
+        name: 'Gemini 5 Preview',
+        efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+        contextWindow: 2_000_000,
+        maxOutput: 131_072,
+      },
+      {
+        id: 'gemini-helium',
+        name: 'Gemini Helium',
+        efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+        contextWindow: 1_048_576,
+        maxOutput: 65_536,
+      },
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+        contextWindow: 1_048_576,
+        maxOutput: 65_536,
+      },
+    ]);
+
+    const newerNative = buildPiGoogleAiUltraProvider(
+      { file: '/fixture/auth.json', assertCurrent: () => undefined },
+      [
+        {
+          id: 'gemini-5-preview',
+          name: 'Gemini 5 Preview',
+          reasoning: true,
+          thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+          input: ['text', 'image'],
+          contextWindow: 2_000_000,
+          maxTokens: 131_072,
+        },
+      ],
+    );
+    expect(newerNative.models).toEqual([
+      expect.objectContaining({
+        id: 'gemini-5-preview',
+        name: 'Gemini 5 Preview',
+        contextWindow: 2_000_000,
+        maxTokens: 131_072,
+        reasoning: true,
+        requiredThinkingDefault: 'medium',
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      }),
+    ]);
+
+    const olderCatalog = withPiGoogleAiUltra({ version: 'fixture', providers: [] }, [
+      {
+        id: 'gemini-4-hydrogen',
+        name: 'Gemini 4 Hydrogen',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'],
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'],
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ]);
+    expect(olderCatalog.providers[0]!.models.pi?.map(model => model.id)).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-4-neon',
+    ]);
   });
 
   it('applies thinking efforts and model switches for Google AI Ultra models in PiAgent', async () => {
@@ -352,6 +466,18 @@ describe('Pi Google AI Ultra', () => {
       ).rejects.toThrow(
         "pi set_thinking_level refused: effort 'xhigh' is not in Pi's applied model catalog.",
       );
+
+      fixture.rpcRequests = [];
+      await handle.setModel!('gemini-helium', { providerId: 'google-ai-ultra', effort: 'xhigh' });
+      expect(fixture.rpcRequests.filter(req => req.type === 'set_model')).toEqual([
+        { type: 'set_model', provider: 'google-ai-ultra', modelId: 'gemini-helium' },
+      ]);
+      const heliumHigh = fixture.rpcRequests.filter(req => req.type === 'set_thinking_level');
+      expect(heliumHigh.length).toBeGreaterThan(0);
+      expect(heliumHigh.every(req => req.level === 'xhigh')).toBe(true);
+      fixture.rpcRequests = [];
+      await handle.setEffort!('minimal');
+      expect(fixture.rpcRequests).toEqual([{ type: 'set_thinking_level', level: 'minimal' }]);
 
       fixture.rpcRequests = [];
       await handle.setModel!('gemini-3.5-flash-lite', { providerId: 'google-ai-ultra', effort: 'minimal' });

@@ -1,6 +1,8 @@
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
-import { withPiGoogleAiUltra } from './pi-google-ai-ultra-catalog.js';
+import { withPiGoogleAiUltra, type PiBundledGoogleAiUltraModel } from './pi-google-ai-ultra-catalog.js';
 import { piGoogleAiUltraAuthFile } from './pi-google-ai-ultra.desktop.js';
+import { getReadyBinaryPath } from '../agent-binaries/index.js';
+import { getCachedPiGoogleAiUltraModels, readPiGoogleAiUltraModels } from './piNativeProvidersCore.js';
 import { listEvaluationModels } from '../cindy-evaluate/models.js';
 import { createXaiProviderTokenReader } from './xaiProviderToken.js';
 import { createCatalogCache } from './catalogCache.js';
@@ -500,6 +502,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
 }
 
 export async function refreshActiveCatalogFromSourceWithChange(): Promise<ActiveCatalogRefreshResult> {
+  warmPiGoogleAiUltraCatalog();
   await ensureActiveCatalogLoaded();
   const baseSourceConfig = buildSource();
   if (baseSourceConfig.disableFetch && !baseSourceConfig.localPath) {
@@ -817,6 +820,64 @@ function notifyNativeProviderClaimed(): void {
   }
 }
 
+let lastWarmedPiUltraBinaryPath: string | null = null;
+let lastWarmedPiUltraSignature: string | null = null;
+
+function piGoogleAiUltraCatalog(catalog: Catalog): Catalog {
+  return withPiGoogleAiUltra(catalog, getCachedPiGoogleAiUltraModels(getReadyBinaryPath('pi')));
+}
+
+function piGoogleAiUltraCatalogSignature(
+  models?: readonly PiBundledGoogleAiUltraModel[],
+): string {
+  const provider = withPiGoogleAiUltra({ version: '', providers: [] }, models).providers[0];
+  return JSON.stringify(
+    (provider?.models.pi ?? []).map((model) => [
+      model.id,
+      model.name,
+      model.efforts ?? null,
+      model.defaultEffort ?? null,
+      model.contextWindow,
+      model.maxOutput ?? null,
+      model.reasoning ?? false,
+    ]),
+  );
+}
+
+export async function refreshPiGoogleAiUltraModels(): Promise<boolean> {
+  const binary = getReadyBinaryPath('pi');
+  if (!binary) return false;
+  const before = lastWarmedPiUltraSignature
+    ?? piGoogleAiUltraCatalogSignature(getCachedPiGoogleAiUltraModels(binary));
+  const models = await readPiGoogleAiUltraModels(binary);
+  if (!models?.length) return false;
+  lastWarmedPiUltraBinaryPath = binary;
+  const after = piGoogleAiUltraCatalogSignature(models);
+  lastWarmedPiUltraSignature = after;
+  return after !== before;
+}
+
+function warmPiGoogleAiUltraCatalog(): void {
+  const binary = getReadyBinaryPath('pi');
+  if (!binary || !piGoogleAiUltraAuthFile() || lastWarmedPiUltraBinaryPath === binary) return;
+  lastWarmedPiUltraBinaryPath = binary;
+  const baseline = lastWarmedPiUltraSignature
+    ?? piGoogleAiUltraCatalogSignature(getCachedPiGoogleAiUltraModels(binary));
+  void readPiGoogleAiUltraModels(binary)
+    .then((models) => {
+      if (!models?.length) {
+        if (lastWarmedPiUltraBinaryPath === binary) lastWarmedPiUltraBinaryPath = null;
+        return;
+      }
+      const after = piGoogleAiUltraCatalogSignature(models);
+      lastWarmedPiUltraSignature = after;
+      if (after !== baseline) notifyNativeProviderClaimed();
+    })
+    .catch(() => {
+      if (lastWarmedPiUltraBinaryPath === binary) lastWarmedPiUltraBinaryPath = null;
+    });
+}
+
 let singleton: ProviderService | null = null;
 
 export function getDesktopSelectableCatalog(): Catalog {
@@ -824,7 +885,7 @@ export function getDesktopSelectableCatalog(): Catalog {
 }
 
 function getDesktopSelectableBaseCatalog(): Catalog {
-  return filterProviderCatalogForAccount(withPiGoogleAiUltra(getActiveCatalog()), {
+  return filterProviderCatalogForAccount(piGoogleAiUltraCatalog(getActiveCatalog()), {
     canUseCindyGateway: getAppCapabilities().canUseCindyGateway,
   });
 }
@@ -990,9 +1051,12 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
       };
     },
     getCatalog: getDesktopSelectableBaseCatalog,
-    refreshPickerPools: (providers, options) => refreshProviderPools(providers.map(provider => provider.id), options),
+    refreshPickerPools: (providers, options) => {
+      if (!options.snapshotOnly) warmPiGoogleAiUltraCatalog();
+      return refreshProviderPools(providers.map(provider => provider.id), options);
+    },
     projectCatalog: (catalog, routingCatalog, include, includeLastConfirmed) => {
-      const projected = projectSubscriptionPoolCatalog(withPiGoogleAiUltra(catalog), routingCatalog, include, includeLastConfirmed);
+      const projected = projectSubscriptionPoolCatalog(piGoogleAiUltraCatalog(catalog), routingCatalog, include, includeLastConfirmed);
       return routingCatalog ? projected : filterLegacyGptContextProfiles(projected);
     },
     connection: {
