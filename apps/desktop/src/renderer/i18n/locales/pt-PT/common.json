@@ -28131,6 +28131,8 @@
     "reading": "A ler as definições de “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "O Cindy em “{{name}}” é demasiado antigo para transferir. Atualize o Cindy nesse computador e tente novamente",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Não foi possível ler as definições. Verifique a ligação deste computador e tente novamente.",
+      "SETUP_READ_FAILED": "Não foi possível ler as definições de «{{name}}». Tente novamente.",
       "SETUP_SOURCE_UNAVAILABLE": "Não foi possível ler as definições de “{{name}}”. Esse computador tem de estar online com “Permitir que dispositivos da mesma conta controlem este computador” ativado",
       "SETUP_SNAPSHOT_INVALID": "Não foi possível ler as definições de “{{name}}”. Isto acontece quando os dois computadores usam versões diferentes do Cindy; atualize ambos para a mesma versão e tente novamente",
       "SETUP_PLAN_EXPIRED": "Esta lista expirou. Volte a ler as definições de “{{name}}”",

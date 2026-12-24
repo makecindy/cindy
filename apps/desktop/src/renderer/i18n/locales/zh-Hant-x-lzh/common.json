@@ -27799,6 +27799,8 @@
     "reading": "方讀「{{name}}」之規制…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "「{{name}}」上的 Cindy 版本較舊，不支援遷移。更新那台電腦上的 Cindy 後再試",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "未能讀取設定。請察本機之連線，而後再試。",
+      "SETUP_READ_FAILED": "未能讀取「{{name}}」之設定。請再試。",
       "SETUP_SOURCE_UNAVAILABLE": "未能讀取「{{name}}」上的設定。遷移需要那台電腦上線，並開啟「允許同帳號裝置控制本機」",
       "SETUP_SNAPSHOT_INVALID": "「{{name}}」回傳的設定無法辨識。兩台電腦的 Cindy 版本不同時會出現這種情況，更新到同一版本後再試",
       "SETUP_PLAN_EXPIRED": "遷移清單已過期，需要重新讀取「{{name}}」上的設定",

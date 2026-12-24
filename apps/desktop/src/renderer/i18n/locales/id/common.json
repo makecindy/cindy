@@ -27781,6 +27781,8 @@
     "reading": "Membaca pengaturan di “{{name}}”…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Versi Cindy di “{{name}}” terlalu lama dan tidak mendukung pemindahan. Perbarui Cindy di komputer itu, lalu coba lagi",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Pengaturan tidak dapat dibaca. Periksa koneksi komputer ini, lalu coba lagi.",
+      "SETUP_READ_FAILED": "Pengaturan dari “{{name}}” tidak dapat dibaca. Coba lagi.",
       "SETUP_SOURCE_UNAVAILABLE": "Pengaturan di “{{name}}” tidak bisa dibaca. Pemindahan memerlukan komputer itu online dan “Izinkan perangkat dengan akun sama mengendalikan komputer ini” menyala",
       "SETUP_SNAPSHOT_INVALID": "Pengaturan dari “{{name}}” tidak bisa dikenali. Ini terjadi jika versi Cindy di kedua komputer berbeda; perbarui keduanya ke versi yang sama, lalu coba lagi",
       "SETUP_PLAN_EXPIRED": "Daftar ini sudah kedaluwarsa. Baca lagi pengaturan di “{{name}}”",

@@ -28131,6 +28131,8 @@
     "reading": "Leyendo los ajustes de «{{name}}»…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "Cindy en «{{name}}» es demasiado antiguo para transferir. Actualiza Cindy en esa computadora y vuelve a intentarlo",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "No se pudo leer la configuración. Comprueba la conexión de este equipo e inténtalo de nuevo.",
+      "SETUP_READ_FAILED": "No se pudo leer la configuración de «{{name}}». Inténtalo de nuevo.",
       "SETUP_SOURCE_UNAVAILABLE": "No se pudieron leer los ajustes de «{{name}}». Esa computadora debe estar en línea y tener activado «Permitir que los dispositivos de la misma cuenta controlen este equipo»",
       "SETUP_SNAPSHOT_INVALID": "No se pudieron leer los ajustes de «{{name}}». Esto ocurre cuando las dos computadoras usan versiones distintas de Cindy; actualiza ambas a la misma versión y vuelve a intentarlo",
       "SETUP_PLAN_EXPIRED": "Esta lista ha caducado. Vuelve a leer los ajustes de «{{name}}»",
