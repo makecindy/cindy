@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AgentNetSessionLinks, SESSION_INVOKE_REPLAY, SessionPeer, agentNetSessionLane, routeSessionPeers, type AgentNetSessionLinksOptions, type SessionLane } from '@cindy/agent-net';
 import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkError, DeviceLinkUnsentInvokeError, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
-  type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
+  RoutedDeviceLinkClient, type DeviceLinkClientOptions, type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { createRelayFixture } from '../../../../../../scripts/device-link/relayFixture';
+import { ensureInvokeLinkReady } from '../linkRecovery';
 import { desktopTransferCodec } from '../transferCodec';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -424,14 +425,120 @@ describe('AgentNetSessionLinks', () => {
     await expect(links.controller.openLink('a-host', openPayload)).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
   });
 
-  it('opens a desktop once over the peer session while a ready loopback Device Link has 27 unacknowledged frames', async () => {
-    const relay = await createRelayFixture();
-    const client = (id: string) => new DeviceLinkClient({
-      getWsUrl: () => relay.url, getToken: async () => 'fixture-' + id,
+  function loopbackOptions(url: string, id: string): DeviceLinkClientOptions {
+    return {
+      getWsUrl: () => url, getToken: async () => 'fixture-' + id,
       getHello: () => ({ deviceName: id, platform: 'darwin', appVersion: '1', remoteControlEnabled: true, busy: false }),
       createWebSocket: (url, headers) => new WebSocket(url, { headers }),
       timing: { transportRetryIntervalMs: 100 }, logger: quiet,
+    };
+  }
+
+  it('moves the next task list and desktop request off an accepted legacy link when the encrypted session arrives late', async () => {
+    const relay = await createRelayFixture();
+    const primary = await createRelayFixture();
+    const client = (id: string) => new RoutedDeviceLinkClient(loopbackOptions(primary.url, id), undefined, {
+      active: () => true, useForPeer: () => true, primaryCapability: 'agent-net-node-v2', options: loopbackOptions(relay.url, id),
     });
+    const host = client('a-host');
+    const viewer = client('b-controller');
+    const { links, connect } = pair({ connected: false });
+    const sender = routeSessionPeers(viewer, links.controller, undefined, { legacyForHandoff: () => viewer.legacyConnection() });
+    const sessionCalls: string[] = [];
+    host.onFrame(env => {
+      if (env.kind === 'link-open') host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+    });
+    links.host.onFrame(env => {
+      if (env.kind === 'link-open') sessionCalls.push(env.kind);
+      if (env.kind === 'invoke') sessionCalls.push((env.payload as InvokePayload).channel);
+    });
+    answerOnSession(links.host);
+    const send = async (payload: InvokePayload) => {
+      await ensureInvokeLinkReady(() => sender.needsLinkRecovery('a-host'), () => sender.openLink('a-host', openPayload), () => {});
+      return sender.invoke('a-host', payload);
+    };
+    try {
+      host.start();
+      viewer.start();
+      await vi.waitFor(() => expect([host, viewer].every(c => c.legacyConnection()?.getStatus() === 'online')).toBe(true));
+      const legacyInvoke = vi.spyOn(viewer.legacyConnection()!, 'invoke');
+      await sender.openLink('a-host', { ...openPayload, capabilities: ['agent-net-node-v2'] });
+      const list = { channel: 'local-db:sessions:list', args: [] };
+      await expect(send(list)).resolves.toMatchObject({
+        ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Encrypted transport required' },
+      });
+      expect(sender.needsLinkRecovery('a-host')).toBe(false);
+      connect();
+      await vi.waitFor(() => expect(viewer.getReliableSendQueueDepth('a-host')).toBe(0));
+      expect(viewer.isLinkReady('a-host')).toBe(true);
+      await expect(send(list)).resolves.toEqual({ ok: true, result: 'session' });
+      await expect(send({ channel: REMOTE_DESKTOP_CHANNEL, args: [{ op: 'start' }] })).resolves.toEqual({ ok: true, result: 'session' });
+      expect(sender.needsLinkRecovery('a-host')).toBe(false);
+      expect(legacyInvoke).toHaveBeenCalledOnce();
+      expect(sessionCalls).toEqual(['link-open', list.channel, REMOTE_DESKTOP_CHANNEL]);
+      expect(viewer.legacyConnection()?.getStatus()).toBe('online');
+      expect(relay.connections.get('b-controller')).toBe(1);
+    } finally {
+      viewer.stop();
+      host.stop();
+      links.controller.stop();
+      links.host.stop();
+      await Promise.all([relay.close(), primary.close()]);
+    }
+  });
+
+  it('only offers a late session to an idle, authorized, same-account legacy controller', async () => {
+    const calls: string[] = [];
+    const legacy = idleDeviceLink(calls);
+    legacy.isLinkReady = () => true;
+    legacy.hasActiveOutboundLink = () => true;
+    legacy.isOutboundExplicitlyClosed = () => false;
+    const target = Object.assign(idleDeviceLink(calls), {
+      connectionFor: () => legacy,
+      isLinkReady: () => true,
+    });
+    const { links, connect } = pair({ connected: false });
+    const blocked = vi.fn(() => false);
+    const allowed = vi.fn(() => true);
+    const sender = routeSessionPeers(target, links.controller, undefined, {
+      legacyForHandoff: () => legacy, isHandoffBlocked: blocked, canRecoverPendingOpen: allowed,
+    });
+    const recover = () => sender.needsLinkRecovery('a-host');
+    const opening = sender.openLink('a-host', openPayload);
+    connect();
+    expect(recover()).toBe(false);
+    await opening;
+    expect(routeSessionPeers(target, links.controller).needsLinkRecovery('a-host')).toBe(false);
+    expect(recover()).toBe(true);
+    expect(sender.needsLinkRecovery('other-host')).toBe(false);
+    vi.spyOn(target, 'hasPendingRequestsTo').mockReturnValueOnce(true);
+    expect(recover()).toBe(false);
+    vi.spyOn(target, 'getReliableSendQueueDepth').mockReturnValueOnce(1);
+    expect(recover()).toBe(false);
+    vi.spyOn(target, 'connectionFor').mockReturnValueOnce(target);
+    expect(recover()).toBe(false);
+    vi.spyOn(legacy, 'hasActiveOutboundLink').mockReturnValueOnce(false);
+    expect(recover()).toBe(false);
+    vi.spyOn(legacy, 'isOutboundExplicitlyClosed').mockReturnValueOnce(true);
+    expect(recover()).toBe(false);
+    blocked.mockReturnValueOnce(true);
+    expect(recover()).toBe(false);
+    allowed.mockReturnValueOnce(false);
+    expect(recover()).toBe(false);
+    vi.spyOn(links.controller, 'available').mockReturnValueOnce(true);
+    expect(sender.needsLinkRecovery(providerShareHostPeer('share', 'a-host'))).toBe(false);
+    expect(recover()).toBe(true);
+    await expect(sender.invoke('a-host', { channel: REMOTE_DESKTOP_CHANNEL, args: [{ op: 'start' }] }, 1000,
+      { cancelBeforeWrite: new AbortController().signal })).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    links.controller.noteRemoteControlDisabled('a-host');
+    await expect(sender.openLink('a-host', openPayload)).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
+    expect(calls).toEqual(['device-link:openLink:a-host']);
+    expect(links.controller.ownsOutbound('a-host')).toBe(false);
+  });
+
+  it('opens a desktop once over the peer session while a ready loopback Device Link has 27 unacknowledged frames', async () => {
+    const relay = await createRelayFixture();
+    const client = (id: string) => new DeviceLinkClient(loopbackOptions(relay.url, id));
     const host = client('a-host');
     const viewer = client('b-controller');
     const { links } = pair();
