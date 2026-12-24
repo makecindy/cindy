@@ -2153,6 +2153,32 @@ describe('agent_kind enqueue snapshot', () => {
 });
 
 describe('tool_result 顺序:先 tool_result(摘要)后 tool_result_full(全文)', () => {
+  it.each(['summary-first', 'full-first'])('preserves consecutive calls with a reused id (%s)', async (order) => {
+    const id = 'reused-tool-id';
+    const results: string[] = [];
+    for (const text of ['first output', 'second output']) {
+      onToolUseEvent(SESSION, { toolUseId: id, toolName: 'Bash', input: { command: text } }, null);
+      const summary = () => onToolResultEvent(SESSION, { summary: 'done', toolUseIds: [id] }, null);
+      const full = () => onToolResultFullEvent(SESSION, { toolUseId: id, fullText: text }, null);
+      const first = order === 'summary-first' ? summary() : full();
+      const second = order === 'summary-first' ? full() : summary();
+      expect(first?.persistId).toBeDefined();
+      expect(second?.persistId).toBe(first?.persistId);
+      results.push(first!.persistId);
+    }
+    expect(results[0]).not.toBe(results[1]);
+    await flushWrites();
+    const rows = vi.mocked(createMessage).mock.calls.map(([, row]) => row);
+    expect(rows.filter(row => row.role === 'tool_use' && row.toolUseId === id)).toHaveLength(2);
+    expect(rows.filter(row => row.role === 'tool_result' && row.toolUseId === id)).toHaveLength(2);
+    if (order === 'full-first') {
+      expect(rows.filter(row => row.role === 'tool_result').map(row => row.content)).toEqual(['first output', 'second output']);
+    } else {
+      expect(updateMessageContent).toHaveBeenCalledWith(SESSION, results[0], 'first output');
+      expect(updateMessageContent).toHaveBeenCalledWith(SESSION, results[1], 'second output');
+    }
+  });
+
   it('摘要先建,全文覆盖更新;返回内容与落库内容同源', async () => {
     const r1 = onToolResultEvent(SESSION, { summary: SUMMARY, toolUseIds: ['tu_42'] }, null);
     expect(r1).toEqual({ persistId: expect.any(String), content: SUMMARY });

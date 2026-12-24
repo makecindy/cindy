@@ -1575,16 +1575,19 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       return persistId;
     }
 
-    if (toolUseId) {
-      rememberToolUseId(sessionId, toolUseId, createdAt);
-      rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot, mcpToolName);
-    }
     const existingPersistId =
       acpPlan
         ? codexPlanRowByTurnToolUseId.get(sessionId)?.get(toolUseId)?.persistId
         : !acpTool && isUpdatableToolUse(toolName) && toolUseId
           ? updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId)
           : undefined;
+    if (toolUseId) {
+      if (!isSnapshot && !existingPersistId && knownToolUseIdsBySession.get(sessionId)?.has(toolUseId)) {
+        toolResultIdByToolUseId.get(sessionId)?.delete(toolUseId);
+      }
+      rememberToolUseId(sessionId, toolUseId, createdAt);
+      rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot, mcpToolName);
+    }
     const persistId = existingPersistId ?? createId();
     if (toolUseId && !isSnapshot && getSessionDbAgentKind(sessionId) === 'pi') {
       getOrCreateSessionMap(pendingPiToolUseRowsBySession, sessionId).set(toolUseId, persistId);
