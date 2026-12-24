@@ -18,7 +18,7 @@ function harness(t: TestContext) {
   const owner = shareOutboundOwner(t, CONTROLLER);
   const access = {
     current: true, epoch: 0, member: MEMBER, stamp: 'link-1' as string | null, ids: [] as string[],
-    preSend: 'once' as 'once' | 'skip' | 'twice', syncInvalidate: false,
+    preSend: 'once' as 'once' | 'skip' | 'repeat' | 'repeat-stale', writeTimes: 1, syncInvalidate: false,
   };
   const state = Object.assign(owner.state, access);
   const listeners = new Set<() => void>();
@@ -38,8 +38,13 @@ function harness(t: TestContext) {
       assert.equal(wirePeer, WIRE);
       const preSend = state.preSend === 'once' ? options.preSend
         : state.preSend === 'skip' ? () => {}
-          : () => { options.preSend(); try { options.preSend(); } catch { } };
-      return owner.send(args, { ...options, preSend });
+          : () => {
+            options.preSend();
+            if (state.preSend === 'repeat-stale') state.epoch++;
+            options.preSend();
+          };
+      const onRequestWritten = () => { for (let i = 0; i < state.writeTimes; i++) options.onRequestWritten(); };
+      return owner.send(args, { ...options, preSend, onRequestWritten });
     },
     onInvalidated(listener) {
       listeners.add(listener);
@@ -284,17 +289,39 @@ test('after dispose start and send are refused without opening a new connection'
   assert.equal(h.listeners.size, 0);
 });
 
-test('a link port that skips preSend or calls it twice fails instead of returning success', async t => {
-  for (const mode of ['skip', 'twice'] as const) {
+test('a link port that writes without preSend, or writes one request twice, fails instead of returning success', async t => {
+  for (const mode of ['skip', 'written twice'] as const) {
     await t.test(mode, async t => {
       const h = harness(t);
       await h.outbound.start(h.input());
-      h.state.preSend = mode;
+      if (mode === 'skip') h.state.preSend = 'skip';
+      else h.state.writeTimes = 2;
       await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: mode }]),
-        /PROVIDER_SHARE_OUTBOUND_LINK_CONTRACT|preSend/);
+        /PROVIDER_SHARE_OUTBOUND_LINK_CONTRACT|preSend|more than once/);
       assert.equal(h.outbound.running('guest-session'), false);
     });
   }
+});
+
+test('preSend repeated as a guard for one request, as the device link client does, writes it once', async t => {
+  const h = harness(t);
+  h.state.preSend = 'repeat';
+  await h.outbound.start(h.input());
+  await h.outbound.send('guest-session', [{ type: 'user', content: 'guarded twice' }]);
+  await until(() => h.state.sends.length === 1, 'owner send');
+  assert.equal(h.count('open'), 1);
+  assert.equal(h.count('call', 'send'), 1);
+});
+
+test('a repeated preSend still refuses the write when access changed between the two checks', async t => {
+  const h = harness(t);
+  await h.outbound.start(h.input());
+  const sends = h.count('call', 'send');
+  h.state.preSend = 'repeat-stale';
+  await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: 'stale guard' }]), refused);
+  assert.equal(h.count('call', 'send'), sends);
+  assert.equal(h.state.sends.length, 0);
+  assert.equal(h.outbound.running('guest-session'), false);
 });
 
 test('an invalidation delivered synchronously while subscribing leaves no subscription or dead connection', async t => {

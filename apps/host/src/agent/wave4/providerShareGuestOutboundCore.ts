@@ -162,6 +162,8 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
       if (key && written.has(key)) throw outboundError(REPLAY, 'the request was already sent to the other computer');
       const cancel = options?.cancelBeforeWrite ? AbortSignal.any([options.cancelBeforeWrite, abort.signal]) : abort.signal;
       let presented = 0;
+      let claimed = false;
+      let writes = 0;
       let reply: ShareOutboundReply;
       try {
         reply = await ports.send(wirePeer, args, {
@@ -171,17 +173,19 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
           },
           preSend() {
             presented++;
-            if (presented > 1) throw outboundError(CONTRACT, 'the link called preSend more than once');
             options?.preSend?.();
             cancel.throwIfAborted();
             checkLink();
-            if (key) {
+            if (key && !claimed) {
               if (written.has(key)) throw outboundError(REPLAY, 'the request was already sent to the other computer');
               written.add(key);
+              claimed = true;
             }
           },
           cancelBeforeWrite: cancel,
           onRequestWritten() {
+            writes++;
+            if (writes > 1) return;
             options?.onRequestWritten?.();
           },
         });
@@ -190,8 +194,9 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
         if (error instanceof Error && error.name === 'AbortError') throw error;
         throw remoteAgentLinkError(error, wirePeer);
       }
-      if (presented !== 1) {
-        const reason = outboundError(CONTRACT, 'the link did not call preSend exactly once');
+      if (presented === 0 || writes > 1) {
+        const reason = outboundError(CONTRACT, presented === 0
+          ? 'the link wrote the request without calling preSend' : 'the link wrote the same request more than once');
         invalidate(reason);
         throw reason;
       }
