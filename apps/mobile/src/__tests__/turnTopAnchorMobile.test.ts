@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as scrollModel from '@/session/messageScroll';
+import { MOBILE_FOCUS_SETTLE_MAX_MS, stepMobileFocusSettle } from '@/session/messageHistoryAnchor';
 import { createMobileTailFollower } from '@/session/messageTailFollower';
 import {
   DEFAULT_TURN_TOP_PADDING_PX,
@@ -828,6 +829,9 @@ function productionHarness(options: {
   const flushFrames = () => {
     while (scheduledFrames.length > 0) scheduledFrames.shift()!();
   };
+  const flushFrame = () => {
+    for (const run of scheduledFrames.splice(0)) run();
+  };
 
   const environment: Record<string, any> = {
     ...scrollModel,
@@ -886,6 +890,8 @@ function productionHarness(options: {
     acknowledgeCompanionReadRef,
     reopeningAnchorRef,
     reopeningFrameRef: ref<number | null>(null),
+    stepMobileFocusSettle,
+    MOBILE_FOCUS_SETTLE_MAX_MS,
     itemsForStructureRef,
     readingPositionActiveRef,
     remoteDeviceId: 'remote-device',
@@ -998,6 +1004,7 @@ function productionHarness(options: {
     checkTurnTopAnchorRef,
     scrollEvent,
     flushFrames,
+    flushFrame,
   };
 }
 
@@ -2857,7 +2864,7 @@ function productionHarness(options: {
 
       resolvedOffset = 2400;
       h.callbacks.handleItemSizeChanged({ itemKey: 'a1' });
-      h.flushFrames();
+      h.flushFrame();
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({
         offset: 2400,
         animated: false,
@@ -2867,7 +2874,7 @@ function productionHarness(options: {
       targetMeasured = true;
       resolvedOffset = 3100;
       h.callbacks.handleItemSizeChanged({ itemKey: 'u2' });
-      h.flushFrames();
+      h.flushFrame();
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({
         offset: 3100,
         animated: false,
@@ -2876,7 +2883,7 @@ function productionHarness(options: {
       const callCount = h.mockListRef.current.scrollToOffset.mock.calls.length;
       h.scrollMetricsRef.current.offsetY = 3100;
       h.callbacks.handleItemSizeChanged({ itemKey: 'a2' });
-      h.flushFrames();
+      h.flushFrame();
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(callCount);
     });
 

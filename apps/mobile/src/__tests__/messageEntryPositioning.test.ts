@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { MOBILE_FOCUS_SETTLE_MAX_MS } from '@/session/messageHistoryAnchor';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 import {
   computeMobileFocusViewportOffset,
@@ -48,7 +49,7 @@ function fixture(focused: string | null = null, saved?: object) {
     isDraggingRef: ref(false), isMomentumScrollingRef: ref(false), historyTouchStartYRef: ref(null),
     scrollMetricsRef: ref({ contentHeight: 0, offsetY: 0, viewportHeight: 0 }),
     topOverlayHeightRef: ref(0), bottomOverlayHeightRef: ref(0),
-    computeMobileFocusViewportOffset, shouldAnimateMobileFocusScroll,
+    computeMobileFocusViewportOffset, shouldAnimateMobileFocusScroll, MOBILE_FOCUS_SETTLE_MAX_MS,
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => null),
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     mobileMessageHistoryAnchorIdentity: undefined,

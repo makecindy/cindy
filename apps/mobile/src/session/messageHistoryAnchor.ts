@@ -337,3 +337,42 @@ export function isMobileHistoryAnchorSettled(
     && Math.abs(currentOffset - targetOffset) <= tolerance
     && Math.abs(previousTargetOffset - targetOffset) <= tolerance;
 }
+
+export const MOBILE_FOCUS_SETTLE_MAX_MS = 10_000;
+const MOBILE_FOCUS_SETTLE_STABLE_FRAMES = 30;
+const MOBILE_FOCUS_SETTLE_FALLBACK_FRAMES = 60;
+const MOBILE_FOCUS_SETTLE_RETRY_FRAMES = 8;
+
+export interface MobileFocusSettleSample {
+  target: number;
+  offset: number;
+  stableFrames: number;
+}
+
+export function stepMobileFocusSettle(
+  previous: MobileFocusSettleSample | undefined,
+  input: {
+    anchorOffset: number;
+    nativeOffset: number;
+    contentHeight: number;
+    viewportHeight: number;
+    targetMeasured: boolean;
+    tolerance: number;
+  },
+): { sample: MobileFocusSettleSample; scroll: boolean; settled: boolean } {
+  const target = input.contentHeight > 0 && input.viewportHeight > 0
+    ? Math.min(input.anchorOffset, Math.max(0, input.contentHeight - input.viewportHeight))
+    : input.anchorOffset;
+  const stable = previous !== undefined
+    && Math.abs(previous.target - target) <= input.tolerance
+    && Math.abs(previous.offset - input.nativeOffset) <= input.tolerance;
+  const stableFrames = stable ? previous.stableFrames + 1 : 0;
+  const aligned = Math.abs(input.nativeOffset - target) <= input.tolerance;
+  return {
+    sample: { target, offset: input.nativeOffset, stableFrames },
+    scroll: !aligned && stableFrames % MOBILE_FOCUS_SETTLE_RETRY_FRAMES === 0,
+    settled: stableFrames >= (aligned && input.targetMeasured
+      ? MOBILE_FOCUS_SETTLE_STABLE_FRAMES
+      : MOBILE_FOCUS_SETTLE_FALLBACK_FRAMES),
+  };
+}

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { stepMobileFocusSettle, type MobileFocusSettleSample } from '@/session/messageHistoryAnchor';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(),
@@ -116,6 +117,8 @@ describe('reading position after real row measurements', () => {
       historyPositioningRef: { current: true },
       reopeningAnchorRef: { current: { anchor: { key: 'saved', viewportOffset: -30 }, expires: Date.now() + 1500, corrections: 0 } as null | { anchor: object; expires: number; corrections: number } },
       reopeningFrameRef: { current: null as number | null },
+      scrollMetricsRef: { current: { offsetY: 200, contentHeight: 1400, viewportHeight: 600 } },
+      stepMobileFocusSettle,
       requestAnimationFrame: vi.fn((callback: () => void) => { frame = callback; return 1; }),
       listRef: { current: { getState: () => list, scrollToOffset } },
       mobileMessageHistoryRowKeyByIdentity: vi.fn(),
@@ -147,22 +150,60 @@ describe('reading position after real row measurements', () => {
     r.run(); r.flush(); expect(r.scrollToOffset).not.toHaveBeenCalled();
     expect(r.reopeningAnchorRef.current).toBeNull();
   });
-  it('converges focus anchors even before the target row itself measures and clamps near the bottom', () => {
-    const r = setup();
-    const listWithContent = r.list as typeof r.list & { contentLength?: number };
-    listWithContent.contentLength = 1400;
+  const focusing = (r: ReturnType<typeof setup>) => {
     r.reopeningAnchorRef.current = {
       anchor: { key: 'saved', viewportOffset: 120 },
-      expires: Date.now() + 1500,
+      expires: Date.now() + 10_000,
       corrections: 0,
       source: 'focus',
-    } as typeof r.reopeningAnchorRef.current;
+    } as { anchor: object; expires: number; corrections: number; source: string; settle?: MobileFocusSettleSample };
+  };
+  it('converges focus anchors even before the target row itself measures and clamps near the bottom', () => {
+    const r = setup();
+    focusing(r);
     r.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(950);
     r.run(); r.flush();
     expect(r.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 800, animated: false });
-    r.list.scroll = 800;
-    r.run(); r.flush();
+    r.scrollMetricsRef.current.offsetY = 800;
+    r.flush(); r.flush();
     expect(r.scrollToOffset).toHaveBeenCalledTimes(1);
+  });
+  it('keeps following a focus target while rows above it are still being measured', () => {
+    const r = setup();
+    focusing(r);
+    r.list.sizeAtIndex.mockReturnValue(100);
+    r.scrollMetricsRef.current.contentHeight = 9000;
+    r.run();
+    for (let batch = 0; batch < 30; batch++) {
+      const target = 5000 - batch * 100;
+      r.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(target);
+      r.flush();
+      expect(r.scrollToOffset).toHaveBeenLastCalledWith({ offset: target, animated: false });
+      r.list.scroll = target;
+      r.scrollMetricsRef.current.offsetY = target;
+    }
+    expect(r.reopeningAnchorRef.current).not.toBeNull();
+    for (let frame = 0; frame < 40; frame++) r.flush();
+    expect(r.reopeningAnchorRef.current).toBeNull();
+    expect(r.scrollToOffset).toHaveBeenCalledTimes(30);
+  });
+  it('trusts the native offset when the list has only updated its own scroll position', () => {
+    const r = setup();
+    focusing(r);
+    r.list.sizeAtIndex.mockReturnValue(100);
+    r.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(700);
+    r.list.scroll = 700;
+    r.run(); r.flush();
+    expect(r.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 700, animated: false });
+  });
+  it('gives up a focus target as soon as the user takes over', () => {
+    const r = setup();
+    focusing(r);
+    r.run(); r.flush();
+    r.scrollToOffset.mockClear();
+    r.reopeningAnchorRef.current = null;
+    r.flush(); r.flush();
+    expect(r.scrollToOffset).not.toHaveBeenCalled();
   });
 });
 

@@ -8,6 +8,8 @@ import {
   resolveMobileHistoryAnchorOffset,
   shouldDisableAndroidHistoryPrependNativeMvcp,
   shouldStageAndroidHistoryPrepend,
+  stepMobileFocusSettle,
+  type MobileFocusSettleSample,
 } from '@/session/messageHistoryAnchor';
 import {
   mobileMessageHistoryAnchorIdentity,
@@ -22,6 +24,35 @@ describe('messageHistoryAnchor', () => {
     expect(mobileHistoryPrependUsesAppOwnedAnchor('ios')).toBe(false);
     expect(mobileHistoryPrependUsesAppOwnedAnchor('android')).toBe(true);
     expect(mobileHistoryPrependUsesAppOwnedAnchor('web')).toBe(false);
+  });
+
+  it('settles a jump target only after it is measured and stops moving', () => {
+    const input = { anchorOffset: 900, nativeOffset: 900, contentHeight: 3000, viewportHeight: 600, tolerance: 2 };
+    let sample: MobileFocusSettleSample | undefined;
+    for (let frame = 0; frame < 45; frame++) {
+      const step = stepMobileFocusSettle(sample, { ...input, targetMeasured: false });
+      expect(step).toMatchObject({ scroll: false, settled: false });
+      sample = step.sample;
+    }
+    expect(stepMobileFocusSettle(sample, { ...input, targetMeasured: true }).settled).toBe(true);
+    expect(stepMobileFocusSettle(sample, { ...input, anchorOffset: 700, targetMeasured: true }))
+      .toMatchObject({ scroll: true, settled: false, sample: { target: 700, stableFrames: 0 } });
+  });
+
+  it('retries an unreachable jump target sparingly and then gives up', () => {
+    const input = { anchorOffset: 900, nativeOffset: 884, contentHeight: 3000, viewportHeight: 600,
+      targetMeasured: true, tolerance: 2 };
+    let sample: MobileFocusSettleSample | undefined;
+    let scrolls = 0;
+    let frames = 0;
+    for (; frames < 200; frames++) {
+      const step = stepMobileFocusSettle(sample, input);
+      sample = step.sample;
+      if (step.scroll) scrolls++;
+      if (step.settled) break;
+    }
+    expect(frames).toBe(60);
+    expect(scrolls).toBe(8);
   });
 
   it('waits for the native viewport instead of trusting LegendList optimistic scroll state', () => {

@@ -523,6 +523,9 @@ import {
   resolveMobileHistoryAnchorOffset,
   shouldDisableAndroidHistoryPrependNativeMvcp,
   shouldStageAndroidHistoryPrepend,
+  stepMobileFocusSettle,
+  MOBILE_FOCUS_SETTLE_MAX_MS,
+  type MobileFocusSettleSample,
   type AndroidHistoryPrependStage,
   type MobileHistoryAnchor,
   type MobileHistoryAnchorPendingCorrection,
@@ -1186,6 +1189,7 @@ export function MessageRenderer({
   const companionEntryStateRef = useRef<CompanionEntryPositioning | null>(null);
   const companionEntryReleasedRef = useRef(false);
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top' | 'focus';
+    settle?: MobileFocusSettleSample;
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
@@ -1686,33 +1690,57 @@ export function MessageRenderer({
 
   const reconcileReopeningAnchor = useCallback(() => {
     if (!historyPositioningRef.current || !reopeningAnchorRef.current || reopeningFrameRef.current !== null) return;
-    reopeningFrameRef.current = requestAnimationFrame(() => {
+    const step = () => {
       reopeningFrameRef.current = null;
       const pending = reopeningAnchorRef.current;
       if (!pending || !historyPositioningRef.current) return;
-      if (Date.now() > pending.expires || pending.corrections >= 20) {
+      const focusing = pending.source === 'focus';
+      if (Date.now() > pending.expires || (!focusing && pending.corrections >= 20)) {
         reopeningAnchorRef.current = null;
         return;
       }
       const state = listRef.current?.getState();
-      if (!state || state.scrollLength <= 0) return;
+      if (!state) return;
+      if (focusing) reopeningFrameRef.current = requestAnimationFrame(step);
+      if (state.scrollLength <= 0) return;
       const key = pending.anchor.identityKey
         ? (mobileMessageHistoryRowKeyByIdentity(state.data, pending.anchor.identityKey) ?? pending.anchor.key)
         : pending.anchor.key;
       const index = state.data.findIndex((item) => item.key === key);
       if (index < 0) return;
-      if (pending.source !== 'focus' && !Number.isFinite(state.sizeAtIndex(index))) return;
+      const measured = Number.isFinite(state.sizeAtIndex(index));
+      if (!focusing && !measured) return;
       const resolvedTarget = resolveMobileMessageHistoryAnchorOffset(pending.anchor, state,
         getCurrentHistoryTopOffsetAdjustment());
       if (resolvedTarget === null) return;
-      const target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
+      let target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
         ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
         : resolvedTarget;
-      if (Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
+      if (focusing) {
+        const metrics = scrollMetricsRef.current;
+        const settle = stepMobileFocusSettle(pending.settle, {
+          anchorOffset: resolvedTarget,
+          nativeOffset: metrics.offsetY,
+          contentHeight: metrics.contentHeight,
+          viewportHeight: metrics.viewportHeight,
+          targetMeasured: measured,
+          tolerance: MOBILE_ANCHOR_VERIFY_TOLERANCE,
+        });
+        pending.settle = settle.sample;
+        if (settle.settled) {
+          reopeningAnchorRef.current = null;
+          return;
+        }
+        if (!settle.scroll) return;
+        target = settle.sample.target;
+      } else if (Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        return;
+      }
       pending.corrections++;
       markProgrammaticScroll(false);
       listRef.current?.scrollToOffset({ offset: target, animated: false });
-    });
+    };
+    reopeningFrameRef.current = requestAnimationFrame(step);
   }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll]);
 
   const releaseAndroidPrependViewportOwnership = useCallback((generation: number) => {
@@ -4382,7 +4410,7 @@ export function MessageRenderer({
     const armFocusAnchor = () => {
       reopeningAnchorRef.current = {
         anchor: focusAnchor,
-        expires: Date.now() + 1800,
+        expires: Date.now() + MOBILE_FOCUS_SETTLE_MAX_MS,
         corrections: 0,
         source: 'focus',
       };
