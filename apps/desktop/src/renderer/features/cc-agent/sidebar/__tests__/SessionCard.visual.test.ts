@@ -2170,18 +2170,14 @@ describe('pinned card attention dot accessible name', () => {
     name: (name) => name.split(names.awaiting).length - 1 === count,
   });
 
-  it.each(['done', 'awaiting'] as const)('says the generic plugin page wait once when the unread kind is %s', (kind) => {
+  it.each(kinds)('shows and announces the current plugin page wait once when the unread kind is %s', (kind) => {
     mocks.attentionKindBySession.set(pinned.id, kind);
-    draw('card', page('needs-interaction'), true);
+    const card = draw('card', page('needs-interaction'), true);
+    expect(card.container.querySelector('[class*="bg-[var(--card-status-awaiting)]"]')).not.toBeNull();
+    expect(card.container.querySelector('[class*="bg-[var(--card-status-error)]"]')).toBeNull();
     expect(exposedNames()).toEqual(['awaiting']);
     expect(awaitingRows(1)).toHaveLength(1);
     expect(screen.getByText(names.awaiting).closest('.sr-only')).toBeNull();
-  });
-
-  it('keeps only the failure name when an unread failure outranks the page wait', () => {
-    mocks.attentionKindBySession.set(pinned.id, 'error');
-    draw('card', page('needs-interaction'), true);
-    expect(exposedNames()).toEqual(['error']);
   });
 
   it('keeps the dot name beside a specific plugin page wait', () => {
