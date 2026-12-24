@@ -46,6 +46,7 @@ import {
   resolveClaudeForkAssistantAnchor,
 } from './claudeTranscriptAnchors';
 import { createLogger } from '../logger';
+import { assertCompanionMainChatEligible } from './sideChatEligibilityCore.js';
 
 const log = createLogger('maker-orchestration/fork');
 
@@ -194,25 +195,13 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
   if ((source.source === 'side-chat' && !source.sideChatPromoted) || source.source === 'review') {
     throw forkError('UNSUPPORTED_HISTORY', 'Open a side chat from the main task');
   }
-  const assertCompanionMainChat = async () => {
-    const [link] = owner ? await db.select({ botId: botSessionLinks.botId })
-      .from(botSessionLinks)
-      .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
-      .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-      .where(and(
-        eq(botSessionLinks.sessionId, sourceSessionId),
-        eq(botSessionLinks.role, 'canonical'),
-        isNull(botSessionLinks.routeKey),
-        isNull(botSessionLinks.archivedAt),
-        eq(botProfiles.canonicalSessionId, sourceSessionId),
-        or(isNull(botProfiles.hiddenAt), eq(botProfiles.hiddenAt, 0)),
-        eq(botProfiles.status, 'active'),
-        eq(sessions.source, 'bot'),
-        eq(sessions.status, 'active'),
-      )).limit(1) : [];
-    check();
-    if (!link || isCompanionShadowed(link.botId)) throw forkError('UNSUPPORTED_HISTORY', 'Open a side chat from the main task');
-  };
+  const assertCompanionMainChat = () => assertCompanionMainChatEligible({
+    db,
+    schema: { botProfiles, botSessionLinks, sessions },
+    owner,
+    isShadowed: isCompanionShadowed,
+    assertCurrent: check,
+  }, sourceSessionId);
   if (source.source === 'bot') await assertCompanionMainChat();
   if (childId) {
     const [existing] = await db.select().from(sessions).where(eq(sessions.id, childId)).limit(1);
