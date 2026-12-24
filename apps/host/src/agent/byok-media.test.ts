@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -204,7 +205,7 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
   };
   const removeSnapshot = () => { stored = null; };
   return { call, avatar, state, get projection() { return projection; }, disabled, rotate, pause, restart: start, removeSnapshot,
-    reads: () => reads, opened };
+    reads: () => reads, opened, profileDir };
 }
 
 const validBody = { prompt: '一只红苹果放在白色桌面上', size: '1024x1024', response_format: 'b64_json' };
@@ -326,4 +327,84 @@ test('a paused enterprise model takes no new tasks after a refresh or a restart,
     assert.equal(f.state.taskPolls.length, polls + 1, phase);
     assert.equal(f.state.taskPolls.at(-1)?.authorization, 'Bearer member-key-1', phase);
   }
+});
+
+test('a paid enterprise video task stays pollable and recoverable after sign-out and sign-in bumps session generation', async t => {
+  const f = await fixture(t, { video: true });
+  const videoBody = { content: [{ type: 'text', text: '海岸线' }], resolution: '480P', duration: 5, ratio: '16:9' };
+  const submitted = await f.call({ action: 'prepare', capability: 'video.generate', providerId, modelId: videoModel });
+  assert.equal(submitted.ok, true, JSON.stringify(submitted));
+  const invocationId = String(submitted.invocation_id);
+  const pending = await f.call({ action: 'request', invocationId, body: videoBody });
+  assert.equal(pending.ok, true, JSON.stringify(pending));
+  assert.equal(pending.status, 'pending', JSON.stringify(pending));
+
+  const connectionBeforeReauth = await resolveProviderHttpConnection(providerId, videoModel, 'video.generate', 'pi');
+  assert.ok(connectionBeforeReauth);
+
+  configureHostOwner({ userDataDir: f.profileDir, ownerId: null });
+  clearModelVisibilityMirror();
+  configureHostOwner({ userDataDir: f.profileDir, ownerId });
+  const nextStamp = getActiveDataOwnerPushStamp();
+  assert.equal(syncModelVisibilityMirrorForOwner({}, nextStamp, nextStamp, isAppSessionBoundaryPending(), () => {}), true);
+  f.projection.setOwner(ownerId, 'cn', organizationId, nextStamp.ownerGeneration);
+  await f.projection.getStatus();
+
+  assert.throws(() => connectionBeforeReauth.assertCurrent(), /CONNECTION_CHANGED/);
+  const connectionAfterReauth = await resolveProviderHttpConnection(providerId, videoModel, 'video.generate', 'pi');
+  assert.ok(connectionAfterReauth);
+  assert.equal(connectionAfterReauth.revision, connectionBeforeReauth.revision);
+
+  const polled = await f.call({ action: 'poll', invocationId });
+  assert.equal(polled.ok, true, JSON.stringify(polled));
+  assert.equal(polled.status, 'pending', JSON.stringify(polled));
+  assert.equal(f.state.taskPolls.length, 1);
+
+  const recovered = await f.call({
+    action: 'prepare',
+    capability: 'video.generate',
+    providerId,
+    modelId: videoModel,
+    sourceInvocationId: invocationId,
+  });
+  assert.equal(recovered.ok, true, JSON.stringify(recovered));
+  assert.equal(recovered.status, 'pending', JSON.stringify(recovered));
+  assert.equal(recovered.next_action, 'poll', JSON.stringify(recovered));
+
+  const row = f.opened.db.prepare('SELECT guide_json FROM media_invocations WHERE id = ?').get(invocationId) as { guide_json: string };
+  const parsedGuide = JSON.parse(row.guide_json) as { binding: { connectionRevision: string } };
+  const legacySameAccount = 'byok-media:1:' + createHash('sha256').update(JSON.stringify([
+    providerId, 1, connectionAfterReauth.baseUrl, `cloud:${ownerId}:7`, organizationId,
+  ])).digest('hex');
+  parsedGuide.binding.connectionRevision = legacySameAccount;
+  f.opened.db.prepare('UPDATE media_invocations SET guide_json = ? WHERE id = ?').run(JSON.stringify(parsedGuide), invocationId);
+
+  const legacyPoll = await f.call({ action: 'poll', invocationId });
+  assert.equal(legacyPoll.ok, true, JSON.stringify(legacyPoll));
+  assert.equal(legacyPoll.status, 'pending', JSON.stringify(legacyPoll));
+
+  const legacyRecovered = await f.call({
+    action: 'prepare',
+    capability: 'video.generate',
+    providerId,
+    modelId: videoModel,
+    sourceInvocationId: invocationId,
+  });
+  assert.equal(legacyRecovered.ok, true, JSON.stringify(legacyRecovered));
+  assert.equal(legacyRecovered.status, 'pending', JSON.stringify(legacyRecovered));
+  assert.equal(legacyRecovered.next_action, 'poll', JSON.stringify(legacyRecovered));
+
+  const legacyOtherAccount = 'byok-media:1:' + createHash('sha256').update(JSON.stringify([
+    providerId, 1, connectionAfterReauth.baseUrl, 'cloud:other-owner:7', organizationId,
+  ])).digest('hex');
+  parsedGuide.binding.connectionRevision = legacyOtherAccount;
+  f.opened.db.prepare('UPDATE media_invocations SET guide_json = ? WHERE id = ?').run(JSON.stringify(parsedGuide), invocationId);
+  assert.equal((await f.call({ action: 'poll', invocationId })).errorCode, 'CONNECTION_CHANGED');
+  assert.equal((await f.call({
+    action: 'prepare',
+    capability: 'video.generate',
+    providerId,
+    modelId: videoModel,
+    sourceInvocationId: invocationId,
+  })).errorCode, 'RECOVERY_TARGET_MISMATCH');
 });

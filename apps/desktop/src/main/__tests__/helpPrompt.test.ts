@@ -121,6 +121,27 @@ describe('buildHelpPrompt', () => {
   );
 
   it.each(['claude-code', 'codex'] as const)(
+    'packs cross-device automation preparation and manual assistance into the tools topic for %s',
+    (agentKind) => {
+      const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'tools');
+      expect(docs).toHaveLength(1);
+      const prompt = buildHelpPrompt(history, 'en', agentKind, docs);
+      expect(prompt).toContain('Remote Desktop');
+      expect(prompt).toContain('send_to_session');
+      expect(prompt).toContain('off by default');
+      expect(prompt).toContain('needs no extra system permission');
+      expect(prompt).toContain('started or restarted afterward');
+      expect(prompt).toContain('Claude Code fixes its MCP tool list at session start');
+      expect(prompt).toContain('manual sign-in or input');
+      expect(prompt).toContain('does not inherit paths from the source computer');
+      expect(prompt).toContain('results and files stay there');
+      expect(prompt).toContain('returned remote files and images');
+      expect(prompt).toContain('Git repository the target computer can reach');
+      expect(prompt).toContain('local files are not carried along with the message');
+    },
+  );
+
+  it.each(['claude-code', 'codex'] as const)(
     'preserves enabled slash-command guidance in the packaged help knowledge for %s',
     (agentKind) => {
       const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'commands');
