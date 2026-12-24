@@ -67,18 +67,6 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
     vi.useRealTimers();
   });
 
-  function renderHook(onFailure: () => void): { current: AndroidLargeHtmlResult | null } {
-    const holder: { current: AndroidLargeHtmlResult | null } = { current: null };
-    function Harness() {
-      holder.current = useAndroidLargeHtmlSource(LARGE_HTML, {
-        csp: TEST_CSP,
-        onFailure,
-      });
-      return null;
-    }
-    return Object.assign(holder, { Harness });
-  }
-
   it('ignores same-origin non-document errors such as /favicon.ico 404 while loading', async () => {
     const close = vi.fn().mockResolvedValue(undefined);
     const bootstrapUrl = `http://127.0.0.1:4321/__cindy/${'a'.repeat(48)}`;
@@ -88,7 +76,7 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
     const onFailure = vi.fn();
     const onUnhandled = vi.fn();
     const onDocumentLoaded = vi.fn();
-    let latest: AndroidLargeHtmlResult | null = null;
+    let latest!: AndroidLargeHtmlResult;
     function Harness() {
       latest = useAndroidLargeHtmlSource(LARGE_HTML, { csp: TEST_CSP, onFailure });
       return null;
@@ -99,19 +87,19 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
       await Promise.resolve();
     });
 
-    expect(latest!.source).toEqual({ uri: bootstrapUrl });
+    expect(latest.source).toEqual({ uri: bootstrapUrl });
     expect(start).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      latest!.handleHttpError(
+      latest.handleHttpError(
         { nativeEvent: { url: 'http://127.0.0.1:4321/favicon.ico', statusCode: 404 } },
         onUnhandled,
       );
-      latest!.handleHttpError(
+      latest.handleHttpError(
         { nativeEvent: { url: 'http://127.0.0.1:4321/missing.png', statusCode: 404 } },
         onUnhandled,
       );
-      latest!.handleError(
+      latest.handleError(
         { nativeEvent: { url: 'http://127.0.0.1:4321/favicon.ico', code: -6 } },
         onUnhandled,
       );
@@ -122,11 +110,11 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
     expect(onFailure).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
     expect(start).toHaveBeenCalledTimes(1);
-    expect(latest!.source).toEqual({ uri: bootstrapUrl });
-    expect(latest!.failed).toBe(false);
+    expect(latest.source).toEqual({ uri: bootstrapUrl });
+    expect(latest.failed).toBe(false);
 
     await act(async () => {
-      const completed = latest!.handleLoadEnd(
+      const completed = latest.handleLoadEnd(
         { nativeEvent: { url: 'http://127.0.0.1:4321/index.html' } },
         onDocumentLoaded,
       );
@@ -145,7 +133,7 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
 
     const onFailure = vi.fn();
     const onUnhandled = vi.fn();
-    let latest: AndroidLargeHtmlResult | null = null;
+    let latest!: AndroidLargeHtmlResult;
     function Harness() {
       latest = useAndroidLargeHtmlSource(LARGE_HTML, { csp: TEST_CSP, onFailure });
       return null;
@@ -158,21 +146,21 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
 
     await act(async () => {
       expect(
-        latest!.handleLoadEnd({ nativeEvent: { url: 'http://127.0.0.1:4322/index.html' } }),
+        latest.handleLoadEnd({ nativeEvent: { url: 'http://127.0.0.1:4322/index.html' } }),
       ).toBe(true);
     });
     expect(close).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      latest!.handleHttpError(
+      latest.handleHttpError(
         { nativeEvent: { url: 'http://127.0.0.1:4322/favicon.ico', statusCode: 404 } },
         onUnhandled,
       );
-      latest!.handleError(
+      latest.handleError(
         { nativeEvent: { url: 'http://127.0.0.1:4322/index.html', code: -6 } },
         onUnhandled,
       );
-      latest!.handleError(
+      latest.handleError(
         { nativeEvent: { code: -6, description: 'net::ERR_CONNECTION_REFUSED' } },
         onUnhandled,
       );
@@ -182,9 +170,9 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
     expect(onUnhandled).not.toHaveBeenCalled();
     expect(onFailure).not.toHaveBeenCalled();
     expect(start).toHaveBeenCalledTimes(1);
-    expect(latest!.source).toEqual({ uri: bootstrapUrl });
-    expect(latest!.failed).toBe(false);
-    expect(latest!.pending).toBe(false);
+    expect(latest.source).toEqual({ uri: bootstrapUrl });
+    expect(latest.failed).toBe(false);
+    expect(latest.pending).toBe(false);
   });
 
   it('still retries and fails on main-document and url-less errors before load settles', async () => {
@@ -206,7 +194,7 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
     setAndroidLargeHtmlTestAdapter({ isAvailable: () => true, start });
 
     const onFailure = vi.fn();
-    let latest: AndroidLargeHtmlResult | null = null;
+    let latest!: AndroidLargeHtmlResult;
     function Harness() {
       latest = useAndroidLargeHtmlSource(LARGE_HTML, { csp: TEST_CSP, onFailure });
       return null;
@@ -216,23 +204,23 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
       root!.render(createElement(Harness));
       await Promise.resolve();
     });
-    expect(latest!.source).toEqual({ uri: urls[0] });
+    expect(latest.source).toEqual({ uri: urls[0] });
 
     await act(async () => {
-      latest!.handleHttpError({
+      latest.handleHttpError({
         nativeEvent: { url: 'http://127.0.0.1:4331/index.html', statusCode: 403 },
       });
     });
     expect(closes[0]).toHaveBeenCalledTimes(1);
-    expect(latest!.pending).toBe(true);
+    expect(latest.pending).toBe(true);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(150);
     });
-    expect(latest!.source).toEqual({ uri: urls[1] });
+    expect(latest.source).toEqual({ uri: urls[1] });
 
     await act(async () => {
-      latest!.handleHttpError({
+      latest.handleHttpError({
         nativeEvent: { url: urls[1], statusCode: 500 },
       });
     });
@@ -241,15 +229,15 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
     await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
     });
-    expect(latest!.source).toEqual({ uri: urls[2] });
+    expect(latest.source).toEqual({ uri: urls[2] });
 
     await act(async () => {
-      latest!.handleError({
+      latest.handleError({
         nativeEvent: { code: -6, description: 'net::ERR_CONNECTION_REFUSED' },
       });
     });
     expect(closes[2]).toHaveBeenCalledTimes(1);
-    expect(latest!.failed).toBe(true);
+    expect(latest.failed).toBe(true);
     expect(onFailure).toHaveBeenCalledTimes(1);
   });
 
@@ -261,7 +249,7 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
 
     const onFailure = vi.fn();
     const onUnhandled = vi.fn();
-    let latest: AndroidLargeHtmlResult | null = null;
+    let latest!: AndroidLargeHtmlResult;
     function Harness() {
       latest = useAndroidLargeHtmlSource(LARGE_HTML, { csp: TEST_CSP, onFailure });
       return null;
@@ -273,7 +261,7 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
     });
 
     await act(async () => {
-      latest!.handleError(
+      latest.handleError(
         { nativeEvent: { url: 'https://cdn.example.com/pic.png', code: -2 } },
         onUnhandled,
       );
@@ -282,7 +270,7 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
     expect(onUnhandled).toHaveBeenCalledTimes(1);
     expect(onFailure).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
-    expect(latest!.source).toEqual({ uri: bootstrapUrl });
+    expect(latest.source).toEqual({ uri: bootstrapUrl });
   });
 
   it('settles and releases loopback when onLoadEnd reflects same-origin history.replaceState', async () => {
@@ -293,7 +281,7 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
 
     const onFailure = vi.fn();
     const onDocumentLoaded = vi.fn();
-    let latest: AndroidLargeHtmlResult | null = null;
+    let latest!: AndroidLargeHtmlResult;
     function Harness() {
       latest = useAndroidLargeHtmlSource(LARGE_HTML, { csp: TEST_CSP, onFailure });
       return null;
@@ -305,12 +293,12 @@ describe('useAndroidLargeHtmlSource subresource, post-load, and replaceState gua
     });
 
     await act(async () => {
-      expect(latest!.handleLoadEnd({ nativeEvent: { url: bootstrapUrl } }, onDocumentLoaded)).toBe(false);
+      expect(latest.handleLoadEnd({ nativeEvent: { url: bootstrapUrl } }, onDocumentLoaded)).toBe(false);
       expect(
-        latest!.handleLoadEnd({ nativeEvent: { url: 'http://127.0.0.1:9999/dashboard' } }, onDocumentLoaded),
+        latest.handleLoadEnd({ nativeEvent: { url: 'http://127.0.0.1:9999/dashboard' } }, onDocumentLoaded),
       ).toBe(false);
       expect(
-        latest!.handleLoadEnd(
+        latest.handleLoadEnd(
           { nativeEvent: { url: 'http://127.0.0.1:4324/dashboard?tab=1' } },
           onDocumentLoaded,
         ),
