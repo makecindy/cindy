@@ -2751,6 +2751,10 @@
           "mark": "Cindy symbol"
         }
       },
+      "themeSplash": {
+        "label": "Use theme artwork at startup",
+        "hint": "On next launch, show the illustration included with your theme. If none is available, use the default."
+      },
       "liveView": {
         "label": "Livestream window",
         "hint": "A read-only window mirrors the current view, including the sidebar and unsent drafts. Check for private information before going live."

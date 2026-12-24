@@ -3,11 +3,12 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { LOGIN_HANDOFF_TIMINGS, useLoginHandoff } from '@/contexts/LoginHandoffContext';
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
+import { followsThemeSplashArtwork } from '@/appearance/splashArtworkPreference';
 import { readInitialDesktopOrgSplash } from '@/lib/orgSplash';
 import {
   claimStartupSignatureWrite,
   ThemeSignature,
-  useActiveThemeSignature,
+  useActiveBrandTheme,
 } from '@/components/branding/ThemeSignature';
 
 import heroWebp from '@/assets/login/hero.webp';
@@ -61,7 +62,13 @@ export function LoginBrandStage() {
   const sloganSrcSet = isDark
     ? `${sloganDarkPng} 1x, ${sloganDarkPng2x} 2x`
     : `${sloganPng} 1x, ${sloganPng2x} 2x`;
-  const signature = useActiveThemeSignature();
+  const theme = useActiveBrandTheme();
+  const signature = theme?.decorations?.signature;
+  const [followTheme] = useState(followsThemeSplashArtwork);
+  const [failedArtwork, setFailedArtwork] = useState<string>();
+  const artwork = theme?.brand?.splashArtwork?.src;
+  const splashHero = followTheme && showStartupArtwork && handoff.brandLayout === 'splash'
+    && !orgSplash && artwork !== failedArtwork ? artwork : undefined;
   const [writeSignature] = useState(() => handoff.brandLayout === 'splash' && claimStartupSignatureWrite());
 
   const settledRef = useRef<Set<string>>(new Set());
@@ -79,9 +86,9 @@ export function LoginBrandStage() {
   );
   const assetRef = useCallback(
     (key: string) => (el: HTMLImageElement | null) => {
-      if (el && el.complete) handleAssetSettled(key);
+      if (el && el.complete && (key !== 'hero' || !splashHero || el.naturalWidth > 0)) handleAssetSettled(key);
     },
-    [handleAssetSettled],
+    [handleAssetSettled, splashHero],
   );
   useEffect(() => {
     if (signature) handleAssetSettled('wordmark');
@@ -177,13 +184,17 @@ export function LoginBrandStage() {
             alt=""
             aria-hidden
             draggable={false}
+            key={splashHero ?? heroWebp}
             data-testid="login-brand-hero"
             ref={assetRef('hero')}
             onLoad={() => handleAssetSettled('hero')}
-            onError={() => handleAssetSettled('hero')}
+            onError={() => {
+              if (splashHero) setFailedArtwork(splashHero);
+              else handleAssetSettled('hero');
+            }}
             className="pointer-events-none absolute select-none object-cover"
-            src={heroWebp}
-            srcSet={`${heroWebp} 1x, ${heroWebp2x} 2x`}
+            src={splashHero ?? heroWebp}
+            srcSet={splashHero ? undefined : `${heroWebp} 1x, ${heroWebp2x} 2x`}
             style={{
               left: HERO.x,
               top: HERO.y,

@@ -2751,6 +2751,10 @@
           "mark": "Cindy-Symbol"
         }
       },
+      "themeSplash": {
+        "label": "Beim Start das Bild des Designs anzeigen",
+        "hint": "Beim nächsten Start erscheint das Bild aus dem Design. Fehlt es, wird das Standardbild angezeigt."
+      },
       "liveView": {
         "label": "Livestream-Fenster",
         "hint": "Ein schreibgeschütztes Fenster zeigt die aktuelle Ansicht samt Seitenleiste und ungesendeten Entwürfen. Prüfe vor dem Stream, ob private Informationen sichtbar sind."

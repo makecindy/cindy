@@ -238,6 +238,15 @@ export const appearanceSettings = defineSettings({
       labelKey: `settings.appearance.wallpaper.options.${id}`,
     })),
   },
+  themeSplash: {
+    id: 'appearance.themeSplash',
+    tab: 'appearance',
+    targetId: 'settings-search-target-appearance-theme-splash',
+    titleKey: 'settings.appearance.themeSplash.label',
+    descriptionKey: 'settings.appearance.themeSplash.hint',
+    sectionKey: 'settings.appearance.themeLabel',
+    aliases: ['splash', 'startup illustration', '启动插画'],
+  },
   localThemesTitle: {
     id: 'settings.appearance.localThemes.title',
     fallbackTargetId: 'settings-search-target-appearance-theme',

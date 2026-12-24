@@ -21,6 +21,7 @@ import { basename, cn } from '@/lib/utils';
 import { useLiveView } from '@/lib/liveView';
 import { createLogger } from '@/lib/logger';
 import { openNewTaskLocalDialogue } from '@/features/cc-agent/lib/newTaskEntry';
+import { followsThemeSplashArtwork, saveThemeSplashArtworkPreference } from '@/appearance/splashArtworkPreference';
 import { prefillThemeCreatorDraft } from '@/lib/themeCreatorDraft';
 import { resolveIsDark, useTheme } from '@/hooks/useTheme';
 import {
@@ -393,6 +394,7 @@ function FontSizeRow({
 
 export function AppearanceSection() {
   const liveView = useLiveView();
+  const [followThemeSplash, setFollowThemeSplash] = useState(followsThemeSplashArtwork);
   const navigate = useNavigate();
   const { theme, setTheme, familyId, setFamily } = useTheme();
   const {
@@ -691,6 +693,21 @@ export function AppearanceSection() {
                 trailing={<DockIconPicker />}
               />
             ) : null}
+
+            <SettingsRow
+              id={appearanceSettings.themeSplash.targetId}
+              title={t(appearanceSettings.themeSplash.titleKey)}
+              hint={<span id="theme-splash-hint">{t(appearanceSettings.themeSplash.descriptionKey)}</span>}
+              trailing={
+                <Switch
+                  data-setting-id={appearanceSettings.themeSplash.id}
+                  aria-label={t(appearanceSettings.themeSplash.titleKey)}
+                  aria-describedby="theme-splash-hint"
+                  checked={followThemeSplash}
+                  onCheckedChange={(enabled) => setFollowThemeSplash(saveThemeSplashArtworkPreference(enabled))}
+                />
+              }
+            />
 
             <SettingsRow
               wrap

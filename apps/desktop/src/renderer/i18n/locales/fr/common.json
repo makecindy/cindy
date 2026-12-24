@@ -2799,6 +2799,10 @@
           "mark": "Symbole Cindy"
         }
       },
+      "themeSplash": {
+        "label": "Utiliser l’illustration du thème au démarrage",
+        "hint": "Au prochain démarrage, afficher l’illustration du thème ou, à défaut, celle par défaut."
+      },
       "liveView": {
         "label": "Fenêtre de diffusion",
         "hint": "Une fenêtre en lecture seule affiche la vue actuelle, y compris la barre latérale et les brouillons non envoyés. Vérifiez qu’aucune information privée n’est visible avant de lancer le direct."

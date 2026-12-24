@@ -106,6 +106,21 @@ async function packageFile(themes: unknown[] = [light, dark], assets: Record<str
 }
 
 describe('theme package installation and loading', () => {
+  it('shares the packaged splash image across variants without requiring a logo or wallpaper', async () => {
+    const hero = await sharp({ create: { width: 2, height: 2, channels: 4, background: '#808080' } }).png().toBuffer();
+    const inspected = await packageFile(
+      [light, dark].map(theme => ({ ...theme, brand: undefined })),
+      { 'assets/hero.png': hero },
+      { formatVersion: 2, resources: [{ id: 'splash-artwork', kind: 'image', path: 'assets/hero.png' }] },
+    );
+    await installThemePackage(inspected, getLocalThemesDir());
+    const file = path.join(getLocalThemesDir(), '.packages', inspected.packageSha256, 'assets/hero.png');
+    const open = vi.spyOn(fs, 'openSync');
+    const { themes } = loadLocalThemesSync();
+    expect(themes.map(theme => theme.brand)).toEqual([{ splashArtwork: file }, { splashArtwork: file }]);
+    expect(open.mock.calls.some(([opened]) => opened === file)).toBe(false);
+  });
+
   it('lists installed themes without opening binary appearance resources', async () => {
     const font = fs.readFileSync(new URL('../../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/assets/JetBrainsMono-Regular.ttf', import.meta.url));
     const inspected = await packageFile([{ ...light, appearance: { bodyFont: { resource: 'asset:body' } } }],

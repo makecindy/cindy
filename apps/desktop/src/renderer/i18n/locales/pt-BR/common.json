@@ -2799,6 +2799,10 @@
           "mark": "Símbolo do Cindy"
         }
       },
+      "themeSplash": {
+        "label": "Usar a ilustração do tema ao iniciar",
+        "hint": "Na próxima inicialização, será exibida a ilustração do tema ou a padrão se o tema não tiver uma."
+      },
       "liveView": {
         "label": "Janela de transmissão ao vivo",
         "hint": "Uma janela somente leitura espelha a tela atual, incluindo a barra lateral e os rascunhos não enviados. Confira se há informações privadas antes de iniciar a transmissão."

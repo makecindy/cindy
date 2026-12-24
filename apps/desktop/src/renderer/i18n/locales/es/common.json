@@ -2799,6 +2799,10 @@
           "mark": "Símbolo de Cindy"
         }
       },
+      "themeSplash": {
+        "label": "Usar la ilustración del tema al iniciar",
+        "hint": "En el próximo inicio se mostrará la ilustración del tema o, si no está disponible, la predeterminada."
+      },
       "liveView": {
         "label": "Ventana de transmisión",
         "hint": "Una ventana de solo lectura muestra la vista actual, incluidos la barra lateral y los borradores sin enviar. Comprueba si hay información privada antes de transmitir."

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { themeService } from '@/themes/theme-service';
+import { saveThemeSplashArtworkPreference } from '@/appearance/splashArtworkPreference';
 import { resetDesktopOrgSplashCacheForTest } from '@/lib/orgSplash';
 import type { DesktopActiveOrgSplash } from '../../../../shared/orgSplash';
 
@@ -54,8 +56,50 @@ describe('LoginBrandStage custom enterprise splash', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    saveThemeSplashArtworkPreference(false);
     cleanup();
     resetDesktopOrgSplashCacheForTest();
+  });
+
+  function provideArtwork(src = 'xdt-file://local/?path=hero.png') {
+    vi.spyOn(themeService, 'getCurrentTheme').mockReturnValue({
+      id: 'test-local', type: 'light', name: 'Test', colors: {}, brand: { splashArtwork: { src } },
+    });
+    return src;
+  }
+
+  it('only replaces the startup hero after opt-in and restores both default sources on error', () => {
+    const src = provideArtwork();
+    const initial = render(<LoginBrandStage />);
+    const hero = () => screen.getByTestId('login-brand-hero');
+    const original = hero().getAttribute('src');
+    const originalSet = hero().getAttribute('srcset');
+    expect(original).not.toBe(src);
+    expect(originalSet).toBeTruthy();
+    initial.unmount();
+    saveThemeSplashArtworkPreference(true);
+    render(<LoginBrandStage />);
+    expect(hero().getAttribute('src')).toBe(src);
+    expect(hero().hasAttribute('srcset')).toBe(false);
+    fireEvent.error(hero());
+    expect(hero().getAttribute('src')).toBe(original);
+    expect(hero().getAttribute('srcset')).toBe(originalSet);
+  });
+
+  it('keeps the default illustration for login and subsequent covers', () => {
+    const src = provideArtwork();
+    saveThemeSplashArtworkPreference(true);
+    const { rerender } = render(<LoginBrandStage />);
+    const hero = () => screen.getByTestId('login-brand-hero').getAttribute('src');
+    expect(hero()).toBe(src);
+    handoffState.brandLayout = 'login';
+    rerender(<LoginBrandStage />);
+    expect(hero()).not.toBe(src);
+    handoffState.brandLayout = 'splash';
+    handoffState.startSignals.splashExitCompleted = true;
+    rerender(<LoginBrandStage />);
+    expect(hero()).not.toBe(src);
   });
 
   it('renders default Cindy brand canvas when orgSplash is unconfigured', () => {
@@ -69,6 +113,8 @@ describe('LoginBrandStage custom enterprise splash', () => {
       authGetOrgSplashSync: () => SAMPLE_SPLASH,
     };
 
+    const themeHero = provideArtwork();
+    saveThemeSplashArtworkPreference(true);
     const { rerender } = render(<LoginBrandStage />);
     const img = screen.getByTestId('org-splash-artwork') as HTMLImageElement;
     expect(img.getAttribute('src')).toBe(SAMPLE_SPLASH.lightSrc);
@@ -82,6 +128,7 @@ describe('LoginBrandStage custom enterprise splash', () => {
 
     fireEvent.error(screen.getByTestId('org-splash-artwork'));
     expect(screen.getByTestId('login-brand-canvas')).toBeTruthy();
+    expect(screen.getByTestId('login-brand-hero').getAttribute('src')).not.toBe(themeHero);
     expect(screen.queryByTestId('org-splash-artwork')).toBeNull();
   });
 
