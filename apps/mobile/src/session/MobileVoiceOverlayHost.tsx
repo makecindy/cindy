@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -75,8 +75,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const panelHeightRef = useRef(panelHeight);
   panelHeightRef.current = panelHeight;
   const [bubbleHeight, setBubbleHeight] = useState(0);
-  const bubbleHeightRef = useRef(bubbleHeight);
-  bubbleHeightRef.current = bubbleHeight;
+  const bubbleFrameRef = useRef({ x: 0, y: 0, width: 0, height: 0 });
 
   const measureZones = useCallback(() => {
     cancelRef.current?.measureInWindow((x, y, width, height) => {
@@ -136,11 +135,14 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const minimize = useCallback(() => handleChoose('minimize'), [handleChoose]);
 
   const minimizeSwipe = useMemo(() => PanResponder.create({
-    onMoveShouldSetPanResponderCapture: (_event, { dx, dy, y0 }) => {
+    onMoveShouldSetPanResponderCapture: (_event, { dx, dy, x0, y0 }) => {
       if (!canMinimize || Math.hypot(dx, dy) < MINIMIZE_DISTANCE) return false;
-      const panelTop = windowHeight - panelHeightRef.current;
-      if (y0 >= panelTop) return dy > Math.abs(dx);
-      return bubbleHeightRef.current < BUBBLE_MAX_HEIGHT || y0 < panelTop - bubbleHeightRef.current;
+      if (y0 >= windowHeight - panelHeightRef.current) return dy > Math.abs(dx);
+      const frame = bubbleFrameRef.current;
+      const scrollable = frame.height >= BUBBLE_MAX_HEIGHT;
+      const onBubble = x0 >= frame.x && x0 <= frame.x + frame.width
+        && y0 >= frame.y && y0 <= frame.y + frame.height;
+      return !(scrollable && onBubble);
     },
     onPanResponderGrant: minimize,
   }), [canMinimize, minimize, windowHeight]);
@@ -181,56 +183,51 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
       </View>
       <View pointerEvents="none" style={[styles.panelBackground, { height: solidHeight }]} />
       <View {...minimizeSwipe.panHandlers} style={styles.content}>
-        {canMinimize ? (
-          <Pressable
-            accessible={false}
-            onPress={minimize}
-            style={styles.spacer}
-            testID="mobileVoiceOverlay.minimizeBackdrop"
-          />
-        ) : <View style={styles.spacer} />}
-        {canMinimize ? (
-          <Pressable
-            accessibilityLabel={state.strings.minimize}
-            accessibilityRole="button"
-            onPress={minimize}
-            style={styles.minimize}
-            testID="mobileVoiceOverlay.minimize"
-          >
-            <ChevronDown color={colors.textTertiary} opacity={0.6} size={iconSize.xl} strokeWidth={iconStroke.regular} />
-          </Pressable>
-        ) : null}
-        {!transcriptEmpty ? (
-          <Pressable
-            accessible={false}
-            disabled={!canMinimize}
-            onLayout={(event) => setBubbleHeight(Math.round(event.nativeEvent.layout.height))}
-            onPress={minimize}
-            style={[styles.bubble, cancelling && styles.bubbleCancelling]}
-            testID="mobileVoiceOverlay.bubble"
-          >
-            <View style={[styles.transcriptWrap, cancelling && styles.transcriptCancelling]}>
-              <ScrollView
-                ref={scrollRef}
-                onContentSizeChange={() => {
-                  scrollRef.current?.scrollToEnd({ animated: false });
-                }}
-                showsVerticalScrollIndicator={false}
-                style={styles.transcriptScroll}
-              >
-                <Text style={styles.transcriptText} testID="mobileVoiceOverlay.text">
-                  <Text style={styles.transcriptSettled}>{state.settled}</Text>
-                  <Text style={styles.transcriptPending}>{state.pending}</Text>
-                </Text>
-              </ScrollView>
-              {state.closing && !cancelling ? (
-                <View pointerEvents="none" style={styles.closingSpinner}>
-                  <ActivityIndicator color={colors.textSecondary} size="small" />
-                </View>
-              ) : null}
+        <Backdrop collapsible={Boolean(canMinimize)} onPress={minimize}>
+          {canMinimize ? (
+            <Pressable
+              accessibilityLabel={state.strings.minimize}
+              accessibilityRole="button"
+              onPress={minimize}
+              style={styles.minimize}
+              testID="mobileVoiceOverlay.minimize"
+            >
+              <ChevronDown color={colors.textTertiary} opacity={0.6} size={iconSize.xl} strokeWidth={iconStroke.regular} />
+            </Pressable>
+          ) : null}
+          {!transcriptEmpty ? (
+            <View
+              onLayout={(event) => {
+                const { x, y, width, height } = event.nativeEvent.layout;
+                bubbleFrameRef.current = { x, y, width, height };
+                setBubbleHeight(Math.round(height));
+              }}
+              style={[styles.bubble, cancelling && styles.bubbleCancelling]}
+              testID="mobileVoiceOverlay.bubble"
+            >
+              <View style={[styles.transcriptWrap, cancelling && styles.transcriptCancelling]}>
+                <ScrollView
+                  ref={scrollRef}
+                  onContentSizeChange={() => {
+                    scrollRef.current?.scrollToEnd({ animated: false });
+                  }}
+                  showsVerticalScrollIndicator={false}
+                  style={styles.transcriptScroll}
+                >
+                  <Text style={styles.transcriptText} testID="mobileVoiceOverlay.text">
+                    <Text style={styles.transcriptSettled}>{state.settled}</Text>
+                    <Text style={styles.transcriptPending}>{state.pending}</Text>
+                  </Text>
+                </ScrollView>
+                {state.closing && !cancelling ? (
+                  <View pointerEvents="none" style={styles.closingSpinner}>
+                    <ActivityIndicator color={colors.textSecondary} size="small" />
+                  </View>
+                ) : null}
+              </View>
             </View>
-          </Pressable>
-        ) : null}
+          ) : null}
+        </Backdrop>
 
         <View onLayout={handlePanelLayout} testID="mobileVoiceOverlay.panel">
           <View style={styles.zoneRow}>
@@ -366,6 +363,19 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   );
 }
 
+function Backdrop({ collapsible, onPress, children }: {
+  collapsible: boolean;
+  onPress(): void;
+  children: ReactNode;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  return collapsible ? (
+    <Pressable accessible={false} onPress={onPress} style={styles.backdrop} testID="mobileVoiceOverlay.minimizeBackdrop">
+      {children}
+    </Pressable>
+  ) : <View style={styles.backdrop}>{children}</View>;
+}
+
 function makeStyles(colors: ThemeColors) {
   return StyleSheet.create({
     root: {
@@ -394,8 +404,9 @@ function makeStyles(colors: ThemeColors) {
       flex: 1,
       justifyContent: 'flex-end',
     },
-    spacer: {
+    backdrop: {
       flex: 1,
+      justifyContent: 'flex-end',
       minHeight: 80,
     },
     minimize: {

@@ -8,12 +8,12 @@ import { dismissMobileVoiceOverlay, getMobileVoiceOverlaySnapshot, presentMobile
 import type { MinimizedVoiceOverlay } from '@/session/useMinimizedVoiceOverlay';
 import { publishVoiceRecordingLevel } from '@/session/voiceRecordingLevel';
 
-type Swipe = { dx: number; dy: number; y0: number };
+type Swipe = { dx: number; dy: number; x0?: number; y0: number };
 type PanConfig = {
   onMoveShouldSetPanResponderCapture(event: null, gesture: Swipe): boolean;
   onPanResponderGrant(): void;
 };
-type LayoutEvent = { nativeEvent: { layout: { height: number } } };
+type LayoutEvent = { nativeEvent: { layout: { height: number; width?: number; x?: number; y?: number } } };
 const native = vi.hoisted(() => ({
   pan: null as PanConfig | null,
   layouts: new Map<string, (event: LayoutEvent) => void>(),
@@ -172,17 +172,19 @@ describe('MobileVoiceOverlayHost', () => {
     });
     act(() => {
       native.layouts.get('mobileVoiceOverlay.panel')!({ nativeEvent: { layout: { height: 200 } } });
-      native.layouts.get('mobileVoiceOverlay.bubble')!({ nativeEvent: { layout: { height: bubbleHeight } } });
+      native.layouts.get('mobileVoiceOverlay.bubble')!({
+        nativeEvent: { layout: { x: 16, y: 844 - 200 - 6 - bubbleHeight, width: 358, height: bubbleHeight } },
+      });
     });
     const swipe = (gesture: Swipe) => act(() => {
-      if (native.pan!.onMoveShouldSetPanResponderCapture(null, gesture)) native.pan!.onPanResponderGrant();
+      if (native.pan!.onMoveShouldSetPanResponderCapture(null, { x0: 200, ...gesture })) native.pan!.onPanResponderGrant();
     });
     return { onAction, swipe, ui };
   }
 
-  it('collapses when the transcript bubble is tapped', () => {
+  it.each(['bubble', 'minimizeBackdrop'])('collapses when %s is tapped (the backdrop covers the area beside the bubble)', target => {
     const { onAction, ui } = openWithBubble(60);
-    ui.click('mobileVoiceOverlay.bubble');
+    ui.click(`mobileVoiceOverlay.${target}`);
     expect(onAction).toHaveBeenCalledExactlyOnceWith('minimize');
   });
 
@@ -192,8 +194,10 @@ describe('MobileVoiceOverlayHost', () => {
     ['across a short transcript', 60, { dx: 0, dy: 30, y0: 610 }, true],
     ['down over the buttons', 60, { dx: 4, dy: 30, y0: 700 }, true],
     ['up over the buttons', 60, { dx: 0, dy: -30, y0: 700 }, false],
-    ['inside a transcript that scrolls', 240, { dx: 0, dy: 30, y0: 500 }, false],
-    ['above a transcript that scrolls', 240, { dx: 0, dy: 30, y0: 300 }, true],
+    ['inside a transcript that scrolls', 240, { dx: 0, dy: 30, x0: 200, y0: 500 }, false],
+    ['above a transcript that scrolls', 240, { dx: 0, dy: 30, x0: 200, y0: 300 }, true],
+    ['beside a transcript that scrolls', 240, { dx: 0, dy: 30, x0: 6, y0: 500 }, true],
+    ['in the gap under a transcript that scrolls', 240, { dx: 0, dy: -30, x0: 200, y0: 640 }, true],
     ['by less than a deliberate swipe', 60, { dx: 0, dy: 12, y0: 300 }, false],
   ] as const)('handles a swipe %s', (_name, bubbleHeight, gesture, collapses) => {
     const { onAction, swipe } = openWithBubble(bubbleHeight);
@@ -209,7 +213,7 @@ describe('MobileVoiceOverlayHost', () => {
     });
     expect(ui.find('mobileVoiceOverlay.minimize')).toBeNull();
     expect(ui.find('mobileVoiceOverlay.minimizeBackdrop')).toBeNull();
-    expect(native.pan!.onMoveShouldSetPanResponderCapture(null, { dx: 0, dy: 60, y0: 300 })).toBe(false);
+    expect(native.pan!.onMoveShouldSetPanResponderCapture(null, { dx: 0, dy: 60, x0: 200, y0: 300 })).toBe(false);
   });
 
   it.each([true, false])('keeps recording for hours until the user acts (tapMode=%s)', tapMode => {
