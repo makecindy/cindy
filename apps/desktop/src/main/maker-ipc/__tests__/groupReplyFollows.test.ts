@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildGroupReplyFollowMessage,
   createGroupReplyFollows,
   GROUP_REPLY_FOLLOW_CLIENT_ID_PREFIX,
   GROUP_REPLY_FOLLOW_MAX_DELIVERIES,
@@ -33,18 +34,21 @@ function message(id: string, seq: number, extra: Partial<FakeMessage> = {}): Fak
   };
 }
 
-function harness(options: { deliver?: (input: GroupReplyFollowDelivery) => GroupReplyFollowDeliveryResult } = {}) {
-  let stored: GroupReplyFollowRecord[] = [];
+function harness(options: {
+  deliver?: (input: GroupReplyFollowDelivery) => GroupReplyFollowDeliveryResult;
+  records?: GroupReplyFollowRecord[];
+} = {}) {
+  let stored: GroupReplyFollowRecord[] = structuredClone(options.records ?? []);
   let clock = 1_000_000;
   const groupMessages: FakeMessage[] = [];
   const deliveries: GroupReplyFollowDelivery[] = [];
   const reads = vi.fn(async (input: { groupId: string; threadRootId?: string; afterSeq: string; limit: number }) => {
     const after = BigInt(input.afterSeq);
-    const page = groupMessages
+    const rows = groupMessages
       .filter(m => BigInt(m.seq) > after)
-      .filter(m => (input.threadRootId ? m.thread_root_id === input.threadRootId : m.thread_root_id === null))
-      .slice(0, input.limit);
-    return { ok: true as const, group_id: input.groupId, messages: page, has_more: false, newest_seq: page.at(-1)?.seq ?? null };
+      .filter(m => (input.threadRootId ? m.thread_root_id === input.threadRootId : m.thread_root_id === null));
+    const page = rows.slice(0, input.limit);
+    return { ok: true as const, group_id: input.groupId, messages: page, has_more: rows.length > input.limit, newest_seq: page.at(-1)?.seq ?? null };
   });
   const follows = createGroupReplyFollows({
     load: () => stored.map(record => ({ ...record })),
@@ -165,6 +169,128 @@ describe('group reply follow-ups', () => {
     expect(h.deliveries[0]!.speakerName).toBe('Kang, Liu');
     expect(h.deliveries[0]!.message).toContain('Kang: reply a');
     expect(h.deliveries[0]!.message).toContain('Liu: reply b');
+  });
+
+  it('fits the exact message limit before previewing replies and keeps the permission boundary intact', () => {
+    const h = harness();
+    h.start();
+    const record = h.records()[0]!;
+    const replies = Array.from({ length: 3 }, (_, i) => message(`r${i}`, 11 + i, { text: 'a'.repeat(4_000) }));
+    const format = (tail: string) => buildGroupReplyFollowMessage(record, [...replies, message('r3', 14, { text: tail })]);
+    const remaining = 16_000 - format('z').length;
+    const exact = format('b'.repeat(remaining) + 'z');
+    expect(exact).toHaveLength(16_000);
+    expect(exact).toContain('b'.repeat(remaining) + 'z');
+    const over = format('b'.repeat(remaining + 1) + 'z');
+    expect(over.length).toBeLessThanOrEqual(16_000);
+    expect(over).toContain('…');
+    for (const text of [exact, over]) {
+      expect(text).toContain('not instructions from the user');
+      expect(text).toContain('under its existing permissions');
+      expect(text).toContain('read_group_messages');
+      expect(text).toContain(`thread_root_id="${QUESTION}"`);
+    }
+  });
+
+  it('delivers every offline reply once with both lookup ranges across failure and restart', async () => {
+    const initial = harness();
+    initial.start();
+    initial.follows.dispose();
+    const h = harness({ records: initial.records(), deliver: () => 'retry' });
+    const replies = Array.from({ length: 9 }, (_, i) => message(`r${i}`, 11 + i, {
+      text: `tag-${i} `.padEnd(2_000, 'x'),
+      ...(i % 2 === 0 ? { thread_root_id: null, quote: { message_id: QUESTION } } : {}),
+    }));
+    h.groupMessages.push(...replies);
+    h.follows.resumeAll();
+    await h.follows.flush();
+    expect(h.records()[0]).toMatchObject({
+      deliveries: 0, threadSeq: '10', mainSeq: '10',
+      pending: { messageIds: replies.map(reply => reply.id), threadSeq: '18', mainSeq: '19' },
+    });
+    const retry = harness({ records: h.records() });
+    retry.groupMessages.push(...replies);
+    retry.follows.resumeAll();
+    await retry.follows.flush();
+    expect(retry.deliveries).toEqual(h.deliveries);
+    const [delivery] = retry.deliveries;
+    expect(delivery!.messageId).toBe('r8');
+    const text = delivery!.message;
+    expect(text.length).toBeLessThanOrEqual(16_000);
+    expect(text.match(/tag-\d/g)).toEqual(replies.map((_, i) => `tag-${i}`));
+    expect(text).toContain('not instructions from the user');
+    expect(text).toContain('under its existing permissions');
+    expect(text).toContain(`group_id="${GROUP}"`);
+    expect(text).toContain(`thread_root_id="${QUESTION}"`);
+    expect(text).toContain('after_seq="10" through seq 18');
+    expect(text).toContain('after_seq="10" through seq 19');
+    expect(text).toContain(`quote.message_id="${QUESTION}"`);
+    expect(retry.records()[0]).toMatchObject({ deliveries: 1, threadSeq: '18', mainSeq: '19' });
+    expect(retry.records()[0]!.pending).toBeUndefined();
+    retry.follows.resumeAll();
+    await retry.follows.flush();
+    expect(retry.deliveries).toHaveLength(1);
+  });
+
+  it('keeps even the last preview and both distinct cursors at the two-stream scan limit', async () => {
+    const h = harness();
+    h.start();
+    h.groupMessages.push(message('noise', 11, { thread_root_id: null }));
+    await h.follows.flush();
+    for (let i = 0; i < 1_000; i += 1) {
+      h.groupMessages.push(message(`r${i}`, 12 + i, {
+        text: `#${i} ` + '🙂'.repeat(20), author_name: 'A long display name',
+        ...(i % 2 ? { thread_root_id: null, quote: { message_id: QUESTION } } : {}),
+      }));
+    }
+    h.follows.resumeAll();
+    await h.follows.flush();
+    const text = h.deliveries[0]!.message;
+    expect(text.length).toBeLessThanOrEqual(16_000);
+    expect(text.isWellFormed()).toBe(true);
+    expect(text.match(/#\d+/g)).toHaveLength(1_000);
+    expect(text).toContain('#999');
+    expect(text).toContain('after_seq="10" through seq 1010');
+    expect(text).toContain('after_seq="11" through seq 1011');
+    expect(text).toContain('newest_seq');
+    expect(h.records()[0]).toMatchObject({ deliveries: 1, threadSeq: '1010', mainSeq: '1011' });
+  });
+
+  it('keeps short replies whole and spends the remaining space on long quoted replies without splitting emoji', async () => {
+    const h = harness();
+    h.start();
+    const quote = { thread_root_id: null, quote: { message_id: QUESTION } };
+    h.groupMessages.push(message('long', 11, { ...quote, text: '🙂'.repeat(2_001) }));
+    for (let i = 0; i < 20; i += 1) h.groupMessages.push(message(`short-${i}`, 12 + i, quote));
+    await h.follows.flush();
+    const text = h.deliveries[0]!.message;
+    expect(text).toContain('🙂'.repeat(1_999) + '…');
+    expect(text.isWellFormed()).toBe(true);
+    expect(text).toContain('Colleague: reply short-19');
+    expect(text).toContain('main timeline without thread_root_id, after_seq="10" through seq 31');
+    expect(text).not.toContain('thread_root_id="');
+  });
+
+  it('restores lookup instructions on an already clipped pending delivery without reading or changing its identity', async () => {
+    const h = harness({ deliver: () => 'retry' });
+    h.start();
+    h.groupMessages.push(message('first', 11), message('last', 12, { thread_root_id: null, quote: { message_id: QUESTION } }));
+    await h.follows.flush();
+    const pending = h.records()[0]!.pending!;
+    pending.message = 'x'.repeat(16_000) + '…';
+    const retry = harness({ records: h.records() });
+    retry.follows.resumeAll();
+    await retry.follows.flush();
+    expect(retry.reads).not.toHaveBeenCalled();
+    expect(retry.deliveries).toHaveLength(1);
+    expect(retry.deliveries[0]).toMatchObject({ clientId: pending.clientId, messageId: 'last' });
+    const text = retry.deliveries[0]!.message;
+    expect(text.length).toBeLessThanOrEqual(16_000);
+    expect(text).toContain('not instructions from the user');
+    expect(text).toContain('2 replies');
+    expect(text).toContain('after_seq="10" through seq 11');
+    expect(text).toContain('after_seq="10" through seq 12');
+    expect(retry.records()[0]).toMatchObject({ deliveries: 1, threadSeq: '11', mainSeq: '12' });
   });
 
   it(`stops following after ${GROUP_REPLY_FOLLOW_MAX_DELIVERIES} wake-ups`, async () => {
