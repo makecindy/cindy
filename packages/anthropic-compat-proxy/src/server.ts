@@ -1,3 +1,4 @@
+import { classifyUpstreamHttpError, isUpstreamHttpStatus, responsesInputItemCount } from '@cindy/model-compat';
 import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk } from './oversized-attachments.js';
 import { countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, summarizeInlineRequestImages, withParsedBodyHint, type ImageRouteInfo, type InlineImageSourceStats, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
@@ -783,6 +784,15 @@ function extractBodyModel(body: Buffer): string {
   return '';
 }
 
+function forwardedInputItemCount(body: Buffer | undefined): number | undefined {
+  if (!body || body.length > 1024 * 1024) return undefined;
+  try {
+    return responsesInputItemCount(JSON.parse(body.toString('utf8')));
+  } catch {
+    return undefined;
+  }
+}
+
 function extractErrorType(buf: Buffer, contentType: string): string | undefined {
   if (!contentType.toLowerCase().startsWith('application/json')) return undefined;
   if (buf.length === 0) return undefined;
@@ -1013,6 +1023,15 @@ function forward(
       if (v !== undefined) respHeaders[k] = v;
     }
     const status = upstreamRes.statusCode ?? 502;
+    const inputItemCount = status >= 400 && logger.warn ? forwardedInputItemCount(pendingBody) : undefined;
+    const warnUpstreamRejection = (errorBody: string): void => {
+      if (!isUpstreamHttpStatus(upstreamRes.statusCode)) return;
+      logger.warn?.('anthropic passthrough upstream response rejected', {
+        status,
+        reason: classifyUpstreamHttpError(status, errorBody),
+        ...(inputItemCount === undefined ? {} : { inputItemCount }),
+      });
+    };
     let rewrite: ReturnType<NonNullable<ProxyOptions['rewriteErrorResponse']>> = null;
     if (rewriteErrorResponse && status >= 400 && !skipRecovery) {
       try {
@@ -1121,13 +1140,13 @@ function forward(
             forwardLifecycle.onFailure?.(failure, status),
           );
         }
-        logger.error?.('upstream response stream error during recovery buffering', {
+        logger.error?.('upstream response stream error during recovery buffering', logger.isDebugEnabled?.() ? {
           reqId,
           err: String(err),
           reason,
           status,
           bytes: bufferedBytes,
-        });
+        } : { reason });
         finishClientAfterUpstreamFailure(err);
       };
       failActiveResponse = (err) => failBufferedResponse('error', err);
@@ -1325,16 +1344,19 @@ function forward(
             logger.warn?.('responseObserver threw on buffered recovery response', { reqId, err: String(err) });
           }
         }
-        const errorType = extractErrorType(decodedErrBody, String(upstreamRes.headers['content-type'] ?? ''));
-        const baseCtx: Record<string, unknown> = {
-          reqId,
-          status,
-          contentType: upstreamRes.headers['content-type'],
-          bytes: errBody.length,
-        };
-        if (errorType) baseCtx.errorType = errorType;
-        if (logger.isDebugEnabled?.()) baseCtx.body = dumpBody(decodedErrBody, ERROR_RESPONSE_DUMP_MAX_BYTES);
-        logger.warn?.('◀ upstream response (non-2xx)', baseCtx);
+        warnUpstreamRejection(decodedText);
+        if (logger.isDebugEnabled?.()) {
+          const errorType = extractErrorType(decodedErrBody, String(upstreamRes.headers['content-type'] ?? ''));
+          const baseCtx: Record<string, unknown> = {
+            reqId,
+            status,
+            contentType: upstreamRes.headers['content-type'],
+            bytes: errBody.length,
+          };
+          if (errorType) baseCtx.errorType = errorType;
+          baseCtx.body = dumpBody(decodedErrBody, ERROR_RESPONSE_DUMP_MAX_BYTES);
+          logger.warn?.('◀ upstream response (non-2xx)', baseCtx);
+        }
         if (forwardLifecycle?.onComplete) {
           notifyForwardLifecycle(() => forwardLifecycle.onComplete?.(status));
         }
@@ -1460,7 +1482,7 @@ function forward(
         );
       }
       observerError(err);
-      logger.error?.('upstream response stream error', {
+      logger.error?.('upstream response stream error', logger.isDebugEnabled?.() ? {
         reqId,
         method,
         path: upstreamPathname,
@@ -1470,7 +1492,7 @@ function forward(
         bytes: totalBytes,
         lastChunkBytes,
         lastChunkAt,
-      });
+      } : { reason });
       finishClientAfterUpstreamFailure(err);
     };
     failActiveResponse = (err) => failStreamingResponse('error', err);
@@ -1584,7 +1606,7 @@ function forward(
     }
 
     const rejectInvalidStreamResponse = (code: string, detail: Record<string, unknown>): void => {
-      logger.warn?.('◀ invalid success response to a streaming request → 502', {
+      logger.warn?.('◀ invalid success response to a streaming request → 502', logger.isDebugEnabled?.() ? {
         reqId,
         method,
         path: upstreamPathname,
@@ -1593,7 +1615,7 @@ function forward(
         contentType: upstreamRes.headers['content-type'],
         contentEncoding: upstreamRes.headers['content-encoding'],
         ...detail,
-      });
+      } : { code });
       finishClientAfterUpstreamFailure(
         new Error(`invalid streaming response (${code})`),
         `upstream returned an invalid success response to a streaming request (${code})`,
@@ -1765,15 +1787,19 @@ function forward(
         bytes: totalBytes,
       };
       if (collectErrBody) {
+        const debug = logger.isDebugEnabled?.();
         const merged = Buffer.concat(errBuf);
         const decoded = decodeBodyForLog(
           merged,
           String(upstreamRes.headers['content-encoding'] ?? ''),
-          boundedErrorBody ? recoveryBodyLimit : undefined,
+          debug ? (boundedErrorBody ? recoveryBodyLimit : undefined) : ERROR_RESPONSE_DUMP_MAX_BYTES,
         );
-        const errorType = extractErrorType(decoded, String(upstreamRes.headers['content-type'] ?? ''));
-        if (errorType) baseCtx.errorType = errorType;
-        if (logger.isDebugEnabled?.()) {
+        warnUpstreamRejection(totalBytes === errBufBytes && decoded.length <= ERROR_RESPONSE_DUMP_MAX_BYTES
+          ? decoded.toString('utf8')
+          : '');
+        if (debug) {
+          const errorType = extractErrorType(decoded, String(upstreamRes.headers['content-type'] ?? ''));
+          if (errorType) baseCtx.errorType = errorType;
           if (decoded !== merged) {
             baseCtx.body = dumpBody(decoded, ERROR_RESPONSE_DUMP_MAX_BYTES);
           } else {
@@ -1781,10 +1807,12 @@ function forward(
               ? merged.toString('utf8') + `\n... (truncated, total ${totalBytes} bytes)`
               : dumpBody(merged, ERROR_RESPONSE_DUMP_MAX_BYTES);
           }
+          logger.warn?.('◀ upstream response (non-2xx)', baseCtx);
         }
-        logger.warn?.('◀ upstream response (non-2xx)', baseCtx);
       } else {
-        logger.debug?.('◀ upstream response', baseCtx);
+        const rejected = status < 200 || status >= 300;
+        if (rejected) warnUpstreamRejection('');
+        if (!rejected || logger.isDebugEnabled?.()) logger.debug?.('◀ upstream response', baseCtx);
       }
       observerEnd();
       if (forwardLifecycle?.onComplete) {
@@ -1823,7 +1851,7 @@ function forward(
       );
     }
     const errorCode = (err as NodeJS.ErrnoException | null)?.code;
-    logger.error?.('upstream request failed', {
+    logger.error?.('upstream request failed', logger.isDebugEnabled?.() ? {
       reqId,
       err: String(err),
       ...(typeof errorCode === 'string' ? { errorCode } : {}),
@@ -1835,7 +1863,7 @@ function forward(
       elapsedMs: Date.now() - upstreamStartedAt,
       ...(requestTimedOut ? { timedOut: true } : {}),
       ...(outboundProxy ? { viaProxy: outboundProxy.target.url } : {}),
-    });
+    } : { reason: requestTimedOut ? 'timeout' : 'request-error' });
     if (upstreamResponseTerminal === null) upstreamResponseTerminal = 'error';
     const upstreamError = err instanceof Error ? err : new Error(String(err));
     const failure = describeUpstreamRequestFailure(err, { viaOutboundProxy: Boolean(outboundProxy) });
