@@ -125,6 +125,7 @@ import {
 } from '@/features/device-link/stickySessionOrigin';
 import {
   __testing as dataOwnerGenerationTesting,
+  getDataOwnerGeneration,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../shared/interruptedTurn';
@@ -7186,6 +7187,119 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.remoteDelivery?.state).toBe('unconfirmed');
     await makerChatStore.retryRemotePendingMessage(SESSION_ID, saved!.clientId);
     expect(sent).toEqual([saved!.clientId, saved!.clientId]);
+  });
+
+  describe('returning a companion home with an unconfirmed outbox message', () => {
+    beforeEach(() => resetDesktopRemoteOutboxForTest());
+    afterEach(() => resetDesktopRemoteOutboxForTest());
+
+    const restore = async (companionId?: string) => {
+      const saved: DesktopRemoteOutboxMessageRecord = {
+        kind: 'message', id: 'saved', sessionId: SESSION_ID, deviceId: 'device-1', clientId: 'receipt',
+        localSeq: 1, createdAt: 1, updatedAt: 1, deliveryMode: 'queue', state: 'confirming',
+        needsDeliveryProof: true, companionId,
+        queued: { clientId: 'receipt', content: 'check receipt', createdAt: new Date(1).toISOString() },
+      };
+      vi.mocked(window.electronAPI!.remoteOutbox!.list).mockResolvedValueOnce([saved]);
+      registerDesktopRemoteOutboxHandlers({ onRehydrateMessage: makerChatStore.rehydratePersistedRemoteOptimisticSend });
+      await hydrateDesktopRemoteOutbox('owner-a');
+    };
+    const claim = (owner = getDataOwnerGeneration()) =>
+      remoteProjectsStore.claimLocalCompanionSessionOrigin(SESSION_ID, { companionId: 'writer', owner });
+    const pending = () => makerChatStore.getSnapshot(SESSION_ID).pendingQueue;
+
+    it('carries the verified remote companion through the queued and confirming writes', async () => {
+      remoteProjectsStore.markCompanionSessionOrigin('device-1', SESSION_ID, 'writer');
+      deviceLinkInvoke.mockImplementation(async (_device, channel) => {
+        if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+        throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost');
+      });
+      await makerChatStore.sendMessage(SESSION_ID, 'check receipt', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+      await flushPromises();
+      const records = vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mock.calls.map(([record]) => record);
+      expect(records).toMatchObject([
+        { companionId: 'writer', deviceId: 'device-1', state: 'queued' },
+        { companionId: 'writer', deviceId: 'device-1', state: 'confirming', needsDeliveryProof: true },
+      ]);
+    });
+
+    it.each(['outbox', 'home'])('keeps the original receipt without resending when %s loads first', async first => {
+      if (first === 'home') claim();
+      await restore('writer');
+      if (first === 'outbox') expect(getStickySessionDeviceId(SESSION_ID)).toBe('device-1');
+      claim();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBeUndefined();
+      expect(remoteProjectsStore.hasLocalCompanionSessionOrigin(SESSION_ID)).toBe(true);
+      onDbMessageCreated?.({ sessionId: SESSION_ID, message: serverMessage({
+        id: 'history', clientId: 'history', sessionId: SESSION_ID, role: 'user', content: 'earlier message',
+        createdAt: '2026-10-01T00:00:01Z',
+      }) });
+      onDeviceLinkStatusChanged?.({ status: 'online' });
+      remoteProjectsStore.setDeviceSessions('device-1', 'Old', [
+        { id: SESSION_ID, source: 'bot', status: 'active', title: 'Writer' } as Session,
+      ]);
+      makerChatStore.resumeRemoteOptimisticSends(SESSION_ID);
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, 'receipt');
+      await flushPromises();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBeUndefined();
+      expect(makerChatStore.getSnapshot(SESSION_ID).messages).toContainEqual(expect.objectContaining({ clientId: 'history' }));
+      expect(pending()).toMatchObject([{ clientId: 'receipt', remoteDelivery: { state: 'unconfirmed' } }]);
+      expect(deviceLinkInvoke).not.toHaveBeenCalled();
+      expect(window.electronAPI!.remoteOutbox!.remove).not.toHaveBeenCalled();
+    });
+
+    it('unblocks the verified home when the former computer confirms a legacy message without a cached session', async () => {
+      await restore();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBe('device-1');
+      expect(remoteProjectsStore.getCompanionOutboxConflict(SESSION_ID, 'writer')).toBe('device-1');
+      onRemotePush?.({
+        deviceId: 'device-1', channel: 'local-db:messages:created',
+        payload: { sessionId: SESSION_ID, message: serverMessage({
+          id: 'stored', clientId: 'receipt', sessionId: SESSION_ID, role: 'user', content: 'check receipt',
+          createdAt: '2026-10-01T00:00:01Z',
+        }) },
+      });
+      await flushPromises();
+      expect(pending()).toHaveLength(0);
+      expect(remoteProjectsStore.getCompanionOutboxConflict(SESSION_ID, 'writer')).toBeUndefined();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBeUndefined();
+      expect(deviceLinkInvoke).not.toHaveBeenCalled();
+    });
+
+    it.each(['archived', 'deleted'])('releases the legacy conflict when the former computer reports the session as %s', async status => {
+      await restore();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBe('device-1');
+      onRemotePush?.({
+        deviceId: 'device-1', channel: 'local-db:sessions:patched',
+        payload: { sessionId: SESSION_ID, patch: { status } },
+      });
+      await flushPromises();
+      expect(window.electronAPI!.remoteOutbox!.removeSession).toHaveBeenCalledWith(SESSION_ID);
+      expect(pending()).toHaveLength(0);
+      expect(remoteProjectsStore.getCompanionOutboxConflict(SESSION_ID, 'writer')).toBeUndefined();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBeUndefined();
+      expect(deviceLinkInvoke).not.toHaveBeenCalled();
+    });
+
+    it.each(['wrong companion', 'ordinary pin', 'later pin', 'ordinary row', 'changed owner', 'legacy'])('protects an unverified origin with %s', async conflict => {
+      if (conflict === 'ordinary pin') remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+      if (conflict === 'ordinary row') remoteProjectsStore.setDeviceSessions('device-1', 'Old', [
+        { id: SESSION_ID, status: 'active', title: 'Ordinary' } as Session,
+      ]);
+      await restore(conflict === 'wrong companion' ? 'other' : conflict === 'legacy' ? undefined : 'writer');
+      const owner = getDataOwnerGeneration();
+      if (conflict === 'later pin') remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+      if (conflict === 'changed owner') setDataOwnerGeneration('owner-b');
+      claim(owner);
+      expect(remoteProjectsStore.hasLocalCompanionSessionOrigin(SESSION_ID)).toBe(false);
+      expect(window.electronAPI!.remoteOutbox!.remove).not.toHaveBeenCalled();
+      expect(deviceLinkInvoke).not.toHaveBeenCalled();
+    });
   });
 
   describe('cold start after a remote clear', () => {

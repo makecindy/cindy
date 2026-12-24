@@ -1479,6 +1479,7 @@ function registerRemoteOptimisticSend(
   if (!skipOutboxPersist) {
     record.outboxPersistence = persistRemoteOutboxMessage({
       deviceId,
+      companionId: isScopedPeer(deviceId) ? undefined : remoteProjectsStore.getRemoteCompanionId(sessionId, deviceId),
       sessionId,
       clientId: queued.clientId,
       deliveryMode,
@@ -1669,6 +1670,7 @@ function markRemoteOptimisticSendAccepted(
   record.phase = 'accepted';
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
+  remoteProjectsStore.settleOutboxOrigin(sessionId, clientId);
   removeRemoteOutboxMessage(sessionId, clientId);
   const onAccepted = record.onRemoteAccepted;
   record.onRemoteAccepted = undefined;
@@ -1909,6 +1911,7 @@ function clearRemoteOptimisticSend(
     !opts?.keepPersisted &&
     (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxMessage(sessionId, clientId))
   ) {
+    remoteProjectsStore.settleOutboxOrigin(sessionId, clientId);
     removeRemoteOutboxMessage(
       sessionId,
       clientId,
@@ -1940,6 +1943,7 @@ function clearRemoteOptimisticSendsForSession(
     !opts?.keepPersisted &&
     (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxSession(sessionId))
   ) {
+    remoteProjectsStore.settleOutboxOrigin(sessionId, null);
     removeRemoteOutboxSession(
       sessionId,
       opts?.forceRemovePersisted ? { force: true } : undefined,
@@ -12343,10 +12347,13 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
 
 function discardRemotePendingMessage(
   sessionId: string, clientId: string, delivery: RemoteQueueDelivery,
+  blockedCompanionDeviceId?: string,
 ): void {
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   if (!record || record.localDelivery !== delivery || delivery.checking || record.dispatching
       || record.accepted || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
+  if (blockedCompanionDeviceId !== undefined && (blockedCompanionDeviceId !== record.deviceId
+    || !record.needsDeliveryProof || !remoteProjectsStore.hasUnverifiedOutboxOrigin(sessionId, record.deviceId, clientId))) return;
   clearRemoteOptimisticSend(sessionId, clientId);
   setState(sessionId, state => ({
     ...state,
@@ -12725,7 +12732,12 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   const sessionId = record.sessionId;
   if (remoteOptimisticSendRecords(sessionId)?.has(record.clientId)) return;
   trackPersistedRemoteOutboxMessage(record);
-  remoteProjectsStore.pinSessionOrigin(record.deviceId, sessionId);
+  const awaitingProof = record.deliveryMode === 'queue' && record.needsDeliveryProof;
+  if (awaitingProof && !isScopedPeer(record.deviceId)) {
+    remoteProjectsStore.restoreUnconfirmedOutboxOrigin(record.deviceId, sessionId, record.clientId, record.companionId);
+  } else {
+    remoteProjectsStore.pinSessionOrigin(record.deviceId, sessionId);
+  }
   const files = fromOutboxAttachments(record.queued.attachments);
   const queuedOpts = {
     ...(record.queued.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -12760,7 +12772,6 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     record.queued.content,
     files,
   );
-  const awaitingProof = record.deliveryMode === 'queue' && record.needsDeliveryProof;
   const knownBoundary = observedRemoteInputClearBoundary(sessionId);
   if (
     awaitingProof &&
@@ -12772,6 +12783,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
       (typeof record.expectedClearBoundaryMs === 'number' && record.expectedClearBoundaryMs < knownBoundary))
   ) {
     onRecoveredFailure(record.clientId);
+    remoteProjectsStore.settleOutboxOrigin(sessionId, record.clientId);
     removeRemoteOutboxMessage(sessionId, record.clientId);
     return;
   }
