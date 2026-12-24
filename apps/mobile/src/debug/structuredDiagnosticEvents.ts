@@ -166,18 +166,28 @@ export function buildLaunchJsCrashDiagnostic(
 ): StructuredDiagnosticEventInput {
   const name = JS_ERROR_NAMES.find((value) => value === record.name) ?? 'other';
   const stack = formatJsErrorFrameStack(record);
+  const stage = record.stage === 'runtime' ? 'runtime' : 'launch';
+  const isLaunch = stage === 'launch';
   return {
+    route: null,
     ts: record.timestampMs,
     level: 'error',
     category: record.kind === 'render' ? 'react-error' : 'runtime-error',
-    code: record.kind === 'render' ? 'JS_LAUNCH_RENDER_ERROR' : 'JS_LAUNCH_UNCAUGHT_ERROR',
-    message: record.kind === 'render' ? 'launch render error' : 'launch uncaught error',
+    code: record.kind === 'render'
+      ? (isLaunch ? 'JS_LAUNCH_RENDER_ERROR' : 'JS_RENDER_ERROR')
+      : (isLaunch ? 'JS_LAUNCH_UNCAUGHT_ERROR' : 'JS_UNCAUGHT_ERROR'),
+    message: record.kind === 'render'
+      ? (isLaunch ? 'launch render error' : 'render error')
+      : (isLaunch ? 'launch uncaught error' : 'uncaught error'),
     ...(stack ? { stack } : {}),
     meta: compactMeta({
       errorName: name,
       line: boundedCount(record.line1),
       column: boundedCount(record.column1),
-      stage: 'launch',
+      component: safeJsErrorComponent(record.component),
+      reason: safeJsErrorReason(record.reason),
+      source: safeJsErrorBundleSource(record.source),
+      stage,
       fatal: true,
       handled: false,
       elapsedMs: now !== undefined ? boundedCount(Math.max(0, now - record.timestampMs)) : undefined,

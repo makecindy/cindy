@@ -59,7 +59,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
 import { extractIpcError } from '@/utils/ipcError';
-import { safeAttachmentDisplayName } from '../../../shared/attachmentSafety';
+import { parseAttachmentSourceUnavailable } from '../../../shared/attachmentSafety';
 import { buildCodexSyncWarning } from '@/utils/codexAuthSync';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useCodexRuntimeRoute } from '@/hooks/useCodexRuntimeRoute';
@@ -290,12 +290,17 @@ export function ErrorBanner({
   const explicitErrorSourceProviderId = errorSourceProviderId?.trim() || null;
   const authProviderId = explicitErrorSourceProviderId || normalizedProviderId;
   const geminiLimit = isProviderSafetyRefusal ? null : parseGeminiInputRateLimit(error);
+  const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isQuotaExhausted =
     !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
   const isGatewayQuotaExhausted =
     (errorSourceProviderId?.trim() || null) === 'xd' &&
     Boolean(onViewBalance) &&
-    isQuotaExhausted;
+    isQuotaExhausted &&
+    remoteErrorCode !== 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' &&
+    remoteErrorCode !== 'REMOTE_AGENT_GROUP_USAGE_LIMIT' &&
+    !isMemberBudgetPaused(error) &&
+    !isMemberTokenLimitPaused(error);
   const { providers: errorProviders, refetch: refreshErrorProviders } = useProviders();
   const selectedOpenAiAccount = errorProviders.find((provider) => provider.id === authProviderId);
   const independentOpenAiAccount = selectedOpenAiAccount?.auth.native === 'codex';
@@ -392,10 +397,9 @@ export function ErrorBanner({
           ? t(errorReasonI18nKey)
           : undefined;
   const ipcRefusal = extractIpcError(new Error(error));
-  const isAttachmentSourceUnavailable = ipcRefusal?.code === 'ATTACHMENT_SOURCE_UNAVAILABLE';
-  const unavailableAttachmentName = isAttachmentSourceUnavailable
-    ? safeAttachmentDisplayName(ipcRefusal.message)
-    : undefined;
+  const attachmentSourceUnavailable = parseAttachmentSourceUnavailable(ipcRefusal);
+  const isAttachmentSourceUnavailable = attachmentSourceUnavailable !== null;
+  const unavailableAttachmentName = attachmentSourceUnavailable?.name;
   const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
   const usageUnknown = ipcRefusal?.code === 'MODEL_CONTEXT_USAGE_UNKNOWN';
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
@@ -407,7 +411,6 @@ export function ErrorBanner({
   const reselectRequired = windowRefused || companionModelRequired || byokBindingRemoved || turnPolicyUnsupported;
   const reselectModel = reselectRequired || usageUnknown || acpModelNotOffered ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
-  const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)

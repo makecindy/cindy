@@ -459,6 +459,63 @@ describe('remote agent round trip', () => {
     }
   });
 
+  it.each(['codex', 'pi'] as const)('runs a hard read-only project query through cindy_exec without sending read-only options to the host: %s', async kind => {
+    const query = { requested: false, imLazyWorktree: true };
+    const scratch = path.join(root, 'scratch');
+    fs.mkdirSync(scratch);
+    const host = createHost();
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession(kind, {
+        sessionId: 'readonly-query', workingDir: scratch, extraDirs: [project], model: 'm',
+        permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery: query, projectDir: project,
+      }, makeDeps(host));
+      expect(hostInputs[0].mcpServers).toContain('cindy_exec');
+      expect(hostInputs[0].options).not.toHaveProperty('readOnlyTools');
+      expect(hostInputs[0].options).not.toHaveProperty('imProjectQuery');
+      const tunnel = hostInputs[0].tunnel;
+      const rpc = async (method: string, params: Record<string, unknown> = {}) => {
+        const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        });
+        expect(response.status).toBe(200);
+        return JSON.parse(await response.text()) as any;
+      };
+      await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+      const listed = await rpc('tools/list');
+      const names = (listed.result.tools as Array<{ name: string }>).map((tool) => tool.name);
+      expect(names).toEqual(expect.arrayContaining(['Read', 'Glob', 'Grep', 'ReadDir', 'cindy_request_worktree']));
+      expect(names).not.toEqual(expect.arrayContaining(['Bash', 'BashOutput', 'KillShell', 'Write', 'Edit', 'NotebookEdit']));
+
+      const write = await rpc('tools/call', {
+        name: 'Write', arguments: { file_path: path.join(project, 'hello.txt'), content: 'changed' },
+      });
+      expect(write.result.isError).toBe(true);
+      expect(fs.readFileSync(path.join(project, 'hello.txt'), 'utf8')).toBe('from-controller');
+
+      const read = await rpc('tools/call', {
+        name: 'Read', arguments: { file_path: path.join(project, 'hello.txt') },
+      });
+      expect(read.result.isError).not.toBe(true);
+      expect(read.result.content[0].text).toContain('from-controller');
+
+      const grep = await rpc('tools/call', {
+        name: 'Grep', arguments: { pattern: 'from-controller', path: project },
+      });
+      expect(grep.result.isError).not.toBe(true);
+      expect(grep.result.content[0].text).toContain('from-controller');
+
+      const request = await rpc('tools/call', { name: 'cindy_request_worktree', arguments: {} });
+      expect(request.result.isError).not.toBe(true);
+      expect(query.requested).toBe(true);
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
   it.each(['account', 'link', 'memory'] as const)('stops before mounting project memory when %s changes during admission', async change => {
     const previous = getActiveAppSession();
     const memory = new MakerMemoryManager({

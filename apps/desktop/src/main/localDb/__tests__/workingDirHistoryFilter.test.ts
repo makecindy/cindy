@@ -17,7 +17,8 @@ import {
   normalizeHistoryWorkingDir,
   resolveStoredWorkingDirCandidates,
 } from '../workingDirHistoryFilter';
-import { listSessionsForHistory, listWorkdirsForHistory } from '../chatHistoryReader';
+import { getMessagesForHistory, listSessionsForHistory, listWorkdirsForHistory } from '../chatHistoryReader';
+import { searchChatHistoryHybrid } from '../chatHistorySearch';
 import { readTeammateDirectory } from '../teammateDirectory';
 import * as dialogueWorkspaceSettings from '../../dialogue-workspace-settings';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
@@ -92,9 +93,11 @@ function createLocalDb(): Database.Database {
       content TEXT NOT NULL,
       tool_use_id TEXT,
       agent_meta TEXT,
+      agent_kind TEXT,
       created_at INTEGER NOT NULL,
       rewind_at INTEGER
     );
+    CREATE INDEX idx_messages_rewind_at ON messages(rewind_at) WHERE rewind_at IS NOT NULL;
   `);
   return db;
 }
@@ -307,6 +310,63 @@ describe('listWorkdirsForHistory cursor pagination', () => {
 });
 
 describe('Windows drive-letter case-insensitive history matching', () => {
+  it('paginates colliding names without splitting ordinary case and separator aliases', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const db = useDb();
+    insertSession(db, 'old', '\\\\?\\d:\\CAFÉ\\k\\', 1_000);
+    insertSession(db, 'new', 'D:/Café/K', 2_000);
+    insertSession(db, 'other', 'D:/Café/\u212A', 2_000);
+
+    for (const order of ['asc', 'desc'] as const) {
+      const first = await listWorkdirsForHistory({ limit: 1, cursor: null, order });
+      expect(first.hasMore).toBe(true);
+      const second = await listWorkdirsForHistory({ limit: 1, cursor: first.nextCursor, order });
+      expect(second.hasMore).toBe(false);
+      const expected = [
+        { workingDir: 'D:/Café/K', sessionCount: 2 },
+        { workingDir: 'D:/Café/\u212A', sessionCount: 1 },
+      ];
+      expect([...first.items, ...second.items]).toMatchObject(order === 'asc' ? expected : expected.reverse());
+    }
+    expect((await resolveStoredWorkingDirCandidates('d:/café/K')).sort()).toEqual(
+      ['D:/Café/K', '\\\\?\\d:\\CAFÉ\\k\\'].sort(),
+    );
+  });
+
+  it.each([
+    ['K', '\u212A'],
+    ['\u0130', 'i\u0307'],
+    ['Straße', 'STRASSE'],
+  ])('keeps distinct Windows projects %s and %s separate across history queries', async (left, right) => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const db = useDb();
+    db.exec('CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content)');
+    const projects = [left, right].map((name, i) => ({ id: String(i), workdir: 'D:/Projects/' + name }));
+    for (const { id, workdir } of projects) {
+      insertSession(db, id, workdir, 1_000);
+      db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, id, id, 'user', JSON.stringify('needle'), 1_000);
+      db.prepare('INSERT INTO messages_fts VALUES (?, ?)').run(id, 'needle');
+    }
+
+    const page = { cursor: null, limit: 10, order: 'asc' } as const;
+    const workdirs = await listWorkdirsForHistory(page);
+    expect(workdirs.items.map(item => [item.workingDir, item.sessionCount])).toEqual(
+      projects.map(p => p.workdir).sort().map(dir => [dir, 1]),
+    );
+    for (const { id, workdir } of projects) {
+      const filter = { workdir, sessionIds: null, fromMs: null, toMs: null, agentKind: null };
+      const sessions = await listSessionsForHistory({ ...filter, ...page, includeDeleted: false });
+      expect(sessions.items.map(item => item.id)).toEqual([id]);
+      const messages = await getMessagesForHistory({ ...filter, ...page, roles: null, includeRewound: false });
+      expect(messages.items.map(item => item.sessionId)).toEqual([id]);
+      const search = await searchChatHistoryHybrid({
+        ...filter, query: 'needle', roles: null, contextRadius: 0, skipVector: true, limit: 10, offset: 0,
+      });
+      expect(search.hits.map(hit => hit.sessionId)).toEqual([id]);
+    }
+  });
+
   it('matches drive-letter case, intermediate folder case, and mixed slashes on win32', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     const db = useDb();
@@ -376,6 +436,33 @@ describe('Windows drive-letter case-insensitive history matching', () => {
     expect(ascPage.items).toHaveLength(1);
     expect(descPage.items[0]!.workingDir).toBe('D:/Users/Alice/Repo');
     expect(ascPage.items[0]!.workingDir).toBe('D:/Users/Alice/Repo');
+  });
+
+  it('keeps managed Windows dialogues out of project groups and resolves only the exact child', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.spyOn(dialogueWorkspaceSettings, 'dialogueWorkspaceRoots').mockReturnValue(['D:\\Dialogues']);
+    const db = useDb();
+    insertSession(db, 'first', 'd:/dialogues/K', 1_000);
+    insertSession(db, 'second', 'd:/dialogues/k', 2_000);
+
+    expect((await listWorkdirsForHistory({ limit: 10, cursor: null, order: 'asc' })).items).toEqual([]);
+    expect(await resolveStoredWorkingDirCandidates('d:/dialogues/K')).toEqual(['d:/dialogues/K']);
+  });
+
+  it('does not treat a project under a lowercase collision as a managed dialogue', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.spyOn(dialogueWorkspaceSettings, 'dialogueWorkspaceRoots').mockReturnValue(['D:/K']);
+    const db = useDb();
+    insertSession(db, 'managed', 'D:/K/Repo', 1_000);
+    insertSession(db, 'old', 'd:/\u212A/repo', 2_000);
+    insertSession(db, 'new', 'D:/\u212A/Repo', 3_000);
+
+    const groups = await listWorkdirsForHistory({ limit: 10, cursor: null, order: 'desc' });
+    expect(groups.items).toMatchObject([{ workingDir: 'D:/\u212A/Repo', sessionCount: 2 }]);
+    expect((await resolveStoredWorkingDirCandidates('D:/\u212A/Repo')).sort()).toEqual([
+      'D:/\u212A/Repo', 'd:/\u212A/repo',
+    ]);
+    expect(await resolveStoredWorkingDirCandidates('D:/K/Repo')).toEqual(['D:/K/Repo']);
   });
 
   it('finds every spelling when the project is the dialogue root itself on win32', async () => {

@@ -158,7 +158,7 @@ import { accountDirectory, accountOwnerPrefix, deleteAccountBindings, migrateLeg
   readProviderBoundAccountIds, updatePool, writeAccountBindings } from '../store.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
 import { mapIpcErrorToI18nKey } from '../../../shared/ipcError.js';
-import { AccountServiceUnreachableError, PluginAccountLoginError } from '../accountServiceError.js';
+import { AccountServiceUnreachableError, CodexAccountReadClosedError, PluginAccountLoginError } from '../accountServiceError.js';
 import { legacyCodexAccountCanRun, openAiRouteAllowsModel, setLegacyCodexAccountPaused } from '../legacyAccountAccess.js';
 import {
   normalizePlacementFile,
@@ -608,9 +608,27 @@ describe('subscription management boundary', () => {
     const command = { action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'retry' };
     await expect(invoke(command)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${detail}`);
     await expect(invoke({ ...command, providerId: 'anthropic' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
-    await expect(invoke({ action: 'read', providerId: 'openai' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+    await expect(invoke({ action: 'read', providerId: 'openai' })).rejects.toThrow(
+      detail === 'codex_binary_missing' ? '[SUBSCRIPTION_ACCOUNT_FAILED] codex_binary_missing' : '[SUBSCRIPTION_ACCOUNT_FAILED] Could not update',
+    );
     h.context = {};
     await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+  });
+
+  it.each(['codex_config_invalid', 'codex_rpc_error', 'codex_cli_exited', 'codex_auth_mode_apikey'])(
+    'reports the fixed Codex failure %s on read and login', async reason => {
+      h.execute.mockRejectedValue(new Error(reason));
+      await expect(invoke({ action: 'read', providerId: 'openai' }))
+        .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+      await expect(invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'retry' }))
+        .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+    },
+  );
+
+  it('reports the exit diagnosis when the OpenAI account read closes before login', async () => {
+    h.execute.mockRejectedValue(new CodexAccountReadClosedError('codex_cli_exited'));
+    await expect(invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'retry' }))
+      .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] codex_cli_exited');
   });
 
   it('does not forward an unrecognized reason that resembles a known Codex failure', async () => {
