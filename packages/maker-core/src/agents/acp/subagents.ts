@@ -77,7 +77,7 @@ export class AcpSubagents {
           reportedActivity: child.reportedActivity,
           title: child.title,
           description: child.description,
-          ...(child.summary && child.status !== 'running' ? { summary: child.summary } : {}),
+          ...(child.summary !== undefined ? { summary: child.summary } : {}),
           subagentObservation: {
             kind,
             logicalSubagentId: child.taskId,
@@ -184,21 +184,22 @@ export class AcpSubagents {
       else if (state.state === 'idle' || state.state === 'running') child.reportedActivity = 'observed';
       else child.reportedActivity = 'unknown';
     }
+    const resumed = !first && child.status !== 'running' &&
+      (state.state === 'running' || state.state === 'requires_action');
+    if (resumed) {
+      this.flush(child);
+      child.messages.clear();
+      child.segment = undefined;
+      child.summary = '';
+      this.emit([{ type: 'tool_result_full', data: { toolUseId: child.taskId, fullText: '', isError: false } }]);
+    }
     if (state.state === 'idle') {
       this.flush(child);
       child.segment = undefined;
       child.status =
         state.stopReason === 'error' ? 'failed' : state.stopReason === 'cancelled' ? 'stopped' : 'completed';
-      child.summary = this.finalReply(child);
-    } else if (state.state === 'running' || state.state === 'requires_action') {
-      if (child.status !== 'running') {
-        this.flush(child);
-        child.messages.clear();
-        child.segment = undefined;
-        child.summary = undefined;
-      }
-      child.status = 'running';
-    }
+      child.summary = this.finalReply(child) ?? '';
+    } else if (state.state === 'running' || state.state === 'requires_action') child.status = 'running';
     this.update(child, first || child.status === 'running' ? 'spawn' : 'terminal');
     if (state.state === 'idle')
       this.emit([

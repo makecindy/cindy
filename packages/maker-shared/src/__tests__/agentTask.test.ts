@@ -395,7 +395,14 @@ describe('mergeAgentTaskUpdate', () => {
 });
 
 describe('applyAgentTaskUpdateEvent', () => {
-  it('drops the previous ACP summary across all aliases when a child resumes without replying', () => {
+  it('clears a previous ACP summary on resume and retains the cleared value at completion', () => {
+    const first = applyAgentTaskUpdateEvent(undefined, { provider: 'acp', taskId: 'child', status: 'completed', summary: 'old' }, 'acp', NOW)!;
+    const resumed = applyAgentTaskUpdateEvent(first, { provider: 'acp', taskId: 'child', status: 'running', summary: '' }, 'acp', NOW)!;
+    const done = applyAgentTaskUpdateEvent(resumed, { provider: 'acp', taskId: 'child', status: 'completed', summary: '' }, 'acp', NOW)!;
+    expect(done.get('child')?.summary).toBe('');
+  });
+
+  it('drops the previous ACP summary across all aliases when a resumed child omits its summary', () => {
     const child = { provider: 'acp', taskId: 'child', parentToolUseId: 'spawn' };
     const first = applyAgentTaskUpdateEvent(undefined, { ...child, status: 'completed', summary: 'first' }, 'acp', NOW)!;
     const resumed = applyAgentTaskUpdateEvent(first, { ...child, status: 'running' }, 'acp', NOW)!;
