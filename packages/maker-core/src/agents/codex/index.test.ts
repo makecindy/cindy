@@ -38554,6 +38554,39 @@ describe('CodexAgent custom provider context window override', () => {
     await agent.dispose();
   });
 
+  it.each([
+    { contextProviderId: undefined, expected: 240_000, compact: 216_000 },
+    { contextProviderId: 'openai-sub-local', expected: 640_000, compact: 480_000 },
+  ])('uses the local subscription window and compaction settings for $contextProviderId', async ({ contextProviderId, expected, compact }) => {
+    const windowFor = (source?: string | null) => source === 'openai-sub-local' ? 640_000 : 240_000;
+    const resolveInfo = vi.fn<NonNullable<AgentDeps['resolveCodexContextWindowInfo']>>(async () => null);
+    const agent = new CodexAgent(createDeps({}, {
+      resolveCodexThreadContextWindow: windowFor,
+      resolveModelContextLimit: windowFor,
+      resolveModelCompactionPct: source => source === 'openai-sub-local' ? 75 : 90,
+      resolveCodexContextWindowInfo: resolveInfo,
+    }));
+    const host = installFakeHost(agent, method => method === Method.ConfigRead ? { config: {} } : undefined);
+    const handle = await agent.startSession({
+      sessionId: 'local-subscription-context', model: 'gpt-5.4', providerId: 'openai', workingDir: '/repo',
+      [NATIVE_SUBSCRIPTION_ACCOUNT]: {
+        id: 'local', configDir: '/fixture/.codex-local', contextProviderId,
+        assertCurrent() {}, readState: async () => ({ authenticated: true }),
+      },
+    });
+    try {
+      expect(host.getHost.mock.calls[0]?.[2]).toMatchObject({
+        customContextProviderId: contextProviderId ?? 'openai', customContextWindow: expected,
+      });
+      await handle.getCodexContextWindowInfo?.();
+      expect(resolveInfo.mock.calls[0]?.[1]).toMatchObject({
+        model_context_window: expected, model_auto_compact_token_limit: compact,
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('uses a one-session host and injects the explicit window with the real model slug', async () => {
     const agent = new CodexAgent(createDeps({}, {
       resolveCodexThreadContextWindow: async (providerId, modelId) =>
