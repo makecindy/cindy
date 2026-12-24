@@ -843,6 +843,10 @@ export class Session {
 
   dismissAsyncQuestionsForUserInput(): void { this.asyncUserQuestions.expire('superseded'); }
 
+  hasPendingAsyncQuestions(): boolean {
+    return this.asyncUserQuestions.hasPending();
+  }
+
   manageAsyncUserQuestions(input: { action: 'list' } | { action: 'withdraw'; request_ids: string[]; reason: string }) {
     if (this.getStatus() !== 'active' || this.terminationStarted) throw new Error('No active question session');
     return input.action === 'list'

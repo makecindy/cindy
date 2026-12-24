@@ -55,6 +55,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: vi.fn(async () => null),
     setItem: vi.fn(async () => undefined),
+    removeItem: vi.fn(async () => undefined),
   },
 }));
 vi.mock('@/config/env', () => ({
@@ -538,7 +539,7 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   });
   const holdSnapshot = overlayStore.getMobileVoiceOverlaySnapshot();
   expect(holdSnapshot?.tapMode).toBe(false);
-  expect(start.mock.calls[0]?.[1]).toBeUndefined();
+  expect(start.mock.calls[0]?.[1]).toBeTypeOf('function');
   expect(holdSnapshot?.settled).toBe('安卓混合');
 
   overlayStore.setMobileVoiceOverlayZoneRects({
@@ -568,6 +569,8 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   const readSound = start.mock.calls[1]?.[1];
   bridge.invoke.mockResolvedValueOnce({ models: [], playInteractionSound: false });
   expect(await readSound?.('selected-host')).toBe(false);
+  const { readCachedMobileVoiceInteractionSound } = await import('@/session/mobileVoiceInteractionSoundStore');
+  expect(readCachedMobileVoiceInteractionSound('selected-host')).toBeUndefined();
   expect(bridge.invoke).toHaveBeenCalledWith('selected-host', 'device-link:voice:call',
     [{ op: 'get-settings' }], expect.objectContaining({ noResultCache: true }));
   await act(async () => {

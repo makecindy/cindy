@@ -38,6 +38,12 @@ describe('parseAssistantOutput', () => {
     });
   });
 
+  it.each(['builtin-tools', 'computer-use'])('opens the existing %s settings page from help', (tab) => {
+    expect(parseAssistantOutput(`Open settings. <action tab="${tab}" />`)).toEqual({
+      kind: 'ai', answer: 'Open settings.', action: { kind: 'settings-tab', tab },
+    });
+  });
+
   it('honors only the first action and strips every tag from the prose', () => {
     const r = parseAssistantOutput('a <action tab="import" /> b <action tab="api-keys" />');
     expect(r).toEqual({ kind: 'ai', answer: 'a  b', action: { kind: 'settings-tab', tab: 'import' } });
@@ -79,6 +85,12 @@ describe('buildHelpPrompt', () => {
     for (const tab of ['import', 'providers', 'im-bot', 'voice-input', 'personalization']) {
       expect(p).toContain(tab);
     }
+  });
+
+  it('offers separate destinations for custom MCP servers and device automation', () => {
+    const prompt = buildHelpPrompt(history, 'zh-CN', null, []);
+    expect(prompt).toMatch(/^- builtin-tools -> .*custom MCP servers/im);
+    expect(prompt).toMatch(/^- computer-use -> .*Android/im);
   });
 
   it('serializes history in order with the latest user turn last', () => {
@@ -135,17 +147,17 @@ describe('buildHelpPrompt', () => {
   });
 
   it.each(['claude-code', 'codex'] as const)(
-    'packs cross-device automation preparation and manual assistance into the tools topic for %s',
+    'packs cross-device automation preparation and manual assistance into the automation topic for %s',
     (agentKind) => {
-      const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'tools');
+      const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'computer-use');
       expect(docs).toHaveLength(1);
       const prompt = buildHelpPrompt(history, 'en', agentKind, docs);
       expect(prompt).toContain('Remote Desktop');
       expect(prompt).toContain('send_to_session');
       expect(prompt).toContain('off by default');
       expect(prompt).toContain('needs no extra system permission');
-      expect(prompt).toContain('started or restarted afterward');
-      expect(prompt).toContain('Claude Code fixes its MCP tool list at session start');
+      expect(prompt).toContain('Supported running sessions pick up changes when idle or on the next turn');
+      expect(prompt).toContain('If the session does not support automatic tool updates, start a new session');
       expect(prompt).toContain('manual sign-in or input');
       expect(prompt).toContain('does not inherit paths from the source computer');
       expect(prompt).toContain('results and files stay there');

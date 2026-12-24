@@ -33,6 +33,13 @@ import {
   updateMobileVoiceInputHistoryEntryForHost,
 } from '@/session/mobileVoiceHistoryStore';
 import {
+  applyMobileVoiceInteractionSoundToCredential,
+  beginMobileVoiceInteractionSoundRead,
+  getMobileVoiceInteractionSoundScopeEpoch,
+  hydrateMobileVoiceInteractionSounds,
+  readCachedMobileVoiceInteractionSound,
+} from '@/session/mobileVoiceInteractionSoundStore';
+import {
   currentMobileVoiceUiLanguage,
   resolveMobileVoiceRefinementSourceLanguage,
 } from '@/session/mobileVoiceLanguage';
@@ -155,6 +162,7 @@ export function createMobileHybridHoldToTalkDriver(
   return {
     start(overlay, readInteractionSound): Promise<HoldToTalkOutcome | null> {
       const seq = ++runSeq;
+      const soundScopeEpoch = getMobileVoiceInteractionSoundScopeEpoch();
       permissionAbort?.abort();
       permissionAbort = new AbortController();
       const abortSignal = permissionAbort.signal;
@@ -229,6 +237,7 @@ export function createMobileHybridHoldToTalkDriver(
         }
         void hydrateMobileVoiceDictionary(deviceId).catch(() => undefined);
         void hydrateMobileSpokenLocale();
+        void hydrateMobileVoiceInteractionSounds().catch(() => undefined);
 
         const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(deviceId) ?? Promise.resolve(null));
         if (runSeq !== seq || abortSignal.aborted) {
@@ -244,18 +253,24 @@ export function createMobileHybridHoldToTalkDriver(
           localVoiceInputHistory = history;
         }, () => undefined);
 
-        const credential = prewarmedVoice?.credential ?? createMobileCindyVoiceCredential(deviceId);
+        const credential = applyMobileVoiceInteractionSoundToCredential(
+          prewarmedVoice?.credential ?? createMobileCindyVoiceCredential(deviceId),
+          deviceId,
+        );
         const defaultEndCue = credential.settings?.playInteractionSound === true;
-        let endCueEnabled = !readInteractionSound && defaultEndCue;
         if (readInteractionSound) {
+          const acceptSound = beginMobileVoiceInteractionSoundRead(deviceId);
           void readInteractionSound(deviceId).then(
-            (enabled) => { endCueEnabled = enabled ?? defaultEndCue; },
+            (enabled) => {
+              if (soundScopeEpoch === getMobileVoiceInteractionSoundScopeEpoch() && typeof enabled === 'boolean') {
+                acceptSound(enabled);
+              }
+            },
             (error) => {
               const errorCode = classifySyncErrorCode(error);
               mobileDebugLog(errorCode === 'SYNC_ABORTED' ? 'debug' : 'warn', 'voice', 'end cue settings read failed', {
                 stage: 'get-settings', errorCode,
               });
-              endCueEnabled = defaultEndCue;
             },
           );
         }
@@ -339,7 +354,10 @@ export function createMobileHybridHoldToTalkDriver(
             if (runSeq === seq) overdueRefinement = refinedText;
           },
           onReadyForEndCue: () => {
-            if (endCueEnabled) playMobileVoiceInputEndCue();
+            const cachedSound = soundScopeEpoch === getMobileVoiceInteractionSoundScopeEpoch()
+              ? readCachedMobileVoiceInteractionSound(deviceId)
+              : undefined;
+            if (cachedSound ?? defaultEndCue) playMobileVoiceInputEndCue();
           },
           recordHistory: (text) => recordMobileVoiceInputHistoryForHost(deviceId, text),
           updateHistoryEntry: (entryId, text) =>
