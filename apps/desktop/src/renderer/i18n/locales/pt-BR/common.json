@@ -29122,6 +29122,7 @@
       "retiredStrategies": "Não é mais oferecido",
       "effort": "Esforço de raciocínio",
       "effortHint": "Padrão para fontes que seguem a rota; se o modelo não oferecer suporte ao nível, usa o nível compatível mais próximo.",
+      "autoEffortFollow": "Seguir o modelo",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
       "invalidKey": "Chave de API inválida",

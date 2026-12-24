@@ -28725,6 +28725,7 @@
       "retiredStrategies": "Tidak lagi ditawarkan",
       "effort": "Tingkat penalaran",
       "effortHint": "Bawaan untuk sumber yang mengikuti rute; jika model tidak mendukung tingkat ini, digunakan tingkat terdekat yang didukung.",
+      "autoEffortFollow": "Ikuti model",
       "weight": "Bobot",
       "weightAria": "Bobot untuk “{{name}}”",
       "invalidKey": "Kunci API tidak valid",

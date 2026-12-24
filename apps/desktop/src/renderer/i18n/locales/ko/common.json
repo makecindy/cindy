@@ -28606,6 +28606,7 @@
       "retiredStrategies": "더 이상 제공되지 않음",
       "effort": "추론 강도",
       "effortHint": "개별 설정이 없는 소스의 기본값입니다. 모델이 해당 단계를 지원하지 않으면 가장 가까운 지원 단계로 실행합니다.",
+      "autoEffortFollow": "모델 따르기",
       "weight": "가중치",
       "weightAria": "“{{name}}”의 가중치",
       "invalidKey": "유효하지 않은 API 키",

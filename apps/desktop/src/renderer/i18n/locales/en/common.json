@@ -28778,6 +28778,7 @@
       "retiredStrategies": "No longer offered",
       "effort": "Reasoning effort",
       "effortHint": "Default for sources set to follow the route; if a model does not support a level, it uses the closest supported level.",
+      "autoEffortFollow": "Follow model",
       "weight": "Weight",
       "weightAria": "Weight for “{{name}}”",
       "invalidKey": "Invalid API key",
