@@ -7928,11 +7928,10 @@ function handleStatusUpdate(
     typeof update.contextTokens === 'number' &&
     Number.isFinite(update.contextTokens) &&
     update.contextTokens >= 0;
-  const ct =
-    ((isTurnComplete || update.contextSnapshotAuthoritative === true) && hasContextSnapshot)
-      || (update.contextTokens && update.contextTokens > 0)
-      ? update.contextTokens
-      : state.agentStatus.contextTokens;
+  const acceptsContextTokens =
+    update.contextTokens > 0 ||
+    (hasContextSnapshot && (isTurnComplete || update.contextSnapshotAuthoritative === true));
+  const ct = acceptsContextTokens ? update.contextTokens : state.agentStatus.contextTokens;
   const cw =
     (isTurnComplete && hasContextSnapshot) || (update.contextWindow && update.contextWindow > 0)
       ? update.contextWindow
@@ -7945,7 +7944,8 @@ function handleStatusUpdate(
 
   return {
     ...state,
-    contextReadingRevision: hasContextSnapshot ? (state.contextReadingRevision ?? 0) + 1 : state.contextReadingRevision,
+    contextReadingRevision: hasContextSnapshot && acceptsContextTokens
+      ? (state.contextReadingRevision ?? 0) + 1 : state.contextReadingRevision,
     lastStopWasSideTask: false,
     lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
@@ -13504,7 +13504,7 @@ function ensureInitialMessages(sessionId: string): void {
           updates.agentStatus = {
             ...s.agentStatus,
             costUsd: session.totalCostUsd ?? s.agentStatus.costUsd,
-            ...((!isPluginEngineKind(session.agentKind) || s.contextReadingRevision === contextReadingAtFetchStart) && {
+            ...(s.contextReadingRevision === contextReadingAtFetchStart && {
               contextTokens: isPluginEngineKind(session.agentKind) && session.contextWindow > 0
                 ? session.contextTokens : session.contextTokens || s.agentStatus.contextTokens,
               contextWindow: session.contextWindow || s.agentStatus.contextWindow,
