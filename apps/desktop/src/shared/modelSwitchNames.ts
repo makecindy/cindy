@@ -7,7 +7,6 @@ function safeName(value: unknown): string | null {
   return redactSensitiveText(name) === name ? name : null;
 }
 
-// Electron preserves the error message but drops custom Error properties.
 export function modelSwitchNamesSuffix(current?: string, target?: string): string {
   const names = [safeName(current), safeName(target)];
   return names.some(Boolean) ? ` models=${JSON.stringify(names)}` : '';
