@@ -5374,7 +5374,7 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     rehydrateColdPiRuntimeForWindowVerification: id => selection.rehydrateColdPiRuntimeForWindowVerification(id),
   });
   h.maker.getSessionMeta = id => new OwnerSessionStorage({ db: () => getCurrentDbClientSnapshot().client }).get(id);
-  selection = createHostRuntimeSelection({
+  const createSelection = () => createHostRuntimeSelection({
     getMaker: () => h.maker,
     getMakerIfReady: () => h.maker,
     publish: event => h.events.push(event),
@@ -5389,6 +5389,7 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     modelGroups,
     log: { debug() {}, info() {}, warn() {}, error() {}, ...log },
   });
+  selection = createSelection();
   const createTask = id => new OwnerSessionStorage({ db: () => getCurrentDbClientSnapshot().client }).create({
     id, title: 'Model change fixture', agentKind: agent, model: 'big', providerId: 'prov-a', workDir: db.root });
   const runTurn = async (id, clientId, usage) => {
@@ -5411,12 +5412,122 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
   const restoreModels = () => { views.current = SWITCH_VIEWS; };
   const rename = (from, to) => { views.current = SWITCH_VIEWS.map(view => ({ ...view,
     models: { [agent]: view.models[agent].map(entry => (entry.id === from ? switchModel(to) : entry)) } })); };
-  const invoke = createHostService({ setSessionModel: (...args) => selection.setModel(...args) });
+  const invoke = createHostService({
+    setSessionModel: (...args) => selection.setModel(...args),
+    getSessionAgentSwitchIntent: id => selection.readIntent(id),
+  });
   const selectFromPhone = (id, model, providerId) => runDeviceLinkInvokeContext({
     controllerDeviceId: 'owner-phone', controllerPlatform: 'ios', channel: 'maker:set-model',
   }, () => invoke('/api/sessions/set-model', { sessionId: id, model, providerId }));
-  return { db, h, handoffs, selection, row, createTask, runTurn, rebuilds, userRows, withdraw, restoreModels, rename, landings, views, budgets, selectFromPhone };
+  const restart = () => {
+    selection.disposeTurnSettlements();
+    selection = createSelection();
+  };
+  return { db, h, handoffs, get selection() { return selection; }, restart, invoke, row, createTask, runTurn, rebuilds, userRows, withdraw, restoreModels, rename, landings, views, budgets, selectFromPhone };
 }
+
+for (const readFirst of [true, false]) {
+  test(`Host local model restart: ${readFirst ? 'read before sending' : 'send directly'} consumes the explicit pick once`, async t => {
+    const r = await modelChangeRuntime(t);
+    const sessionId = 'restart-pick';
+    await r.createTask(sessionId);
+    await r.runTurn(sessionId, 'initial');
+    const picked = await r.invoke('/api/sessions/set-model', { sessionId, model: 'small', providerId: 'prov-a' });
+    assert.equal(picked.body.pendingUntilSend, true);
+    assert.equal(r.row(sessionId).model, 'big');
+    await r.h.maker.closeSession(sessionId);
+    r.restart();
+    if (readFirst) {
+      const { body } = await r.invoke('/api/sessions/agent-switch-intent', { sessionId });
+      assert.equal(body?.model, 'small');
+      assert.equal(body.providerId, 'prov-a');
+      assert.equal(r.row(sessionId).model, 'big');
+    }
+    const live = await r.runTurn(sessionId, 'after-restart');
+    assert.equal(live.options.model, 'small');
+    assert.equal(r.row(sessionId).model, 'small');
+    assert.equal(r.row(sessionId).pending_model_choice, null);
+    r.restart();
+    assert.equal((await r.invoke('/api/sessions/agent-switch-intent', { sessionId })).body, null);
+    assert.equal(r.userRows(sessionId).length, 2);
+  });
+}
+
+test('Host local model restart: a newer pick wins over stale cancellation and a cold cancellation persists', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-latest';
+  await r.createTask(id);
+  await r.selection.setModel(id, 'small', 'prov-a');
+  const previous = r.selection;
+  r.restart();
+  const profiles = await r.selection.readSessionRuntimeProfiles(id);
+  assert.equal(profiles.effective.model, 'big');
+  assert.equal(profiles.pendingMutation?.profile.model, 'small');
+  await r.selection.setModel(id, 'big', 'prov-a');
+  await previous.pendingSwitches.clear(id);
+  r.restart();
+  assert.equal((await r.selection.readIntent(id))?.model, 'big');
+  r.restart();
+  await r.selection.pendingSwitches.clear(id);
+  r.restart();
+  assert.equal(await r.selection.readIntent(id), null);
+  assert.equal(r.row(id).pending_model_choice, null);
+});
+
+test('Host local model restart: the selected source must still offer the exact model before dispatch', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-withdrawn';
+  await r.createTask(id);
+  await r.selection.setModel(id, 'small', 'prov-a');
+  r.restart();
+  r.withdraw('small');
+  r.views.current.push({ ...switchViews('claude-code')[0], id: 'prov-b' });
+  await r.h.queue.enqueue(id, { clientId: 'withdrawn', text: 'after restart' });
+  await waitFor(() => r.h.queue.projection(id).error);
+  assert.match(r.h.queue.projection(id).error, /MODEL_SELECTION_UNAVAILABLE/);
+  assert.deepEqual(r.h.queue.projection(id).recovery, { kind: 'queue-head', clientId: 'withdrawn' });
+  assert.equal(r.userRows(id).length, 0);
+  assert.equal(r.row(id).model, 'big');
+  r.restart();
+  assert.equal((await r.selection.readIntent(id))?.providerId, 'prov-a');
+});
+
+test('Host local model restart: a temporary configuration and a shared controller do not become owner preferences', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-ephemeral';
+  await r.createTask(id);
+  await r.selection.switchAgent({ sessionId: id, targetAgentKind: 'claude-code', model: 'small', providerId: 'prov-a', configStaged: true });
+  assert.equal(r.selection.projectIntent(id)?.model, 'small');
+  r.restart();
+  assert.equal(await r.selection.readIntent(id), null);
+  const result = await runDeviceLinkInvokeContext({
+    controllerDeviceId: 'guest', channel: 'maker:set-model', sharedTask: {
+      author: { sessionId: id }, isCurrent: () => true, authorize: op => op === 'agent.configure',
+    },
+  }, () => r.selection.setModel(id, 'small', 'prov-a'));
+  assert.equal(result.pendingUntilSend, true);
+  r.restart();
+  assert.equal(await r.selection.readIntent(id), null);
+  assert.equal(r.row(id).pending_model_choice, null);
+});
+
+test('Host local model restart: an account boundary and a desktop hold protect the saved choice', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-owner';
+  await r.createTask(id);
+  await r.selection.setModel(id, 'small', 'prov-a');
+  const saved = r.row(id).pending_model_choice;
+  const userDataDir = path.join(r.db.root, 'profile');
+  const pendingRead = r.selection.readIntent(id);
+  configureHostOwner({ userDataDir, ownerId: 'another-owner' });
+  await assert.rejects(pendingRead, { code: 'PRECONDITION_FAILED' });
+  assert.equal(await r.selection.readIntent(id), null);
+  configureHostOwner({ userDataDir, ownerId: 'owner-recovery' });
+  assert.equal((await r.selection.readIntent(id))?.model, 'small');
+  r.h.queue.holdForDesktop('desktop owns the profile');
+  await assert.rejects(r.selection.setModel(id, 'big', 'prov-a'), { code: 'PRECONDITION_FAILED' });
+  assert.equal(r.row(id).pending_model_choice, saved);
+});
 
 test('owner dispatch rebuilds Claude and hot Pi on the host-verified window and keeps an unverifiable Pi route', async t => {
   for (const [agent, target, finalWindow, rebuild, missingOldWindow] of [
@@ -5540,7 +5651,7 @@ test('remote Pi skill preparation refuses ineligible tasks before applying the p
         const [assignment, value] = assignments[condition];
         r.db.db.prepare(`UPDATE sessions SET ${assignment} WHERE id = ?`).run(value, id);
       }
-      if (condition === 'wrong harness') r.selection.pendingSwitches.set(id, { targetAgentKind: 'claude-code', model: 'small' });
+      if (condition === 'wrong harness') await r.selection.pendingSwitches.set(id, { targetAgentKind: 'claude-code', model: 'small' });
       if (condition === 'busy') {
         const live = await r.h.maker.createSession({ id, agentKind: 'pi', model: 'big', workingDir: r.db.root });
         live.running = true;
@@ -5794,7 +5905,7 @@ test('L342 N6 config-follow waits for the send without registering a user creden
   const live = await r.runTurn(id, 'initial');
   const configured = { sameAgentSelection: true, configStaged: true,
     targetAgentKind: 'claude-code', model: 'small', providerId: 'prov-b', effort: 'medium', fastMode: false };
-  r.selection.pendingSwitches.set(id, configured);
+  await r.selection.pendingSwitches.set(id, configured);
   live.requiresModelSwitchRebuild = async () => { live.running = true; return true; };
   t.mock.timers.enable({ apis: ['setTimeout'] });
   await r.h.queue.enqueue(id, { clientId: 'next', text: 'next' });
