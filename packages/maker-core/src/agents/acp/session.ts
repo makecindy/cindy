@@ -1079,6 +1079,7 @@ export class AcpSession {
   private usage: UsageSnapshot = { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
   private readonly readMcpCatalogFootprint?: ReadMcpCatalogFootprint;
   private readonly hostContextBytes = new Map<string, number>();
+  private libraryNativeReadBytes = 0;
   private baseBriefingContextBytes: Record<string, number> = {};
   private visibleMessageBytes: number;
   private readonly initialHostContextBytes: Record<string, number>;
@@ -1772,6 +1773,9 @@ export class AcpSession {
     const percentage = contextWindow > 0 ? Math.min(100, (contextTokens / contextWindow) * 100) : 0;
     const catalog = this.readMcpCatalogFootprint?.(this.acceptedMcpServers);
     const blocks = new Map(this.hostContextBytes);
+    if (this.libraryNativeReadBytes) {
+      blocks.set('directories', (blocks.get('directories') ?? 0) + this.libraryNativeReadBytes);
+    }
     for (const groups of [this.initialHostContextBytes, this.baseBriefingContextBytes]) {
       for (const [source, bytes] of Object.entries(groups)) {
         if (bytes) blocks.set(source, (blocks.get(source) ?? 0) + bytes);
@@ -2430,7 +2434,8 @@ export class AcpSession {
         next.blocks.unshift({ type: 'text', text: defusePluginEngineSlashMentions(briefing, this.commandNames) });
       }
     }
-    const messageBlockStart = next.blocks.length - messageBlockCount;
+    const messageBlockEnd = next.blocks.length;
+    const messageBlockStart = messageBlockEnd - messageBlockCount;
     if (!this.reviewMode && this.libraryRoot !== undefined) {
       const promptText = next.blocks
         .filter((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')
@@ -2493,8 +2498,9 @@ export class AcpSession {
           options?.[AUTO_REVIEW_DELEGATED_CONTINUATION]);
       } catch { }
       this.visibleMessageBytes += promptTextBytes(
-        fitted.blocks.slice(messageBlockStart, messageBlockStart + messageBlockCount),
+        fitted.blocks.slice(messageBlockStart, messageBlockEnd),
       );
+      this.libraryNativeReadBytes = promptTextBytes(fitted.blocks.slice(messageBlockEnd));
       if (directoryBytes) this.hostContextBytes.set('directories', directoryBytes);
       if (baseBriefingBytes || consumedDurableRefresh) {
         this.baseBriefingContextBytes = briefingContext ?? { host: baseBriefingBytes };

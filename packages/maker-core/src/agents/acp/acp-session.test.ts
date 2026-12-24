@@ -5643,6 +5643,11 @@ describe('AcpSession extraDirs and writableDirs', () => {
       expect(libBlock).toContain('<cindy-library-native-read>');
       expect(libBlock).toContain(JSON.stringify({ libraryRoot: libRoot }));
       expect(libBlock).toContain(assetRef);
+      const directoryEstimate1 = (await handle.getContextUsage()).textEstimate?.items
+        .find((item) => item.source === 'directories');
+      expect(directoryEstimate1?.tokens).toBe(Math.ceil((
+        Buffer.byteLength(turn1Blocks[0]!.text!, 'utf8') + Buffer.byteLength(libBlock, 'utf8')
+      ) / 4));
       agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
 
       await handle.setExtraDirs?.([], null);
@@ -5653,6 +5658,11 @@ describe('AcpSession extraDirs and writableDirs', () => {
       expect(turn2Blocks[0]!.text).toContain('<cindy-directory-grants-update>');
       expect(turn2Blocks[0]!.text).toContain('No extra reference directories or extra writable directories are currently authorized');
       expect(turn2Blocks.at(-1)?.text ?? '').toContain(JSON.stringify({ libraryRoot: null }));
+      const directoryEstimate2 = (await handle.getContextUsage()).textEstimate?.items
+        .find((item) => item.source === 'directories');
+      expect(directoryEstimate2?.tokens).toBe(Math.ceil((
+        Buffer.byteLength(turn2Blocks[0]!.text!, 'utf8') + Buffer.byteLength(turn2Blocks.at(-1)!.text!, 'utf8')
+      ) / 4));
       agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
       await handle.close();
     } finally {
