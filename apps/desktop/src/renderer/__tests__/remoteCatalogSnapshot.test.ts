@@ -1218,4 +1218,202 @@ describe('unavailable routed share negative caching and recovery', () => {
       expect(isRoutedCatalogNegativelyCached(routeOmitted)).toBe(true);
     },
   );
+
+  it('negative-caches Model source refused access on the task computer as access on attempt 1, survives unchanged location refreshes, and suppresses 60s polls', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const host = 'task-host';
+    const shareId = 'refused-on-host';
+    const shareDeviceId = `share:${shareId}`;
+    const route = modelCatalogKey(shareDeviceId, host)!;
+    const ownerStamp = { dataOwnerId: 'recipient', ownerGeneration: 1 };
+    setDataOwnerGeneration(ownerStamp.dataOwnerId, ownerStamp.ownerGeneration);
+    const owner = getDataOwnerGeneration();
+    let receivedChanged: (received: ProviderShareReceived[]) => void = () => {};
+    const share = shareFixture(shareId);
+    const command = vi.fn(async (request: ProviderShareCommand) => {
+      if (request.action === 'received-snapshot') {
+        return {
+          ownerStamp,
+          confirmedRegions: ['global'],
+          received: [share],
+          receivedChangeSequence: 1,
+          regionBudget: { global: { id: 'snap-1', order: 1, remainingMs: 30 * 60_000, generatedAt: Date.now() } },
+        };
+      }
+      return { ok: true };
+    });
+    const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
+      if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+        throw new Error('[PRECONDITION_FAILED] Model source refused access on the task computer');
+      }
+      return channel === 'maker:provider:list'
+        ? { providers: [] }
+        : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+    });
+    vi.stubGlobal('window', {
+      electronAPI: {
+        providerShare: {
+          command,
+          onReceivedChanged: (handler: typeof receivedChanged) => { receivedChanged = handler; },
+        },
+        deviceLink: { invoke },
+      },
+    });
+    const routedReads = () => invoke.mock.calls.filter(([, channel, args]) =>
+      channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'read').length;
+    const off = providers.subscribeDeviceProviders(route, () => {});
+    try {
+      setControlledLocationsAuthority(owner, host, new Set([shareDeviceId]));
+      ensureProviderShareReceivedStarted();
+      await vi.advanceTimersByTimeAsync(0);
+      await providers.prefetchDeviceProviders(route);
+      expect(routedReads()).toBe(1);
+      expect(isRoutedCatalogNegativelyCached(route)).toBe(true);
+
+      setControlledLocationsAuthority(owner, host, new Set([shareDeviceId]));
+      noteControlledLocationsDiscovered(owner, host, new Set([shareDeviceId]));
+      expect(isRoutedCatalogNegativelyCached(route)).toBe(true);
+
+      for (let tick = 0; tick < 4; tick++) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        receivedChanged([share]);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(routedReads()).toBe(1);
+
+      setControlledLocationsAuthority(owner, host, new Set());
+      setControlledLocationsAuthority(owner, host, new Set([shareDeviceId]));
+      expect(isRoutedCatalogNegativelyCached(route)).toBe(false);
+    } finally {
+      off();
+      vi.useRealTimers();
+    }
+  });
+
+  it('backs off repeated Model source is currently unavailable failures across unchanged refreshes and 60s polls (5m -> 10m), preserves access refusals, and resets on genuine recovery', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const host = 'task-host';
+    const shareId = 'currently-unavailable';
+    const shareDeviceId = `share:${shareId}`;
+    const route = modelCatalogKey(shareDeviceId, host)!;
+    const accessRoute = modelCatalogKey('share:strict-access', host)!;
+    const ownerStamp = { dataOwnerId: 'recipient', ownerGeneration: 1 };
+    setDataOwnerGeneration(ownerStamp.dataOwnerId, ownerStamp.ownerGeneration);
+    const owner = getDataOwnerGeneration();
+    let receivedChanged: (received: ProviderShareReceived[]) => void = () => {};
+    let shouldFail = true;
+    const share = shareFixture(shareId);
+    const command = vi.fn(async (request: ProviderShareCommand) => {
+      if (request.action === 'received-snapshot') {
+        return {
+          ownerStamp,
+          confirmedRegions: ['global'],
+          received: [share],
+          receivedChangeSequence: 1,
+          regionBudget: { global: { id: 'snap-1', order: 1, remainingMs: 30 * 60_000, generatedAt: Date.now() } },
+        };
+      }
+      return { ok: true };
+    });
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+        if (shouldFail) throw new Error('[PRECONDITION_FAILED] Model source is currently unavailable');
+        const request = args[0] as { channel?: string };
+        return request?.channel === 'maker:provider:list'
+          ? { providers: [{ id: 'recovered', name: 'Recovered', connected: true, agents: ['codex'], models: { codex: [] } }] }
+          : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+      }
+      return channel === 'maker:provider:list'
+        ? { providers: [] }
+        : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+    });
+    vi.stubGlobal('window', {
+      electronAPI: {
+        providerShare: {
+          command,
+          onReceivedChanged: (handler: typeof receivedChanged) => { receivedChanged = handler; },
+        },
+        deviceLink: { invoke },
+      },
+    });
+    const routedReads = () => invoke.mock.calls.filter(([, channel, args]) =>
+      channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'read').length;
+    const off = providers.subscribeDeviceProviders(route, () => {});
+    try {
+      setControlledLocationsAuthority(owner, host, new Set([shareDeviceId, 'share:strict-access']));
+      noteRoutedCatalogRefusal(
+        captureRoutedCatalogReadTicket(accessRoute),
+        new Error('[PRECONDITION_FAILED] Model source refused access on the task computer'),
+      );
+      expect(isRoutedCatalogNegativelyCached(accessRoute)).toBe(true);
+
+      ensureProviderShareReceivedStarted();
+      await vi.advanceTimersByTimeAsync(0);
+      await providers.prefetchDeviceProviders(route);
+      expect(routedReads()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      noteRoutedCatalogRefusal(
+        captureRoutedCatalogReadTicket(accessRoute),
+        new Error('[PRECONDITION_FAILED] Model source is currently unavailable'),
+      );
+      noteRoutedCatalogRefusal(
+        captureRoutedCatalogReadTicket(accessRoute),
+        new Error('[PRECONDITION_FAILED] Model source is currently unavailable'),
+      );
+      expect(isRoutedCatalogNegativelyCached(accessRoute)).toBe(true);
+
+      receivedChanged([share]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(routedReads()).toBe(5);
+      expect(isRoutedCatalogNegativelyCached(route)).toBe(true);
+
+      setControlledLocationsAuthority(owner, host, new Set([shareDeviceId, 'share:strict-access']));
+      noteControlledLocationsDiscovered(owner, host, new Set([shareDeviceId, 'share:strict-access']));
+      expect(isRoutedCatalogNegativelyCached(route)).toBe(true);
+      expect(isRoutedCatalogNegativelyCached(accessRoute)).toBe(true);
+
+      for (let tick = 0; tick < 4; tick++) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        receivedChanged([share]);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(routedReads()).toBe(5);
+      expect(isRoutedCatalogNegativelyCached(accessRoute)).toBe(false);
+      noteRoutedCatalogRefusal(
+        captureRoutedCatalogReadTicket(accessRoute),
+        new Error('[PRECONDITION_FAILED] Model source is currently unavailable'),
+      );
+      expect(isRoutedCatalogNegativelyCached(accessRoute)).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      receivedChanged([share]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(routedReads()).toBe(9);
+
+      for (let tick = 0; tick < 9; tick++) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        receivedChanged([share]);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(routedReads()).toBe(9);
+
+      noteRoutedCatalogRefusal(
+        captureRoutedCatalogReadTicket(accessRoute),
+        new Error('[PRECONDITION_FAILED] Model source refused access on the task computer'),
+      );
+      setControlledLocationsAuthority(owner, host, new Set(['share:strict-access']));
+      setControlledLocationsAuthority(owner, host, new Set([shareDeviceId, 'share:strict-access']));
+      expect(isRoutedCatalogNegativelyCached(route)).toBe(false);
+      expect(isRoutedCatalogNegativelyCached(accessRoute)).toBe(true);
+
+      shouldFail = false;
+      refreshDiscoveredCatalogRoutes(host, invalidateControlledCatalogRoutes(host, true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(providers.getCachedDeviceProviders(route)?.providers[0]?.id).toBe('recovered');
+    } finally {
+      off();
+      vi.useRealTimers();
+    }
+  });
 });
