@@ -185,29 +185,33 @@ describe('skill prompt description budget', () => {
     ['win32', path.win32, 'C:\\Users\\me\\pi-agent-home\\run-tmp'],
   ] as const)('shows the per-task link instead of the per-launch runtime directory (%s)', (_name, pathApi, runTmp) => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
-    const start = source.indexOf('const taskSystemPromptFile =');
-    const compiled = ts.transpileModule(source.slice(start, source.indexOf('if (localHostToolsOnly)', start)), {
+    const end = source.indexOf('const taskSystemPromptFile =');
+    const compiled = ts.transpileModule(source.slice(source.lastIndexOf('const configHome =', end), end), {
       compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
     }).outputText;
-    const promptFor = (configHome: string, alias?: string) => {
+    const shownPaths = (configHome: string, alias?: string) => {
       const handlers: Array<(event: any) => any> = [];
       runInNewContext(compiled, {
         path: pathApi,
         process: { env: { PI_CODING_AGENT_DIR: configHome, CINDY_PI_CONFIG_HOME_ALIAS: alias } },
         pi: { on: (_event: string, handler: (event: any) => any) => handlers.push(handler) },
       });
-      const initial = `<project_instructions path="${pathApi.join(configHome, 'AGENTS.md')}">`
-        + `<location>${pathApi.join(configHome, 'cindy-managed-skills', '0', 'SKILL.md')}</location>`;
-      return handlers.reduce((systemPrompt, handler) => handler({ systemPrompt })?.systemPrompt ?? systemPrompt, initial);
+      const systemPromptOptions = {
+        contextFiles: [{ path: pathApi.join(configHome, 'AGENTS.md'), content: configHome }],
+        skills: [{ name: 'fixture', filePath: pathApi.join(configHome, 'cindy-managed-skills', '0', 'SKILL.md') }],
+      };
+      for (const handler of handlers) expect(handler({ systemPrompt: configHome, systemPromptOptions })).toBeUndefined();
+      expect(systemPromptOptions.contextFiles[0]!.content).toBe(configHome);
+      return [systemPromptOptions.contextFiles[0]!.path, systemPromptOptions.skills[0]!.filePath];
     };
     const alias = pathApi.join(runTmp, 'task-fixture');
     const [one, two] = ['1'.repeat(32), '2'.repeat(32)].map((id) => pathApi.join(runTmp, id));
-    expect(promptFor(one!, alias)).toBe(promptFor(two!, alias));
-    expect(promptFor(one!, alias)).toContain(pathApi.join(alias, 'cindy-managed-skills', '0', 'SKILL.md'));
-    expect(promptFor(one!, alias)).not.toContain('1'.repeat(32));
-    expect(promptFor(one!)).toContain(one);
+    const paths = (home: string) => [pathApi.join(home, 'AGENTS.md'), pathApi.join(home, 'cindy-managed-skills', '0', 'SKILL.md')];
+    expect(shownPaths(one!, alias)).toEqual(paths(alias));
+    expect(shownPaths(two!, alias)).toEqual(paths(alias));
+    expect(shownPaths(one!)).toEqual(paths(one!));
     const inheritedByChild = pathApi.join(runTmp, 'child', '3'.repeat(32));
-    expect(promptFor(inheritedByChild, alias)).toContain(inheritedByChild);
+    expect(shownPaths(inheritedByChild, alias)).toEqual(paths(inheritedByChild));
   });
 });
 

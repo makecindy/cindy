@@ -1560,14 +1560,17 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  it('sends a byte-identical system prompt and tools when a task restarts, until its skills change', { timeout: 60_000 }, async () => {
+  it.each([
+    ['short', ''],
+    ['compressed', ' with a long description'.repeat(20)],
+  ])('sends a byte-identical system prompt and tools when a task restarts, until its skills change (%s descriptions)', { timeout: 60_000 }, async (_name, detail) => {
     const root = mkdtempSync(path.join(tmpdir(), 'pi-stable-prompt-'));
     const workingDir = path.join(root, 'project');
     const globalHome = path.join(root, 'global');
     const skills = ['alpha', 'beta'].map((name) => ({ name, file: path.join(root, 'managed', name, 'SKILL.md') }));
     for (const dir of [workingDir, globalHome, ...skills.map(({ file }) => path.dirname(file))]) mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(globalHome, 'AGENTS.md'), 'GLOBAL_RULES_24533');
-    for (const { name, file } of skills) writeFileSync(file, `---\nname: ${name}\ndescription: ${name} fixture\n---\nBODY_${name}`);
+    for (const { name, file } of skills) writeFileSync(file, `---\nname: ${name}\ndescription: ${name} fixture${detail}\n---\nBODY_${name}`);
     const deps = buildDeps();
     const disabled: string[] = [];
     deps.resolvePiAgentHome = () => path.join(root, 'agent');
@@ -1609,6 +1612,41 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(JSON.stringify(afterRevokedRead.messages.slice(-1))).not.toContain('BODY_beta');
     } finally {
       scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the cached prompt prefix when tools change between turns of a local task', { timeout: 60_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-stable-prefix-'));
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root } });
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'patch-relay', name: 'Patch relay', baseUrl: endpoint, api: 'anthropic-messages',
+        apiKeyEnvVar: 'CINDY_TEST_PATCH_KEY',
+        models: [{ id: 'patch-model', contextWindow: 200_000, maxTokens: 8_000,
+          compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true } }] }],
+      env: { CINDY_TEST_PATCH_KEY: 'fixture-only-key' },
+    });
+    const handle = await new PiAgent(deps).startSession({ sessionId: 'stable-prefix', workingDir: root,
+      model: 'patch-model', providerId: 'patch-relay', permissionMode: 'bypassPermissions' });
+    const turn = async () => {
+      const offset = seenRequests.length;
+      const done = (async () => { for await (const event of handle.events()) if (event.type === 'done') return; })();
+      await handle.send({ type: 'user', content: 'continue' });
+      await done;
+      return JSON.parse(seenRequests[offset]!.body);
+    };
+    try {
+      const first = await turn();
+      const active = await handle.callNativeToolCatalog!('getActiveTools', []) as string[];
+      await handle.callNativeToolCatalog!('setActiveTools', [active.filter((name) => name !== 'grep')]);
+      const second = await turn();
+      expect(second.system).toEqual(first.system);
+      expect(second.tools).toEqual(first.tools);
+      expect(JSON.stringify(second.messages)).toContain('tool_removal');
+    } finally {
+      await handle.close();
       rmSync(root, { recursive: true, force: true });
     }
   });

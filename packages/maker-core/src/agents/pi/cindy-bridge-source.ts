@@ -5249,6 +5249,18 @@ export default async function cindyBridge(piApi: any) {
     ? createCindyGuestToolGate(piApi, [${JSON.stringify(CINDY_SUBAGENT_TOOL_NAME)}])
     : null;
   const pi = guestToolGate ? guestToolGate.pi : piApi;
+  // The runtime directory name is random per launch. Show the model the per-task link beside it, so the
+  // prompt (and the provider's cached prefix) survives a restart. Children use another parent directory.
+  // Edit the structured paths: returning a whole systemPrompt makes Pi drop its cache-preserving tool updates.
+  const configHome = process.env.PI_CODING_AGENT_DIR;
+  const configHomeAlias = process.env.CINDY_PI_CONFIG_HOME_ALIAS;
+  if (configHome && configHomeAlias && path.resolve(path.dirname(configHome)) === path.resolve(path.dirname(configHomeAlias))) {
+    const stable = (value: string) => value.replaceAll(path.basename(configHome), path.basename(configHomeAlias));
+    pi.on('before_agent_start', (event: any) => {
+      for (const file of event.systemPromptOptions?.contextFiles ?? []) file.path = stable(file.path);
+      for (const skill of event.systemPromptOptions?.skills ?? []) skill.filePath = stable(skill.filePath);
+    });
+  }
   const taskSystemPromptFile = process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE;
   const limitSkillPromptDescriptions = ${limitSkillPromptDescriptions.toString()};
   // switch_session reloads extensions. Keep the launch path in this Pi only;
@@ -5262,15 +5274,6 @@ export default async function cindyBridge(piApi: any) {
     const limited = limitSkillPromptDescriptions(systemPrompt);
     return limited === undefined ? undefined : { systemPrompt: limited };
   });
-  // The runtime directory name is random per launch. Show the model the per-task link beside it, so the
-  // prompt (and the provider's cached prefix) survives a restart. Children use another parent directory.
-  const configHome = process.env.PI_CODING_AGENT_DIR;
-  const configHomeAlias = process.env.CINDY_PI_CONFIG_HOME_ALIAS;
-  if (configHome && configHomeAlias && path.resolve(path.dirname(configHome)) === path.resolve(path.dirname(configHomeAlias))) {
-    pi.on('before_agent_start', (event: any) => typeof event.systemPrompt === 'string'
-      ? { systemPrompt: event.systemPrompt.replaceAll(path.basename(configHome), path.basename(configHomeAlias)) }
-      : undefined);
-  }
   if (localHostToolsOnly) {
     const allowed = new Set(['cindy_mcp_list_tools', 'cindy_mcp_call_tool']);
     const isolate = () => pi.setActiveTools([...allowed]);
