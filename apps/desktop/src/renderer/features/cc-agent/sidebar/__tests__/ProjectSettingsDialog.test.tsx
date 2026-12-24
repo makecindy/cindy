@@ -645,4 +645,17 @@ describe('ProjectSettingsDialog', () => {
     expect(onCreated).toHaveBeenCalledWith('/Users/dev/Projects/cindy-2');
     expect(onImportStarted).not.toHaveBeenCalled();
   });
+
+  it('opens the empty project preview separately from single removal', async () => {
+    const preview = vi.fn();
+    const remove = vi.fn();
+    const view = render(<ProjectSettingsDialog
+      project={makeProject({ scope: 'local', projectKey: 'local:/work', workingDir: '/work',
+        deviceLinkDeviceId: null, deviceLinkDeviceName: null, deviceLinkConnectionStatus: null })}
+      onClose={vi.fn()} onTogglePin={vi.fn()} onRemove={remove} onRemoveEmpty={preview}
+    />);
+    fireEvent.click(await view.findByText('ccAgent.sidebar.projectAction.emptyProjects'));
+    expect(preview).toHaveBeenCalledOnce();
+    expect(remove).not.toHaveBeenCalled();
+  });
 });
