@@ -933,7 +933,8 @@
     },
     "runLimits": {
       "title": "远程任务上限",
-      "description": "适用于这台电脑提供的所有供应商，包括自己的其他电脑和分享给他人的设备。已回答完的任务在被收回前也占名额，本机直接运行的任务不计入。",
+      "description": "适用于这台电脑提供的所有供应商。未为同账号直连任务单独设置上限时，自己的其他电脑、受邀设备和电脑组中转的任务共用这组上限。已回答完的任务在被收回前也占名额，本机直接运行的任务不计入。",
+      "descriptionOwner": "已为同账号直连任务单独设置上限。此时默认上限只适用于受邀设备和电脑组中转的任务；自己的同账号直连任务改按单独的额度计数。已回答完的任务在被收回前也占名额，本机直接运行的任务不计入。",
       "perDevice": "每台使用设备最多保留的任务数",
       "total": "所有使用设备合计最多保留的任务数",
       "invalid": "请填写 1～{{max}} 的整数，单台设备的上限不能超过合计上限。",
@@ -3857,7 +3858,7 @@
       "shortcut": {
         "label": "快捷键",
         "hint": "支持组合键、F1-F24 单键，也支持按住左/右 Command、Option、Control 或 Fn。",
-        "linuxUnsupported": "Wayland 会话暂不支持全局语音输入快捷键。可在登录时选择 X11（Xorg）会话，或改用应用内的语音输入按钮。",
+        "linuxUnsupported": "在 Wayland 下，可在 Cindy 输入框中使用此快捷键。跨应用使用需要 X11（Xorg）会话。",
         "ariaLabel": "设置快捷键",
         "recording": "按下新的快捷键",
         "none": "未设置",
@@ -5046,6 +5047,8 @@
           "close": "关闭",
           "saved": "API 估价已保存",
           "invalid": "请输入有效且不小于 0 的输入、输出价格",
+          "invalidFields": "{{fields}}：请填写有效且不小于 0 的价格",
+          "invalidSeparator": "{{fields}}：请用小数点填写价格，例如 0.8",
           "loadFailed": "API 估价加载失败，请重试",
           "saveFailed": "API 估价保存失败，请重试",
           "timeOfUse": "分时计价（峰谷单价）",
@@ -11534,6 +11537,27 @@
         "versionUnknown": "版本未知",
         "noPendingVersion": "无待审核版本",
         "versionFacts": "版本状态",
+        "viewPlugin": "查看插件",
+        "previewMarket": "市场预览",
+        "updatedOn": "{{date}}更新",
+        "viewSubmission": "查看提交内容",
+        "trend": "数据概览",
+        "trendHelp": "按 UTC 日期统计成功上报的操作次数。新装只计本机能确认的新安装，不含更新、重装、迁移恢复和切换来源。",
+        "weekChange": "近 7 天{{metric}}较前 7 天",
+        "statsUnavailable": "暂时无法获取数据",
+        "noOperations": "近 7 天没有{{metric}}记录",
+        "allRatings": "全部",
+        "currentRatings": "当前版 v{{release}}",
+        "lowRatings": "1–2 星",
+        "noMatchingReviews": "暂无符合条件的评价",
+        "trendPeriod": "近 {{days}} 天",
+        "installs": "新装",
+        "updates": "更新",
+        "uninstalls": "卸载",
+        "missingDays": "部分数据无法获取，用「—」表示。",
+        "feedback": "用户评价",
+        "invite": "邀请试用",
+        "viewChanges": "查看该版更新",
         "publishing": "发布管理",
         "latestSubmission": "最近提交",
         "noSubmission": "尚无提交",
@@ -11687,8 +11711,8 @@
         "keepReview": "保留提审",
         "cancelledAt": "取消时间",
         "cancelled": "已取消",
-        "cancelReviewCompleted": "已取消本次提审。当前上架版本不受影响。",
-        "cancelReviewAlreadyFinal": "审核已经完成，本次未取消。下方显示实际审核结果。",
+        "cancelReviewCompleted": "v{{version}} 已取消提审",
+        "cancelReviewAlreadyFinal": "v{{version}} 审核已完成，未能取消提审",
         "submitFailed": "提交失败",
         "viewDetails": "查看详情",
         "publishTo": "发布到",
@@ -12051,6 +12075,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}}（接通电源时）",
+      "keepAwakeOnBattery": "使用电池时保持唤醒",
+      "batteryHint": "关闭后，使用电池时将遵循系统的睡眠设置。",
+      "batteryPrivacyHint": "隐私屏开启时，使用电池也会保持唤醒。",
       "title": "离开电脑时",
       "mode": {
         "system": {
@@ -12704,6 +12732,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "本任务 {{cost}}",
     "sessionEstimateLabel": "本任务估算费用 {{cost}}",
+    "sessionValueEstimateLabel": "本任务估值 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19574,6 +19603,9 @@
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
       "attachmentSourceUnavailableRecovery": "请移除或重新添加该附件后发送。",
+      "workdirMissing": "该任务的工作目录已不存在，本次消息未发送。",
+      "workdirMissingQueuedRecovery": "原消息已保留。恢复原目录后点「重试」可原样发送，也可以新建任务继续。",
+      "workdirMissingRecovery": "恢复原目录后再重试，或新建任务继续。",
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "overloadRetryingWithProvider": "{{provider}} 暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
@@ -21656,6 +21688,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "将此文件夹添加为项目",
         "menu": "「{{name}}」项目菜单",
         "previewFailed": "无法读取这个项目的任务。请重试。",
         "remotePreviewFailed": "无法读取远程项目的任务。请检查连接，并确认远程电脑上的 Cindy 已更新。",
@@ -22944,7 +22977,8 @@
         "finishSendToGroup": "发到群聊",
         "groupPickerPlaceholder": "选择群聊",
         "groupSenderAssistant": "@Cindy",
-        "device": "运行设备"
+        "device": "运行设备",
+        "timezone": "时区"
       },
       "runSession": {
         "label": "运行任务",
@@ -23263,7 +23297,13 @@
       },
       "runSettings": "运行设置",
       "deviceOfflineWarning": "{{device}} 当前离线，草稿已保留，设备上线后可保存。",
-      "remoteWorkingDirPlaceholder": "输入或粘贴目标设备上的目录路径"
+      "remoteWorkingDirPlaceholder": "输入或粘贴目标设备上的目录路径",
+      "timezone": {
+        "common": "常用时区",
+        "all": "全部时区",
+        "searchPlaceholder": "搜索城市或时区…",
+        "noResults": "没有匹配的时区"
+      }
     },
     "chips": {
       "selectProject": "选择项目",
@@ -28599,6 +28639,7 @@
       "retiredStrategies": "不再提供",
       "effort": "推理强度",
       "effortHint": "未单独设置来源的默认档位；选中的模型不支持目标档位时，自动匹配最接近的档位。",
+      "autoEffortFollow": "跟随模型",
       "weight": "权重",
       "weightAria": "「{{name}}」的权重",
       "invalidKey": "密钥失效",

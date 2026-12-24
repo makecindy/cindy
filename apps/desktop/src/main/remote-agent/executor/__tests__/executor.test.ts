@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +14,7 @@ import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions }
 import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction } from '../gate';
 import type { PdfTextExtractor } from '../files';
 import type { GitCredentialHistory } from '../gitCredentials';
-import { findWindowsGitBash, runOnce, ShellSession, truncateOutput } from '../shell';
+import { cleanupWindowsMsysGroup, findWindowsGitBash, runOnce, ShellSession, truncateOutput } from '../shell';
 import type { GuardedFetch } from '../webFetch';
 import { ExecutorWorkspace } from '../workspace';
 
@@ -73,6 +73,23 @@ function makeExecutor(
 
 function text(result: { content: Array<{ type: string; text?: string }> }): string {
   return result.content.map((item) => item.text ?? '').join('');
+}
+
+const hasWindowsGitBash = process.platform === 'win32' && Boolean(findWindowsGitBash());
+
+function windowsPipeline(first: string, second: string): string {
+  const quote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
+  const nodeBin = quote(process.execPath.replace(/\\/g, '/'));
+  const grandchild = `const fs=require("fs");console.log("GRANDCHILD_READY");setTimeout(()=>fs.writeFileSync(${JSON.stringify(second)},"alive"),2500)`;
+  const parent = `const {spawn}=require("child_process");spawn(process.execPath,["-e",${JSON.stringify(grandchild)}],{stdio:["ignore","inherit","inherit"]});setInterval(()=>{},10000)`;
+  return `(sleep 8; echo alive > ${quote(first)}) | (${nodeBin} -e ${quote(parent)} | cat)`;
+}
+
+function windowsCleanupFixture() {
+  const child = { pid: 9001, exitCode: null, signalCode: null } as unknown as ChildProcess;
+  const file = { dir: project, cleanup: async () => undefined };
+  const shell = { file: 'C:\\Program Files\\Git\\bin\\bash.exe', dialect: 'bash' as const, scriptName: 'script.sh', args: ['script.sh'] };
+  return { child, file, shell };
 }
 
 beforeEach(() => {
@@ -872,10 +889,14 @@ describe.runIf(posix)('Claude Code style Bash', () => {
   it('keeps the working directory between calls, but resets it when it leaves the project', async () => {
     const { executor } = makeExecutor();
     fs.mkdirSync(path.join(project, 'sub'));
-    expect(text(await executor.callTool('Bash', { command: 'cd sub && pwd' }))).toBe(path.join(project, 'sub'));
+    const inside = text(await executor.callTool('Bash', { command: 'cd sub && pwd' }));
+    expect(inside).toBe(path.join(project, 'sub'));
+    expect(inside).not.toContain('reset to the project directory');
     expect(text(await executor.callTool('Bash', { command: 'pwd' }))).toBe(path.join(project, 'sub'));
     const reset = text(await executor.callTool('Bash', { command: `cd ${outside}` }));
-    expect(reset).toContain(`Shell cwd was reset to ${project}`);
+    expect(reset).toContain(
+      `Shell working directory was outside the project and was reset to the project directory: ${project}`,
+    );
     expect(text(await executor.callTool('Bash', { command: 'pwd' }))).toBe(project);
     expect(opaque).toBe(4);
   });
@@ -1143,6 +1164,153 @@ describe('raw operations for Pi', () => {
     expect(await runOnce('echo ready; exec sleep 20', {
       cwd: project, signal: running.signal, onData: () => running.abort(),
     })).toMatchObject({ aborted: true });
+  });
+
+  it.runIf(hasWindowsGitBash)('kills disconnected Win32 descendants after a timeout', async () => {
+    const m1 = path.join(project, 'timeout-parent.txt');
+    const m2 = path.join(project, 'timeout-grandchild.txt');
+    const started = Date.now();
+    const result = await runOnce(windowsPipeline(m1, m2), { cwd: project, timeoutMs: 1_200 });
+    expect(result.output.toString('utf8')).toContain('GRANDCHILD_READY');
+    expect(Date.now() - started).toBeLessThan(7_000);
+    expect(result).toMatchObject({ timedOut: true, aborted: false });
+    // real-wait: wait past the 2500ms grandchild write delay to verify no descendant survived.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    expect(fs.existsSync(m1)).toBe(false);
+    expect(fs.existsSync(m2)).toBe(false);
+  });
+
+  it.runIf(hasWindowsGitBash)('kills disconnected Win32 descendants after abort', async () => {
+    const m1 = path.join(project, 'abort-parent.txt');
+    const m2 = path.join(project, 'abort-grandchild.txt');
+    const controller = new AbortController();
+    const started = Date.now();
+    const result = await runOnce(windowsPipeline(m1, m2), {
+      cwd: project,
+      signal: controller.signal,
+      onData: (chunk) => { if (chunk.toString().includes('GRANDCHILD_READY')) controller.abort(); },
+    });
+    expect(result.output.toString('utf8')).toContain('GRANDCHILD_READY');
+    expect(Date.now() - started).toBeLessThan(7_000);
+    expect(result).toMatchObject({ timedOut: false, aborted: true });
+    // real-wait: wait past the 2500ms grandchild write delay to verify no descendant survived.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    expect(fs.existsSync(m1)).toBe(false);
+    expect(fs.existsSync(m2)).toBe(false);
+  });
+
+  it.runIf(hasWindowsGitBash)('bounds cold-start timeout cleanup', async () => {
+    const m1 = path.join(project, 'cold-start-parent.txt');
+    const m2 = path.join(project, 'cold-start-grandchild.txt');
+    const started = Date.now();
+    const result = await runOnce(windowsPipeline(m1, m2), { cwd: project, timeoutMs: 100 });
+    expect(Date.now() - started).toBeLessThan(7_000);
+    expect(result).toMatchObject({ timedOut: true, aborted: false });
+    // real-wait: wait past the 2500ms grandchild write delay to verify no descendant survived.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    expect(fs.existsSync(m1)).toBe(false);
+    expect(fs.existsSync(m2)).toBe(false);
+  });
+
+  it.runIf(process.platform === 'win32')('waits for a cold-start PGID before validating and cleaning the group', async () => {
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const { child, file, shell } = windowsCleanupFixture();
+    let reads = 0;
+    const validated = await cleanupWindowsMsysGroup(child, file, shell, 1_500, {
+      readPgidFile: async () => {
+        reads += 1;
+        if (reads === 1) throw new Error('ENOENT');
+        return '1894 5555';
+      },
+      resolveTool: (name) => name,
+      runTool: async (tool, args) => {
+        calls.push({ file: tool, args });
+        return tool === 'ps.exe' ? '1894 1 1894 5555 leader\n2000 1 1894 77777 unrelated' : '';
+      },
+      sleep: async () => undefined,
+    });
+    expect(validated).toBe(true);
+    expect(reads).toBe(2);
+    expect(calls.map((call) => call.file)).toEqual(['ps.exe', 'taskkill', 'kill.exe']);
+    expect(calls[1].args).toContain('9001');
+    expect(calls[1].args).toContain('5555');
+    expect(calls[1].args).toContain('77777');
+  });
+
+  it.runIf(process.platform === 'win32')('fails closed after the cold-start PGID wait expires', async () => {
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const { child, file, shell } = windowsCleanupFixture();
+    let clock = 0;
+    const validated = await cleanupWindowsMsysGroup(child, file, shell, 1_500, {
+      readPgidFile: async () => { throw new Error('ENOENT'); },
+      resolveTool: (name) => name,
+      runTool: async (tool, args) => {
+        calls.push({ file: tool, args });
+        return '';
+      },
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+    });
+    expect(validated).toBe(false);
+    expect(calls.map((call) => call.file)).toEqual(['taskkill']);
+    expect(calls[0].args).toContain('9001');
+  });
+
+  it.runIf(process.platform === 'win32')('fails closed when MSYS2 PGID ownership cannot be validated', async () => {
+    const cases = [
+      { name: 'missing leader', pgid: '1894 5555', ps: '2000 1 1894 77777 unrelated', resolvePs: true },
+      { name: 'missing bash WINPID', pgid: '1894', ps: '1894 1 1894 5555 leader\n2000 1 1894 77777 unrelated', resolvePs: true },
+      { name: 'missing ps tool', pgid: '1894 5555', ps: '1894 1 1894 5555 leader\n2000 1 1894 77777 unrelated', resolvePs: false },
+      { name: 'empty ps output', pgid: '1894 5555', ps: '', resolvePs: true },
+      { name: 'leader WINPID mismatch', pgid: '1894 5555', ps: '1894 1 1894 6666 leader\n2000 1 1894 77777 unrelated', resolvePs: true },
+    ];
+    for (const scenario of cases) {
+      const calls: Array<{ file: string; args: string[] }> = [];
+      const { child, file, shell } = windowsCleanupFixture();
+      const validated = await cleanupWindowsMsysGroup(child, file, shell, 1_500, {
+        readPgidFile: async () => scenario.pgid,
+        resolveTool: (name) => scenario.resolvePs || name === 'kill.exe' ? `${name}` : null,
+        runTool: async (tool, args) => {
+          calls.push({ file: tool, args });
+          return tool === 'ps.exe' ? scenario.ps : '';
+        },
+      });
+      expect(validated, scenario.name).toBe(false);
+      expect(calls.filter((call) => call.file === 'kill.exe'), scenario.name).toHaveLength(0);
+      const taskkills = calls.filter((call) => call.file === 'taskkill');
+      expect(taskkills, scenario.name).toHaveLength(1);
+      expect(taskkills[0].args, scenario.name).toContain('9001');
+      expect(taskkills[0].args, scenario.name).not.toContain('77777');
+    }
+  });
+
+  it.runIf(process.platform === 'win32')('cleans a validated MSYS2 group and handles tool failures within one budget', async () => {
+    const calls: Array<{ file: string; args: string[]; timeoutMs: number }> = [];
+    const { child, file, shell } = windowsCleanupFixture();
+    await expect(cleanupWindowsMsysGroup(child, file, shell, 1_500, {
+      readPgidFile: async () => '1894 5555',
+      resolveTool: (name) => name,
+      runTool: async (tool, args, timeoutMs) => {
+        calls.push({ file: tool, args, timeoutMs });
+        throw new Error('simulated tool failure');
+      },
+    })).resolves.toBe(false);
+    expect(calls.map((call) => call.file)).toEqual(['ps.exe', 'taskkill']);
+
+    calls.length = 0;
+    let clock = 0;
+    await expect(cleanupWindowsMsysGroup(child, file, shell, 100, {
+      readPgidFile: async () => '1894 5555',
+      resolveTool: (name) => name,
+      now: () => clock,
+      runTool: async (tool, args, timeoutMs) => {
+        calls.push({ file: tool, args, timeoutMs });
+        clock = 100;
+        return '1894 1 1894 5555 leader\n2000 1 1894 77777 unrelated';
+      },
+    })).resolves.toBe(true);
+    expect(calls.map((call) => call.file)).toEqual(['ps.exe']);
+    expect(calls[0].timeoutMs).toBe(100);
   });
 
   it('refuses everything after the task has ended', async () => {

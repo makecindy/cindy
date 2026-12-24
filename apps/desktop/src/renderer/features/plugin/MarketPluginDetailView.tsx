@@ -37,6 +37,7 @@ interface MarketPluginDetailViewProps {
   showInstallProgress?: boolean;
   remote?: boolean;
   onBack: () => void;
+  onManagePublication?: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
   onOpenRelated?: (item: PluginMarketItem) => void;
@@ -55,6 +56,7 @@ export function MarketPluginDetailView({
   showInstallProgress = false,
   remote = false,
   onBack,
+  onManagePublication,
   backLabel,
   relatedCatalog,
   onOpenRelated,
@@ -136,7 +138,12 @@ export function MarketPluginDetailView({
         scrolled={scrolled}
         actions={
           detail.sourceType === 'server' && detail.scope === 'public' ? (
-            <PluginShareButton pluginId={detail.pluginId} allowReview={!remote && Boolean(installedVersion)} onReviewChanged={onReviewChanged} />
+            <>
+              {onManagePublication ? <Button variant="secondary" size="sm" onClick={onManagePublication}>
+                {t('settings.ghosts.contribution.publishing')}
+              </Button> : null}
+              <PluginShareButton pluginId={detail.pluginId} allowReview={!remote && Boolean(installedVersion)} onReviewChanged={onReviewChanged} />
+            </>
           ) : undefined
         }
       />

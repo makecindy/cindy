@@ -3864,6 +3864,43 @@ describe('Scheduler', () => {
     expect(updated2.workspaceKind).toBe('dialogue');
   });
 
+  it('update() 解绑 targetSessionId 或无目录非 worktree 更新时将 workspaceKind 归一化为 dialogue', async () => {
+    const bound = await h.scheduler.create({ ...baseInput, targetSessionId: 'sess-1' });
+    expect(bound.workspaceKind).toBe('project');
+    const unbound = await h.scheduler.update(bound.id, { targetSessionId: undefined });
+    expect(unbound.targetSessionId).toBeUndefined();
+    expect(unbound.workspaceKind).toBe('dialogue');
+
+    const boundWithDir = await h.scheduler.create({
+      ...baseInput,
+      targetSessionId: 'sess-2',
+      workingDir: '/real/project',
+    });
+    const unboundWithDir = await h.scheduler.update(boundWithDir.id, { targetSessionId: undefined });
+    expect(unboundWithDir.workspaceKind).toBe('project');
+
+    const clearedDir = await h.scheduler.update(unboundWithDir.id, { workingDir: undefined });
+    expect(clearedDir.workspaceKind).toBe('dialogue');
+
+    const legacyProject = await h.scheduler.create({ ...baseInput, workspaceKind: 'project' });
+    expect(legacyProject.workspaceKind).toBe('project');
+    const healed = await h.scheduler.update(legacyProject.id, {
+      groupDelivery: { groupId: '20000000-0000-4000-8000-000000000001', sender: 'assistant' },
+    });
+    expect(healed.workspaceKind).toBe('dialogue');
+
+    const explicitProject = await h.scheduler.update(healed.id, { workspaceKind: 'project' });
+    expect(explicitProject.workspaceKind).toBe('project');
+  });
+
+  it('updateFromCurrent() 返回 null 时不写存储也不推进 updatedAt', async () => {
+    const sch = await h.scheduler.create({ ...baseInput });
+    h.clock.advance(5_000);
+    const unchanged = await h.scheduler.updateFromCurrent(sch.id, async () => null);
+    expect(unchanged.updatedAt).toBe(sch.updatedAt);
+    expect(unchanged.scheduleRevision).toBe(sch.scheduleRevision);
+  });
+
   it('validates script-only schedule shape before insert/update', async () => {
     await expect(
       h.scheduler.create({

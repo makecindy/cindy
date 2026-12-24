@@ -947,7 +947,8 @@
     },
     "runLimits": {
       "title": "Límites de tarea remota",
-      "description": "Se aplica a todos los proveedores de esta computadora, incluidas tus otras computadoras y los dispositivos que usan proveedores compartidos. Las tareas inactivas cuentan hasta que se liberan. Las tareas ejecutadas directamente en esta computadora no cuentan.",
+      "description": "Se aplica a todos los proveedores de esta computadora. Mientras no se establezcan límites separados para las tareas conectadas directamente con tu propia cuenta, tus otras computadoras, los dispositivos invitados y las tareas retransmitidas por el grupo comparten este límite. Las tareas inactivas cuentan hasta que se liberan. Las tareas ejecutadas directamente en esta computadora no cuentan.",
+      "descriptionOwner": "Las tareas conectadas directamente con tu propia cuenta tienen límites separados. Los límites predeterminados solo se aplican a los dispositivos invitados y a las tareas retransmitidas por el grupo; las tareas conectadas directamente con tu propia cuenta se cuentan con tus límites separados. Las tareas inactivas cuentan hasta que se liberan. Las tareas ejecutadas directamente en esta computadora no cuentan.",
       "perDevice": "Tareas máximas por dispositivo conectado",
       "total": "Tareas máximas en todos los dispositivos conectados",
       "invalid": "Ingresa números enteros del 1 al {{max}}. El límite por dispositivo no puede exceder el límite total.",
@@ -3943,7 +3944,7 @@
       "shortcut": {
         "label": "Atajo",
         "hint": "Usa una combinación de teclas, una tecla F1-F24 independiente o mantén pulsada la tecla Comando, Opción, Control o Fn izquierda/derecha.",
-        "linuxUnsupported": "Las sesiones de Wayland aún no admiten el atajo global de entrada de voz. Elige una sesión X11 (Xorg) al iniciar sesión o usa el botón de entrada de voz de la aplicación.",
+        "linuxUnsupported": "En Wayland, usa este atajo en un campo de texto de Cindy. Para usarlo en otras aplicaciones se necesita una sesión X11 (Xorg).",
         "ariaLabel": "Establecer atajo",
         "recording": "Pulsa un nuevo atajo",
         "none": "No establecido",
@@ -5182,6 +5183,8 @@
           "close": "Cerrar",
           "saved": "Estimación de precio API guardada",
           "invalid": "Ingrese precios de entrada y salida válidos y no negativos",
+          "invalidFields": "{{fields}}: ingrese un precio válido y no negativo",
+          "invalidSeparator": "{{fields}}: use un punto decimal en el precio, por ejemplo 0.8",
           "loadFailed": "No se pudo cargar la estimación del precio. Por favor inténtalo de nuevo.",
           "saveFailed": "No se pudo guardar la estimación del precio. Por favor inténtalo de nuevo.",
           "timeOfUse": "Tarifas por franja horaria (punta/valle)",
@@ -11701,6 +11704,27 @@
         "versionUnknown": "Versión desconocida",
         "noPendingVersion": "Sin revisión pendiente",
         "versionFacts": "Estado de la versión",
+        "viewPlugin": "Ver complemento",
+        "previewMarket": "Vista del mercado",
+        "updatedOn": "Actualizado el {{date}}",
+        "viewSubmission": "Ver envío",
+        "trend": "Resumen",
+        "trendHelp": "Operaciones realizadas y notificadas por día UTC. El dispositivo identifica las instalaciones nuevas. Se excluyen actualizaciones, reinstalaciones, restauraciones y cambios de origen.",
+        "weekChange": "{{metric}} en los últimos 7 días frente a los 7 anteriores",
+        "statsUnavailable": "Los datos no están disponibles en este momento.",
+        "noOperations": "No hay registros de «{{metric}}» en los últimos 7 días.",
+        "allRatings": "Todas",
+        "currentRatings": "Actual v{{release}}",
+        "lowRatings": "1–2 estrellas",
+        "noMatchingReviews": "No hay reseñas que coincidan",
+        "trendPeriod": "Últimos {{days}} días",
+        "installs": "Nuevas",
+        "updates": "Actualizaciones",
+        "uninstalls": "Desinstalaciones",
+        "missingDays": "Una raya (—) indica que el dato no está disponible.",
+        "feedback": "Reseñas",
+        "invite": "Invitar a probar",
+        "viewChanges": "Ver cambios",
         "publishing": "Publicación",
         "latestSubmission": "Último envío",
         "noSubmission": "Aún no hay envíos",
@@ -11854,8 +11878,8 @@
         "keepReview": "Mantener revisión",
         "cancelledAt": "Fecha de cancelación",
         "cancelled": "Cancelado",
-        "cancelReviewCompleted": "Revisión cancelada. La versión publicada actualmente no cambia.",
-        "cancelReviewAlreadyFinal": "La revisión ya terminó, por lo que no se canceló. El resultado real se muestra a continuación.",
+        "cancelReviewCompleted": "Se canceló la revisión de v{{version}}.",
+        "cancelReviewAlreadyFinal": "La revisión de v{{version}} ya había terminado y no se pudo cancelar.",
         "submitFailed": "Error al enviar",
         "viewDetails": "Ver detalles",
         "publishTo": "Publicar en",
@@ -12218,6 +12242,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (con alimentación de CA)",
+      "keepAwakeOnBattery": "Mantener el equipo activo con batería",
+      "batteryHint": "Desactiva esta opción para usar la configuración de suspensión del sistema cuando el equipo funcione con batería.",
+      "batteryPrivacyHint": "La pantalla de privacidad mantiene el equipo activo también con batería.",
       "title": "Cuando no estás",
       "mode": {
         "system": {
@@ -12871,6 +12899,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarea {{cost}}",
     "sessionEstimateLabel": "Coste estimado de la tarea {{cost}}",
+    "sessionValueEstimateLabel": "Valor est. {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19836,6 +19865,9 @@
       "attachmentSourceUnavailableNamed": "El archivo adjunto «{{name}}» ya no está disponible",
       "attachmentSourceUnavailable": "Hay un archivo adjunto que ya no está disponible",
       "attachmentSourceUnavailableRecovery": "Quita el archivo adjunto o vuelve a añadirlo antes de enviar el mensaje.",
+      "workdirMissing": "El directorio de trabajo de esta tarea ya no existe, así que tu mensaje no se envió.",
+      "workdirMissingQueuedRecovery": "Tu mensaje sigue guardado. Restaura el directorio y selecciona «Reintentar» para enviarlo tal cual, o inicia una nueva tarea para continuar.",
+      "workdirMissingRecovery": "Restaura el directorio antes de reintentar o inicia una nueva tarea para continuar.",
       "attachmentAccessDeniedRecovery": "Guarda una copia en Descargas o en otra carpeta accesible, quita el archivo adjunto original y agrega la copia con el botón de adjuntar antes de volver a enviar.",
       "providerSafetyRefusalWithProvider": "La política de seguridad de {{provider}} bloqueó esta respuesta. Ajusta tu solicitud o cambia de modelo y vuelve a intentarlo.",
       "overloadRetryingWithProvider": "{{provider}} está ocupado temporalmente. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
@@ -22005,6 +22037,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Añadir carpeta como proyecto",
         "menu": "Menú del proyecto {{name}}",
         "previewFailed": "No se pudieron cargar las tareas de este proyecto. Vuelve a intentarlo.",
         "remotePreviewFailed": "No se pudieron leer las tareas del proyecto remoto. Comprueba la conexión y actualiza Cindy en el equipo remoto.",
@@ -23347,7 +23380,8 @@
         "finishSendToGroup": "Enviar al grupo de Cindy",
         "groupPickerPlaceholder": "Elegir grupo",
         "groupSenderAssistant": "@Cindy",
-        "device": "Equipo"
+        "device": "Equipo",
+        "timezone": "Zona horaria"
       },
       "runSession": {
         "label": "Tarea de ejecución",
@@ -23666,7 +23700,13 @@
       },
       "runSettings": "Ajustes de ejecución",
       "deviceOfflineWarning": "{{device}} está sin conexión. Tu borrador se conserva y podrás guardarlo al reconectarse.",
-      "remoteWorkingDirPlaceholder": "Introduce una ruta de carpeta en el equipo de destino"
+      "remoteWorkingDirPlaceholder": "Introduce una ruta de carpeta en el equipo de destino",
+      "timezone": {
+        "common": "Zonas horarias comunes",
+        "all": "Todas las zonas horarias",
+        "searchPlaceholder": "Buscar zonas horarias…",
+        "noResults": "No hay zonas horarias coincidentes"
+      }
     },
     "chips": {
       "selectProject": "Seleccionar proyecto",
@@ -29112,6 +29152,7 @@
       "retiredStrategies": "Ya no se ofrece",
       "effort": "Intensidad de razonamiento",
       "effortHint": "Valor predeterminado para fuentes que siguen la ruta; si un modelo no admite un nivel, usa el más cercano compatible.",
+      "autoEffortFollow": "Seguir el modelo",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
       "invalidKey": "Clave API no válida",

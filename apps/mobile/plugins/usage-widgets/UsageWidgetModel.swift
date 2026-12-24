@@ -415,9 +415,27 @@ struct WidgetStore: Decodable {
     let name: String
   }
 
+  struct Automatic: Decodable {
+    let deviceId: String
+  }
+
   let autoDeviceId: String?
+  let automatic: Automatic?
   let computers: [Computer]
   let states: [String: WidgetState]
+
+  var automaticName: String? { name(of: autoDeviceId) }
+
+  var automaticStandsInFor: String? {
+    autoDeviceId == nil || automatic?.deviceId == autoDeviceId ? nil : name(of: automatic?.deviceId)
+  }
+
+  private func name(of id: String?) -> String? {
+    guard let id else { return nil }
+    if let listed = computers.first(where: { $0.id == id }) { return listed.name }
+    guard case .snapshot(_, let deviceName, _)? = states[id] else { return nil }
+    return deviceName
+  }
 
   static var group: String? {
     Bundle.main.object(forInfoDictionaryKey: "CindyAppGroupId") as? String
