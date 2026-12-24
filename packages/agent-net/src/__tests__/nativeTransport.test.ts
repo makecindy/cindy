@@ -6137,7 +6137,11 @@ it('does not tight-poll io at 8ms while guarded writes await peer dataReset capa
   }
 });
 
-it.each([false, true])('publishes bounded relay supplements after prioritizing VPN interfaces (public only %s)', async publicCandidatesOnly => {
+it.each([
+  { publicCandidatesOnly: false, pathRouting: true },
+  { publicCandidatesOnly: true, pathRouting: true },
+  { publicCandidatesOnly: true, pathRouting: false },
+])('publishes bounded relay supplements after prioritizing VPN interfaces (public only $publicCandidatesOnly, path routing $pathRouting)', async ({ publicCandidatesOnly, pathRouting }) => {
   vi.useFakeTimers();
   const local = generateIdentity('local'), remote = generateIdentity('remote');
   const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
@@ -6151,11 +6155,15 @@ it.each([false, true])('publishes bounded relay supplements after prioritizing V
   const initial = { candidates: peerTargets(bridges.slice(0, 4)) };
   const supplement = { additionalCandidates: peerTargets(['10.0.0.17', ula[6], '203.0.113.2']) };
   const control = Buffer.from(`C${JSON.stringify(initial)}\n${JSON.stringify(supplement)}\n`).toString('base64url');
+  const chunks = pathRouting ? [control] : [
+    Buffer.from(`C${JSON.stringify(initial)}\n`).toString('base64url'),
+    Buffer.from(`${JSON.stringify(supplement)}\n`).toString('base64url'),
+  ];
   let incoming = true;
   let stream = 0;
   const engine: NativeEnginePort = {
     async command<T>(command: Record<string, unknown>): Promise<T> {
-      if (command.op === 'identity') return { ...local, udpPort: 41000, udpPortV6: 41006, features: ['path-routing', 'ipv6-udp'] } as T;
+      if (command.op === 'identity') return { ...local, udpPort: 41000, udpPortV6: 41006, features: pathRouting ? ['path-routing', 'ipv6-udp'] : ['ipv6-udp'] } as T;
       if (command.op === 'openStream') return ++stream as T;
       if (command.op === 'write') {
         const bytes = Buffer.from(command.data as string, 'base64url');
@@ -6168,7 +6176,7 @@ it.each([false, true])('publishes bounded relay supplements after prioritizing V
       }
       if (command.op !== 'poll') return true as T;
       const events = incoming ? [{ kind: 'open', stream: 99 }] : [];
-      const data = incoming ? [{ stream: 99, data: control }] : [];
+      const data = chunks.length ? [{ stream: 99, data: chunks.shift() }] : [];
       incoming = false;
       return { packets: [], connections: [{
         id: 1, established: true, dead: false, closedByPeer: false, unacked: false,

@@ -1740,7 +1740,7 @@ class NativeChannel implements PeerChannel {
         const address = this.candidates[(this.candidateCursor + index) % this.candidates.length];
         void this.owner.call({ op: 'probe', id: this.id, address }).catch(() => undefined);
       }
-      this.candidateCursor = (this.candidateCursor + count) % this.candidates.length;
+      this.candidateCursor = (this.candidateCursor + count) % Math.max(1, this.candidates.length);
     }
   }
   private hasPendingInboundData(): boolean {
