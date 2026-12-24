@@ -22,6 +22,7 @@ import {
   usePendingBotReplyQuote,
 } from '../../../src/renderer/features/bots/botDmQuote';
 import { BotDmThreadsProvider } from '../../../src/renderer/features/bots/botDmThreadsContext';
+import { MessageReadAloudContext, type MessageReadAloud } from '../../../src/renderer/components/chat/MessageReadAloudContext';
 import { BotDmThreadPanel } from '../../../src/renderer/features/bots/BotDmThreadViews';
 const rootSessionId = 'fixture-companion';
 const bot = { id: 'fixture-bot', name: 'Aster', avatar: null };
@@ -42,9 +43,13 @@ const feishuMessage: ChatMessage = {
 };
 const names = { owner: 'Chris', companion: 'Aster' };
 const noop = () => {};
+const readAloud: MessageReadAloud = {
+  sessionId: rootSessionId, available: true, disabled: false, messageId: null, phase: 'idle', canRead: () => true, toggle: noop,
+};
 function Fixture({ kind }: { kind: string }) {
   const quote = usePendingBotReplyQuote(rootSessionId);
   const feishu = kind === 'feishu-quote';
+  const narrow = kind === 'narrow';
   const ownerMessage = feishu ? feishuMessage : messages[0];
   const [sentReply, setSentReply] = useState<{ text: string; quote: ChatReplyQuote }>();
   const [originalLoaded, setOriginalLoaded] = useState(true);
@@ -73,7 +78,7 @@ function Fixture({ kind }: { kind: string }) {
     botName: bot.name,
     bot,
     rootSessionId,
-    threads: new Map(kind === 'default' ? [] : [['answer', thread]]),
+    threads: new Map(kind === 'default' || narrow ? [] : [['answer', thread]]),
     openRootClientId: topic,
     isUnread: () => kind === 'unread',
     openThread: setTopic,
@@ -102,7 +107,8 @@ function Fixture({ kind }: { kind: string }) {
     <BotChatQuoteProvider value={quoteContext}>
       <BotDmThreadsProvider value={threads}>
         <main className="flex h-screen bg-[var(--surface)] text-[var(--text-primary)]">
-          <div className="mx-auto flex w-full min-w-0 max-w-[1014px] flex-col gap-6 overflow-y-auto px-[50px] py-6">
+          <div className="mx-auto flex w-full min-w-0 max-w-[1014px] flex-col gap-6 overflow-y-auto py-6"
+            style={{ paddingInline: narrow ? 16 : 50 }}>
             <div data-owner>
               <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
                 workingDir="/fixture"
@@ -112,10 +118,12 @@ function Fixture({ kind }: { kind: string }) {
                 files={[]}
                 sessionId={rootSessionId}
                 messageClientId={ownerMessage.clientId}
+                isLastUserMessage={narrow}
                 simplifiedBotConversation
               />
             </div>
             {!feishu && <div data-answer>
+              <MessageReadAloudContext.Provider value={narrow ? readAloud : null}>
               <AssistantMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
                 workingDir="/fixture"
                 content={messages[1].content}
@@ -125,6 +133,7 @@ function Fixture({ kind }: { kind: string }) {
                 showActionBar
                 simplifiedBotConversation
               />
+              </MessageReadAloudContext.Provider>
             </div>}
             {sentReply && (
               <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="/fixture"
@@ -206,7 +215,7 @@ void mountPage({
       onGlobalShortcutTrigger: subscription('voice-shortcut'),
     },
     deviceLink: { onRemotePush: subscription('remote-push') },
-    ghosts: { listSync: () => ({ ghosts: [] }) },
+    ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts') },
   },
   render: (ctx) => {
     (window as any).__threadRoot = { messages };

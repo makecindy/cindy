@@ -24,7 +24,8 @@ export default {
       'export const getVoiceInputWorkletUrl=()=>{throw new Error("not covered")};',
   },
   cases: {
-    default: { about: 'No topic: quote/copy always visible, create topic in More' },
+    default: { about: 'No topic: copy, reply, create topic and More stay visible side by side' },
+    narrow: { about: '320px column keeps every message action on one line inside the column', viewport: { width: 320, height: 650 } },
     'feishu-quote': { about: 'Feishu reply preview and accepted reply show the same readable excerpt' },
     read: { about: 'Original topic entry with count/time' },
     unread: { about: 'Original topic entry with unread indicator' },
@@ -70,6 +71,35 @@ export default {
       assert.ok((await sent.textContent()).includes(excerpt));
       return;
     }
+    await ui.capture('actions');
+    const topicLabel = await ui.t(
+      ui.case === 'default' || ui.case === 'narrow'
+        ? 'bots.groupChat.server.startTopic'
+        : 'bots.groupChat.server.openTopic',
+      { count: 3 },
+    );
+    const topic = page.locator('[data-answer]').getByRole('button', { name: topicLabel, exact: true });
+    assert.equal(await topic.locator('..').evaluate((bar) => getComputedStyle(bar).opacity), '1', 'message actions stay visible without hover');
+    if (ui.case === 'narrow') {
+      const [copyLabel, replyLabel, readAloudLabel, editLabel, moreLabel] = await Promise.all([
+        'chat.messageActionBar.copy', 'chat.messageActionBar.reply', 'bots.voiceMode.readAloud',
+        'chat.messageActionBar.edit', 'chat.messageActionBar.moreActions',
+      ].map((key) => ui.t(key)));
+      for (const [row, expected] of [
+        ['[data-owner]', [copyLabel, replyLabel, topicLabel, editLabel, moreLabel]],
+        ['[data-answer]', [copyLabel, replyLabel, topicLabel, readAloudLabel, moreLabel]],
+      ]) {
+        const bar = page.locator(row).getByRole('button', { name: copyLabel, exact: true }).locator('..');
+        const buttons = await bar.locator('button').evaluateAll((nodes) => nodes.map((button) => {
+          const { top, left, right } = button.getBoundingClientRect();
+          return { label: button.getAttribute('aria-label'), top, left, right };
+        }));
+        assert.deepEqual(buttons.map(({ label }) => label), expected);
+        assert.equal(new Set(buttons.map(({ top }) => top)).size, 1, 'message actions stay on one line');
+        assert(Math.min(...buttons.map(({ left }) => left)) >= 16 && Math.max(...buttons.map(({ right }) => right)) <= 304);
+      }
+      return;
+    }
     const reply = page
       .locator('[data-answer]')
       .getByRole('button', { name: await ui.t('chat.messageActionBar.reply'), exact: true });
@@ -105,16 +135,13 @@ export default {
       .locator('[data-answer]')
       .getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true });
     await more.click();
-    const label = await ui.t(
-      ui.case === 'default'
-        ? 'bots.groupChat.server.startTopic'
-        : 'bots.groupChat.server.openTopic',
-      { count: 3 },
-    );
-    await page.getByRole('menuitem', { name: label, exact: true }).waitFor();
+    await page.getByRole('menu').waitFor();
+    assert.equal(await page.getByRole('menuitem', { name: topicLabel, exact: true }).count(), 0);
     await ui.capture('more');
-    await page.getByRole('menuitem', { name: label, exact: true }).click();
-    await page.locator('[data-dm-thread-panel]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu').waitFor({ state: 'detached' });
+    await topic.click();
+    await page.locator('[data-dm-thread-panel="answer"]').waitFor();
     assert.equal(await page.getByRole('menu').count(), 0);
     await ui.capture('topic');
     await page.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();

@@ -328,30 +328,29 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
-  const inlineReplyAction = companionFooter ? undefined : replyAction;
-  const replyBtn = (inlineReplyAction || (simplifiedBotConversation && onAddToChat)) && (
+  const replyBtn = (replyAction || (simplifiedBotConversation && onAddToChat)) && (
     <Tooltip.Root key="reply">
       <Tooltip.Trigger asChild>
         <button
           type="button"
           onClick={(event) => {
             event.stopPropagation();
-            (inlineReplyAction?.onClick ?? onAddToChat)?.();
+            (replyAction?.onClick ?? onAddToChat)?.();
           }}
           disabled={inFlight}
-          className={cn(actionButtonClass, inlineReplyAction?.count && 'w-auto min-w-6 gap-1 px-1')}
-          aria-label={inlineReplyAction?.label ?? t('chat.messageActionBar.reply')}
+          className={cn(actionButtonClass, replyAction?.count && 'w-auto min-w-6 gap-1 px-1')}
+          aria-label={replyAction?.label ?? t('chat.messageActionBar.reply')}
         >
-          {inlineReplyAction ? <MessagesSquare size={14} strokeWidth={2} className={actionIconClass} />
+          {replyAction ? <MessagesSquare size={14} strokeWidth={2} className={actionIconClass} />
             : <ChatReplyIcon size={14} strokeWidth={2} className={actionIconClass} />}
-          {!!inlineReplyAction?.count && <span className={cn('text-12 tabular-nums', actionIconClass)}>{inlineReplyAction.count}</span>}
+          {!!replyAction?.count && <span className={cn('text-12 tabular-nums', actionIconClass)}>{replyAction.count}</span>}
         </button>
       </Tooltip.Trigger>
-      <Tooltip.Content>{inlineReplyAction?.label ?? t('chat.messageActionBar.reply')}</Tooltip.Content>
+      <Tooltip.Content>{replyAction?.label ?? t('chat.messageActionBar.reply')}</Tooltip.Content>
     </Tooltip.Root>
   );
 
-  const botReplyBtn = !quoteAction && inlineReplyAction && simplifiedBotConversation && onAddToChat && (
+  const botReplyBtn = !quoteAction && replyAction && simplifiedBotConversation && onAddToChat && (
     <Tooltip.Root key="bot-reply">
       <Tooltip.Trigger asChild>
         <button
@@ -554,7 +553,7 @@ export function MessageActionBar({
             onEdit?.();
           }}
           disabled={inFlight || !!editDisabledReason}
-          className={actionButtonClass}
+          className={cn(actionButtonClass, companionFooter && 'h-8 w-8')}
           aria-label={t('chat.messageActionBar.edit')}
           aria-description={editDisabledReason}
         >
@@ -573,8 +572,6 @@ export function MessageActionBar({
   const canRewind = Boolean(onRewind);
   const onEditInMenu = editInMenu ? onEdit : undefined;
   const addToChatInMenu = simplifiedBotConversation ? undefined : onAddToChat;
-  const moreTriggerRef = useRef<HTMLButtonElement>(null);
-  const pendingTopicRef = useRef(false);
   const moreMenu = (compact || companionFooter || addToChatInMenu || menuActions?.length || copyLinkText || onEditInMenu || canRewind || onDelete || pluginMenuEntries.length > 0) && (
     <DropdownMenu key="more" open={menuOpen} onOpenChange={setMenuOpen}>
       <DropdownMenuTrigger asChild>
@@ -590,7 +587,6 @@ export function MessageActionBar({
             }}
             disabled={moreInFlight}
             className={cn(actionButtonClass, 'data-[state=open]:bg-[var(--cmd-palette-item-hover)]')}
-            ref={moreTriggerRef}
             aria-label={t('chat.messageActionBar.moreActions')}
           >
             {moreInFlight ? (
@@ -618,12 +614,7 @@ export function MessageActionBar({
           menuInteractionFromPointerRef.current = false;
         }}
         onCloseAutoFocus={(event) => {
-          if (pendingTopicRef.current) {
-            pendingTopicRef.current = false;
-            event.preventDefault();
-            moreTriggerRef.current?.focus();
-            replyAction?.onClick();
-          } else if (menuInteractionFromPointerRef.current) event.preventDefault();
+          if (menuInteractionFromPointerRef.current) event.preventDefault();
         }}
         className="min-w-[184px]"
       >
@@ -649,13 +640,6 @@ export function MessageActionBar({
           >
             <Share size={14} strokeWidth={2} className="shrink-0" />
             {t('chat.shareImage.entry')}
-          </DropdownMenuItem>
-        )}
-        {companionFooter && replyAction && (
-          <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={inFlight}
-            onSelect={(event) => { event.stopPropagation(); pendingTopicRef.current = true; }}>
-            <MessagesSquare size={14} strokeWidth={2} className="shrink-0" />
-            {replyAction.label}
           </DropdownMenuItem>
         )}
         {addToChatInMenu && (
@@ -724,7 +708,7 @@ export function MessageActionBar({
         )}
         {pluginMenuEntries.length > 0 && (
           <>
-            {(compact || companionFooter && (onShareAsImage || replyAction) || addToChatInMenu || menuActions?.length || copyLinkText || onEditInMenu || canRewind) && <DropdownMenuSeparator />}
+            {(compact || companionFooter && onShareAsImage || addToChatInMenu || menuActions?.length || copyLinkText || onEditInMenu || canRewind) && <DropdownMenuSeparator />}
             {pluginMenuEntries.map(entry => <PluginUiMessageMenuItem key={`${entry.instanceId}:${entry.contribution.id}`}
               entry={entry} sessionId={sessionId ?? null} clientId={clientId} disabled={inFlight} className={MENU_ITEM_CLASS}
               onSelect={() => void handlePluginMenuAction(entry)} />)}
@@ -796,7 +780,7 @@ export function MessageActionBar({
   );
 
   const items = companionFooter
-    ? [copyBtn, quoteBtn || replyBtn, readAloudBtn, editBtn, moreMenu]
+    ? [copyBtn, quoteBtn || botReplyBtn, replyBtn, readAloudBtn, editBtn, moreMenu]
     : compact
     ? align === 'left' ? [quoteBtn || botReplyBtn, replyBtn, readAloudBtn, reactionBtn, editBtn, moreMenu] : [moreMenu, editBtn, reactionBtn, readAloudBtn, replyBtn, quoteBtn || botReplyBtn]
     : align === 'left'
