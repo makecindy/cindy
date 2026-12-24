@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -104,6 +104,12 @@ export function WorktreeBranchSheet({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [query, setQuery] = useState('');
+  const onSelectBranchRef = useRef(onSelectBranch);
+  onSelectBranchRef.current = onSelectBranch;
+  const pressBranch = useCallback((branch: string) => {
+    onSelectBranchRef.current(branch);
+    setQuery('');
+  }, []);
 
   const { count, hasRemote, remoteBranches, localBranches } = useMemo(
     () => worktreeBranchGroups(branches, remoteDefaultBranch, fetchedBranches, query),
@@ -148,6 +154,7 @@ export function WorktreeBranchSheet({
 
   const showSyncCard = !sync.unsupported && Boolean(activeBranch) && activeBranch !== 'HEAD';
   const syncButtonDisabled = Boolean(sync.disabled || checkout.busy || disabled);
+  const branchRetryLabel = t(failed ? 'session.new.worktreeBranchesRetry' : 'session.new.worktreeBranchesEmpty');
 
   return (
     <SheetModal
@@ -419,13 +426,13 @@ export function WorktreeBranchSheet({
             </View>
           ) : failed || count === 0 ? (
             <Pressable
-              accessibilityLabel={t('session.new.worktreeBranchesRetry')}
+              accessibilityLabel={branchRetryLabel}
               accessibilityRole="button"
               onPress={onRetryBranches}
               style={({ pressed }) => [styles.statusRow, pressed && styles.pressed]}
               testID="newSession.worktreeBranchSheet.retry"
             >
-              <Text style={styles.statusText}>{t('session.new.worktreeBranchesRetry')}</Text>
+              <Text style={styles.statusText}>{branchRetryLabel}</Text>
             </Pressable>
           ) : remoteBranches.length + localBranches.length === 0 ? (
             <View style={styles.statusRow}>
@@ -444,16 +451,12 @@ export function WorktreeBranchSheet({
                     return (
                       <BranchOptionRow
                         key={branch}
+                        branch={branch}
                         label={label}
                         details={occupied ? t('session.checkout.errors.occupied', { branch: label }) : undefined}
                         selected={selected}
                         disabled={rowDisabled}
-                        onPress={() => {
-                          if (!rowDisabled) {
-                            onSelectBranch(branch);
-                            setQuery('');
-                          }
-                        }}
+                        onPress={pressBranch}
                         styles={styles}
                         colors={colors}
                       />
@@ -474,17 +477,13 @@ export function WorktreeBranchSheet({
                     return (
                       <BranchOptionRow
                         key={branch}
+                        branch={branch}
                         label={branch}
                         details={occupied ? t('session.checkout.errors.occupied', { branch }) : undefined}
                         selected={selected}
                         disabled={rowDisabled}
                         running={selected && checkoutRunningBlocked}
-                        onPress={() => {
-                          if (!rowDisabled) {
-                            onSelectBranch(branch);
-                            setQuery('');
-                          }
-                        }}
+                        onPress={pressBranch}
                         styles={styles}
                         colors={colors}
                       />
@@ -500,7 +499,8 @@ export function WorktreeBranchSheet({
   );
 }
 
-function BranchOptionRow({
+const BranchOptionRow = memo(function BranchOptionRow({
+  branch,
   label,
   details,
   selected,
@@ -510,12 +510,13 @@ function BranchOptionRow({
   styles,
   colors,
 }: {
+  branch: string;
   label: string;
   details?: string;
   selected: boolean;
   disabled: boolean;
   running?: boolean;
-  onPress: () => void;
+  onPress: (branch: string) => void;
   styles: ReturnType<typeof makeStyles>;
   colors: ThemeColors;
 }) {
@@ -526,7 +527,9 @@ function BranchOptionRow({
       accessibilityRole="button"
       accessibilityState={{ selected, disabled: disabled || undefined }}
       disabled={disabled}
-      onPress={onPress}
+      onPress={() => {
+        if (!disabled) onPress(branch);
+      }}
       style={({ pressed }) => [
         styles.branchRow,
         selected && styles.branchRowSelected,
@@ -557,7 +560,7 @@ function BranchOptionRow({
       ) : null}
     </Pressable>
   );
-}
+});
 
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({

@@ -603,6 +603,9 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       payload: { controllerName: 'Legacy Phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0' },
     });
     expect((await legAccept).dst).toBe('legacy-phone');
+    expect(edge.hasDirectDesktopFilePath('agentnet-peer')).toBe(true);
+    expect(edge.hasDirectDesktopFilePath('legacy-phone')).toBe(false);
+    expect(edge.hasDirectDesktopFilePath('unknown')).toBe(false);
 
     const legReply = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'inv-leg');
     relay.sendToDaemon({
@@ -797,6 +800,93 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       expect(daemon.remoteDesktop.hasActiveSession()).toBe(true);
       expect(desktop.currentInboundLinks.some((l) => l.srcDeviceId === 'rd-peer')).toBe(true);
       expect(desktop.currentInboundLinks.some((l) => l.srcDeviceId === 'biz-peer')).toBe(false);
+    } finally {
+      edgeManager.dispose();
+    }
+  });
+
+  it('resets non-desktop inbound links with transport-timeout when upgraded upstream reattaches with identical capabilities while keeping active remote desktop open', async () => {
+    relay = await createLoopbackRelay();
+    const daemonRoot = path.join(tmpRoot, 'upgrade-reattach-reset');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+      adapter: { platform: 'darwin', listDisplays: async () => [{ id: 'd1', name: 'Main', width: 1280, height: 720 }], canControl: async () => true },
+    });
+    const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const sameCaps = [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1];
+    desktop = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      capabilities: sameCaps,
+      onInvoke: async () => ({ ok: true }),
+    });
+    await desktop.connect();
+
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Upgrade-Mac',
+      wsUrl: relay.url,
+      accessToken: 'upgrade-token',
+    });
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    try {
+      const openPeer = async (peer: string, id: string) => {
+        const acceptPromise = relay!.nextFrame((e) => e.kind === 'link-accept' && e.dst === peer);
+        relay!.sendToDaemon({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id,
+          src: peer,
+          dst: 'daemon-dev-1',
+          payload: { controllerName: peer, protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+        });
+        return (await acceptPromise).payload as { capabilities?: string[] };
+      };
+
+      expect((await openPeer('biz-peer', 'open-biz-same')).capabilities).toEqual(sameCaps);
+      await openPeer('rd-peer', 'open-rd-same');
+      const rdStart = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'rd-start-same');
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'rd-start-same',
+        src: 'rd-peer',
+        dst: 'daemon-dev-1',
+        payload: { channel: REMOTE_DESKTOP_CHANNEL, args: [{ op: 'start', displayId: 'd1', control: true }] },
+      });
+      expect(((await rdStart).payload as { ok: boolean }).ok).toBe(true);
+
+      desktop.prepareForAppUpgrade('2.1.0');
+      await new Promise((r) => setImmediate(r));
+      desktop.disconnect();
+      await vi.waitFor(() => expect(daemon!.getStatus().upstream.attached).toBe(false));
+
+      expect((await openPeer('during-upgrade-peer', 'open-during-same')).capabilities).toEqual([]);
+
+      const bizReset = relay.nextFrame((e) => e.kind === 'link-close' && e.dst === 'biz-peer');
+      const duringReset = relay.nextFrame((e) => e.kind === 'link-close' && e.dst === 'during-upgrade-peer');
+      desktop = new RemoteDaemonBridgeClient({
+        rootDir: daemonRoot,
+        kind: 'desktop',
+        appVersion: '2.1.0',
+        capabilities: sameCaps,
+        onInvoke: async () => ({ ok: true }),
+      });
+      await desktop.connect();
+
+      expect(((await bizReset).payload as { reason?: string }).reason).toBe('transport-timeout');
+      expect(((await duringReset).payload as { reason?: string }).reason).toBe('transport-timeout');
+      expect(daemon.remoteDesktop.hasActiveSession()).toBe(true);
+      expect(desktop.currentInboundLinks.some((l) => l.srcDeviceId === 'rd-peer')).toBe(true);
+      expect(desktop.currentInboundLinks.some((l) => l.srcDeviceId === 'biz-peer')).toBe(false);
+      expect(desktop.currentInboundLinks.some((l) => l.srcDeviceId === 'during-upgrade-peer')).toBe(false);
     } finally {
       edgeManager.dispose();
     }

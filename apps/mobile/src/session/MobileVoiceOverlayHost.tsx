@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -12,7 +12,7 @@ import {
   type ScrollViewInstance,
   type ViewInstance,
 } from 'react-native';
-import { ArrowUp, Pencil, X } from 'lucide-react-native';
+import { ArrowUp, ChevronDown, Pencil, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, Ellipse, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { Text } from '@/components/AppText';
@@ -28,7 +28,6 @@ import {
   type MobileVoiceOverlayState,
 } from './mobileVoiceOverlayStore';
 
-const COUNTDOWN_SECONDS = 10;
 const WAVEFORM_BAR_COUNT = 25;
 const FADE_HEIGHT = 120;
 const ZONE_SIZE = 60;
@@ -38,23 +37,10 @@ const BUBBLE_MAX_WIDTH = 640;
 const BUBBLE_MAX_HEIGHT = 240;
 const PANEL_HEIGHT_ESTIMATE = 184;
 
-function resolveOverlayHint(state: MobileVoiceOverlayState, elapsedSeconds: number): string {
-  const total = Math.max(1, Math.round(state.limitSeconds));
-  const left = total - Math.floor(elapsedSeconds);
-  if (state.tapMode) {
-    if (state.held) {
-      return state.strings.tapLimitReached.replace('{count}', String(total));
-    }
-    if (left <= COUNTDOWN_SECONDS && left > 0) {
-      return state.strings.secondsLeft.replace('{count}', String(left));
-    }
-    return state.strings.tapToSend;
-  }
+function resolveOverlayHint(state: MobileVoiceOverlayState): string {
+  if (state.tapMode) return state.strings.tapToSend;
   if (state.zone === 'cancel') return state.strings.releaseToCancel;
   if (state.zone === 'edit') return state.strings.releaseToEdit;
-  if (left <= COUNTDOWN_SECONDS && left > 0) {
-    return state.strings.secondsLeft.replace('{count}', String(left));
-  }
   return state.strings.releaseToSend;
 }
 
@@ -76,7 +62,6 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const insets = useSafeAreaInsets();
   const fadeGradientId = `mobileVoiceOverlayFade-${useId().replace(/:/g, '')}`;
   const [panelHeight, setPanelHeight] = useState(PANEL_HEIGHT_ESTIMATE + insets.bottom);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [waveSamples, setWaveSamples] = useState<number[]>(
     () => Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06),
   );
@@ -103,7 +88,6 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   }, [measureZones, state.sessionId, windowWidth]);
 
   useEffect(() => {
-    setElapsedSeconds(0);
     setWaveSamples(Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06));
   }, [state.sessionId]);
 
@@ -111,26 +95,6 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
     if (reduceMotion) return;
     setWaveSamples((previous) => [...previous.slice(1), Math.max(0.06, Math.min(1, state.level))]);
   }, [reduceMotion, state.level]);
-
-  useEffect(() => {
-    if (state.closing || state.held) return undefined;
-    const timer = setInterval(() => {
-      const nextElapsed = Math.min(
-        (Date.now() - state.startedAt) / 1000,
-        state.limitSeconds,
-      );
-      setElapsedSeconds(nextElapsed);
-      if (nextElapsed >= state.limitSeconds) {
-        clearInterval(timer);
-        if (state.tapMode) {
-          chooseMobileVoiceOverlayAction(state.sessionId, 'limitReached');
-        } else {
-          chooseMobileVoiceOverlayAction(state.sessionId, state.zone);
-        }
-      }
-    }, 250);
-    return () => clearInterval(timer);
-  }, [state.closing, state.held, state.limitSeconds, state.sessionId, state.startedAt, state.tapMode, state.zone]);
 
   useEffect(() => {
     const appSub = AppState.addEventListener('change', (nextState) => {
@@ -151,12 +115,10 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const transcriptEmpty = state.settled.length === 0 && state.pending.length === 0;
   const cancelling = state.zone === 'cancel';
   const interactiveTap = state.tapMode && !state.closing;
-  const hint = useMemo(
-    () => resolveOverlayHint(state, elapsedSeconds),
-    [elapsedSeconds, state],
-  );
+  const canMinimize = interactiveTap && state.minimizeSupported;
+  const hint = resolveOverlayHint(state);
 
-  const handleChoose = useCallback((action: 'send' | 'edit' | 'cancel') => {
+  const handleChoose = useCallback((action: 'send' | 'edit' | 'cancel' | 'minimize') => {
     if (!interactiveTap) return;
     playHaptic('selection');
     chooseMobileVoiceOverlayAction(state.sessionId, action);
@@ -167,11 +129,10 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
     if (next > 0) setPanelHeight(next);
   }, []);
 
-  const showBubble = !transcriptEmpty || state.phase === 'preparing';
   const arcTotalHeight = ARC_HEIGHT + insets.bottom;
   const veilOpacity = mode === 'dark' ? 0.6 : 0.5;
-  const listeningHint = transcriptEmpty && state.phase !== 'preparing'
-    ? `${state.strings.listening} ${hint}`
+  const listeningHint = transcriptEmpty
+    ? `${state.phase === 'preparing' ? state.strings.preparing : state.strings.listening} ${hint}`
     : hint;
 
   return (
@@ -197,43 +158,57 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
       </View>
       <View pointerEvents="none" style={[styles.panelBackground, { height: panelHeight }]} />
       <View style={styles.content}>
-        <View style={styles.spacer} />
-        {showBubble ? (
+        {canMinimize ? (
+          <Pressable
+            accessible={false}
+            onPress={() => handleChoose('minimize')}
+            style={styles.spacer}
+            testID="mobileVoiceOverlay.minimizeBackdrop"
+          />
+        ) : <View style={styles.spacer} />}
+        {canMinimize ? (
+          <View style={styles.minimizeRow}>
+            <Pressable
+              accessible={false}
+              onPress={() => handleChoose('minimize')}
+              style={StyleSheet.absoluteFill}
+            />
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => handleChoose('minimize')}
+              style={styles.minimize}
+              testID="mobileVoiceOverlay.minimize"
+            >
+              <ChevronDown color={colors.textPrimary} size={iconSize.sm} />
+              <Text style={styles.minimizeLabel}>{state.strings.minimize}</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {!transcriptEmpty ? (
           <View
-            style={[
-              styles.bubble,
-              transcriptEmpty ? styles.bubbleCompact : styles.bubbleExpanded,
-              cancelling && styles.bubbleCancelling,
-            ]}
+            style={[styles.bubble, cancelling && styles.bubbleCancelling]}
             testID="mobileVoiceOverlay.bubble"
           >
-            {transcriptEmpty ? (
-              <View style={styles.preparingRow}>
-                <ActivityIndicator color={colors.textSecondary} size="small" />
-                <Text style={styles.preparingText}>{state.strings.preparing}</Text>
-              </View>
-            ) : (
-              <View style={[styles.transcriptWrap, cancelling && styles.transcriptCancelling]}>
-                <ScrollView
-                  ref={scrollRef}
-                  onContentSizeChange={() => {
-                    scrollRef.current?.scrollToEnd({ animated: false });
-                  }}
-                  showsVerticalScrollIndicator={false}
-                  style={styles.transcriptScroll}
-                >
-                  <Text style={styles.transcriptText} testID="mobileVoiceOverlay.text">
-                    <Text style={styles.transcriptSettled}>{state.settled}</Text>
-                    <Text style={styles.transcriptPending}>{state.pending}</Text>
-                  </Text>
-                </ScrollView>
-                {state.closing && !cancelling ? (
-                  <View pointerEvents="none" style={styles.closingSpinner}>
-                    <ActivityIndicator color={colors.textSecondary} size="small" />
-                  </View>
-                ) : null}
-              </View>
-            )}
+            <View style={[styles.transcriptWrap, cancelling && styles.transcriptCancelling]}>
+              <ScrollView
+                ref={scrollRef}
+                onContentSizeChange={() => {
+                  scrollRef.current?.scrollToEnd({ animated: false });
+                }}
+                showsVerticalScrollIndicator={false}
+                style={styles.transcriptScroll}
+              >
+                <Text style={styles.transcriptText} testID="mobileVoiceOverlay.text">
+                  <Text style={styles.transcriptSettled}>{state.settled}</Text>
+                  <Text style={styles.transcriptPending}>{state.pending}</Text>
+                </Text>
+              </ScrollView>
+              {state.closing && !cancelling ? (
+                <View pointerEvents="none" style={styles.closingSpinner}>
+                  <ActivityIndicator color={colors.textSecondary} size="small" />
+                </View>
+              ) : null}
+            </View>
           </View>
         ) : null}
 
@@ -338,27 +313,25 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
               </Svg>
             </View>
             <View pointerEvents="none" style={styles.sendArcContent}>
-              {(!state.tapMode || !state.held) ? (
-                <View style={styles.waveformRow}>
-                  {waveSamples.map((sample, index) => {
-                    const value = reduceMotion ? state.level : sample;
-                    const ratio = 0.35 + (0.65 * index) / (WAVEFORM_BAR_COUNT - 1);
-                    return (
-                      <View
-                        key={index}
-                        style={[
-                          styles.waveformBar,
-                          {
-                            backgroundColor: state.zone === 'send' ? colors.textPrimary : colors.textTertiary,
-                            opacity: ratio,
-                            height: 4 + 24 * Math.max(0.06, Math.min(1, value)),
-                          },
-                        ]}
-                      />
-                    );
-                  })}
-                </View>
-              ) : null}
+              <View style={styles.waveformRow}>
+                {waveSamples.map((sample, index) => {
+                  const value = reduceMotion ? state.level : sample;
+                  const ratio = 0.35 + (0.65 * index) / (WAVEFORM_BAR_COUNT - 1);
+                  return (
+                    <View
+                      key={index}
+                      style={[
+                        styles.waveformBar,
+                        {
+                          backgroundColor: state.zone === 'send' ? colors.textPrimary : colors.textTertiary,
+                          opacity: ratio,
+                          height: 4 + 24 * Math.max(0.06, Math.min(1, value)),
+                        },
+                      ]}
+                    />
+                  );
+                })}
+              </View>
               {state.tapMode ? (
                 <View style={styles.tapSendLabelRow}>
                   <ArrowUp color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.bold} />
@@ -405,8 +378,33 @@ function makeStyles(colors: ThemeColors) {
       flex: 1,
       minHeight: 80,
     },
-    bubble: {
+    minimizeRow: {
+      alignItems: 'center',
+      alignSelf: 'stretch',
+      position: 'relative',
+    },
+    minimize: {
+      alignItems: 'center',
       alignSelf: 'center',
+      backgroundColor: colors.surfaceElevated,
+      borderColor: colors.border,
+      borderRadius: radius.pill,
+      borderWidth: 0.5,
+      boxShadow: [{ offsetX: 0, offsetY: 6, blurRadius: 18, color: colors.voiceOverlayShadow }],
+      flexDirection: 'row',
+      gap: 4,
+      marginBottom: 10,
+      minHeight: 34,
+      paddingHorizontal: 12,
+    },
+    minimizeLabel: {
+      color: colors.textPrimary,
+      fontSize: typeScale.footnote,
+      fontWeight: fontWeight.medium,
+      lineHeight: lineHeight.caption,
+    },
+    bubble: {
+      alignSelf: 'stretch',
       backgroundColor: colors.surfaceElevated,
       borderColor: colors.border,
       borderRadius: radius.container,
@@ -416,26 +414,8 @@ function makeStyles(colors: ThemeColors) {
       maxWidth: BUBBLE_MAX_WIDTH,
       overflow: 'hidden',
     },
-    bubbleCompact: {
-      minWidth: 96,
-    },
-    bubbleExpanded: {
-      alignSelf: 'stretch',
-    },
     bubbleCancelling: {
       transform: [{ scale: 0.97 }],
-    },
-    preparingRow: {
-      alignItems: 'center',
-      flexDirection: 'row',
-      gap: 10,
-      paddingHorizontal: 20,
-      paddingVertical: 16,
-    },
-    preparingText: {
-      color: colors.textSecondary,
-      fontSize: typeScale.bodySmall,
-      lineHeight: lineHeight.bodySmall,
     },
     transcriptWrap: {
       maxHeight: BUBBLE_MAX_HEIGHT,

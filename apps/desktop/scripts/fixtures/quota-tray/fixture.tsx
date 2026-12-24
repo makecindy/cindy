@@ -293,6 +293,7 @@ mountPage({
         };
       },
       subscribe: callback => { listener = callback; return () => { listener = undefined; }; },
+      setPinned: () => {},
       refresh: () => listener?.(build()), openApp: () => {},
       openSession: id => { document.documentElement.dataset.openedSession = id; }, detailAction: () => {},
       openProviderSettings: () => {}, openDeviceManagement: () => { document.documentElement.dataset.openedDeviceManagement = 'true'; },

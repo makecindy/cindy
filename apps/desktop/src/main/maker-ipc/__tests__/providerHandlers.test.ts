@@ -1,3 +1,4 @@
+import { streamSimple as streamPiMessages } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { streamSimple as streamPiChat } from '@earendil-works/pi-ai/api/openai-completions';
 import codexPackage from '../../../../../../tools/codex-package/latest.json';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
@@ -21,6 +22,7 @@ import type { AgentKind, CustomProviderConfig, DiscoveredModel, ModelRegistry, P
 import { BUNDLED_CATALOG, buildUserProvider, mergeDiscoveredRuntimeModels, storedCustomProviderId } from '@cindy/model-providers';
 import { providerViewToCustomProviderConfig } from '../../../renderer/lib/customProviders.js';
 
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra.js';
 import type { ProviderImportPreview } from '../../../shared/providerImport.js';
 import { BUILTIN_REFRESHABLE_PROVIDER_IDS } from '../../../shared/providerModelRefresh.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -47,6 +49,7 @@ import {
 } from '../../provider-import/providerImport.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../channels.js';
+import { createSubscriptionModelRediscovery } from '../providerModelRefreshCore.js';
 import { registerProviderHandlers, type ProviderHandlerDeps } from '../providerHandlers.js';
 import { clearModelVisibilityMirror, waitForModelVisibilityMirror, getModelVisibilityMirrorSnapshot, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 import { runDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
@@ -1227,6 +1230,73 @@ describe('provider:models-rediscover handler', () => {
     expect(deps.broadcastChanged).not.toHaveBeenCalled();
   });
 
+  describe('subscription model rediscovery', () => {
+    function setup() {
+      let generation = 1;
+      const harness = new IpcHarness();
+      const codexAccountState = vi.fn((id: string) => ({ authenticated: id === 'extra-codex' }));
+      const refreshAgentLocalModels = vi.fn(async () => true);
+      const deps = makeDeps({
+        rediscoverModels: createSubscriptionModelRediscovery({
+          resolvePoolProvider: (id) => id === 'claude-pool' ? { kind: 'anthropic' }
+            : id === 'codex-pool' ? { kind: 'openai' } : null,
+          isCodexAccountProvider: (id) => id.endsWith('-codex') || id === 'codex-pool',
+          codexAccountState,
+          getScopeKey: () => generation,
+          refreshAgentLocalModels,
+        }),
+      });
+      registerProviderHandlers(harness, deps);
+      return {
+        rediscover: (id: string) => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_REDISCOVER, id),
+        switchOwner: () => { generation++; },
+        refreshAgentLocalModels, codexAccountState, refreshBuiltinModels: deps.refreshBuiltinModels,
+      };
+    }
+
+    it('queries the selected standalone Codex account even without a built-in login', async () => {
+      const h = setup();
+      await expect(h.rediscover('extra-codex')).resolves.toEqual({ ok: true });
+      expect(h.refreshAgentLocalModels).toHaveBeenCalledExactlyOnceWith('codex', expect.objectContaining({
+        providerId: 'extra-codex', credentialMode: 'oauth-bearer', assertCurrent: expect.any(Function),
+      }));
+      expect(h.refreshBuiltinModels).not.toHaveBeenCalled();
+    });
+
+    it('reports a disconnected account without querying another account', async () => {
+      const h = setup();
+      await expect(h.rediscover('offline-codex')).resolves.toMatchObject({
+        ok: false, failure: { kind: 'unauthorized' },
+      });
+      expect(h.refreshAgentLocalModels).not.toHaveBeenCalled();
+      expect(h.refreshBuiltinModels).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unapplied snapshot or a change of owner during discovery', async () => {
+      const h = setup();
+      h.refreshAgentLocalModels.mockResolvedValueOnce(false);
+      await expect(h.rediscover('extra-codex')).rejects.toThrow(/INTERNAL/);
+      h.refreshAgentLocalModels.mockImplementationOnce(async () => { h.switchOwner(); return true; });
+      await expect(h.rediscover('extra-codex')).rejects.toThrow(/INTERNAL/);
+    });
+
+    it.each([['claude-pool', 'claude-code'], ['codex-pool', 'codex']])('preserves the pool route for %s', async (providerId, agent) => {
+      const h = setup();
+      await expect(h.rediscover(providerId)).resolves.toEqual({ ok: true });
+      expect(h.refreshAgentLocalModels).toHaveBeenCalledExactlyOnceWith(agent, {
+        providerId, credentialMode: 'oauth-bearer',
+      });
+      expect(h.codexAccountState).not.toHaveBeenCalled();
+    });
+
+    it('does not send unrelated custom providers to Codex', async () => {
+      const h = setup();
+      await expect(h.rediscover('custom-api')).resolves.toEqual({ ok: true });
+      expect(h.codexAccountState).not.toHaveBeenCalled();
+      expect(h.refreshAgentLocalModels).not.toHaveBeenCalled();
+    });
+  });
+
   it('回传失败归因供 renderer 渲染分类文案,但剥掉 detail', async () => {
     const harness = new IpcHarness();
     const failure = {
@@ -2052,6 +2122,175 @@ describe('provider:custom:* CRUD handlers', () => {
     ).resolves.toEqual({ ok: true });
     expect(prepare).toHaveBeenCalledTimes(2);
     expect(finalize).toHaveBeenCalledTimes(2);
+  });
+
+  it('binds overlapping OpenRouter image discoveries, prices and listing receipts to the saved connection', async () => {
+    mountDb();
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const config = (id: string): CustomProviderConfig => ({
+      id, name: id, runtimes: { pi: { baseUrl, wireProtocol: 'openai-chat', models: [{ id: 'both', name: 'Both', defaultEnabled: false }] } },
+    });
+    const a = config('studio-a');
+    const b = config('studio-b');
+    await createCustomProvider(a);
+    await createCustomProvider(b);
+    let release!: () => void;
+    let markStarted!: () => void;
+    const stalled = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    let reads = 0;
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      readSavedProviderRoute: () => ({ baseUrl, modelsUrl: null }),
+      readCustomProviderKeyForMutation: id => id,
+      fetchModels: spec => {
+        const first = ++reads === 1;
+        return fetchProviderModels(spec, async (url, init) => {
+          const id = spec.savedProviderId!;
+          expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + id);
+          const modality = new URL(String(url)).searchParams.get('output_modalities');
+          if (first && modality === 'image') { markStarted(); await stalled; }
+          const architecture = { input_modalities: ['text'], output_modalities: ['text', 'image'] };
+          const both = { id: 'both', architecture, pricing: { prompt: id === a.id ? '0.000002' : '0.000009' } };
+          return Response.json({ data: modality === 'speech' ? [] : modality === 'image'
+            ? [both, { id: id + '/canvas', architecture: { ...architecture, output_modalities: ['image'] } }]
+            : [both] });
+        });
+      },
+    }));
+    const fetch = (id: string) => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'pi', baseUrl, authMethod: 'apiKey', apiKey: id, savedProviderId: id,
+    }) as Promise<{ models: DiscoveredModel[]; listingReceipt: string }>;
+    const earlier = fetch(a.id);
+    await started;
+    const second = await fetch(b.id);
+    const latest = await fetch(a.id);
+    release();
+    expect(await earlier).toEqual({ ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' });
+    expect(second.models.map(model => model.id)).toEqual(['both', 'studio-b/canvas']);
+    expect(latest.models.map(model => model.id)).toEqual(['both', 'studio-a/canvas']);
+    expect(second.models[0]?.discoveredCost?.input).toBe(9);
+    expect(latest.models[0]?.discoveredCost?.input).toBe(2);
+    expect(latest.listingReceipt).toBeTruthy();
+    expect(latest.listingReceipt).not.toBe(second.listingReceipt);
+    const save = async (connection: CustomProviderConfig, models: DiscoveredModel[], receipt: string) => {
+      const runtime = connection.runtimes.pi!;
+      const next = mergeDiscoveredRuntimeModels(runtime.models, models).map(model => ({ ...model, listedUpstream: true }));
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...connection, runtimes: { pi: { ...runtime, models: next } } },
+        {}, { listingReceipts: { pi: receipt } });
+      return (await getCustomProvider(connection.id))!.runtimes.pi!.models;
+    };
+    expect((await save(b, second.models, latest.listingReceipt)).some(model => model.listedUpstream)).toBe(false);
+    const saved = await save(a, latest.models, latest.listingReceipt);
+    expect(saved.every(model => model.listedUpstream)).toBe(true);
+    expect(saved.find(model => model.id === 'both')).toMatchObject({ defaultEnabled: false, discoveredCost: { input: 2 } });
+  });
+
+  it.each([
+    ['another account', { dataOwnerId: 'owner-b', generation: 2 }],
+    ['a new session of the same account', { dataOwnerId: 'owner-a', generation: 3 }],
+  ])('does not save a refreshed catalog over the same connection id after switching to %s', async (_name, next) => {
+    mountDb();
+    let owner = { dataOwnerId: 'owner-a', generation: 1 };
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({ currentOwnerSession: () => owner }));
+    const config = (name: string, contextWindow: number): CustomProviderConfig => ({ id: 'openrouter', name, runtimes: {
+      codex: { baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: 'both', name: 'Both', contextWindow, defaultEnabled: false }] },
+    } });
+    const refresh = async () => ({ listingReceipts: { codex: (await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: 'https://openrouter.ai/api/v1', authMethod: 'apiKey', savedProviderId: 'openrouter',
+    }) as { listingReceipt: string }).listingReceipt } });
+    await createCustomProvider(config('Current', 64_000));
+    const before = await getCustomProvider('openrouter');
+    const stale = await refresh();
+    owner = next;
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Previous', 8_000), {}, stale))
+      .rejects.toThrow(/active account changed/);
+    expect(await getCustomProvider('openrouter')).toEqual(before);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Refreshed', 64_000), {}, await refresh());
+    expect((await getCustomProvider('openrouter'))?.name).toBe('Refreshed');
+  });
+
+  describe('when a listing receipt is no longer held', () => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const config = (name: string, listed = false): CustomProviderConfig => {
+      const runtime = { baseUrl, models: [{ id: 'both', name: 'Both', ...(listed && { listedUpstream: true as const }) }] };
+      return { id: 'openrouter', name, runtimes: { codex: runtime, pi: { ...structuredClone(runtime), wireProtocol: 'openai-chat' } } };
+    };
+    const connect = (owner: { dataOwnerId: string; generation: number }) => {
+      const session = { owner };
+      const harness = new IpcHarness();
+      registerProviderHandlers(harness, makeDeps({ currentOwnerSession: () => session.owner }));
+      const list = async (agent: 'codex' | 'pi' = 'codex') => (await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+        agent, baseUrl, authMethod: 'apiKey', savedProviderId: 'openrouter',
+      }) as { listingReceipt: string }).listingReceipt;
+      return {
+        list,
+        switchTo: (next: typeof owner) => { session.owner = next; },
+        listUntilDropped: async () => { for (let count = 0; count < 64; count++) await list(); },
+        save: (...options: object[]) => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Saved', true), {}, ...options),
+      };
+    };
+    const first = { dataOwnerId: 'owner-a', generation: 1 };
+    const second = { dataOwnerId: 'owner-b', generation: 2 };
+    const expectSaved = async (listed: boolean) => {
+      const saved = await getCustomProvider('openrouter');
+      expect(saved?.name).toBe('Saved');
+      expect(saved?.runtimes.codex?.models[0]?.listedUpstream).toBe(listed || undefined);
+    };
+
+    it.each([
+      ['another account', [second]],
+      ['another account and back', [second, { dataOwnerId: 'owner-a', generation: 3 }]],
+      ['a new session of the same account', [{ dataOwnerId: 'owner-a', generation: 2 }]],
+    ] as const)('refuses to save the earlier catalog after switching to %s', async (_name, sessions) => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      const before = await getCustomProvider('openrouter');
+      const receipt = await app.list();
+      for (const session of sessions) {
+        app.switchTo(session);
+        await app.listUntilDropped();
+      }
+      await expect(app.save({ listingReceipts: { codex: receipt } })).rejects.toThrow(/active account changed/);
+      await expect(app.save({ listingReceipts: { codex: receipt, pi: await app.list('pi') } })).rejects.toThrow(/active account changed/);
+      expect(await getCustomProvider('openrouter')).toEqual(before);
+      await app.save({ listingReceipts: { codex: await app.list() } });
+      await expectSaved(true);
+    });
+
+    it('still saves for the same session without trusting the listing marker', async () => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      const receipt = await app.list();
+      await app.listUntilDropped();
+      await app.save({ listingReceipts: { codex: receipt } });
+      await expectSaved(false);
+    });
+
+    it.each([
+      ['no options', []],
+      ['no receipts', [{ source: 'manual-settings' }]],
+      ['empty receipts', [{ listingReceipts: {} }]],
+      ['a receipt of the earlier format', [{ listingReceipts: { codex: '00000000-0000-4000-8000-000000000000' } }]],
+    ] as const)('still saves after an account switch with %s', async (_name, options) => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      app.switchTo(second);
+      await app.save(...options);
+      await expectSaved(false);
+    });
+
+    it('still saves with a receipt issued before a restart', async () => {
+      mountDb();
+      await createCustomProvider(config('Current'));
+      const receipt = await connect({ dataOwnerId: 'owner-a', generation: 5 }).list();
+      await connect(first).save({ listingReceipts: { codex: receipt } });
+      await expectSaved(false);
+    });
   });
 
   it('keeps the upstream listing marker across saves and drops it on a key or endpoint change', async () => {
@@ -4975,6 +5214,7 @@ describe('provider:oauth mutation ordering', () => {
     });
     const broadcastToAllWindows = vi.fn();
     const bindings = { cloudManagementExecution: () => null, subscriptionAccountKind: () => null, isCodexAccountProvider: () => false,
+      PI_GOOGLE_AI_ULTRA_PROVIDER,
       getActiveCatalog: () => catalog, storedCustomProviderId, runGenericOAuthLogin,
       broadcastToAllWindows, MAKER_PUSH, deriveModelsDiscoveryUrl, discoverGenericOAuthModels,
       getCustomProvider, mergeDiscoveredModelsIntoConfig, updateCustomProviderIfUnchanged,
@@ -5243,6 +5483,23 @@ describe('provider:oauth mutation ordering', () => {
     finishLogin({ ok: false });
     await expect(login).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
   });
+  it('only permits local Pi sign-in for Ultra from its initiating window', async () => {
+    const harness = new IpcHarness();
+    const oauthLogin = vi.fn(async () => ({ ok: true }));
+    registerProviderHandlers(harness, makeDeps({ oauthLogin }));
+    const options = { method: 'local', ownerId: 'pi-import-owner' };
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, PI_GOOGLE_AI_ULTRA_PROVIDER, options))
+      .rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(harness.invokeFrom(101, MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openai', options))
+      .rejects.toThrow(/PERMISSION_DENIED/);
+    expect(oauthLogin).not.toHaveBeenCalled();
+    await expect(harness.invokeFrom(101, MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, PI_GOOGLE_AI_ULTRA_PROVIDER, options))
+      .resolves.toEqual({ ok: true });
+    expect(oauthLogin).toHaveBeenCalledExactlyOnceWith(
+      PI_GOOGLE_AI_ULTRA_PROVIDER, expect.any(Function), expect.any(Function), 'local', expect.any(Function),
+    );
+  });
+
   it('sends browser recovery only to the owning renderer and rejects stale progress', async () => {
     const harness = new IpcHarness();
     const send = vi.fn();
@@ -6493,6 +6750,74 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
         discoveredSource: { kind: 'magpie', providerId: 'Old' } }] } } });
   const inputFor = (config: CustomProviderConfig) => ({ agent: 'pi', savedProviderId: config.id,
     baseUrl: config.runtimes.pi!.baseUrl, authMethod: 'none', wireProtocol: 'openai-chat' });
+
+  it.each([
+    ['anthropic-messages', true, true],
+    ['anthropic-messages', false, true],
+    ['anthropic-messages', true, false],
+    ['openai-responses', true, true],
+  ] as const)('saves Pi protocol %s with rediscovery=%s and Magpie=%s', async (wireProtocol, rediscover, magpie) => {
+    mountDb();
+    const config = configFor();
+    config.runtimes.pi!.models = [{ id: 'a/gpt-5.5', name: 'GPT' }];
+    await createCustomProvider(config);
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({ beginRouteMutation: beginProviderRouteMutation,
+      readSavedProviderRoute: () => ({ baseUrl: config.runtimes.pi!.baseUrl, modelsUrl: null }),
+      fetchModels: spec => fetchProviderModels(spec, async () => new Response(JSON.stringify({ data: [{
+        id: 'a/gpt-5.5', display_name: 'GPT',
+        ...(magpie ? { owned_by: 'A', magpie_label: 'GPT · Supplier A' } : {}),
+      }] }))),
+    }));
+    const save = async (current: CustomProviderConfig, protocol: typeof wireProtocol | 'openai-chat', refresh: boolean) => {
+      const runtime = current.runtimes.pi!;
+      const discovered = refresh
+        ? (await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+          ...inputFor(current), wireProtocol: protocol,
+        }) as { models: DiscoveredModel[] }).models
+        : undefined;
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...current, runtimes: { pi: {
+        ...runtime, wireProtocol: protocol,
+        models: discovered ? mergeDiscoveredRuntimeModels(runtime.models, discovered) : runtime.models,
+      } } });
+      return (await getCustomProvider(current.id))!;
+    };
+    const checkModel = (saved: CustomProviderConfig, api: string, hasSource: boolean, affinity: boolean) => {
+      const provider = buildUserProvider(saved, BUNDLED_CATALOG);
+      expect(saved.runtimes.pi!.models[0].discoveredSource?.kind).toBe(hasSource ? 'magpie' : undefined);
+      expect(provider.routing.pi?.usagePresetId).toBe(hasSource ? 'magpie' : undefined);
+      const native = buildPiNativeProvidersFromConfigs([saved], () => null, undefined, undefined,
+        { ...BUNDLED_CATALOG, providers: [provider] }).providers[0];
+      const model = native.models[0];
+      expect(model.api ?? native.api).toBe(api);
+      if (api === 'openai-completions') expect(model.compat?.supportsDeveloperRole).toBe(false);
+      expect(model.compat?.sendSessionAffinityHeaders).toBe(affinity ? true : undefined);
+      return { native, model };
+    };
+    const chat = await save(config, 'openai-chat', true);
+    checkModel(chat, 'openai-completions', magpie, magpie);
+    const switched = await save(chat, wireProtocol, rediscover);
+    const usesAffinity = magpie && rediscover && wireProtocol === 'anthropic-messages';
+    const { native, model } = checkModel(switched, wireProtocol, magpie && rediscover, usesAffinity);
+    if (usesAffinity) {
+      const fetch = vi.fn<typeof globalThis.fetch>(async (_url, _init) => new Response('{}', { status: 400 }));
+      for (const text of ['first turn', 'second turn']) {
+        await streamPiMessages({
+          ...model, name: model.name!, api: 'anthropic-messages', provider: native.id,
+          baseUrl: model.baseUrl ?? native.baseUrl!, reasoning: model.reasoning ?? false,
+          input: model.input ?? ['text'], contextWindow: 100_000, maxTokens: 1024,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }, { messages: [{ role: 'user', content: text, timestamp: 0 }] },
+        { apiKey: 'fixture', sessionId: 'fixture-session', fetch }).result();
+      }
+      expect(fetch).toHaveBeenCalledTimes(2);
+      for (const [url, init] of fetch.mock.calls) {
+        const request = new Request(url, init);
+        expect(new URL(request.url).pathname).toBe('/v1/messages');
+        expect(request.headers.get('x-session-affinity')).toBe('fixture-session');
+      }
+    }
+  });
 
   async function credentialDiscovery(kind: 'key' | 'header', extraHeader = false) {
     mountDb();

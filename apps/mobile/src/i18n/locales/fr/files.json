@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Tout partager / enregistrer",
+    "showAll": "Voir tous les fichiers",
     "titleFallback": "Fichiers distants",
     "workdirSuffix": " · Répertoire de travail",
     "footerOnline": "Connecté · En direct",
@@ -121,6 +123,7 @@
     "readFailed": "Échec de la lecture",
     "truncated2mb": "Le fichier dépasse 2 Mo ; seuls les 2 premiers Mo sont affichés",
     "truncatedLines": "Seules les {{lines}} premières lignes sont affichées",
+    "truncatedLongLines": "Les lignes longues sont limitées à {{limit}} caractères",
     "htmlUpdateMobile": "Mettez à jour Cindy sur ce téléphone pour prévisualiser les pages web. Vous pouvez toujours consulter la source.",
     "htmlUpdateDesktop": "Mettez à jour Cindy sur l'ordinateur connecté pour prévisualiser cette page web.",
     "htmlSnapshotTooLarge": "Ce dossier est trop volumineux pour l'aperçu. Déplacez la page web et ses ressources dans un dossier plus petit.",

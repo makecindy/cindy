@@ -6,6 +6,7 @@ export const TRAY_VIEW = 'quota-tray:view';
 export interface QuotaTrayBridge {
   ready(): void;
   painted(): void;
+  setPinned(pinned: boolean): void;
   refresh(): void;
   openApp(): void;
   openSession(id: string): void;
@@ -16,5 +17,5 @@ export interface QuotaTrayBridge {
   activatePrivacyScreen(): void;
   resize(height: number): void;
   onWindowHiddenChange(listener: (hidden: boolean) => void): () => void;
-  subscribe(listener: (view: MenubarView | null) => void): () => void;
+  subscribe(listener: (view: MenubarView | null, pinned?: boolean) => void): () => void;
 }

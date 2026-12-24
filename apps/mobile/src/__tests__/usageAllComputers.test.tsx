@@ -17,6 +17,7 @@ const auth = vi.hoisted(() => ({
   accountGeneration: 1,
   user: { id: 'user-a', membershipKind: 'personal' },
 }));
+vi.mock('@/recap/RecapTicket', () => ({ RecapTicket: () => null }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 
 const deviceLink = vi.hoisted(() => ({
@@ -179,7 +180,7 @@ vi.mock('@/theme', () => ({
   useThemedStyles: () => ({}),
 }));
 
-const { AllComputersUsageDashboard } = await import('@/widgets/UsageDashboard');
+const { AllComputersUsageDashboard, UsageDashboard } = await import('@/widgets/UsageDashboard');
 const { default: UsageScreen } = await import('../../app/usage');
 
 function makeSource(patch: Partial<Source> & { id: string; name: string }): Source {
@@ -224,6 +225,33 @@ function setMockStore(next: UsageWidgetStore | null) {
 }
 
 describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
+  it('shows named provider balances for org users on one and multiple computers', () => {
+    const snapshot = makeSnapshot({ providerBalances: [
+      { providerId: 'ds', name: 'DeepSeek', currency: 'USD', totalBalance: '0', fetchedAtMs: Date.now() },
+      { providerId: 'ds', name: 'DeepSeek', currency: 'CNY', totalBalance: '8.20', fetchedAtMs: Date.now() },
+    ] });
+    auth.user.membershipKind = 'org';
+    try {
+      const single = renderToStaticMarkup(<UsageDashboard snapshot={snapshot} />);
+      expect(single).toContain('DeepSeek');
+      expect(single).toContain('USD 0');
+      expect(single).toContain('CNY 8.20');
+      const all = renderToStaticMarkup(<AllComputersUsageDashboard store={{
+        version: 2, accountId: 'user-a', autoDeviceId: 'mac',
+        computers: [{ id: 'mac', name: 'Mac' }, { id: 'pc', name: 'PC' }],
+        states: {
+          mac: { kind: 'snapshot', receivedAtMs: Date.now(), deviceName: 'Mac', snapshot },
+          pc: { kind: 'snapshot', receivedAtMs: Date.now(), deviceName: 'PC', snapshot },
+        },
+      }} />);
+      expect(all).toContain('DeepSeek · Mac');
+      expect(all).toContain('DeepSeek · PC');
+      expect(all.match(/USD 0/g)).toHaveLength(2);
+    } finally {
+      auth.user.membershipKind = 'personal';
+    }
+  });
+
   it('keeps distinct per-computer plans, drops redundant remote mirrors, picks freshest all-scope token card, and handles balances', () => {
     const now = Date.now();
     const macSnapshot = makeSnapshot({
@@ -576,6 +604,18 @@ describe('UsageScreen scope switching', () => {
     tap('scopeSwitcher');
     tap('scope.' + id);
   };
+
+  it('names the usual computer when the automatic choice is only standing in', () => {
+    const store = multipleComputers('pc');
+    const computers = store.computers.filter(({ id }) => id === 'pc');
+    setMockStore({ ...store, computers, automatic: { deviceId: 'mac', checkedOn: '2026-12-23', behindDays: 0 } });
+    act(() => { root.render(<UsageScreen />); });
+    expect(container.textContent).toContain('Office PC');
+    expect(container.textContent).toContain('usageAutomaticAway');
+    setMockStore({ ...store, automatic: { deviceId: 'pc', checkedOn: '2026-12-23', behindDays: 0 } });
+    act(() => { root.render(<UsageScreen />); });
+    expect(container.textContent).not.toContain('usageAutomaticAway');
+  });
 
   it('shows only the automatic computer until the user explicitly switches or requests all computers', () => {
     setMockStore(multipleComputers());

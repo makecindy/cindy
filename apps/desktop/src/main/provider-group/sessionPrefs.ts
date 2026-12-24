@@ -1,3 +1,4 @@
+import { runDesktopProviderWork } from './writeBarrierCore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
@@ -47,6 +48,11 @@ const store = createOverrideSettingsFile<SessionPrefsFile>({
   logLoadedValue: false,
 });
 
+function updateAtomically(...args: Parameters<typeof store.updateAtomic>) {
+  return runDesktopProviderWork(() => store.updateAtomic(...args));
+}
+
+
 export function readProviderGroupAutoRebalance(sessionId: string): boolean {
   if (!SESSION_ID_PATTERN.test(sessionId)) return false;
   store.invalidateIfChanged();
@@ -55,7 +61,7 @@ export function readProviderGroupAutoRebalance(sessionId: string): boolean {
 
 export async function writeProviderGroupAutoRebalance(sessionId: string, now: number = Date.now()): Promise<void> {
   if (!SESSION_ID_PATTERN.test(sessionId)) return;
-  await store.updateAtomic(({ value }) => ({ ...value, autoRebalance: prune({ ...value.autoRebalance, [sessionId]: now }) }));
+  await updateAtomically(({ value }) => ({ ...value, autoRebalance: prune({ ...value.autoRebalance, [sessionId]: now }) }));
 }
 
 export function readProviderGroupRebalanceDisabled(sessionId: string): boolean {
@@ -66,7 +72,7 @@ export function readProviderGroupRebalanceDisabled(sessionId: string): boolean {
 
 export async function writeProviderGroupRebalanceEnabled(sessionId: string, enabled: boolean, now = Date.now()): Promise<void> {
   if (!SESSION_ID_PATTERN.test(sessionId)) return;
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     const disabledRebalance = { ...value.disabledRebalance };
     if (enabled) delete disabledRebalance[sessionId];
     else disabledRebalance[sessionId] = now;

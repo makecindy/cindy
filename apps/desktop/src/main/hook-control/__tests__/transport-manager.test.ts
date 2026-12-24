@@ -16,6 +16,11 @@ import {
   HOOK_FEATURE_PROVIDER_BIND,
   HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
   HOOK_FEATURE_FEISHU_MULTI_APP,
+  HOOK_FEATURE_FEISHU_GROUP_SETTINGS,
+  FEISHU_GROUP_SETTINGS_SYNC,
+  FEISHU_GROUP_VALIDATE,
+  HOOK_FEATURE_FEISHU_GROUP_VALIDATION,
+  IM_OUTBOUND_TOOL_SEND_MESSAGE,
   HOOK_FEATURE_PROVIDER_BEHAVIOR,
   HOOK_FEATURE_PROVIDER_DISCORD,
   HOOK_FEATURE_PROVIDER_FEISHU,
@@ -32,6 +37,8 @@ import {
   HOOK_FEATURE_SLACK_TOOLS,
   HOOK_FEATURE_TURN_DELIVERY,
   HOOK_FEATURE_X_MEDIA_RELAY,
+  TELEGRAM_UPLOAD_FEATURE,
+  TELEGRAM_LOCAL_UPLOAD,
   makeXMediaResult,
   makeBindState,
   makeBindUpdate,
@@ -49,6 +56,7 @@ import {
   makeWelcome,
   parseHookMessage,
   serializeHookMessage,
+  type BindUpdatePayload,
   type HookMessage,
   type GroupMessagePayload,
   type ProviderBindStatusPayload,
@@ -84,6 +92,7 @@ function createHookTransport(
 
 function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): SlackHookStore {
   let state: SlackHookConfigState = {
+    feishuGroupSettings: initial.feishuGroupSettings,
     enabled: initial.enabled ?? true,
     telegramEnabled: initial.telegramEnabled ?? false,
     xEnabled: initial.xEnabled ?? false,
@@ -225,6 +234,7 @@ function makeManager(
   return createHookControlManager({
     store,
     createTransport: createHookTransport,
+    resolveTelegramDispatcher: async () => undefined,
     getTelegramUrl: () => store.effectiveUrl(),
     getXUrl: () => '',
     getFeishuUrl: () => '',
@@ -1810,6 +1820,54 @@ const TELEGRAM_CONFIRMED: ProviderBindStatusPayload = {
 };
 
 describe('Telegram provider capability, binding and prefs', () => {
+  it('releases the pending Telegram chunk on cancellation and isolates late replies from retries', async () => {
+    const dispatcher = stubDispatcher();
+    const transports: HookTransportOpts[] = [];
+    const sendBinary = vi.fn((_frame: Buffer) => true);
+    const manager = makeManager(memoryStore({ url: 'wss://hook.test', enabled: false, telegramEnabled: true }), {
+      dispatcher,
+      createTransport: opts => {
+        transports.push(opts);
+        return { send: () => true, sendBinary, dispose: vi.fn() };
+      },
+    });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    const transport = transports[0]!;
+    expect(transport.buildHello().features).toEqual(expect.arrayContaining([
+      'telegram-local-download-2000000000-v1', 'telegram-task-file-chunks-v1',
+    ]));
+    transport.onWelcome?.({ serverName: 'telegram', features: [...TELEGRAM_FEATURES, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_LOCAL_UPLOAD] });
+    transport.onStatus('connected', null);
+    const upload = vi.mocked(dispatcher.onConnected).mock.lastCall![3]!;
+    const cancel = new AbortController();
+    expect(upload.download).toBeUndefined();
+    const send = (signal: AbortSignal) => upload(Buffer.from('x'), undefined, undefined, signal);
+    const reply = (index: number) => {
+      const replyTo = sendBinary.mock.calls[index]![0].toString('utf8', 4, 40);
+      transport.onMessage(makeToolResponse({ replyTo, ok: true, result: {} }), () => true);
+    };
+    vi.useFakeTimers();
+    try {
+      const first = send(cancel.signal).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      cancel.abort();
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(first).resolves.toMatchObject({ name: 'AbortError' });
+      const retry = send(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      reply(0);
+      expect(vi.getTimerCount()).toBe(1);
+      reply(1);
+      await expect(retry).resolves.toEqual(expect.any(String));
+      expect(vi.getTimerCount()).toBe(0);
+      expect(sendBinary).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('冷启动与账号重激活都从缓存恢复 Telegram actions', async () => {
     const store = memoryStore({
       url: 'wss://unused.example',
@@ -3579,6 +3637,8 @@ describe('官方飞书 / Lark provider lane', () => {
       'attachment-upload-v1',
       HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
       HOOK_FEATURE_FEISHU_MULTI_APP,
+      HOOK_FEATURE_FEISHU_GROUP_SETTINGS,
+      HOOK_FEATURE_FEISHU_GROUP_VALIDATION,
       HOOK_FEATURE_MESSAGE_OPS,
       'feishu-progress-ops-v1',
       'feishu-final-ops-v1',
@@ -5094,7 +5154,10 @@ describe('内置 chat 伪目录的清单注入', () => {
 });
 
 describe('Slack 本机通讯与 Bot 设备分离', () => {
-  function communicationsHarness(features = ['slack-tools', 'multi-team', 'slack-communications']) {
+  function communicationsHarness(
+    features = ['slack-tools', 'multi-team', 'slack-communications'],
+    overrides: Partial<HookControlManagerDeps> = {},
+  ) {
     const frames: HookMessage[] = [];
     const transports: HookTransportOpts[] = [];
     const store = memoryStore({ url: 'wss://hook.example.test' });
@@ -5104,6 +5167,7 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
         transports.push(opts);
         return { send: (msg) => { frames.push(msg); return true; }, dispose };
       },
+      ...overrides,
     });
     cleanups.push(() => manager.dispose());
     manager.sync();
@@ -5240,6 +5304,33 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
     expect(frames.some((f) => f.type === 'bind.start' || f.type === 'bind.revoke')).toBe(false);
     receive(makeBindState({ bindings: [], communications: [] }));
     expect(manager.getSlackToolAvailability().bound).toBe(false);
+  });
+
+  it('授权链接续期后重新计时，到期时撤回并通知授权方', () => {
+    vi.useFakeTimers();
+    try {
+      const updates: BindUpdatePayload[] = [];
+      const { manager, frames, receive } = communicationsHarness(undefined, {
+        bindPendingTimeoutMs: 1_000,
+        onSlackBindUpdate: (payload) => updates.push(payload),
+      });
+      receive(makeBindState({ bindings: [row], communications: [{ ...row, enabled: true }] }));
+      const authorizeUrl = 'https://example.test/oauth';
+      receive(makeBindUpdate({ state: 'pending', purpose: 'communications', teamId: 'T1', authorizeUrl, slackUserId: null, slackUserName: null, message: null }));
+      vi.advanceTimersByTime(900);
+      expect(manager.renewPendingBind('https://example.test/other')).toBe(false);
+      expect(manager.renewPendingBind(authorizeUrl)).toBe(true);
+      vi.advanceTimersByTime(900);
+      expect(manager.snapshot().pendingBind?.authorizeUrl).toBe(authorizeUrl);
+      expect(updates).toHaveLength(1);
+      vi.advanceTimersByTime(100);
+      expect(manager.snapshot().pendingBind).toBeNull();
+      expect(frames.at(-1)).toMatchObject({ type: 'bind.revoke', payload: { pendingOnly: true } });
+      expect(updates.at(-1)).toMatchObject({ state: 'expired', purpose: 'communications', teamId: 'T1' });
+      expect(manager.renewPendingBind(authorizeUrl)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('存量被顶设备需重新 OAuth 时显式只授权通讯，confirmed 不恢复 Bot 绑定', async () => {
@@ -6467,5 +6558,147 @@ describe('coexisting Feishu bot manager', () => {
     opts.onMessage(makeProviderBindUpdate({ ...org, completedAttemptId: 'org-attempt' }), () => true);
     expect(manager.snapshot().feishu.bindings).toHaveLength(2);
     expect(manager.snapshot().feishu.binding?.state).toBe('confirmed');
+  });
+});
+
+describe('official Feishu group settings negotiation', () => {
+  it.each([false, true])('coalesces list validation and keeps legacy lists (negotiated: %s)', async (supported) => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync();
+    const opts = transports[0]!;
+    expect(opts.buildHello().features).toContain(HOOK_FEATURE_FEISHU_GROUP_VALIDATION);
+    opts.onWelcome?.({ serverName: 'feishu', features: [
+      ...FEISHU_FEATURES, HOOK_FEATURE_IM_OUTBOUND,
+      ...(supported ? [HOOK_FEATURE_FEISHU_GROUP_VALIDATION] : []),
+    ] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    const validate = () => manager.validateFeishuGroups!(appId, 'ou_user', ['oc_gone', 'oc_kept']);
+    const first = validate();
+    const second = validate();
+    const requests = sent.flatMap(frame =>
+      frame.type === 'tool.request' && frame.payload.tool === FEISHU_GROUP_VALIDATE ? [frame.payload] : []);
+    expect(requests).toHaveLength(supported ? 1 : 0);
+    if (supported) {
+      const request = requests[0]!;
+      expect(request.args).toEqual({ scopeId: appId, principalId: 'ou_user', chatIds: ['oc_gone', 'oc_kept'] });
+      opts.onMessage(makeToolResponse({
+        replyTo: request.requestId, ok: true, result: { removedChatIds: ['oc_gone', 'oc_not_requested'] },
+      }), () => true);
+    }
+    const expected = supported ? ['oc_gone'] : [];
+    await expect(first).resolves.toEqual(expected);
+    await expect(second).resolves.toEqual(expected);
+    await expect(validate()).resolves.toEqual([]);
+    expect(sent.filter(frame => frame.type === 'tool.request' && frame.payload.tool === FEISHU_GROUP_VALIDATE))
+      .toHaveLength(supported ? 1 : 0);
+  });
+
+  it.each([false, true])('keeps default dispatch and tool routing (server supports settings: %s)', async (supported) => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports, sent, store } = feishuLaneHarness({ dispatcher }, { feishuEnabled: true });
+    store.observeFeishuGroup = vi.fn();
+    manager.sync();
+    const opts = transports[0]!;
+    expect(opts.buildHello().features).toContain(HOOK_FEATURE_FEISHU_GROUP_SETTINGS);
+    opts.onWelcome?.({ serverName: 'feishu', features: [
+      ...FEISHU_FEATURES, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2,
+      ...(supported ? [HOOK_FEATURE_FEISHU_GROUP_SETTINGS] : []),
+    ] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    for (const [index, group] of [
+      { mentioned: true, repliedToBot: false, inThread: false },
+      { mentioned: false, repliedToBot: true, inThread: false },
+      { mentioned: false, repliedToBot: true, inThread: true },
+    ].entries()) {
+      const root = group.inThread ? 'om_root' : 'oc_group';
+      const dispatch = makeTaskDispatch({
+        requestId: 'message-' + index, externalKey: ['feishu', 'topic', appId, 'oc_group', root, 'ou_user', 'g1'].join(':'),
+        prompt: 'Run task', workspace: 'chat',
+        source: { im: 'feishu', ...(supported ? { feishuGroup: { ...group, chatId: 'oc_group', chatMode: 'group' } } : {}) },
+      });
+      opts.onMessage(dispatch, () => true);
+      expect(dispatcher.handleDispatch).toHaveBeenLastCalledWith(expect.any(String), dispatch.payload, expect.any(Function), undefined, expect.any(Function));
+    }
+    expect(store.observeFeishuGroup).toHaveBeenCalledTimes(supported ? 3 : 0);
+    expect(manager.snapshot().feishu.feishuGroupSettingsAvailable === true).toBe(supported);
+    await Promise.resolve();
+    const sync = sent.find(frame => frame.type === 'tool.request' && frame.payload.tool === FEISHU_GROUP_SETTINGS_SYNC);
+    if (supported && sync?.type === 'tool.request') {
+      expect(sync.payload.args).toEqual({ scopeId: appId, requireMention: false, allGroups: false, groupIds: [] });
+      opts.onMessage(makeToolResponse({ replyTo: sync.payload.requestId, ok: true, result: {} }), () => true);
+    } else {
+      expect(sync !== undefined).toBe(supported);
+    }
+    const args = { bindingId: FEISHU_CONFIRMED.bindingId, chatId: 'oc_group', kind: 'group', threadId: 'om_other', replyToMessageId: 'om_chosen', text: 'hi' };
+    const tool = manager.callOfficialImTool('feishu', IM_OUTBOUND_TOOL_SEND_MESSAGE, args);
+    const outgoing = sent.findLast(frame => frame.type === 'tool.request')!;
+    if (outgoing.type !== 'tool.request') throw new Error('Missing Feishu tool request');
+    expect(outgoing.payload.args).toEqual(args);
+    opts.onMessage(makeToolResponse({ replyTo: outgoing.payload.requestId, ok: true, result: {} }), () => true);
+    expect(await tool).toMatchObject({ ok: true });
+  });
+
+  it('resends the local scope when this computer becomes the working computer', async () => {
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    const { manager, transports, sent } = feishuLaneHarness({}, {
+      feishuEnabled: true,
+      feishuGroupSettings: { [appId]: { requireMention: true, alwaysUseThread: false, overrides: {} } },
+    });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu', features: [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_GROUP_SETTINGS, HOOK_FEATURE_IM_OUTBOUND] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
+    const checkSync = async () => {
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      const frame = sent.shift();
+      if (frame?.type !== 'tool.request') throw new Error('Missing group settings sync');
+      expect(frame.payload).toMatchObject({ tool: FEISHU_GROUP_SETTINGS_SYNC,
+        args: { scopeId: appId, requireMention: true, allGroups: false, groupIds: [] } });
+      opts.onMessage(makeToolResponse({ replyTo: frame.payload.requestId, ok: true, result: {} }), () => true);
+    };
+    await checkSync();
+    opts.onMessage(makeProviderBindSelection({
+      requestId: 'working-computer-changed', provider: 'feishu', bindingId: FEISHU_CONFIRMED.bindingId!,
+      ok: true, workingDevice: { name: 'This computer', isCurrent: true },
+    }), () => true);
+    await checkSync();
+  });
+
+  it('answers group decisions only for a confirmed binding and applies explicit settings per app and group', () => {
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    const { manager, transports } = feishuLaneHarness({}, {
+      feishuEnabled: true,
+      feishuGroupSettings: { [appId]: {
+        requireMention: true, alwaysUseThread: true, overrides: { oc_group: 'origin' },
+      } },
+    });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu', features: [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_GROUP_SETTINGS, HOOK_FEATURE_IM_OUTBOUND] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
+    for (const [queryId, recipient, mentioned, inThread, chatId, outcome, chatMode] of [
+      ['skip', 'ou_user', false, true, 'oc_group', 'ignore'],
+      ['main-reply-without-mention', 'ou_user', false, false, 'oc_group', 'ignore'],
+      ['main-reply-with-mention', 'ou_user', true, false, 'oc_group', 'origin'],
+      ['topic-mode-without-thread-id', 'ou_user', false, false, 'oc_group', 'ignore', 'topic'],
+      ['mention', 'ou_user', true, true, 'oc_group', 'origin'],
+      ['other', 'ou_user', true, false, 'oc_other', 'thread'],
+      ['stranger', 'ou_other', true, false, 'oc_other', null],
+    ] as const) {
+      const frames: HookMessage[] = [];
+      opts.onMessage(makeQueryRequest({
+        queryId, kind: 'feishu-group-decision', recipient: { scopeId: appId, principalId: recipient },
+        feishuGroup: { mentioned, inThread, chatId, repliedToBot: !mentioned, chatMode: chatMode ?? 'group' },
+      }), frame => { frames.push(frame); return true; });
+      expect(frames).toEqual([expect.objectContaining({ type: 'query.response', payload: expect.objectContaining({
+        queryId, ok: outcome !== null, ...(outcome === null ? {} : { feishuGroupDecision: outcome }),
+      }) })]);
+    }
   });
 });

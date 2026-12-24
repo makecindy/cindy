@@ -1287,16 +1287,18 @@ describe('Shared create project picker', () => {
       newMakerDraftRouteSource.indexOf('const handleUnifiedDraftSelect = useCallback('),
       newMakerDraftRouteSource.indexOf('const projectInfo = useProjectInfo('),
     );
-    expect(unified).toContain(
-      'dlSeedKeyRef.current = `${catalogDeviceId}:${dbToMakerAgentKind(',
-    );
-    expect(unified).toContain('normalizeDbAgentKind(selection.vendor),');
-    expect(unified.indexOf('dlSeedKeyRef.current =')).toBeLessThan(
-      unified.indexOf('setDlSel((prev) => {'),
-    );
-    expect(unified.indexOf('dlRuntimeTouchedRef.current = true;')).toBeLessThan(
-      unified.indexOf('dlSeedKeyRef.current ='),
-    );
+    const branch = unified.indexOf('if (usesDeviceCatalog && !switchesAgentDevice) {');
+    const touched = unified.indexOf('dlRuntimeTouchedRef.current = true;', branch);
+    const seedKey = unified.indexOf('dlSeedKeyRef.current = `${catalogDeviceId}:${dbToMakerAgentKind(', branch);
+    const edit = unified.indexOf('editDlSelection((prev) => {', branch);
+    expect(branch).toBeGreaterThan(-1);
+    expect(touched).toBeGreaterThan(branch);
+    expect(seedKey).toBeGreaterThan(touched);
+    expect(edit).toBeGreaterThan(seedKey);
+    expect(unified.slice(seedKey, edit)).toContain('normalizeDbAgentKind(selection.vendor),');
+    const wrapper = newMakerDraftRouteSource.indexOf('const editDlSelection = useCallback(');
+    expect(wrapper).toBeGreaterThan(-1);
+    expect(newMakerDraftRouteSource.slice(wrapper, newMakerDraftRouteSource.indexOf('}, [', wrapper))).toContain('setDlSel(update);');
   });
 
   it('shows a token-backed focus ring on device menu rows', () => {
@@ -1374,8 +1376,10 @@ describe('New Maker 草稿的 wire model id 口径', () => {
     const carryCalls =
       newMakerDraftRouteSource.match(/carryDraftFavoriteAnchorToSession\(/g) ?? [];
     expect(carryCalls.length).toBe(6);
+    expect(newMakerDraftRouteSource).toContain('const sshVendor = normalizeDbAgentKind(sshPreference.agentKind)');
+    expect(newMakerDraftRouteSource).toMatch(/createSession\(\{\s*agentKind: sshVendor,\s*workingDir: target.path,/);
     expect(newMakerDraftRouteSource).toContain(
-      'carryDraftFavoriteAnchorToSession(newSession.id, draftVendor, sshModel, sshProviderId)',
+      'carryDraftFavoriteAnchorToSession(newSession.id, sshVendor, sshModel, sshProviderId)',
     );
     expect(
       (newMakerDraftRouteSource.match(

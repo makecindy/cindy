@@ -46,6 +46,7 @@ import {
   writePeerUsageCacheFile,
 } from '../usage/peerUsageSync.js';
 import { getAllSpendDays, localDayKey } from '../localDb/dailySpend.js';
+import { currentProviderYears } from '../usage/providerPartyUsageStore.js';
 import { getModelUsageSince } from '../localDb/dailyModelUsage.js';
 import { getSessionUsageSince } from '../localDb/dailySessionUsage.js';
 import { readRemoteBotSessionAccessBatch } from '../localDb/ipc/botRemoteSessionAccess.js';
@@ -65,7 +66,7 @@ import {
   recordXaiSubscriptionUsageSnapshot,
 } from '../usageBroadcaster.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { isOpenAiSubscriptionProviderId } from '../maker-host/codex-account-auth.desktop.js';
+import { isCodexAccountProvider } from '../maker-host/codex-account-auth.desktop.js';
 import { desktopCodexAuthAdapter } from '../maker-host/auth-adapters.js';
 import { hasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
 import { peekClaudeCliLoginStatus } from '../maker-host/claude-native-cli-status.js';
@@ -226,7 +227,7 @@ export function syncXaiSubscriptionUsageForAuthChange(providerId?: string): Prom
 
 function normalizeCodexUsageProvider(providerId?: string): string | undefined {
   if (providerId === undefined || providerId === 'openai') return undefined;
-  if (!isOpenAiSubscriptionProviderId(providerId)) throw new Error('Unknown OpenAI account provider');
+  if (!isCodexAccountProvider(providerId)) throw new Error('Unknown OpenAI account provider');
   return providerId;
 }
 function normalizeCodexResetProvider(providerId?: string): string | undefined {
@@ -282,6 +283,9 @@ export function triggerCodexAccountUsageRefresh(
   providerId?: string,
   options?: { source?: 'turn' | 'poll' | 'manual' },
 ): void {
+  if (providerId !== undefined && providerId !== 'openai' && !isCodexAccountProvider(providerId)) {
+    return;
+  }
   const source = options?.source ?? 'turn';
   const readOptions = source === 'manual'
     ? { manual: true }
@@ -541,6 +545,7 @@ export function registerMakerUsageIpc(maker: Maker): void {
         {
           getAllSpendDays,
           getModelUsageSince,
+          getProviderYears: currentProviderYears,
           getSessionUsageSince,
           remoteVisibleTaskIds: async (ids) => {
             const access = await readRemoteBotSessionAccessBatch(ids, 'session');

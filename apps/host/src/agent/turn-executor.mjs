@@ -3,7 +3,12 @@ import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.t
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
-import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { modelGroupCandidateAccountId } from '../../../desktop/src/shared/modelGroups.ts';
+import { peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { clearRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.ts';
+import { peekSessionSubscriptionPoolAccountId } from '../../../desktop/src/main/subscription-accounts/session.ts';
+import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.ts';
 import { createMakerSteerTransaction } from '../../../desktop/src/main/maker-ipc/makerSteerTransaction.ts';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
 import { readBotDmThreadContextNote } from '../../../desktop/src/main/maker-ipc/botDmThreadContext.ts';
@@ -24,6 +29,7 @@ import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-rep
 import { assertPublicSessionOptions } from '../create-session-request.ts';
 import { assertHostTaskExecutionSupported as assertSupported, isScheduledDeviceAgentTask, prepareHostUserMessage } from './send-preflight.ts';
 import { createHostLearnInvocationCapture } from './learn-capture.ts';
+import { recordRestoredSession } from './sessionRestoreClaimCore.ts';
 import { createHostEventPersistence } from './event-persistence.ts';
 import { createHostContextRecovery } from './context-recovery.ts';
 import { createHostSilentStop } from './silent-stop.ts';
@@ -93,6 +99,21 @@ export function createTurnExecutor(deps) {
   const bindings = new Map();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
+  const installSessionReadHint = session => {
+    const hint = resolveAgentSessionReadHint({
+      agentKind: session.agentKind,
+      remoteHostId: session.remoteHostId,
+      supportsRemote: false,
+      supportsTaskDigest: false,
+      hasHelperMcp: session.agentKind === 'acp'
+        ? session.hasAcceptedMcpServer?.('cindy_helper') === true
+        : undefined,
+    });
+    session.sessionReadHint = hint && {
+      ...hint,
+      get selfDeviceId() { return deps.getLocalDeviceId?.() ?? undefined; },
+    };
+  };
   const assertHostTaskExecutionSupported = (facts, stored = facts) => {
     const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
     if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
@@ -823,6 +844,27 @@ export function createTurnExecutor(deps) {
         (event.source !== 'codex' || history.isSuccessfulCodexDoneEventData(event.data));
       if (isSuccessfulForegroundDoneForSilence) {
         event = stampTurnCompletionPolicy(deps.turnNotificationRegistry, sessionId, event);
+        if (!session.remoteHostId && !event.runtimeRecovery) {
+          const providerId = getSessionProvider(sessionId);
+          if (providerId && session.model) {
+            const binding = session.agentDeviceId ? null : peekModelGroupSessionBinding(sessionId);
+            const bindingAccountId = binding && binding.pickedKey.split('\u0000')[1] === providerId
+              ? modelGroupCandidateAccountId(binding.pickedKey)
+              : undefined;
+            const accountId = session.agentDeviceId
+              ? undefined
+              : peekSessionSubscriptionPoolAccountId(sessionId)
+                ?? readSessionBoundSubscriptionAccount(sessionId, providerId)
+                ?? bindingAccountId;
+            clearRouteSourceFailure(activeOwnerScopeKey(), {
+              agentKind: dbKind(session.agentKind),
+              providerId,
+              model: session.model,
+              ...(session.agentDeviceId ? { agentDeviceId: session.agentDeviceId } : {}),
+              ...(accountId ? { accountId } : {}),
+            });
+          }
+        }
       }
       const claim = recoveryTerminal ? recovery.claim(recoveryTerminal) : 'idle';
       if (claim === 'idle') publishAgentEvent(deps.hub, sessionId, event, fields);
@@ -1007,6 +1049,7 @@ export function createTurnExecutor(deps) {
     if (archiveClose) await archiveClose;
     else if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
     else await maker.closeSession(id);
+    await histories.get(id)?.drain();
     if (session) confirmLearnDrain(turn, session, histories.get(id), 'closed');
   }
 
@@ -1023,6 +1066,7 @@ export function createTurnExecutor(deps) {
     }
     releaseRuntimeBinding(id);
     await closing;
+    await histories.get(id)?.drain();
     confirmLearnDrain(turn, session, histories.get(id), 'closed');
     return true;
   }
@@ -1163,17 +1207,7 @@ export function createTurnExecutor(deps) {
         }
         turn?.check();
         rememberLiveSessionSettings(session, opts);
-        Object.assign(session, {
-          sessionReadHint: resolveAgentSessionReadHint({
-            agentKind: session.agentKind,
-            remoteHostId: session.remoteHostId,
-            supportsRemote: false,
-            supportsTaskDigest: false,
-            hasHelperMcp: session.agentKind === 'acp'
-              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
-              : undefined,
-          }),
-        });
+        installSessionReadHint(session);
         setSessionProvider(opts.id, opts.providerId ?? null);
         wireNotes.reset(opts.id);
         if (turn) bindTurnSession(opts.id, session);
@@ -1699,20 +1733,11 @@ export function createTurnExecutor(deps) {
         const settling = assertCurrent();
         await settling;
         session = await maker.createSession({ ...start }, undefined, observer);
+        recordRestoredSession(session);
         await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
           settling ? assertCurrent : undefined);
         rememberLiveSessionSettings(session, start);
-        Object.assign(session, {
-          sessionReadHint: resolveAgentSessionReadHint({
-            agentKind: session.agentKind,
-            remoteHostId: session.remoteHostId,
-            supportsRemote: false,
-            supportsTaskDigest: false,
-            hasHelperMcp: session.agentKind === 'acp'
-              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
-              : undefined,
-          }),
-        });
+        installSessionReadHint(session);
       }
       deps.assertCurrent(); await assertCurrent();
       observer?.beforeListen(session);

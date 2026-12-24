@@ -60,6 +60,7 @@ interface QueuedRpc {
   background: boolean;
 }
 
+const DB_WORKER_NAME = 'cindy-db';
 const SLEEP_DETECTION_SLACK_MS = 5_000;
 const RPC_SLOW_DEBUG_MS = 250;
 const RPC_SLOW_WARN_MS = 1_000;
@@ -542,7 +543,9 @@ export class WorkerThreadTransport implements DbTransport {
     const transaction = tx?.name;
     const guarded = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
       transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole' ||
+      transaction === 'bots.deleteProfile' ||
       transaction === 'orca.promoteSideChatLead' || transaction === 'fork.session' || transaction === 'session.treeRehydrate' ||
+      transaction === 'session.agentSwitchWithBoundary' ||
       (transaction === 'bots.createThreadLane' && tx?.args?.caller !== undefined) ||
       (transaction === 'rewind.commit' && tx?.args?.requireHistoryWriter === true) ||
       (transaction === 'context.rebuild' && tx?.args?.manualAcp !== undefined));
@@ -651,12 +654,12 @@ export class WorkerThreadTransport implements DbTransport {
     const { onCorruption: _onCorruption, ...options } = this.opts;
     const workerData = { ...options, corruptionFlag: this.corruptionFlag };
     if (this.opts.workerScriptPath) {
-      return new Worker(this.resolveWorkerScriptPath(), { workerData });
+      return new Worker(this.resolveWorkerScriptPath(), { name: DB_WORKER_NAME, workerData });
     }
     if (this.shouldUseInlineWorker()) {
-      return new Worker(getInlineDbWorkerCode(), { eval: true, workerData });
+      return new Worker(getInlineDbWorkerCode(), { name: DB_WORKER_NAME, eval: true, workerData });
     }
-    return new Worker(this.resolveWorkerScriptPath(), { workerData });
+    return new Worker(this.resolveWorkerScriptPath(), { name: DB_WORKER_NAME, workerData });
   }
 
   private shouldUseInlineWorker(): boolean {

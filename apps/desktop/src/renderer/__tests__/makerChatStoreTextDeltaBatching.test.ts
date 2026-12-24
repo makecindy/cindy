@@ -7,13 +7,15 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { extractIpcError } from '../../shared/ipcError';
 import { GHOST_SETUP_MAX_INTERACTION_STEPS, GHOST_SETUP_MAX_STEPS } from '../../shared/ghost';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
+import { isPlanTurnWorking } from '@/features/cc-agent/lib/planTurnActivity';
 import type { Message, Session } from '@/lib/ccAgent.types';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
-import { findErrorTailMessage } from '@/lib/errorTailMessage';
+import { findErrorTailMessage, hasSavedPiInterruptedReply } from '@/lib/errorTailMessage';
 import { clearSessionStarting, hasStartingTerminal } from '@/lib/sessionStartingStore';
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
+  aroundClientId: vi.fn(async () => []),
   create: vi.fn(async () => ({}) as unknown),
   updateContent: vi.fn(async () => ({}) as unknown),
   dismissError: vi.fn(async () => ({}) as unknown),
@@ -124,6 +126,7 @@ import {
 } from '@/features/device-link/stickySessionOrigin';
 import {
   __testing as dataOwnerGenerationTesting,
+  getDataOwnerGeneration,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../shared/interruptedTurn';
@@ -1808,6 +1811,48 @@ describe('makerChatStore text delta batching', () => {
     ).toBe(false);
   });
 
+  it('resumes todo motion during plugin setup feedback, but not while another setup still needs input', () => {
+    makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+      sessionId: SESSION_ID, status: 'Working', isRunning: true,
+      tokenUsage: 0, costUsd: 0, contextTokens: 0, contextWindow: 0,
+    });
+    const snapshot = () => makerChatStore.getLightSnapshot(SESSION_ID);
+    emitInteractionRequest(pluginSetupRequest(1));
+    expect(isPlanTurnWorking(snapshot())).toBe(false);
+
+    const terminalSetup = {
+      ...pluginSetupRequest(2),
+      terminal: true,
+      steps: pluginSetupRequest(1).steps.map((step) => ({ ...step, phase: 'satisfied' })),
+    };
+    emitInteractionRequest(terminalSetup);
+    expect(snapshot().pendingPluginSetup?.terminal).toBe(true);
+    expect(isPlanTurnWorking(snapshot())).toBe(true);
+
+    emitInteractionRequest({ ...pluginSetupRequest(1), requestId: 'next-setup' });
+    expect(isPlanTurnWorking(snapshot())).toBe(false);
+    emitInteractionRequest({ ...terminalSetup, requestId: 'next-setup' });
+    expect(isPlanTurnWorking(snapshot())).toBe(true);
+  });
+
+  it('resumes todo motion while input handoff still shows terminal feedback', () => {
+    makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+      sessionId: SESSION_ID, status: 'Working', isRunning: true,
+      tokenUsage: 0, costUsd: 0, contextTokens: 0, contextWindow: 0,
+    });
+    const snapshot = () => makerChatStore.getLightSnapshot(SESSION_ID);
+    const handoff = {
+      kind: 'input_handoff', requestId: 'handoff', revision: 1, stepNumber: 1,
+      phase: 'ready', purpose: 'Enter the report reference', source: { app: 'Browser' }, controls: [],
+    };
+    emitInteractionRequest(handoff);
+    expect(isPlanTurnWorking(snapshot())).toBe(false);
+
+    emitInteractionRequest({ ...handoff, revision: 2, phase: 'succeeded', terminal: true });
+    expect(snapshot().pendingInputHandoff?.terminal).toBe(true);
+    expect(isPlanTurnWorking(snapshot())).toBe(true);
+  });
+
   it('keeps plugin_setup mounted across done and clears only on matching dismissal', () => {
     emitInteractionRequest(pluginSetupRequest(1));
 
@@ -2136,6 +2181,19 @@ describe('makerChatStore text delta batching', () => {
     emitInteractionRequest(pluginSetupRequest(2));
     expect(makerChatStore.getSnapshot(SESSION_ID).pluginSetupCommandInFlight).toBeNull();
     await flushPromises();
+  });
+
+  it('tells the user when a local card click fails and lets them click again', async () => {
+    emitInteractionRequest(pluginSetupRequest(1));
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockRejectedValueOnce(new Error('AUTH_CHANGED'));
+    makerChatStore.respondToPluginSetup(SESSION_ID, 'plugin-setup-1', 'run_action', 'oauth:google-account');
+    await flushPromises();
+    expect(getToastSnapshot()).toContainEqual(expect.objectContaining({
+      variant: 'warning',
+      message: i18n.t('newChat.pluginSetup.error.ACTION_FAILED'),
+    }));
+    expect(makerChatStore.getSnapshot(SESSION_ID).pluginSetupCommandInFlight).toBeNull();
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingPluginSetup).not.toBeNull();
   });
 
   it.each([
@@ -3379,6 +3437,67 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({ contextTokens: 123, contextWindow: 800 });
   });
 
+  it('refreshes idle context once after automatic compaction, even if older history arrives late', async () => {
+    const previous = { contextTokens: 486_723, contextWindow: 1_048_576 };
+    emitStatus({ status: 'Done', isRunning: false, tokenUsage: 250, ...previous });
+    const stale = Promise.withResolvers<Session>();
+    vi.mocked(sessionService.get).mockReturnValueOnce(stale.promise);
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    const boundary = {
+      sessionId: SESSION_ID,
+      event: {
+        type: 'compact_boundary', turnScope: 'background',
+        data: {
+          trigger: 'auto', boundaryId: 'between-turns', preTokens: previous.contextTokens,
+          postTokens: 45_177, contextWindow: 524_288,
+        },
+      },
+    };
+    onEvent?.(boundary);
+    onEvent?.(boundary);
+    const idle = makerChatStore.getSnapshot(SESSION_ID);
+    expect(idle.messages.filter(message => message.systemCardType === 'compact')).toHaveLength(1);
+    expect(idle.isStreaming).toBe(false);
+    expect(idle.agentStatus).toMatchObject({
+      status: 'Done', isRunning: false, tokenUsage: 250,
+      contextTokens: 45_177, contextWindow: 524_288, contextWindowFromRuntime: true,
+    });
+    stale.resolve({ agentKind: 'acp', ...previous } as unknown as Session);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.contextTokens).toBe(45_177);
+    emitStatus({ status: 'running', isRunning: true, contextTokens: 47_902, contextWindow: 524_288 });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({ isRunning: true, contextTokens: 47_902 });
+  });
+
+  it.each([
+    { name: 'no post reading', data: { postTokens: undefined } },
+    { name: 'unknown window', data: { contextWindow: undefined } },
+    { name: 'invalid window', data: { contextWindow: Infinity } },
+    { name: 'non-integral reading', data: { postTokens: 42.5 } },
+    { name: 'no decrease', data: { postTokens: 486_723 } },
+    { name: 'zero placeholder', data: { postTokens: 0 } },
+    { name: 'newer idle reading', data: { preTokens: 480_000 } },
+    { name: 'manual compaction', data: { trigger: 'manual' } },
+    { name: 'foreground divider', data: {}, foreground: true },
+    { name: 'new turn', data: {}, running: true },
+  ])('preserves the existing context for $name', ({ data, foreground, running }) => {
+    emitStatus({
+      status: running ? 'running' : 'Done', isRunning: !!running, contextTokens: 486_723, contextWindow: 1_048_576,
+    });
+    const before = makerChatStore.getSnapshot(SESSION_ID);
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'compact_boundary', turnScope: foreground ? 'turn' : 'background',
+        data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177, contextWindow: 524_288, ...data },
+      },
+    });
+    const after = makerChatStore.getSnapshot(SESSION_ID);
+    expect(after.messages.at(-1)?.systemCardType).toBe('compact');
+    expect(after.agentStatus).toEqual(before.agentStatus);
+    expect(after.contextReadingRevision).toBe(before.contextReadingRevision);
+  });
+
   it('accepts valid lower context snapshots on Done status', () => {
     emitStatus({
       status: 'Done',
@@ -4010,6 +4129,73 @@ describe('makerChatStore text delta batching', () => {
     await flushPromises();
     expect(makerChatStore.getSnapshot(SESSION_ID).historyLoaded).toBe(true);
   }
+
+  it.each([false, true])('identifies a saved Pi reply after persistence (host %s)', async hostClientMode => {
+    Object.assign(window.electronAPI, { hostClientMode });
+    vi.mocked(sessionService.get).mockResolvedValueOnce({
+      agentKind: 'pi', remoteHostId: null, sdkSessionId: null,
+      fastMode: false, contextTokens: 0, contextWindow: 0, totalCostUsd: 0,
+    } as Session);
+    await reloadHistory([errorTailUserRow]);
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentKind).toBe('pi');
+    makerChatStore.enterView(SESSION_ID);
+    onDbMessageCreated?.({ sessionId: SESSION_ID, message: serverMessage({
+      id: 'partial-row', clientId: 'partial', sessionId: SESSION_ID, role: 'assistant', agentKind: 'pi',
+      content: 'The saved part', createdAt: '2026-10-16T00:00:02.000Z',
+      agentMeta: { replyToClientId: 'tail-user', turnCompleted: false },
+    }) });
+    const error = { ...persistedErrorRow('pi-error', 'Stream ended without finish_reason',
+      { reason: 'upstream-stream-interrupted' }, '2026-10-16T00:00:03.000Z'),
+      agentKind: 'pi' as const, agentMeta: { replyToClientId: 'tail-user' } };
+    vi.mocked(messageService.aroundClientId).mockResolvedValueOnce([error]);
+    const errorInstanceId = hostClientMode ? 'current' : undefined;
+    onEvent?.({ sessionId: SESSION_ID, persistId: hostClientMode ? undefined : 'pi-error', event: {
+      type: 'error', source: 'pi', data: { isTerminal: true, errorInstanceId,
+        message: 'Stream ended without finish_reason', reason: 'upstream-stream-interrupted' },
+    } });
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.some(row => row.clientId === 'pi-error')).toBe(false);
+    if (hostClientMode) {
+      onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'pi-error', errorInstanceId: 'stale' });
+      expect(messageService.aroundClientId).not.toHaveBeenCalled();
+    }
+    expect(makerChatStore.getShellLightSnapshot(SESSION_ID).liveErrorPersistedRow).toBeNull();
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'pi-error', errorInstanceId });
+    await flushPromises();
+    const state = makerChatStore.getSnapshot(SESSION_ID);
+    expect(messageService.aroundClientId).toHaveBeenCalledWith(SESSION_ID, 'pi-error', { radius: 0 });
+    expect(state.liveErrorPersistedRow?.clientId).toBe('pi-error');
+    expect(hasSavedPiInterruptedReply(state.messages, state.liveErrorPersistedRow ?? undefined)).toBe(true);
+    expect(makerChatStore.getShellLightSnapshot(SESSION_ID).liveErrorPersistedRow?.clientId).toBe('pi-error');
+    makerChatStore.leaveView(SESSION_ID);
+  });
+
+  it.each(['replacement', 'leave', 'owner'] as const)(
+    'ignores a persisted Pi error read after %s', async boundary => {
+      vi.mocked(sessionService.get).mockResolvedValueOnce({
+        agentKind: 'pi', remoteHostId: null, sdkSessionId: null,
+        fastMode: false, contextTokens: 0, contextWindow: 0, totalCostUsd: 0,
+      } as Session);
+      await reloadHistory([errorTailUserRow]);
+      makerChatStore.enterView(SESSION_ID);
+      let resolveRead!: (rows: Message[]) => void;
+      vi.mocked(messageService.aroundClientId).mockReturnValueOnce(new Promise(resolve => { resolveRead = resolve; }));
+      onEvent?.({ sessionId: SESSION_ID, persistId: 'old-error', event: {
+        type: 'error', source: 'pi', data: { isTerminal: true, message: 'old failure' },
+      } });
+      onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'old-error' });
+      expect(messageService.aroundClientId).toHaveBeenCalledOnce();
+      if (boundary === 'replacement') {
+        onEvent?.({ sessionId: SESSION_ID, persistId: 'new-error', event: {
+          type: 'error', source: 'pi', data: { isTerminal: true, message: 'new failure' },
+        } });
+      } else if (boundary === 'leave') makerChatStore.leaveView(SESSION_ID);
+      else setDataOwnerGeneration('owner-b');
+      resolveRead([persistedErrorRow('old-error', 'old failure')]);
+      await flushPromises();
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).liveErrorPersistedRow).toBeNull();
+      if (boundary !== 'leave') makerChatStore.leaveView(SESSION_ID);
+    },
+  );
 
   it('durably dismisses a restored legacy live error before a location record', async () => {
     const error = persistedErrorRow('legacy-timeout', 'upstream timed out');
@@ -5969,9 +6155,7 @@ describe('makerChatStore text delta batching', () => {
         expect(legacyRead).toHaveBeenCalledTimes(legacyReadsBeforeRecheck);
         return;
       }
-      expect(draft()[0]?.remoteDelivery?.state).toBe('failed');
-      expect(enqueued.map(item => item.text)).toEqual(['first']);
-      await makerChatStore.retryRemotePendingMessage(SESSION_ID, id);
+      expect(draft().some(row => row.remoteDelivery?.state === 'failed')).toBe(false);
       await flushPromises();
       expect(enqueued.map(item => item.text)).toEqual(['first', 'first', 'second']);
       expect(enqueued[1]?.clientId).toBe(id);
@@ -7144,10 +7328,120 @@ describe('makerChatStore text delta batching', () => {
     }
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.remoteDelivery?.state).toBe('unconfirmed');
     await makerChatStore.retryRemotePendingMessage(SESSION_ID, saved!.clientId);
-    expect(sent).toEqual([saved!.clientId]);
-    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.remoteDelivery?.state).toBe('failed');
-    await makerChatStore.retryRemotePendingMessage(SESSION_ID, saved!.clientId);
     expect(sent).toEqual([saved!.clientId, saved!.clientId]);
+  });
+
+  describe('returning a companion home with an unconfirmed outbox message', () => {
+    beforeEach(() => resetDesktopRemoteOutboxForTest());
+    afterEach(() => resetDesktopRemoteOutboxForTest());
+
+    const restore = async (companionId?: string) => {
+      const saved: DesktopRemoteOutboxMessageRecord = {
+        kind: 'message', id: 'saved', sessionId: SESSION_ID, deviceId: 'device-1', clientId: 'receipt',
+        localSeq: 1, createdAt: 1, updatedAt: 1, deliveryMode: 'queue', state: 'confirming',
+        needsDeliveryProof: true, companionId,
+        queued: { clientId: 'receipt', content: 'check receipt', createdAt: new Date(1).toISOString() },
+      };
+      vi.mocked(window.electronAPI!.remoteOutbox!.list).mockResolvedValueOnce([saved]);
+      registerDesktopRemoteOutboxHandlers({ onRehydrateMessage: makerChatStore.rehydratePersistedRemoteOptimisticSend });
+      await hydrateDesktopRemoteOutbox('owner-a');
+    };
+    const claim = (owner = getDataOwnerGeneration()) =>
+      remoteProjectsStore.claimLocalCompanionSessionOrigin(SESSION_ID, { companionId: 'writer', owner });
+    const pending = () => makerChatStore.getSnapshot(SESSION_ID).pendingQueue;
+
+    it('carries the verified remote companion through the queued and confirming writes', async () => {
+      remoteProjectsStore.markCompanionSessionOrigin('device-1', SESSION_ID, 'writer');
+      deviceLinkInvoke.mockImplementation(async (_device, channel) => {
+        if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+        throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost');
+      });
+      await makerChatStore.sendMessage(SESSION_ID, 'check receipt', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+      await flushPromises();
+      const records = vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mock.calls.map(([record]) => record);
+      expect(records).toMatchObject([
+        { companionId: 'writer', deviceId: 'device-1', state: 'queued' },
+        { companionId: 'writer', deviceId: 'device-1', state: 'confirming', needsDeliveryProof: true },
+      ]);
+    });
+
+    it.each(['outbox', 'home'])('keeps the original receipt without resending when %s loads first', async first => {
+      if (first === 'home') claim();
+      await restore('writer');
+      if (first === 'outbox') expect(getStickySessionDeviceId(SESSION_ID)).toBe('device-1');
+      claim();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBeUndefined();
+      expect(remoteProjectsStore.hasLocalCompanionSessionOrigin(SESSION_ID)).toBe(true);
+      onDbMessageCreated?.({ sessionId: SESSION_ID, message: serverMessage({
+        id: 'history', clientId: 'history', sessionId: SESSION_ID, role: 'user', content: 'earlier message',
+        createdAt: '2026-10-01T00:00:01Z',
+      }) });
+      onDeviceLinkStatusChanged?.({ status: 'online' });
+      remoteProjectsStore.setDeviceSessions('device-1', 'Old', [
+        { id: SESSION_ID, source: 'bot', status: 'active', title: 'Writer' } as Session,
+      ]);
+      makerChatStore.resumeRemoteOptimisticSends(SESSION_ID);
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, 'receipt');
+      await flushPromises();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBeUndefined();
+      expect(makerChatStore.getSnapshot(SESSION_ID).messages).toContainEqual(expect.objectContaining({ clientId: 'history' }));
+      expect(pending()).toMatchObject([{ clientId: 'receipt', remoteDelivery: { state: 'unconfirmed' } }]);
+      expect(deviceLinkInvoke).not.toHaveBeenCalled();
+      expect(window.electronAPI!.remoteOutbox!.remove).not.toHaveBeenCalled();
+    });
+
+    it('unblocks the verified home when the former computer confirms a legacy message without a cached session', async () => {
+      await restore();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBe('device-1');
+      expect(remoteProjectsStore.getCompanionOutboxConflict(SESSION_ID, 'writer')).toBe('device-1');
+      onRemotePush?.({
+        deviceId: 'device-1', channel: 'local-db:messages:created',
+        payload: { sessionId: SESSION_ID, message: serverMessage({
+          id: 'stored', clientId: 'receipt', sessionId: SESSION_ID, role: 'user', content: 'check receipt',
+          createdAt: '2026-10-01T00:00:01Z',
+        }) },
+      });
+      await flushPromises();
+      expect(pending()).toHaveLength(0);
+      expect(remoteProjectsStore.getCompanionOutboxConflict(SESSION_ID, 'writer')).toBeUndefined();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBeUndefined();
+      expect(deviceLinkInvoke).not.toHaveBeenCalled();
+    });
+
+    it.each(['archived', 'deleted'])('releases the legacy conflict when the former computer reports the session as %s', async status => {
+      await restore();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBe('device-1');
+      onRemotePush?.({
+        deviceId: 'device-1', channel: 'local-db:sessions:patched',
+        payload: { sessionId: SESSION_ID, patch: { status } },
+      });
+      await flushPromises();
+      expect(window.electronAPI!.remoteOutbox!.removeSession).toHaveBeenCalledWith(SESSION_ID);
+      expect(pending()).toHaveLength(0);
+      expect(remoteProjectsStore.getCompanionOutboxConflict(SESSION_ID, 'writer')).toBeUndefined();
+      claim();
+      expect(getStickySessionDeviceId(SESSION_ID)).toBeUndefined();
+      expect(deviceLinkInvoke).not.toHaveBeenCalled();
+    });
+
+    it.each(['wrong companion', 'ordinary pin', 'later pin', 'ordinary row', 'changed owner', 'legacy'])('protects an unverified origin with %s', async conflict => {
+      if (conflict === 'ordinary pin') remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+      if (conflict === 'ordinary row') remoteProjectsStore.setDeviceSessions('device-1', 'Old', [
+        { id: SESSION_ID, status: 'active', title: 'Ordinary' } as Session,
+      ]);
+      await restore(conflict === 'wrong companion' ? 'other' : conflict === 'legacy' ? undefined : 'writer');
+      const owner = getDataOwnerGeneration();
+      if (conflict === 'later pin') remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+      if (conflict === 'changed owner') setDataOwnerGeneration('owner-b');
+      claim(owner);
+      expect(remoteProjectsStore.hasLocalCompanionSessionOrigin(SESSION_ID)).toBe(false);
+      expect(window.electronAPI!.remoteOutbox!.remove).not.toHaveBeenCalled();
+      expect(deviceLinkInvoke).not.toHaveBeenCalled();
+    });
   });
 
   describe('cold start after a remote clear', () => {
@@ -7227,14 +7521,12 @@ describe('makerChatStore text delta batching', () => {
       expect(pending()).toMatchObject([unconfirmed]);
       proof = source === 'projection' ? 'missing' : 'stored';
       await makerChatStore.retryRemotePendingMessage(SESSION_ID, clientId);
-      expect(sent).toEqual([]);
       if (proof === 'stored') {
+        expect(sent).toEqual([]);
         expect(pending()).toHaveLength(0);
         expect(makerChatStore.getSnapshot(SESSION_ID).messages).toMatchObject([{ clientId, id: 'stored' }]);
         expect(window.electronAPI!.remoteOutbox!.remove).toHaveBeenCalledOnce();
       } else {
-        expect(pending()).toMatchObject([{ clientId, remoteDelivery: { state: 'failed' } }]);
-        await makerChatStore.retryRemotePendingMessage(SESSION_ID, clientId);
         expect(sent).toEqual([clientId]);
         expect(deviceLinkInvoke).toHaveBeenCalledWith('device-1', 'maker:input:enqueue', [
           SESSION_ID, expect.objectContaining({ clientId }), expect.objectContaining({ expectedClearBoundaryMs: clearBoundaryMs }),
@@ -7307,14 +7599,85 @@ describe('makerChatStore text delta batching', () => {
     stale.resolve([serverMessage({ id: 'old', sessionId: SESSION_ID, clientId, role: 'user', content: 'draft', createdAt: '2026-10-01T00:00:01Z' })]);
     await first;
     expect(pending()?.remoteDelivery).toEqual({ state: 'unconfirmed', checking: true });
-    fresh.reject(new Error('[NOT_FOUND] missing'));
-    await second;
-    expect(pending()).toMatchObject({ clientId, text: 'draft', remoteDelivery: { state: 'failed' } });
     expect(attempts).toHaveLength(1);
-    await Promise.all([check(), check()]);
+    const repeated = check();
+    fresh.reject(new Error('[NOT_FOUND] missing'));
+    await Promise.all([second, repeated]);
+    expect(reads).toBe(3);
     expect(attempts).toHaveLength(2);
     expect(attempts[1]).toMatchObject({ clientId, text: 'draft', files: [{ id: attachment.id, url: attachment.url }] });
   });
+
+  it.each(['timer', 'reconnect', 'relay', 'legacy', 'removed', 'queued', 'accepted', 'expired', 'lost again'] as const)(
+    'recovers a lost receipt without a second action or duplicate delivery (%s)', async scenario => {
+      remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+      const sent: AgentInputQueuedMessage[] = [];
+      let available = false;
+      let checks = 0;
+      deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
+        if (channel === 'maker:input:get-projection') {
+          if (!sent.length || scenario === 'legacy') return projection(SESSION_ID);
+          return projection(SESSION_ID, {
+            inputDeliveryVersion: 1,
+            ...(scenario === 'accepted' ? { queueSnapshot: { host: 'host', sequence: 1 } } : {}),
+            deliveryReceipts: [{ clientId: sent[0]!.clientId, state: scenario === 'removed' ? 'removed'
+              : scenario === 'queued' ? 'pending' : scenario === 'accepted' ? 'accepted' : 'unknown' }],
+            pendingQueue: scenario === 'queued' ? [sent[0]!] : [],
+          });
+        }
+        if (channel === 'local-db:messages:around-client-id') {
+          checks++;
+          if (!available || scenario === 'accepted') throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] lookup unavailable');
+          throw new Error('[NOT_FOUND] missing');
+        }
+        if (channel !== 'maker:input:enqueue') throw new Error(channel);
+        const item = args[1] as AgentInputQueuedMessage;
+        sent.push(item);
+        if (sent.length === 1 || scenario === 'lost again') throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost');
+        return projection(SESSION_ID, { pendingQueue: [item] });
+      });
+      await makerChatStore.sendMessage(SESSION_ID, 'first', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(1);
+      const clientId = sent[0]!.clientId;
+      if (scenario === 'accepted') onInputProjection?.(projection(SESSION_ID, { queueSnapshot: { host: 'host', sequence: 1 } }));
+      if (scenario === 'reconnect' || scenario === 'expired' || scenario === 'relay') {
+        if (scenario === 'relay') onDeviceLinkStatusChanged?.({ status: 'connecting' });
+        else onPresenceChanged?.({ deviceId: 'device-1', online: false });
+        await vi.advanceTimersByTimeAsync(scenario === 'expired' ? 360_000 : 2_000);
+        expect(checks).toBe(1);
+      }
+      available = true;
+      if (scenario === 'relay') onDeviceLinkStatusChanged?.({ status: 'online' });
+      if (scenario === 'reconnect' || scenario === 'expired') onPresenceChanged?.({ deviceId: 'device-1', online: true });
+      await vi.advanceTimersByTimeAsync(2_000);
+      const pending = () => makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0];
+      if (scenario === 'legacy' || scenario === 'removed' || scenario === 'expired') {
+        expect(sent).toHaveLength(1);
+        expect(pending()?.remoteDelivery).toBeDefined();
+        return;
+      }
+      if (scenario === 'accepted') {
+        expect(sent).toHaveLength(1);
+        expect(pending()).toBeUndefined();
+        expect(makerChatStore.getSnapshot(SESSION_ID).messages).toMatchObject([{ clientId, content: 'first' }]);
+        return;
+      }
+      if (scenario === 'queued') {
+        expect(sent).toHaveLength(1);
+        expect(pending()?.clientId).toBe(clientId);
+        expect(pending()?.remoteDelivery).toBeUndefined();
+        return;
+      }
+      onDeviceLinkStatusChanged?.({ status: 'online' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sent.map(item => item.clientId)).toEqual([clientId, clientId]);
+      expect(sent[1]?.durableDelivery).toBe(true);
+      expect(checks).toBe(scenario === 'lost again' ? 3 : 2);
+      if (scenario === 'lost again') expect(pending()?.remoteDelivery).toBeDefined();
+      else expect(pending()?.remoteDelivery).toBeUndefined();
+    },
+  );
 
   it('keeps an ambiguous input without repeating the write after reconnect', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
@@ -7401,6 +7764,42 @@ describe('makerChatStore text delta batching', () => {
     await send('next');
     await vi.advanceTimersByTimeAsync(0);
     expect(delivered).toEqual(['first', 'next']);
+  });
+
+  it('backs off offline enqueue retries, then immediately delivers the same message on presence recovery', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    const attempts: string[] = [];
+    let online = false;
+    deviceLinkInvoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel === 'maker:input:enqueue') {
+        const queued = args[1] as AgentInputQueuedMessage;
+        attempts.push(queued.clientId);
+        if (!online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] target offline');
+        return projection(SESSION_ID, { pendingQueue: [queued] });
+      }
+      throw new Error(`unexpected remote channel: ${channel}`);
+    });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'retry offline', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toHaveLength(1);
+    remoteProjectsStore.setDeviceSessions('device-2', 'Unrelated Mac', []);
+    for (const delay of [1500, 3000, 6000, 12000, 24000, 30000, 30000]) {
+      const before = attempts.length;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(attempts).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toHaveLength(before + 1);
+    }
+
+    online = true;
+    onPresenceChanged?.({ deviceId: 'device-1', online: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toHaveLength(9);
+    expect(new Set(attempts).size).toBe(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(attempts).toHaveLength(9);
   });
 
   it('keeps a remote message locally when known offline and pumps it after relay recovery', async () => {

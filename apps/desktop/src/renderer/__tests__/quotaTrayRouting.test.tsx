@@ -132,6 +132,8 @@ function makeView(overrides: Partial<MenubarView> = {}): MenubarView {
     locale: 'zh-CN',
     moneySymbol: '$',
     strings: {
+      pinPanel: '固定卡片',
+      unpinPanel: '取消固定',
       tabUnread: '未读',
       tabOngoing: '进行中',
       tabUsage: '今日用量',
@@ -261,7 +263,7 @@ describe('quota-tray routing helpers', () => {
 });
 
 describe('QuotaTray routing UI parity with macOS', () => {
-  let publishView: ((view: MenubarView | null) => void) | null = null;
+  let publishView: ((view: MenubarView | null, pinned?: boolean) => void) | null = null;
   let notifyHidden: ((hidden: boolean) => void) | null = null;
   let updateSettings: ReturnType<typeof vi.fn>;
 
@@ -292,6 +294,7 @@ describe('QuotaTray routing UI parity with macOS', () => {
     }
     window.quotaTray = {
       ready: vi.fn(),
+      setPinned: vi.fn(),
       painted: vi.fn(),
       refresh: vi.fn(),
       openApp: vi.fn(),
@@ -316,6 +319,18 @@ describe('QuotaTray routing UI parity with macOS', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('offers pin controls only when supported and follows the window state', () => {
+    render(<QuotaTray/>);
+    act(() => publishView?.(makeView()));
+    expect(screen.queryByRole('button', { name: '固定卡片' })).toBeNull();
+    act(() => publishView?.(makeView(), false));
+    fireEvent.click(screen.getByRole('button', { name: '固定卡片' }));
+    expect(window.quotaTray.setPinned).toHaveBeenCalledWith(true);
+    act(() => publishView?.(makeView(), true));
+    fireEvent.click(screen.getByRole('button', { name: '取消固定' }));
+    expect(window.quotaTray.setPinned).toHaveBeenLastCalledWith(false);
   });
 
   it('renders aggregated provider tubes with glass stack echoes, ×N counts, drill-down breadcrumbs, and Detail group preselection', () => {

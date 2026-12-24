@@ -3,11 +3,16 @@ import type { AsrEvent, AsrProvider, AudioTrace } from './types';
 
 export type HybridAsrTranscriptSource = 'local' | 'cloud';
 
+type TranscriptEvent = Extract<AsrEvent, { type: 'partial' | 'stable' }>;
+type FlushResult = 'ok' | 'timeout' | 'error';
+
 export type HybridAsrFallbackReason =
   | 'cloud_start_failed'
   | 'cloud_error'
   | 'cloud_disconnected'
   | 'cloud_flush_timeout'
+  | 'cloud_still_connecting'
+  | 'cloud_incomplete_after_flush'
   | 'cloud_empty_after_flush';
 
 export type HybridAsrStatus = {
@@ -16,6 +21,7 @@ export type HybridAsrStatus = {
   cloudFailed: boolean;
   localReady: boolean;
   localFailed: boolean;
+  deferredPreviewCount: number;
   fallbackReason?: HybridAsrFallbackReason;
 };
 
@@ -24,6 +30,7 @@ export type HybridAsrProviderOptions = {
   local: AsrProvider;
   cloudFlushBudgetMs?: number;
   localFlushBudgetMs?: number;
+  preferLocalFinalOnSlowStart?: boolean;
   onStatusChanged?: (status: HybridAsrStatus) => void;
   onCloudTranscriptObserved?: (text: string) => void;
 };
@@ -31,6 +38,7 @@ export type HybridAsrProviderOptions = {
 const DEFAULT_CLOUD_FLUSH_BUDGET_MS = 4_000;
 const DEFAULT_LOCAL_FLUSH_BUDGET_MS = 1_200;
 const DEFAULT_CLOUD_RECOVER_TIMEOUT_MS = 3_000;
+const CLOUD_RECOVER_WINDOW_MS = 60_000;
 
 export class HybridAsrProvider implements AsrProvider {
   private readonly cloud: BufferedAsrProvider;
@@ -39,6 +47,7 @@ export class HybridAsrProvider implements AsrProvider {
   private readonly rawLocal: AsrProvider;
   private cloudFlushBudgetMs: number;
   private readonly localFlushBudgetMs: number;
+  private readonly preferLocalFinalOnSlowStart: boolean;
   private readonly onStatusChanged?: (status: HybridAsrStatus) => void;
   private readonly onCloudTranscriptObserved?: (text: string) => void;
   private readonly listeners: Array<(event: AsrEvent) => void> = [];
@@ -51,17 +60,16 @@ export class HybridAsrProvider implements AsrProvider {
   private localReady = false;
   private localFailed = false;
   private localError: Error | null = null;
-  private cloudOwned = false;
+  private previewSource: HybridAsrTranscriptSource | null = null;
+  private deferredPreviewCount = 0;
   private fallbackActivated = false;
   private fallbackReason: HybridAsrFallbackReason | undefined;
-  private cloudLatest = '';
-  private cloudStable = '';
-  private localLatest = '';
-  private localStable = '';
+  private cloudLatest: TranscriptEvent | null = null;
+  private localLatest: TranscriptEvent | null = null;
   private lastEmittedStable = '';
   private cloudStartPromise: Promise<void> | null = null;
   private localStartPromise: Promise<void> | null = null;
-  private cloudRecoverAttempted = false;
+  private lastCloudRecoverAt = Number.NEGATIVE_INFINITY;
   private cloudRecovering: Promise<boolean> | null = null;
   private cloudTranscriptObservedForRun = false;
 
@@ -76,6 +84,7 @@ export class HybridAsrProvider implements AsrProvider {
       : new BufferedAsrProvider(options.local);
     this.cloudFlushBudgetMs = options.cloudFlushBudgetMs ?? DEFAULT_CLOUD_FLUSH_BUDGET_MS;
     this.localFlushBudgetMs = options.localFlushBudgetMs ?? DEFAULT_LOCAL_FLUSH_BUDGET_MS;
+    this.preferLocalFinalOnSlowStart = options.preferLocalFinalOnSlowStart ?? false;
     this.onStatusChanged = options.onStatusChanged;
     this.onCloudTranscriptObserved = options.onCloudTranscriptObserved;
 
@@ -96,6 +105,7 @@ export class HybridAsrProvider implements AsrProvider {
       cloudFailed: this.cloudFailed,
       localReady: this.localReady,
       localFailed: this.localFailed,
+      deferredPreviewCount: this.deferredPreviewCount,
       ...(this.fallbackReason ? { fallbackReason: this.fallbackReason } : {}),
     };
   }
@@ -124,15 +134,14 @@ export class HybridAsrProvider implements AsrProvider {
     this.localReady = false;
     this.localFailed = false;
     this.localError = null;
-    this.cloudOwned = false;
+    this.previewSource = null;
+    this.deferredPreviewCount = 0;
     this.fallbackActivated = false;
     this.fallbackReason = undefined;
-    this.cloudLatest = '';
-    this.cloudStable = '';
-    this.localLatest = '';
-    this.localStable = '';
+    this.cloudLatest = null;
+    this.localLatest = null;
     this.lastEmittedStable = '';
-    this.cloudRecoverAttempted = false;
+    this.lastCloudRecoverAt = Number.NEGATIVE_INFINITY;
     this.cloudRecovering = null;
     this.cloudTranscriptObservedForRun = false;
 
@@ -211,85 +220,87 @@ export class HybridAsrProvider implements AsrProvider {
   async flushAudio(): Promise<void> {
     if (this.stopped) return;
     const token = this.runToken;
-
+    const priorCloud = this.cloudLatest;
+    const priorLocal = this.localLatest;
     const localFlush = !this.localFailed
       ? this.flushLaneBounded(this.localStartPromise, () => this.local.flushAudio(), this.localFlushBudgetMs)
-      : Promise.resolve<'ok' | 'timeout' | 'error'>('error');
-
-    let cloudOutcome: 'ok' | 'timeout' | 'error' = 'error';
-    if (!this.cloudFailed) {
-      let remainingCloudBudgetMs = this.cloudFlushBudgetMs;
-      let recoverFailed = false;
-      if (this.cloudRecovering) {
-        const startedAt = Date.now();
-        const recoverOutcome = await raceTimeout(
-          this.cloudRecovering.catch(() => false),
-          remainingCloudBudgetMs,
-        );
-        if (recoverOutcome === 'timed_out') {
-          cloudOutcome = 'timeout';
-          recoverFailed = true;
-        } else if (recoverOutcome === false) {
-          cloudOutcome = 'error';
-          recoverFailed = true;
-        } else {
-          remainingCloudBudgetMs = Math.max(0, remainingCloudBudgetMs - (Date.now() - startedAt));
-        }
-      }
-      if (!recoverFailed && !this.cloudFailed && token === this.runToken && !this.stopped) {
-        cloudOutcome = await this.flushLaneBounded(
-          this.cloudStartPromise,
-          () => this.cloud.flushAudio(),
-          remainingCloudBudgetMs,
-        );
-      }
-    }
-
+      : Promise.resolve<FlushResult>('error');
+    const cloudOutcome = await this.flushCloud(token, localFlush, priorLocal);
     if (token !== this.runToken || this.stopped) return;
 
-    const cloudText = (this.cloudLatest || this.cloudStable).trim();
-    if (!this.cloudFailed && cloudOutcome === 'ok' && cloudText) {
-      this.cloudOwned = true;
+    const cloudMayBeBehind = this.cloudLatest?.type === 'partial' || this.cloudLatest === priorCloud;
+    const localMayCatchUp = this.preferLocalFinalOnSlowStart && this.cloudLatest?.type === 'partial'
+      && (!this.localLatest || isTranscriptPrefix(this.localLatest, this.cloudLatest));
+    if (this.cloudFailed || cloudOutcome !== 'ok' || !this.cloudLatest || localMayCatchUp
+      || (cloudMayBeBehind && cloudBehindLocal(this.cloudLatest, this.localLatest))) {
+      await localFlush;
+      if (token !== this.runToken || this.stopped) return;
+    }
+    const localConfirmedAtStop = this.localLatest !== priorLocal && this.localLatest?.type === 'stable';
+
+    const cloudCandidate = submissionCandidate(this.cloudLatest);
+    const localCandidate = submissionCandidate(this.localLatest);
+    const cloudText = cloudCandidate?.text.trim();
+    const localText = !this.localFailed && localCandidate?.text.trim();
+    const incompleteCloud = localText && localCandidate?.type === 'stable'
+      && (cloudCandidate?.type === 'partial' || (this.cloudLatest === priorCloud && localConfirmedAtStop))
+      && cloudBehindLocal(cloudCandidate, localCandidate);
+    if (cloudText && (
+      (!this.cloudFailed && cloudOutcome === 'ok' && !incompleteCloud)
+      || !localText || (localCandidate?.type === 'partial' && cloudCandidate?.type === 'stable'
+        && isTranscriptPrefix(localCandidate, cloudCandidate))
+    )) {
+      this.previewSource = 'cloud';
       this.fallbackActivated = false;
       this.emitStatus();
       this.observeCloudTranscriptOnce(cloudText);
-      if (this.lastEmittedStable !== cloudText) {
-        this.lastEmittedStable = cloudText;
-        this.emit({ type: 'stable', text: cloudText, at: Date.now() });
-      }
+      this.emitFinal(cloudText);
       return;
     }
 
-    await localFlush;
-    if (token !== this.runToken || this.stopped) return;
-
-    const localText = (this.localLatest || this.localStable).trim();
-    if (!this.localFailed && localText) {
+    if (localText) {
       const reason: HybridAsrFallbackReason = this.cloudFailed
         ? (this.fallbackReason ?? 'cloud_error')
-        : cloudOutcome === 'timeout'
-          ? 'cloud_flush_timeout'
-          : 'cloud_empty_after_flush';
+        : cloudOutcome === 'pending' ? 'cloud_still_connecting'
+          : cloudOutcome === 'timeout' ? 'cloud_flush_timeout'
+            : incompleteCloud ? 'cloud_incomplete_after_flush' : 'cloud_empty_after_flush';
       this.activateLocalFallback(reason);
-      if (this.lastEmittedStable !== localText) {
-        this.lastEmittedStable = localText;
-        this.emit({ type: 'stable', text: localText, at: Date.now() });
-      }
+      this.emitFinal(localText);
       return;
     }
 
-    if (cloudText) {
-      this.observeCloudTranscriptOnce(cloudText);
-      if (this.lastEmittedStable !== cloudText) {
-        this.lastEmittedStable = cloudText;
-        this.emit({ type: 'stable', text: cloudText, at: Date.now() });
-      }
-      return;
-    }
+    if (this.cloudFailed && this.cloudError && this.localFailed) throw this.cloudError;
+  }
 
-    if (this.cloudFailed && this.cloudError && this.localFailed) {
-      throw this.cloudError;
+  private async flushCloud(
+    token: number,
+    localFlush: Promise<FlushResult>,
+    priorLocal: TranscriptEvent | null,
+  ): Promise<FlushResult | 'pending'> {
+    if (this.cloudFailed) return 'error';
+    const startedAt = Date.now();
+    const remaining = (): number => Math.max(0, this.cloudFlushBudgetMs - (Date.now() - startedAt));
+    if (this.preferLocalFinalOnSlowStart && this.localReady && !this.localFailed
+      && !this.cloudReady && !this.cloudLatest && !this.cloudRecovering && this.cloudStartPromise
+      && this.localFlushBudgetMs < this.cloudFlushBudgetMs) {
+      const start = await raceTimeout(this.cloudStartPromise, this.localFlushBudgetMs);
+      if (start === 'timed_out' && await localFlush === 'ok' && !this.cloudReady && !this.cloudFailed
+        && !this.cloudLatest && !this.localFailed && this.localLatest !== priorLocal
+        && this.localLatest?.type === 'stable') return 'pending';
     }
+    if (token !== this.runToken || this.stopped || this.cloudFailed) return 'error';
+    if (this.cloudRecovering) {
+      const recovered = await raceTimeout(this.cloudRecovering.catch(() => false), remaining());
+      if (recovered === 'timed_out') return 'timeout';
+      if (!recovered || token !== this.runToken || this.stopped || this.cloudFailed) return 'error';
+    }
+    return this.flushLaneBounded(this.cloudStartPromise, () => this.cloud.flushAudio(), remaining());
+  }
+
+  private emitFinal(text: string): void {
+    if (this.lastEmittedStable === text) return;
+    this.lastEmittedStable = text;
+    this.emit({ type: 'stable', text, at: Date.now() });
   }
 
   async stop(): Promise<void> {
@@ -311,9 +322,28 @@ export class HybridAsrProvider implements AsrProvider {
 
   private activeSource(): HybridAsrTranscriptSource {
     if (this.fallbackActivated) return 'local';
-    if (this.cloudOwned && !this.cloudFailed) return 'cloud';
+    if (this.previewSource === 'cloud') return 'cloud';
     if (this.localReady && !this.localFailed) return 'local';
     return 'cloud';
+  }
+
+  private emitPreview(
+    source: HybridAsrTranscriptSource,
+    event: TranscriptEvent,
+  ): void {
+    if (this.previewSource && this.previewSource !== source) {
+      const previous = this.previewSource === 'cloud' ? this.cloudLatest : this.localLatest;
+      if (previous && transcriptContent(event.text).length < transcriptContent(previous.text).length) {
+        this.deferredPreviewCount += 1;
+        return;
+      }
+    }
+    if (this.previewSource !== source) {
+      this.previewSource = source;
+      if (source === 'cloud') this.emitStatus();
+    }
+    this.lastEmittedStable = event.type === 'stable' ? event.text.trim() : '';
+    this.emit(event);
   }
 
   private handleLocalEvent(event: AsrEvent, token: number): void {
@@ -324,23 +354,13 @@ export class HybridAsrProvider implements AsrProvider {
         this.emitStatus();
         break;
       case 'partial':
-        if (event.text.trim()) {
-          this.localLatest = event.text;
-        }
-        if (!this.cloudOwned || this.fallbackActivated) {
-          this.emit({ type: 'partial', text: event.text, at: event.at });
-        }
-        break;
       case 'stable':
-        if (event.text.trim()) {
-          this.localStable = event.text;
-          this.localLatest = event.text;
-        }
+        if (!event.text.trim()) return;
+        this.localLatest = event;
         if (this.fallbackActivated || this.cloudFailed) {
-          this.lastEmittedStable = event.text.trim();
-          this.emit({ type: 'stable', text: event.text, at: event.at });
-        } else if (!this.cloudOwned) {
-          this.emit({ type: 'partial', text: event.text, at: event.at });
+          this.emitPreview('local', event);
+        } else if (this.previewSource !== 'cloud') {
+          this.emitPreview('local', { ...event, type: 'partial' });
         }
         break;
       case 'error':
@@ -352,7 +372,7 @@ export class HybridAsrProvider implements AsrProvider {
         }
         break;
       case 'disconnected':
-        if (this.cloudFailed && !this.localLatest.trim()) {
+        if (this.cloudFailed && !this.localLatest) {
           this.emit(event);
         }
         break;
@@ -370,27 +390,10 @@ export class HybridAsrProvider implements AsrProvider {
         this.emit(event);
         break;
       case 'partial':
-        if (this.fallbackActivated) return;
-        if (!event.text.trim()) return;
-        this.cloudLatest = event.text;
-        if (!this.cloudOwned) {
-          this.cloudOwned = true;
-          this.emitStatus();
-        }
-        this.emit(event);
-        break;
       case 'stable':
-        if (this.fallbackActivated) return;
-        if (event.text.trim()) {
-          this.cloudStable = event.text;
-          this.cloudLatest = event.text;
-          if (!this.cloudOwned) {
-            this.cloudOwned = true;
-            this.emitStatus();
-          }
-          this.lastEmittedStable = event.text.trim();
-        }
-        this.emit(event);
+        if (this.fallbackActivated || !event.text.trim()) return;
+        this.cloudLatest = event;
+        this.emitPreview('cloud', event);
         break;
       case 'error':
         this.handleCloudTransportIssue('cloud_error', event, token);
@@ -420,8 +423,13 @@ export class HybridAsrProvider implements AsrProvider {
       return;
     }
 
-    if (!this.cloudRecoverAttempted && typeof this.cloud.recover === 'function') {
-      this.cloudRecoverAttempted = true;
+    const now = performance.now();
+    if (
+      !this.fallbackActivated
+      && now - this.lastCloudRecoverAt >= CLOUD_RECOVER_WINDOW_MS
+      && typeof this.cloud.recover === 'function'
+    ) {
+      this.lastCloudRecoverAt = now;
       const recoverPromise = raceTimeout(
         this.cloud.recover().then(() => true, () => false),
         DEFAULT_CLOUD_RECOVER_TIMEOUT_MS,
@@ -482,8 +490,8 @@ export class HybridAsrProvider implements AsrProvider {
     this.fallbackActivated = true;
     this.fallbackReason ??= reason;
     this.emitStatus();
-    if (!alreadyActive && this.localLatest.trim()) {
-      this.emit({ type: 'partial', text: this.localLatest, at: Date.now() });
+    if (!alreadyActive && this.localLatest) {
+      this.emitPreview('local', { ...this.localLatest, type: 'partial', at: Date.now() });
     }
   }
 
@@ -491,14 +499,18 @@ export class HybridAsrProvider implements AsrProvider {
     startPromise: Promise<void> | null,
     flush: () => Promise<void>,
     budgetMs: number,
-  ): Promise<'ok' | 'timeout' | 'error'> {
+  ): Promise<FlushResult> {
     if (budgetMs <= 0) return 'timeout';
+    const token = this.runToken;
+    let expired = false;
     const work = (async () => {
       if (startPromise) await startPromise;
+      if (expired || token !== this.runToken || this.stopped) return 'error' as const;
       await flush();
       return 'ok' as const;
     })().catch(() => 'error' as const);
     const result = await raceTimeout(work, budgetMs);
+    expired = result === 'timed_out';
     return result === 'timed_out' ? 'timeout' : result;
   }
 
@@ -511,6 +523,33 @@ export class HybridAsrProvider implements AsrProvider {
   private emitStatus(): void {
     this.onStatusChanged?.(this.getStatus());
   }
+}
+
+function submissionCandidate(event: TranscriptEvent | null): TranscriptEvent | null {
+  return event?.type === 'partial' && event.submissionText !== undefined
+    ? { ...event, text: event.submissionText }
+    : event;
+}
+
+function transcriptContent(text: string): string {
+  return text.replace(/[\s\p{P}]/gu, '');
+}
+
+function cloudBehindLocal(cloud: TranscriptEvent | null, local: TranscriptEvent | null): boolean {
+  return cloud?.type === 'partial' ? isTranscriptPrefixOrEqual(cloud, local) : isTranscriptPrefix(cloud, local);
+}
+
+function isTranscriptPrefixOrEqual(shorter: TranscriptEvent | null, longer: TranscriptEvent | null): boolean {
+  if (!shorter || !longer) return false;
+  const prefix = transcriptContent(shorter.text);
+  return prefix.length > 0 && transcriptContent(longer.text).startsWith(prefix);
+}
+
+function isTranscriptPrefix(shorter: TranscriptEvent | null, longer: TranscriptEvent | null): boolean {
+  if (!shorter || !longer) return false;
+  const prefix = transcriptContent(shorter.text);
+  const confirmed = transcriptContent(longer.text);
+  return prefix.length > 0 && prefix.length < confirmed.length && confirmed.startsWith(prefix);
 }
 
 async function raceTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | 'timed_out'> {

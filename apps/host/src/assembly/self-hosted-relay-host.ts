@@ -22,7 +22,7 @@ export function assembleHostRelayHost(ports: HostRelayHostAssemblyPorts) {
       return createSqliteExclusiveFileLock(file, name => new Database(name, { timeout: 0 }));
     },
     isInitialized: dataDir => fs.existsSync(path.join(dataDir, 'relay-state.json')),
-    startServer: options => startRelayServer(options),
+    startServer: options => startRelayServer({ ...options, trustProxyHeaders: true }),
     ...(ports.admission ? { admission: ports.admission } : {}),
     onCloseFailed: ports.onCloseFailed,
     onRetired: ports.onRetired,

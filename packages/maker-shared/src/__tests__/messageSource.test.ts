@@ -207,7 +207,7 @@ describe('messageSourceIdEntries', () => {
     const meta = { sourcePlugin: { pluginId: 'mcp-app:reports', name: 'Reports' } };
     expect(messageSourceIdEntries(meta)).toEqual([{ kind: 'mcpApp', id: 'reports' }]);
     expect(describeMessageSourceSender(messageSourceSenderFromMeta(meta)!)).toBe(
-      '由 MCP App「Reports」(mcp_server_id: reports) 发送',
+      '由交互视图「Reports」(mcp_server_id: reports) 发送',
     );
   });
 
@@ -277,10 +277,19 @@ describe('buildMessageSourceNote', () => {
 
   it('states the dispatch receipt status from the sending task', () => {
     const meta = (dispatchReceipt: unknown) => ({ origin: { kind: 'session', senderSessionId: 's-1', senderSessionTitle: '执行任务', displayText: 'x', dispatchReceipt } });
-    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'done' })))).toContain('这是对方对本任务所派工作的回执，状态：完成。');
-    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'failed' })))).toContain('状态：失败。');
-    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'blocked' })))).toContain('状态：阻塞，需要本任务决定。');
-    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'unknown' })))).toContain('这是对方对本任务所派工作的回执。');
+    const doneNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'done' })));
+    const failedNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'failed' })));
+    const blockedNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'blocked' })));
+    const genericNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'unknown' })));
+    expect(doneNote).toContain('这是对方对本任务所派工作的回执，状态：完成。');
+    expect(doneNote).toContain('complete_sessions');
+    expect(doneNote).toContain('"s-1"');
+    expect(failedNote).toContain('状态：失败。');
+    expect(failedNote).not.toContain('complete_sessions');
+    expect(blockedNote).toContain('状态：阻塞，需要本任务决定。');
+    expect(blockedNote).not.toContain('complete_sessions');
+    expect(genericNote).toContain('这是对方对本任务所派工作的回执。');
+    expect(genericNote).toContain('complete_sessions');
     expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta(undefined)))).not.toContain('回执');
   });
   it('names the sending task with its id', () => {

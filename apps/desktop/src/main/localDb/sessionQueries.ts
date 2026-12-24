@@ -12,6 +12,7 @@ import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
 import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './sessionListProjection';
 import { sessionToCamel, type SessionRowWithCount } from './mapper';
+import { withSyncReadBatch } from '../readBatchScope.js';
 import { projectSessionContextWindow, type ContextWindowSession } from '../../shared/sessionContextWindow';
 
 const OUTER_SESSION_ID_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('id')}`;
@@ -130,6 +131,15 @@ export function projectSessionReadResult(
   resolve?: (session: ContextWindowSession) => number | null,
 ) {
   return { ...sessionToCamel(projectSessionContextWindow(row, resolve)), localAppToolPolicy: localAppToolPolicy(row.id) };
+}
+
+export function projectSessionListRows(
+  rows: readonly SessionListRow[],
+  resolve?: (session: ContextWindowSession) => number | null,
+) {
+  return withSyncReadBatch(() =>
+    rows.map((row) => projectSessionReadResult(flattenSessionReadRow(row), resolve)),
+  );
 }
 
 export function projectSessionDetail(
@@ -275,7 +285,6 @@ export async function selectSessionListRows(
     })
     .from(sessions)
     .innerJoin(picked, eq(picked.id, sessions.id))
-    .where(where)
     .orderBy(desc(sessions.updatedAt), desc(sessions.id));
   return rows.map(row => hideSilentGroupPreview(row, isSilent));
 }

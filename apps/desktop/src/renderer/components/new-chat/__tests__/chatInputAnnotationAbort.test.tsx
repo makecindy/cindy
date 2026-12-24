@@ -656,6 +656,49 @@ it('focuses the editor for each new focus request, not on mount or a repeated va
   outside.remove();
 });
 
+it('focuses at the end once when focusOnOpen becomes active without stealing focus later', async () => {
+  supplyRangeGeometry();
+  saveDraft('composer-regression', { text: plainTextToTiptapDoc('follow-up question'), attachments: [] });
+  const outside = document.body.appendChild(document.createElement('button'));
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+
+  const view = renderComposer({ disableAutofocus: true, focusOnOpen: false });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  expect(h.editor!.isFocused).toBe(false);
+  expect(document.activeElement).toBe(outside);
+
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen />);
+  await waitFor(() => expect(h.editor!.isFocused).toBe(true));
+  expect(document.activeElement).toBe(h.editor!.view.dom);
+  expect(h.editor!.state.selection.from).toBe(h.editor!.state.doc.content.size - 1);
+
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+  expect(h.editor!.isFocused).toBe(false);
+
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen={false} />);
+  view.rerender(<ChatInput {...view.props} disableAutofocus={false} focusOnOpen />);
+  expect(h.editor!.isFocused).toBe(false);
+  expect(document.activeElement).toBe(outside);
+  outside.remove();
+});
+
+it('moves focus synchronously on initial mount when focusOnOpen is enabled', () => {
+  supplyRangeGeometry();
+  saveDraft('composer-regression', { text: plainTextToTiptapDoc('follow-up question'), attachments: [] });
+  const outside = document.body.appendChild(document.createElement('button'));
+  outside.focus();
+  expect(document.activeElement).toBe(outside);
+
+  renderComposer({ disableAutofocus: false, focusOnOpen: true });
+  expect(h.editor).not.toBeNull();
+  expect(h.editor!.isFocused).toBe(true);
+  expect(document.activeElement).toBe(h.editor!.view.dom);
+  expect(h.editor!.state.selection.from).toBe(h.editor!.state.doc.content.size - 1);
+  outside.remove();
+});
+
 it('does not rehydrate an empty stored document when voice busy state changes', async () => {
   saveDraft('composer-regression', { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [] });
   const view = renderComposer();
@@ -1736,3 +1779,88 @@ it('a review click in the original composer delivers once and refreshes the subs
     expect(await screen.findByText('chat.systemCard.review.deliverySent')).toBeTruthy();
   } finally { cleanup(); setDataOwnerGeneration(null); await disposeWindow(); }
 }, 120_000);
+
+it('reports unavailable attachments on queue edit without clearing edited text or attachments and preserves transfer errors', async () => {
+  const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+  const clearFiles = vi.fn();
+  const submit = vi.fn()
+    .mockRejectedValueOnce(new Error("Error invoking remote method 'maker:input:update-content': Error: [ATTACHMENT_SOURCE_UNAVAILABLE] missing.png"))
+    .mockRejectedValueOnce(new Error("Error invoking remote method 'maker:input:update-content': Error: [DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (source_unavailable)"))
+    .mockRejectedValueOnce(new Error("Error invoking remote method 'maker:input:update-content': Error: [DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (download_timeout)"));
+  const keepFile: AttachedFile = { id: 'f-keep', name: 'keep.png', path: '/tmp/keep.png', ext: '.png', size: 12, category: 'image', mimeType: 'image/png' };
+  const missingFile: AttachedFile = { id: 'f-miss', name: 'missing.png', path: '/tmp/missing.png', ext: '.png', size: 12, category: 'image', mimeType: 'image/png' };
+  const attachmentState: ComponentProps<typeof ChatInput>['attachmentState'] = {
+    attachments: [keepFile, missingFile], hasAttachments: true, addFiles: vi.fn(), addClipboardImage: vi.fn(),
+    rejections: [], dismissRejection: noOp, clearRejections: noOp, addFolderPath: noOp,
+    pendingFoldersVersion: 0, consumePendingFolders: () => [], addFileMention: noOp,
+    pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
+    removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles, restoreFiles: files => [...files],
+  };
+  renderComposer({
+    sessionId: 'synthetic-queue-editor',
+    queueEditingClientId: 'queued-message',
+    onQueueEditSubmit: submit,
+    attachmentState,
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => { h.editor!.commands.setContent('<p>edited draft</p>'); });
+  const save = screen.getByRole('button', { name: 'newChat.pendingQueue.editSaveAria' });
+
+  await act(async () => { fireEvent.click(save); });
+  expect(error).toHaveBeenNthCalledWith(
+    1,
+    'chat.errorBanner.attachmentSourceUnavailableNamed\nchat.errorBanner.attachmentSourceUnavailableRecovery',
+  );
+  expect(h.editor!.getText()).toBe('edited draft');
+  expect(clearFiles).not.toHaveBeenCalled();
+
+  await act(async () => { fireEvent.click(save); });
+  expect(error).toHaveBeenNthCalledWith(
+    2,
+    'chat.errorBanner.attachmentSourceUnavailable\nchat.errorBanner.attachmentSourceUnavailableRecovery',
+  );
+  expect(h.editor!.getText()).toBe('edited draft');
+
+  await act(async () => { fireEvent.click(save); });
+  expect(error).toHaveBeenNthCalledWith(3, 'ipcError.DEVICE_LINK_MEDIA_TRANSFER_FAILED');
+  expect(h.editor!.getText()).toBe('edited draft');
+  expect(clearFiles).not.toHaveBeenCalled();
+});
+
+it('restores composer text and attachments when steer send fails', async () => {
+  const keepFile: AttachedFile = { id: 's-keep', name: 'keep.png', path: '/tmp/keep.png', ext: '.png', size: 12, category: 'image', mimeType: 'image/png' };
+  const missingFile: AttachedFile = { id: 's-miss', name: 'missing.png', path: '/tmp/missing.png', ext: '.png', size: 12, category: 'image', mimeType: 'image/png' };
+  const restoreFiles = vi.fn((files: readonly AttachedFile[]) => [...files]);
+  const attachmentState: ComponentProps<typeof ChatInput>['attachmentState'] = {
+    attachments: [keepFile, missingFile], hasAttachments: true, addFiles: vi.fn(), addClipboardImage: vi.fn(),
+    rejections: [], dismissRejection: noOp, clearRejections: noOp, addFolderPath: noOp,
+    pendingFoldersVersion: 0, consumePendingFolders: () => [], addFileMention: noOp,
+    pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
+    removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: vi.fn(), restoreFiles,
+  };
+  const onSend = vi.fn().mockResolvedValue(false);
+  h.localProviders = [sshProvider('openai', [sshModel('gpt-6.2-sol')], 'codex')];
+  renderComposer({
+    sessionId: 'steer-restore-session',
+    isStreaming: true,
+    isAgentBusy: true,
+    onStop: vi.fn(),
+    onQueueSteer: vi.fn().mockResolvedValue(true),
+    runtimeAgentKind: 'codex',
+    vendorKey: 'codex',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'gpt-6.2-sol',
+    initialProviderId: 'openai',
+    attachmentState,
+    onSend,
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => { h.editor!.commands.setContent('<p>steer draft</p>'); });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.queue' }), { ctrlKey: true, metaKey: true });
+  });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0][6]?.deliveryMode).toBe('steer');
+  expect(h.editor!.getText().trim()).toBe('steer draft');
+  expect(restoreFiles).toHaveBeenCalledWith([keepFile, missingFile]);
+});

@@ -97,7 +97,7 @@ import {
   getActiveGlobalTabId,
   requestRevealSessionTab,
 } from '../globalTabs';
-import { __resetTabGroupsForTest, getTabGroup } from '../tabGroups';
+import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '../tabGroups';
 import { toast } from '@/lib/toast';
 import { writePanelCollapsed } from '@/layout/collapsePrefs';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
@@ -820,6 +820,72 @@ describe('RightSidebarShell empty state', () => {
     const show = () => view.rerender(createElement(RightSidebarShell, props));
     return { entry, view, hide, show };
   }
+
+  it('drops pending audio work when a parked guest is released and replaced', async () => {
+    const { entry, view, show } = renderInteractionBrowser();
+    const isAudioMuted = vi.fn(() => { throw new Error('The WebView must be attached to the DOM'); });
+    const setAudioMuted = vi.fn();
+    Object.assign(entry.webview, { isAudioMuted, setAudioMuted });
+    try {
+      await screen.findByRole('button', { name: 'https://example.test/' });
+      view.rerender(null);
+      expect(isAudioMuted).toHaveBeenCalled();
+      browserWebviewPool.release('browser-a');
+      const replacement = browserWebviewPool.acquire('browser-a');
+      Object.assign(entry.webview, { isAudioMuted: () => false });
+      Object.assign(replacement.webview, {
+        getURL: () => 'https://example.test/',
+        isAudioMuted: () => true,
+        setAudioMuted,
+      });
+      entry.webview.dispatchEvent(new Event('dom-ready'));
+      show();
+      await screen.findByRole('button', { name: 'https://example.test/' });
+      expect(replacement.webview.isConnected).toBe(true);
+      expect(setAudioMuted).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      browserWebviewPool.releaseAll();
+      unregisterTabKind('web-browser');
+    }
+  });
+
+  it.each([false, true])('keeps a background page muted across settings until its task returns (initial mute: %s)', async (initialMute) => {
+    const { entry, view, hide, show } = renderInteractionBrowser();
+    let muted = initialMute;
+    const loadURL = vi.fn();
+    const reload = vi.fn();
+    Object.assign(entry.webview, {
+      isAudioMuted: () => muted,
+      setAudioMuted: (value: boolean) => { muted = value; },
+      loadURL,
+      reload,
+    });
+    try {
+      await screen.findByRole('button', { name: 'https://example.test/' });
+      hide('task switch');
+      await waitFor(() => expect(getBucket('task-b').hydrated).toBe(true));
+      expect(muted).toBe(true);
+
+      view.rerender(null);
+      expect(entry.webview.isConnected).toBe(true);
+      expect(muted).toBe(true);
+      hide('task switch');
+      expect(view.container.querySelector('[data-browser-tab-slot="browser-a"]')).toBeNull();
+      expect(muted).toBe(true);
+
+      show();
+      await screen.findByRole('button', { name: 'https://example.test/' });
+      expect(browserWebviewPool.peek('browser-a')?.webview).toBe(entry.webview);
+      expect(muted).toBe(initialMute);
+      expect(loadURL).not.toHaveBeenCalled();
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      browserWebviewPool.releaseAll();
+      unregisterTabKind('web-browser');
+    }
+  });
 
   it.each(['task switch', 'sidebar hide'] as const)(
     'cancels retained address editing on %s without background navigation', async (transition) => {
@@ -1835,6 +1901,11 @@ describe('RightSidebarShell empty state', () => {
     fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.pluginView'));
     expect(getActiveGlobalTabId()).toBe(globalTab.id);
     act(() => requestRevealSessionTab('s1', 'tab-web'));
+    expect(getActiveGlobalTabId()).toBe(globalTab.id);
+    act(() => {
+      setTabGroup('tab-left-optimistic', 'left');
+      requestRevealSessionTab('s1', 'tab-left-optimistic');
+    });
     expect(getActiveGlobalTabId()).toBe(globalTab.id);
     act(() => __setSidebarTabWindowsStateForTest({}));
     await waitFor(() => expect(document.querySelector('[data-sortable-id="tab-web"]')).toBeTruthy());

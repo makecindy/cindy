@@ -125,6 +125,27 @@ describe('MacAgentIslandNativeHost', () => {
     expect(host.failed).toBe(false);
   });
 
+  it('forwards the playback volume to the helper for built-in and local sounds', async () => {
+    const child = createFakeChild();
+    h.spawn.mockReturnValue(child);
+    const written: string[] = [];
+    child.stdin.on('data', (chunk) => written.push(String(chunk)));
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.playSound({ type: 'builtin', id: 'startup-chime' }, 0.25);
+    host.playSound({ type: 'custom', path: '/tmp/custom.wav', name: 'custom.wav' }, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    (child.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(written.join('').trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+      { type: 'play-sound', soundId: 'startup-chime', volume: 0.25 },
+      { type: 'play-sound', soundPath: '/tmp/custom.wav', volume: 1 },
+    ]);
+    host.stop();
+  });
+
   it('keeps later publishes from bypassing the scheduled restart backoff', async () => {
     const children: FakeNativeProcess[] = [];
     h.spawn.mockImplementation(() => {
@@ -664,7 +685,7 @@ describe('MacAgentIslandNativeHost', () => {
     expect(rawLoneSession?.detail).toBe('Broken \ufffd detail');
 
     const soundMessage = JSON.parse(lines[1]!) as { type: string; soundPath: string };
-    expect(soundMessage).toEqual({ type: 'play-sound', soundPath: '/tmp/sound-\ufffd.wav' });
+    expect(soundMessage).toEqual({ type: 'play-sound', soundPath: '/tmp/sound-\ufffd.wav', volume: 0.58 });
     host.stop();
   });
 });

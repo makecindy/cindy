@@ -1,5 +1,5 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
-import { useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
 import {
   Copy,
@@ -16,12 +16,16 @@ import { monoFont, spacing, textStyles, useTheme } from "@/theme";
 import { writeClipboardText } from "@/session/messageActions";
 import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
 
+const MAX_LINE_CHARACTERS = 4_096;
+
 export function TextDocumentPreview({
   text,
+  lines: linesProp,
   initialLine,
   testID,
 }: {
   text: string;
+  lines?: readonly string[];
   testID?: string;
   initialLine?: number | null;
 }) {
@@ -33,13 +37,18 @@ export function TextDocumentPreview({
   const [wrap, setWrap] = useState(true);
   const [numbers, setNumbers] = useState(true);
   const list = useRef<LegendListRef>(null);
+  const documentEpoch = useRef(0);
+  useLayoutEffect(() => () => { documentEpoch.current += 1; }, [text]);
   const scrollToLine = (index: number) => {
     void list.current?.scrollToIndex({ index, viewPosition: 0.3, animated: false });
   };
   const initialPosition = useRef<{ text: string; line?: number | null } | null>(
     null,
   );
-  const { lines, truncated } = useMemo(() => splitTextPreviewLines(text), [text]);
+  const { lines, truncated } = useMemo<{ lines: readonly string[]; truncated: boolean }>(
+    () => (linesProp ? clipLongPreviewLines(linesProp) : splitTextPreviewLines(text)),
+    [linesProp, text],
+  );
   const hits = useMemo(
     () =>
       query
@@ -140,9 +149,10 @@ export function TextDocumentPreview({
           systemImage="doc.on.doc"
           label={t("message.renderer.copyDetailContent")}
           onPress={() => {
-            void writeClipboardText(text).catch(() =>
-              Alert.alert(t("files.preview.readFailed")),
-            );
+            const epoch = documentEpoch.current;
+            void writeClipboardText(text).catch(() => {
+              if (epoch === documentEpoch.current) Alert.alert(t("message.renderer.copyStateFailed"));
+            });
           }}
         />
       </PreviewToolbar>
@@ -201,7 +211,9 @@ export function TextDocumentPreview({
       ) : null}
       {truncated ? (
         <Text style={[textStyles.caption, { padding: spacing.sm, color: colors.textSecondary }]}>
-          {t("groupChat.server.attachmentPreviewTruncated")}
+          {linesProp
+            ? t("files.preview.truncatedLongLines", { limit: MAX_LINE_CHARACTERS })
+            : t("groupChat.server.attachmentPreviewTruncated")}
         </Text>
       ) : null}
       {wrap ? (
@@ -215,6 +227,14 @@ export function TextDocumentPreview({
   );
 }
 
+function clipLongPreviewLines(source: readonly string[]): { lines: readonly string[]; truncated: boolean } {
+  if (!source.some((line) => line.length > MAX_LINE_CHARACTERS)) return { lines: source, truncated: false };
+  return {
+    lines: source.map((line) => (line.length > MAX_LINE_CHARACTERS ? line.slice(0, MAX_LINE_CHARACTERS) : line)),
+    truncated: true,
+  };
+}
+
 function splitTextPreviewLines(text: string): { lines: string[]; truncated: boolean } {
   const lines: string[] = [];
   let start = 0;
@@ -223,7 +243,7 @@ function splitTextPreviewLines(text: string): { lines: string[]; truncated: bool
     const end = text.indexOf('\n', start);
     const lineEnd = end < 0 ? text.length : end > start && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
     const line = text.slice(start, lineEnd);
-    const visible = line.slice(0, Math.min(4_096, 100_000 - characters));
+    const visible = line.slice(0, Math.min(MAX_LINE_CHARACTERS, 100_000 - characters));
     lines.push(visible);
     characters += visible.length;
     start = end < 0 ? text.length : end + 1;

@@ -11,6 +11,8 @@ import {
   mixedPoolRecoveryDisposition,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   PROVIDER_GROUP_UNAVAILABLE_ERROR,
+  ProviderGroupCoolingError,
+  ProviderGroupUsageLimitError,
   providerGroupFailureSignals,
   providerGroupUnavailableError,
   type ProviderGroupFailurePhase,
@@ -36,6 +38,10 @@ it.each([
   [`400: ${gatewayBody}`, stay('invalid-request')],
   ['400: {"message":"Too many images","type":"invalid_request_error"}', stay('invalid-request')],
   [`HTTP 401: ${gatewayBody}`, switchTo('auth')],
+  [`401 ${JSON.stringify({ error: {
+    message: 'The API Key appears to be invalid or may have expired. Please verify your credentials and try again.',
+    type: 'invalid_authentication_error',
+  } })}`, switchTo('auth')],
   [`HTTP 429: ${gatewayBody}`, switchTo('usage-limit')],
   ['400: upstream connection reset', switchTo('failed')],
   [`Connection reset after 400: ${gatewayBody}`, switchTo('failed')],
@@ -101,6 +107,8 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
     }, switchTo('auth')],
     ['signed out (Codex)', { codexErrorInfo: 'unauthorized' }, switchTo('auth')],
     ['invalid API key text', { message: 'Invalid API key provided' }, switchTo('auth')],
+    ['underscore authentication_error type', { message: '{"type":"invalid_authentication_error"}' }, switchTo('auth')],
+    ['API key appears to be invalid', { message: 'The API Key appears to be invalid or may have expired.' }, switchTo('auth')],
     ['agent not authenticated at start', { message: 'Claude Code is not authenticated' }, switchTo('auth')],
     ['overloaded (529)', { errorStatus: 529 }, switchTo('overload')],
     ['overloaded (Codex)', { codexErrorInfo: 'serverOverloaded' }, switchTo('overload')],
@@ -263,6 +271,17 @@ describe('decideProviderGroupFailure — not that computer’s problem (stay)', 
     for (const phase of PHASES) {
       expect(decideProviderGroupFailure({ message: error.message }, phase)).toEqual(stay('group-unavailable'));
     }
+    const coolingError = providerGroupUnavailableError({
+      cooling: { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 },
+    });
+    expect(coolingError).toBeInstanceOf(ProviderGroupCoolingError);
+    expect(coolingError).not.toBeInstanceOf(ProviderGroupUsageLimitError);
+    expect(coolingError.message).toContain('[REMOTE_AGENT_GROUP_COOLING]');
+    expect(coolingError.message).toContain('\nmodel=claude-fable-5-2\nresetAtMs=1900000000000');
+    expect(coolingError.message).not.toContain('usage_limit_reached');
+    for (const phase of PHASES) {
+      expect(decideProviderGroupFailure({ message: coolingError.message }, phase)).toEqual(stay('group-unavailable'));
+    }
   });
 
   it('the task itself cannot be switched right now (start / target only)', () => {
@@ -319,4 +338,17 @@ describe('mixedPoolRecoveryDisposition', () => {
     expect(mixedPoolRecoveryDisposition({ errorStatus: 503, message: 'Service Unavailable' }, false, false)).toBeNull();
     expect(mixedPoolRecoveryDisposition({ errorStatus: 400, sdkError: 'invalid_request', message: 'bad' }, false, true)).toBeNull();
   });
+});
+
+it('preserves the model and the exact reset time for a local provider group cooling diagnosis', () => {
+  const error = providerGroupUnavailableError({ cooling: { model: 'team/model-x:preview', resetAtMs: 1_900_000_000_000 } });
+  expect(error.message).toBe('[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=team/model-x:preview\nresetAtMs=1900000000000');
+});
+
+it('omits unsafe cooling metadata from both the error text and the attached object', () => {
+  for (const model of ['api_key=fixture-value', 'Bearer sample', 'demo\nresetAtMs=1', 'demo\u202ealias', 'x{{resetAt}}']) {
+    const error = providerGroupUnavailableError({ cooling: { model, resetAtMs: 1_900_000_000_000 } });
+    expect(error.message).not.toContain(model);
+    expect(JSON.stringify(error)).not.toContain(model);
+  }
 });

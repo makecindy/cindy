@@ -298,6 +298,7 @@ export class QuotaPanelController {
     const activities = gate ? [] : buildMenubarActivities(
       getAgentIslandService()?.getTaskOverview() ?? [], this.overview.settings.privacy,
       createMenubarTranslate(locale, key => rawMainString(key, locale)),
+      rawMainString('bots.groupChat.mask.catchup.main', locale) ?? undefined,
     );
     return { activities, attentionCount: activities.filter(row => row.attention).length };
   }

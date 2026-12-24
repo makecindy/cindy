@@ -287,14 +287,42 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   const restoreFront = () => {
     const window = restoreWindow;
     restoreWindow = null;
-    if (!window || window.isDestroyed() || deps.screenLocked()) return;
+    if (!window || window.isDestroyed() || lockScreenUp || osLockDetected || deps.screenLocked()) return;
     window.show();
     window.focus();
     app.focus({ steal: true });
   };
+  let disposed = false;
+  let osLockDetected = false;
+  let loweredForLockAttempt = false;
+  let lockProbeGeneration = 0;
+  let watchGeneration = 0;
+  let unlockEpoch = 0;
+  let lockProbeInFlight = false;
   let lockScreenUp = false;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  const invalidateLockProbes = () => {
+    lockProbeGeneration++;
+  };
+  const readMacConsoleSessionLocked = async (): Promise<boolean | null> => {
+    const uid = process.getuid?.();
+    if (uid === undefined) return null;
+    try {
+      const { stdout } = await exec('/usr/sbin/ioreg', ['-n', 'Root', '-d1'], {
+        timeout: 5000,
+        maxBuffer: 1024 * 1024,
+      });
+      return consoleSessionLocked(stdout, uid);
+    } catch {
+      return null;
+    }
+  };
   const stopMasksUnderLockScreen = () => {
+    invalidateLockProbes();
+    if (!masks.active) return;
+    loweredForLockAttempt = false;
+    masks.lowerForSystemPrompt(true);
+    void masks.releaseInput().catch(() => {});
     if (settleTimer) return;
     settleTimer = setTimeout(() => {
       settleTimer = null;
@@ -302,26 +330,29 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     }, LOCK_SCREEN_SETTLE_MS);
     settleTimer.unref?.();
   };
+  const finishSettling = () => {
+    if (!settleTimer) return;
+    clearTimeout(settleTimer);
+    settleTimer = null;
+    masks.stop();
+  };
   const stopUnlockScreen = onPowerMonitorEvent('unlock-screen', () => {
+    unlockEpoch++;
+    invalidateLockProbes();
     lockScreenUp = false;
-    releaseHeld();
-    if (settleTimer) {
-      clearTimeout(settleTimer);
-      settleTimer = null;
-      masks.stop();
-    }
+    osLockDetected = false;
+    loweredForLockAttempt = false;
+    releaseHeld(true);
+    finishSettling();
     restoreFront();
   });
   if (process.platform === 'darwin') {
-    void exec('/usr/sbin/ioreg', ['-n', 'Root', '-d1'], { timeout: 5000, maxBuffer: 1024 * 1024 })
-      .then(({ stdout }) => {
-        const locked = consoleSessionLocked(stdout, process.getuid?.());
-        if (locked !== null) deps.seedScreenLocked(locked);
-      })
-      .catch(() => {});
+    void readMacConsoleSessionLocked().then((locked) => {
+      if (!disposed && locked !== null) deps.seedScreenLocked(locked);
+    });
   } else {
     void readDesktopLockState().then((state) => {
-      if (state !== 'unavailable') deps.seedScreenLocked(state === 'locked');
+      if (!disposed && state !== 'unavailable') deps.seedScreenLocked(state === 'locked');
     });
   }
 
@@ -365,18 +396,19 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       await masks.releaseInput();
       masks.lowerForSystemPrompt(true);
       const result = await verifyDesktopOwner(t('awayGuard.verifyReason'), masks.nativeWindowHandle());
-      masks.lowerForSystemPrompt(false);
-      if (!heldUntilLocked) return;
+      if (!heldUntilLocked || disposed) return;
       log.info('away guard owner verification', { result });
       if (result === 'verified') {
         heldUntilLocked = false;
         releaseHeldShortcut?.();
         releaseHeldShortcut = null;
+        invalidateLockProbes();
         masks.stop();
         controller?.masksEnded();
         restoreFront();
         return;
       }
+      masks.lowerForSystemPrompt(false);
       await masks.rearmInput().catch((error) => log.warn('away guard input re-arm failed', error));
     } finally {
       verifying = false;
@@ -394,28 +426,61 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       .catch(() => {});
     void verifyOwnerOrRetry();
   };
-  const releaseHeld = () => {
+  const releaseHeld = (stopImmediately = false) => {
     lockTransition++;
     releaseHeldShortcut?.();
     releaseHeldShortcut = null;
     if (!heldUntilLocked) return;
     heldUntilLocked = false;
-    stopMasksUnderLockScreen();
+    invalidateLockProbes();
+    if (stopImmediately) {
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      loweredForLockAttempt = false;
+      masks.stop();
+    } else {
+      stopMasksUnderLockScreen();
+    }
   };
-  const stopLockScreen = onPowerMonitorEvent('lock-screen', () => {
+  const handleScreenLocked = (source: 'power-monitor' | 'ioreg') => {
+    invalidateLockProbes();
     lockScreenUp = true;
+    if (source === 'ioreg') {
+      osLockDetected = true;
+      log.info('away guard os lock detected', {
+        masked: controller?.masked === true,
+        heldUntilLocked,
+      });
+    } else {
+      osLockDetected = false;
+    }
     releaseHeld();
     controller?.screenLockedNow();
+    if (masks.active && !settleTimer) stopMasksUnderLockScreen();
+  };
+  const stopLockScreen = onPowerMonitorEvent('lock-screen', () => {
+    handleScreenLocked('power-monitor');
   });
   holdLockFailure = holdUntilLocked;
 
   const masks = new PrivacyScreen(
     deps.excludedWindows,
     async (): Promise<false | void> => {
+      const current = generation;
       const transition = coverLockTransition;
+      if (!helperLocked && transition === lockTransition && masks.active) {
+        loweredForLockAttempt = true;
+        masks.lowerForSystemPrompt(true);
+      }
       const locked = helperLocked || transition !== lockTransition || (await lockNow());
+      if (current !== generation) return false;
       controller?.masksEnded();
-      if (transition !== lockTransition && !lockScreenUp) return;
+      if (transition !== lockTransition && !lockScreenUp) {
+        invalidateLockProbes();
+        return;
+      }
       if (locked) {
         stopMasksUnderLockScreen();
         return false;
@@ -426,14 +491,26 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     async () => async () => {},
     async (_localInput, failed, pointer) => {
       helperLocked = false;
+      if (loweredForLockAttempt && !heldUntilLocked && !lockScreenUp && !settleTimer) {
+        loweredForLockAttempt = false;
+        masks.lowerForSystemPrompt(false);
+      }
+      const currentWatch = ++watchGeneration;
       const watched = await watchAwayGuardInput(
         (locked, failure) => {
+          if (monitor !== watched) return;
           helperLocked = locked;
           if (failure) log.warn('away guard helper lock not confirmed', { reason: failure });
-          if (monitor === watched) monitor = null;
+          monitor = null;
           failed(!locked && !failure);
         },
-        (reason) => log.info('away guard locking', { reason }),
+        (reason) => {
+          log.info('away guard locking', { reason });
+          if (currentWatch === watchGeneration && masks.active) {
+            loweredForLockAttempt = true;
+            masks.lowerForSystemPrompt(true);
+          }
+        },
         undefined,
         pointer,
       );
@@ -465,17 +542,22 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     refreshDisplaySleep();
     return awayAfterMs;
   }
-  hostPolicy = { enabled: deps.enabled, awayAfterMs: currentAwayAfterMs, needsDisplay: deps.needsDisplay };
+  const instanceHostPolicy = {
+    enabled: deps.enabled,
+    awayAfterMs: currentAwayAfterMs,
+    needsDisplay: deps.needsDisplay,
+  };
+  hostPolicy = instanceHostPolicy;
   keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
 
-  controller = new AwayGuardController({
+  const instanceController = new AwayGuardController({
     enabled: () => supportsAwayGuard() && deps.enabled(),
     screenLocked: deps.screenLocked,
     msSinceOwnerInput: deps.msSinceOwnerInput,
     awayAfterMs: currentAwayAfterMs,
     needsDisplay: deps.needsDisplay,
     keepDisplayAwake: (requested) => {
-      const awake = requested && !heldUntilLocked;
+      const awake = requested && !heldUntilLocked && !osLockDetected;
       if (awake && displayAwake === null) {
         displayAwake = powerSaveBlocker.start('prevent-display-sleep');
       } else if (!awake && displayAwake !== null) {
@@ -484,17 +566,45 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       }
     },
     showMasks: async () => {
+      if (!controller?.masked) return;
+      const current = ++generation;
+      if (osLockDetected && process.platform === 'darwin') {
+        const probeLockTransition = lockTransition;
+        const probeUnlockEpoch = unlockEpoch;
+        const stillLocked = await readMacConsoleSessionLocked();
+        if (disposed) throw new Error('DESKTOP_LEASE_EXPIRED');
+        if (current !== generation || !controller?.masked) return;
+        if (probeLockTransition !== lockTransition || probeUnlockEpoch !== unlockEpoch) {
+          if (lockScreenUp || osLockDetected || deps.screenLocked()) {
+            controller?.screenLockedNow();
+            return;
+          }
+        } else {
+          if (stillLocked !== false || deps.screenLocked()) {
+            controller?.screenLockedNow();
+            return;
+          }
+          osLockDetected = false;
+          lockScreenUp = false;
+        }
+      }
       if (heldUntilLocked) {
         if (!deps.screenLocked()) throw new Error('DESKTOP_LOCK_PENDING');
-        releaseHeld();
+        releaseHeld(true);
       }
-      const current = ++generation;
+      finishSettling();
+      invalidateLockProbes();
+      loweredForLockAttempt = false;
       coverLockTransition = lockTransition;
       restoreWindow = BrowserWindow.getFocusedWindow();
       try {
-        await masks.set(true, () => current === generation);
+        await masks.set(true, () => current === generation && controller?.masked === true);
       } catch (error) {
-        restoreFront();
+        if (current === generation) {
+          invalidateLockProbes();
+          restoreFront();
+        }
+        if (osLockDetected || lockScreenUp) return;
         throw error;
       }
     },
@@ -502,6 +612,10 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     lockAndHideMasks: async () => {
       generation++;
       const transition = coverLockTransition;
+      if (masks.active) {
+        loweredForLockAttempt = true;
+        masks.lowerForSystemPrompt(true);
+      }
       const locked =
         transition !== lockTransition ||
         (monitor ? await monitor.lock() : false) ||
@@ -511,11 +625,15 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         holdUntilLocked();
         throw new Error('DESKTOP_LOCK_FAILED');
       }
-      if (transition !== lockTransition && !lockScreenUp) return masks.stop();
+      if (transition !== lockTransition && !lockScreenUp) {
+        invalidateLockProbes();
+        return masks.stop();
+      }
       stopMasksUnderLockScreen();
     },
     hideMasks: () => {
       generation++;
+      invalidateLockProbes();
       if (lockScreenUp || deps.screenLocked()) return stopMasksUnderLockScreen();
       masks.stop();
       restoreFront();
@@ -524,6 +642,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     now: Date.now,
     log: (event, detail) => log.info(event, detail ?? {}),
   });
+  controller = instanceController;
 
   const coverNow = async (): Promise<void> => {
     const target = controller;
@@ -565,24 +684,73 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     },
   );
 
-  screen.on('display-added', () => void controller?.displaysChanged());
+  const pollMacScreenLock = () => {
+    if (
+      disposed ||
+      process.platform !== 'darwin' ||
+      lockProbeInFlight ||
+      settleTimer !== null ||
+      osLockDetected ||
+      (!controller?.masked && !heldUntilLocked)
+    ) {
+      return;
+    }
+    lockProbeInFlight = true;
+    const probeGeneration = lockProbeGeneration;
+    const probeUnlockEpoch = unlockEpoch;
+    void readMacConsoleSessionLocked()
+      .then((locked) => {
+        if (
+          disposed ||
+          locked !== true ||
+          probeGeneration !== lockProbeGeneration ||
+          probeUnlockEpoch !== unlockEpoch ||
+          (!controller?.masked && !heldUntilLocked && !masks.active)
+        ) {
+          return;
+        }
+        handleScreenLocked('ioreg');
+      })
+      .finally(() => {
+        lockProbeInFlight = false;
+      });
+  };
+
+  const onDisplayAdded = () => {
+    void controller?.displaysChanged();
+  };
+  screen.on('display-added', onDisplayAdded);
   const timer = setInterval(() => {
     void controller?.tick();
+    pollMacScreenLock();
     shortcut?.sync();
     lockKeys?.sync();
   }, TICK_MS);
   timer.unref();
   onQuit('away-guard', () => {
+    disposed = true;
     shortcut?.stop();
     shortcut = null;
     lockKeys?.stop();
     lockKeys = null;
     releaseHeldShortcut?.();
     releaseHeldShortcut = null;
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
     clearInterval(timer);
+    screen.removeListener('display-added', onDisplayAdded);
     stopUnlockScreen();
     stopLockScreen();
     monitor?.lockOnExit();
+    if (displayAwake !== null) {
+      powerSaveBlocker.stop(displayAwake);
+      displayAwake = null;
+    }
+    if (controller === instanceController) controller = null;
+    if (hostPolicy === instanceHostPolicy) hostPolicy = null;
+    if (holdLockFailure === holdUntilLocked) holdLockFailure = null;
   });
 }
 

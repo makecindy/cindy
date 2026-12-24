@@ -29,6 +29,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {
+  checkAccountLeave,
+  promptRunningTaskInterruption,
+  type AccountLeaveCheck,
+  type AccountLeaveIntent,
+} from '@/lib/accountLeaveNotice';
 import { toast } from '@/lib/toast';
 import { extractIpcError, hostProfileHoldI18nKey } from '@/utils/ipcError';
 import type { DesktopSavedAccount } from '@/lib/authService';
@@ -151,7 +157,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     if (addingAccount) return;
     setAddingAccount(true);
     try {
-      if (!(await confirmRunningTaskInterruption())) return;
+      if ((await checkLocalLeave('add-account')) === 'cancelled') return;
       await navigate('/add-account', {
         state: { returnTo: `${location.pathname}${location.search}` },
       });
@@ -190,28 +196,11 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     }
   };
 
-  const promptRunningTaskInterruption = async (): Promise<boolean> => {
-    if (!confirmDialog) return false;
-    return confirmDialog.confirm({
-      title: t('sidebar.accountSwitcher.runningTaskTitle'),
-      description: t('sidebar.accountSwitcher.runningTaskDescription'),
-      confirmText: t('sidebar.accountSwitcher.runningTaskConfirm'),
-      cancelText: t('logic.confirm.cancel'),
-      confirmVariant: 'destructive',
-    });
-  };
-
-  const checkLocalRunningTaskInterruption = async (): Promise<'none' | 'confirmed' | 'cancelled'> => {
-    const { makerChatStore } = await import('@/lib/makerChatStore');
-    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
-      (status) => status.isRunning,
-    );
-    if (!hasRunningTask) return 'none';
-    return (await promptRunningTaskInterruption()) ? 'confirmed' : 'cancelled';
-  };
-
   const confirmRunningTaskInterruption = async (): Promise<boolean> =>
-    (await checkLocalRunningTaskInterruption()) !== 'cancelled';
+    confirmDialog ? promptRunningTaskInterruption(confirmDialog.confirm, t) : false;
+
+  const checkLocalLeave = (intent: AccountLeaveIntent): Promise<AccountLeaveCheck> =>
+    checkAccountLeave(confirmDialog?.confirm, t, intent);
 
   const switchSavedAccount = async (account: DesktopSavedAccount) => {
     if (
@@ -224,7 +213,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     setSwitchingAccountKey(account.accountKey);
     let progressToast: string | undefined;
     try {
-      const localCheck = await checkLocalRunningTaskInterruption();
+      const localCheck = await checkLocalLeave('switch');
       if (localCheck === 'cancelled') return;
       progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
       try {
@@ -235,7 +224,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
           toast.dismiss(progressToast);
           progressToast = undefined;
         }
-        const confirmed = localCheck === 'confirmed' || (await promptRunningTaskInterruption());
+        const confirmed = localCheck === 'confirmed' || (await confirmRunningTaskInterruption());
         if (!confirmed) return;
         progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
         await switchAccount(account.accountKey, { interruptConfirmed: true });

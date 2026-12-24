@@ -1,7 +1,13 @@
-import { createAttachmentUpload } from './attachmentUpload.js';
-import { ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, DISCORD_STANDARD_UPLOAD_LIMIT, TELEGRAM_UPLOAD_FEATURE, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
+import { createTelegramDownload, type TelegramDispatcherResolver } from './telegramDownloadCore.js';
+import { createAttachmentUpload, isAttachmentStream } from './attachmentUpload.js';
+import { ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, DISCORD_STANDARD_UPLOAD_LIMIT, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_UPLOAD_LIMIT, TELEGRAM_LOCAL_UPLOAD, TELEGRAM_LOCAL_DOWNLOAD, TELEGRAM_DOWNLOAD_CHUNKS, TELEGRAM_LOCAL_LIMIT, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { registerInboxHookBinding } from './inboxBinding.js';
+import {
+  FEISHU_GROUP_SETTINGS_SYNC, FEISHU_GROUP_VALIDATE, FEISHU_GROUP_VALIDATION_BATCH_SIZE,
+  HOOK_FEATURE_FEISHU_GROUP_SETTINGS, HOOK_FEATURE_FEISHU_GROUP_VALIDATION,
+} from '@cindy/slack-hook-protocol';
+import { DEFAULT_FEISHU_GROUP_SETTINGS, decideFeishuGroupMessage, feishuGroupDecisionScope, feishuGroupListKey } from '../../shared/feishuGroupSettings.js';
 import { registerOfficialBoundTasks, registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
 import { receiveTaskCard, type CardCaller } from '../im/feishu/taskCards.js';
 import { HOOK_FEATURE_FEISHU_BOUND_CARD, HOOK_FEATURE_FEISHU_CARDS, makeFeishuCardReceipt } from '@cindy/slack-hook-protocol';
@@ -167,6 +173,7 @@ export interface HookControlManagerDeps {
   createTransport: (opts: HookTransportOpts) => HookTransport;
   onProviderIdentityRejected?(provider: NeutralHookProvider, failure: HookIdentityRejection): void;
   getTelegramUrl: () => string;
+  resolveTelegramDispatcher: TelegramDispatcherResolver;
   getXUrl: () => string;
   getFeishuUrl: () => string;
   explicitFeishuBinding?: boolean;
@@ -216,8 +223,9 @@ export interface HookControlManager {
   addBinding(): boolean;
   rebindTeam(teamId: string): boolean;
   revokeTeam(teamId: string, assertCurrent?: () => void, onCommitted?: () => void): boolean | Promise<boolean>;
-  setSlackCommunications(teamId: string, enabled: boolean): Promise<HookSlackToolResult>;
+  setSlackCommunications(teamId: string, enabled: boolean, assertRequest?: () => void): Promise<HookSlackToolResult>;
   cancelPendingBind(): boolean;
+  renewPendingBind(authorizeUrl: string): boolean;
   revokeAndDisconnect(): void;
   callSlackTool(
     tool: string,
@@ -231,6 +239,8 @@ export interface HookControlManager {
     tool: string,
     args?: Record<string, unknown>,
   ): Promise<HookSlackToolResult>;
+  syncFeishuGroupSettings?(appId: string): Promise<HookSlackToolResult>;
+  validateFeishuGroups?(appId: string, principalId: string, chatIds: string[]): Promise<readonly string[]>;
   getOfficialImAvailability(): Record<OfficialImProvider, OfficialImProviderAvailability>;
   getWorkspacePrefs(): Promise<HookPrefsView>;
   setWorkspacePrefs(
@@ -263,11 +273,13 @@ export interface HookControlManager {
   setTelegramBehavior(
     bindingId: string,
     patch: TelegramHookBehaviorPatch,
+    assertRequest?: () => void,
   ): Promise<TelegramHookBehaviorState>;
   setTelegramGroupActivation(
     bindingId: string,
     chatId: string,
     mode: TelegramHookGroupActivationMode,
+    assertRequest?: () => void,
   ): Promise<TelegramHookBehaviorState>;
   activateAccount(): void;
   deactivateAccount(): Promise<void>;
@@ -473,6 +485,7 @@ interface NeutralProviderLane {
     string,
     {
       bindingId: string;
+      assertRequest?: () => void;
       resolve: (v: TelegramHookBehaviorState) => void;
       reject: (e: Error) => void;
       timer: NodeJS.Timeout;
@@ -498,28 +511,56 @@ function connectionUpload(
   },
   maxBytes?: number,
 ) {
-  return createAttachmentUpload((requestId, frame) => new Promise(resolve => {
+  return createAttachmentUpload((requestId, frame, signal) => new Promise(resolve => {
     if (!current() || !transport.sendBinary?.(frame)) {
       resolve('failed');
       return;
     }
+    const abort = () => {
+      clearTimeout(timer);
+      pending.delete(requestId);
+      resolve('failed');
+    };
     const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
       pending.delete(requestId);
       resolve('retry');
     }, 30_000);
     timer.unref?.();
-    pending.set(requestId, { isWrite: false, timer, resolve: response => resolve(response.ok ? 'ok' : 'failed') });
+    pending.set(requestId, { isWrite: false, timer, resolve: response => {
+      signal?.removeEventListener('abort', abort);
+      if (!response.ok) return resolve('failed');
+      const ack = response.result;
+      if (ack && typeof ack === 'object' && 'sha256' in ack && typeof ack.sha256 === 'string') {
+        return resolve({ sha256: ack.sha256 });
+      }
+      resolve('ok');
+    } });
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort', abort, { once: true });
   }), provider, maxBytes);
 }
 
-function uploadFor(lane: NeutralProviderLane, transport: HookTransport) {
+function uploadFor(
+  lane: NeutralProviderLane, transport: HookTransport,
+  download?: Pick<HookControlManagerDeps, 'getAuthToken' | 'resolveTelegramDispatcher'>,
+) {
   const { provider } = lane.config;
   if (provider === 'x') return;
   const features = lane.serverFeatures;
   if (!transport.sendBinary || !features.includes(provider === 'telegram' ? TELEGRAM_UPLOAD_FEATURE : ATTACHMENT_UPLOAD_FEATURE)) return;
-  return connectionUpload(provider, transport, () => lane.transport === transport && lane.serverFeatures === features
-    && lane.status === 'connected' && lane.config.isEnabled(), lane.pendingTools,
+  const current = () => lane.transport === transport && lane.serverFeatures === features
+    && lane.status === 'connected' && lane.config.isEnabled();
+  const upload = connectionUpload(provider, transport, current, lane.pendingTools,
+    provider === 'telegram' && features.includes(TELEGRAM_LOCAL_UPLOAD) ? TELEGRAM_LOCAL_LIMIT :
     provider === 'discord' && !features.includes(DISCORD_EXTENDED_UPLOAD_FEATURE) ? DISCORD_STANDARD_UPLOAD_LIMIT : undefined);
+  if (download && provider === 'telegram' && features.includes(TELEGRAM_LOCAL_DOWNLOAD)) {
+    upload.download = createTelegramDownload(
+      lane.config.getUrl(), download.getAuthToken, current, download.resolveTelegramDispatcher,
+      features.includes(TELEGRAM_DOWNLOAD_CHUNKS),
+    );
+  }
+  return upload;
 }
 
 export function createHookControlManager(deps: HookControlManagerDeps): HookControlManager {
@@ -597,6 +638,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     helloFeatures: [
       ...telegramProviderBaseFeatures,
       TELEGRAM_UPLOAD_FEATURE,
+      TELEGRAM_LOCAL_UPLOAD,
+      TELEGRAM_LOCAL_DOWNLOAD,
+      TELEGRAM_DOWNLOAD_CHUNKS,
       HOOK_FEATURE_SESSION_RESULT,
       HOOK_FEATURE_GROUP_RELAY,
       HOOK_FEATURE_GROUP_RELAY_RECIPIENT,
@@ -746,6 +790,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       ATTACHMENT_UPLOAD_FEATURE,
       HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
       HOOK_FEATURE_FEISHU_MULTI_APP,
+      HOOK_FEATURE_FEISHU_GROUP_SETTINGS,
+      HOOK_FEATURE_FEISHU_GROUP_VALIDATION,
       HOOK_FEATURE_MESSAGE_OPS,
       HOOK_FEATURE_FEISHU_PROGRESS_OPS,
       HOOK_FEATURE_FEISHU_FINAL_OPS,
@@ -1302,6 +1348,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   function sendTelegramBehaviorRequest(
     expectedBindingId: string,
     build: (requestId: string, bindingId: string) => HookMessage,
+    assertRequest?: () => void,
   ): Promise<TelegramHookBehaviorState> {
     const lane = telegramLane;
     const transport = lane.transport;
@@ -1328,7 +1375,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         reject(new HookPrefsTimeoutError());
       }, prefsTimeoutMs ?? DEFAULT_PREFS_TIMEOUT_MS);
       timer.unref?.();
-      lane.pendingBehavior.set(requestId, { bindingId, resolve, reject, timer });
+      lane.pendingBehavior.set(requestId, { bindingId, resolve, reject, timer, assertRequest });
     });
   }
 
@@ -1450,6 +1497,71 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     }
   }
 
+  const feishuGroupSyncs = new Map<string, Promise<HookSlackToolResult>>();
+
+  function syncFeishuBindings(lane: NeutralProviderLane): void {
+    if (lane.config.provider !== 'feishu' || !lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_GROUP_SETTINGS)) return;
+    const apps = new Set(confirmedLaneBindings(lane).map(row => row.scopeId));
+    for (const appId of apps) {
+      if (appId) void syncFeishuApp(appId);
+    }
+  }
+
+  function syncFeishuApp(scopeId: string): Promise<HookSlackToolResult> {
+    const generation = accountGeneration;
+    const previous = feishuGroupSyncs.get(scopeId) ?? Promise.resolve();
+    const pending = previous.then((): HookSlackToolResult | Promise<HookSlackToolResult> => {
+      if (!accountActive || generation !== accountGeneration) {
+        return { ok: false, error: { code: 'NOT_BOUND', message: 'Feishu group settings changed.' } };
+      }
+      const settings = store.get().feishuGroupSettings?.[scopeId] ?? DEFAULT_FEISHU_GROUP_SETTINGS;
+      return manager.callOfficialImTool('feishu', FEISHU_GROUP_SETTINGS_SYNC, {
+        scopeId, ...feishuGroupDecisionScope(settings),
+      });
+    });
+    feishuGroupSyncs.set(scopeId, pending);
+    const clear = () => {
+      if (feishuGroupSyncs.get(scopeId) === pending) feishuGroupSyncs.delete(scopeId);
+    };
+    void pending.then(clear, clear);
+    return pending;
+  }
+
+  const feishuGroupValidations = new Map<string, {
+    at: number; lastChatId: string; pending: Promise<readonly string[]> | null;
+  }>();
+
+  function validateFeishuGroups(scopeId: string, principalId: string, chatIds: string[]): Promise<readonly string[]> {
+    const lane = laneByProvider.get('feishu');
+    if (!lane?.serverFeatures.includes(HOOK_FEATURE_FEISHU_GROUP_VALIDATION) || chatIds.length === 0) {
+      return Promise.resolve([]);
+    }
+    const key = feishuGroupListKey(scopeId, principalId);
+    const previous = feishuGroupValidations.get(key);
+    if (previous?.pending) return previous.pending;
+    const now = Date.now();
+    if (previous && now - previous.at < 60_000) return Promise.resolve([]);
+    const sorted = [...chatIds].sort();
+    const next = sorted.findIndex(id => id > (previous?.lastChatId ?? ''));
+    const start = Math.max(0, next);
+    const batch = [...sorted.slice(start), ...sorted.slice(0, start)].slice(0, FEISHU_GROUP_VALIDATION_BATCH_SIZE);
+    const generation = accountGeneration;
+    const pending = manager.callOfficialImTool('feishu', FEISHU_GROUP_VALIDATE, {
+      scopeId, principalId, chatIds: batch,
+    }).then(result => {
+      if (!accountActive || generation !== accountGeneration || !result.ok) return [];
+      const removed = (result.result as { removedChatIds?: unknown } | null)?.removedChatIds;
+      return Array.isArray(removed) ? batch.filter(id => removed.includes(id)) : [];
+    });
+    const entry: { at: number; lastChatId: string; pending: Promise<readonly string[]> | null } = {
+      at: now, lastChatId: batch[batch.length - 1], pending,
+    };
+    feishuGroupValidations.set(key, entry);
+    const clear = () => { entry.pending = null; };
+    void pending.then(clear, clear);
+    return pending;
+  }
+
   function laneView(lane: NeutralProviderLane): ProviderHookView {
     const enabled = lane.config.isEnabled();
     const url = lane.config.getUrl().trim();
@@ -1471,6 +1583,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         bindings: lane.confirmedBindings.map((row) => ({ ...row, actions: row.actions.filter(
           (action) => action !== 'select_device' || selectionReady) })),
         multiBindAvailable: storeMultiBindReady(lane),
+        ...(lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_GROUP_SETTINGS) ? {
+          feishuGroupSettingsAvailable: true,
+          feishuGroupSettings: store.get().feishuGroupSettings ?? {},
+        } : {}),
       } : {}),
       capabilityPending: enabled && url.length > 0 && !lane.serverWelcomeReceived,
       behaviorAvailable:
@@ -1928,6 +2044,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           && (awaitingStart || acceptedPayload.completedAttemptId !== previous?.attemptId)));
     if (preserveAttempt) {
       if (storeMultiBindReady(lane)) persistFeishuBindings(lane);
+      syncFeishuBindings(lane);
       if (view.state === 'confirmed' || (isStateSnapshot && lane.confirmedBindings.length > 0)) onHookReadyForPrefsMirror?.('feishu');
       if (previous?.expiresAt && activeAttempt) armLaneBindWatchdog(lane, previous.expiresAt);
       notifyStatus(toView());
@@ -1963,6 +2080,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       persistFeishuBindings(lane);
       if (view.state === 'confirmed' || (isStateSnapshot && lane.confirmedBindings.length > 0)) onHookReadyForPrefsMirror?.('feishu');
     } else persistLaneBinding(lane, view);
+    syncFeishuBindings(lane);
     if (
       (view.state === 'pending' || view.state === 'awaiting_confirmation') &&
       view.expiresAt !== null
@@ -2074,8 +2192,17 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           if (transport !== null && status === 'connected') {
             transport.send(makeBindRevoke({ pendingOnly: true }));
           }
+          const { purpose, teamId } = pendingBind;
           pendingBind = null;
           notifyStatus(toView());
+          deps.onSlackBindUpdate?.({
+            state: 'expired',
+            purpose,
+            teamId,
+            slackUserId: null,
+            slackUserName: null,
+            message: null,
+          });
           log.info('multi-team add-binding authorize timed out, pending cleared');
         } else {
           pendingBind = { ...pendingBind, state: 'expired', authorizeUrl: null };
@@ -2563,6 +2690,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           const workingDevice = { ...msg.payload.workingDevice };
           lane.confirmedBindings = lane.confirmedBindings.map((row) => row.bindingId === known.bindingId ? { ...row, workingDevice } : row);
           if (lane.binding?.state === 'confirmed' && lane.binding.bindingId === known.bindingId) lane.binding = { ...lane.binding, workingDevice };
+          if (expectedProvider === 'feishu' && known.scopeId && workingDevice.isCurrent &&
+            lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_GROUP_SETTINGS)) {
+            void syncFeishuApp(known.scopeId);
+          }
           notifyStatus(toView());
         }
       }
@@ -2653,6 +2784,12 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         ) {
           pending.reject(new HookNotConnectedError('telegram'));
           log.warn('provider behavior state bindingId mismatch, dropped');
+          return;
+        }
+        try {
+          pending.assertRequest?.();
+        } catch {
+          pending.reject(new HookNotConnectedError('telegram'));
           return;
         }
         const view = telegramBehaviorView(msg.payload);
@@ -2765,6 +2902,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           );
           return;
         }
+      }
+      if (msg.payload.kind === 'feishu-group-decision') {
+        const scopeId = msg.payload.recipient?.scopeId;
+        if (expectedProvider !== 'feishu' || !lane?.serverFeatures.includes(HOOK_FEATURE_FEISHU_GROUP_SETTINGS) || !scopeId) return;
+        const settings = store.get().feishuGroupSettings?.[scopeId];
+        send(makeQueryResponse({
+          queryId: msg.payload.queryId, kind: msg.payload.kind, error: null, ok: true,
+          feishuGroupDecision: decideFeishuGroupMessage(settings, msg.payload.feishuGroup),
+        }));
+        return;
       }
       const admittedGeneration = accountGeneration;
       trackAccountOp(
@@ -2956,6 +3103,15 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           }),
         );
         return;
+      }
+      const group = msg.payload.source?.feishuGroup;
+      if (feishuLane && lane?.serverFeatures.includes(HOOK_FEATURE_FEISHU_GROUP_SETTINGS) &&
+        group?.chatId === feishuLane.chatId && group.chatMode !== null) {
+        try {
+          store.observeFeishuGroup?.(feishuLane.appId, feishuLane.openId, group, msg.payload.source?.channelName);
+        } catch {
+          log.warn('Could not save the local Feishu group');
+        }
       }
       if (dispatcher) {
         let cardCaller: CardCaller | undefined;
@@ -3220,7 +3376,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           );
         } else if (lane.status === 'connected') {
           const t = created;
-          const upload = uploadFor(lane, t);
+          const upload = uploadFor(lane, t, deps);
           dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures, ...(upload ? [upload] as const : []));
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }
@@ -3243,7 +3399,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         }
         if (s === 'connected' && laneCapabilityReady(lane)) {
           const t = created;
-          const upload = uploadFor(lane, t);
+          const upload = uploadFor(lane, t, deps);
           dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures, ...(upload ? [upload] as const : []));
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }
@@ -3264,7 +3420,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     }
   }
 
-  return {
+  const manager: HookControlManager = {
     sync() {
       stopAll();
       startEnabledProviders();
@@ -3394,7 +3550,12 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       notifyStatus(toView());
       return true;
     },
-    async setSlackCommunications(teamId, enabled) {
+    renewPendingBind(authorizeUrl) {
+      if (pendingBind?.state !== 'pending' || pendingBind.authorizeUrl !== authorizeUrl) return false;
+      armBindWatchdog();
+      return true;
+    },
+    async setSlackCommunications(teamId, enabled, assertRequest) {
       if (!serverFeatures.includes('slack-communications')) {
         return { ok: false, error: { code: 'SERVER_TOO_OLD', message: 'Slack server does not support device communications' } };
       }
@@ -3411,6 +3572,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         pendingBind === pendingBefore &&
         multiBindings.some((b) => b.teamId === teamId && b.slackUserId === target.slackUserId)
       ) {
+        assertRequest?.();
         if (initiateMultiBind(teamId, 'communications')) {
           return { ok: true, result: { authorizing: true } };
         }
@@ -3490,6 +3652,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (confirmedLaneBindings(lane).length === 0) {
         return fail('NOT_BOUND', `本设备未绑定官方 ${lane.config.label}，请先在设置中完成关联`);
       }
+      if (tool === FEISHU_GROUP_VALIDATE && (provider !== 'feishu' || !lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_GROUP_VALIDATION))) {
+        return fail('SERVER_TOO_OLD', 'Feishu group validation was not negotiated.');
+      }
+      if (provider === 'feishu' && tool === FEISHU_GROUP_SETTINGS_SYNC) {
+        if (!lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_GROUP_SETTINGS)) {
+          return fail('SERVER_TOO_OLD', 'Feishu group settings were not negotiated.');
+        }
+      }
       if (!lane.config.helloFeatures.includes(HOOK_FEATURE_IM_OUTBOUND)) {
         return fail('UNSUPPORTED', `官方 ${lane.config.label} 暂不支持主动外发`);
       }
@@ -3506,12 +3676,17 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (isV2OnlyTool && !lane.serverFeatures.includes(HOOK_FEATURE_IM_OUTBOUND_V2)) {
         return fail('SERVER_TOO_OLD', `官方 ${lane.config.label} 服务端尚未升级支持此操作（需要 im-outbound-v2）`);
       }
-      if (tool === IM_OUTBOUND_TOOL_SEND_FILE && Buffer.isBuffer(args?.attachmentBytes)) {
+      let localTransfer = false;
+      if (tool === IM_OUTBOUND_TOOL_SEND_FILE && (Buffer.isBuffer(args?.attachmentBytes) ||
+          (provider === 'telegram' && isAttachmentStream(args?.attachmentBytes)))) {
         const { attachmentBytes, checkUpload, ...rest } = args;
         const upload = uploadFor(lane, t);
+        localTransfer = provider === 'telegram' && attachmentBytes.length > TELEGRAM_UPLOAD_LIMIT;
+        if (!upload && !Buffer.isBuffer(attachmentBytes)) return fail('SERVER_TOO_OLD', 'Telegram 文件上传能力已变更。');
         const legacyLimit = provider === 'discord' ? 8 : 20;
         if (upload?.maxBytes && attachmentBytes.length > upload.maxBytes) {
-          return fail('FILE_TOO_LARGE', `当前连接仅支持 ${Math.ceil(upload.maxBytes / 1024 ** 2)} MiB 以内的文件。`);
+          const limit = upload.maxBytes === TELEGRAM_LOCAL_LIMIT ? '2,000 MB' : Math.ceil(upload.maxBytes / 1024 ** 2) + ' MiB';
+          return fail('FILE_TOO_LARGE', `当前连接仅支持 ${limit} 以内的文件。`);
         }
         if (!upload && attachmentBytes.length > legacyLimit * 1024 * 1024) {
           return fail('SERVER_TOO_OLD', `${lane.config.label} 服务端升级前仅支持 ${legacyLimit} MiB 以内的文件。`);
@@ -3521,14 +3696,15 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
             ? { ...rest, [provider === 'telegram' ? 'telegramUploadId' : 'attachmentUploadId']: await upload(attachmentBytes, undefined, () => {
                 if (typeof checkUpload === 'function') checkUpload();
               }) }
-            : { ...rest, dataBase64: attachmentBytes.toString('base64') };
+            : { ...rest, dataBase64: (attachmentBytes as Buffer).toString('base64') };
           if (typeof checkUpload === 'function') checkUpload();
         } catch {
           return fail('UPLOAD_FAILED', '附件上传未完成，未发送，可单独重试该文件。');
         }
       }
       const requestId = randomUUID();
-      const isWrite = tool !== IM_OUTBOUND_TOOL_LIST_TARGETS && tool !== IM_OUTBOUND_TOOL_READ_MESSAGES;
+      const isWrite = tool !== IM_OUTBOUND_TOOL_LIST_TARGETS && tool !== IM_OUTBOUND_TOOL_READ_MESSAGES
+        && tool !== FEISHU_GROUP_VALIDATE;
       return new Promise<HookSlackToolResult>((resolve) => {
         if (
           !t.send(
@@ -3559,11 +3735,13 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
                   message: `官方 ${lane.config.label} 请求超时（服务端无应答），请稍后重试`,
                 },
           });
-        }, toolTimeoutMs ?? (args?.telegramUploadId || args?.attachmentUploadId ? 240_000 : DEFAULT_TOOL_TIMEOUT_MS));
+        }, toolTimeoutMs ?? (localTransfer ? 65 * 60_000 : args?.telegramUploadId || args?.attachmentUploadId ? 240_000 : DEFAULT_TOOL_TIMEOUT_MS));
         timer.unref?.();
         lane.pendingTools.set(requestId, { isWrite, resolve, timer });
       });
     },
+    syncFeishuGroupSettings: syncFeishuApp,
+    validateFeishuGroups,
     getOfficialImAvailability() {
       const describe = (provider: OfficialImProvider): OfficialImProviderAvailability => {
         const lane = laneByProvider.get(provider)!;
@@ -3838,7 +4016,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         }),
       );
     },
-    setTelegramBehavior(bindingId, patch) {
+    setTelegramBehavior(bindingId, patch, assertRequest) {
       return sendTelegramBehaviorRequest(bindingId, (requestId, currentBindingId) => {
         const payload: ProviderBehaviorSetPayload = {
           requestId,
@@ -3851,16 +4029,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
             : {}),
         };
         return makeProviderBehaviorSet(payload);
-      });
+      }, assertRequest);
     },
-    setTelegramGroupActivation(bindingId, chatId, mode) {
+    setTelegramGroupActivation(bindingId, chatId, mode, assertRequest) {
       return sendTelegramBehaviorRequest(bindingId, (requestId, currentBindingId) =>
         makeProviderBehaviorSet({
           requestId,
           provider: 'telegram',
           bindingId: currentBindingId,
           groupActivation: { chatId, value: mode === 'always' ? 'always' : null },
-        }),
+        }), assertRequest,
       );
     },
     activateAccount() {
@@ -3877,6 +4055,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       accountActive = false;
       unregisterInboxBinding?.();
       accountGeneration += 1;
+      feishuGroupValidations.clear();
       dispatcher?.settleAckReactions();
       resetTelegramEmojiReactions();
       for (const lane of lanes) {
@@ -3957,4 +4136,5 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       dispatcher?.dispose();
     },
   };
+  return manager;
 }

@@ -11,6 +11,7 @@ import type { HostIpcHandlerContext, HostIpcBinding } from '../ipc-bindings/inde
 import { resolveHostRegion } from '../profile-path.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { Maker } from '@cindy/maker-core';
+import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.js';
@@ -33,12 +34,13 @@ import http from 'node:http';
 import { type Logger } from '@cindy/maker-core';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { DOCUMENT_LIFETIME_MS } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.js';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { HOST_IPC_FAMILIES, hostIpcFingerprint, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_FAMILIES, checkHostIpcValue, hostIpcFingerprint, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
-import { registerAgentProcess, resolveAgentProcessRegistration } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
-import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
+import { readRegisteredProcessIdentity, registerAgentProcess, resolveAgentProcessRegistration } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
+import { createWave4RuntimeOwners, createWave4WindowRegistrar } from '../agent/wave4/runtimeOwners.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createEventHub } from '../events.mjs';
@@ -48,7 +50,7 @@ import { createHostServer } from '../server.mjs';
 import { createHostAssemblyContext } from './context.js';
 import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.js';
 import { hostAssemblySources } from './wiring/index.js';
-import { batchTwoSources } from './wiring/services.js';
+import { batchOneSources, batchTwoSources } from './wiring/services.js';
 
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
 const family = 'wave4-worker-lifecycle';
@@ -60,6 +62,11 @@ const acknowledge = 'maker:worker:acknowledge-done';
 const archive = 'maker:worker:archive';
 const generate = 'maker:schedule:generate-pre-run-hook';
 const generateV2 = 'maker:schedule:generate-pre-run-hook:v2';
+const testHook = 'maker:schedule:test-pre-run-hook';
+const workerPref = 'maker:worker-permission-preference';
+const rolesApply = 'maker:worker-roles:apply';
+const rolesGet = 'maker:worker-roles:get';
+const workerCreate = 'maker:worker:create';
 const terminate = 'process-monitor:terminate-agent';
 const lifetime = 'internal:document-lifetime';
 const readOwner = getActiveDataOwnerPushStamp;
@@ -73,6 +80,7 @@ async function fixture(t: TestContext) {
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   process.env.CINDY_HOST_APP_DATA_DIR = root;
   const state = { held: false, generation: 0, device: false, current: true, entered() {}, afterCommit() {}, beforeWrite() {},
+    generatedScript: 'process.stdout.write("generated");',
     request: undefined as HostIpcHandlerContext | undefined };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.ok(state.current, 'cutover'); },
@@ -159,12 +167,15 @@ async function fixture(t: TestContext) {
     git: { isTurnRunning: () => false, getWorktree: () => worktree },
     captureDocument: (req, guard) => confirmations.captureDocument(req, readOwner, guard),
   });
-  const confirmations = owners.bindConfirmations(createHostConfirmations({ current }));
+  const confirmations = owners.bindConfirmations(createHostConfirmations({
+    current,
+    onRegistered: createWave4WindowRegistrar(owners.registerSessionWindow),
+  }));
   let requests = 0;
   const gateway = http.createServer((req, res) => {
     req.resume();
     requests++;
-    const content = '```js\nprocess.stdout.write("generated");\n```';
+    const content = '```js\n' + state.generatedScript + '\n```';
     res.writeHead(200, { 'content-type': 'application/json' })
       .end(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }] }));
   });
@@ -184,11 +195,22 @@ async function fixture(t: TestContext) {
   });
   const services = {
     admission: lease, profileDir: profile, taskWriteAdmission: ports, eventHub: events, runtime: { owner: 'A' },
-    captureWave4: owners.capture, inputQueue: queue,
+    account: { realm: 'global', authenticated: true }, accountUser: { id: 'A' }, currentSessionToken: 'token',
+    captureWave4: owners.capture, inputQueue: queue, orca,
     agentGraph: { maker }, currentGateway: () => ({ endpoint, credential: 'fixture' }), listProviders: async () => ({ providers: [] }),
     layout, hostLog: logger, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: auxiliary, generatedImages: {},
     interactionBroker: {}, profileHolds: {}, ownerBoundary: {}, assertHostIpcWritable: lease.assertCurrent,
   } as unknown as Parameters<typeof hostAssemblySources>[0] & Parameters<typeof batchTwoSources>[0];
+  const batch = batchOneSources(services as unknown as Parameters<typeof batchOneSources>[0], {
+    current,
+    account: {} as never,
+    modelAccess: {} as never,
+    config: {} as never,
+    modelGroups: {} as never,
+    fallback: () => null as never,
+    observeControl: () => undefined as never,
+    invalidateBot() {},
+  });
   const second = batchTwoSources(services, {
     current, auxiliary, config: { readKey: () => null, publicViews: () => [] } as never,
     credentials: { read: () => assert.fail(), write: () => assert.fail() } as never,
@@ -204,7 +226,7 @@ async function fixture(t: TestContext) {
       },
     },
   });
-  (await owners.beginStartup())({ current, second, im: { official: () => null }, rotate: () => assert.fail() });
+  (await owners.beginStartup())({ current, batch, second, im: { official: () => null }, rotate: () => assert.fail() });
   cleanups.push(owners.retire);
   const ctx = createHostAssemblyContext(hostAssemblySources(services));
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY.filter(f => f.family === family), ctx)[family];
@@ -223,7 +245,12 @@ async function fixture(t: TestContext) {
   const server = createHostServer({ instanceId: 'host', token, events, isOwnerReady: () => true,
     readSessionOwnerStamp: readOwner, ipcRoute: route, connectController(caller: string, send: () => boolean) {
       const stop = confirmations.connect(caller, send), register = stop.registerDocument;
-      return Object.assign(stop, { registerDocument: (id: string, deliver: () => boolean) => register(id, owner, deliver) });
+      return Object.assign(stop, {
+        registerDocument: (id: string, deliver: () => boolean) =>
+          register(id, owner, Object.assign(deliver, {
+            bindWindow: () => ({ windowRole: 'main' as const, connectionGeneration: 1 }),
+          })),
+      });
     } });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port;
@@ -268,8 +295,8 @@ async function fixture(t: TestContext) {
       cleanups.push(async () => { clearInterval(timer); await pending; });
       t.after(() => assert.ifError(failure));
     }
-    const send = (channel: string, args: unknown[], extra = {}, signal?: AbortSignal) =>
-      post(channel, { args, documentTicket: ticket }, extra, signal);
+    const send = (channel: string, args: unknown[], extra = {}, signal?: AbortSignal, extraBody: object = {}) =>
+      post(channel, { args, documentTicket: ticket, ...extraBody }, extra, signal);
     return {
       connection, send, renew, retire: () => post(lifetime, { operation: 'retire', ticket }),
       async invoke(channel: string, ...args: unknown[]) {
@@ -281,7 +308,7 @@ async function fixture(t: TestContext) {
   }
   cleanups.unshift(() => assert.deepEqual(mismatches, []));
   const read = () => db.prepare("SELECT extra_dirs FROM sessions WHERE id='lead'").pluck().get();
-  return { root, db, orca, workDir, sends, state, hold, openWindow, read, url, token, owner, release: occupancy.release,
+  return { root, db, client, orca, workDir, sends, state, hold, openWindow, read, url, token, owner, release: occupancy.release,
     writes: () => persisted, requests: () => requests, second, queue };
 }
 
@@ -400,18 +427,43 @@ test('Git discards selected file, hunk and remainder and refuses push without a 
 test('termination verifies the registered process identity and only stops the disposable direct child', async t => {
   const f = await fixture(t);
   const a = await f.openWindow();
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)', '--', '--type=utility', 'node.mojom.NodeService'],
-    { stdio: 'ignore' });
+  const child = spawn(process.execPath,
+    ['-e', "process.stdout.write('ready\\n'); setInterval(() => {}, 10000)", '--', '--type=utility', 'node.mojom.NodeService'],
+    { stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = once(child, 'exit');
-  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
-  await once(child, 'spawn');
+  let output = '';
+  const ready = new Promise<void>((resolve, reject) => {
+    // real-wait: bounds how long a stalled CI runner may take to start the disposable child
+    const timer = setTimeout(() => reject(new Error('disposable child never reported ready: ' + output)), 15_000);
+    const settle = (error?: Error) => { clearTimeout(timer); if (error) reject(error); else resolve(); };
+    for (const stream of [child.stdout!, child.stderr!]) stream.setEncoding('utf8').on('data', (chunk: string) => {
+      output += chunk;
+      if (output.includes('ready\n')) settle();
+    });
+    child.once('error', settle);
+    child.once('exit', (code, signal) => settle(new Error(`disposable child exited before ready: ${code} ${signal} ${output}`)));
+  });
+  t.after(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill();
+    await exited;
+  });
+  await ready;
   const pid = child.pid!;
   const unregister = registerAgentProcess(pid, 'acp', 'task-host', 'lead');
   t.after(unregister);
-  const processInstanceId = resolveAgentProcessRegistration(pid)!.instanceId;
+  const diagnose = () => JSON.stringify({
+    exitCode: child.exitCode, signalCode: child.signalCode, output,
+    registered: resolveAgentProcessRegistration(pid)?.osIdentity ?? null, current: readRegisteredProcessIdentity(pid),
+  });
+  const registration = resolveAgentProcessRegistration(pid);
+  if (!registration?.osIdentity) assert.fail('registration captured no OS identity: ' + diagnose());
+  const processInstanceId = registration.instanceId;
   const wrong = await a.send(terminate, [{ pid, processInstanceId: randomUUID() }]);
   assert.equal(wrong.error?.code, 'NOT_FOUND', JSON.stringify(wrong));
-  assert.deepEqual(await a.invoke(terminate, { pid, processInstanceId }), { pid, kind: 'acp' });
+  const stopped = await a.send(terminate, [{ pid, processInstanceId }]);
+  if (stopped.status !== 200) assert.fail(JSON.stringify(stopped) + ' ' + diagnose());
+  assert.deepEqual(stopped.result, { pid, kind: 'acp' });
   await exited;
 });
 
@@ -425,15 +477,22 @@ test('all mounted actions reject missing streams, wrong windows, web, device and
     ['git-review:discard-all', [files]], ['git-review:discard-file', [files]],
     ['git-review:discard-hunk', [{ sessionId, diff: {}, hunkIndex: 1 }]], ['git-review:push', [{ sessionId }]],
     [generate, [{ description: 'forbidden', workingDir: f.workDir }]],
-    [generateV2, [{ description: 'forbidden', workingDir: f.workDir, agentKind: 'pi' }]], [disable, [sessionId]],
-    [dirs, [sessionId, [f.root]]], [acknowledge, [worker]], [archive, [worker]],
+    [generateV2, [{ description: 'forbidden', workingDir: f.workDir, agentKind: 'pi' }]],
+    [testHook, [{ targetSessionId: sessionId, command: 'echo forbidden' }]],
+    [disable, [sessionId]],
+    [dirs, [sessionId, [f.root]]],
+    [workerPref, []],
+    [rolesApply, [{ kind: 'forget', role: 'reviewer' }]],
+    [rolesGet, []],
+    [acknowledge, [worker]], [archive, [worker]],
+    [workerCreate, [{ leadSessionId: sessionId, role: 'builder', label: 'worker-a' }]],
     [dispatch, [sessionId, 'w', 'task', 1, false]], [terminate, [{ pid: process.pid, processInstanceId: 'invalid' }]],
   ];
   assert.deepEqual(entries.map(entry => entry.channel), commands.map(([channel]) => channel));
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
     assert.equal(entry.documentScope, 'connection');
-    assert.equal(entry.awaitsAcceptedWork, true);
+    if (entry.access === 'write') assert.equal(entry.awaitsAcceptedWork, true);
     assert.deepEqual(entry.audience, ['local']);
   }
   for (const [key, args] of commands) {
@@ -518,3 +577,256 @@ for (const fault of ['account', 'generation', 'lease', 'navigation', 'abort']) {
     assert.equal(f.read(), JSON.stringify([dir]));
   });
 }
+
+test('worker roles, permission preference, worker creation with pickedProject, and restricted hook test work over HTTP', async t => {
+  const f = await fixture(t);
+  await f.orca.initialize();
+  const a = await f.openWindow();
+  const b = await f.openWindow();
+
+  assert.deepEqual(await a.invoke(rolesApply, {
+    kind: 'remember',
+    role: 'auditor',
+    task: 'verify release',
+    permission: 'auto',
+    choice: { agent: 'codex' },
+  }), { ok: true });
+  const roles = await a.invoke(rolesGet) as { roles: Array<{ role: string }> };
+  assert.equal(roles.roles[0]?.role, 'auditor');
+
+  const prefBefore = await a.invoke(workerPref) as { override: string | null; defaultMode: string };
+  assert.equal(prefBefore.override, 'auto');
+  const unconfirmed = await a.send(workerPref, [{ kind: 'reset', confirmedFullAccess: false }]);
+  assert.notEqual(unconfirmed.status, 200);
+  const prefReset = await a.invoke(workerPref, { kind: 'reset', confirmedFullAccess: true }) as { override: string | null };
+  assert.equal(prefReset.override, null);
+
+  await f.orca.memberPorts.enableOrca('lead', {
+    workerAgent: 'codex',
+    model: 'local',
+    providerId: 'provider',
+    label: 'seed',
+    workerPermissionMode: 'auto',
+  });
+  const pickedDir = path.join(f.root, 'picked-worker-dir');
+  fs.mkdirSync(pickedDir);
+  const unpicked = await a.send(workerCreate, [{
+    leadSessionId: 'lead',
+    role: 'builder',
+    label: 'unpicked',
+    agent: 'codex',
+    model: 'local',
+    providerId: 'provider',
+    workingDir: pickedDir,
+    projectPath: pickedDir,
+  }]);
+  assert.notEqual(unpicked.status, 200);
+
+  const pickedProject = await captureProjectRoot(pickedDir);
+  const pickedRes = await a.send(workerCreate, [{
+    leadSessionId: 'lead',
+    role: 'builder',
+    label: 'picked',
+    agent: 'codex',
+    model: 'local',
+    providerId: 'provider',
+    workingDir: pickedDir,
+    projectPath: pickedDir,
+    workerPermissionMode: 'auto',
+  }], {}, undefined, { pickedProject });
+  assert.equal(pickedRes.status, 200, JSON.stringify(pickedRes));
+
+  const arbitrary = await a.send(testHook, [{ targetSessionId: 'lead', command: 'echo blocked' }]);
+  assert.notEqual(arbitrary.status, 200);
+
+  const generated = await a.invoke(generate, {
+    description: 'verify build',
+    targetSessionId: 'lead',
+    workingDir: f.workDir,
+  }) as { ok: boolean; command: string; filePath: string };
+  assert.equal(generated.ok, true);
+  const tested = await a.invoke(testHook, {
+    targetSessionId: 'lead',
+    command: generated.command,
+  }) as { exitCode: number | null; stdout: string };
+  assert.equal(tested.exitCode, 0);
+  assert.match(tested.stdout, /generated/);
+
+  const otherWindow = await b.send(testHook, [{ targetSessionId: 'lead', command: generated.command }]);
+  assert.notEqual(otherWindow.status, 200);
+
+  fs.writeFileSync(generated.filePath, 'process.stdout.write("tampered");\n');
+  const tampered = await a.send(testHook, [{ targetSessionId: 'lead', command: generated.command }]);
+  assert.notEqual(tampered.status, 200);
+});
+
+test('test-pre-run-hook proxy validates CINDY_PRECHECK_OK, skip nextCheckAt, prCheckDiagnosis, and rejects unknown fields', async t => {
+  const f = await fixture(t);
+  const a = await f.openWindow();
+  const signal = new AbortController().signal;
+  const stream = { id: a.connection, instance: 'host', owner: f.owner, signal };
+  const doc = { id: randomUUID(), signal };
+  const proxy = createHostIpcProxy({
+    baseUrl: f.url, token: f.token, instanceId: stream.instance, modelConnection: () => stream,
+    readOwner: () => ({ ...f.owner, canEnterApp: true }), applyAuthState() { assert.fail(); },
+  });
+  const generateEntry = findHostIpcEntry(generate)!;
+  const testEntry = findHostIpcEntry(testHook)!;
+
+  f.state.generatedScript = 'console.log("CINDY_PRECHECK_OK");\nprocess.exit(0);';
+  const generated = await proxy.invoke(generateEntry, [{
+    description: 'verify precheck ok',
+    targetSessionId: 'lead',
+    workingDir: f.workDir,
+  }], doc) as { ok: boolean; command: string; filePath: string };
+  assert.equal(generated.ok, true);
+
+  const passed = await proxy.invoke(testEntry, [{
+    targetSessionId: 'lead',
+    command: generated.command,
+  }], doc) as { status: string; decision: string; exitCode: number | null; checkSucceeded?: true; stdout: string };
+  assert.equal(passed.status, 'passed');
+  assert.equal(passed.decision, 'run');
+  assert.equal(passed.exitCode, 0);
+  assert.equal(passed.checkSucceeded, true);
+  assert.match(passed.stdout, /CINDY_PRECHECK_OK/);
+
+  const scheduleStorage = new DrizzleScheduleStorage(() => f.client.drizzle, () => {});
+  const saveHook = async (id: string, filename: string, body: string) => {
+    const file = path.join(f.workDir, filename);
+    fs.writeFileSync(file, body);
+    const command = `cindy-node-script "${filename}"`;
+    await scheduleStorage.insert({
+      id,
+      name: id,
+      prompt: 'p',
+      kind: 'cron',
+      cronExpr: '0 * * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: false,
+      agentKind: 'codex',
+      workspaceKind: 'project',
+      workingDir: f.workDir,
+      useWorktree: false,
+      targetSessionId: 'lead',
+      source: 'user',
+      preRunHook: { command },
+      notify: { desktop: false, feishu: false },
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    return command;
+  };
+
+  const targetNextCheckAt = Date.now() + 120_000;
+  const skipCmd = await saveHook(
+    'skip-hook',
+    'skip-next-check.mjs',
+    `console.log("CINDY_NEXT_CHECK_AT=${targetNextCheckAt}");\nconsole.log("CINDY_PRECHECK_OK");\nprocess.exit(2);\n`,
+  );
+  const skipped = await proxy.invoke(testEntry, [{
+    targetSessionId: 'lead',
+    command: skipCmd,
+  }], doc) as { status: string; decision: string; exitCode: number | null; checkSucceeded?: true; nextCheckAt?: number };
+  assert.equal(skipped.status, 'skipped');
+  assert.equal(skipped.decision, 'skip');
+  assert.equal(skipped.exitCode, 2);
+  assert.equal(skipped.checkSucceeded, true);
+  assert.equal(skipped.nextCheckAt, targetNextCheckAt);
+
+  const retryAt = Date.now() + 300_000;
+  const dnsCmd = await saveHook(
+    'dns-diagnosis-hook',
+    'dns-diagnosis.mjs',
+    `console.log("CINDY_PR_CHECK_DIAGNOSIS " + JSON.stringify({ kind: "dns", host: "api.github.com", failures: 3, retryAt: ${retryAt} }));\nprocess.exit(1);\n`,
+  );
+  const dnsFailed = await proxy.invoke(testEntry, [{
+    targetSessionId: 'lead',
+    command: dnsCmd,
+  }], doc) as {
+    status: string; decision: string; exitCode: number | null;
+    prCheckDiagnosis?: { kind: string; host?: string; device: string; failures: number; retryAt: number };
+  };
+  assert.equal(dnsFailed.status, 'failed');
+  assert.equal(dnsFailed.decision, 'block');
+  assert.equal(dnsFailed.exitCode, 1);
+  assert.equal(dnsFailed.prCheckDiagnosis?.kind, 'dns');
+  assert.equal(dnsFailed.prCheckDiagnosis?.host, 'api.github.com');
+  assert.equal(dnsFailed.prCheckDiagnosis?.failures, 3);
+  assert.equal(dnsFailed.prCheckDiagnosis?.retryAt, retryAt);
+  assert.ok(dnsFailed.prCheckDiagnosis?.device && dnsFailed.prCheckDiagnosis.device.trim().length > 0);
+
+  const rateCmd = await saveHook(
+    'rate-diagnosis-hook',
+    'rate-diagnosis.mjs',
+    `console.log("CINDY_PR_CHECK_DIAGNOSIS " + JSON.stringify({ kind: "rate-limit", failures: 1, retryAt: ${retryAt} }));\nprocess.exit(1);\n`,
+  );
+  const rateFailed = await proxy.invoke(testEntry, [{
+    targetSessionId: 'lead',
+    command: rateCmd,
+  }], doc) as {
+    status: string; decision: string; exitCode: number | null;
+    prCheckDiagnosis?: { kind: string; host?: string; device: string; failures: number; retryAt: number };
+  };
+  assert.equal(rateFailed.status, 'failed');
+  assert.equal(rateFailed.prCheckDiagnosis?.kind, 'rate-limit');
+  assert.equal(rateFailed.prCheckDiagnosis?.host, undefined);
+  assert.equal(rateFailed.prCheckDiagnosis?.failures, 1);
+  assert.equal(rateFailed.prCheckDiagnosis?.retryAt, retryAt);
+
+  assert.equal(checkHostIpcValue(testEntry.result, passed), null);
+  assert.equal(checkHostIpcValue(testEntry.result, skipped), null);
+  assert.equal(checkHostIpcValue(testEntry.result, dnsFailed), null);
+  assert.equal(checkHostIpcValue(testEntry.result, rateFailed), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, { ...passed, unexpectedField: true }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, { ...passed, nextCheckAfterMs: 1000 }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, { ...passed, summary: 'legacy' }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, { ...passed, checkSucceeded: false }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, { ...skipped, nextCheckAt: 1.5 }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, {
+    ...dnsFailed,
+    prCheckDiagnosis: { ...dnsFailed.prCheckDiagnosis!, extra: 'forbidden' },
+  }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, {
+    ...dnsFailed,
+    prCheckDiagnosis: { ...dnsFailed.prCheckDiagnosis!, kind: 'other' },
+  }), null);
+
+  let proxyAttempts = 0;
+  const badServer = http.createServer((req, res) => {
+    req.resume();
+    if (req.url === '/control/ipc-manifest') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        protocol: 1,
+        instanceId: 'host',
+        entries: [{ channel: testHook, fingerprint: hostIpcFingerprint(testEntry) }],
+      }));
+      return;
+    }
+    if (req.url === '/api/ipc/internal%3Adocument-lifetime') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result: 'ticket-1' }));
+      return;
+    }
+    proxyAttempts++;
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      ok: true,
+      result: { ...passed, unexpectedField: true },
+    }));
+  });
+  await new Promise<void>(resolve => badServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => { badServer.closeAllConnections(); return new Promise<void>(resolve => badServer.close(() => resolve())); });
+  const badPort = (badServer.address() as import('node:net').AddressInfo).port;
+  const badStream = { id: 'conn-1', instance: 'host', owner: f.owner, signal };
+  const badProxy = createHostIpcProxy({
+    baseUrl: `http://127.0.0.1:${badPort}`, token: f.token, instanceId: 'host',
+    modelConnection: () => badStream,
+    readOwner: () => ({ ...f.owner, canEnterApp: true }), applyAuthState() { assert.fail(); },
+  });
+  await assert.rejects(
+    badProxy.invoke(testEntry, [{ targetSessionId: 'lead', command: generated.command }], { id: randomUUID(), signal }),
+    { code: 'RESULT_UNKNOWN' },
+  );
+  assert.equal(proxyAttempts, 1);
+});

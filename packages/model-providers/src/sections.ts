@@ -28,6 +28,7 @@ export interface SectionModel {
   icon?: string;
   availability?: CatalogModel['availability'];
   upstreamAccess?: CatalogModel['upstreamAccess'];
+  upstreamGuide?: CatalogModel['upstreamGuide'];
 }
 
 export interface ProviderSection {
@@ -59,6 +60,7 @@ export function visibleModelUnion(
   providers: readonly ProviderView[],
   agent: AgentKind,
   isVisible: (providerId: string, model: CatalogModel) => boolean,
+  includeHiddenProviders = false,
 ): CatalogModel[] {
   return deriveModelList({
     providers,
@@ -66,6 +68,7 @@ export function visibleModelUnion(
     providerScope: 'connected-for-agent',
     isVisible,
     dedupe: 'first-wins',
+    includeHiddenProviders,
     excludeModel: (model, provider) =>
       !isAgentSelectableModel(model, { userProvider: provider.source === 'user' }),
   });
@@ -118,6 +121,7 @@ export function buildProviderSections(args: {
       if (m.icon !== undefined) sm.icon = m.icon;
       if (m.availability !== undefined) sm.availability = m.availability;
       if (m.upstreamAccess !== undefined) sm.upstreamAccess = m.upstreamAccess;
+      if (m.upstreamGuide !== undefined) sm.upstreamGuide = m.upstreamGuide;
       return sm;
     }),
   }));

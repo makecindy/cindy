@@ -1,4 +1,4 @@
-import type { HoldToTalkExternalActionKind } from './composerHoldToTalk';
+import type { HoldToTalkOverlayAction } from './composerHoldToTalk';
 
 export type MobileVoiceOverlayZone = 'send' | 'cancel' | 'edit';
 
@@ -15,34 +15,31 @@ export type MobileVoiceOverlayStrings = {
   releaseToSend: string;
   releaseToCancel: string;
   releaseToEdit: string;
-  secondsLeft: string;
   tapToSend: string;
-  tapLimitReached: string;
   cancel: string;
   edit: string;
   send: string;
   listening: string;
   preparing: string;
+  minimize?: string;
 };
 
 export type MobileVoiceOverlayState = {
   sessionId: string;
   tapMode: boolean;
-  limitSeconds: number;
-  startedAt: number;
+  minimizeSupported?: boolean;
   zone: MobileVoiceOverlayZone;
   settled: string;
   pending: string;
   level: number;
   phase: MobileVoiceOverlayPhase;
   closing: boolean;
-  held: boolean;
   strings: MobileVoiceOverlayStrings;
 };
 
 type OverlayEntry = {
   state: MobileVoiceOverlayState;
-  onAction: (action: HoldToTalkExternalActionKind) => void;
+  onAction: (action: HoldToTalkOverlayAction) => void;
   safetyTimer: ReturnType<typeof setTimeout> | null;
 };
 
@@ -113,9 +110,9 @@ export function setMobileVoiceOverlayZoneRects(rects: {
 export function presentMobileVoiceOverlay(input: {
   sessionId: string;
   tapMode: boolean;
-  limitSeconds: number;
+  minimizeSupported?: boolean;
   strings: MobileVoiceOverlayStrings;
-  onAction: (action: HoldToTalkExternalActionKind) => void;
+  onAction: (action: HoldToTalkOverlayAction) => void;
 }): boolean {
   if (currentEntry) return false;
   cancelRect = null;
@@ -124,15 +121,13 @@ export function presentMobileVoiceOverlay(input: {
     state: {
       sessionId: input.sessionId,
       tapMode: input.tapMode,
-      limitSeconds: input.limitSeconds > 0 ? input.limitSeconds : 180,
-      startedAt: Date.now(),
+      minimizeSupported: input.minimizeSupported,
       zone: 'send',
       settled: '',
       pending: '',
       level: 0,
       phase: 'preparing',
       closing: false,
-      held: false,
       strings: input.strings,
     },
     onAction: input.onAction,
@@ -151,16 +146,24 @@ export function updateMobileVoiceOverlay(
     phase: MobileVoiceOverlayPhase;
   },
 ): void {
-  if (!currentEntry || currentEntry.state.sessionId !== sessionId) return;
+  const entry = currentEntry;
+  if (!entry || entry.state.sessionId !== sessionId) return;
   const level = Number.isFinite(input.level) ? Math.max(0, Math.min(1, input.level)) : 0;
+  const state = entry.state;
+  if (
+    state.settled === input.settled
+    && state.pending === input.pending
+    && state.level === level
+    && state.phase === input.phase
+  ) return;
   currentEntry = {
-    ...currentEntry,
+    ...entry,
     state: {
-      ...currentEntry.state,
+      ...state,
       settled: input.settled,
       pending: input.pending,
-      level: currentEntry.state.held ? 0 : level,
-      phase: currentEntry.state.held ? 'listening' : input.phase,
+      level,
+      phase: input.phase,
     },
   };
   emit();
@@ -188,29 +191,16 @@ export function moveMobileVoiceOverlayPointer(
 
 export function chooseMobileVoiceOverlayAction(
   sessionId: string,
-  action: HoldToTalkExternalActionKind,
+  action: HoldToTalkOverlayAction,
 ): void {
   const entry = currentEntry;
   if (!entry || entry.state.sessionId !== sessionId) return;
 
-  if (action === 'limitReached') {
-    if (entry.state.closing || entry.state.held) return;
-    currentEntry = {
-      ...entry,
-      state: {
-        ...entry.state,
-        held: true,
-        level: 0,
-      },
-    };
-    emit();
-    entry.onAction('limitReached');
-    return;
-  }
-
   if (entry.state.closing) return;
 
-  if (action === 'cancel' || action === 'edit' || action === 'interrupted') {
+  if (action === 'minimize' && (!entry.state.tapMode || !entry.state.minimizeSupported)) return;
+
+  if (action === 'cancel' || action === 'edit' || action === 'interrupted' || action === 'minimize') {
     if (entry.safetyTimer) clearTimeout(entry.safetyTimer);
     currentEntry = null;
     cancelRect = null;

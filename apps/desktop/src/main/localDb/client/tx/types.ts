@@ -48,6 +48,7 @@ export type DbTxName =
   | 'projectAliases.replaceIdentity'
   | 'toolResults.compactSession'
   | 'session.agentSwitchFallback'
+  | 'session.agentSwitchWithBoundary'
   | 'context.rebuild'
   | 'goal.edit'
   | 'message.insert'
@@ -366,6 +367,12 @@ export interface SessionAgentSwitchFallbackArgs {
   updatedAt: number;
 }
 
+export interface SessionAgentSwitchWithBoundaryArgs {
+  sessionId: string;
+  row: { sql: string; params: unknown[] };
+  boundary: { id: string; clientId: string; content: string; createdAt: number };
+}
+
 export interface ContextRebuildArgs {
   manualAcp?: { sdkSessionId: string | null };
   sessionId: string;
@@ -503,6 +510,7 @@ export interface CompactSessionToolResultsArgs {
   afterRowid?: number;
   maxScanRows?: number;
   maxCompactRows?: number;
+  minBytes?: number;
   skipMessageScan?: boolean;
   pruneSubagentTranscripts?: boolean;
   maxDeleteTranscriptRows?: number;
@@ -528,6 +536,7 @@ export interface SessionImportShareSessionRow {
   permissionMode: string;
   providerId: string | null;
   status: string;
+  shareOriginId?: string;
   sdkSessionId: string | null;
   totalTokenUsage: number;
   totalCostUsd: number;
@@ -559,6 +568,7 @@ export interface SessionImportShareMessageRow {
 }
 
 export interface SessionImportShareArgs {
+  taskImages?: import('../../worker/opHandlers/taskImageRefsCore.js').TaskImageRef[];
   session: SessionImportShareSessionRow;
   messages: SessionImportShareMessageRow[];
   replaceSessions?: Array<{ id: string; status: 'active' | 'archived' }>;
@@ -1215,12 +1225,14 @@ export interface WechatRecordOutboxFailureArgs {
   nextRetryAt: number;
   terminal: boolean;
   errorCode: string;
+  terminalIfBlocking?: { now: number; contextNonce?: string };
 }
 
 export interface WechatRecordOutboxFailureResult {
   changed: boolean;
   taskId: string | null;
   taskFailed: boolean;
+  retryWithFreshContext?: boolean;
 }
 
 export interface WechatStopAllArgs {
@@ -1393,6 +1405,7 @@ export type DbTxArgsByName = {
   'projectAliases.replaceIdentity': ProjectAliasesReplaceIdentityArgs;
   'toolResults.compactSession': CompactSessionToolResultsArgs;
   'session.agentSwitchFallback': SessionAgentSwitchFallbackArgs;
+  'session.agentSwitchWithBoundary': SessionAgentSwitchWithBoundaryArgs;
   'context.rebuild': ContextRebuildArgs;
   'goal.edit': import('../../worker/opHandlers/goalEditTx.js').GoalEditArgs;
   'message.insert': MessageInsertArgs;
@@ -1520,6 +1533,7 @@ export type DbTxResultByName = {
   } | null;
   'toolResults.compactSession': CompactSessionToolResultsResult;
   'session.agentSwitchFallback': undefined;
+  'session.agentSwitchWithBoundary': undefined;
   'context.rebuild': { updatedAt: number; reused?: true } | undefined;
   'goal.edit': import('../../../goal-host/goalEditCore.js').CommittedGoalEdit;
   'message.insert': { changes: number };

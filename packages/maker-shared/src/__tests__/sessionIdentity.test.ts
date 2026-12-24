@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sessionWorkspaceTitle, sessionWorktreeLabel } from '../sessionIdentity.js';
+import { isSearchableSession, isTaskListSession, sessionWorkspaceTitle, sessionWorktreeLabel } from '../sessionIdentity.js';
 
 describe('sessionWorkspaceTitle', () => {
   it('returns Dialogue when there is no working dir', () => {
@@ -30,4 +30,17 @@ describe('sessionWorktreeLabel', () => {
     expect(sessionWorktreeLabel({ worktreePath: null })).toBeNull();
     expect(sessionWorktreeLabel({ worktreePath: '   ' })).toBeNull();
   });
+});
+
+it.each([
+  [{ orcaRole: null, orcaRemoteLead: null }, true, [true, true, true]],
+  [{ orcaRole: 'lead' }, true, [true, true, true]],
+  [{ orcaRole: 'worker', status: 'archived' }, false, [false, true, true]],
+  [{ orcaRole: null, orcaRemoteLead: {}, status: 'active' }, false, [false, false, false]],
+  [{ orcaRole: null, orcaRemoteLead: { releasedAt: 0 }, status: 'active' }, false, [false, false, true]],
+  [{ orcaRole: null, orcaRemoteLead: { releasedAt: 1, runtimeClosed: true }, status: 'active' }, false, [false, false, true]],
+  [{ orcaRole: null, orcaRemoteLead: {}, status: 'archived' }, false, [false, true, true]],
+] as const)('classifies task visibility for %j', (row, listed, searchable) => {
+  expect(isTaskListSession(row)).toBe(listed);
+  expect((['active', 'archived', 'all'] as const).map(scope => isSearchableSession(row, scope))).toEqual(searchable);
 });
