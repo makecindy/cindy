@@ -83,7 +83,6 @@ function includesBearerScheme(header: string): boolean {
     if (quoted && header[i] === '\\') i++;
     else if (header[i] === '"') quoted = !quoted;
     else if (!quoted && (header[i] === ',' || i === header.length)) {
-      // A comma can also introduce an auth-param named Bearer.
       if (/^\s*Bearer(?!\s*=)(?:\s|$)/i.test(header.slice(start, i))) return true;
       start = i + 1;
     }
