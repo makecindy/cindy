@@ -3401,6 +3401,12 @@ function assertRemoteControlTargetEnabled(deviceId: string, allowRevoked = false
 
 const CONNECT_READY_TIMEOUT_MS = 1_500;
 
+function embeddedClientNotInitialized(): DeviceLinkReadinessError {
+  return new DeviceLinkReadinessError(
+    new DeviceLinkError('NOT_CONNECTED', '[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized'),
+  );
+}
+
 async function ensureOnlineForRequest(deviceId?: string): Promise<void> {
   try {
     if (isDelegatedToLiveDaemon()) {
@@ -3512,7 +3518,7 @@ export async function openRemoteLink(
   assertRemoteControlTargetEnabled(deviceId, opts?.explicit);
   opts?.preSend?.();
   if (!isDelegatedToLiveDaemon() && !client) {
-    throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    throw embeddedClientNotInitialized();
   }
   const joinEntry = async (entry: OpenLinkInFlightEntry): Promise<LinkAcceptPayload> => {
     const waiter: OpenLinkWaiter = { guard: opts?.preSend };
@@ -3544,7 +3550,7 @@ export async function openRemoteLink(
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
     }
     if (!isDelegatedToLiveDaemon() && !client) {
-      throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+      throw embeddedClientNotInitialized();
     }
     const existingAfterProbe = openLinkInFlight.get(deviceId);
     if (existingAfterProbe) return joinEntry(existingAfterProbe);
@@ -3621,7 +3627,7 @@ export async function openRemoteLink(
       }
       return accepted;
     }
-    if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    if (!client) throw embeddedClientNotInitialized();
     const accepted = await client.openLink(
       deviceId,
       openPayload,
@@ -3806,7 +3812,7 @@ async function remoteInvokeLive(
         throw err;
       }
     }
-    if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    if (!client) throw embeddedClientNotInitialized();
     if (channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL) {
       const linkClient = client;
       await ensureInvokeLinkReady(
