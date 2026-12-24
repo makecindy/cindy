@@ -26,7 +26,7 @@ interface BotTransportPorts {
   discordExpired(): string;
   resolveImageUrl(url: string): string;
   shouldAnnounceFeishuLifecycle(): boolean;
-  discordLifecycleAnnouncement?: boolean;
+  discordLifecycle?: Pick<DiscordIMOptions, 'lifecycleAnnouncementDefault' | 'automaticLifecycleNotices'>;
   feishuRequestGuard?: FeishuIMOptions['requestGuard'];
   discordGatewayOptions: NonNullable<DiscordIMOptions['gatewayOptions']>;
   requestAttachment: NonNullable<DiscordIMOptions['requestAttachment']>;
@@ -89,7 +89,7 @@ export function createBotImTransports(host: IMHost, ports: BotTransportPorts) {
         resolveImageUrl: ports.resolveImageUrl,
         expiredCardNotice: ports.discordExpired,
         ownerNoticeText: phase => ports.translate(`settings.discordBot.ownerNotice.${phase}`),
-        ...(ports.discordLifecycleAnnouncement === undefined ? {} : { lifecycleAnnouncement: ports.discordLifecycleAnnouncement }),
+        ...ports.discordLifecycle,
         secretKeyPrefix, ipc: false,
       });
     },

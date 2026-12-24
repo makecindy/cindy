@@ -6,15 +6,14 @@
     "loading": "Memuat…",
     "conflict": "Visibilitas grup berubah. Coba lagi."
   },
-  "assistant": {
-    "actingFor": "{{name}} · untuk {{person}}"
-  },
   "progress": {
     "stop": "Hentikan",
     "stopMine": "Hentikan milikku",
     "stopAll": "Hentikan semua",
     "stopAllHint": "Termasuk permintaan orang lain",
-    "step": "Langkah {{step}}/{{total}}"
+    "step": "Langkah {{step}}/{{total}}",
+    "replyTo": "Balasan untuk {{person}}",
+    "replyingTo": "Membalas {{person}}"
   },
   "newMessagesBoundary": "BARU",
   "title": "Obrolan grup",
@@ -73,7 +72,10 @@
     "avatarHint": "Membuka menu anggota. Tekan dan tahan untuk menyebut anggota ini.",
     "allBots": "Semua Rekan",
     "groupBuddyTag": "Rekan grup",
-    "allBotsHint": "Hanya Rekan"
+    "allBotsHint": "Hanya Rekan",
+    "myBuddyTag": "Rekan saya",
+    "inThreadHint": "Topik ini",
+    "recentHint": "Terbaru"
   },
   "composer": {
     "label": "Pesan obrolan grup",
@@ -461,7 +463,7 @@
     "attachmentFailed": "Gagal membuka lampiran. Coba lagi.",
     "attachmentPreviewLoading": "Memuat lampiran…",
     "attachmentPreviewFailed": "Lampiran ini tidak bisa dipratinjau. Coba lagi.",
-    "attachmentPreviewTooLarge": "Berkas ini lebih dari 10 MB dan tidak bisa dipratinjau di ponsel.",
+    "attachmentPreviewNoSpace": "Ruang kosong di perangkat tidak cukup untuk menampilkan pratinjau lampiran.",
     "attachmentPreviewBinary": "Lampiran ini bukan teks yang bisa dibaca dan tidak bisa dipratinjau.",
     "attachmentPreviewTruncated": "Pratinjau dibatasi 10.000 baris dan 100.000 karakter.",
     "attachmentPreviewEmpty": "Berkas ini kosong.",
@@ -682,6 +684,9 @@
     "edit": "Ubah",
     "add": "Tambah",
     "aboutEmpty": "Tambahkan topik dan deskripsi grup supaya anggota baru langsung tahu isi obrolannya.",
+    "info": "Info grup",
+    "infoEmpty": "Kamu bisa mengubah nama, topik, dan deskripsi grup.",
+    "infoTopicHint": "Tampil di baris pertama bagian Info grup",
     "me": "Kamu di grup ini",
     "myProfile": "Profilmu di grup ini",
     "maskHint": "Saat seseorang menyebutmu dengan @, Rekan-mu yang membalas mewakilimu",
@@ -741,6 +746,11 @@
     "accessChatHint": "Menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadimu, dan tidak memanggil alat.",
     "accessToolsTitle": "Bisa memakai alat dan info",
     "accessToolsHint": "Bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan.",
+    "ownedMemberAccessChatHint": "Saat anggota lain bertanya, menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadimu, dan tidak memanggil alat.",
+    "ownedMemberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan.",
+    "memberAccessNoneHint": "Hanya pemiliknya yang bisa memintanya membalas di sini.",
+    "memberAccessChatHint": "Saat anggota lain bertanya, menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadi pemiliknya, dan tidak memanggil alat.",
+    "memberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimilikinya dan info pribadi pemiliknya; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku.",
     "capabilitiesRow": "Alat dan izin {{name}}",
     "capabilityScope": "Ini alat dan izin milik {{name}} sendiri, bukan pengaturan khusus grup ini.",
     "accessMenu": "Izin di grup ini",

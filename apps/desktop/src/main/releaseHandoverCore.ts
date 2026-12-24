@@ -1,3 +1,5 @@
+import { admissionDiagnosticCode } from '@cindy/maker-core/handover-error';
+import type { StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { createHash } from 'node:crypto';
 import type fs from 'node:fs';
 import path from 'node:path';
@@ -75,23 +77,30 @@ export function checksumPin(io: Files, root: string) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-export async function verifyHostRelease(io: Files, root: string, target: ReleaseTarget, pin: ReleasePin) {
+type ManagedPackageCheck = 'managed-host-package' | 'managed-host-directory' | 'managed-checksum-manifest' |
+  'managed-package-files' | 'managed-tree-observer' | 'managed-release-metadata';
+
+export async function verifyHostRelease(io: Files, root: string, target: ReleaseTarget, pin: ReleasePin,
+  checking?: (check: ManagedPackageCheck) => void, diagnostic?: StartupDiagnostic) {
   const { platform, arch, version, region } = target;
   requireRelease(['darwin', 'linux', 'win32'].includes(platform) && ['arm64', 'x64'].includes(arch) &&
     ['global', 'cn'].includes(region) && /^\d+\.\d+\.\d+$/.test(version) && version !== '0.0.0' &&
     /^[a-f0-9]{40}$/.test(pin.commit) && /^[1-9]\d*$/.test(pin.modules));
+  checking?.('managed-host-directory');
   let canonicalRoot: string;
   try {
     canonicalRoot = resolveVerifiedWindowsPhysicalPath(io, root, {
       kind: 'directory',
       platform: asNodePlatform(platform),
     }).canonical;
-  } catch {
+  } catch (error) {
+    diagnostic?.('managed-host-directory', admissionDiagnosticCode(error));
     throw new Error('Invalid managed Host release');
   }
   const pathApi = pathModuleFor(platform, canonicalRoot);
   const files = captureFiles(io);
   files.remember(canonicalRoot);
+  checking?.('managed-checksum-manifest');
   files.remember(pathApi.join(canonicalRoot, 'SHA256SUMS.json'));
   const bytes = readReleaseFile(io, pathApi.join(canonicalRoot, 'SHA256SUMS.json'), 32 * 1024 * 1024);
   requireRelease(createHash('sha256').update(bytes).digest('hex') === pin.sha256);
@@ -101,6 +110,7 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
   const node = platform === 'win32' ? 'bin/node.exe' : 'bin/node';
   for (const name of [node, 'bin/host.mjs', 'release.json']) requireRelease(remaining.has(name));
   const observes = platform === 'darwin' || platform === 'linux';
+  checking?.('managed-package-files');
   const rootDev = io.lstatSync(canonicalRoot, { bigint: true }).dev;
   let observerSeen = false;
   async function visit(dir: string) {
@@ -139,7 +149,8 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
           requireObserver(header && treeObserverHeaderMatches(header, platform, arch));
           try {
             io.accessSync(file, io.constants.X_OK);
-          } catch {
+          } catch (error) {
+            diagnostic?.('managed-tree-observer', admissionDiagnosticCode(error));
             requireObserver(false);
           }
           observerSeen = true;
@@ -150,14 +161,18 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
     }
   }
   await visit(canonicalRoot);
+  checking?.('managed-tree-observer');
   requireObserver(!observes || observerSeen);
+  checking?.('managed-checksum-manifest');
   requireRelease(!remaining.size && createHash('sha256').update(readReleaseFile(io, pathApi.join(canonicalRoot, 'SHA256SUMS.json'), 32 * 1024 * 1024)).digest('hex') === pin.sha256);
+  checking?.('managed-release-metadata');
   const raw = readReleaseFile(io, pathApi.join(canonicalRoot, 'release.json'));
   requireRelease(createHash('sha256').update(raw).digest('hex') === entries['release.json']);
   const release = JSON.parse(raw.toString('utf8'));
   requireRelease(release.version === version && release.platform === platform && release.arch === arch &&
     release.region === region && !('environment' in release) && release.modules === pin.modules &&
     release.commit === pin.commit && typeof release.runId === 'string' && /^[1-9]\d*$/.test(release.runId));
+  checking?.('managed-package-files');
   files.check();
   return files.check;
 }
@@ -167,7 +182,7 @@ type Launch = ReleaseTarget & {
   reset: boolean; api: boolean; unused: boolean; result?: string;
 };
 
-export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Launch) {
+export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Launch, diagnostic?: StartupDiagnostic) {
   if (!pin || !launch.packaged || launch.custom || launch.reset || launch.api ||
       launch.region === 'dev' || (launch.unused && !launch.result)) return;
   return async () => {
@@ -190,20 +205,37 @@ export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Lau
       });
       requireRelease(verifiedExe.stat.size > 0n);
       canonicalExecutable = verifiedExe.canonical;
-    } catch {
+    } catch (error) {
+      diagnostic?.('managed-executable', admissionDiagnosticCode(error));
       throw new Error('Invalid managed Host release');
     }
-    const files = captureFiles(io);
-    files.remember(canonicalExecutable);
-    files.remember(pathApi.join(canonicalResources, 'cindy-source.json'));
-    const source = readReleaseFile(io, pathApi.join(canonicalResources, 'cindy-source.json'));
-    requireRelease(JSON.parse(source.toString('utf8')).sourceCommit === pin.commit);
-    const checkHost = await verifyHostRelease(io, pathApi.join(canonicalResources, 'cindy-host'), launch, pin);
-    const release = Object.freeze({
-      version: launch.version,
-      commit: pin.commit,
-      region: launch.region as 'global' | 'cn',
-    });
-    return Object.assign(() => { files.check(); checkHost(); }, { release });
+    let check: Parameters<StartupDiagnostic>[0] = 'managed-source-metadata';
+    try {
+      const files = captureFiles(io);
+      files.remember(canonicalExecutable);
+      files.remember(pathApi.join(canonicalResources, 'cindy-source.json'));
+      const source = readReleaseFile(io, pathApi.join(canonicalResources, 'cindy-source.json'));
+      requireRelease(JSON.parse(source.toString('utf8')).sourceCommit === pin.commit);
+      check = 'managed-host-package';
+      const checkHost = await verifyHostRelease(io, pathApi.join(canonicalResources, 'cindy-host'), launch, pin,
+        current => { check = current; }, diagnostic);
+      const release = Object.freeze({
+        version: launch.version,
+        commit: pin.commit,
+        region: launch.region as 'global' | 'cn',
+      });
+      return Object.assign(() => {
+        try {
+          files.check();
+          checkHost();
+        } catch (error) {
+          diagnostic?.('managed-package-recheck', admissionDiagnosticCode(error));
+          throw error;
+        }
+      }, { release });
+    } catch (error) {
+      diagnostic?.(check, admissionDiagnosticCode(error));
+      throw error;
+    }
   };
 }

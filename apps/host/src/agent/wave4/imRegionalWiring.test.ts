@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { DiscordIM } from '@cindy/im';
+import { BlueBubblesIM, DiscordIM } from '@cindy/im';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, commitVolatileAppSession, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
@@ -26,7 +26,8 @@ import { createHostConfirmations } from '../../host-confirmations.js';
 import { createEventHub } from '../../events.mjs';
 import { IM_DEFAULT_SETTINGS } from '../../../../desktop/src/shared/imDefaultSettings.js';
 import { getImOrchestrator } from '../../../../desktop/src/main/im/shared/orchestrator.js';
-import { addBotImConnectionRecord, updateBotImConnectionRecord } from '../../../../desktop/src/main/im/shared/botImConnectionStore.js';
+import { addBotImConnectionRecord, readBotImConnection, updateBotImConnectionRecord } from '../../../../desktop/src/main/im/shared/botImConnectionStore.js';
+import { withCrossProcessLock } from '../../../../desktop/src/main/device-link/crossProcessLock.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { dataOwnerStorageKey } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { createHostIpcRoute } from '../../ipc-route.mjs';
@@ -43,7 +44,7 @@ const entry: HostIpcEntry = { channel: 'fixture:change', contractVersion: 1, doc
   nativeOnly: true, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', params: [], result: { type: 'boolean' } };
 
 const commands = ['list', 'list-discord-channels', 'list-groups', 'get-imessage-config', 'update-imessage-config', 'set-discord-channel-access',
-  'feishu-registration-begin', 'feishu-registration-cancel', 'wecom-registration-begin', 'wecom-registration-cancel'];
+  'set-group-activation', 'feishu-registration-begin', 'feishu-registration-cancel', 'wecom-registration-begin', 'wecom-registration-cancel'];
 const entries: HostIpcEntry[] = commands.map(name => ({ ...entry, channel: 'botImConnection:' + name,
   params: name === 'list' ? [] : [{ type: 'json' }], result: { type: 'json' } }));
 
@@ -386,7 +387,7 @@ test('regional drain alone never starts or admits teammates without a full drain
   assert.equal(f.state.writes, 0);
 });
 
-test('a missing teammate transport prevents readiness and drains the partially started team', async t => {
+test('a missing teammate transport after active drains the team, writes abort and releases the lease without a peer abort', async t => {
   const f = await fixture(t);
   const row = await addBotImConnectionRecord({ botId: 'bot', channel: 'discord' });
   f.state.failTransport = true;
@@ -394,12 +395,15 @@ test('a missing teammate transport prevents readiness and drains the partially s
   await f.a.request('active');
   await assert.rejects(f.center.whenTeammatesReady(), new RegExp('IM_CONNECTION_START_FAILED discord ' + row.id));
   await assert.rejects(f.a.call('list'));
-  await f.a.request('abort');
   assert.ok(f.state.events.includes('start failed'));
   assert.equal(f.state.stopped, 1);
   assert.ok(!getImOrchestrator('discord#' + row.id));
+  const released = await f.a.request('query');
+  assert.equal(released.phase, 'abort');
+  assert.equal(released.holder, 'host');
   await f.gate.reclaim('restore', 2);
   assert.equal(f.state.live, 3);
+  assert.equal(f.gate.phase(), 'local');
 });
 
 test('failed pause drain preserves the wired session and lease across premature resume until retry pause or close succeeds', async t => {
@@ -469,4 +473,66 @@ test('regional live differentiates missing iMessage config from a missing transp
   await f.activate();
   await assert.rejects(f.b.call('get-imessage-config', empty), /BLUEBUBBLES_CONFIG_MISSING/);
   await assert.rejects(f.a.call('get-imessage-config', await add()), /IM_CONNECTION_NOT_LIVE/);
+});
+
+test('regional group activation accepts a second toggle queued behind a committing one', async t => {
+  const f = await fixture(t);
+  const im = await addBotImConnectionRecord({ botId: 'bot', channel: 'imessage' });
+  await f.activate();
+  const locked = Promise.withResolvers<void>(), unlock = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+  const holder = withCrossProcessLock(f.ledger + '.lock', { label: 'fixture-holder', waitMs: 5_000 }, async () => {
+    locked.resolve();
+    await unlock.promise;
+  });
+  await locked.promise;
+  t.mock.method(BlueBubblesIM.prototype, 'groupAuthorization', () => { reached.resolve(); return null; });
+  const first = f.a.call('set-group-activation', { id: im.id, chatId: 'iMessage;+;group-a', mode: 'always' });
+  await reached.promise;
+  const second = f.b.call('set-group-activation', { id: im.id, chatId: 'iMessage;+;group-b', mode: 'always' });
+  unlock.resolve();
+  await holder;
+  assert.deepEqual(await first, { connectionId: im.id, groups: [] });
+  assert.deepEqual(await second, { connectionId: im.id, groups: [] });
+  assert.deepEqual(readBotImConnection(im.id)?.groupActivation, { 'iMessage;+;group-a': 'always', 'iMessage;+;group-b': 'always' });
+  assert.deepEqual(JSON.parse(await readFile(f.ledger, 'utf8')).connections[im.id].groupActivation,
+    { 'iMessage;+;group-a': 'always', 'iMessage;+;group-b': 'always' });
+});
+
+test('regional group activation writes only through the live team, reads back the stored mode and refuses a grant lost before commit', async t => {
+  const f = await fixture(t);
+  const im = await addBotImConnectionRecord({ botId: 'bot', channel: 'imessage' });
+  const discord = await addBotImConnectionRecord({ botId: 'bot', channel: 'discord' });
+  await f.activate();
+  const chat = 'iMessage;+;regional-group';
+  assert.deepEqual(await f.b.call('set-group-activation', { id: im.id, chatId: chat, mode: 'always' }), { connectionId: im.id, groups: [] });
+  assert.equal(readBotImConnection(im.id)?.groupActivation?.[chat], 'always');
+  assert.equal(JSON.parse(await readFile(f.ledger, 'utf8')).connections[im.id].groupActivation[chat], 'always');
+  assert.deepEqual(await f.a.call('set-group-activation', { id: discord.id, chatId: '-100123', mode: 'always' }), { connectionId: discord.id, groups: [] });
+  assert.equal(readBotImConnection(discord.id)?.groupActivation?.['-100123'], 'always');
+
+  await assert.rejects(f.a.call('set-group-activation', { id: '000000000001', chatId: chat, mode: 'always' }), /NOT_FOUND/);
+  await assert.rejects(f.a.call('set-group-activation', { id: im.id, chatId: 'general', mode: 'always' }), /INVALID_PARAMS/);
+  const late = await addBotImConnectionRecord({ botId: 'bot', channel: 'imessage' });
+  await assert.rejects(f.a.call('set-group-activation', { id: late.id, chatId: chat, mode: 'always' }), /IM_CONNECTION_NOT_LIVE/);
+  assert.equal(readBotImConnection(late.id)?.groupActivation, undefined);
+
+  const before = await readFile(f.ledger);
+  const locked = Promise.withResolvers<void>(), unlock = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+  const holder = withCrossProcessLock(f.ledger + '.lock', { label: 'fixture-holder', waitMs: 5_000 }, async () => {
+    locked.resolve();
+    await unlock.promise;
+  });
+  await locked.promise;
+  t.mock.method(BlueBubblesIM.prototype, 'groupAuthorization', () => { reached.resolve(); return null; });
+  const pending = f.a.call('set-group-activation', { id: im.id, chatId: chat, mode: 'mention' })
+    .then(result => assert.fail('committed after the grant was lost: ' + JSON.stringify(result)), (error: Error) => error);
+  await reached.promise;
+  f.state.held = true;
+  f.state.generation++;
+  unlock.resolve();
+  await holder;
+  assert.match((await pending).message, /^409 .*PRECONDITION_FAILED/);
+  f.state.held = false;
+  assert.deepEqual(await readFile(f.ledger), before);
+  assert.equal(readBotImConnection(im.id)?.groupActivation?.[chat], 'always');
 });

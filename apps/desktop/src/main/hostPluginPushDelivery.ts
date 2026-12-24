@@ -1,7 +1,11 @@
-import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  DEVICE_LINK_CONNECTION_ISSUE_CHANNEL, DEVICE_LINK_STATUS_CHANGED_CHANNEL, matchesHostIpcOwnerStamp,
+  ORCA_SAVED_TEAMS_CHANGED, type HostIpcOwnerStamp,
+} from '@cindy/maker-shared/host-ipc-registry';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
+import { PEER_INBOX_CHANGED_CHANNEL } from '../shared/peerInbox.js';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../shared/sessionImport.js';
 import {
   MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
@@ -35,10 +39,16 @@ export function deliverHostSkillhubRefresh<W extends HostPluginPushWindow>(input
 export function isHostActiveOwnerPush(channel: string): boolean {
   return channel === 'ssh-device-hosts:changed' || channel === 'learn:event' || channel === MAKER_PUSH.TURN_CHANGE_SET_UPDATED
     || channel === MAKER_PUSH.BOT_LIFECYCLE_CHANGED
+    || channel === MAKER_PUSH.BOT_WORKBENCH_CHANGED
+    || channel === PEER_INBOX_CHANGED_CHANNEL
+    || channel === PROJECT_IMPORTS_CHANGED_CHANNEL
+    || channel === ORCA_SAVED_TEAMS_CHANGED
+    || channel === 'ghosts:card-pending'
     || channel === SESSION_IMPORT_PROGRESS_CHANNEL
     || channel === MARKET_REMOVAL_NOTICE_PUSH_CHANNEL
     || channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL
-    || channel === 'maker:cross-agent:step';
+    || channel === 'maker:cross-agent:step'
+    || channel === 'ghosts:card-pending';
 }
 
 export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
@@ -52,12 +62,12 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   applyMirrorPush?: (channel: string, payload: unknown, ownerStamp: unknown) => true | void;
 }): number {
   if (input.channel === COMPOSER_DRAFT_CHANGED_CHANNEL) return 0;
+  if (input.channel === DEVICE_LINK_STATUS_CHANGED_CHANNEL || input.channel === DEVICE_LINK_CONNECTION_ISSUE_CHANNEL) return 0;
   const scopedRecentWorkdirs = input.channel === 'local-db:recent-workdirs:changed' && input.ownerStamp !== undefined;
-  const scopedProjectImports = input.channel === PROJECT_IMPORTS_CHANGED_CHANNEL && input.ownerStamp !== undefined;
   if ((input.channel.startsWith('ghosts:') || input.channel === 'maker:bot-group:changed'
     || input.channel === 'maker:bot-group:outbox-changed'
     || input.channel === 'maker:bot-profile:changed'
-    || scopedRecentWorkdirs || scopedProjectImports)
+    || scopedRecentWorkdirs)
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   const learn = input.channel === 'learn:event';
   const marketSignal = input.channel === MARKET_REMOVAL_NOTICE_PUSH_CHANNEL

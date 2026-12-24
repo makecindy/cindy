@@ -178,7 +178,7 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
       telegramExpired: () => imText('imBot.text.telegram.expiredCardNotice'),
       discordExpired: () => imText('imBot.text.discord.expiredCardNotice'),
       shouldAnnounceFeishuLifecycle: () => false,
-      discordLifecycleAnnouncement: false,
+      discordLifecycle: { lifecycleAnnouncementDefault: false, automaticLifecycleNotices: false },
       feishuRequestGuard: { signal: lifetime, assertCurrent: check },
       telegramApi: token => createTelegramApiClient(token, fetcher),
       dingTalkFetch: fetcher, dingTalkClient: ports.stream, wecomClient: ports.socket,

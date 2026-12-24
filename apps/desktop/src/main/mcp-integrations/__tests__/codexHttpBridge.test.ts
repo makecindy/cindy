@@ -1,6 +1,6 @@
 import { registerAppServer, clearAppServerConfigs } from '../../mcp-apps/runtime.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { ANTIGRAVITY_TOTAL_DECLARATION_BYTES } from '../antigravityToolCatalog.js';
 import { COMPANION_CONNECTIONS_MCP_NAME, createCompanionConnectionsProvider } from '../../bot-import/connectionProvider.js';
@@ -317,6 +317,133 @@ describe('codexHttpBridge', () => {
       expect(run).toHaveBeenCalledTimes(2);
     } finally {
       await Promise.all([...clients, ordinary].map(client => client.close()));
+    }
+  });
+
+  it('logs only boolean and numeric antigravity catalog diagnostics matching the actual tools/list responses', async () => {
+    const logEntries: Array<{ level: 'debug' | 'info'; message: string; fields: Record<string, unknown> }> = [];
+    const recordingLogger: Logger = {
+      trace() {},
+      debug(message, fields) { logEntries.push({ level: 'debug', message, fields: fields ?? {} }); },
+      info(message, fields) { logEntries.push({ level: 'info', message, fields: fields ?? {} }); },
+      warn() {},
+      error() {},
+      fatal() {},
+      child() { return recordingLogger; },
+    };
+    const schema: Tool['inputSchema'] = {
+      type: 'object', properties: { plugin: { type: 'string' } }, required: ['plugin'],
+    };
+    const longDescription = (label: string) => `${label}. ${'Detailed guidance for this tool. '.repeat(40)}`;
+    const bigTools: Tool[] = Array.from({ length: 8 }, (_, i) => ({
+      name: `big_tool_${i}`, description: longDescription(`Big tool ${i}`), inputSchema: schema,
+    }));
+    const smallTools: Tool[] = [{ name: 'small_tool', description: 'Small tool.', inputSchema: schema }];
+    const skipTools: Tool[] = [
+      {
+        name: 'describe_tool', description: longDescription('Describe tool'),
+        inputSchema: { type: 'object', properties: { name: { type: 'string' } } },
+      },
+      {
+        name: 'run_tool', description: longDescription('Run tool'),
+        inputSchema: { type: 'object', properties: { name: { type: 'string' } } },
+      },
+      { name: 'skipped_tool', description: longDescription('Skipped tool'), inputSchema: schema },
+    ];
+    const makeServer = (name: string, tools: Tool[]): McpServer => {
+      const server = new McpServer({ name, version: '1' }, { capabilities: { tools: {} } });
+      server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+      return server;
+    };
+    const serverFactories: Record<string, () => McpServer> = {
+      big_server: () => makeServer('big_server', bigTools),
+      small_server: () => makeServer('small_server', smallTools),
+      skip_server: () => makeServer('skip_server', skipTools),
+    };
+    for (const name of Array.from({ length: 18 }, (_, i) => `extra_${i}`)) {
+      serverFactories[name] = () => makeServer(name, []);
+    }
+    bridge = await startCodexHttpBridge({ serverFactories, logger: recordingLogger });
+    const current = bridge;
+    const open = async (clientName: string, serverName: string): Promise<Client> => {
+      const client = new Client({ name: clientName, version: '1' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(current.url(serverName)), {
+        requestInit: { headers: { Authorization: `Bearer ${current.token}` } },
+      }));
+      return client;
+    };
+    const bytesOf = (tools: unknown): number => Buffer.byteLength(JSON.stringify(tools), 'utf8');
+    const clients: Client[] = [];
+    try {
+      const matchingBig = await open('antigravity-client', 'big_server');
+      clients.push(matchingBig);
+      const bigListed = (await matchingBig.listTools()).tools;
+      const matchingSmall = await open('antigravity-client', 'small_server');
+      clients.push(matchingSmall);
+      const smallListed = (await matchingSmall.listTools()).tools;
+      const matchingSkip = await open('antigravity-client', 'skip_server');
+      clients.push(matchingSkip);
+      const skipListed = (await matchingSkip.listTools()).tools;
+      const ordinaryBig = await open('other-client', 'big_server');
+      clients.push(ordinaryBig);
+      const ordinaryListed = (await ordinaryBig.listTools()).tools;
+
+      expect(bigListed.map(tool => tool.name)).toEqual(['describe_tool', 'run_tool']);
+      expect(smallListed).toEqual(smallTools);
+      expect(skipListed).toEqual(skipTools);
+      expect(ordinaryListed).toEqual(bigTools);
+
+      const matchEntries = logEntries.filter(entry => entry.message === 'antigravity catalog transport client check');
+      const projectionEntries = logEntries.filter(entry => entry.message === 'antigravity catalog tools/list projection');
+      expect(matchEntries.map(entry => entry.fields)).toEqual([
+        { clientNameExactMatch: true, catalogTransportSelected: true },
+        { clientNameExactMatch: true, catalogTransportSelected: true },
+        { clientNameExactMatch: true, catalogTransportSelected: true },
+        { clientNameExactMatch: false, catalogTransportSelected: false },
+      ]);
+      expect(projectionEntries.map(entry => entry.fields)).toEqual([
+        {
+          budgetBytes: expect.any(Number),
+          hiddenToolCount: bigTools.length,
+          originalToolCount: bigTools.length,
+          projectedToolCount: bigListed.length,
+          originalBytes: bytesOf(bigTools),
+          projectedBytes: bytesOf(bigListed),
+          compressed: true,
+          projectionSkipped: false,
+        },
+        {
+          budgetBytes: expect.any(Number),
+          hiddenToolCount: 0,
+          originalToolCount: smallTools.length,
+          projectedToolCount: smallListed.length,
+          originalBytes: bytesOf(smallTools),
+          projectedBytes: bytesOf(smallListed),
+          compressed: false,
+          projectionSkipped: false,
+        },
+        {
+          budgetBytes: expect.any(Number),
+          hiddenToolCount: 0,
+          originalToolCount: skipTools.length,
+          projectedToolCount: skipListed.length,
+          originalBytes: bytesOf(skipTools),
+          projectedBytes: bytesOf(skipListed),
+          compressed: false,
+          projectionSkipped: true,
+        },
+      ]);
+      for (const entry of [...matchEntries, ...projectionEntries]) {
+        expect(entry.level).toBe('info');
+        for (const value of Object.values(entry.fields)) {
+          expect(['boolean', 'number']).toContain(typeof value);
+        }
+        expect(JSON.stringify(entry.fields)).not.toContain('other-client');
+        expect(JSON.stringify(entry.fields)).not.toContain('big_tool_0');
+        expect(JSON.stringify(entry.fields)).not.toContain('Detailed guidance');
+      }
+    } finally {
+      await Promise.all(clients.map(client => client.close()));
     }
   });
 
@@ -2278,6 +2405,13 @@ describe('codexHttpBridge', () => {
           content: [{ type: 'text', text: Array.isArray(args?.command) && args.command[0] === 'drafts' ? cardPayload : '{"ok":true,"result":{"plain":1}}' }],
         }),
       );
+      server.registerTool(
+        'call_tool',
+        { description: 'Multiplexed call', inputSchema: { name: z.string(), args: z.record(z.string(), z.unknown()).optional() } },
+        async ({ name, args }) => name === 'ghost_call'
+          ? { content: [{ type: 'text', text: cardPayload }] }
+          : { content: [{ type: 'text', text: 'invalid' }] },
+      );
       return server;
     };
 
@@ -2313,6 +2447,18 @@ describe('codexHttpBridge', () => {
           content: 'truncated plain output',
         }),
       ).toBeNull();
+
+      await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'ghost_call', args: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } } },
+        _meta: { threadId: 'codex-thread-1' },
+      } as Parameters<Client['callTool']>[0]);
+      expect(recoverHostMcpPresentationResult({
+        sessionId: 'codex-sess-1',
+        toolName: 'mcp:cindy:ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        content: 'truncated multiplexed output',
+      })).toEqual(cardPayload);
 
       await client.callTool({
         name: 'ghost_call',

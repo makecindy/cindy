@@ -78,6 +78,7 @@ describe('device-link shared contract', () => {
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain(DEVICE_LINK_VOICE_DICTIONARY_LEARNING_CHANNEL);
     expect(MOBILE_REMOTE_INVOKE_CHANNELS).toContain('text-file:read-preview');
     expect(isMobileRemoteInvokeChannel('maker:send')).toBe(true);
+    expect(isMobileRemoteInvokeChannel('local-db:messages:nav-index')).toBe(true);
     expect(isMobileRemoteInvokeChannel('auth:logout')).toBe(false);
   });
 

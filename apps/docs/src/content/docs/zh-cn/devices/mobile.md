@@ -4,6 +4,9 @@ description: "扫码登录，在手机上找到电脑并继续任务。"
 sidebar:
   order: 1
 sources:
+  - "apps/harmony/entry/src/main/ets/pages/SettingsPage.ets"
+  - "apps/harmony/entry/src/main/ets/services/nativeEntry.js"
+  - "apps/harmony/entry/src/main/ets/services/workspace.js"
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
@@ -20,6 +23,8 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/DeliveredFiles.tsx"
+  - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
   - "apps/mobile/src/session/ImageLightbox.tsx"
   - "apps/mobile/src/session/PreviewChrome.tsx"
@@ -34,10 +39,14 @@ sources:
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
+  - "apps/mobile/plugins/with-carplay.js"
+  - "apps/mobile/modules/cindy-carplay/**"
+  - "apps/mobile/src/carplay/**"
+  - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-18
-verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
+verified: 2026-12-22
+verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -51,6 +60,15 @@ verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
 
+## 在 CarPlay 上继续语音对话
+
+此功能需要 iOS 26.4 或更新版本、支持 CarPlay 的车辆和已启用该功能的 Cindy 版本。出发前，请在 iPhone 登录、连接电脑、允许麦克风访问，并试着与伙伴通话。
+
+- 在车上打开 Cindy，点语音按钮开始连续对话。Cindy 会用语音回答。要换伙伴，先挂断，再点 **伙伴** 选择。
+- 点 **最近会话**，选一条任务或会话。如果看到 **继续聊**，点按即可回到原电脑上的原会话。部分任务只支持播报。任务结束后，点 **听结论** 可收听一句简短回复，麦克风保持关闭。
+- 车屏不显示对话正文，也不能批准操作。如果需要确认发邮件、付款或删除等操作，请在安全停车后用 iPhone 查看。乘客也能听见播报，请留意隐私。
+- 离开 Cindy 车载页面或断开 CarPlay 会结束从车屏发起的通话和播报，返回时需要重新点按。
+
 ## 在 iPhone 上继续对话
 
 回复结束后，如果输入框上方出现 ↘，点旁边的文字就能把整条建议填入输入框。长建议只预览一行，点开后可以修改，点发送才会发出。
@@ -58,6 +76,14 @@ verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
 有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
+
+## 在鸿蒙手机上接收任务和聊天通知
+
+:::cn
+在支持华为推送的国内版 Cindy 中，打开 **设置 → 通知 → 任务和聊天通知**，允许系统通知。开关下方会显示当前可用的通知类型。如果只有一类可用，另一类消息仍可打开应用查看。要隐藏消息正文，关闭 **显示消息内容预览**。
+
+点任务通知回到任务，需要审批时请在应用里查看请求再决定。点聊天通知打开对应的群聊、话题或伙伴会话。如果提示账号不匹配，先切回收到通知的账号。若系统通知已关闭，请点 **系统通知设置**，在系统中允许通知后回到 Cindy 再开启。
+:::
 
 ## 在手机上试玩电脑里的游戏
 
@@ -79,6 +105,14 @@ verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
 
 在预览里看视频时，横竖屏切换会保留播放位置。再打开电脑上的同一段视频时，手机会尽量复用已缓存的内容。电脑仍需在线，以便核对文件版本和读取缺少的片段。
 
+## 在手机上收取和分享文件
+
+在普通任务或伙伴对话里说「把这几份 PDF 发给我」。文件卡片会列在回复下方。图片会带缩略图。点文件名即可预览支持的格式。同组多份 PDF 可以左右滑动切换，放大后横拖可查看当前页的其他位置。
+
+点文件右侧的分享按钮可单独保存或转发。要一起保存，点**全部分享 / 保存**，等下载完成后，在系统菜单里选择保存位置或目标应用。如果按钮标有 **ZIP**，收到的是压缩包，解压后可取得每份原件。
+
+如果下载失败，确认运行任务的电脑在线且原文件还在，再点分享按钮重试。伙伴对话里已同步到云端的附件，在电脑离线时也可以打开。
+
 ## 在手机上保存群聊附件
 
 点群消息里的文件卡片。遇到 Excel 工作簿等手机暂不支持预览的文件，点提示下方的**导出 / 分享**，再从系统菜单选择保存位置或用其他应用打开。正文里的文件名可能只是普通文字。
@@ -94,3 +128,9 @@ verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
 - 在通知里核对请求。普通单选题可直接点选，低风险的读取请求可以 **允许一次**。发邮件、付款、删除或提示在 iPhone 上查看时，请在手机打开任务，核对完整内容后处理。
 - 打开 **电脑** 查看连接并切换目标。只有支持远程唤醒时才会显示 **唤醒**。离线时显示的可能是缓存，先检查手表网络，并在配对的 iPhone 上打开 Cindy 重新同步。
 - 连接耳机后，可在任务详情朗读结果。在 **晨间简报** 中点 **加入健康数据**，按系统提示选择授权项目。拒绝授权仍能看任务数量。睡眠、静息心率和步数只在手表上显示。
+
+## 用手机号登录 Linux Host
+
+在与账号区域一致的 Host 上打开交互式终端，运行 `./cindy-host login --method=phone --no-open`。只有账号服务支持手机登录时才能使用。按提示输入手机号。如果需要人机验证，在手机浏览器打开终端显示的链接，完成后复制地址栏里的完整网址（包括 `#cindy-captcha=` 及其后内容），粘贴到终端的验证提示处。收到短信后输入验证码。输入不会显示，按 Ctrl+C 可取消。请勿分享验证网址或短信验证码。
+
+运行 `./cindy-host serve`，在另一终端运行 `./cindy-host remote status`，需要开启远程控制时运行 `./cindy-host remote enable`。用 `./cindy-host stop` 停止后，以同一系统用户和配置目录再次运行 `./cindy-host serve`。在手机上登录同一账号，刷新电脑列表，选择这台 Host，发送一项简单任务并确认收到结果。

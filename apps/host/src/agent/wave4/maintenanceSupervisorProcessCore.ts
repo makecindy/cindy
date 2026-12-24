@@ -16,6 +16,7 @@ import {
 } from '../../maintenance-exit-proof.js';
 import { createMaintenanceSpawn, type BoundReceipt } from '../../maintenance-launch.js';
 import {
+  proveColdStartExit,
   registerObservedReceipt,
   watchObservedExit,
   type prepareTreeObservation,
@@ -30,8 +31,10 @@ import {
   readMaintenanceProfileIdentity,
 } from './hostMaintenanceBootstrapCore.js';
 import {
+  createMaintenanceLeftoverLookup,
   DEFAULT_MAINTENANCE_RECEIPT_KINDS,
   MANAGED_MAINTENANCE_TOKEN_PREFIX,
+  resolveBoundReceiptKind,
   resolveMaintenanceReceiptKind,
   type MaintenanceReceiptKind,
   type ReceiptDiskState,
@@ -41,6 +44,12 @@ import {
   type MaintenanceTreeObserverBackend,
   type ObservedSpawnedChild,
 } from './maintenanceTreeObserverCore.js';
+import {
+  createRebootRecoveryEvidence,
+  maintenanceMachineFromOsBoot,
+  readOsBootIdentity,
+  readOsMachineIdentity,
+} from './maintenanceBootIdentityCore.js';
 
 export {
   HOST_MAINTENANCE_INSTANCE_ID_ENV,
@@ -211,6 +220,7 @@ async function classifyReceiptOnDisk(
   pinnedOwnerId: string | undefined,
   item: BoundReceipt,
   registrarToken: string | undefined,
+  registeredKind?: string,
 ): Promise<ReceiptDiskState> {
   if (
     !item.target.receipt.ownerId.trim() ||
@@ -229,8 +239,8 @@ async function classifyReceiptOnDisk(
   if (item.target.receipt.profileIdentity !== liveProfileIdentity) {
     return { state: 'unknown', reason: 'Bound receipt profile identity mismatch' };
   }
-  const kind = resolveMaintenanceReceiptKind(kinds, item.target.receipt.botId);
-  if (!kind) return { state: 'unknown', reason: 'Bound receipt kind unsupported' };
+  const kind = resolveBoundReceiptKind(kinds, item.target.receipt.botId, registeredKind);
+  if ('unknown' in kind) return { state: 'unknown', reason: kind.unknown };
   return kind.classifyOnDisk({ profileDir, target: item.target, registrarToken });
 }
 
@@ -251,10 +261,14 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
   const evidenceDir = path.resolve(options.evidenceDir ?? path.join(profileDir, 'maintenance-evidence'));
   fs.mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
   const canonicalEvidenceDir = fs.realpathSync(evidenceDir);
-  const machine: MaintenanceMachine = options.machine ?? {
-    machineId: `host-machine:${os.hostname()}:${profileDir}`,
-    bootId: `boot:${Math.floor(Date.now() - os.uptime() * 1000)}:${randomUUID()}`,
-  };
+  const machineId = `host-machine:${readOsMachineIdentity() ?? os.hostname()}:${profileDir}`;
+  const osBootIdentity = options.machine ? null : readOsBootIdentity();
+  const bootStartedAtMs = Math.floor(Date.now() - os.uptime() * 1000);
+  const machine: MaintenanceMachine = options.machine
+    ?? (osBootIdentity
+      ? maintenanceMachineFromOsBoot(machineId, osBootIdentity, bootStartedAtMs)
+      : { machineId, bootId: `boot:${bootStartedAtMs}:${randomUUID()}` });
+  const proveLeftoverExit = proveColdStartExit(machine, createRebootRecoveryEvidence(machine));
   const command = options.command ?? process.execPath;
   const timeoutMs = options.timeoutMs ?? 60_000;
   const exitTimeoutMs = options.exitTimeoutMs ?? timeoutMs;
@@ -358,7 +372,10 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
       } catch {
         endpoint = null;
       }
-      const endpointCleared = !endpoint || endpoint.instanceId !== target.host.instanceId;
+      const reapedRoot = !!child && child.host.pid === target.host.pid
+        && (child.child.exitCode !== null || child.child.signalCode !== null);
+      const endpointCleared = !endpoint || endpoint.instanceId !== target.host.instanceId
+        || (reapedRoot && endpoint.pid === target.host.pid);
       let portClosed = true;
       if (baseUrl) {
         try {
@@ -759,6 +776,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
   async function buildMaintenanceSpawnForNextGeneration(
     prior: readonly BoundReceipt[],
     spawnTimeoutMs: number,
+    coldStart: boolean,
   ): Promise<{
     nextGeneration: number;
     ownerRoot: string;
@@ -783,6 +801,23 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
       hasExited: async (host) => !processStillAlive(host.pid),
       machine,
       prior,
+      ...(coldStart && nextGeneration === 1 ? {
+        coldStart: {
+          prove: proveLeftoverExit,
+          owner: () => ({ profileIdentity: readMaintenanceProfileIdentity(profileDir), ownerId: launchOwnerId }),
+          hostExecutables: [command],
+          lookupLeftover: createMaintenanceLeftoverLookup(receiptKinds, profileDir),
+          retired(receipts) {
+            options.onEvent?.({ type: 'leftover-receipts-retired', receipts });
+          },
+          recovered(receipts) {
+            options.onEvent?.({ type: 'leftover-receipts-recovered', receipts });
+          },
+          held(receipts) {
+            options.onEvent?.({ type: 'leftover-receipts-held', receipts });
+          },
+        },
+      } : {}),
       async armAtCreatorGate(cmd, argv, spawnOptions, observation) {
         const expectedInstanceId = randomUUID();
         const childToken = randomBytes(32).toString('hex');
@@ -888,7 +923,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     if (disposed) throw new Error('Maintenance supervisor disposed');
     if (activeChild) throw new Error('Maintenance supervisor already has an active Host');
     const spawnTimeoutMs = override?.timeoutMs ?? timeoutMs;
-    const prepared = await buildMaintenanceSpawnForNextGeneration([], spawnTimeoutMs);
+    const prepared = await buildMaintenanceSpawnForNextGeneration([], spawnTimeoutMs, true);
     fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
     const log = path.join(profileDir, 'host-background.log');
     const output = fs.openSync(log, 'a', 0o600);
@@ -976,9 +1011,10 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
 
   async function launchHostWithPrior(
     prior: readonly BoundReceipt[],
+    coldStart = false,
     readinessTimeoutMs = prior.length > 0 ? maintenanceReadinessTimeoutMs : timeoutMs,
   ) {
-    const prepared = await buildMaintenanceSpawnForNextGeneration(prior, readinessTimeoutMs);
+    const prepared = await buildMaintenanceSpawnForNextGeneration(prior, readinessTimeoutMs, coldStart);
     const ready = await ensureBackgroundHost(
       {
         profile: profileDir,
@@ -1031,6 +1067,9 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
       ...old.boundReceipts,
       ...[...old.registeredReceipts.values()].map(({ target, stamp }) => ({ target, stamp })),
     ];
+    const registeredKinds = new Map(
+      [...old.registeredReceipts.values()].map(({ stamp, kind }) => [stamp.receipt, kind] as const),
+    );
     const dedup = new Map<string, BoundReceipt>();
     for (const item of allReceipts) {
       dedup.set(item.stamp.receipt, item);
@@ -1045,7 +1084,14 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     const classifications: Array<{ item: BoundReceipt; verdict: ReceiptDiskState }> = [];
     for (const item of dedup.values()) {
       const token = registrarTokensByReceipt.get(item.target.receipt.receiptId);
-      const verdict = await classifyReceiptOnDisk(receiptKinds, profileDir, pinnedOwnerId, item, token);
+      const verdict = await classifyReceiptOnDisk(
+        receiptKinds,
+        profileDir,
+        pinnedOwnerId,
+        item,
+        token,
+        registeredKinds.get(item.stamp.receipt),
+      );
       if (verdict.state === 'unknown') {
         throw new Error(verdict.reason);
       }
@@ -1207,6 +1253,13 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
         await raceWithTimeout(slot.exitPromise, 2_000);
       }
     }
+    const retirements = [...childrenByInstance.values()].flatMap((slot) => [
+      ...slot.boundRetirements,
+      ...[...slot.registeredReceipts.values()].map((entry) => entry.retirement),
+    ]);
+    if (retirements.length > 0) {
+      await raceWithTimeout(Promise.allSettled(retirements), Math.min(maintenanceExitTimeoutMs, 15_000));
+    }
     for (const slot of childrenByInstance.values()) {
       slot.observed.dispose();
     }
@@ -1305,7 +1358,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
     evidenceDir: canonicalEvidenceDir,
     machine,
     store,
-    startInitialHost: () => launchHostWithPrior([]),
+    startInitialHost: () => launchHostWithPrior([], true),
     spawnInitialHostProcess,
     confirmInitialHostReady,
     waitForResidentShutdown,

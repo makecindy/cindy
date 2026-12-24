@@ -14,15 +14,32 @@ test('provider-group:command stays out of the production Host registry: 读写�
   const production = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support')
       && file !== path.join('ipc-bindings', 'provider-group.ts') && file !== path.join('agent', 'provider-group-runtime.ts')
-      && file !== path.join('agent', 'provider-share-received.ts'));
+      && file !== path.join('agent', 'provider-share-received.ts') && file !== path.join('assembly', 'provider-group-command.ts')
+      && file !== path.join('assembly', 'provider-group-wiring.ts') && file !== path.join('agent', 'wave4', 'providerGroup', 'hostRuntimeCore.ts')
+      && file !== path.join('agent', 'wave4', 'providerGroup', 'hostInputsCore.ts')
+      && file !== path.join('agent', 'provider-share-owned.ts') && file !== path.join('assembly', 'provider-share-snapshot.ts')
+      && file !== path.join('assembly', 'provider-share-guest-local.ts') && file !== path.join('assembly', 'provider-share-guest-cross-region.ts')
+      && file !== path.join('agent', 'wave4', 'providerShareAccessCore.ts')
+      && file !== path.join('assembly', 'provider-share-command.ts'));
   const guestCatalog = path.join('agent', 'wave4', 'providerGuestCatalog.ts');
-  const groupWiring = /provider-group(-runtime)?\.[jt]s['"]|providerGroupReadBindings|PROVIDER_GROUP_COMMAND_IPC|createHostProviderGroupRuntime|createHostReceivedShareAuthority/;
+  const liveAssembly = path.join('assembly', 'provider-share-guest-cross-region-live.ts');
+  const groupWiring = /provider-group(-runtime)?\.[jt]s['"]|providerGroupReadBindings|PROVIDER_GROUP_COMMAND_IPC|createHostProviderGroupRuntime|createHostReceivedShareAuthority|provider-share-(?:snapshot|owned)\.[jt]s['"]|createHostShareSnapshot|createHostOwnedShareSnapshot/;
   const guestWiring = /(?:provider-share-received|providerGuestCatalog)\.[jt]s['"]|createHostProviderShareGuest|createProviderGuestCatalog/;
   const users = production.filter(file => {
     const source = fs.readFileSync(path.join(hostSrc, file), 'utf8');
+    if (file === path.join('assembly', 'provider-share-lifecycle.ts')) {
+      return groupWiring.test(source.replaceAll('createHostShareSnapshot', '').replace('provider-share-snapshot.js', '')) || guestWiring.test(source);
+    }
+    if (file === liveAssembly) {
+      return groupWiring.test(source) || guestWiring.test(source.replaceAll('createHostProviderShareGuestCrossRegion', ''));
+    }
     return groupWiring.test(source) || (file !== guestCatalog && guestWiring.test(source));
   });
   assert.deepEqual(users, [], '切换包前禁止接入 provider-group 或启动分享轮询；仅来宾目录内部可引用轮询器，生产入口也不能通过来宾目录间接启动它');
+  const liveImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
+    .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && file !== liveAssembly)
+    .filter(file => /provider-share-guest-cross-region-live|createHostProviderShareGuestCrossRegionLive/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+  assert.deepEqual(liveImporters, [], '跨区来宾长连休眠装配在切换包前不得被任何生产模块引用');
 });
 
 test('every Host read action answers during a profile hold and writes nothing', async t => {

@@ -1,4 +1,4 @@
-import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, useUpstreamApplicationDialog } from '@/components/new-chat/UpstreamApplicationGuide';
+import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, upstreamPluginPreparation, useUpstreamApplicationDialog } from '@/components/new-chat/UpstreamApplicationGuide';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -28,7 +28,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
-import { isProviderConnectionIcon, isProviderConnectionImage } from '@cindy/model-providers/branding';
+import { isProviderConnectionIcon, isProviderConnectionImage, mediaProtocolLogoKind } from '@cindy/model-providers/branding';
 import { ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
 import {
   litWholeMarks,
@@ -106,6 +106,10 @@ const CAPABILITY_CATEGORIES = new Set<ModelCategory>([
   'other',
 ]);
 const DEFAULT_COLLAPSED_CATEGORIES = CAPABILITY_CATEGORIES;
+
+function managedMediaModel(provider: ProviderView, row: UnionModelRow) {
+  return provider.byokMediaModels?.find(model => model.id === row.id);
+}
 
 function defaultCollapsedFor(key: string): boolean {
   if (key === DISABLED_GROUP_KEY) return false;
@@ -221,6 +225,10 @@ export function buildUnionRows(provider: ProviderView,
     defaultEnabled?: boolean;
   }> = [
     ...(provider.evaluationModels ?? []).map(m => ({ ...m, group: m.mode === 'rerank' ? 'rerank' as const : 'decision' as const })),
+    ...(provider.byokMediaModels ?? []).filter(model => !model.paused).map(({ id, name, mode, modalities, disabled, costDiscount }) => ({
+      id, name, mode, modalities, disabled, costDiscount, defaultEnabled: true,
+      group: mode === 'image_generation' ? 'image' as const : mode === 'audio_speech' ? 'tts' as const : 'video' as const,
+    })),
     ...(provider.imageModels ?? []).map((m) => ({ ...m, group: 'image' as const })),
     ...(provider.videoModels ?? []).map((m) => ({ ...m, group: 'video' as const })),
     ...(provider.audioModels ?? []).map((m) => ({
@@ -334,9 +342,10 @@ export function isRowPaymentRequired(row: UnionModelRow): boolean {
   return row.byokOnlyModel?.availability === 'requires_payment' || row.avail.some((agent) => row.byAgent[agent]?.availability === 'requires_payment');
 }
 
-function rowUpstreamAccess(providerId: string, row: UnionModelRow) {
+function rowUpstreamAccess(provider: ProviderView, row: UnionModelRow) {
   const models = row.byokOnlyModel ? [row.byokOnlyModel] : row.avail.map(agent => row.byAgent[agent]);
-  return getGroupedUpstreamAccess(models, model => upstreamApplicationForModel(providerId, model));
+  const preparation = upstreamPluginPreparation(provider, models.flatMap(model => model ? [model.id] : []));
+  return getGroupedUpstreamAccess(models, model => upstreamApplicationForModel(provider.id, model, preparation));
 }
 
 export function hasPaymentRequiredDisabledRow(
@@ -488,7 +497,9 @@ export function UnifiedModelList({
   modelPanel?: boolean;
 }) {
   const { t } = useTranslation();
-  const visibilityControls = offersVisibilityControls && !readOnly;
+  const managedMediaOnly = Boolean(provider.byokMediaModels?.some(model => !model.paused) && !provider.agents.length && !provider.byokPluginEngine);
+  const managedMediaSwitchable = provider.availableMediaModelIds !== undefined;
+  const visibilityControls = offersVisibilityControls && !readOnly && (!managedMediaOnly || managedMediaSwitchable);
   const modelPanel = offersModelPanel && !readOnly;
   const source = useModelSettingsSource();
   const { confirm } = useConfirmDialog();
@@ -670,22 +681,21 @@ export function UnifiedModelList({
     [provider.source, provider.suspended, selectionAvailable],
   );
 
-  const setRowDisabled = useCallback(
-    (row: UnionModelRow, disabled: boolean) => {
-      if (!disabled && !canReenableRow(row)) return Promise.resolve(false);
-      setPendingDisabled((prev) => ({ ...prev, [row.id]: disabled }));
+  const setRowsDisabled = useCallback(
+    (rows: readonly UnionModelRow[], disabled: boolean) => {
+      if (!disabled && !rows.every(canReenableRow)) return Promise.resolve(false);
+      setPendingDisabled((prev) => ({ ...prev, ...Object.fromEntries(rows.map((row) => [row.id, disabled])) }));
       return writeModelDisable({
         kind: 'model',
         providerId: provider.id,
-        modelIds: rowModelIds(row),
+        modelIds: rows.flatMap(rowModelIds),
         disabled,
       })
         .then(() => true)
         .catch(() => {
           setPendingDisabled((prev) => {
-            if (prev[row.id] !== disabled) return prev;
             const next = { ...prev };
-            delete next[row.id];
+            for (const row of rows) if (next[row.id] === disabled) delete next[row.id];
             return next;
           });
           toast.error(t('settings.providers.models.accessWriteFailed'));
@@ -693,6 +703,10 @@ export function UnifiedModelList({
         });
     },
     [provider.id, canReenableRow, t, writeModelDisable],
+  );
+  const setRowDisabled = useCallback(
+    (row: UnionModelRow, disabled: boolean) => setRowsDisabled([row], disabled),
+    [setRowsDisabled],
   );
 
   const deleteInstalledModel = useCallback(
@@ -834,7 +848,7 @@ export function UnifiedModelList({
   const showGroupHeaders = groups.length > 1;
   const visibleRows = groups.flatMap(group => showGroupHeaders && !query.trim() && isCollapsed(group.key) ? [] : group.rows)
     .concat(hiddenRows, !query.trim() && isCollapsed(DISABLED_GROUP_KEY) ? [] : disabledRows);
-  const groupedUpstreamAccess = getGroupedUpstreamAccess(visibleRows, row => rowUpstreamAccess(provider.id, row));
+  const groupedUpstreamAccess = getGroupedUpstreamAccess(visibleRows, row => rowUpstreamAccess(provider, row));
   const showSearch = unionRows.length > 8;
   const disabledGroupOverrideCount = useMemo(() => {
     const capabilityIds = new Set<string>();
@@ -903,11 +917,11 @@ export function UnifiedModelList({
     (row: UnionModelRow): boolean => {
       const userProvider = provider.source === 'user';
       if (rowDisabledEffective(row)) return false;
-      return rowHasVisibilitySwitch(row, userProvider)
+      return !managedMediaModel(provider, row) && rowHasVisibilitySwitch(row, userProvider)
         ? rowAnyEnabled(provider.id, row, userProvider, isEnabled)
         : true;
     },
-    [provider.id, provider.source, rowDisabledEffective, visibilityVersion, isEnabled],
+    [provider, rowDisabledEffective, visibilityVersion, isEnabled],
   );
   const toggleCapabilityRow = useCallback(
     async (row: UnionModelRow) => {
@@ -917,7 +931,7 @@ export function UnifiedModelList({
         return;
       }
       if (rowDisabledEffective(row) && !(await setRowDisabled(row, false))) return;
-      if (rowHasVisibilitySwitch(row, userProvider) && !rowAnyEnabled(provider.id, row, userProvider, isEnabled)) {
+      if (!managedMediaModel(provider, row) && rowHasVisibilitySwitch(row, userProvider) && !rowAnyEnabled(provider.id, row, userProvider, isEnabled)) {
         const targets = modelVisibilityTargets(provider, row, true);
         const write = source?.setModelVisibilities ?? setModelVisibilities;
         if ((await write(provider.id, targets, true)) === false) {
@@ -928,8 +942,17 @@ export function UnifiedModelList({
     [capabilityRowOn, provider, rowDisabledEffective, setRowDisabled, showVisibilityWriteFailure, isEnabled, source],
   );
 
+  const bulkRows = managedMediaOnly ? unionRows.filter((row) => !isRowPaymentRequired(row)) : writableRows;
+  const shownCount = managedMediaOnly ? bulkRows.filter(capabilityRowOn).length : selectedCount;
+  const bulkAvailable = managedMediaOnly ? !provider.suspended && bulkRows.length > 0 : visibilityWriteAvailable;
   const handleBulk = async (action: 'show' | 'hide' | 'reset') => {
-    if (!visibilityWriteAvailable) return;
+    if (!bulkAvailable) return;
+    if (managedMediaOnly) {
+      const disabled = action === 'hide';
+      const changed = bulkRows.filter((row) => rowDisabledEffective(row) !== disabled);
+      if (changed.length > 0) await setRowsDisabled(changed, disabled);
+      return;
+    }
     const next = action === 'show';
     const rows = next
       ? writableRows.filter(
@@ -972,7 +995,7 @@ export function UnifiedModelList({
       ));
     const label = localizedModelName(rep.name, t);
     const name = (
-      <span className="min-w-0 truncate text-14 font-medium" style={{ color }} title={row.byokOnlyModel ? label : undefined}>
+      <span className="min-w-0 truncate text-14 font-medium" style={{ color }} title={row.byokOnlyModel || managedMediaModel(provider, row) ? label : undefined}>
         {label}
       </span>
     );
@@ -1014,10 +1037,11 @@ export function UnifiedModelList({
 
   const renderModelRow = (row: UnionModelRow) => {
     const rep = row.byokOnlyModel ?? row.byAgent[row.avail[0]]!;
+    const managedMedia = managedMediaModel(provider, row);
     const capability = isCapabilityRow(row, provider.source === 'user');
     const state = rowState(row);
     const anyOn = state.selected;
-    const brand = modelBrand(rep);
+    const brand = managedMedia ? undefined : modelBrand(rep);
     const explicitIcon = resolveModelIconKind(rep.icon);
     const logoKind =
       isProviderConnectionIcon(provider.logoKind) ? provider.logoKind : explicitIcon === 'claude'
@@ -1026,9 +1050,9 @@ export function UnifiedModelList({
           ? 'openai'
           : explicitIcon === 'cindy'
             ? 'cindy'
-            : brand?.logoKind;
+            : managedMedia ? mediaProtocolLogoKind(managedMedia.nativeApi) : brand?.logoKind;
     const paymentRequired = isRowPaymentRequired(row);
-    const upstreamAccess = rowUpstreamAccess(provider.id, row);
+    const upstreamAccess = rowUpstreamAccess(provider, row);
     const openUpstreamApplication = () => {
       if (upstreamAccess) showUpstreamApplication(localizedModelName(rep.name, t), providerDisplayName(provider, t), upstreamAccess);
     };
@@ -1090,7 +1114,7 @@ export function UnifiedModelList({
           </div>
         ) : renderModelName(row, (capability ? capabilityOn && state.ready : state.ready && anyOn)
           ? 'var(--settings-section-title)' : 'var(--text-tertiary)')}
-        {(() => {
+        {!managedMedia && (() => {
           if (
             rep.displayPricing &&
             rep.currency &&
@@ -1182,7 +1206,7 @@ export function UnifiedModelList({
           );
         })()}
         {rowAdvancedButton(row)}
-        {!visibilityControls ? null : row.byokOnlyModel ? (
+        {!visibilityControls || (managedMedia && !managedMediaSwitchable) ? null : row.byokOnlyModel ? (
           <Switch
             data-setting-id={providersSettings.providers.id}
             disabled={paymentRequired || (pluginModelDisabled && !canReenableRow(row))}
@@ -1237,7 +1261,7 @@ export function UnifiedModelList({
                 </span>
                 {visibilityControls && (
                   <span className="text-11 text-[var(--text-tertiary)]">
-                    {t('settings.providers.models.manage.selected', { count: selectedCount })}
+                    {t('settings.providers.models.manage.selected', { count: shownCount })}
                   </span>
                 )}
               </div>
@@ -1308,19 +1332,19 @@ export function UnifiedModelList({
                         {t('settings.providers.models.manage.selection')}
                       </DropdownMenuLabel>
                       <DropdownMenuItem
-                        disabled={!visibilityWriteAvailable || selectedCount === writableRows.length}
+                        disabled={!bulkAvailable || shownCount === bulkRows.length}
                         onSelect={() => handleBulk('show')}
                       >
                         {t('settings.providers.models.manage.showAll')}
                       </DropdownMenuItem>
                       <DropdownMenuItem
-                        disabled={!visibilityWriteAvailable || selectedCount === 0}
+                        disabled={!bulkAvailable || shownCount === 0}
                         onSelect={() => handleBulk('hide')}
                       >
                         {t('settings.providers.models.manage.hideAll')}
                       </DropdownMenuItem>
                       <DropdownMenuItem
-                        disabled={!visibilityWriteAvailable}
+                        disabled={!bulkAvailable}
                         onSelect={() => handleBulk('reset')}
                       >
                         {t('settings.providers.models.manage.reset')}
@@ -1517,7 +1541,7 @@ export function UnifiedModelList({
                   </div>
                   {!collapsed &&
                     disabledRows.map((row) => {
-                      if (row.byokOnlyModel || rowUpstreamAccess(provider.id, row)) return renderModelRow(row);
+                      if (row.byokOnlyModel || rowUpstreamAccess(provider, row)) return renderModelRow(row);
                       const rep = row.byAgent[row.avail[0]]!;
                       const paymentRequired = isRowPaymentRequired(row);
                       return (

@@ -447,3 +447,72 @@ it.each(['keyboard', 'forwarded'])('routes %s save to the visible file rather th
     view.unmount();
   }
 });
+
+it.each([
+  ['CHANNEL_NOT_ALLOWED'],
+  ["[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'file-browser:remote-op' not allowed remotely"],
+])('reports remote file browsing as not offered or allowed when the channel is denied (%s)', async message => {
+  const invoke = vi.fn(async () => {
+    throw new Error(message);
+  });
+  vi.stubGlobal('electronAPI', {
+    deviceLink: {
+      invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), onRemotePush: () => () => {},
+      onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+    },
+    fileBrowser: { listDir: vi.fn(), onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const ctx = { sessionId: '', tabId: 'browser', remoteHostId: null, deviceLinkDeviceId: 'peer', workdir: '/remote-denied',
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} };
+  const view = render(<FileBrowserBody ctx={ctx} state={{ selectedFilePath: null }} />);
+  try {
+    const notices = await view.findAllByText(i18n.t('rightSidebar.fileBrowser.channelNotAllowed'));
+    expect(notices.length).toBeGreaterThan(0);
+    expect(view.container.textContent).not.toMatch(/upgrade|update|older|version|升级|更新|版本/i);
+    for (const notice of notices) {
+      expect(within(notice.parentElement!).queryByRole('button')).toBeNull();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+it('retries a remote file tree after an ordinary load failure', async () => {
+  const workdir = '/remote-retry';
+  let fail = true;
+  const listDirPaths: string[] = [];
+  const invoke = vi.fn(async (_deviceId: string, _channel: string, [{ op, relPath }]: [{ op: string; relPath?: string }]) => {
+    if (op === 'caps') return { ok: false, message: 'unknown op: caps' };
+    if (op === 'listDir') {
+      listDirPaths.push(relPath ?? '');
+      if (fail) throw new Error('device link tunnel is not connected');
+      return relPath ? [] : [{ name: 'notes', relPath: 'notes', type: 'directory', size: 0, mtimeMs: 1 }];
+    }
+    return null;
+  });
+  vi.stubGlobal('electronAPI', {
+    deviceLink: {
+      invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), onRemotePush: () => () => {},
+      onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+    },
+    fileBrowser: { listDir: vi.fn(), onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const ctx = { sessionId: '', tabId: 'browser', remoteHostId: null, deviceLinkDeviceId: 'peer', workdir,
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} };
+  const view = render(<FileBrowserBody ctx={ctx} state={{ selectedFilePath: null }} />);
+  try {
+    const errors = await view.findAllByText(i18n.t('rightSidebar.fileBrowser.loadFailed'));
+    expect(errors.length).toBeGreaterThan(0);
+    expect(listDirPaths).toEqual(['']);
+    fail = false;
+    fireEvent.click(within(errors[0].parentElement!).getByRole('button'));
+    await waitFor(() => expect(listDirPaths).toEqual(['', '']));
+    await waitFor(() => expect(view.queryAllByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toEqual([]));
+  } finally {
+    view.unmount();
+  }
+});

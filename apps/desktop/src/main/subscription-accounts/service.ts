@@ -1,3 +1,5 @@
+import { runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
+import { withDesktopSubscriptionWriter } from './quotaWriterCore.js';
 import { isProviderDisabled } from '@cindy/model-providers';
 import { isPluginEngineProviderIdShape, type SubscriptionAccountCommand, type SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { runPluginEngineAccountCommand } from '../plugin-engine-accounts/runtime.js';
@@ -50,6 +52,16 @@ export function refreshLinkedSubscriptionProvider(kind: SubscriptionProvider) {
 }
 
 export async function executeSubscriptionAccountCommand(
+  command: SubscriptionAccountCommand,
+  assertCanMerge?: () => void,
+) {
+  const execute = () => executeAccountCommand(command, assertCanMerge);
+  if (isPluginEngineProviderIdShape(command.providerId)) return runDesktopProviderWork(execute);
+  if (command.action === 'read' || command.action === 'preview') return runDesktopProviderWork(execute);
+  return withDesktopSubscriptionWriter(execute);
+}
+
+async function executeAccountCommand(
   command: SubscriptionAccountCommand,
   assertCanMerge?: () => void,
 ) {
