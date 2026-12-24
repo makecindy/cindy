@@ -158,20 +158,59 @@ describe('history FTS ranking through production search', () => {
     expect(plans.some(detail => detail.includes('USE TEMP B-TREE FOR ORDER BY'))).toBe(false);
   });
 
-  it('keeps underscore identifiers intact without returning scattered or space-separated noise', async () => {
+  it('keeps underscore, dot, colon, and hyphen identifiers intact without scattered or space-separated noise', async () => {
     for (let i = 0; i < 80; i++) {
       add(`ios-noise-${i}`, 'a', 'user', 5000 + i, 'iOS app build and manifest.json build_ios');
     }
     for (let i = 0; i < 160; i++) {
       add(`ios-space-${i}`, 'a', 'user', 6000 + i, 'ios build manifest');
+      add(`dot-space-${i}`, 'a', 'user', 7000 + i, 'Directory Build targets');
+      add(`colon-space-${i}`, 'a', 'user', 8000 + i, 'maker get session');
+      add(`hyphen-space-${i}`, 'a', 'user', 9000 + i, 'cindy github');
+      add(`env-noise-${i}`, 'a', 'user', 9500 + i, 'check env variable');
     }
     add('exact-manifest', 'a', 'user', 1000, 'inspect ios_build_manifest output');
-    const result = await searchChatHistoryHybrid({
+    add('exact-targets', 'a', 'user', 1100, 'edit Client/Directory.Build.targets now');
+    add('exact-ipc', 'a', 'user', 1200, 'invoke maker:get-session handler');
+    add('exact-kebab', 'a', 'user', 1300, 'update cindy-github plugin');
+    add('exact-dotenv', 'a', 'user', 1400, 'load .env secrets');
+    add('exact-flag', 'a', 'user', 1500, 'run git push --force-with-lease');
+
+    for (const [query, expectedId] of [
+      ['ios_build_manifest', 'exact-manifest'],
+      ['Directory.Build.targets', 'exact-targets'],
+      ['maker:get-session', 'exact-ipc'],
+      ['cindy-github', 'exact-kebab'],
+      ['.env', 'exact-dotenv'],
+      ['--force-with-lease', 'exact-flag'],
+    ] as const) {
+      const result = await searchChatHistoryHybrid({
+        ...defaults,
+        query,
+        ftsPoolLimit: 50,
+        filterVisibleConversationHits: true,
+      });
+      expect(result.hits.map(hit => hit.messageId)).toEqual([expectedId]);
+    }
+  });
+
+  it('strips trailing prose punctuation so queries like error: timeout and done. still match normal text', async () => {
+    add('prose-hit', 'a', 'user', 1000, 'request error caused timeout and is done now');
+    const colonResult = await searchChatHistoryHybrid({
       ...defaults,
-      query: 'ios_build_manifest',
-      ftsPoolLimit: 50,
+      query: 'error: timeout',
+      ftsPoolLimit: 20,
+      filterVisibleConversationHits: true,
     });
-    expect(result.hits.map(hit => hit.messageId)).toEqual(['exact-manifest']);
+    expect(colonResult.hits.map(hit => hit.messageId)).toContain('prose-hit');
+
+    const periodResult = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'done.',
+      ftsPoolLimit: 20,
+      filterVisibleConversationHits: true,
+    });
+    expect(periodResult.hits.map(hit => hit.messageId)).toContain('prose-hit');
   });
 
   it('ranks exact phrase hits ahead of AND and scattered OR noise for multi-word queries', async () => {
@@ -179,10 +218,10 @@ describe('history FTS ranking through production search', () => {
       add(`build-noise-${i}`, 'a', 'user', 5000 + i, 'Build Build Build step failed');
     }
     add('all-tokens', 'a', 'user', 2000, 'check Directory settings and targets for Build');
-    add('exact-phrase', 'a', 'user', 1000, 'edit Client/Directory.Build.targets now');
+    add('exact-phrase', 'a', 'user', 1000, 'edit Directory Build targets now');
     const result = await searchChatHistoryHybrid({
       ...defaults,
-      query: 'Directory.Build.targets',
+      query: 'Directory Build targets',
       ftsPoolLimit: 20,
     });
     expect(result.hits[0]?.messageId).toBe('exact-phrase');
