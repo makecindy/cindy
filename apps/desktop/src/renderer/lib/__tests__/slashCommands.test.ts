@@ -1018,7 +1018,8 @@ describe('unified local and remote slash command cache', () => {
 
   it('does not let an invalidated in-flight response repopulate the cache or queue a stale flight', async () => {
     const s = setupCacheStubs();
-    let resolveOld!: (value: { success: boolean; skills: UnifiedCommand[] }) => void;
+    type SkillResult = Awaited<ReturnType<typeof s.listAgentSkills>>;
+    let resolveOld!: (value: SkillResult) => void;
     s.listAgentSkills.mockImplementationOnce(() => new Promise((resolve) => {
       resolveOld = resolve;
     }));
