@@ -9,6 +9,7 @@ import {
   USER_SCROLL_SETTLE_MS,
   captureSidebarScrollSnapshot,
   focusedSidebarAnchor,
+  hasSidebarLayoutMutation,
   isScrolledToTop,
   sidebarInteractionAnchor,
   sidebarProgrammaticScrollAt,
@@ -74,11 +75,11 @@ function beginSidebarCommit(tracker: SidebarScrollAnchorTracker): void {
   if (tracker.capturing) return;
   tracker.capturing = true;
   tracker.snapshot = null;
-  tracker.mutationObserver?.takeRecords();
   queueMicrotask(() => {
     tracker.capturing = false;
     tracker.snapshot = null;
   });
+  tracker.mutationObserver?.takeRecords();
   const list = tracker.listRef.current;
   if (list) tracker.snapshot = captureAnchor(tracker, list, performance.now());
 }
@@ -90,9 +91,8 @@ function finishSidebarCommit(tracker: SidebarScrollAnchorTracker): void {
   tracker.snapshot = null;
   const list = tracker.listRef.current;
   if (!snapshot || !list) return;
-  if (tracker.mutationObserver) {
-    const records = tracker.mutationObserver.takeRecords();
-    if (records.length === 0) return;
+  if (tracker.mutationObserver && !hasSidebarLayoutMutation(tracker.mutationObserver.takeRecords())) {
+    return;
   }
   applyAnchor(tracker, list, snapshot);
 }
@@ -149,15 +149,25 @@ export function useSidebarScrollAnchor(
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!list) return undefined;
-    const mutationObserver = typeof MutationObserver !== 'undefined'
-      ? new MutationObserver(() => {})
-      : null;
+    const mutationObserver =
+      typeof MutationObserver === 'function' ? new MutationObserver(() => undefined) : null;
     mutationObserver?.observe(list, {
       childList: true,
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ['style', 'hidden', 'aria-hidden', 'aria-expanded', 'data-scroll-key', 'data-state'],
+      attributeFilter: [
+        'class',
+        'style',
+        'hidden',
+        'aria-hidden',
+        'aria-expanded',
+        'open',
+        'data-scroll-key',
+        'data-state',
+        'data-sidebar-section-collapsed',
+      ],
+      attributeOldValue: true,
     });
     tracker.mutationObserver = mutationObserver;
     let lastScrollTop = list.scrollTop;

@@ -583,6 +583,9 @@ export function ProjectSettingsDialog({
           <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
           <Dialog.Content
             onInteractOutside={(event) => event.preventDefault()}
+            onEscapeKeyDown={(event) => {
+              if (event.isComposing || event.keyCode === 229) event.preventDefault();
+            }}
             onOpenAutoFocus={(event) => {
               event.preventDefault();
             }}
