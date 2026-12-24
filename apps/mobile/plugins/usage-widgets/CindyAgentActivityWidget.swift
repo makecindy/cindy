@@ -21,11 +21,6 @@ private struct AgentActivityTints {
     attention: bannerInk(0x00685D, dark: standard.attention),
     completed: bannerInk(0x177C3C, dark: standard.completed)
   )
-  static let island = Self(running: status(0xEA6B17), attention: status(0x19D2C1), completed: status(0x2AAE5B))
-
-  private static func status(_ value: UInt32) -> Color {
-    Color(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
-  }
 
   private static func bannerInk(_ value: UInt32, dark: Color) -> Color {
     let light = UIColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
@@ -131,7 +126,7 @@ private struct AgentActivityMascot: View {
   private var badgeTint: Color? {
     if pendingDot {
       let pending = state.status != "stale" && (state.attentionCount > 0 || state.status == "attention")
-      return pending ? AgentActivityTints.island.attention : nil
+      return pending ? AgentActivityTints.standard.attention : nil
     }
     return showBadge || showsCompanion ? state.tint : nil
   }
@@ -188,7 +183,7 @@ private struct AgentActivityCounts: View {
 private struct AgentActivityCompactCounts: View {
   let state: CindyAgentActivityAttributes.ContentState
   var limitedWidth = false
-  private let tints = AgentActivityTints.island
+  private let tints = AgentActivityTints.standard
 
   var body: some View {
     Group {

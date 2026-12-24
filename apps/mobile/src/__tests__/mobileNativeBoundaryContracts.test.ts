@@ -739,20 +739,14 @@ describe('iOS Live Activity lock screen banner colors', () => {
   });
 
   it('marks pending work with a dot on compact and minimal islands and keeps narrow islands readable', () => {
-    const tokens = { running: 'statusAccent', attention: 'statusAwaiting', completed: 'statusDone' } as const;
-    const island = activity.match(/static let island = Self\(running: status\(0x(\w{6})\), attention: status\(0x(\w{6})\), completed: status\(0x(\w{6})\)\)/);
-    expect(island).not.toBeNull();
-    (['running', 'attention', 'completed'] as const).forEach((status, index) => {
-      expect(`#${island![index + 1]}`).toBe(resolveThemeColors('dark', false)[tokens[status]]);
-    });
-
     const mascot = between('private struct AgentActivityMascot', 'private struct AgentActivityCounts');
     expect(mascot).toContain('let pending = state.status != "stale" && (state.attentionCount > 0 || state.status == "attention")');
-    expect(mascot).toContain('return pending ? AgentActivityTints.island.attention : nil');
+    expect(mascot).toContain('return pending ? AgentActivityTints.standard.attention : nil');
     expect(mascot).toContain('return showBadge || showsCompanion ? state.tint : nil');
     expect(mascot).toContain('.accessibilityLabel(accessibilityText ?? Text(state.detail))');
 
     const compact = between('private struct AgentActivityCompactCounts', 'private struct AgentActivityAttentionBreakdown');
+    expect(compact).toContain('private let tints = AgentActivityTints.standard');
     expect(compact).toContain('number(state.noticeCount).foregroundStyle(state.attentionCount > 0 ? tints.attention : tints.completed)');
     expect(compact).toContain('&& (state.noticeCount > 9 || state.runningCount > 9) {');
     expect(compact).toContain('.font(.system(size: 12, weight: .semibold, design: .rounded))');
