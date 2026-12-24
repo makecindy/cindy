@@ -135,7 +135,7 @@ export function SidebarTabWindowLayout() {
               SUBAGENT_PROVIDERS.some((provider) => provider === rawPatch.selectedProvider)) {
             pendingSelection.current = next;
           }
-        } else if (targetTab?.kind === 'group-thread') {
+        } else if (targetTab?.kind === 'group-thread' || targetTab?.kind === 'dm-thread') {
           if (typeof rawPatch.focusMessageId === 'string' && rawPatch.focusMessageId) {
             filteredPatch.focusMessageId = rawPatch.focusMessageId;
           }

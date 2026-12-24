@@ -1218,6 +1218,28 @@ describe('path projection cost with many aliases', () => {
     expect(many.elapsed).toBeLessThan(400);
   });
 
+  it('keeps the candidate scanner independent of workspace paths across restores', () => {
+    const sources = new Set<string>();
+    vi.stubGlobal('RegExp', new Proxy(RegExp, {
+      construct(target, args) {
+        const pattern = Reflect.construct(target, args) as RegExp;
+        if (pattern.global) sources.add(pattern.source);
+        return pattern;
+      },
+    }));
+    try {
+      for (const id of ['session-one', 'session-two']) {
+        const root = 'C:/remote/' + id;
+        const aliases = [{ from: root + '/work', to: '/project' }, { from: root, to: '/parent' }];
+        expect(projectPathText('cat ' + root + '/work/file', aliases)).toBe('cat /project/file');
+        expect(projectPathText('cat ' + root + '/other', aliases)).toBe('cat /parent/other');
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect([...sources].filter((source) => source.includes('session-'))).toEqual([]);
+  });
+
   it('reuses prefix patterns across event-loop batches with an immutable alias snapshot', async () => {
     const { project, workspace } = manyAliasWorkspace(5);
     await tick();
