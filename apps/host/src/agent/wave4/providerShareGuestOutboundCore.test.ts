@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test, { type TestContext } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { providerShareGuestPeer, providerShareHostPeer } from '@cindy/device-link';
+import type { AgentEvent } from '@cindy/maker-core';
+import { shareOutboundOwner, waitFor as until } from '../../test-support/share-guest-outbound-owner.js';
+import { createProviderShareGuestOutboundCore, type ShareOutboundPorts } from './providerShareGuestOutboundCore.js';
+
+const SHARE = 'share-a';
+const MEMBER = 'member-a';
+const HOST = 'desk';
+const CONTROLLER = providerShareGuestPeer(SHARE, MEMBER, 'guest-device');
+const WIRE = providerShareHostPeer(SHARE, HOST);
+const refused = /PROVIDER_SHARE_OUTBOUND_UNAVAILABLE|shared provider (access|connection) changed|unavailable on this computer/;
+
+function harness(t: TestContext) {
+  const owner = shareOutboundOwner(t, CONTROLLER);
+  const access = { current: true, epoch: 0, member: MEMBER, stamp: 'link-1' as string | null, ids: [] as string[] };
+  const state = Object.assign(owner.state, access);
+  const listeners = new Set<() => void>();
+  const ports: ShareOutboundPorts = {
+    current: () => state.current,
+    capture(shareId) {
+      if (!state.current || shareId !== SHARE) throw new Error('not shared');
+      const epoch = state.epoch;
+      const member = state.member;
+      return {
+        shareId, memberId: member, hostDeviceId: HOST, accessEpoch: epoch,
+        assertCurrent() { if (state.epoch !== epoch || state.member !== member) throw new Error('stale share'); },
+      };
+    },
+    connectionStamp: wirePeer => wirePeer === WIRE ? state.stamp : null,
+    send(wirePeer, args, options) {
+      assert.equal(wirePeer, WIRE);
+      return owner.send(args, options);
+    },
+    onInvalidated(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    newId: () => state.ids.shift() ?? randomUUID(),
+  };
+  const outbound = createProviderShareGuestOutboundCore(ports);
+  t.after(() => outbound.dispose());
+  const notify = () => { for (const listener of [...listeners]) listener(); };
+  return {
+    outbound, state, seen: owner.seen, input: (sessionId?: string) => owner.input(SHARE, sessionId),
+    count: owner.count, notify, listeners,
+  };
+}
+
+test('start, continue and stop a shared conversation on the real owner host', async t => {
+  const h = harness(t);
+  const run = await h.outbound.start(h.input());
+  assert.equal(run.shareId, SHARE);
+  assert.equal(h.state.starts, 1);
+  assert.equal(h.count('open'), 1);
+  assert.equal(h.outbound.running('guest-session'), true);
+
+  await h.outbound.send('guest-session', [{ type: 'user', content: 'hello owner' }], { runId: run.runId });
+  await until(() => h.state.sends.length === 1, 'owner send');
+  assert.equal(h.count('call', 'send'), 1);
+
+  h.state.emit!({ type: 'text', source: 'claude-code', data: { text: 'reply' } } as AgentEvent);
+  await until(() => h.seen.events.length > 0, 'stream event');
+
+  assert.equal(await h.outbound.stop('guest-session'), 'stopped');
+  await until(() => h.state.aborts === 1, 'owner abort');
+  assert.equal(h.count('call', 'abort'), 1);
+  await h.outbound.close('guest-session');
+  assert.equal(h.count('close'), 1);
+  assert.equal(h.outbound.running('guest-session'), false);
+  await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: 'late' }]), /no longer running/);
+  assert.equal(h.count('call', 'send'), 1);
+});
+
+test('revocation, owner hold and a new connection generation each stop the next write', async t => {
+  for (const change of ['revoke', 'hold', 'member', 'connection'] as const) {
+    await t.test(change, async t => {
+      const h = harness(t);
+      await h.outbound.start(h.input());
+      const sends = h.count('call', 'send');
+      if (change === 'revoke') h.state.epoch++;
+      if (change === 'hold') h.state.current = false;
+      if (change === 'member') h.state.member = 'member-b';
+      if (change === 'connection') h.state.stamp = 'link-2';
+      await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: 'after change' }]), refused);
+      assert.equal(h.count('call', 'send'), sends);
+      assert.equal(h.state.sends.length, 0);
+      assert.equal(h.outbound.running('guest-session'), false);
+      assert.deepEqual(h.seen.closed, ['share-access-changed']);
+      await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: 'again' }]), /no longer running/);
+    });
+  }
+});
+
+test('an invalidation signal closes the conversation before any later poll or event is delivered', async t => {
+  const h = harness(t);
+  await h.outbound.start(h.input());
+  h.state.epoch++;
+  h.notify();
+  assert.equal(h.outbound.running('guest-session'), false);
+  assert.deepEqual(h.seen.closed, ['share-access-changed']);
+  const events = h.seen.events.length;
+  const writes = h.state.writes.length;
+  h.state.emit!({ type: 'text', source: 'claude-code', data: { text: 'late' } } as AgentEvent);
+  for (let i = 0; i < 50; i++) await nextTurn();
+  assert.equal(h.seen.events.length, events);
+  assert.equal(h.state.writes.length, writes);
+  assert.equal(h.listeners.size, 0);
+});
+
+test('a reply that returns after the share changed is treated as stale', async t => {
+  const h = harness(t);
+  await h.outbound.start(h.input());
+  h.state.beforeReply = async request => { if (request.method === 'send') h.state.epoch++; };
+  await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: 'raced' }]), refused);
+  assert.equal(h.count('call', 'send'), 1);
+  assert.equal(h.outbound.running('guest-session'), false);
+  assert.deepEqual(h.seen.closed, ['share-access-changed']);
+});
+
+test('a stale open reply never becomes a running conversation', async t => {
+  const h = harness(t);
+  h.state.beforeReply = async request => { if (request.op === 'open') h.state.stamp = 'link-2'; };
+  await assert.rejects(h.outbound.start(h.input()), refused);
+  assert.equal(h.count('open'), 1);
+  assert.equal(h.outbound.running('guest-session'), false);
+  h.state.beforeReply = async () => {};
+  await until(() => h.state.starts === 1, 'stale owner start');
+  h.state.stamp = 'link-3';
+  const run = await h.outbound.start(h.input());
+  assert.ok(run.generation > 1);
+  assert.equal(h.count('open'), 2);
+});
+
+test('stop before the open is written cancels it without contacting the owner', async t => {
+  const h = harness(t);
+  const gate = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  h.state.beforeWrite = async request => {
+    if (request.op !== 'open') return;
+    reached.resolve();
+    await gate.promise;
+  };
+  const started = h.outbound.start(h.input());
+  await reached.promise;
+  assert.equal(await h.outbound.stop('guest-session'), 'cancelled');
+  gate.resolve();
+  await assert.rejects(started, { name: 'AbortError' });
+  assert.equal(h.count('open'), 0);
+  assert.equal(h.state.starts, 0);
+  assert.equal(h.outbound.running('guest-session'), false);
+});
+
+test('stop after the open is written sends one abort and closes once the owner answers', async t => {
+  const h = harness(t);
+  const gate = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  h.state.beforeReply = async request => {
+    if (request.op !== 'open') return;
+    reached.resolve();
+    await gate.promise;
+  };
+  const started = h.outbound.start(h.input());
+  await reached.promise;
+  assert.equal(await h.outbound.stop('guest-session'), 'stopping');
+  assert.equal(await h.outbound.stop('guest-session'), 'stopping');
+  gate.resolve();
+  await assert.rejects(started, { name: 'AbortError' });
+  assert.equal(h.count('open'), 1);
+  assert.equal(h.count('call', 'abort'), 1);
+  assert.equal(h.count('close'), 1);
+  assert.equal(h.outbound.running('guest-session'), false);
+  assert.deepEqual(h.seen.closed, []);
+});
+
+test('stop after access was lost only ends the local conversation', async t => {
+  const h = harness(t);
+  await h.outbound.start(h.input());
+  const writes = h.state.writes.length;
+  h.state.current = false;
+  assert.equal(await h.outbound.stop('guest-session'), 'local-only');
+  assert.equal(h.state.writes.length, writes);
+  assert.equal(h.state.aborts, 0);
+  assert.equal(await h.outbound.stop('guest-session'), 'not-running');
+});
+
+test('a request id that was already written is refused instead of replayed', async t => {
+  const h = harness(t);
+  await h.outbound.start(h.input());
+  const callId = randomUUID();
+  h.state.ids.push(callId, randomUUID(), callId, randomUUID());
+  await h.outbound.send('guest-session', [{ type: 'user', content: 'first' }]);
+  await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: 'replayed' }]),
+    /PROVIDER_SHARE_OUTBOUND_REPLAY_REFUSED|already sent/);
+  assert.equal(h.state.writes.filter(w => w.callId === callId).length, 1);
+  await until(() => h.state.sends.length === 1, 'first send');
+  for (let i = 0; i < 20; i++) await nextTurn();
+  assert.equal(h.state.sends.length, 1);
+});
+
+test('a request refused before writing stays retryable under a fresh id', async t => {
+  const h = harness(t);
+  await h.outbound.start(h.input());
+  let fail = true;
+  h.state.beforeWrite = async request => {
+    if (request.method === 'send' && fail) {
+      fail = false;
+      throw Object.assign(new Error('[NOT_CONNECTED] link busy before write'), { code: 'NOT_CONNECTED' });
+    }
+  };
+  await assert.rejects(h.outbound.send('guest-session', [{ type: 'user', content: 'first' }]));
+  assert.equal(h.count('call', 'send'), 0);
+  await h.outbound.send('guest-session', [{ type: 'user', content: 'second' }]);
+  await until(() => h.state.sends.length === 1, 'second send');
+});
+
+test('a second start for a running session is refused and the owner is not reopened', async t => {
+  const h = harness(t);
+  await h.outbound.start(h.input());
+  await assert.rejects(h.outbound.start(h.input()), /already running/);
+  assert.equal(h.count('open'), 1);
+});
+
+test('the owner refusing the guest ends the conversation without retrying the open', async t => {
+  const h = harness(t);
+  h.state.grant = false;
+  await assert.rejects(h.outbound.start(h.input()));
+  assert.equal(h.count('open'), 1);
+  assert.equal(h.state.starts, 0);
+  assert.equal(h.outbound.running('guest-session'), false);
+});
