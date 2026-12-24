@@ -386,9 +386,9 @@ vi.mock('@/session/BotGroupAvatars', () => {
 vi.mock('@/session/TeammateProcess', () => ({ useTeammateElapsedTitle: () => 'Working', TeammateWorkSegment: ({ title, children }: any) => el('div', null, title, children), TeammateProcessLink: ({ title, onPress }: any) => el('button', { onClick: onPress }, title), TeammateProcess: ({ title, children }: any) => el('section', null, title, children) }));
 vi.mock('@/session/InteractionPanel', () => ({ InteractionPanel: () => null }));
 vi.mock('@/session/BotGroupSpeakerRow', () => ({
-  BotGroupSpeakerRow: ({ identity, activity, sessionId, onStop, stopPending, footer, avatar }: any) => {
+  BotGroupSpeakerRow: ({ identity, activity, sessionId, onStop, stopPending, headerAction, footer, avatar }: any) => {
     const inspect = useContext(ProcessDisclosureViewport);
-    return el('div', { 'data-testid': `speaker.${identity.botId}.${activity}`, 'data-session': sessionId }, avatar, identity.name, footer,
+    return el('div', { 'data-testid': `speaker.${identity.botId}.${activity}`, 'data-session': sessionId }, avatar, identity.name, headerAction, footer,
       h.speakerDisclosure ? el('button', { 'data-testid': 'fixture.processCollapse', onClick: () => inspect?.(300) }, 'Collapse process') : null,
       onStop ? el('button', { 'data-testid': 'botGroup.work.stop', disabled: stopPending, onClick: onStop }, 'stop') : null);
   },
@@ -5274,6 +5274,64 @@ describe('mobile group threads', () => {
       expect(h.scrollToEnd).not.toHaveBeenCalled();
     });
 
+    it.each([true, false])('replaces the cached thread entry and divider once with the verified read position (online: %s)', async online => {
+      Object.assign(h.chat, { server: true, online, verified: false, threadMeta: { shares: {}, readSeq: '3' } });
+      await render(data(6), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 3 });
+      expect(byId('botGroup.row.reply-4')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).toBeTruthy();
+
+      Object.assign(h.chat, { online: true, verified: true, threadMeta: { shares: {}, readSeq: '6' } });
+      await render(data(6), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 6 });
+      expect(byId('botGroup.row.reply-7')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).toBeTruthy();
+
+      h.chat.threadMeta = { shares: {}, readSeq: '7' };
+      await render(data(6), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 6 });
+      expect(byId('botGroup.row.reply-7')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).toBeTruthy();
+    });
+
+    it('opens at the latest reply and clears the cached divider when verification finds no unread replies', async () => {
+      Object.assign(h.chat, { server: true, verified: false, threadMeta: { shares: {}, readSeq: '3' } });
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 3 });
+      Object.assign(h.chat, { verified: true, threadMeta: { shares: {}, readSeq: '13' } });
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toBeUndefined();
+      expect(h.scroll.initialScrollAtEnd).toBe(true);
+      expect(byId('botGroup.newMessagesDivider')).toBeNull();
+    });
+
+    it('corrects only the divider when the reader has dragged before verification', async () => {
+      Object.assign(h.chat, { server: true, verified: false, threadMeta: { shares: {}, readSeq: '3' } });
+      await render(data(), 'ready', rootId, '');
+      const timeline = byId('botGroup.timeline');
+      await act(async () => h.scroll.onScrollBeginDrag());
+      h.scrollTo.mockClear();
+      h.scrollToEnd.mockClear();
+      Object.assign(h.chat, { verified: true, threadMeta: { shares: {}, readSeq: '6' } });
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 3 });
+      expect(byId('botGroup.timeline')).toBe(timeline);
+      expect(h.scrollTo).not.toHaveBeenCalled();
+      expect(h.scrollToEnd).not.toHaveBeenCalled();
+      expect(byId('botGroup.row.reply-7')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).toBeTruthy();
+    });
+
+    it('waits for a verified read sequence and resets it on an account change', async () => {
+      Object.assign(h.chat, { server: true, verified: false, threadMeta: { shares: {}, readSeq: '3' } });
+      await render(data(), 'ready', rootId, '');
+      Object.assign(h.chat, { verified: true, threadMeta: { shares: {} } });
+      await render(data(), 'ready', rootId, '');
+      h.chat.threadMeta = { shares: {}, readSeq: '6' };
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 6 });
+      h.accountGeneration++;
+      h.chat.threadMeta = { shares: {}, readSeq: '9' };
+      await render(data(), 'ready', rootId, '');
+      expect(entry()).toMatchObject({ index: 9 });
+    });
+
     it('opens at the first unread capability notice when the unread replies are only notices', async () => {
       h.chat.server = true;
       h.chat.threadMeta = { shares: {}, readSeq: '6' };
@@ -5490,6 +5548,47 @@ describe('mobile group threads', () => {
       await clampAtTail();
       expect(calls).toHaveLength(1);
       expect(h.chat.markRead).not.toHaveBeenCalled();
+    });
+
+    it('does not advance a fully visible cached thread before its read position is verified', async () => {
+      const calls = startReceipts('3');
+      h.chat.verified = false;
+      await render(data(6), 'ready', rootId, '');
+      await clampAtTail();
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+      Object.assign(h.chat, { verified: true, threadMeta: { shares: {}, readSeq: '6' } });
+      await render(data(6), 'ready', rootId, '');
+      await clampAtTail();
+      expect(entry()).toMatchObject({ index: 6 });
+      expect(h.chat.markRead).toHaveBeenLastCalledWith(replies(6).map(reply => reply.id));
+      expect(calls).toHaveLength(0);
+    });
+
+    it('acknowledges a measured cached tail when verification reuses the same page without another layout', async () => {
+      startReceipts('3');
+      Object.assign(h.chat, { verified: false, state: { kind: 'ready', group: data(6) } });
+      const show = () => act(async () => root.render(el(BotGroupChatScreen, {
+        groupId: 'g1', deviceId: '', deviceName: '', threadRootId: rootId,
+      })));
+      await show();
+      await clampAtTail();
+      expect(h.chat.markRead).not.toHaveBeenCalled();
+      h.chat.verified = true;
+      await show();
+      await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
+      expect(h.chat.markRead).toHaveBeenCalledWith(replies(6).map(reply => reply.id));
+    });
+
+    it('skips stale backfill when the verified first unread is already in the cached page', async () => {
+      const calls = startReceipts('3');
+      h.chat.verified = false;
+      await render(pageFrom(8), 'ready', rootId, '');
+      expect(calls).toHaveLength(0);
+      Object.assign(h.chat, { verified: true, threadMeta: { shares: {}, readSeq: '10' } });
+      await render(pageFrom(8), 'ready', rootId, '');
+      expect(calls).toHaveLength(0);
+      expect(entry()).toMatchObject({ index: 4 });
+      expect(byId('botGroup.row.reply-11')?.querySelector('[data-testid="botGroup.newMessagesDivider"]')).toBeTruthy();
     });
 
     it('marks the visible tail immediately when no entry backfill is needed', async () => {
@@ -5982,10 +6081,32 @@ it.each([undefined, 'thread-root'])('sends a rich answer independently of the co
   await act(async () => h.row.onChangeText('Keep composer draft'));
   expect(h.chat.act).not.toHaveBeenCalled();
   await click('rich-group-send');
-  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: 'uuid-1', mentions: { all: false, botIds: [] } });
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: 'uuid-1', mentions: { all: false, botIds: ['mimi'] } });
   expect(h.row.value).toBe('Keep composer draft');
   await render({ ...data, archived: true }, 'ready', threadRootId, '');
   expect(byId('rich-group-send')!.disabled).toBe(true);
+});
+
+it('sends a mobile rich answer without a mention when its author has left the group', async () => {
+  h.chat.server = true;
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Reply', send: 'Visible rich reply' } }) + '\n```';
+  const data = group({ openPlan: null, plans: [], members: group().members.filter(member => member.botId !== 'mimi'),
+    messages: [message('rich-departed', 1, { authorBotId: 'mimi', content })] });
+  await render(data, 'ready', undefined, '');
+  await act(async () => h.row.onChangeText('Keep composer draft'));
+  await click('rich-group-send');
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] } });
+  expect(h.row.value).toBe('Keep composer draft');
+});
+
+it('sends a mobile rich answer without a group mention in a direct chat', async () => {
+  h.chat.server = true;
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Reply', send: 'Visible rich reply' } }) + '\n```';
+  const data = group({ openPlan: null, plans: [], conversationKind: 'direct',
+    messages: [message('rich-direct', 1, { authorBotId: 'mimi', content })] });
+  await render(data, 'ready', undefined, '');
+  await click('rich-group-send');
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] } });
 });
 
 it('keeps a shared rich thread answer readable without inheriting the main group sender', async () => {

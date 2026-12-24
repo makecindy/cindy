@@ -1,5 +1,5 @@
 import { activeBotGroupSlowmodeSeconds, canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork, type BotGroupMentionContextInput } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupRichAnswerMentions, canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork, type BotGroupMentionContextInput } from '@cindy/maker-shared/botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { canResumeGroupMentionReading, claimGroupMentionPaneReading, invalidateGroupMentionReadingIntent, useGroupMentionPaneFocus, useGroupMentionReadingPreviewGuard } from './useGroupMentionPaneFocus';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
@@ -858,11 +858,12 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     ),
     onSaved: onSent,
   });
-  const sendRichAnswer = async (text: string, sourceMessageId: string) => {
+  const sendRichAnswer = async (text: string, sourceMessage: Pick<BotGroupMessageView, 'id' | 'authorKind' | 'authorBotId'>) => {
     if (readOnly || sharing) return false;
     const owner = getDataOwnerGeneration();
-    const attemptKey = JSON.stringify([group.id, rootId, sourceMessageId, text]);
-    const input = { text, clientId: richReplyClientId(attemptKey), mentions: { all: false, botIds: [] } };
+    const attemptKey = JSON.stringify([group.id, rootId, sourceMessage.id, text]);
+    const input = { text, clientId: richReplyClientId(attemptKey),
+      mentions: botGroupRichAnswerMentions({ authorKind: sourceMessage.authorKind, authorBotId: sourceMessage.authorBotId, members }) };
     onSendStart({ ...input, attachments: [], quote: null });
     try {
       const result = await api().reply({ groupId: group.id, rootId, ...input });
@@ -949,7 +950,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         readOnly={readOnly}
         onEdit={editable ? () => startEditThreadMessage(message) : undefined}
         edit={editingMessageId === message.id ? editSession ?? undefined : undefined}
-        onRichSend={text => sendRichAnswer(text, message.id)}
+        onRichSend={text => sendRichAnswer(text, message)}
         reactionGroupId={group.id}
         readersEnabled={group.supportsMessageReaders === true}
         readReceiptMessageId={readReceipt?.messageId}

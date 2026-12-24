@@ -38,10 +38,22 @@ const DETACHED_HISTORY_BUDGET_BYTES = 32 * 1024 * 1024;
 const snapshotSizes = new WeakMap<HistoryViewSnapshot<RemoteMessage>, number>();
 
 const evictionListeners = new Set<(key: string) => void>();
+const readSuccessListeners = new Set<(deviceId: string, sessionId: string) => void>();
 
 export function subscribeHistoryEvictions(listener: (key: string) => void) {
   evictionListeners.add(listener);
   return () => { evictionListeners.delete(listener); };
+}
+
+export function subscribeRemoteHistoryViewReadSuccess(
+  listener: (deviceId: string, sessionId: string) => void,
+) {
+  readSuccessListeners.add(listener);
+  return () => { readSuccessListeners.delete(listener); };
+}
+
+function notifyRemoteHistoryViewReadSuccess(deviceId: string, sessionId: string): void {
+  for (const listener of readSuccessListeners) listener(deviceId, sessionId);
 }
 
 function evictView(key: string) {
@@ -175,13 +187,24 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
       publishLatestBeforeGap: true,
       fallbackOnGapError: true,
       page: async (before) => {
-        if (before != null) return entry.reader.readHistoryView(sessionId, before);
+        const authority = historyDiskAuthority(deviceId, sessionId);
+        if (before != null) {
+          const result = await entry.reader.readHistoryView(sessionId, before);
+          if (result != null && authority.current() && views.get(key) === entry) {
+            notifyRemoteHistoryViewReadSuccess(deviceId, sessionId);
+          }
+          return result;
+        }
         const pending = new AbortController();
         const unsubscribe = entry.view.subscribe(() => {
           if (!entry.view.isActive()) pending.abort(new Error('History read left the foreground'));
         });
         try {
-          return await entry.reader.readHistoryView(sessionId, before, pending.signal);
+          const result = await entry.reader.readHistoryView(sessionId, before, pending.signal);
+          if (result != null && authority.current() && views.get(key) === entry) {
+            notifyRemoteHistoryViewReadSuccess(deviceId, sessionId);
+          }
+          return result;
         } finally {
           unsubscribe();
         }

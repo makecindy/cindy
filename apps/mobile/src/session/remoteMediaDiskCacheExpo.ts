@@ -214,8 +214,13 @@ export async function withDownloadedRemoteMediaFile<T>(
   }
 }
 
+export function deleteRemoteMediaCacheNamespace(namespace: 'chat-files'): void {
+  const dir = new Directory(Paths.cache, CACHE_DIR_NAME, namespace);
+  if (dir.exists) dir.delete();
+}
+
 export function createExpoRemoteMediaDiskCacheIO(namespace?: string): RemoteMediaDiskCacheIO {
-  if (namespace && !/^(?:files|agent-net)-[a-f0-9]{64}$/.test(namespace)) throw new Error('INVALID_CACHE_NAMESPACE');
+  if (namespace && !/^(?:(?:files|agent-net)-[a-f0-9]{64}|chat-files)$/.test(namespace)) throw new Error('INVALID_CACHE_NAMESPACE');
   const root = new Directory(Paths.cache, CACHE_DIR_NAME);
   const dir = namespace ? new Directory(root, namespace) : root;
   return {

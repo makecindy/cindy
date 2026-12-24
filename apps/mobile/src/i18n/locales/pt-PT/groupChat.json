@@ -6,15 +6,14 @@
     "loading": "A carregar…",
     "conflict": "A visibilidade do grupo mudou. Tente novamente."
   },
-  "assistant": {
-    "actingFor": "{{name}} · por {{person}}"
-  },
   "progress": {
     "stop": "Parar",
     "stopMine": "Parar os meus",
     "stopAll": "Parar todos",
     "stopAllHint": "Inclui pedidos de outras pessoas",
-    "step": "Passo {{step}}/{{total}}"
+    "step": "Passo {{step}}/{{total}}",
+    "replyTo": "Resposta a {{person}}",
+    "replyingTo": "A responder a {{person}}"
   },
   "newMessagesBoundary": "NEW",
   "title": "Conversas de grupo",

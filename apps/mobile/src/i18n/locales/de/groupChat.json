@@ -6,15 +6,14 @@
     "loading": "Wird geladen…",
     "conflict": "Die Sichtbarkeit der Gruppe hat sich geändert. Versuche es erneut."
   },
-  "assistant": {
-    "actingFor": "{{name}} · für {{person}}"
-  },
   "progress": {
     "stop": "Stoppen",
     "stopMine": "Meine stoppen",
     "stopAll": "Alle stoppen",
     "stopAllHint": "Schließt Anfragen anderer Personen ein",
-    "step": "Schritt {{step}}/{{total}}"
+    "step": "Schritt {{step}}/{{total}}",
+    "replyTo": "Antwort an {{person}}",
+    "replyingTo": "Antwortet {{person}}"
   },
   "newMessagesBoundary": "NEU",
   "title": "Gruppenchats",

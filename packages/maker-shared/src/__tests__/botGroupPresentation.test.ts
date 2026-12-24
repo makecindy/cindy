@@ -9,6 +9,7 @@ import {
   botGroupPlanStepState,
   botGroupMentionMemberRoleBadge,
   botGroupMentionOptions,
+  botGroupRichAnswerMentions,
   canMentionAllInBotGroup,
   collectBotGroupMentionContextIds,
   groupShareSpeaker,
@@ -1634,5 +1635,25 @@ describe('topic mode pure rules and permissions', () => {
       { id: 'm1', serverSequence: '1' },
     ], { roomChatMode: 'topic' });
     expect(oldServer.get('m1')).toBe('topic');
+  });
+});
+
+describe('botGroupRichAnswerMentions', () => {
+  const member = (status: BotGroupMemberView['status']): BotGroupMemberView =>
+    ({ botId: 'mimi', name: 'Mimi', avatar: '', avatarColor: '', status });
+  const empty = { all: false, botIds: [] };
+
+  it('targets only an active bot author who is still in the group', () => {
+    expect(botGroupRichAnswerMentions({ authorKind: 'bot', authorBotId: 'mimi', members: [member('active')] }))
+      .toEqual({ all: false, botIds: ['mimi'] });
+    expect(botGroupRichAnswerMentions({ authorKind: 'bot', authorBotId: 'mimi', members: [] })).toEqual(empty);
+    expect(botGroupRichAnswerMentions({ authorKind: 'bot', authorBotId: 'mimi', members: [member('paused')] })).toEqual(empty);
+  });
+
+  it('stays empty in direct chats and for non-bot authors', () => {
+    const members = [member('active')];
+    expect(botGroupRichAnswerMentions({ direct: true, authorKind: 'bot', authorBotId: 'mimi', members })).toEqual(empty);
+    expect(botGroupRichAnswerMentions({ authorKind: 'user', authorBotId: 'mimi', members })).toEqual(empty);
+    expect(botGroupRichAnswerMentions({ authorKind: 'bot', authorBotId: null, members })).toEqual(empty);
   });
 });

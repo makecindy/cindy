@@ -19,10 +19,12 @@ import {
   readBotGroupRuntimeFailureReason,
   readBotGroupThreadShareCard,
   readImportedBotGroupRuntimeFailureCode,
+  type BotGroupAuthorKind,
   type BotGroupDetail,
   type BotGroupErrorCode,
   type BotGroupExecutionFailureView,
   type BotGroupInvitePermission,
+  type BotGroupMention,
   type BotGroupMemberView,
   canMemberUseBotGroupInvitePermission,
   type BotGroupMessageView,
@@ -158,6 +160,18 @@ export function canMentionBotGroupMember(
   if (member.isSelf === true) return false;
   if (member.assistant === true && !options.assistantEnabled) return false;
   return isActiveBotGroupMember(member) && Boolean(member.botId && member.name.trim());
+}
+
+export function botGroupRichAnswerMentions(input: {
+  direct?: boolean;
+  authorKind?: BotGroupAuthorKind;
+  authorBotId?: string | null;
+  members: readonly BotGroupMemberView[];
+}): BotGroupMention {
+  const empty: BotGroupMention = { all: false, botIds: [] };
+  if (input.direct || input.authorKind !== 'bot' || !input.authorBotId) return empty;
+  const member = input.members.find(candidate => candidate.botId === input.authorBotId);
+  return member && isActiveBotGroupMember(member) ? { all: false, botIds: [input.authorBotId] } : empty;
 }
 
 export function botGroupMentionMemberRoleBadge(

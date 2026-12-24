@@ -706,7 +706,7 @@ export function BotGroupComposer({
         </ScrollView>
       )}
     </View> : null}
-    {hint ? <Text accessibilityLiveRegion="polite" style={styles.hint}>{hint}</Text>
+    {hint ? <Text numberOfLines={2} accessibilityLiveRegion="polite" style={styles.hint}>{hint}</Text>
       : slowmodeHint ? <Text accessibilityLiveRegion="polite" style={styles.slowmodeHint} testID="botGroup.composer.slowmode">{slowmodeHint}</Text> : null}
     {selectionQuotes.length > 0 ? <ScrollView keyboardShouldPersistTaps="always" style={styles.selectionQuotes}>
       {selectionQuotes.map((quote, index) => <View key={index} style={styles.selectionQuote} testID="botGroup.composer.selectionQuote">
