@@ -107,6 +107,7 @@ import {
   markCodexPlanTurnFailed,
 } from '@cindy/maker-shared/message-render';
 import {
+  mergeAgentTaskUpdate,
   normalizeAgentTaskTerminalStatus,
   normalizeSubagentLastToolSummary,
   normalizeSubagentRecentActivities,
@@ -6063,35 +6064,6 @@ function normalizeAgentTaskUpdate(
     ...(workflowProgress ? { workflowProgress } : {}),
     ...(typeof raw.createdAt === 'string' && raw.createdAt ? { createdAt: raw.createdAt } : {}),
     ...(typeof raw.updatedAt === 'string' && raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
-  };
-}
-
-function mergeAgentTaskUpdate(
-  prev: AgentTaskUpdate | undefined,
-  next: AgentTaskUpdate,
-): AgentTaskUpdate {
-  if (!prev) return next;
-  const hasNewToolActivity = next.lastToolName !== undefined || next.recentActivities !== undefined;
-  const lastToolSummary = next.lastToolSummary !== undefined
-    ? next.lastToolSummary
-    : hasNewToolActivity
-      ? undefined
-      : prev.lastToolSummary;
-  return {
-    ...prev,
-    ...next,
-    usage: next.usage ?? prev.usage,
-    title: next.title ?? prev.title,
-    description: next.description ?? prev.description,
-    summary: next.summary ?? prev.summary,
-    outputFile: next.outputFile ?? prev.outputFile,
-    lastToolName: next.lastToolName ?? prev.lastToolName,
-    lastToolSummary,
-    recentActivities: next.recentActivities ?? prev.recentActivities,
-    workflowProgress: next.workflowProgress ?? prev.workflowProgress,
-    createdAt: prev.createdAt ?? next.createdAt,
-    model: next.model === null ? null : (next.model ?? prev.model),
-    updatedAt: next.updatedAt ?? prev.updatedAt,
   };
 }
 

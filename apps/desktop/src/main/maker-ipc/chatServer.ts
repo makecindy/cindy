@@ -3142,6 +3142,7 @@ function createChatServer(
     return projectChatServerPlan({ selfId, localBot, mayStopWork, startedHere }, plan, members, workspace, readOnly);
   }
   const groupSend = createChatGroupSend({
+    preloadJournalRooms: true,
     endpoint: config.baseUrl, current, self: () => selfId, api, changed, localBot, isCompanion, memberName, publicMemberName,
     resolveGroup, directSnapshot, groupSnapshot: roomId => recentSnapshot(roomId, true),
     async resumeSend(roomId) {

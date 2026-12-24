@@ -1218,12 +1218,14 @@ export interface WechatRecordOutboxFailureArgs {
   nextRetryAt: number;
   terminal: boolean;
   errorCode: string;
+  terminalIfBlocking?: { now: number; contextNonce?: string };
 }
 
 export interface WechatRecordOutboxFailureResult {
   changed: boolean;
   taskId: string | null;
   taskFailed: boolean;
+  retryWithFreshContext?: boolean;
 }
 
 export interface WechatStopAllArgs {
