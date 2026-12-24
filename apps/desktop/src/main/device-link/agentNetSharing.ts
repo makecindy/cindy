@@ -2217,7 +2217,8 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
     const pageUnavailable = page?.unavailableSharedTaskIds;
     if (pageUnavailable !== undefined && (!Array.isArray(pageUnavailable) || pageUnavailable.length > 10_000
       || pageUnavailable.some(id => typeof id !== 'string'))) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');
-    for (const id of pageUnavailable ?? []) unavailable.add(id);
+    const unavailableHere = new Set<string>(pageUnavailable ?? []);
+    for (const id of unavailableHere) unavailable.add(id);
     const pageIncomplete = page?.authorityIncomplete === true;
     incomplete ||= pageIncomplete;
     const origin = source.route;
@@ -2263,7 +2264,8 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
         const latest = agentNetSharingRoute('shared-task', route.resourceId);
         if (!latest || latest.retired || routeAdmission(state, latest) !== requestedAdmissions.get(taskKey)) continue;
         const listed = originRows.get(route.resourceId);
-        if (listed === undefined && pageIncomplete) {
+        if (listed === undefined && (pageIncomplete || unavailableHere.has(route.resourceId))) {
+          incomplete = true;
           unavailable.add(route.resourceId);
           const retained = latest.memberId ? state.listedGuestTasks.get(route.resourceId) : undefined;
           if (retained !== undefined) retainedRows.set(route.resourceId, retained);
