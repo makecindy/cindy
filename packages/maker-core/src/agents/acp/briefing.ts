@@ -574,18 +574,26 @@ export function fitAcpPromptBlocksToUtf8Budget<T extends { type: string; text?: 
   return { blocks: nextBlocks, trimmed: true, beforeBytes, afterBytes };
 }
 
+export function pluginEngineCapabilityBriefingParts(
+  input: PluginEngineCapabilityBriefingInput,
+  acceptedMcpServers: readonly string[],
+): ReadonlyArray<readonly [string, string]> {
+  const skillNames = collectPluginEngineSkillNames(input.skills);
+  return [
+    ['plugins', acceptedMcpServers.includes(CINDY_PLUGIN_GATEWAY_MCP_SERVER)
+      ? defusePluginEngineSlashMentions(input.pluginRoster.trim(), skillNames)
+      : ''],
+    ['skills', formatPluginEngineSkillList(input.skills)],
+    ['delivery', acceptedMcpServers.includes(CINDY_SCHEDULER_MCP_SERVER)
+      ? CINDY_SCHEDULER_TURN_GUIDANCE
+      : ''],
+  ];
+}
+
 export function renderPluginEngineCapabilityBriefing(
   input: PluginEngineCapabilityBriefingInput,
   acceptedMcpServers: readonly string[],
 ): string {
-  const skillNames = collectPluginEngineSkillNames(input.skills);
-  return [
-    acceptedMcpServers.includes(CINDY_PLUGIN_GATEWAY_MCP_SERVER)
-      ? defusePluginEngineSlashMentions(input.pluginRoster.trim(), skillNames)
-      : '',
-    formatPluginEngineSkillList(input.skills),
-    acceptedMcpServers.includes(CINDY_SCHEDULER_MCP_SERVER)
-      ? CINDY_SCHEDULER_TURN_GUIDANCE
-      : '',
-  ].filter(Boolean).join('\n\n');
+  return pluginEngineCapabilityBriefingParts(input, acceptedMcpServers)
+    .flatMap(([, text]) => text ? [text] : []).join('\n\n');
 }

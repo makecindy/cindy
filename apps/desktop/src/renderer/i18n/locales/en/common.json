@@ -20413,6 +20413,10 @@
           "freeSpace": "Free space"
         },
         "estimate": {
+          "acpNote": "Estimate of Cindy-supplied and visible text. Excludes engine instructions and tools, internal compressed history, and actual tokenization. Displayed separately from reported input and context totals.",
+          "engineUsageUnavailable": "Engine context usage unavailable",
+          "mcpTrimmed": "≈ {{tokens}} tokens (12 KB projection applied)",
+          "mcpUntrimmed": "≈ {{tokens}} tokens (full declarations)",
           "title": "Text estimates",
           "delivery": "Answer delivery",
           "host": "Cindy instructions",

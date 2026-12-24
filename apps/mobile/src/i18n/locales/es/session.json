@@ -371,6 +371,10 @@
         "title": "Uso del contexto",
         "unavailable": "Sin datos de contexto",
         "estimate": {
+          "acpNote": "Estimación del texto enviado por Cindy y visible. Excluye las instrucciones y herramientas del motor, el historial interno comprimido y la tokenización real. Se muestra por separado de la entrada y el contexto informados.",
+          "engineUsageUnavailable": "Uso del contexto del motor no disponible",
+          "mcpTrimmed": "≈ {{tokens}} tokens (recorte de 12 KB aplicado)",
+          "mcpUntrimmed": "≈ {{tokens}} tokens (declaraciones completas)",
           "title": "Estimaciones de texto",
           "delivery": "Entrega de respuestas",
           "host": "Instrucciones de Cindy",

@@ -20299,6 +20299,10 @@
           "freeSpace": "余地"
         },
         "estimate": {
+          "acpNote": "仅估 Cindy 所发及所见之文。不计引擎内置诸令及器具、内压之旧事与实分词。与实报输入及上下文总数分列。",
+          "engineUsageUnavailable": "引擎未报上下文用量",
+          "mcpTrimmed": "约 {{tokens}} tokens（已依 12 KB 裁节）",
+          "mcpUntrimmed": "约 {{tokens}} tokens（全声明）",
           "title": "文字估数",
           "delivery": "答复呈式",
           "host": "Cindy 规约",
