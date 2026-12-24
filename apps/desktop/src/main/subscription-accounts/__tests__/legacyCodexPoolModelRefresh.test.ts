@@ -12,8 +12,7 @@ const h = vi.hoisted(() => ({
   read: vi.fn(),
   readBlockReasonSpy: vi.fn(),
   acquireSpy: vi.fn(),
-  refreshPoolSpy: vi.fn(async () => {}),
-  refreshPoolCodexModelsSpy: vi.fn(async () => {}),
+  rpc: vi.fn(),
   nativeRefreshSpy: vi.fn(async () => true),
 }));
 
@@ -59,14 +58,19 @@ vi.mock('../../usage/accountUsageStorage.js', () => ({
 vi.mock('../nativeCli.js', () => ({
   readNativeAccount: h.read,
   readExistingLogin: async () => ({ login: { identity: (await h.read()).identity } }),
-  codexAccountRpc: vi.fn(async () => ({})),
+  codexAccountRpc: h.rpc,
   readNativeCodexTokens: vi.fn(async () => ({ canDispatch: () => false })),
   readNativeAccountUsage: h.usage,
   readNativeCodexAccountAndUsage: (directory: string) => {
     const gate = Promise.withResolvers<void>();
+    const usageError = Promise.withResolvers<unknown>();
+    const usageRead = gate.promise.then(() => h.usage('openai', directory));
+    void usageRead.catch((error: unknown) => usageError.resolve(error));
+    void usageRead.then(() => usageError.resolve(undefined), () => undefined);
     return {
       auth: h.read('openai', directory),
-      usage: gate.promise.then(() => h.usage('openai', directory), () => undefined),
+      usage: usageRead.then((value) => value, () => undefined),
+      usageError: usageError.promise,
       requestUsage: gate.resolve,
       skipUsage: gate.reject,
     };
@@ -76,7 +80,7 @@ vi.mock('../nativeCli.js', () => ({
   removeNativeLongLivedToken: vi.fn(),
   readLegacyCodexAccount: vi.fn(),
   loginLegacyCodexAccount: vi.fn(),
-  readLegacyCodexProviderAccount: vi.fn(),
+  readLegacyCodexProviderAccount: (id: string) => ({ authenticated: true, identity: `${id}@example.test` }),
   loginLegacyCodexProviderAccount: vi.fn(),
 }));
 
@@ -99,13 +103,16 @@ vi.mock('../apiKeyMembers.js', () => ({
 
 vi.mock('../placement.js', () => ({
   accountProviderId: (kind: string, accountId: string) => h.placements[accountId] ?? kind,
-  providerAccounts: <T extends { id: string }>(_kind: string, accounts: readonly T[]) => [...accounts],
+  providerAccounts: <T extends { id: string }>(kind: string, accounts: readonly T[], providerId = kind) =>
+    accounts.filter(account => (h.placements[account.id] ?? kind) === providerId),
   accountSiblings: <T extends { id: string }>(_kind: string, accounts: readonly T[]) => [...accounts],
   readMergedLegacyCodexAccountId: () => undefined,
   resolveSubscriptionPoolProvider: (providerId: string | null | undefined) =>
     providerId === 'openai' || providerId === 'anthropic'
       ? { kind: providerId, providerId, ownAccount: 'default' }
-      : null,
+      : providerId && Object.values(h.legacyCodex).includes(providerId)
+        ? { kind: 'openai', providerId }
+        : null,
   pinnedOwnAccount: () => undefined,
   readMergedProviderAccount: () => undefined,
   accountOwnProvider: (kind: string, accountId: string) => (accountId === 'default' ? kind : undefined),
@@ -158,10 +165,6 @@ vi.mock('../runtime.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../runtime.js')>();
   return {
     ...actual,
-    refreshSubscriptionPool: h.refreshPoolSpy,
-    refreshSubscriptionPoolCodexModels: h.refreshPoolCodexModelsSpy,
-    hasConnectedSubscriptionPool: () => true,
-    hasUnavailableSubscriptionPoolAccount: () => false,
     acquireSubscriptionAccount: h.acquireSpy,
   };
 });
@@ -180,8 +183,7 @@ beforeEach(() => {
     identity: `${dir.split('/').pop()}@example.test`,
   }));
   h.usage.mockReset().mockResolvedValue({});
-  h.refreshPoolSpy.mockReset().mockResolvedValue(undefined);
-  h.refreshPoolCodexModelsSpy.mockReset().mockResolvedValue(undefined);
+  h.rpc.mockReset().mockResolvedValue({ data: [], nextCursor: null });
   h.nativeRefreshSpy.mockReset().mockResolvedValue(true);
   h.acquireSpy.mockReset();
 });
@@ -202,9 +204,9 @@ describe('pool-wide Codex model rediscovery with merged legacy accounts', () => 
     const refreshed = await agent.refreshLocalModels();
 
     expect(refreshed).toBe(true);
-    expect(h.refreshPoolCodexModelsSpy).toHaveBeenCalledWith(true, undefined);
+    expect(h.rpc).not.toHaveBeenCalled();
     expect(h.nativeRefreshSpy).toHaveBeenCalledTimes(1);
-    expect(h.nativeRefreshSpy).toHaveBeenCalledWith({ credentialMode: 'oauth-bearer', providerId: 'codex-legacy' });
+    expect(h.nativeRefreshSpy).toHaveBeenCalledWith(expect.objectContaining({ credentialMode: 'oauth-bearer', providerId: 'codex-legacy' }));
   });
 
   it('also covers serving legacy Codex providers when non-legacy accounts refresh normally', async () => {
@@ -217,8 +219,8 @@ describe('pool-wide Codex model rediscovery with merged legacy accounts', () => 
     const agent = codexAgent();
     await agent.refreshLocalModels();
 
-    expect(h.refreshPoolCodexModelsSpy).toHaveBeenCalledWith(true, undefined);
-    expect(h.nativeRefreshSpy).toHaveBeenCalledWith({ credentialMode: 'oauth-bearer', providerId: 'codex-legacy' });
+    expect(h.rpc.mock.calls.map(([directory]) => directory)).toEqual(['openai/default']);
+    expect(h.nativeRefreshSpy).toHaveBeenCalledWith(expect.objectContaining({ credentialMode: 'oauth-bearer', providerId: 'codex-legacy' }));
   });
 
   it('refreshes each native connection merged into a serving source when the built-in pool is disconnected', async () => {
@@ -233,11 +235,10 @@ describe('pool-wide Codex model rediscovery with merged legacy accounts', () => 
     const refreshed = await codexAgent().refreshLocalModels({ credentialMode: 'oauth-bearer' });
 
     expect(refreshed).toBe(true);
-    expect(h.refreshPoolSpy).toHaveBeenCalledExactlyOnceWith('openai-a');
-    expect(h.refreshPoolCodexModelsSpy).toHaveBeenCalledExactlyOnceWith(true, undefined);
+    expect(h.rpc.mock.calls.map(([directory]) => directory)).toEqual(['openai/default']);
     expect(h.nativeRefreshSpy).toHaveBeenCalledTimes(2);
-    expect(h.nativeRefreshSpy).toHaveBeenCalledWith({ credentialMode: 'oauth-bearer', providerId: 'openai-a' });
-    expect(h.nativeRefreshSpy).toHaveBeenCalledWith({ credentialMode: 'oauth-bearer', providerId: 'openai-b' });
+    expect(h.nativeRefreshSpy).toHaveBeenCalledWith(expect.objectContaining({ credentialMode: 'oauth-bearer', providerId: 'openai-a' }));
+    expect(h.nativeRefreshSpy).toHaveBeenCalledWith(expect.objectContaining({ credentialMode: 'oauth-bearer', providerId: 'openai-b' }));
   });
 
   it('skips paused legacy Codex providers', async () => {
@@ -250,7 +251,7 @@ describe('pool-wide Codex model rediscovery with merged legacy accounts', () => 
     const agent = codexAgent();
     await agent.refreshLocalModels();
 
-    expect(h.refreshPoolCodexModelsSpy).toHaveBeenCalledWith(true, undefined);
+    expect(h.rpc).not.toHaveBeenCalled();
     expect(h.nativeRefreshSpy).not.toHaveBeenCalled();
   });
 
@@ -278,7 +279,7 @@ describe('pool-wide Codex model rediscovery with merged legacy accounts', () => 
     const agent = codexAgent();
     await agent.refreshLocalModels({ providerId: 'openai' });
 
-    expect(h.refreshPoolCodexModelsSpy).toHaveBeenCalledWith(true, 'openai');
-    expect(h.nativeRefreshSpy).toHaveBeenCalledWith({ credentialMode: 'oauth-bearer', providerId: 'codex-legacy' });
+    expect(h.rpc).not.toHaveBeenCalled();
+    expect(h.nativeRefreshSpy).toHaveBeenCalledWith(expect.objectContaining({ credentialMode: 'oauth-bearer', providerId: 'codex-legacy' }));
   });
 });

@@ -48,7 +48,7 @@ const DOCS_GUIDANCE = [
   '- `read_sheet` 读表格(xlsx / csv / tsv),`inspect_pdf` 体检刚做出来的 PDF(页数、纸型、有没有空白页)。',
   '做正式文档(PDF / PPT / Word)前,先看一眼对应工具说明里写的排版工序,照着做 —— 那一步决定成品好不好看。',
   '文件写进当前工作目录的 documents/ 下,文件名用「日期-主题」。做完 PDF 一定用 `inspect_pdf` 看一眼再交付:页数对不对、有没有空白页。做完表格用 `read_sheet` 读回核对。',
-  '交付时把文件当作品交出去,不要只甩一条路径给用户。',
+  '给用户看的图片直接放进正文。在 Cindy 对话交付成品或用户索要的附件时，用 deliver_files 并简述内容。外部 IM 用对应渠道的发送工具。',
 ].join('\n');
 
 const MEMORY_GUIDANCE = [

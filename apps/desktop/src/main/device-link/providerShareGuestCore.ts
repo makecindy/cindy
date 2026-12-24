@@ -61,6 +61,7 @@ export interface ProviderShareGuestPendingRequest {
   preview: ProviderShareLinkPreview | null;
   timer: ReturnType<typeof setTimeout> | null;
   cross: { region: Region; requestToken: string } | null;
+  requestedLocally: boolean;
 }
 
 export interface ProviderShareGuestCrossRegion {
@@ -750,6 +751,13 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     isReceivedShareExplicitlyLeft(shareId: string): boolean {
       const rt = runtime;
       return Boolean(rt && current(rt) && rt.leftShareIds.has(shareId));
+    },
+
+    receivedShareRemoved(shareId: string): boolean {
+      const rt = runtime;
+      if (!rt || !current(rt)) return false;
+      if (rt.removalReceipts.get(shareId)?.isCurrent() || rt.leftShareIds.has(shareId)) return true;
+      return membershipConfirmedRegions(rt).length === 2 && !allReceived(rt).some(share => share.shareId === shareId);
     },
 
     skipsReceivedShareCredentialConsent(agentDeviceId: string): boolean {

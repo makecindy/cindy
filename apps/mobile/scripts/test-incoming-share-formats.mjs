@@ -486,6 +486,13 @@ try {
       '-o', join(dir, 'slot'),
     ], 30_000],
     [join(dir, 'slot'), [], 15_000],
+    ['swiftc', [
+      join(dirname(fileURLToPath(import.meta.url)), '../modules/cindy-incoming-share/ios/IncomingShareSlot.swift'),
+      join(dirname(fileURLToPath(import.meta.url)), '../modules/cindy-incoming-share/ios/IncomingShareOpenFileIntake.swift'),
+      join(dirname(fileURLToPath(import.meta.url)), 'test-incoming-share-open-file.swift'),
+      '-o', join(dir, 'open-file'),
+    ], 30_000],
+    [join(dir, 'open-file'), [], 15_000],
   ]) {
     const result = spawnSync(command, args, { stdio: 'inherit', timeout, killSignal: 'SIGKILL' });
     if (result.error?.code === 'ENOENT' && command === 'swiftc') process.exitCode = 77;

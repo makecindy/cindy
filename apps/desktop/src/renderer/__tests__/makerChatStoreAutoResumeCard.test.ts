@@ -257,6 +257,25 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     expect(row('import:imp-codex-session:3')?.content).toBe('["raw", "JSON"]');
   });
 
+  it('displays native Codex answers when loading imported history', async () => {
+    const reply = '<send_user_message_question_reply>\n[{"questionItemId":"synthetic-id","question":"继续吗？","answer":"继续"}]\n</send_user_message_question_reply>';
+    const ordinary = `格式示例：\n${reply}`;
+    const history = [
+      serverMessage({ clientId: 'import:imp-codex-0123456789abcdef01234567:2', role: 'user', content: reply }),
+      serverMessage({ clientId: 'codex-import:synthetic-thread:3', role: 'user', content: reply }),
+      serverMessage({ clientId: 'import:imp-codex-0123456789abcdef01234567:4', role: 'user', content: ordinary }),
+      serverMessage({ clientId: 'import:imp-claude-0123456789abcdef01234567:2', role: 'user', content: reply }),
+      serverMessage({ clientId: 'ordinary-message', role: 'user', content: reply }),
+    ];
+    vi.mocked(messageService.list).mockResolvedValueOnce(JSON.parse(JSON.stringify(history)));
+    makerChatStore.ensureInitialMessages(SID);
+    await vi.waitFor(() => expect(makerChatStore.getSnapshot(SID).historyLoaded).toBe(true));
+
+    const rows = makerChatStore.getSnapshot(SID).messages;
+    expect(history.map(({ clientId }) => rows.find((row) => row.clientId === clientId)?.content))
+      .toEqual(['> 继续吗？\n\n继续', '> 继续吗？\n\n继续', ordinary, reply, reply]);
+  });
+
   it('shows a standalone Feishu startup error in the open task and keeps one row after reload', async () => {
     const incoming = serverMessage({ sessionId: SID, clientId: 'mention', role: 'user', content: '@Cindy' });
     const history = [incoming];
@@ -556,6 +575,7 @@ describe('applyInputProjection 自愈进行中提示', () => {
             queuedCount: state.pendingQueue.length,
             queuePaused: state.queuePaused,
             queueInteractionLocks: state.queueInteractionLocks,
+            queueHeadBlocked: makerChatStore.getLightSnapshot(SID).blockedQueueHeadClientId !== null,
           }),
         }),
       };
@@ -571,6 +591,16 @@ describe('applyInputProjection 自愈进行中提示', () => {
     expect(present('error').sidebar).toBe('error');
     expect(present('done').sidebar).toBe('done');
     expect(present('awaiting').sidebar).toBe('awaiting');
+
+    inputProjectionCb!(projection({
+      pendingQueue,
+      error: 'WORKDIR_MISSING: working directory is missing for session s1',
+      recovery: { kind: 'queue-head', clientId: 'queued-1', workdirFailureId: 'f1' },
+    }));
+    expect(makerChatStore.getLightSnapshot(SID).blockedQueueHeadClientId).toBe('queued-1');
+    expect(makerChatStore.hasQueuedInput(SID)).toBe(false);
+    expect(present()).toEqual(idle);
+    expect(present('error').sidebar).toBe('error');
 
     inputProjectionCb!(projection({ pendingQueue, queuePaused: true }));
     expect(present()).toEqual(idle);

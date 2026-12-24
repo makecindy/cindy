@@ -1,9 +1,8 @@
 import type { DbClient } from '../../desktop/src/main/localDb/client/DbClient.js';
 import {
-  flattenSessionReadRow,
   isSessionImAttachedInDb,
   projectSessionDetail,
-  projectSessionReadResult,
+  projectSessionListRows,
   selectOrdinarySessionListRows,
   selectOrdinarySessionWithCount,
   selectSessionWithCount,
@@ -18,13 +17,13 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
   const options = body?.options;
   const includePinned = !!(options && typeof options === 'object'
     && (options as { includePinned?: unknown }).includePinned === true);
-  const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned });
-  return rows.map(row => projectSessionReadResult(flattenSessionReadRow(row)));
+  const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, includePluginSession: true });
+  return projectSessionListRows(rows);
 }
 
 export async function readHostSession(db: DbClient['drizzle'], sessionId: string, ordinaryOnly = false) {
   const [row, imAttached] = await Promise.all([
-    ordinaryOnly ? selectOrdinarySessionWithCount(db, sessionId) : selectSessionWithCount(db, sessionId),
+    ordinaryOnly ? selectOrdinarySessionWithCount(db, sessionId) : selectSessionWithCount(db, sessionId, true),
     isSessionImAttachedInDb(db, sessionId),
   ]);
   if (!row || row.status === 'deleted') {

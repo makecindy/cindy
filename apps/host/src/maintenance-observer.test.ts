@@ -11,7 +11,8 @@ import { syncPublishedMaintenanceLedger } from './maintenanceLedgerSyncCore.js';
 import { createMaintenanceEvidenceStore } from './maintenance-exit-proof.ts';
 import { createFixedMaintenanceControl } from './maintenance-control.ts';
 import { createMaintenanceSpawn, createMaintenanceWriterCheck, type BoundReceipt } from './maintenance-launch.ts';
-import { createObservedRegistration, prepareTreeObservation, publishObservedExit, reconcileMaintenanceExit, registerObservedReceipt } from './maintenance-observer.ts';
+import { createObservedRegistration, prepareTreeObservation, proveColdStartExit, publishObservedExit, reconcileMaintenanceExit, registerObservedReceipt } from './maintenance-observer.ts';
+import { createRebootRecoveryEvidence, readOsBootIdentity, readOsMachineIdentity } from './agent/wave4/maintenanceBootIdentityCore.ts';
 import type { MaintenanceTarget } from './maintenance-restart.ts';
 import { fork, spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +22,8 @@ import { createHostServer } from './server.mjs';
 
 const machine = { machineId: 'test-machine', bootId: 'same-boot' };
 const token = 'maintenance-v1:private-registrar-token';
-const root = { pid: 41, startedAtMs: 100, executablePath: '/verified/host', instanceId: 'root-instance' };
+const NEVER_ALLOCATED_PID = 2 ** 22 + 1;
+const root = { pid: NEVER_ALLOCATED_PID, startedAtMs: 100, executablePath: '/verified/host', instanceId: 'root-instance' };
 const next = { ...root, startedAtMs: 102, instanceId: 'new-instance' };
 const first: MaintenanceTarget = {
   receipt: { receiptId: 'ef7040e1-cc1a-4a02-83da-a5bc4dc484ef', ownerId: 'owner', profileIdentity: 'volume:file', botId: 'companion', registrar: root },
@@ -66,6 +68,15 @@ async function fixture(t: TestContext, endpoint = async () => false) {
   await register({ id: first.receipt.receiptId, botId: first.receipt.botId, pid: root.pid, processIdentity: root, processToken: token });
   const { stamp } = await store.load(first, machine);
   return { store, directory, reopen, observation, stamp, retirement };
+}
+
+async function writeJournal(directory: string, target: MaintenanceTarget, phase: string, registrarToken = token) {
+  await fs.mkdir(join(directory, 'workspace-migrations'), { recursive: true });
+  const { receipt } = target;
+  await fs.writeFile(join(directory, 'workspace-migrations', createHash('sha256').update(receipt.botId).digest('hex') + '.json'),
+    JSON.stringify({ version: 1, id: receipt.receiptId, botId: receipt.botId, target: directory,
+      sourceIdentity: 'original', parentIdentity: 'parent', phase, pid: receipt.registrar.pid, processIdentity: receipt.registrar,
+      processToken: registrarToken }));
 }
 
 async function writeOriginalReceipt(directory: string, registrarToken: string) {
@@ -128,7 +139,7 @@ test('ordinary exit after registration preserves early descendants and permits o
   assert.ok(!bytes.includes(token) && !bytes.includes(root.executablePath));
 });
 
-test('ordinary launcher arms coverage before the first Host runs and cannot reuse the fresh-profile path for pending work', async t => {
+test('ordinary launcher arms coverage before the first Host runs and never binds pending work it cannot prove, leaving ledger and journal untouched', async t => {
   const directory = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'maintenance-proof-')));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = createMaintenanceEvidenceStore(directory, async () => {});
@@ -154,11 +165,132 @@ test('ordinary launcher arms coverage before the first Host runs and cannot reus
   assert.deepEqual(events, ['armed', 'bound', 'running']);
   assert.ok(observation);
   await registerObservedReceipt(store, observation, first, machine, token);
-  await assert.rejects(launch('/fixture', [], {}, { profile: directory, inspect: async () => null, timeoutMs: 3000 }), /Outstanding/);
   await writeOriginalReceipt(directory, token);
-  await fs.unlink(join(directory, 'maintenance-generations.json'));
-  await assert.rejects(launch('/fixture', [], {}, { profile: directory, inspect: async () => null, timeoutMs: 3000 }), /Missing maintenance handover/);
-  assert.deepEqual(events, ['armed', 'bound', 'running']);
+  const ledgerFile = join(directory, 'maintenance-generations.json');
+  const ledger = await fs.readFile(ledgerFile);
+  const journal = await fs.readdir(join(directory, 'workspace-migrations'));
+  await launch('/fixture', [], {}, { profile: directory, inspect: async () => null, timeoutMs: 3000 });
+  assert.deepEqual(await fs.readFile(ledgerFile), ledger);
+  await fs.unlink(ledgerFile);
+  await launch('/fixture', [], {}, { profile: directory, inspect: async () => null, timeoutMs: 3000 });
+  assert.deepEqual(await fs.readdir(join(directory, 'workspace-migrations')), journal);
+  await assert.rejects(fs.readFile(ledgerFile), { code: 'ENOENT' });
+  assert.deepEqual(events, ['armed', 'bound', 'running', 'armed', 'bound', 'running', 'armed', 'bound', 'running']);
+});
+
+test('a cold start rebinds proven live leftovers to the new Host, retires only settled proven ones, and keeps every unproven or unmatched record byte for byte', async t => {
+  const directory = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'maintenance-proof-')));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createMaintenanceEvidenceStore(directory, async () => {});
+  const observation = observe();
+  t.after(() => observation.lost());
+  const variant = (receiptId: string, botId: string): MaintenanceTarget => ({ ...first, receipt: { ...first.receipt, receiptId, botId } });
+  const proven = variant('0c0a7a8e-52f4-4a4e-9a55-0f3f1f1d2b10', 'companion-proven');
+  const settled = variant('1d1b8b9f-63a5-4b5f-8b66-1a4a2a2e3c21', 'companion-settled');
+  const orphaned = variant('2e2c9cab-74b6-4c6a-9c77-2b5b3b3f4d32', 'companion-orphaned');
+  await registerObservedReceipt(store, observation, first, machine, token);
+  for (const target of [proven, settled, orphaned]) {
+    await store.seal(await registerObservedReceipt(store, observation, target, machine, token), 'observed');
+  }
+  await writeJournal(directory, first, 'pending');
+  await writeJournal(directory, proven, 'copying');
+  await writeJournal(directory, settled, 'completed');
+  const ledgerFile = join(directory, 'maintenance-generations.json');
+  const ledgerOf = async () => JSON.parse(await fs.readFile(ledgerFile, 'utf8')) as Record<string, { receiptId: string; exit: string; predecessor: string | null; stamp: { hostInstance: string; generation: string } }>;
+  const byId = async (id: string) => Object.values(await ledgerOf()).find(record => record.receiptId === id)!;
+  const before = await fs.readFile(ledgerFile);
+  const events: { kind: string; exit: string; receipt: string }[] = [];
+  const bound: BoundReceipt[] = [];
+  let failLaunch = true;
+  const spawn = (current: typeof machine & { bootStartedAtMs?: number }, host = next, coldStart = true) => createMaintenanceSpawn({
+    store, ownerRoot: directory, hasExited: async () => true, machine: current, prior: [], ownerGeneration: () => 5,
+    ...(coldStart ? { coldStart: {
+      prove: proveColdStartExit(current, createRebootRecoveryEvidence(current)),
+      owner: () => first.receipt,
+      hostExecutables: [],
+      retired(receipts) { events.push(...receipts.map(entry => ({ kind: 'retired', ...entry }))); },
+      recovered(receipts) { events.push(...receipts.map(entry => ({ kind: 'recovered', ...entry }))); },
+      held(receipts) { events.push(...receipts.map(entry => ({ kind: 'held', ...entry }))); },
+    } } : {}),
+    async armAtCreatorGate(_command, _args, _opts, obs) {
+      if (failLaunch) throw new Error('profile is busy');
+      return { child: parkedChild(host.pid, obs.observerId, () => {}), tree: { observerId: obs.observerId, rootMember: 0, host } };
+    },
+    onObservedHost() {}, waitForEndpointRevocation: async () => true, onBound(item) { bound.push(item); },
+  });
+  const context = { profile: directory, inspect: async () => null, timeoutMs: 3000 };
+  const kinds = () => events.map(event => event.kind + ':' + event.exit).sort();
+  await assert.rejects(spawn(machine)('/fixture', [], {}, context), /profile is busy/);
+  assert.deepEqual(await fs.readFile(ledgerFile), before);
+  assert.deepEqual([events, bound], [[], []]);
+  failLaunch = false;
+  await spawn(machine, next, false)('/fixture', [], {}, context);
+  assert.deepEqual(await fs.readFile(ledgerFile), before);
+  assert.deepEqual([events, bound], [[], []]);
+  const firstBefore = await byId(first.receipt.receiptId);
+  const orphanedBefore = await byId(orphaned.receipt.receiptId);
+  await spawn(machine)('/fixture', [], {}, context);
+  assert.deepEqual(kinds(), ['held:observed', 'held:pending', 'recovered:observed', 'retired:observed']);
+  assert.deepEqual(bound.map(item => [item.target.receipt.receiptId, item.target.host.instanceId, item.target.ownerGeneration]),
+    [[proven.receipt.receiptId, next.instanceId, 5]]);
+  const rebound = await byId(proven.receipt.receiptId);
+  assert.equal(rebound.exit, 'pending');
+  assert.equal(rebound.stamp.hostInstance, next.instanceId);
+  assert.equal(rebound.stamp.generation, bound[0]!.stamp.generation);
+  assert.ok(rebound.predecessor);
+  assert.equal(await byId(settled.receipt.receiptId), undefined);
+  assert.deepEqual(await byId(first.receipt.receiptId), firstBefore);
+  assert.deepEqual(await byId(orphaned.receipt.receiptId), orphanedBefore);
+  await assert.rejects(store.requireExit(bound[0]!.stamp), /still unverified/);
+
+  const heldBytes = await fs.readFile(ledgerFile);
+  const rebooted = { ...machine, bootId: 'next-boot', bootStartedAtMs: next.startedAtMs + 60_000 };
+  const later = { ...next, pid: 43, startedAtMs: next.startedAtMs + 120_000, instanceId: 'later-instance' };
+  for (const current of [
+    { ...rebooted, machineId: 'other-machine' },
+    { ...rebooted, bootStartedAtMs: undefined },
+    { ...rebooted, bootStartedAtMs: root.startedAtMs - 1 },
+    { ...rebooted, bootStartedAtMs: next.startedAtMs + 500 },
+  ]) {
+    events.length = 0;
+    await spawn(current, later)('/fixture', [], {}, context);
+    assert.deepEqual(await fs.readFile(ledgerFile), heldBytes);
+    assert.deepEqual(kinds(), ['held:observed', 'held:pending', 'held:pending']);
+  }
+  events.length = 0;
+  bound.length = 0;
+  await spawn(rebooted, later)('/fixture', [], {}, context);
+  assert.deepEqual(kinds(), ['held:observed', 'recovered:full-boot', 'recovered:full-boot']);
+  assert.deepEqual(bound.map(item => item.target.receipt.receiptId).sort(), [first.receipt.receiptId, proven.receipt.receiptId].sort());
+  assert.ok(bound.every(item => item.target.host.instanceId === later.instanceId));
+  assert.deepEqual(await byId(orphaned.receipt.receiptId), orphanedBefore);
+  for (const event of events) assert.match(event.receipt, /^[a-f0-9]{64}$/);
+  const serialized = JSON.stringify(events);
+  assert.ok(!serialized.includes(root.executablePath) && !serialized.includes(token) && !serialized.includes(first.receipt.receiptId));
+});
+
+test('the cold-start boot proof only trusts well-formed kernel boot and machine identities that stay stable on this machine', () => {
+  const uuid = '3f8b2a1c-55d4-4b7e-9c1e-0a6b7d2e4f11';
+  assert.equal(readOsBootIdentity('linux', { readLinux: () => `${uuid.toUpperCase()}\n` }), uuid);
+  assert.equal(readOsBootIdentity('darwin', { readDarwin: () => `${uuid}\n` }), uuid);
+  for (const raw of ['', 'boot', '../../etc', `${uuid} extra`]) {
+    assert.equal(readOsBootIdentity('linux', { readLinux: () => raw }), null);
+  }
+  assert.equal(readOsBootIdentity('darwin', { readDarwin: () => { throw new Error('sysctl missing'); } }), null);
+  assert.equal(readOsBootIdentity('win32'), null);
+  assert.equal(readOsMachineIdentity('linux', { readLinux: () => 'ABCDEF0123456789ABCDEF0123456789\n' }), 'abcdef0123456789abcdef0123456789');
+  assert.equal(readOsMachineIdentity('darwin', { readDarwin: () => `  "IOPlatformUUID" = "${uuid.toUpperCase()}"\n` }), uuid);
+  assert.equal(readOsMachineIdentity('darwin', { readDarwin: () => '"IOPlatformSerialNumber" = "X"' }), null);
+  assert.equal(readOsMachineIdentity('linux', { readLinux: () => '' }), null);
+  assert.equal(readOsMachineIdentity('win32'), null);
+  if (process.platform === 'darwin' || process.platform === 'linux') {
+    const current = readOsBootIdentity();
+    assert.ok(current);
+    assert.equal(readOsBootIdentity(), current);
+    const host = readOsMachineIdentity();
+    assert.ok(host);
+    assert.equal(readOsMachineIdentity(), host);
+  }
 });
 
 test('gaps, a reused birth identity and premature sealing make an observer unusable', async t => {

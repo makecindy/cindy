@@ -127,12 +127,12 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
   const source = sharedSubscription(agyShare, insights, now);
   expect(source).not.toBeNull();
   const raw = (key: string) => rawMainString(key, 'en');
-  const view = buildMenubarView({
+  const buildView = (sources: MenubarSubscriptionInput[]) => buildMenubarView({
     nowMs: now,
     updatedAtMs: now,
     locale: 'en',
     moneySymbol: '$',
-    sources: [source!],
+    sources,
     tasks: [],
     usage: {
       days: [],
@@ -146,6 +146,7 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
     uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
     t: createMenubarTranslate('en', raw),
   });
+  const view = buildView([source!]);
   expect(view.sources[0]).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: now + 5 * day + 20 * hour });
   expect(view.routing?.nodes['a:' + source!.id]?.cell).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: now + 5 * day + 20 * hour });
   expect(buildUsageWidgetSnapshot(view, now, () => null)?.sources[0]).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: now + 5 * day + 20 * hour });
@@ -154,6 +155,37 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
     ['Gemini', '95%'],
     ['Claude & GPT', '20%'],
   ]);
+  expect(view.details[source!.id]).toMatchObject({
+    rings: [{ fraction: 0.98, color: 'fill' }, { fraction: 0.95, color: 'fill2' }],
+    legend: [{ label: '5-hour 98%', color: 'fill' }, { label: 'Weekly 95%', color: 'fill2' }],
+  });
+
+  const singlePoolSource = sharedSubscription(agyShare, {
+    ...insights,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 60_000,
+        balance: null,
+        windows: [
+          { kind: 'week', remainingPercent: 95, resetsAt: now + 5 * day + 20 * hour, windowMinutes: 10_080, label: 'Gemini Models · weekly' },
+          { kind: 'session', remainingPercent: 98, resetsAt: now + 4 * hour, windowMinutes: 300, label: 'Gemini Models · 5h' },
+        ],
+      }],
+    },
+  }, now);
+  expect(singlePoolSource).not.toBeNull();
+  const singlePoolDetail = buildView([singlePoolSource!]).details[singlePoolSource!.id];
+  expect(singlePoolDetail?.groups).toBeUndefined();
+  expect(singlePoolDetail).toMatchObject({
+    rings: [{ fraction: 0.98, color: 'fill' }, { fraction: 0.95, color: 'fill2' }],
+    legend: [
+      { label: 'Gemini Models · 5h 98%', color: 'fill' },
+      { label: 'Gemini Models · weekly 95%', color: 'fill2' },
+    ],
+  });
 
   const routeRow = (id: string, name: string) => ({
     model: { id, name },
@@ -454,7 +486,7 @@ function harness() {
   };
 }
 
-it.each(['openai', 'openai-sub-123456ab', 'openai-123456ab'])('republishes %s when a non-representative account expires without polling again', async providerId => {
+it.each(['openai', 'openai-sub-123456ab', 'openai-123456ab', 'anthropic', 'anthropic-sub-123456ab'])('republishes %s when a non-representative account expires without polling again', async providerId => {
   const h = harness();
   const value = quota();
   const first = value.quota!.accounts[0]!;
@@ -466,9 +498,9 @@ it.each(['openai', 'openai-sub-123456ab', 'openai-123456ab'])('republishes %s wh
   try {
     h.reader.setOpen(true);
     await h.reader.settled();
-    expect(h.sources[0]?.sharedAccountWindows).toHaveLength(2);
+    expect(h.sources[0]?.sharedAccounts).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1000);
-    expect(h.sources[0]?.sharedAccountWindows).toBeUndefined();
+    expect(h.sources[0]?.sharedAccounts).toBeUndefined();
     expect(h.sources[0]?.windows[0]?.usedPercent).toBe(54);
     expect(h.read).toHaveBeenCalledTimes(1);
   } finally {

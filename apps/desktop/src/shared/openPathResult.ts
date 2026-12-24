@@ -1,3 +1,8 @@
+export interface PluginFileOpener {
+  instanceId: string;
+  name: string;
+}
+
 export interface OpenPathResult {
   success: boolean;
   error?: string;

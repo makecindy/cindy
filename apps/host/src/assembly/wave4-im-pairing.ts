@@ -212,6 +212,7 @@ const resultFields = {
   'botImConnection:list-groups': connectionGroupsFields,
   'botImConnection:remove': connectionRemoveFields,
   'botImConnection:set-discord-channel-access': discordChannelsFields,
+  'botImConnection:set-group-activation': connectionGroupsFields,
   'botImConnection:update-imessage-config': connectionListFields,
   'discordBot:check-session-auth': sessionAuthFields,
   'imPersonalChannel:get': personalChannelFields,

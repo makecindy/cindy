@@ -368,6 +368,43 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await expect(start({ resume: true })).rejects.toThrow('DESKTOP_STOPPED');
   });
 
+  it('stops the active session when macOS screen sharing is stopped by the user and allows starting sharing again', async () => {
+    const server = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'capture-user-stop'),
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+    const nativeOffer = vi.spyOn(NativeMediaClient.prototype, 'offer').mockResolvedValue('answer-sdp');
+
+    const start = (extra = {}) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'start', displayId: '1', ...extra },
+    ]) as Promise<{ lease: string }>;
+    const offer = (lease: string) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'offer', lease, sdp: 'v=0\r\n' },
+    ]);
+
+    const first = await start();
+    await expect(offer(first.lease)).resolves.toEqual({ sdp: 'answer-sdp' });
+    expect(server.getStatus().activeRemoteDesktop?.lease).toBe(first.lease);
+
+    mediaEvents.stopped?.(first.lease, 'capture-user-stopped');
+    expect(server.getStatus().activeRemoteDesktop).toBeNull();
+    await expect(offer(first.lease)).rejects.toThrow('DESKTOP_STOPPED');
+    await expect(start({ resume: true })).rejects.toThrow('DESKTOP_STOPPED');
+
+    const second = await start();
+    expect(second.lease).not.toBe(first.lease);
+    await expect(offer(second.lease)).resolves.toEqual({ sdp: 'answer-sdp' });
+    expect(server.getStatus().activeRemoteDesktop?.lease).toBe(second.lease);
+    expect(nativeOffer).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['disconnect', 'revoke', 'takeover', 'media-stopped'] as const)(
     'does not restart capture when an obsolete native offer returns after %s', async (event) => {
       const startVideoPump = vi.fn<NonNullable<PlatformDesktopAdapter['startVideoPump']>>();
@@ -707,5 +744,78 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     desktopV1.sendPush('viewer', 'second:channel', { ok: true });
     await deliveredTwice;
     expect(received).toEqual(['first:channel', 'second:channel']);
+  });
+
+  it('expires stuck upstreamUpgrading after grace window and reconciles capabilities back to disconnected', async () => {
+    const rootDir = path.join(tmpRoot, 'stuck-upgrade-grace');
+    let clock = 5_000_000;
+    const reconciled: string[][] = [];
+    const server = new RemoteDaemonServer({
+      rootDir,
+      now: () => clock,
+      upstreamUpgradeGraceMs: 180_000,
+      adapter: {
+        platform: process.platform,
+        listDisplays: async () => [],
+        canControl: async () => false,
+      },
+    });
+    server.attachEdgeManager({
+      setStandby: () => {},
+      dispose: () => {},
+      reconcileUpstreamCapabilities: (caps: string[]) => { reconciled.push([...caps]); },
+    } as never);
+    daemon = server;
+    await server.start();
+
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir,
+      kind: 'desktop',
+      appVersion: '1.0.0',
+      capabilities: ['cap-a'],
+      onInvoke: async () => ({ ok: true }),
+    });
+    await desktopV1.connect();
+    reconciled.length = 0;
+
+    desktopV1.prepareForAppUpgrade('1.1.0');
+    await vi.waitFor(() => expect(server.getStatus().upstream.upgrading).toBe(true));
+    desktopV1.disconnect();
+    await vi.waitFor(() => expect(server.getStatus().upstream.attached).toBe(false));
+    expect(server.getStatus().upstream.upgrading).toBe(true);
+    expect(reconciled).toEqual([]);
+    await expect(
+      server.routeInboundInvoke('viewer-mac', 'sidebar-settings:get-project-aliases', []),
+    ).rejects.toThrow('CINDY_APP_UPGRADING');
+
+    clock += 180_000;
+    await expect(
+      server.routeInboundInvoke('viewer-mac', 'sidebar-settings:get-project-aliases', []),
+    ).rejects.toThrow('CINDY_UPSTREAM_DISCONNECTED');
+    expect(server.getStatus().upstream.upgrading).toBe(false);
+    expect(reconciled).toEqual([[]]);
+
+    desktopV2 = new RemoteDaemonBridgeClient({
+      rootDir,
+      kind: 'desktop',
+      appVersion: '1.1.0',
+      capabilities: ['cap-b'],
+      onInvoke: async () => ({ ok: true }),
+    });
+    await desktopV2.connect();
+    desktopV2.prepareForAppUpgrade('1.2.0');
+    await vi.waitFor(() => expect(server.getStatus().upstream.upgrading).toBe(true));
+    expect(server.getUpstreamCapabilities()).toEqual([]);
+
+    clock += 180_000;
+    expect(server.getStatus().upstream.upgrading).toBe(false);
+    expect(server.getUpstreamCapabilities()).toEqual(['cap-b']);
+
+    desktopV2.prepareForAppUpgrade('1.3.0');
+    await vi.waitFor(() => expect(server.getStatus().upstream.upgrading).toBe(true));
+    await server.close();
+    daemon = null;
+    expect(server.getStatus().upstream.upgrading).toBe(false);
+    expect(reconciled).toEqual([[], ['cap-b']]);
   });
 });

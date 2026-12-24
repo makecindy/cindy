@@ -1,6 +1,7 @@
 import {
   buildProviderShareLink,
   parseProviderShareInvitationIntent,
+  parseProviderShareLink,
   PROVIDER_SHARE_LINK_TTL_MS,
 } from '@cindy/device-link';
 
@@ -41,10 +42,17 @@ function providerSharePath(path: string): { pathname: string; query: string; has
 }
 
 export function isProviderShareLinkPath(path: string): boolean {
+  if (/^https?:\/\//i.test(path)) {
+    try { return new URL(path).pathname.endsWith('/provider-share/join'); } catch { return false; }
+  }
   return providerSharePath(path) !== null;
 }
 
 function appHint(path: string): 'cindy' | 'cindycn' | 'cindydev' {
+  if (/^https?:\/\//i.test(path)) {
+    if (path.endsWith('?app=cindycn')) return 'cindycn';
+    if (path.endsWith('?app=cindydev')) return 'cindydev';
+  }
   const scheme = /^([a-zA-Z][\w+.-]*):/.exec(path)?.[1]?.toLowerCase();
   return scheme === 'cindycn' || scheme === 'cindydev' ? scheme : 'cindy';
 }
@@ -53,6 +61,10 @@ function shareableLink(path: string): string | null {
   const v2 = parseAgentNetSharingInvitation(path, 'provider-share')
     ?? parseAgentNetSharingInvitation('cindy://' + path.replace(/^\//, ''), 'provider-share');
   if (v2) return buildAgentNetSharingInvitation(v2.receipt, v2.server, appHint(path));
+  if (/^https?:\/\//i.test(path)) {
+    const parsed = parseProviderShareLink(path);
+    return parsed ? buildProviderShareLink(parsed.invitation, parsed.server, appHint(path)) : null;
+  }
   const parts = providerSharePath(path);
   if (!parts || parts.pathname !== `${PROVIDER_SHARE_LINK_ROUTE}/join` || parts.hash) return null;
   const intent = parseProviderShareInvitationIntent(`cindy://provider-share/join?${parts.query}`);
@@ -67,7 +79,7 @@ function shareableLink(path: string): string | null {
 export function receiveProviderShareLinkIntent(path: string): boolean {
   if (!isProviderShareLinkPath(path)) return false;
   release();
-  const owner = getMobileAuthOwner();
+  let owner = getMobileAuthOwner();
   const link = owner.switching ? null : shareableLink(path);
   pending = { id: ++sequence, link };
   if (link) {
@@ -76,7 +88,7 @@ export function receiveProviderShareLinkIntent(path: string): boolean {
       const next = getMobileAuthOwner();
       if (next.switching || (owner.accountKey && next.accountKey !== owner.accountKey)) {
         clearProviderShareLinkIntent();
-      }
+      } else if (next.accountKey) owner = next;
     });
   }
   notify();
@@ -95,6 +107,8 @@ export function clearProviderShareLinkIntent(): void {
   release();
   notify();
 }
+
+export const getPendingProviderShareLink = (): string | null => pending?.link ?? null;
 
 export const getProviderShareLinkIntentSequence = (): number => sequence;
 

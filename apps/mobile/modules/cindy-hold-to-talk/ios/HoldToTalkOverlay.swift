@@ -167,13 +167,12 @@ struct HoldToTalkOverlay: View {
           .frame(maxWidth: .infinity)
           .fixedSize(horizontal: false, vertical: true)
         }
-        if !empty || controller.displayPreparing {
+        if !empty {
           HoldToTalkBubble(settled: controller.displaySettled,
                            pending: controller.displayPending,
-                           preparing: controller.displayPreparing,
                            cancelling: zone == .cancel,
                            closing: controller.closing,
-                           colors: colors, strings: strings)
+                           colors: colors)
             .frame(maxWidth: HoldToTalkLayout.bubbleMaxWidth)
             .padding(.horizontal, 16)
             .padding(.bottom, 6)
@@ -196,8 +195,8 @@ struct HoldToTalkOverlay: View {
               .minimumScaleFactor(0.85)
               .contentTransition(.opacity)
               .frame(maxWidth: .infinity, minHeight: side)
-              .accessibilityLabel(empty && !controller.displayPreparing
-                ? Text(strings.listening) + Text(" ") + Text(controller.hint)
+              .accessibilityLabel(empty
+                ? Text("\(controller.displayPreparing ? strings.preparing : strings.listening) \(controller.hint)")
                 : Text(controller.hint))
               .accessibilityIdentifier("holdToTalk.hint")
             HoldToTalkZoneButton(title: strings.edit, symbol: "pencil", side: side, active: zone == .edit,
@@ -291,52 +290,36 @@ private struct HoldToTalkSurface<S: InsettableShape>: ViewModifier {
 private struct HoldToTalkBubble: View {
   let settled: String
   let pending: String
-  let preparing: Bool
   let cancelling: Bool
   let closing: Bool
   let colors: HoldToTalkColors
-  let strings: HoldToTalkStrings
   @ScaledMetric(relativeTo: .body) private var textSize: CGFloat = 18
-
-  private var empty: Bool { settled.isEmpty && pending.isEmpty }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-    Group {
-      if preparing, empty {
-        HStack(spacing: 10) {
-          ProgressView().tint(colors.secondary)
-          Text(strings.preparing).foregroundStyle(colors.secondary)
-        }
-        .font(.callout)
+    ScrollView {
+      Text("\(Text(settled).foregroundStyle(colors.text))\(Text(pending).foregroundStyle(colors.tertiary))")
+        .font(.system(size: textSize))
+        .lineSpacing(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20).padding(.vertical, 16)
-      } else {
-        ScrollView {
-          Text("\(Text(settled).foregroundStyle(colors.text))\(Text(pending).foregroundStyle(colors.tertiary))")
-            .font(.system(size: textSize))
-            .lineSpacing(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20).padding(.vertical, 16)
-        }
-        .defaultScrollAnchor(.bottom)
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: HoldToTalkLayout.bubbleMaxHeight)
-        .fixedSize(horizontal: false, vertical: true)
-        .overlay(alignment: .bottomTrailing) {
-          if closing, !cancelling {
-            ProgressView().controlSize(.small).tint(colors.secondary).padding(10)
-              .accessibilityHidden(true)
-          }
-        }
+    }
+    .defaultScrollAnchor(.bottom)
+    .scrollBounceBehavior(.basedOnSize)
+    .frame(maxHeight: HoldToTalkLayout.bubbleMaxHeight)
+    .fixedSize(horizontal: false, vertical: true)
+    .overlay(alignment: .bottomTrailing) {
+      if closing, !cancelling {
+        ProgressView().controlSize(.small).tint(colors.secondary).padding(10)
+          .accessibilityHidden(true)
       }
     }
     .opacity(cancelling ? 0.4 : 1)
     .modifier(HoldToTalkSurface(shape: shape, colors: colors))
     .scaleEffect(cancelling ? 0.97 : 1)
-    .frame(maxWidth: empty ? nil : .infinity, alignment: .center)
-    .animation(.smooth(duration: 0.18), value: empty)
+    .frame(maxWidth: .infinity, alignment: .center)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(empty ? (preparing ? strings.preparing : strings.listening) : settled + pending)
+    .accessibilityLabel(settled + pending)
     .accessibilityIdentifier("holdToTalk.text")
   }
 }

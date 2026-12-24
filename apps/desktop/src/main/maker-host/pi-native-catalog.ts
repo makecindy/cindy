@@ -141,6 +141,17 @@ function isOfficialOpenAIChatEndpoint(baseUrl: string): boolean {
   } catch { return false; }
 }
 
+function isOfficialCommandCodeEndpoint(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    return url.origin === 'https://api.commandcode.ai' &&
+      /^\/provider(?:\/v1)?\/?$/.test(url.pathname) &&
+      !url.search && !url.hash && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 const COPILOT_NATIVE_APIS = new Set<PiNativeApi>([
   'anthropic-messages',
   'openai-completions',
@@ -639,7 +650,7 @@ export function buildPiNativeProvidersFromConfigs(
         if (modelApi === 'openai-completions' && resolved?.supportsStore !== undefined) {
           spec.compat = { ...spec.compat, supportsStore: resolved.supportsStore };
         }
-        if (modelApi === 'openai-completions' && resolved?.supportsLongCacheRetention === false) {
+        if ((modelApi === 'openai-completions' || modelApi === 'openai-responses') && resolved?.supportsLongCacheRetention === false) {
           spec.compat = { ...spec.compat, supportsLongCacheRetention: false };
         }
         if (modelApi === 'openai-completions') {
@@ -650,6 +661,18 @@ export function buildPiNativeProvidersFromConfigs(
           if (resolved?.maxToolCallIdLength !== undefined) {
             spec.compat = { ...spec.compat, maxToolCallIdLength: resolved.maxToolCallIdLength };
           }
+        }
+        if (
+          (modelApi === 'openai-completions' || modelApi === 'anthropic-messages') &&
+          !explicitRoute?.requestPath &&
+          !rt.requestPath &&
+          isOfficialCommandCodeEndpoint(modelBaseUrl ?? rt.baseUrl)
+        ) {
+          spec.compat = { ...spec.compat, sendSessionAffinityHeaders: true };
+        }
+        if (resolvedProvider?.routing.pi?.usagePresetId === 'magpie' &&
+          (modelApi === 'openai-completions' || modelApi === 'anthropic-messages')) {
+          spec.compat = { ...spec.compat, sendSessionAffinityHeaders: true };
         }
         return managedOllama && shouldApplyQwen38Overlay(m.id)
           ? applyQwen38NativeOverlay(spec, resolved?.reasoningOverride)

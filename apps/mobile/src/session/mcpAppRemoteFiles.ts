@@ -29,7 +29,10 @@ export class McpAppRemoteFiles {
   private url(token: string): Promise<string | undefined> {
     let pending = this.urls.get(token);
     if (!pending) {
-      pending = this.fetch(token).catch(() => undefined);
+      pending = this.fetch(token).catch(() => {
+        this.urls.delete(token);
+        return undefined;
+      });
       this.urls.set(token, pending);
     }
     return pending;

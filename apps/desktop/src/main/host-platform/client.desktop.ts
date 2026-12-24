@@ -44,6 +44,7 @@ export function connectHostPlatformClient(
     signal: AbortSignal,
   ) => Promise<unknown>,
   pluginPickDialog?: (request: unknown, owner: HostPluginPickOwner, signal: AbortSignal) => Promise<unknown>,
+  pluginTaskFocus?: (request: unknown, owner: HostPluginPickOwner, signal: AbortSignal) => Promise<unknown>,
 ) {
   if (!config.instanceId) throw Error('PLATFORM_HOST_IDENTITY_REQUIRED');
   const id = randomUUID();
@@ -97,6 +98,7 @@ export function connectHostPlatformClient(
         retryMs = 250;
         const registrationId = registeredDesktopClientId();
         return { protocol: 1, mediaChannel: media.channel, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults), pluginTransferStatus: true, pluginPickDialog: Boolean(pluginPickDialog),
+          pluginWorkspace: Boolean(pluginPickDialog && pluginTaskFocus),
           ...(registrationId && { sshWindowRegistrationId: registrationId }),
         };
       }
@@ -207,6 +209,16 @@ export function connectHostPlatformClient(
             throw Error('PLATFORM_OWNER_CHANGED');
           }
           const reply = await pluginPickDialog(op, { ownerId, ownerGeneration: auth.ownerGeneration }, signal);
+          check(); signal.throwIfAborted();
+          return reply;
+        }
+        case 'plugin.focusTask': {
+          const auth = getAuthState();
+          if (!pluginTaskFocus || op.ownerId !== ownerId) throw Error('PLATFORM_PLUGIN_FOCUS_UNAVAILABLE');
+          if (auth.ownerBoundaryPending || auth.dataOwnerId !== ownerId || !Number.isSafeInteger(auth.ownerGeneration)) {
+            throw Error('PLATFORM_OWNER_CHANGED');
+          }
+          const reply = await pluginTaskFocus(op, { ownerId, ownerGeneration: auth.ownerGeneration }, signal);
           check(); signal.throwIfAborted();
           return reply;
         }

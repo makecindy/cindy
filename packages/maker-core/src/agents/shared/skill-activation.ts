@@ -8,7 +8,7 @@ export function canonicalSkillPath(value: string): string {
   return normalizeSkillIdentity(resolved);
 }
 
-async function canonicalSkillPathAsync(value: string): Promise<string> {
+export async function canonicalSkillPathAsync(value: string): Promise<string> {
   const absolute = path.resolve(value);
   return normalizeSkillIdentity(await fs.promises.realpath(absolute).catch(() => absolute));
 }

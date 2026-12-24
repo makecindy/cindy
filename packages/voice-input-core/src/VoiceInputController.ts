@@ -497,11 +497,12 @@ export class VoiceInputController {
           elapsedMs: performance.now() - this.startedAt,
         });
         break;
-      case 'partial':
+      case 'partial': {
         if (this.state !== 'listening' && this.state !== 'submitting') return;
-        if (event.text !== this.latestTranscript) this.lastTranscriptChangeAt = performance.now();
+        const submissionText = event.submissionText ?? event.text;
+        if (submissionText !== this.latestTranscript) this.lastTranscriptChangeAt = performance.now();
         this.latestPartial = event.text;
-        this.latestTranscript = event.text;
+        this.latestTranscript = submissionText;
         this.latestTranscriptSource = 'partial';
         this.resetStallCounters();
         if (this.state !== 'listening') return;
@@ -515,8 +516,9 @@ export class VoiceInputController {
             text: event.text,
           });
         }
-        this.publishDraft(event.text, 'partial');
+        this.publishDraft('partial');
         break;
+      }
       case 'stable':
         if (this.state !== 'listening' && this.state !== 'submitting') return;
         if (event.text !== this.latestTranscript) this.lastTranscriptChangeAt = performance.now();
@@ -531,7 +533,7 @@ export class VoiceInputController {
           text: event.text,
         });
         if (this.state === 'listening') {
-          this.publishDraft(event.text, 'stable');
+          this.publishDraft('stable');
         }
         this.pendingStableResolvers.splice(0).forEach((resolve) => resolve(event.text));
         break;
@@ -613,7 +615,8 @@ export class VoiceInputController {
     return joinRefinedSegments(frozen.cumulativeRefined, cleanTail, rawTail);
   }
 
-  private publishDraft(text: string, source: VoiceInputDraftSource): void {
+  private publishDraft(source: VoiceInputDraftSource): void {
+    const text = this.latestTranscriptSource === 'partial' ? this.latestPartial : this.latestStable;
     let normalized = text.trim();
     if (!normalized) return;
     const rawText = normalizeSubmittedText(text);
@@ -777,7 +780,7 @@ export class VoiceInputController {
         });
         if (this.state === 'listening') {
           this.liveRefinementPreview = { basedOnText: targetRawEnd, text: result.refinedText };
-          this.publishDraft(this.latestTranscript, 'refinement');
+          this.publishDraft('refinement');
         }
       } else if (result.rejectionReason === 'no_change' && frozenPrefixRefined) {
         const cumulative = joinRefinedSegments(frozenPrefixRefined, targetDelta, targetDelta);
@@ -789,7 +792,7 @@ export class VoiceInputController {
         });
         if (this.state === 'listening') {
           this.liveRefinementPreview = { basedOnText: targetRawEnd, text: cumulative };
-          this.publishDraft(this.latestTranscript, 'refinement');
+          this.publishDraft('refinement');
         }
       }
     });
@@ -1028,6 +1031,7 @@ export class VoiceInputController {
         reason: error instanceof Error ? error.message : String(error),
         elapsedMs: performance.now() - request.startedAt,
       });
+      if (!request.settled) this.callbacks.onRefinementOverdue?.(this.overdueRefinement(runId, request));
       this.setState('done');
       return;
     }
@@ -1072,6 +1076,20 @@ export class VoiceInputController {
       });
     }
     this.setState('done');
+  }
+
+  private async overdueRefinement(runId: string, request: PendingRefinement): Promise<string | undefined> {
+    const { result } = await request.promise;
+    if (runId !== this.runId || this.currentRunCancelled || !result?.accepted || !result.refinedText) return undefined;
+    this.logger.record({
+      type: 'refine_accepted',
+      runId,
+      at: Date.now(),
+      basedOnText: result.basedOnText,
+      refinedText: result.refinedText,
+      elapsedMs: result.elapsedMs,
+    });
+    return result.refinedText;
   }
 
   private async waitForRefinement(
