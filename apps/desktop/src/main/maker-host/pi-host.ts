@@ -178,7 +178,10 @@ export async function resolvePiNativeProviders(
     const bundledModels = auth && piBinaryPath
       ? await readPiGoogleAiUltraModels(piBinaryPath, { cachedOnly: ctx.purpose === 'preview' })
       : undefined;
-    return { providers: auth ? [buildPiGoogleAiUltraProvider(auth, bundledModels)] : [], env: {} };
+    return {
+      providers: auth ? [buildPiGoogleAiUltraProvider(auth, bundledModels, getActiveCatalog())] : [],
+      env: {},
+    };
   }
   return piNativeProviderResolver.resolvePiNativeProviders(...args);
 }

@@ -821,16 +821,19 @@ function notifyNativeProviderClaimed(): void {
 }
 
 let lastWarmedPiUltraBinaryPath: string | null = null;
-let lastWarmedPiUltraSignature: string | null = null;
+let lastWarmedPiUltraModels: readonly PiBundledGoogleAiUltraModel[] | undefined;
 
 function piGoogleAiUltraCatalog(catalog: Catalog): Catalog {
   return withPiGoogleAiUltra(catalog, getCachedPiGoogleAiUltraModels(getReadyBinaryPath('pi')));
 }
 
 function piGoogleAiUltraCatalogSignature(
+  catalog: Catalog,
   models?: readonly PiBundledGoogleAiUltraModel[],
 ): string {
-  const provider = withPiGoogleAiUltra({ version: '', providers: [] }, models).providers[0];
+  const provider = withPiGoogleAiUltra(catalog, models).providers.find(
+    (item) => item.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
+  );
   return JSON.stringify(
     (provider?.models.pi ?? []).map((model) => [
       model.id,
@@ -840,6 +843,8 @@ function piGoogleAiUltraCatalogSignature(
       model.contextWindow,
       model.maxOutput ?? null,
       model.reasoning ?? false,
+      model.status ?? null,
+      model.disabled ?? false,
     ]),
   );
 }
@@ -847,12 +852,13 @@ function piGoogleAiUltraCatalogSignature(
 export async function refreshPiGoogleAiUltraModels(): Promise<boolean> {
   const binary = getReadyBinaryPath('pi');
   if (!binary) return false;
-  const before = lastWarmedPiUltraSignature ?? piGoogleAiUltraCatalogSignature(undefined);
   const models = await readPiGoogleAiUltraModels(binary);
   if (!models?.length || getReadyBinaryPath('pi') !== binary) return false;
-  const after = piGoogleAiUltraCatalogSignature(models);
+  const catalog = getActiveCatalog();
+  const before = piGoogleAiUltraCatalogSignature(catalog, lastWarmedPiUltraModels);
+  const after = piGoogleAiUltraCatalogSignature(catalog, models);
   lastWarmedPiUltraBinaryPath = binary;
-  lastWarmedPiUltraSignature = after;
+  lastWarmedPiUltraModels = models;
   return after !== before;
 }
 
@@ -860,7 +866,6 @@ function warmPiGoogleAiUltraCatalog(): void {
   const binary = getReadyBinaryPath('pi');
   if (!binary || !piGoogleAiUltraAuthFile() || lastWarmedPiUltraBinaryPath === binary) return;
   lastWarmedPiUltraBinaryPath = binary;
-  const baseline = lastWarmedPiUltraSignature ?? piGoogleAiUltraCatalogSignature(undefined);
   void readPiGoogleAiUltraModels(binary)
     .then((models) => {
       if (lastWarmedPiUltraBinaryPath !== binary) return;
@@ -868,8 +873,10 @@ function warmPiGoogleAiUltraCatalog(): void {
         lastWarmedPiUltraBinaryPath = null;
         return;
       }
-      const after = piGoogleAiUltraCatalogSignature(models);
-      lastWarmedPiUltraSignature = after;
+      const catalog = getActiveCatalog();
+      const baseline = piGoogleAiUltraCatalogSignature(catalog, lastWarmedPiUltraModels);
+      const after = piGoogleAiUltraCatalogSignature(catalog, models);
+      lastWarmedPiUltraModels = models;
       if (after !== baseline) notifyNativeProviderClaimed();
     })
     .catch(() => {
