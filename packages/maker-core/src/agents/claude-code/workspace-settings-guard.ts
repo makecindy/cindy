@@ -125,36 +125,17 @@ async function realpathOrSelf(p: string): Promise<string> {
   }
 }
 
-const GIT_ROOT_CACHE_TTL_MS = 4_000;
-const GIT_ROOT_CACHE_MAX_ENTRIES = 256;
-
-interface CachedGitRootEntry {
-  root: string | null;
-  expiresAt: number;
-}
-
-const canonicalGitRootCache = new Map<string, CachedGitRootEntry>();
 const canonicalGitRootInFlight = new Map<string, Promise<string | null>>();
+const workspaceSettingsFilesInFlight = new Map<string, Promise<string[]>>();
 
 function normalizeCachePath(p: string): string {
   const resolved = path.resolve(p);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-function evictGitRootCache(nowMs: number): void {
-  for (const [key, entry] of canonicalGitRootCache) {
-    if (entry.expiresAt <= nowMs) canonicalGitRootCache.delete(key);
-  }
-  while (canonicalGitRootCache.size >= GIT_ROOT_CACHE_MAX_ENTRIES) {
-    const oldest = canonicalGitRootCache.keys().next().value;
-    if (oldest === undefined) break;
-    canonicalGitRootCache.delete(oldest);
-  }
-}
-
 export function __clearCanonicalGitRootCacheForTests(): void {
-  canonicalGitRootCache.clear();
   canonicalGitRootInFlight.clear();
+  workspaceSettingsFilesInFlight.clear();
 }
 
 async function resolveCanonicalGitRootUncached(start: string): Promise<string | null> {
@@ -182,30 +163,14 @@ async function resolveCanonicalGitRootUncached(start: string): Promise<string | 
 }
 
 async function findCanonicalGitRoot(start: string): Promise<string | null> {
-  const cacheKey = normalizeCachePath(start);
-  const nowMs = Date.now();
-  const cached = canonicalGitRootCache.get(cacheKey);
-  if (cached) {
-    if (cached.expiresAt > nowMs) {
-      canonicalGitRootCache.delete(cacheKey);
-      canonicalGitRootCache.set(cacheKey, cached);
-      return cached.root;
-    }
-    canonicalGitRootCache.delete(cacheKey);
-  }
+  const resolvedStart = path.resolve(start);
+  const cacheKey = normalizeCachePath(resolvedStart);
   const pending = canonicalGitRootInFlight.get(cacheKey);
   if (pending) return await pending;
-  const run = resolveCanonicalGitRootUncached(start);
+  const run = resolveCanonicalGitRootUncached(resolvedStart);
   canonicalGitRootInFlight.set(cacheKey, run);
   try {
-    const root = await run;
-    const completedAt = Date.now();
-    evictGitRootCache(completedAt);
-    canonicalGitRootCache.set(cacheKey, {
-      root,
-      expiresAt: completedAt + GIT_ROOT_CACHE_TTL_MS,
-    });
-    return root;
+    return await run;
   } finally {
     if (canonicalGitRootInFlight.get(cacheKey) === run) {
       canonicalGitRootInFlight.delete(cacheKey);
@@ -213,8 +178,7 @@ async function findCanonicalGitRoot(start: string): Promise<string | null> {
   }
 }
 
-export async function workspaceSettingsFiles(workingDir: string): Promise<string[]> {
-  const cwd = path.resolve(workingDir);
+async function resolveWorkspaceSettingsFilesUncached(cwd: string): Promise<string[]> {
   const real = await realpathOrSelf(cwd);
   const starts = [...new Set([cwd, real])];
   const files: string[] = [];
@@ -226,6 +190,22 @@ export async function workspaceSettingsFiles(workingDir: string): Promise<string
     if (gitRoot) files.push(path.join(gitRoot, '.claude', 'settings.local.json'));
   }
   return [...new Set(files)];
+}
+
+export async function workspaceSettingsFiles(workingDir: string): Promise<string[]> {
+  const cwd = path.resolve(workingDir);
+  const cacheKey = normalizeCachePath(cwd);
+  const pending = workspaceSettingsFilesInFlight.get(cacheKey);
+  if (pending) return [...(await pending)];
+  const run = resolveWorkspaceSettingsFilesUncached(cwd);
+  workspaceSettingsFilesInFlight.set(cacheKey, run);
+  try {
+    return [...(await run)];
+  } finally {
+    if (workspaceSettingsFilesInFlight.get(cacheKey) === run) {
+      workspaceSettingsFilesInFlight.delete(cacheKey);
+    }
+  }
 }
 
 export async function findWorkspaceSettingsOverride(workingDir: string): Promise<WorkspaceSettingsOverride | null> {

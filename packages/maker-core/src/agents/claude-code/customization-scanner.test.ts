@@ -187,6 +187,48 @@ describe('scanClaudeRuntimeSkills', () => {
     expect(reinitializedGit.items.map((item) => item.name)).toEqual(['inside']);
   });
 
+  it('invalidates cached runtime skills immediately when a nearer inner .git is added while outer .git remains', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-runtime-inner-git-'));
+    roots.push(root);
+    const isolatedConfig = path.join(root, 'claude-home');
+    const outerRepo = path.join(root, 'outer');
+    const innerRepo = path.join(outerRepo, 'packages', 'subrepo');
+    const workingDir = path.join(innerRepo, 'src');
+    fs.mkdirSync(path.join(outerRepo, '.git'), { recursive: true });
+    fs.mkdirSync(workingDir, { recursive: true });
+    writeSkill(path.join(outerRepo, '.claude'), 'outer-skill');
+    writeCommand(path.join(outerRepo, '.claude'), 'outer-cmd');
+    writeSkill(path.join(innerRepo, '.claude'), 'inner-skill');
+
+    const beforeInnerGit = await scanClaudeRuntimeSkills(workingDir, isolatedConfig);
+    expect(beforeInnerGit.items.map((item) => item.name)).toEqual([
+      'inner-skill',
+      'outer-skill',
+      'outer-cmd',
+    ]);
+
+    fs.mkdirSync(path.join(innerRepo, '.git'), { recursive: true });
+    const afterInnerGit = await scanClaudeRuntimeSkills(workingDir, isolatedConfig);
+    expect(afterInnerGit.items.map((item) => item.name)).toEqual(['inner-skill']);
+    expect(fs.existsSync(path.join(outerRepo, '.git'))).toBe(true);
+  });
+
+  it('supports bypassCache so live runtime command lookups immediately observe newly written skills', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-runtime-bypass-'));
+    roots.push(root);
+    const isolatedConfig = path.join(root, 'claude-home');
+    const repository = path.join(root, 'repository');
+    fs.mkdirSync(path.join(repository, '.git'), { recursive: true });
+    writeSkill(isolatedConfig, 'initial');
+
+    const cached = await scanClaudeRuntimeSkills(repository, isolatedConfig);
+    expect(cached.items.map((item) => item.name)).toEqual(['initial']);
+
+    writeSkill(isolatedConfig, 'learn');
+    const live = await scanClaudeRuntimeSkills(repository, isolatedConfig, { bypassCache: true });
+    expect(live.items.map((item) => item.name)).toEqual(['initial', 'learn']);
+  });
+
   it('isolates cache across configDir profiles, recovers immediately from ENOENT, and clones cached results', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-runtime-isolation-'));
     roots.push(root);

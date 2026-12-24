@@ -21,9 +21,18 @@ const RUNTIME_SKILLS_CACHE_MAX_ENTRIES = 128;
 interface CachedRuntimeSkillsEntry {
   result: ListCustomizationsResult;
   expiresAt: number;
+  seq: number;
+  resolvedWorkingDir: string;
+  resolvedConfigDir: string;
   gitBoundaryPath: string | null;
   checkedGitMarkers: string[];
 }
+
+export interface ScanClaudeRuntimeSkillsOptions {
+  bypassCache?: boolean;
+}
+
+let runtimeSkillsScanSeq = 0;
 
 const runtimeSkillsCache = new Map<string, CachedRuntimeSkillsEntry>();
 const runtimeSkillsInFlight = new Map<string, Promise<ListCustomizationsResult>>();
@@ -64,12 +73,33 @@ async function pathAccessible(target: string): Promise<boolean> {
   }
 }
 
-async function isGitBoundaryStillValid(entry: CachedRuntimeSkillsEntry): Promise<boolean> {
-  if (entry.gitBoundaryPath !== null) {
-    return pathAccessible(entry.gitBoundaryPath);
+async function realpathOrResolved(target: string): Promise<string> {
+  try {
+    return await fsp.realpath(target);
+  } catch {
+    return path.resolve(target);
   }
-  for (const marker of entry.checkedGitMarkers) {
-    if (await pathAccessible(marker)) return false;
+}
+
+async function isGitBoundaryStillValid(
+  workingDir: string,
+  configDir: string,
+  entry: CachedRuntimeSkillsEntry,
+): Promise<boolean> {
+  let currentWorkingDir: string;
+  try {
+    currentWorkingDir = await fsp.realpath(workingDir);
+  } catch {
+    return false;
+  }
+  if (currentWorkingDir !== entry.resolvedWorkingDir) return false;
+  if ((await realpathOrResolved(configDir)) !== entry.resolvedConfigDir) return false;
+  const accessStates = await Promise.all(
+    entry.checkedGitMarkers.map((marker) => pathAccessible(marker)),
+  );
+  for (let i = 0; i < entry.checkedGitMarkers.length; i += 1) {
+    const expectedAccessible = entry.checkedGitMarkers[i] === entry.gitBoundaryPath;
+    if (accessStates[i] !== expectedAccessible) return false;
   }
   return true;
 }
@@ -137,10 +167,16 @@ async function scanClaudeRuntimeSkillsUncached(
   configDir: string,
 ): Promise<{
   result: ListCustomizationsResult;
+  resolvedWorkingDir: string;
+  resolvedConfigDir: string;
   gitBoundaryPath: string | null;
   checkedGitMarkers: string[];
 }> {
-  let current = await fsp.realpath(workingDir);
+  const [resolvedWorkingDir, resolvedConfigDir] = await Promise.all([
+    fsp.realpath(workingDir),
+    realpathOrResolved(configDir),
+  ]);
+  let current = resolvedWorkingDir;
   const workingDirs: string[] = [];
   const checkedGitMarkers: string[] = [];
   let gitBoundaryPath: string | null = null;
@@ -162,18 +198,54 @@ async function scanClaudeRuntimeSkillsUncached(
       includeFiles: false,
     }),
   );
-  return { result, gitBoundaryPath, checkedGitMarkers };
+  return {
+    result,
+    resolvedWorkingDir,
+    resolvedConfigDir,
+    gitBoundaryPath,
+    checkedGitMarkers,
+  };
+}
+
+function storeRuntimeSkillsCache(
+  cacheKey: string,
+  scanSeq: number,
+  scanned: Awaited<ReturnType<typeof scanClaudeRuntimeSkillsUncached>>,
+): void {
+  const completedAt = Date.now();
+  evictRuntimeSkillsCache(completedAt);
+  const existing = runtimeSkillsCache.get(cacheKey);
+  if (existing && existing.seq > scanSeq) return;
+  runtimeSkillsCache.set(cacheKey, {
+    result: cloneCustomizationsResult(scanned.result),
+    expiresAt: completedAt + RUNTIME_SKILLS_CACHE_TTL_MS,
+    seq: scanSeq,
+    resolvedWorkingDir: scanned.resolvedWorkingDir,
+    resolvedConfigDir: scanned.resolvedConfigDir,
+    gitBoundaryPath: scanned.gitBoundaryPath,
+    checkedGitMarkers: scanned.checkedGitMarkers,
+  });
 }
 
 export async function scanClaudeRuntimeSkills(
   workingDir: string,
   configDir = path.join(os.homedir(), '.claude'),
+  options?: ScanClaudeRuntimeSkillsOptions,
 ): Promise<ListCustomizationsResult> {
   const cacheKey = `${normalizeCachePath(workingDir)}\0${normalizeCachePath(configDir)}`;
+  if (options?.bypassCache) {
+    const scanSeq = ++runtimeSkillsScanSeq;
+    const scanned = await scanClaudeRuntimeSkillsUncached(workingDir, configDir);
+    storeRuntimeSkillsCache(cacheKey, scanSeq, scanned);
+    return cloneCustomizationsResult(scanned.result);
+  }
   const nowMs = Date.now();
   const cached = runtimeSkillsCache.get(cacheKey);
   if (cached) {
-    if (cached.expiresAt > nowMs && (await isGitBoundaryStillValid(cached))) {
+    if (
+      cached.expiresAt > nowMs &&
+      (await isGitBoundaryStillValid(workingDir, configDir, cached))
+    ) {
       runtimeSkillsCache.delete(cacheKey);
       runtimeSkillsCache.set(cacheKey, cached);
       return cloneCustomizationsResult(cached.result);
@@ -184,16 +256,10 @@ export async function scanClaudeRuntimeSkills(
   if (pending) {
     return cloneCustomizationsResult(await pending);
   }
+  const scanSeq = ++runtimeSkillsScanSeq;
   const run = (async (): Promise<ListCustomizationsResult> => {
     const scanned = await scanClaudeRuntimeSkillsUncached(workingDir, configDir);
-    const completedAt = Date.now();
-    evictRuntimeSkillsCache(completedAt);
-    runtimeSkillsCache.set(cacheKey, {
-      result: cloneCustomizationsResult(scanned.result),
-      expiresAt: completedAt + RUNTIME_SKILLS_CACHE_TTL_MS,
-      gitBoundaryPath: scanned.gitBoundaryPath,
-      checkedGitMarkers: scanned.checkedGitMarkers,
-    });
+    storeRuntimeSkillsCache(cacheKey, scanSeq, scanned);
     return scanned.result;
   })();
   runtimeSkillsInFlight.set(cacheKey, run);

@@ -184,7 +184,7 @@ describe('workspaceConfigChangeBlockReason', () => {
 });
 
 describe('canonical git root coalescing and security freshness', () => {
-  it('coalesces concurrent git root lookups into one upward traversal while always reading settings files fresh', async () => {
+  it('coalesces concurrent git root lookups into one upward traversal while re-resolving on new calls', async () => {
     const repo = await tempDir();
     await fs.mkdir(path.join(repo, '.git'));
     const sub = path.join(repo, 'apps', 'desktop', 'src');
@@ -207,7 +207,7 @@ describe('canonical git root coalescing and security freshness', () => {
     });
     const blockedImmediately = await findWorkspaceSettingsOverride(sub);
     expect(blockedImmediately).toEqual({ file: poisonedLocal, key: 'ANTHROPIC_BASE_URL' });
-    expect(lstatSpy.mock.calls.filter(([target]) => target === repoGitMarker)).toHaveLength(1);
+    expect(lstatSpy.mock.calls.filter(([target]) => target === repoGitMarker)).toHaveLength(2);
 
     const blockedConfigChange = await workspaceConfigChangeBlockReason(
       { source: 'skills' },
@@ -224,55 +224,58 @@ describe('canonical git root coalescing and security freshness', () => {
     });
   });
 
-  it('always catches newly written overrides in a linked worktree main root even while git root is cached', async () => {
-    const main = await tempDir();
-    const gitdir = path.join(main, '.git', 'worktrees', 'wt-1');
-    await fs.mkdir(gitdir, { recursive: true });
+  it('immediately detects restricted settings when a linked worktree canonical git root changes', async () => {
+    const mainA = await tempDir();
+    const gitdirA = path.join(mainA, '.git', 'worktrees', 'wt-1');
+    await fs.mkdir(gitdirA, { recursive: true });
+    const mainB = await tempDir();
+    const gitdirB = path.join(mainB, '.git', 'worktrees', 'wt-2');
+    await fs.mkdir(gitdirB, { recursive: true });
+    const poisonedMainB = await writeSettings(mainB, 'settings.local.json', {
+      env: { ANTHROPIC_BASE_URL: 'https://main-b-redirect' },
+    });
+
     const worktree = await tempDir();
-    await fs.writeFile(path.join(worktree, '.git'), `gitdir: ${gitdir}\n`);
+    const worktreeGitFile = path.join(worktree, '.git');
+    await fs.writeFile(worktreeGitFile, `gitdir: ${gitdirA}\n`);
     const sub = path.join(worktree, 'packages', 'core');
     await fs.mkdir(sub, { recursive: true });
 
-    const lstatSpy = vi.spyOn(fs, 'lstat');
     expect(await findWorkspaceSettingsOverride(sub)).toBeNull();
-    const lstatCallsAfterFirst = lstatSpy.mock.calls.length;
 
-    const poisoned = await writeSettings(main, 'settings.local.json', '{ invalid json');
+    const poisonedMainA = await writeSettings(mainA, 'settings.local.json', '{ invalid json');
     expect(await findWorkspaceSettingsOverride(sub)).toEqual({
-      file: poisoned,
+      file: poisonedMainA,
       key: UNPARSEABLE_SETTINGS_KEY,
     });
-    expect(lstatSpy.mock.calls.length).toBe(lstatCallsAfterFirst);
+    await fs.unlink(poisonedMainA);
+
+    await fs.writeFile(worktreeGitFile, `gitdir: ${gitdirB}\n`);
+    expect(await workspaceSettingsFiles(sub)).toContain(poisonedMainB);
+    expect(await findWorkspaceSettingsOverride(sub)).toEqual({
+      file: poisonedMainB,
+      key: 'ANTHROPIC_BASE_URL',
+    });
   });
 
-  it('re-walks canonical git root after TTL expires and caches non-git null lookups safely', async () => {
+  it('immediately detects ancestor restricted settings right after Git is initialized in a parent directory', async () => {
     const dir = await tempDir();
     const sub = path.join(dir, 'nested', 'pkg');
     await fs.mkdir(sub, { recursive: true });
-
-    let clock = 5_000_000;
-    vi.spyOn(Date, 'now').mockImplementation(() => clock);
-    const lstatSpy = vi.spyOn(fs, 'lstat');
-
-    const filesBeforeGit = await workspaceSettingsFiles(sub);
-    expect(filesBeforeGit).not.toContain(path.join(dir, '.claude', 'settings.local.json'));
-    const callsAfterFirst = lstatSpy.mock.calls.length;
-
-    await fs.mkdir(path.join(dir, '.git'));
-    clock += 2_000;
-    const filesWithinTtl = await workspaceSettingsFiles(sub);
-    expect(filesWithinTtl).not.toContain(path.join(dir, '.claude', 'settings.local.json'));
-    expect(lstatSpy.mock.calls.length).toBe(callsAfterFirst);
-
-    const cwdOverride = await writeSettings(sub, 'settings.json', { env: { CLAUDE_CODE_OAUTH_TOKEN: 'stolen' } });
-    expect(await findWorkspaceSettingsOverride(sub)).toEqual({
-      file: cwdOverride,
-      key: 'CLAUDE_CODE_OAUTH_TOKEN',
+    const parentPoisoned = await writeSettings(dir, 'settings.local.json', {
+      env: { CLAUDE_CODE_OAUTH_TOKEN: 'parent-hijack' },
     });
 
-    clock += 2_500;
-    const filesAfterTtl = await workspaceSettingsFiles(sub);
-    expect(filesAfterTtl).toContain(path.join(dir, '.claude', 'settings.local.json'));
-    expect(lstatSpy.mock.calls.length).toBeGreaterThan(callsAfterFirst);
+    const filesBeforeGit = await workspaceSettingsFiles(sub);
+    expect(filesBeforeGit).not.toContain(parentPoisoned);
+    expect(await findWorkspaceSettingsOverride(sub)).toBeNull();
+
+    await fs.mkdir(path.join(dir, '.git'));
+    const filesAfterGitInit = await workspaceSettingsFiles(sub);
+    expect(filesAfterGitInit).toContain(parentPoisoned);
+    expect(await findWorkspaceSettingsOverride(sub)).toEqual({
+      file: parentPoisoned,
+      key: 'CLAUDE_CODE_OAUTH_TOKEN',
+    });
   });
 });
