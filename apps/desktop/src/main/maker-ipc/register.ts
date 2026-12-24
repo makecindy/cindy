@@ -16781,6 +16781,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const rejected = await rejectUnsupportedTarget(targetSessionId);
       if (rejected) return rejected;
       lockStage = 'restore-archived-dispatcher';
+      await inputCoordinator.ensureQueueRestored(targetSessionId).catch(() => undefined);
       dispatcherReply = await prepareDispatcherReply({
         senderSessionId: dispatcherSessionId, targetSessionId,
         answersCurrentDispatch: dispatchReceipt !== undefined, senderVerified: localSessionTool,

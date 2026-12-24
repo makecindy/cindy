@@ -940,6 +940,7 @@ describe('a child task answering its archived dispatcher', () => {
   function archivedDispatcher(options: { enqueue?: () => Promise<void>; queued?: Array<Record<string, unknown>> } = {}) {
     const row = { status: 'archived', archivedAt: PRIOR_ARCHIVED_AT as number | null, permissionMode: 'ask', planModeEnabled: false };
     const order: string[] = [];
+    let queueRestored = false;
     const chain = { from: () => chain, innerJoin: () => chain, where: () => chain, limit: async () => [] };
     const enqueue = vi.fn(async (_input: Record<string, unknown>) => {
       order.push(`enqueue:${row.status}`);
@@ -961,8 +962,9 @@ describe('a child task answering its archived dispatcher', () => {
         try { return await run(); } finally { order.push('unlock'); }
       },
       inputCoordinator: {
-        ensureQueueRestored: async () => undefined, shouldQueueNewTurn: () => false, wakeSession: () => undefined,
-        getQueueControlSnapshot: () => ({ pendingQueue: options.queued ?? [], steeringQueueClientIds: [] }),
+        ensureQueueRestored: async () => { queueRestored = true; },
+        shouldQueueNewTurn: () => false, wakeSession: () => undefined,
+        getQueueControlSnapshot: () => ({ pendingQueue: queueRestored ? options.queued ?? [] : [], steeringQueueClientIds: [] }),
       },
       isDeviceLinkInvoke: () => false,
       maker: {
@@ -1012,7 +1014,7 @@ describe('a child task answering its archived dispatcher', () => {
     expect(h.row).toMatchObject({ status: 'archived', archivedAt: PRIOR_ARCHIVED_AT });
   });
 
-  it('keeps a second child result quiet while the first is still queued', async () => {
+  it('keeps a second child result quiet while the first, saved before a restart, is still queued', async () => {
     const quietArchive = { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: PRIOR_ARCHIVED_AT };
     const h = archivedDispatcher({ queued: [{ clientId: 'first', silent: true, quietArchiveOnSilentComplete: quietArchive }] });
     Object.assign(h.row, { status: 'active', archivedAt: null });
