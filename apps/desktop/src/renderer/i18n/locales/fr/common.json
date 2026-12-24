@@ -947,7 +947,8 @@
     },
     "runLimits": {
       "title": "Limites de tâches à distance",
-      "description": "S'applique à tous les fournisseurs de cet ordinateur, y compris vos autres ordinateurs et les appareils qui utilisent des fournisseurs partagés. Les tâches inactives sont comptabilisées jusqu'à leur récupération. Les tâches exécutées directement sur cet ordinateur ne sont pas comptabilisées.",
+      "description": "S'applique à tous les fournisseurs de cet ordinateur. Tant qu'aucune limite distincte n'est définie pour les tâches connectées directement avec votre propre compte, vos autres ordinateurs, les appareils invités et les tâches relayées par le groupe partagent cette limite. Les tâches inactives sont comptabilisées jusqu'à leur récupération. Les tâches exécutées directement sur cet ordinateur ne sont pas comptabilisées.",
+      "descriptionOwner": "Les tâches connectées directement avec votre propre compte disposent de limites distinctes. Les limites par défaut s'appliquent uniquement aux appareils invités et aux tâches relayées par le groupe ; les tâches connectées directement avec votre propre compte sont comptabilisées selon ces limites distinctes. Les tâches inactives sont comptabilisées jusqu'à leur récupération. Les tâches exécutées directement sur cet ordinateur ne sont pas comptabilisées.",
       "perDevice": "Nombre maximal de tâches par appareil connecté",
       "total": "Nombre maximal de tâches pour l'ensemble des appareils connectés",
       "invalid": "Saisissez des nombres entiers de 1 à {{max}}. La limite par appareil ne peut pas dépasser la limite totale.",

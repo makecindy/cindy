@@ -937,7 +937,8 @@
     },
     "runLimits": {
       "title": "Limits für Remote-Aufgaben",
-      "description": "Gilt für alle Anbieter auf diesem Computer, einschließlich deiner anderen Computer und Geräte, die freigegebene Anbieter nutzen. Inaktive Aufgaben zählen mit, bis ihre belegte Kapazität freigegeben wird. Aufgaben, die direkt auf diesem Computer laufen, zählen nicht mit.",
+      "description": "Gilt für alle Anbieter auf diesem Computer. Solange für direkt verbundene Aufgaben deines eigenen Kontos kein separates Limit festgelegt ist, teilen sich deine anderen Computer, eingeladenen Geräte und über die Gruppe weitergeleitete Aufgaben dieses Limit. Inaktive Aufgaben zählen mit, bis ihre belegte Kapazität freigegeben wird. Aufgaben, die direkt auf diesem Computer laufen, zählen nicht mit.",
+      "descriptionOwner": "Für direkt verbundene Aufgaben deines eigenen Kontos ist ein separates Limit festgelegt. Die Standardlimits gelten nur noch für eingeladene Geräte und über die Gruppe weitergeleitete Aufgaben; direkt verbundene Aufgaben deines eigenen Kontos werden stattdessen gegen dein separates Gerätelimit gezählt. Inaktive Aufgaben zählen mit, bis ihre belegte Kapazität freigegeben wird. Aufgaben, die direkt auf diesem Computer laufen, zählen nicht mit.",
       "perDevice": "Maximale Aufgaben pro verbundenem Gerät",
       "total": "Maximale Aufgaben auf allen verbundenen Geräten",
       "invalid": "Gib ganze Zahlen von 1 bis {{max}} ein. Das Limit pro Gerät darf das Gesamtlimit nicht überschreiten.",

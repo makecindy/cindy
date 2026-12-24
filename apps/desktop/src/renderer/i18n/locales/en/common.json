@@ -937,7 +937,8 @@
     },
     "runLimits": {
       "title": "Remote session limits",
-      "description": "Applies to all providers on this computer, including your other computers and devices using shared providers. Idle sessions count until they are reclaimed. Sessions run directly on this computer do not count.",
+      "description": "Applies to all providers on this computer. Your other computers, invited devices, and group relays all share this limit until separate limits are set for your own devices. Idle sessions count until they are reclaimed. Sessions run locally on this computer do not count.",
+      "descriptionOwner": "Separate limits are set for your own devices. The default limits now apply only to invited devices and group relays; sessions run directly from your own account on other computers count against your separate own-device limits instead. Idle sessions count until they are reclaimed. Sessions run locally on this computer do not count.",
       "perDevice": "Maximum sessions per connected device",
       "total": "Maximum sessions across all connected devices",
       "invalid": "Enter whole numbers from 1 to {{max}}. The per-device limit cannot exceed the total limit.",

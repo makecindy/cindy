@@ -947,7 +947,8 @@
     },
     "runLimits": {
       "title": "Limites de tarefas remotas",
-      "description": "Aplica-se a todos os provedores neste computador, incluindo seus outros computadores e dispositivos que usam provedores compartilhados. Tarefas ociosas contam até serem liberadas. Tarefas executadas diretamente neste computador não contam.",
+      "description": "Aplica-se a todos os provedores neste computador. Enquanto não houver limites separados para tarefas conectadas diretamente à sua própria conta, seus outros computadores, dispositivos convidados e tarefas retransmitidas pelo grupo compartilham este limite. Tarefas ociosas contam até serem liberadas. Tarefas executadas diretamente neste computador não contam.",
+      "descriptionOwner": "As tarefas conectadas diretamente à sua própria conta têm limites separados. Os limites padrão agora se aplicam apenas a dispositivos convidados e tarefas retransmitidas pelo grupo; tarefas conectadas diretamente à sua própria conta são contadas nos seus limites separados. Tarefas ociosas contam até serem liberadas. Tarefas executadas diretamente neste computador não contam.",
       "perDevice": "Máximo de tarefas por dispositivo conectado",
       "total": "Máximo de tarefas em todos os dispositivos conectados",
       "invalid": "Insira números inteiros de 1 a {{max}}. O limite por dispositivo não pode exceder o limite total.",
