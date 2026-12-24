@@ -19,6 +19,7 @@ import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupU
 import { holdsContextRecoveryBroadcast, isContextOverflowErrorData } from '../../maker-ipc/contextOverflowRollover';
 import { RemoteExecutor } from '../executor/executor';
 import { newRecoveryArchiveRunId } from '../archiveIdentity';
+import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS } from '../workspaceNames';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { GoalController } from '../../goal-host/controller';
@@ -960,6 +961,8 @@ describe('remote connection pool with a real host', () => {
     { reason: 'missing', authorization: true },
     { reason: 'controller-gone', authorization: true },
     { reason: 'missing', authorization: false },
+    { reason: 'missing', authorization: 'unclaimed' as const },
+    { reason: 'controller-gone', authorization: 'unclaimed' as const },
     { reason: 'aborted' },
     { reason: 'provider-restarting' },
     { reason: 'provider-restarting', message: 'provider is shutting down' },
@@ -985,7 +988,7 @@ describe('remote connection pool with a real host', () => {
         return { ...run, cursor: run.cursor + data.length, data: data.toString('base64'), done: true };
       }) };
     });
-    const onRunEnded = vi.fn(() => authorization === true);
+    const onRunEnded = vi.fn(() => authorization ?? false);
     const handle = authorization === undefined ? await start(undefined, { planMode: true })
       : await startRemoteAgentSession('claude-code', {
         sessionId: randomUUID(), workingDir: project, model: 'm1', planMode: true,
@@ -1010,15 +1013,15 @@ describe('remote connection pool with a real host', () => {
       expect(isContextOverflowErrorData(interruption.data)).toBe(false);
       expect(holdsContextRecoveryBroadcast({ remoteHostId: null }, interruption)).toBe(false);
       expect(decideProviderGroupFailure(providerGroupFailureSignals(interruption.data), 'run')).toMatchObject(
-        authorization === undefined ? { action: 'switch', connection: 'lost', cool: false } : { action: 'stay' },
+        typeof authorization === 'boolean' ? { action: 'stay' } : { action: 'switch', connection: 'lost', cool: false },
       );
       expect(interruption.data).toMatchObject({
-        reason: authorization === undefined ? 'remote_agent_restarted'
+        reason: typeof authorization !== 'boolean' ? 'remote_agent_restarted'
           : authorization ? REMOTE_RUN_ENDED_REASON : REMOTE_RUN_MANUAL_RECOVERY_REASON,
         isTerminal: true,
         remoteCloseReason: reason, remoteRunId: closedRunId,
         sdkError: `Remote agent stream closed (${reason}); runId: ${closedRunId}`,
-        message: authorization === false
+        message: authorization === false || authorization === 'unclaimed'
           ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
           : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
       });
@@ -2240,6 +2243,43 @@ describe('remote connection pool with a real host', () => {
     expect(sent.content).toBe(`look at ${path.join(replayed[0], 'f.txt')} and ${path.join(replayed[1], 'f.txt')}`);
     expect(await readVirtual(a, events, path.join(liveVirtual, 'f.txt'))).toContain('in-live');
     expect(await readVirtual(a, events, path.join(replayed[1], 'f.txt'))).toContain('in-later');
+  });
+
+  it('uses the directory of the latest connection when the provider is downgraded and updated again', async () => {
+    fs.writeFileSync(path.join(project, 'seen.txt'), 'in-project');
+    const pool = newPool();
+    const a = await start(pool);
+    const events = watch(a);
+    const records = path.join(hostRoot, 'workspace-layouts');
+    const parked = path.join(hostRoot, 'parked-layouts');
+    const levels: number[] = [];
+    const visit = async () => {
+      await ask(a, events, `look at ${path.join(project, 'seen.txt')}`);
+      const { shadowDir, mirrorRoot } = scenario.started.at(-1)!;
+      levels.push(path.relative(path.join(mirrorRoot, 'workspace'), shadowDir).split(path.sep).length);
+      const sent = scenario.calls.filter((call) => call.method === 'send').at(-1)!.args[0] as { content: string };
+      expect(sent.content).toBe(`look at ${path.join(shadowDir, 'seen.txt')}`);
+      await a.setExtraDirs!([project]);
+      expect(lastExtraDirs()).toEqual([shadowDir]);
+      await a.setExtraDirs!([]);
+      for (const input of scenario.started) {
+        expect(await readVirtual(a, events, path.join(input.shadowDir, 'seen.txt'))).toContain('in-project');
+      }
+    };
+    const replaceHost = async (from: string, to: string) => {
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      await host.dispose();
+      fs.renameSync(from, to);
+      host = createHost();
+    };
+    await visit();
+    await replaceHost(records, parked);
+    await visit();
+    await replaceHost(parked, records);
+    await visit();
+    expect(levels).toEqual([NAMED_WORKSPACE_LEVELS, LEGACY_WORKSPACE_SEGMENTS.length, NAMED_WORKSPACE_LEVELS]);
+    expect(new Set(scenario.started.map((input) => input.mirrorRoot)).size).toBe(1);
   });
 
   it('never points an old virtual path at another directory after a middle directory is removed and the task reconnects', async () => {
