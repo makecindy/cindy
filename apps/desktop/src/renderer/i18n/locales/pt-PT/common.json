@@ -13612,7 +13612,7 @@
       "filterRgUnavailable": "O ripgrep não está instalado na máquina remota; a filtragem por nome de ficheiro não está disponível",
       "filterIndexFailed": "Falha ao indexar ficheiros",
       "filterTruncated": "Demasiados resultados; a mostrar os primeiros {{limit}}. Restrinja a palavra-chave",
-      "deviceTooOld": "O dispositivo remoto está a executar uma versão antiga do {{appName}} que não suporta a navegação remota de ficheiros. Atualize-a e tente novamente",
+      "channelNotAllowed": "O dispositivo remoto não oferece nem permite a navegação remota de ficheiros",
       "loadFailed": "Falha ao carregar a árvore de ficheiros",
       "unsupportedDropFile": "Ainda não é possível pré-visualizar este formato de ficheiro",
       "multipleDropFilesUnsupported": "Largue um ficheiro de cada vez"

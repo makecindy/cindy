@@ -13503,7 +13503,7 @@
       "filterRgUnavailable": "ripgrep ist auf dem Remote-Gerät nicht installiert; Filtern nach Dateinamen ist nicht verfügbar",
       "filterIndexFailed": "Dateiindizierung fehlgeschlagen",
       "filterTruncated": "Zu viele Ergebnisse, die ersten {{limit}} werden angezeigt. Grenze den Suchbegriff ein",
-      "deviceTooOld": "Auf dem Remote-Gerät läuft eine ältere Version von {{appName}}, die keinen Remote-Dateizugriff unterstützt. Aktualisiere sie und versuche es erneut",
+      "channelNotAllowed": "Das Remote-Gerät bietet den Remote-Dateizugriff nicht an oder erlaubt ihn nicht",
       "loadFailed": "Dateibaum konnte nicht geladen werden",
       "unsupportedDropFile": "Für dieses Dateiformat ist noch keine Vorschau verfügbar",
       "multipleDropFilesUnsupported": "Lege jeweils nur eine Datei ab"
