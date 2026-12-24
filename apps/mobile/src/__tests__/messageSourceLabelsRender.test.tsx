@@ -134,8 +134,16 @@ vi.mock("react-native", async () => {
     },
     Text: (props: any) => view({ ...props, nativeText: true }),
     Pressable: view,
-    ScrollView: view,
-    Modal: () => null,
+    ScrollView: (props: import('react-native').ScrollViewProps) => {
+      if (!diffViewport.active) return view(props);
+      const style = Object.assign({}, ...[props.style as unknown].flat(Infinity).filter(Boolean));
+      return createElement('div', {
+        'data-scroll': props.horizontal ? 'horizontal' : 'vertical',
+        'data-limit': style.maxHeight,
+        'data-nested': props.nestedScrollEnabled,
+      }, view(props));
+    },
+    Modal: ({ children, visible }: import('react-native').ModalProps) => diffViewport.active && visible ? children : null,
     Image: Object.assign(view, { getSize() {} }),
     ActivityIndicator: view,
     Animated: {
@@ -316,6 +324,7 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+const diffViewport = vi.hoisted(() => ({ active: false }));
 const wall = vi.hoisted(() => ({ mode: null as ThemeMode | null }));
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
@@ -2340,6 +2349,62 @@ it.each([[320, 252], [402, 304], [834, 320]])(
     }
   },
 );
+
+it.each(['android', 'ios'] as const)('keeps current file and diff separately reachable across %s window changes', async platform => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const { buildDiffPayload } = await import('@/session/messagePayload');
+  const native = await import('react-native');
+  const dimensions = vi.spyOn(native, 'useWindowDimensions');
+  const previous = Platform.OS;
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const onClose = vi.fn();
+  const payload = buildDiffPayload({
+    filePath: '/fixture/report.txt', insertions: 1, deletions: 1,
+    segments: [{ key: 'edit', oldString: 'previous', newString: 'replacement' }],
+  });
+  const data = 'current file\n'.repeat(120);
+  const read = vi.fn(async () => ({ success: true, data, size: data.length }));
+  const draw = (width: number, height: number) => {
+    dimensions.mockReturnValue({ width, height, scale: 2, fontScale: 1 });
+    act(() => root.render(<MessagePayloadModal payload={payload} onReadTextFilePreview={read} onClose={onClose} />));
+  };
+  const lookup = (id: string) => host.querySelector<HTMLElement>('[data-testid="' + id + '"]')!;
+  const vertical = '[data-scroll="vertical"]';
+  Platform.OS = platform;
+  diffViewport.active = true;
+  try {
+    draw(800, 1280);
+    await act(async () => lookup('message.diffFilePreviewLoadButton').click());
+    for (const [width, height] of [[1024, 320], [720, 276], [390, 844], [800, 1280]]) {
+      draw(width, height);
+      const details = lookup('message.diffFilePreviewBlock').closest(vertical);
+      const diff = lookup('message.diffCompareSection').closest(vertical);
+      const file = lookup('message.diffFilePreviewText');
+      expect(file.textContent).toBe(data);
+      expect(diff?.textContent).toContain('previous');
+      expect(diff?.textContent).toContain('replacement');
+      expect(lookup('message.diffCompareOldPane').closest('[data-scroll="horizontal"]')).not.toBeNull();
+      expect(lookup('preview.close').closest(vertical)).toBeNull();
+      if (platform === 'android') {
+        expect(details?.getAttribute('data-limit')).toBe('60%');
+        expect(details?.contains(lookup('message.diffFilePreviewLoadButton'))).toBe(true);
+        expect(details?.contains(diff)).toBe(false);
+        expect(file.closest(vertical)?.getAttribute('data-nested')).toBe('true');
+      } else {
+        expect(details).toBeNull();
+      }
+    }
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => lookup('preview.close').click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => root.unmount());
+    dimensions.mockRestore();
+    diffViewport.active = false;
+    Platform.OS = previous;
+  }
+});
 
 it('updates a retained audio card when the chat viewport resizes', () => {
   const portrait = viewportHarness.window;
