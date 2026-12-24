@@ -126,6 +126,7 @@ const D_GHOST_CALL = [
 
 const D_MEDIA = [
   "已有截图或本地图片用 import_image，path 传实际路径，无需插件或生图。Host 按任务权限入库并登记引用，成功返回 xdt_image_urls。PDF 等文件用 deliver_files。",
+  "预览本地音视频：video.src / audio.src 用任务相对路径，或用 import_media（上限 48 MiB）返回的 xdt_video_urls / xdt_audio_urls 受管地址。无需模型或插件；不要仅为预览上传到第三方公网存储。",
   "自己看图不等于交付。用户要看时在回复中展示图片，不只给路径。打不开时检查结果或重新导入已知原件，找不到再问用户。禁止拼 hash、冒用沙盒地址或把入库说成手机下载完成。",
   "生成新媒体时先调插件获取场景 JSON，再由 Agent 调本工具。Host 不会自动转交插件结果，不存在 mediaIntent 等保留格式。插件需消费结果时再用 ghost_call.attachments 显式交接。",
   "list_models 使用 Cindy AI、企业与自带连接共用的媒体目录，自带模型按媒体声明及可见性呈现，不预读 Guide。清单为空时，先用 cindy_helper.list_model_providers 核对目标连接是否停用、实际 runtime 是否声明媒体 mode/modalities，需要时通过 configure_model_connection 补齐；不要直接判断上游不支持，也不要为了出现候选而开启 Cindy AI。",
@@ -707,7 +708,7 @@ const MEDIA_CAPABILITIES = new Set<CindyMediaCapability>([
 export async function handleMedia(
   deps: CindyGhostsMcpDeps,
   input: {
-    action: "list_models" | "resolve_local_path" | "import_image" | "prepare" | "request" | "poll";
+    action: "list_models" | "resolve_local_path" | "import_image" | "import_media" | "prepare" | "request" | "poll";
     path?: string;
     capability?: CindyMediaCapability;
     url?: string;
@@ -744,9 +745,9 @@ export async function handleMedia(
         action: "list_models",
         ...(input.capability ? { capability: input.capability } : {}),
       });
-    } else if (input.action === "import_image") {
-      if (!input.path?.trim()) return textResult({ ok: false, errorCode: "INVALID_INPUT", message: "import_image 必须提供 path。" }, true);
-      result = await deps.callMedia({ action: "import_image", path: input.path });
+    } else if (input.action === "import_image" || input.action === "import_media") {
+      if (!input.path?.trim()) return textResult({ ok: false, errorCode: "INVALID_INPUT", message: `${input.action} 必须提供 path。` }, true);
+      result = await deps.callMedia({ action: input.action, path: input.path });
     } else if (input.action === "resolve_local_path") {
       if (!input.url) {
         return textResult(
@@ -1583,9 +1584,9 @@ const MODEL_RERANK_INPUT_SCHEMA = z.object({
 
 const MEDIA_INPUT_SCHEMA = z.object({
   action: z
-    .enum(["list_models", "resolve_local_path", "import_image", "prepare", "request", "poll"])
+    .enum(["list_models", "resolve_local_path", "import_image", "import_media", "prepare", "request", "poll"])
     .describe("要执行的媒体调用阶段"),
-  path: z.string().max(32768).optional().describe("import_image 时必填；实际存在的图片路径，相对路径按当前任务工作目录解析"),
+  path: z.string().max(32768).optional().describe("import_image / import_media 必填；实际文件路径，相对路径以任务工作目录为准"),
   capability: z
     .enum([
       "image.generate",

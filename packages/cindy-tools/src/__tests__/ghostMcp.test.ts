@@ -1385,6 +1385,15 @@ describe("cindy · media MCP 边界", () => {
     expect(parsePayload(await handleMedia(deps, { action: 'import_image', path: 'screenshots/actual.png' }))).toMatchObject({ ok: true });
     expect(callMedia).toHaveBeenCalledWith({ action: 'import_image', path: 'screenshots/actual.png' });
   });
+  it("forwards local media imports without a generation request", async () => {
+    const media = { ok: true, xdt_video_urls: ['cindy-media://blobs/video.mp4'] };
+    const callMedia = vi.fn(async () => media);
+    const deps = fakeDeps({ callMedia });
+    expect(parsePayload(await handleMedia(deps, { action: 'import_media', path: '  ' }))).toMatchObject({ errorCode: 'INVALID_INPUT' });
+    const request = { action: 'import_media' as const, path: 'renders/final.mp4' };
+    expect(parsePayload(await handleMedia(deps, request))).toMatchObject(media);
+    expect(callMedia).toHaveBeenCalledExactlyOnceWith(request);
+  });
   it("把 snake_case 输入转换为 Host 稳定类型", async () => {
     const callMedia = vi.fn(async () => ({ ok: true, status: "prepared" }));
     const result = await handleMedia(fakeDeps({ callMedia }), {

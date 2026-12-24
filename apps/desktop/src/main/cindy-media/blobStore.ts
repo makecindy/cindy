@@ -4,6 +4,7 @@ import { constants as fsConstants, lstatSync, realpathSync, type Stats } from 'n
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { assertSameMediaDirectory } from './mediaDirectory.js';
+import { isAudioOnlyWebm } from '@cindy/maker-shared/webm-audio';
 export type BlobScope = 'blobs' | 'client-wallpaper' | 'org-splash';
 
 export interface WrittenBlob {
@@ -63,6 +64,7 @@ const EXT_BY_MIME: Record<string, string> = {
   'image/webp': '.webp',
   'video/mp4': '.mp4',
   'video/webm': '.webm',
+  'audio/webm': '.webm',
   'video/quicktime': '.mov',
   'audio/mpeg': '.mp3',
   'audio/wav': '.wav',
@@ -512,7 +514,7 @@ export function createBlobStore(ports: BlobStorePaths) {
   async function readFile(url: string): Promise<{ buffer: Buffer; mimeType: string }> {
     const { absPath, mimeType } = resolveSafe(url);
     const buffer = await fs.readFile(absPath);
-    return { buffer, mimeType };
+    return { buffer, mimeType: mimeType === 'video/webm' && isAudioOnlyWebm(buffer) ? 'audio/webm' : mimeType };
   }
 
   function parseClientWallpaperUrl(url: string): { hash: string; ext: string } | null {
@@ -621,7 +623,15 @@ export function createBlobStore(ports: BlobStorePaths) {
       ) {
         throw new Error('cindy-media: media changed while opening');
       }
-      return { file, totalSize: Number(stat.size), mimeType };
+      const totalSize = Number(stat.size);
+      if (mimeType === 'video/webm') {
+        const header = Buffer.alloc(Math.min(64 * 1024, totalSize));
+        const { bytesRead } = await file.read(header, 0, header.length, 0);
+        if (isAudioOnlyWebm(header.subarray(0, bytesRead), { allowPartialSegment: bytesRead < totalSize })) {
+          return { file, totalSize, mimeType: 'audio/webm' };
+        }
+      }
+      return { file, totalSize, mimeType };
     } catch (error) {
       await file.close();
       throw error;

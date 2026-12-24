@@ -151,6 +151,7 @@ export function deviceHostedEnvironmentNote(hosted: DeviceHostedSession, _localW
   lines.push(`Is a git repository: ${hosted.isGitRepo ? 'yes' : 'no'}.`);
   if (hosted.mcpServers.includes('cindy')) {
     lines.push('To show a local screenshot or image in your reply, prefer the Cindy media tool when available: call import_image with the workspace-relative path, then embed the returned xdt_image_urls entry as a Markdown image.');
+    lines.push('For local video or audio previews, set video.src or audio.src to an actual workspace-relative path (e.g. renders/final.mp4) or the managed URL returned by import_media (up to 48 MiB). Do not upload files to public storage just to preview them.');
   }
   if (hosted.personalInstructions?.trim()) {
     lines.push('', "# The user's personal instructions", hosted.personalInstructions.trim());

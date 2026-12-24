@@ -304,6 +304,12 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
     }
   }
 
+  if (url.startsWith('cindy-media://') && mimeType === 'video/webm') {
+    const blob = await cindyMediaBlobStore.openBlobFile(url);
+    await blob.file.close();
+    mimeType = blob.mimeType;
+  }
+
   return {
     absPath, mimeType, uploadExtHint, maxBytes: constraints.maxBytes,
     sourceVersion,

@@ -349,6 +349,7 @@ test('the Host gate refuses every media action outside partner avatar image gene
     { action: 'prepare', capability: 'image.generate', providerId: 'xd', modelId: imageModel, sourceAgent: 'codex' },
     { action: 'resolve_local_path', url: 'cindy-media://blobs/x.png' },
     { action: 'import_image', path: '/tmp/x.png' },
+    { action: 'import_media', path: '/tmp/x.webm' },
     { action: 'request', invocationId: 'not-prepared-here', body: { prompt: 'x' } },
     { action: 'poll', invocationId: 'not-prepared-here' },
   ]) {
