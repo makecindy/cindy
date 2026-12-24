@@ -448,6 +448,23 @@ describe("CindyAuthClient", () => {
     });
   });
 
+  it("forwards SMS cancellation to fetch without adding the signal to the request body", async () => {
+    const controller = new AbortController();
+    const aborted = vi.fn();
+    const send = client(async (_url, init) => {
+      expect(JSON.parse(init?.body ?? "{}")).toEqual({ phone: "13800138000", locale: "zh-CN" });
+      return new Promise<AuthFetchResponse>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          aborted();
+          reject(new DOMException("cancelled", "AbortError"));
+        });
+      });
+    }).requestCode("phone", "13800138000", { signal: controller.signal });
+    controller.abort();
+    expect(aborted).toHaveBeenCalledTimes(1);
+    await expect(send).rejects.toMatchObject({ code: "USER_CANCELLED" });
+  });
+
   it("carries captchaToken in the email request-code body only when provided", async () => {
     const fetch = vi.fn<AuthFetch>(async () =>
       response(200, { status: "sent" }),

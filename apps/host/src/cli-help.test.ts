@@ -80,10 +80,15 @@ test('suggests by prefix or small typos and stays silent for unrelated words', (
   assert.equal(formatUnknownCommand('zzzzzzzz'), "Unknown command: zzzzzzzz\nRun 'cindy-host help' to see all commands.");
 });
 
-test('login help states that verification codes are unsupported and names the available ways to sign in', () => {
+test('login help distinguishes conditional SMS login from unsupported email codes and lists browser methods', () => {
   const { text, exitCode } = formatHostHelp('login');
   assert.equal(exitCode, 0);
-  assert.match(text, /email and phone verification codes are not supported/);
+  assert.match(text, /email verification codes are not supported/);
+  assert.match(text, /--method=phone for SMS in an interactive terminal/);
+  assert.match(text, /SMS requires an existing account/);
+  assert.match(text, /without browser verification/);
+  assert.match(text, /cindy-host login --method=phone/);
+  assert.doesNotMatch(text, /phone verification codes are not supported/);
   assert.match(text, /social account/);
   assert.match(text, /organization \(--org=<domain-or-id>\)/);
 });

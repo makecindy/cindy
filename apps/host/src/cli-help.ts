@@ -77,14 +77,15 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
     options: [
       ['--region=cn|global', 'Choose the account region (defaults to this release)'],
       ['--org=<domain-or-id>', 'Sign in through your organization'],
-      ['--method=<id>', 'Choose a sign-in method without being asked'],
+      ['--method=<id>', 'Select a method. Use --method=phone for SMS in an interactive terminal where supported'],
       ['--no-open', 'Print the sign-in link instead of opening a browser'],
     ],
     notes: [
-      'Cindy email and phone verification codes are not supported here.',
+      'Cindy email verification codes are not supported here.',
+      'SMS requires an existing account and a server that allows phone sign-in without browser verification.',
       'Sign in with a social account offered by this command (--method=<id>) or through your organization (--org=<domain-or-id>).',
     ],
-    examples: ['cindy-host login --region=cn', 'cindy-host login --org=example.com'],
+    examples: ['cindy-host login --region=cn', 'cindy-host login --method=phone', 'cindy-host login --org=example.com'],
   },
   {
     name: 'providers',

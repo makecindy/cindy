@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { createServer } from 'node:http';
 
-import { serializeAuthSessionRecord } from '@cindy/auth-client';
+import { captchaRequiredActionForVerificationKind, serializeAuthSessionRecord } from '@cindy/auth-client';
+import { PHONE_CAPTCHA_MESSAGE } from './phone-login.mjs';
 import { serializeHostSession } from './device-identity.mjs';
 
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.ts';
@@ -20,31 +21,40 @@ function pkce() {
   return { verifier, challenge: crypto.createHash('sha256').update(verifier).digest('base64url') };
 }
 
-async function pickMethod(providers, requested, choosePersonalMethod) {
+const PROVIDER_DIAGNOSTICS = new Set([
+  'REGION_MISMATCH', 'INVALID_RESPONSE', 'NETWORK_ERROR', 'REQUEST_TIMEOUT', 'RATE_LIMITED', 'AUTH_SERVICE_UNAVAILABLE',
+]);
+
+async function pickMethod({ client, method: requested, choosePersonalMethod, phoneLogin, region, packageRegion, warn = console.warn }) {
+  let providers;
+  try { providers = await client.getProviders(); }
+  catch (error) {
+    const code = error?.code;
+    const diagnostic = PROVIDER_DIAGNOSTICS.has(code) ? code : 'AUTH_REQUEST_FAILED';
+    warn(`cindy-host login: provider discovery failed [${diagnostic}]`);
+    if (diagnostic === 'REGION_MISMATCH') throw new Error('Cannot load sign-in methods. Check the Host region and auth deployment.');
+    throw new Error('Cannot load sign-in methods. Try again later.');
+  }
   const social = providers.social ?? [];
   const supported = social.map((provider) => ({ type: 'social', providerOrConnectionId: provider }));
-  if (requested) {
-    const match = supported.find((method) => method.providerOrConnectionId === requested);
-    if (!match) {
-      throw new Error(
-        `unsupported login method "${requested}"; available: ${social.join(', ') || 'none'}`,
-      );
+  if (providers.phone && phoneLogin && region === (packageRegion ?? hostPackageRegion())) {
+    if (providers.captcha?.requiredFor.includes(captchaRequiredActionForVerificationKind('phone'))) {
+      if (requested === 'phone' || !social.length) throw new Error(PHONE_CAPTCHA_MESSAGE);
+    } else {
+      supported.push({ type: 'phone', providerOrConnectionId: 'phone' });
     }
-    return match;
   }
-  if (supported.length === 1) return supported[0];
-  if (supported.length === 0) {
-    throw new Error(
-      'no browser login is available for this account; email/phone sign-in is not implemented for cindy-host yet',
-    );
+  const methods = supported.map(method => method.providerOrConnectionId);
+  if (requested === 'phone' && !methods.includes('phone')) {
+    throw new Error('Phone sign-in is unavailable. Use a matching regional Host with phone login enabled.');
   }
-  if (choosePersonalMethod) {
-    const chosen = await choosePersonalMethod(social);
-    const match = supported.find((method) => method.providerOrConnectionId === chosen);
-    if (match) return match;
-    throw new Error(`unsupported login method "${chosen}"; available: ${social.join(', ')}`);
-  }
-  throw new Error(`choose a login method with --method=: ${social.join(', ')}`);
+  if (!methods.length) throw new Error('No supported sign-in method is available. Try the Cindy desktop app.');
+  if (!requested && methods.length === 1) return supported[0];
+  const chosen = requested ?? await choosePersonalMethod?.(methods);
+  const match = supported.find(method => method.providerOrConnectionId === chosen);
+  if (match) return match;
+  if (chosen) throw new Error(`unsupported login method; available: ${methods.join(', ')}`);
+  throw new Error(`Choose a login method with --method=<id>: ${methods.join(', ')}`);
 }
 
 async function enterpriseLoginMethod(client, organization, requested, discovery) {
@@ -60,6 +70,8 @@ async function enterpriseLoginMethod(client, organization, requested, discovery)
 
 function unfinishedLoginMessage(outcome) {
   switch (outcome?.status) {
+    case 'signup_required':
+      return 'This sign-in requires registration. Confirm signup in the Cindy desktop app before signing in here.';
     case 'binding_required':
       return `this account must bind ${outcome.bindType === 'email' ? 'an email address' : 'a phone number'} first; `
         + 'sign in with the Cindy desktop app using the same method, finish binding there, then run cindy-host login again';
@@ -119,13 +131,17 @@ export async function runHostLogin(deps) {
   } else {
     method = deps.organization
       ? await enterpriseLoginMethod(deps.client, deps.organization, deps.method, deps.organizationDiscovery)
-      : await pickMethod(await deps.client.getProviders(), deps.method, deps.choosePersonalMethod);
-    const {verifier,challenge}=pkce();
-    const authorization=deps.hostedCallbackUrl
-      ? await authorizeViaHostedCallback({...deps,method,challenge})
-      : await authorizeViaLoopback({...deps,method,challenge});
-    if ('error' in authorization) throw new Error(`browser authorization failed: ${authorization.error}`);
-    pair=await deps.client.exchangeAuthorizationCode(authorization.code,verifier);
+      : await pickMethod(deps);
+    if (method.type === 'phone') {
+      pair = await deps.phoneLogin();
+    } else {
+      const { verifier, challenge } = pkce();
+      const authorization = deps.hostedCallbackUrl
+        ? await authorizeViaHostedCallback({ ...deps, method, challenge })
+        : await authorizeViaLoopback({ ...deps, method, challenge });
+      if ('error' in authorization) throw new Error(`browser authorization failed: ${authorization.error}`);
+      pair = await deps.client.exchangeAuthorizationCode(authorization.code, verifier);
+    }
   }
   if (pair?.status !== 'ok') throw new Error(unfinishedLoginMessage(pair));
   if (deps.organization && pair.membership?.kind !== 'org') {
