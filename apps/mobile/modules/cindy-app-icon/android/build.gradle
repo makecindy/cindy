@@ -9,5 +9,8 @@ dependencies {
 }
 android {
   namespace 'app.cindy.appicon'
-  defaultConfig { minSdkVersion 24 }
+  defaultConfig {
+    minSdkVersion 24
+    consumerProguardFiles 'consumer-rules.pro'
+  }
 }
