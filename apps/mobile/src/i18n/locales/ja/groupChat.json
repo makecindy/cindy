@@ -6,15 +6,14 @@
     "loading": "読み込み中…",
     "conflict": "グループの表示状態が変わりました。もう一度お試しください。"
   },
-  "assistant": {
-    "actingFor": "{{name}} · {{person}} の代わり"
-  },
   "progress": {
     "stop": "停止",
     "stopMine": "自分の依頼を停止",
     "stopAll": "すべて停止",
     "stopAllHint": "他の人の依頼も含みます",
-    "step": "ステップ {{step}}/{{total}}"
+    "step": "ステップ {{step}}/{{total}}",
+    "replyTo": "{{person}} への返信",
+    "replyingTo": "{{person}} に返信中"
   },
   "newMessagesBoundary": "NEW",
   "title": "グループチャット",
@@ -73,7 +72,10 @@
     "avatarHint": "タップでメンバーのメニューを開き、長押しでメンションします。",
     "allBots": "すべての仲間",
     "groupBuddyTag": "グループの仲間",
-    "allBotsHint": "仲間のみ"
+    "allBotsHint": "仲間のみ",
+    "myBuddyTag": "自分の仲間",
+    "inThreadHint": "このスレッド",
+    "recentHint": "最近"
   },
   "composer": {
     "label": "グループチャットのメッセージ",
@@ -461,7 +463,7 @@
     "attachmentFailed": "添付ファイルを開けませんでした。もう一度お試しください。",
     "attachmentPreviewLoading": "添付ファイルを読み込み中…",
     "attachmentPreviewFailed": "この添付ファイルをプレビューできません。もう一度お試しください。",
-    "attachmentPreviewTooLarge": "ファイルが10 MBを超えているため、スマートフォンではプレビューできません。",
+    "attachmentPreviewNoSpace": "添付ファイルのプレビューに必要な空き容量が端末にありません。",
     "attachmentPreviewBinary": "この添付ファイルは読み取り可能なテキストではないため、プレビューできません。",
     "attachmentPreviewTruncated": "プレビューは最大10,000行、100,000文字まで表示します。",
     "attachmentPreviewEmpty": "このファイルは空です。",
@@ -682,6 +684,9 @@
     "edit": "編集",
     "add": "追加",
     "aboutEmpty": "トピックと説明を追加すると、新しいメンバーがこのグループの目的をすぐに分かります。",
+    "info": "グループ情報",
+    "infoEmpty": "グループ名、トピック、説明を編集できます。",
+    "infoTopicHint": "「グループ情報」の最初に表示されます",
     "me": "このグループでの自分",
     "myProfile": "このグループでのプロフィール",
     "maskHint": "@ されたとき、仲間が代わりに返信します",

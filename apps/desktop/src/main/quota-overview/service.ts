@@ -4,6 +4,7 @@ import { PLUGIN_USAGE_READ_INTERVAL_MS, type GhostHarnessUsage } from '@cindy/pl
 import type {
   MobileCodexRateLimitsResult,
   MobileUsageWidgetSnapshotResult,
+  MobileUsageWidgetProviderBalance,
 } from '@cindy/maker-shared/device-link-contract';
 
 import type { ModelAccessCreditUsage } from '../../shared/modelAccess.js';
@@ -41,7 +42,8 @@ import { onProviderPresentationChanged } from '../maker-host/provider-presentati
 import { onLocalPluginAccountQuotaModelsChanged, onPluginEngineAccountsChanged, readLocalPluginAccountQuotaModels, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
 import { readPluginHarnessUsage } from '../cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
-import { readProviderAccountUsage, readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
+import { isRemoteProviderInvocationAllowed, remoteProviderAccessEpoch } from '../maker-host/remote-provider-access-store.js';
+import { supportsMeteredBalance, readProviderAccountUsage, readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
 import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
 import {
   readClaudeSubscriptionUsageSnapshotForDeviceLink,
@@ -551,11 +553,13 @@ export class QuotaOverviewService {
     const notes = providerShareReceivedNotes.read();
     return shared.sources.map((source) => ({
       ...source,
-      plan: t(source.shared?.highestWeekly ? 'shared.highestWeekly' : 'shared.label'),
+      plan: source.sharedAccounts
+        ? t('routing.accounts', { count: source.sharedAccounts.length, n: source.sharedAccounts.length })
+        : t(source.shared?.highestWeekly ? 'shared.highestWeekly' : 'shared.label'),
       shared: {
         ...source.shared,
         label: notes[providerShareIdOfAgentDeviceId(source.id) ?? ''] || source.shared?.label || source.brand,
-        note: t(source.shared?.highestWeekly ? 'shared.highestWeeklyNote' : 'shared.note'),
+        note: t(!source.sharedAccounts && source.shared?.highestWeekly ? 'shared.highestWeeklyNote' : 'shared.note'),
       },
     }));
   }
@@ -1102,14 +1106,41 @@ export function getQuotaOverviewService(): QuotaOverviewService {
   return service;
 }
 
+async function readWidgetBalances(sources: readonly MenubarSourceInput[]): Promise<MobileUsageWidgetProviderBalance[]> {
+  const readings = await Promise.all(sources.map(async source => {
+    if (source.kind !== 'payg' || source.billing !== 'api') return null;
+    const { providerId, name } = source;
+    try {
+      if (!isRemoteProviderInvocationAllowed(providerId) || !supportsMeteredBalance(providerId)) return null;
+      const epoch = remoteProviderAccessEpoch(providerId);
+      const result = await readProviderAccountUsage({ providerId, forceRefresh: true }, undefined, false);
+      if (result.status !== 'ready' || result.stale || result.snapshot.kind !== 'deepseek-balance') return null;
+      const { balances, fetchedAt } = result.snapshot;
+      return { providerId, epoch, rows: balances.map(({ currency, totalBalance }) => ({
+        providerId, name, fetchedAtMs: fetchedAt, currency, totalBalance,
+      })) };
+    } catch {
+      log.warn('widget provider balance unavailable');
+      return null;
+    }
+  }));
+  return readings.flatMap(item => item && isRemoteProviderInvocationAllowed(item.providerId)
+    && remoteProviderAccessEpoch(item.providerId) === item.epoch ? item.rows : []);
+}
+
 export async function readUsageWidgetSnapshot(): Promise<MobileUsageWidgetSnapshotResult> {
   const overview = getQuotaOverviewService();
   overview.lease(WIDGET_LEASE_MS);
   const build = await overview.fresh(WIDGET_WAIT_MS);
-  if (!build) return { ok: false, reason: 'unavailable' };
+  const scope = sharedQuotaScope();
+  if (!build || build.view.gate || !scope || build.ownerId !== getActiveAppSession().dataOwnerId) {
+    return { ok: false, reason: 'unavailable' };
+  }
+  const balances = await readWidgetBalances(build.input.sources);
+  if (scope !== sharedQuotaScope()) return { ok: false, reason: 'unavailable' };
   const locale = getResolvedMainLocale();
   const series = build.usage.scopes[build.view.settings.scope]?.modelSeries;
-  const snapshot = buildUsageWidgetSnapshot(build.view, Date.now(), key => rawMainString(key, locale), series, 'mobile', build.input.sources);
+  const snapshot = buildUsageWidgetSnapshot(build.view, Date.now(), key => rawMainString(key, locale), series, 'mobile', build.input.sources, build.usage.scopes.local, balances);
   return snapshot ? { ok: true, snapshot } : { ok: false, reason: 'unavailable' };
 }
 

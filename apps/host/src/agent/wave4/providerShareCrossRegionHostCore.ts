@@ -52,6 +52,7 @@ export interface HostCrossRegionLocalSide {
 
 interface HostRegionState extends CrossRegionListState {
   refreshing: Promise<void> | null;
+  queued?: Promise<void>;
   refreshingRevision: number;
   requestRevision: number;
   confirmedRevision: number;
@@ -119,8 +120,12 @@ export function createHostCrossRegionReceived(ports: HostCrossRegionPorts) {
     }
     const target = state;
     if (target.refreshing) {
-      return target.refreshingRevision === target.requestRevision ? target.refreshing
-        : target.refreshing.then(() => current(rt) ? refresh(region) : undefined);
+      if (target.refreshingRevision === target.requestRevision) return target.refreshing;
+      target.queued ??= target.refreshing.then(() => {
+        target.queued = undefined;
+        return current(rt) ? refresh(region) : undefined;
+      });
+      return target.queued;
     }
     const revision = target.requestRevision;
     target.refreshingRevision = revision;
@@ -155,12 +160,26 @@ export function createHostCrossRegionReceived(ports: HostCrossRegionPorts) {
 
   return {
     refresh,
+    recovery(region: CrossRegion) {
+      const rt = open();
+      if (!rt) return null;
+      const state = rt.regions.get(region);
+      return {
+        signal: rt.abort.signal, revision: state?.requestRevision ?? 0,
+        pending: state?.queued ?? (state && state.refreshingRevision === state.requestRevision ? state.refreshing : null),
+        confirmed: authoritative(state),
+      };
+    },
     refreshRegions: (regions: readonly CrossRegion[]) => Promise.all(regions.map(refresh)).then(() => undefined),
     invalidate(region: CrossRegion) {
       const state = live()?.regions.get(region);
       if (!state) return;
       state.requestRevision++;
       if (state.shares.length === 0) state.loaded = false;
+    },
+    markPresent(region: CrossRegion): Promise<void> {
+      const rt = open();
+      return rt ? markers.write(rt.account, region, true, false, () => current(rt)) : Promise.resolve();
     },
     stop: discard,
     status(region: CrossRegion): HostCrossRegionStatus {

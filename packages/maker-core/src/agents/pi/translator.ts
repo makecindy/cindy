@@ -902,6 +902,23 @@ function confirmsWorkerDispatch(text: string): boolean {
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isWorkerDispatchCall(toolArgs: Record<string, unknown>): boolean {
+  if (toolArgs.server !== 'cindy_orca') return false;
+  if (toolArgs.tool === 'send_to_worker') return true;
+  if (toolArgs.tool !== 'call_tool') return false;
+  const envelope = toolArgs.args;
+  if (!isPlainObject(envelope)) return false;
+  if (!Object.keys(envelope).every((key) => key === 'name' || key === 'args')) return false;
+  if (envelope.name !== 'send_to_worker') return false;
+  return envelope.args === undefined || isPlainObject(envelope.args);
+}
+
 function isRedactedThinkingDelta(delta: Record<string, unknown>, contentIndex: number): boolean {
   const partial = delta.partial;
   if (typeof partial === 'object' && partial !== null) {
@@ -1200,8 +1217,7 @@ function translatePiEventInternal(
         ctx.pendingPlans.set(toolUseId, toolArgs);
         return;
       }
-      if (toolUseId && toolName === 'cindy_mcp_call_tool'
-          && toolArgs.server === 'cindy_orca' && toolArgs.tool === 'send_to_worker') {
+      if (toolUseId && toolName === 'cindy_mcp_call_tool' && isWorkerDispatchCall(toolArgs)) {
         ctx.pendingWorkerDispatches.add(toolUseId);
       }
       queue.push({
@@ -1596,8 +1612,10 @@ function translatePiEventInternal(
       const appendToTurn = !background && ctx.isStreaming;
       if (belongsToCurrentTurn && !background) ctx.replyPhase = null;
       if (isFailedOrAbortedPiCompaction(event)) {
-        if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
+        if (belongsToCurrentTurn && !ctx.isStreaming) {
           pushStatus(queue, ctx, 'Done', false, compactScope);
+        } else if (appendToTurn) {
+          pushStatus(queue, ctx, ctx.lastRunningStatus, true);
         }
         return;
       }
@@ -1684,6 +1702,7 @@ function translatePiEventInternal(
       queue.push({
         type: 'compact_boundary',
         data: {
+          boundaryId: `pi-compact:${randomUUID()}`,
           trigger: event.reason === 'manual' ? 'manual' : 'auto',
           preTokens: result?.tokensBefore,
           ...(hasCurrentSnapshot ? { postTokens } : {}),
@@ -1691,10 +1710,12 @@ function translatePiEventInternal(
         source: 'pi',
         ...compactScope,
       });
-      if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
+      if (belongsToCurrentTurn && (background || event.reason === 'manual') && !ctx.isStreaming) {
         pushStatus(queue, ctx, 'Done', false, compactScope);
       } else if (hasCurrentSnapshot && appendToTurn) {
         pushStatus(queue, ctx, ctx.lastRunningStatus, true, { contextSnapshotAuthoritative: true });
+      } else if (appendToTurn) {
+        pushStatus(queue, ctx, ctx.lastRunningStatus, true);
       }
       return;
     }
