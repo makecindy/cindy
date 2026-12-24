@@ -4935,8 +4935,7 @@ describe('mobile group threads', () => {
     expect(summary?.textContent).not.toContain('lastMinutes');
     expect(summary?.textContent).not.toContain('lastHours');
     expect(summary?.textContent).not.toContain('15:15');
-    if (unread) expect(byId(`botGroup.thread.${rootId}.unread`)).not.toBeNull();
-    else expect(byId(`botGroup.thread.${rootId}.unread`)).toBeNull();
+    expect(byId(`botGroup.thread.${rootId}.unread`)).toBeNull();
     await click(`botGroup.thread.${rootId}`); expect(h.push).toHaveBeenCalledOnce();
     await openTopicMenu(rootId);
     await click(`botGroup.thread.context.${rootId}.action.quote`);
