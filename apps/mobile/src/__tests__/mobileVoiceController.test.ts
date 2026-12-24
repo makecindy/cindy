@@ -27,6 +27,14 @@ vi.mock('@/session/mobileRealtimeAudio', () => ({
   startMobileRealtimeAudio: vi.fn(),
 }));
 
+const keepAwakeNative = vi.hoisted(() => ({
+  activate: vi.fn<(tag: string) => Promise<void>>(async () => undefined),
+  deactivate: vi.fn<(tag: string) => Promise<void>>(async () => undefined),
+}));
+vi.mock('expo-modules-core', () => ({
+  requireOptionalNativeModule: (name: string) => (name === 'ExpoKeepAwake' ? keepAwakeNative : null),
+}));
+
 class FakeAsrProvider implements AsrProvider {
   private callback: (event: AsrEvent) => void = () => {};
   stopCalls = 0;
@@ -193,6 +201,36 @@ describe('mobileVoiceController', () => {
     expect(requests).toEqual(expected);
     expect(result).toBe('refined raw final');
   });
+
+  it.each(['stop', 'cancel', 'capture failure', 'failed start'] as const)(
+    'keeps the screen awake while capturing and lets it sleep after %s',
+    async (ending) => {
+      const active = new Set<string>();
+      keepAwakeNative.activate.mockImplementation(async (tag) => { active.add(tag); });
+      keepAwakeNative.deactivate.mockImplementation(async (tag) => { active.delete(tag); });
+      let failCapture!: (error: Error) => void;
+      const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+      vi.mocked(startMobileRealtimeAudio).mockImplementationOnce(async ({ onError }) => {
+        if (ending === 'failed start') throw new Error('microphone busy');
+        failCapture = (error) => onError?.(error);
+        return async () => undefined;
+      });
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), asr: new FinalOnlyAsrProvider(), refiner: null,
+        initialDraft: '', onDraftChanged: vi.fn(),
+      });
+      const starting = session.start();
+      if (ending === 'failed start') {
+        await expect(starting).rejects.toThrow('microphone busy');
+      } else {
+        await starting;
+        await vi.waitFor(() => expect(active.size).toBe(1));
+        if (ending === 'capture failure') failCapture(new Error('route lost'));
+        else await session[ending]();
+      }
+      await vi.waitFor(() => expect(active.size).toBe(0));
+    },
+  );
 
   it('cleans the speaker filter and ASR when cancelling after native drain fails', async () => {
     const asr = new FinalOnlyAsrProvider();

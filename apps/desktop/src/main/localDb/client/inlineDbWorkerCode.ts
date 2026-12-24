@@ -1303,6 +1303,7 @@ function messageDelete(readyDb, args) {
       }
       return target;
     });
+    const effectiveWindow = scoped ? proof?.roundWindow ?? null : subagentTurnWindow;
     const evidence = proof?.evidence ?? planMessageDelete(readyDb, sessionId, clientIds, hashTool, UI_ACTION_TRIGGER_PREFIX);
 
     for (const target of targets) {
@@ -1343,14 +1344,14 @@ function messageDelete(readyDb, args) {
         const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId);
         for (const row of linkedRows) subagentRunIds.add(row.id);
       }
-      if (subagentTurnWindow) {
-        const parentlessRows = subagentTurnWindow.startedAtExclusive === undefined
+      if (effectiveWindow) {
+        const parentlessRows = effectiveWindow.startedAtExclusive === undefined
           ? readyDb.prepare(
               'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id IS NULL AND rewind_at IS NULL AND deleted_at IS NULL AND started_at >= ?',
-            ).all(sessionId, subagentTurnWindow.startedAtInclusive)
+            ).all(sessionId, effectiveWindow.startedAtInclusive)
           : readyDb.prepare(
               'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id IS NULL AND rewind_at IS NULL AND deleted_at IS NULL AND started_at >= ? AND started_at < ?',
-            ).all(sessionId, subagentTurnWindow.startedAtInclusive, subagentTurnWindow.startedAtExclusive);
+            ).all(sessionId, effectiveWindow.startedAtInclusive, effectiveWindow.startedAtExclusive);
         for (const row of parentlessRows) subagentRunIds.add(row.id);
       }
       const deleteTranscript = readyDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subagent_transcript_entries'").get()

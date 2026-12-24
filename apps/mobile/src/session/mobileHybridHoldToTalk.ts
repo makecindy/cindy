@@ -108,7 +108,6 @@ export type CreateMobileHybridHoldToTalkDriverOptions = {
     uiLanguage: string;
     sourceLanguage: string;
   }) => void;
-  limitSeconds?: number;
 };
 
 export function createMobileHybridHoldToTalkDriver(
@@ -119,7 +118,6 @@ export function createMobileHybridHoldToTalkDriver(
   let backgroundStoppingSession: MobileVoiceControllerSession | null = null;
   let startPromise: Promise<HoldToTalkOutcome | null> | null = null;
   let stoppingSession: MobileVoiceControllerSession | null = null;
-  let limitPausePromise: Promise<HoldDraft> | null = null;
   let permissionAbort: AbortController | null = null;
   let latestSettled = '';
   let latestPending = '';
@@ -147,7 +145,6 @@ export function createMobileHybridHoldToTalkDriver(
   const resetRunState = (): void => {
     activeSession = null;
     startPromise = null;
-    limitPausePromise = null;
     stoppingSession = null;
     overlaySink = null;
     finishPendingKind = null;
@@ -165,7 +162,6 @@ export function createMobileHybridHoldToTalkDriver(
   };
 
   return {
-    limitSeconds: options.limitSeconds ?? 180,
     start(overlay, readInteractionSound): Promise<HoldToTalkOutcome | null> {
       const seq = ++runSeq;
       const soundScopeEpoch = getMobileVoiceInteractionSoundScopeEpoch();
@@ -184,7 +180,6 @@ export function createMobileHybridHoldToTalkDriver(
         void previousBackground.cancel().catch(() => undefined);
       }
       overlaySink = overlay;
-      limitPausePromise = null;
       finishPendingKind = null;
       overdueRefinement = undefined;
       latestSettled = '';
@@ -408,50 +403,11 @@ export function createMobileHybridHoldToTalkDriver(
       return promise;
     },
 
-    async pauseForLimit(): Promise<void> {
-      const seq = runSeq;
-      if (limitPausePromise) {
-        await limitPausePromise.catch(() => undefined);
-        return;
-      }
-      if (!activeSession && startPromise) {
-        await startPromise.catch(() => null);
-      }
-      if (runSeq !== seq) return;
-      const session = activeSession;
-      activeSession = null;
-      stoppingSession = session;
-      limitPausePromise = (async (): Promise<HoldDraft> => {
-        if (!session) return readDraft();
-        let finalDraft: string | undefined;
-        try {
-          finalDraft = await session.stop({ cloudFlushBudgetMs: HOLD_EDIT_CLOUD_FLUSH_BUDGET_MS });
-        } catch {
-          finalDraft = undefined;
-        } finally {
-          if (stoppingSession === session) stoppingSession = null;
-        }
-        if (runSeq !== seq) return { text: '', finalized: false };
-        const draft = readDraft(finalDraft, session);
-        latestSettled = draft.text;
-        latestPending = '';
-        latestLevel = 0;
-        latestPhase = 'listening';
-        pushOverlay();
-        return { ...draft, failed: finalDraft === undefined };
-      })();
-      await limitPausePromise;
-    },
-
     async finish(kind: HoldToTalkExternalActionKind): Promise<HoldToTalkOutcome> {
       const seq = runSeq;
-      if (kind === 'limitReached') {
-        await this.pauseForLimit?.();
-        return { kind: 'cancelled' };
-      }
       finishPendingKind = kind;
 
-      const interruptedBeforeCapture = kind === 'interrupted' && !activeSession && !limitPausePromise && startPromise !== null;
+      const interruptedBeforeCapture = kind === 'interrupted' && !activeSession && startPromise !== null;
       if (kind === 'cancel' || interruptedBeforeCapture || (kind === 'interrupted' && stoppingSession)) {
         const restored = kind === 'interrupted' && stoppingSession ? readDraft(undefined, stoppingSession) : null;
         runSeq += 1;
@@ -464,12 +420,6 @@ export function createMobileHybridHoldToTalkDriver(
         if (restored) return resolveHoldDraft('interrupted', restored);
         await cancelling;
         return { kind: 'cancelled' };
-      }
-
-      if (limitPausePromise) {
-        const draft = await limitPausePromise.catch(() => readDraft());
-        if (runSeq !== seq) return { kind: 'cancelled' };
-        return concludeRun(kind, draft);
       }
 
       if (!activeSession && startPromise) {

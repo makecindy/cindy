@@ -9711,6 +9711,10 @@
         "globalOccupied": "Sudah dipakai aplikasi lain. Pilih kombinasi lain."
       },
       "items": {
+        "show-main-window": {
+          "label": "Tampilkan jendela utama",
+          "description": "Tampilkan {{appName}} di depan saat menggunakan aplikasi lain"
+        },
         "away-guard": {
           "label": "Buka Layar privasi",
           "description": "Langsung tutupi semua layar saat AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac"
@@ -10243,6 +10247,7 @@
         "rerecord": "Rekam lagi"
       },
       "yielded": {
+        "savedVoice": "Input suara akun ini memakai kombinasi tombol ini. Pintasan yang kamu simpan akan berfungsi lagi saat kombinasi ini tersedia.",
         "shortcut": "Tombol default mengalah pada pintasan “{{name}}” yang sudah kamu tetapkan. Klik untuk menetapkan tombol baru.",
         "voice": "Tombol default mengalah pada pintasan input suara kamu. Klik untuk menetapkan tombol baru."
       },
@@ -14863,7 +14868,10 @@
         "allBotsHint": "Hanya Rekan",
         "memberAction": "@ {{name}}",
         "openDirectChat": "Buka obrolan langsung",
-        "copyName": "Salin nama"
+        "copyName": "Salin nama",
+        "myBuddyTag": "Rekan saya",
+        "inThreadHint": "Topik ini",
+        "recentHint": "Terbaru"
       },
       "composer": {
         "label": "Pesan obrolan grup",

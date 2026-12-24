@@ -72,7 +72,10 @@
     "avatarHint": "탭하면 멤버 메뉴가 열리고 길게 누르면 멘션합니다.",
     "allBots": "모든 동반자",
     "groupBuddyTag": "그룹 동반자",
-    "allBotsHint": "동반자만"
+    "allBotsHint": "동반자만",
+    "myBuddyTag": "내 동반자",
+    "inThreadHint": "이 스레드",
+    "recentHint": "최근"
   },
   "composer": {
     "label": "그룹 채팅 메시지",

@@ -50,6 +50,7 @@ import {
   mobileVoiceTranscriptKeptError,
   type MobileVoiceDraftInsertion,
 } from '@/session/mobileVoiceInput';
+import { keepScreenAwake } from '@/platform/keepScreenAwake';
 import { startMobileRealtimeAudio, type MobileRealtimeAudioChunk } from '@/session/mobileRealtimeAudio';
 import { MobileVoiceAudioLevels } from '@/session/mobileVoiceAudioLevels';
 import { MobilePendingAudioGate } from '@/session/mobilePendingAudioGate';
@@ -151,10 +152,19 @@ export function createMobileVoiceControllerSession(
   options: MobileVoiceControllerOptions,
 ): MobileVoiceControllerSession {
   const enableStartCue = options.credential.settings?.playInteractionSound === true;
-  const startAudio = options.startAudio ?? ((input) => startMobileRealtimeAudio({
-    ...input,
-    ...(enableStartCue ? { enableStartCue } : {}),
-  }));
+  const startAudio = options.startAudio ?? (async (input) => {
+    const allowScreenSleep = keepScreenAwake('voice-input');
+    try {
+      const stopCapture = await startMobileRealtimeAudio({
+        ...input,
+        ...(enableStartCue ? { enableStartCue } : {}),
+      });
+      return (stoppedAt?: number) => stopCapture(stoppedAt).finally(allowScreenSleep);
+    } catch (error) {
+      allowScreenSleep();
+      throw error;
+    }
+  });
   const recognitionHints = buildMobileAsrRecognitionHints(
     options.credential.hostDeviceId,
     options.localVoiceInputHistory,

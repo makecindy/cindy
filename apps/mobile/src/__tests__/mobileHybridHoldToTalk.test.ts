@@ -173,42 +173,34 @@ describe('mobile hybrid hold to talk', () => {
     expect(createMobileVoiceControllerSession).toHaveBeenCalledTimes(before);
   });
 
-  describe.each([false, true])('paused at limit: %s', (atLimit) => {
-    it('distinguishes a silent release from a failed recording with no text', async () => {
-      const silent = await recording('', '');
-      silent.stop.mockResolvedValueOnce('');
-      if (atLimit) await silent.driver.pauseForLimit?.();
-      expect(await silent.driver.finish('send')).toEqual({ kind: 'empty' });
+  it('distinguishes a silent release from a failed recording with no text', async () => {
+    const silent = await recording('', '');
+    silent.stop.mockResolvedValueOnce('');
+    expect(await silent.driver.finish('send')).toEqual({ kind: 'empty' });
 
-      const failed = await recording('', '');
-      failed.stop.mockRejectedValueOnce(new Error('failed'));
-      if (atLimit) await failed.driver.pauseForLimit?.();
-      expect(await failed.driver.finish('send')).toEqual({ kind: 'failed', reason: 'recognition' });
-    });
+    const failed = await recording('', '');
+    failed.stop.mockRejectedValueOnce(new Error('failed'));
+    expect(await failed.driver.finish('send')).toEqual({ kind: 'failed', reason: 'recognition' });
+  });
 
-    it('keeps recoverable text editable when stopping fails', async () => {
-      const { driver, stop } = await recording();
-      stop.mockRejectedValueOnce(new Error('capture failed'));
-      if (atLimit) await driver.pauseForLimit?.();
-      expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'draft' });
-      expect(stop).toHaveBeenCalledTimes(1);
-    });
+  it('keeps recoverable text editable when stopping fails', async () => {
+    const { driver, stop } = await recording();
+    stop.mockRejectedValueOnce(new Error('capture failed'));
+    expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'draft' });
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
 
-    it('never sends a live preview if the final transcript is empty', async () => {
-      const { driver, stop } = await recording('');
-      stop.mockResolvedValueOnce(' ');
-      if (atLimit) await driver.pauseForLimit?.();
-      expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'preview' });
-    });
+  it('never sends a live preview if the final transcript is empty', async () => {
+    const { driver, stop } = await recording('');
+    stop.mockResolvedValueOnce(' ');
+    expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'preview' });
+  });
 
-    it('sends a successful final transcript even when release races the limit', async () => {
-      const { driver, stop } = await recording();
-      stop.mockResolvedValueOnce('final');
-      const pause = atLimit ? driver.pauseForLimit?.() : undefined;
-      expect(await driver.finish('send')).toEqual({ kind: 'send', text: 'final' });
-      await pause;
-      expect(stop).toHaveBeenCalledTimes(1);
-    });
+  it('sends a successful final transcript', async () => {
+    const { driver, stop } = await recording();
+    stop.mockResolvedValueOnce('final');
+    expect(await driver.finish('send')).toEqual({ kind: 'send', text: 'final' });
+    expect(stop).toHaveBeenCalledTimes(1);
   });
 
   it.each(['send', 'edit'] as const)('cancels a pending %s stop on unmount', async kind => {
@@ -220,15 +212,15 @@ describe('mobile hybrid hold to talk', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it('interrupts a pending limit stop without waiting for the normal final', async () => {
+  it('interrupts a pending normal stop without waiting for the final', async () => {
     const { driver, stop, cancel } = await recording();
     let release!: (text: string) => void;
     stop.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
-    const pause = driver.pauseForLimit?.();
+    const sending = driver.finish('send');
     const finish = driver.finish('interrupted');
     const cancelled = cancel.mock.calls.length;
     release('late');
-    await pause;
+    await sending;
     expect(cancelled).toBe(1);
     expect(await finish).toEqual({ kind: 'interrupted', text: 'draft' });
   });
