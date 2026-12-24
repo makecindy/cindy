@@ -1,10 +1,13 @@
 import { promises as fsPromises } from 'node:fs';
 import {
+  chmod,
+  chown,
   lstat,
   mkdir,
   mkdtemp,
   readFile as fsReadFile,
   readdir as fsReaddir,
+  realpath,
   rename as fsRename,
   rm,
   stat as fsStat,
@@ -25,6 +28,7 @@ import {
   renameEntry,
   statEntry,
   writeFile,
+  writeFileBytes,
 } from '../scanner';
 
 async function makeSymlinkFixture(): Promise<
@@ -465,6 +469,144 @@ describe('readFile binary detection', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('file-browser scanner saved file permissions', () => {
+  const permissions = async (file: string) => (await fsStat(file)).mode & 0o777;
+
+  async function withUmask(umask: number, run: (root: string, createdModes: number[]) => Promise<void>) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    const createdModes: number[] = [];
+    const openFile = fsPromises.open.bind(fsPromises);
+    const open = vi.spyOn(fsPromises, 'open').mockImplementation(async (file, flags, mode) => {
+      const handle = await openFile(file, flags, mode);
+      if (String(file).endsWith('.xdt-tmp')) createdModes.push((await handle.stat()).mode & 0o777);
+      return handle;
+    });
+    const previous = process.umask(umask);
+    try {
+      await run(root, createdModes);
+    } finally {
+      process.umask(previous);
+      open.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  it.each(['022', '077'])('keeps the original permissions and stages no wider than safe ones (umask %s)', async (mask) => {
+    const umask = parseInt(mask, 8);
+    await withUmask(umask, async (root, createdModes) => {
+      const originals: [string, number, number][] = [
+        ['run.sh', 0o755, 0o755], ['.env', 0o600, 0o600], ['team.env', 0o640, 0o600],
+        ['shared.txt', 0o664, 0o644], ['locked.txt', 0o444, 0o444], ['no-group.txt', 0o604, 0o600],
+      ];
+      for (const [name, mode, stagedMode] of originals) {
+        const file = path.join(root, name);
+        await fsWriteFile(file, 'old');
+        await chmod(file, mode);
+        await writeFile(root, name, 'edited');
+        expect(await permissions(file), name).toBe(mode);
+        await writeFileBytes(root, name, Buffer.from('bytes'), async () => {});
+        expect(await permissions(file), name).toBe(mode);
+        expect(await fsReadFile(file, 'utf8')).toBe('bytes');
+        expect(createdModes.splice(0), name).toEqual([stagedMode & ~umask, stagedMode & ~umask]);
+      }
+      await writeFileBytes(root, 'new.txt', Buffer.from('new'), async () => {});
+      expect(await permissions(path.join(root, 'new.txt'))).toBe(0o666 & ~umask);
+    });
+  });
+
+  describe.each([
+    { permitted: 'owner and group', uid: true, gid: true },
+    { permitted: 'group only', uid: false, gid: true },
+    { permitted: 'neither', uid: false, gid: false },
+  ])('replacing a file owned by someone else when $permitted can be changed', ({ uid, gid }) => {
+    it.each([
+      ['600', '600'], ['640', '600'], ['664', '644'], ['755', '755'],
+    ])('sets %s, or %s without the group, before writing content', async (originalMode, groupLostMode) => {
+      const [mode, fallbackMode] = [parseInt(originalMode, 8), parseInt(groupLostMode, 8)];
+      const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-')));
+      const file = path.join(root, 'config');
+      await fsWriteFile(file, 'old');
+      const theirs = { uid: 7001, gid: 7002 };
+      const mine = { uid: 8001, gid: 8002 };
+      const steps: unknown[] = [];
+      const stub = (target: 'stat' | 'lstat') => {
+        const real = fsPromises[target].bind(fsPromises) as (...args: unknown[]) => Promise<object>;
+        return vi.spyOn(fsPromises, target).mockImplementation((async (...args: unknown[]) =>
+          Object.assign(await real(...args), args[0] === file ? theirs : {})) as never);
+      };
+      const openFile = fsPromises.open.bind(fsPromises);
+      const spies = [stub('stat'), stub('lstat'), vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+        const handle = await openFile(...args);
+        if (!String(args[0]).endsWith('.xdt-tmp')) return handle;
+        let current = mine;
+        const [stat, setMode, write] = [handle.stat.bind(handle), handle.chmod.bind(handle), handle.writeFile.bind(handle)];
+        handle.stat = (async (options: never) => Object.assign(await stat(options), current)) as never;
+        handle.chown = async (nextUid, nextGid) => {
+          steps.push(['chown', nextUid, nextGid]);
+          if ((nextUid !== current.uid && !uid) || (nextGid !== current.gid && !gid)) throw new Error('EPERM');
+          current = { uid: nextUid, gid: nextGid };
+        };
+        handle.chmod = async (next) => { steps.push(['chmod', next]); await setMode(next); };
+        handle.writeFile = async (...content) => { steps.push('write'); await write(...content); };
+        return handle;
+      })];
+      const expectedSteps = [
+        ['chown', theirs.uid, theirs.gid],
+        ...(uid ? [] : [['chown', mine.uid, theirs.gid]]),
+        ['chmod', gid ? mode : fallbackMode],
+        'write',
+      ];
+      try {
+        for (const save of [
+          () => writeFile(root, 'config', 'edited'),
+          () => writeFileBytes(root, 'config', Buffer.from('edited'), async () => {}),
+        ]) {
+          await chmod(file, mode);
+          await save();
+          expect(steps.splice(0)).toEqual(expectedSteps);
+          expect(await permissions(file)).toBe(gid ? mode : fallbackMode);
+          expect(await fsReadFile(file, 'utf8')).toBe('edited');
+        }
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  const otherGroup = process.getgroups?.().find((gid) => gid !== process.getgid?.());
+  it.skipIf(otherGroup === undefined)('keeps a supplementary group and its write access', async () => {
+    await withUmask(0o022, async (root) => {
+      const file = path.join(root, 'shared.txt');
+      await fsWriteFile(file, 'old');
+      await chown(file, process.getuid!(), otherGroup!);
+      await chmod(file, 0o664);
+      await writeFile(root, 'shared.txt', 'edited');
+      expect((await fsStat(file)).gid).toBe(otherGroup);
+      expect(await permissions(file)).toBe(0o664);
+    });
+  });
+
+  it('still saves without widening a private file when permissions cannot be set', async () => {
+    await withUmask(0o022, async (root) => {
+      const file = path.join(root, '.env');
+      await fsWriteFile(file, 'old', { mode: 0o600 });
+      const probe = await fsPromises.open(file, 'r');
+      const setMode = vi.spyOn(Object.getPrototypeOf(probe), 'chmod')
+        .mockRejectedValue(Object.assign(new Error('not supported'), { code: 'ENOTSUP' }));
+      await probe.close();
+      try {
+        await writeFile(root, '.env', 'edited');
+        expect(await permissions(file)).toBe(0o600);
+        expect(setMode).toHaveBeenCalledOnce();
+      } finally {
+        setMode.mockRestore();
+      }
+      expect(await fsReadFile(file, 'utf8')).toBe('edited');
+    });
   });
 });
 
