@@ -15827,7 +15827,7 @@
       "learned": {
         "group": "Skill yang dipelajari",
         "loadFailed": "Skill yang dipelajari gagal dimuat.",
-        "empty": "Belum ada Skill yang dipelajari. Pembelajaran malam merangkum cara yang sering muncul menjadi Skill, atau kamu bisa memintanya mengingat satu hal di obrolan.",
+        "empty": "Belum ada Skill yang dipelajari. Kamu bisa memintanya di obrolan untuk mengingat sebuah cara sebagai Skill.",
         "meta": "Dipelajari sendiri · Diperbarui {{date}}",
         "metaUndated": "Dipelajari sendiri",
         "missing": "Skill ini sudah tidak ada.",
@@ -18361,6 +18361,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Snapshot hanya baca",
+      "readOnlySnapshotDescription": "Browser hanya dapat membaca situs dokumentasi yang diizinkan, dan alat desktop tidak tersedia. Mode izin yang dipilih berlaku setelah salinan terisolasi disiapkan.",
       "triggerAria": "Pilih mode izin: {{label}}",
       "listAria": "Mode izin",
       "autoFallback": "Peninjauan otomatis sementara tidak tersedia. Cindy beralih ke izin bawaan dan akan bertanya saat diperlukan.",
