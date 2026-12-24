@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 
 const mock = vi.hoisted(() => ({
@@ -12,6 +12,7 @@ const mock = vi.hoisted(() => ({
   foreground: undefined as ((state: string) => void) | undefined,
   cleanup: vi.fn(), hydrate: vi.fn(), receive: vi.fn(), stop: vi.fn(),
   resolveResumeSource: vi.fn(),
+  owner: null as { accountKey: string; generation: number } | null,
   ownerChanged: undefined as (() => void) | undefined,
   switching: false, appState: 'active', unsubscribe: vi.fn(),
   batch: null as { id: string; stageToken?: object; destination?: string } | null,
@@ -33,7 +34,7 @@ vi.mock('react-native', () => ({
 vi.mock('expo-router', () => ({ useRouter: () => ({ navigate: mock.navigate }), useSegments: () => mock.segments }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => mock.auth }));
 vi.mock('@/auth/authOwnerGeneration', () => ({
-  getMobileAuthOwner: () => ({ switching: mock.switching }),
+  getMobileAuthOwner: () => mock.owner ?? { switching: mock.switching },
   subscribeMobileAuthOwner: (listener: () => void) => { mock.ownerChanged = listener; return mock.unsubscribe; },
 }));
 vi.mock('@/session/mobileSessionResume', () => ({
@@ -64,7 +65,7 @@ beforeEach(() => {
   mock.ownerChanged = undefined; mock.linkReceived = undefined; mock.nativeUpdated = undefined; mock.foreground = undefined;
   mock.batch = null; mock.segments = [];
   mock.auth = { initialized: true, isAuthenticated: true };
-  mock.switching = false; mock.appState = 'active';
+  mock.switching = false; mock.appState = 'active'; mock.owner = null;
   mock.cleanup.mockReset().mockResolvedValue(undefined);
   mock.hydrate.mockReset().mockResolvedValue(undefined);
   mock.receive.mockReset().mockResolvedValue(undefined);
@@ -84,6 +85,14 @@ function deferred() {
   const promise = new Promise<void>(done => { resolve = done; });
   return { promise, resolve };
 }
+function callOrder() {
+  const entries: Array<[number, string]> = [];
+  const record = (name: string, fn: Mock) => fn.mock.invocationCallOrder.forEach((at) => { entries.push([at, name]); });
+  record('cleanup', mock.cleanup); record('hydrate', mock.hydrate);
+  record('receive', mock.receive); record('resolve', mock.resolveResumeSource);
+  return entries.sort((a, b) => a[0] - b[0]).map(([, name]) => name);
+}
+const signedIn = (accountKey: string) => { mock.owner = { accountKey, generation: 1 }; };
 
 it('does not reopen the chooser when the share URL arrives after selecting a target', async () => {
   mock.batch = { id: 'shared' };
@@ -117,28 +126,25 @@ it('does not mark a batch presented until authentication is ready', async () => 
   expect(mock.navigate).toHaveBeenCalledExactlyOnceWith('/incoming-share');
 });
 
-it('serializes overlapping foreground and URL reads after expiry cleanup', async () => {
-  const cleanup = deferred(); const read = deferred();
-  mock.cleanup.mockReturnValueOnce(cleanup.promise);
+it('serializes overlapping foreground and URL reads and sweeps once after each read', async () => {
+  const read = deferred();
   mock.receive.mockReturnValueOnce(read.promise);
   await render();
   mock.foreground!('active'); mock.linkReceived!({ url: 'cindy://expo-sharing' });
-  expect(mock.cleanup).toHaveBeenCalledOnce(); expect(mock.receive).not.toHaveBeenCalled();
-  cleanup.resolve(); await flush();
-  expect(mock.receive).toHaveBeenCalledOnce();
-  mock.foreground!('active'); await flush();
-  expect(mock.receive).toHaveBeenCalledOnce();
+  expect(mock.receive).toHaveBeenCalledOnce(); expect(mock.cleanup).not.toHaveBeenCalled();
   read.resolve(); await flush();
   expect(mock.receive).toHaveBeenCalledTimes(2);
   expect(mock.cleanup).toHaveBeenCalledTimes(2);
+  expect(callOrder()).toEqual(['hydrate', 'receive', 'cleanup', 'hydrate', 'receive', 'cleanup']);
 });
 
-it('does not stage after the bridge unmounts during cleanup', async () => {
-  const cleanup = deferred(); mock.cleanup.mockReturnValueOnce(cleanup.promise);
+it('does not stage after the bridge unmounts during ledger hydration', async () => {
+  const hydrate = deferred(); mock.hydrate.mockReturnValueOnce(hydrate.promise);
   await render();
   await act(() => root.unmount()); mounted = false;
-  cleanup.resolve(); await flush();
+  hydrate.resolve(); await flush();
   expect(mock.receive).not.toHaveBeenCalled();
+  expect(mock.cleanup).not.toHaveBeenCalled();
   expect(mock.stop).toHaveBeenCalledOnce();
   expect(mock.unsubscribe).toHaveBeenCalledOnce();
 });
@@ -147,6 +153,85 @@ it('keeps receiving if cleanup is unavailable in an older binary', async () => {
   mock.cleanup.mockRejectedValue(new Error('unavailable'));
   await render();
   expect(mock.receive).toHaveBeenCalledOnce();
+  mock.foreground!('active'); await flush();
+  expect(mock.receive).toHaveBeenCalledTimes(2);
+  expect(mock.cleanup).toHaveBeenCalledTimes(2);
+});
+
+it('resolves the share resume source before the expiry sweep finishes', async () => {
+  signedIn('account');
+  mock.cleanup.mockReturnValueOnce(new Promise<void>(() => {}));
+  await render();
+  expect(mock.resolveResumeSource).toHaveBeenCalledExactlyOnceWith('share', false);
+  expect(mock.cleanup).toHaveBeenCalledOnce();
+  expect(callOrder()).toEqual(['hydrate', 'receive', 'resolve', 'cleanup']);
+});
+
+it('cancels the cold-start restore for a persisted share before the expiry sweep finishes', async () => {
+  signedIn('account');
+  mock.cleanup.mockReturnValueOnce(new Promise<void>(() => {}));
+  mock.receive.mockImplementationOnce(async () => { mock.batch = { id: 'persisted' }; });
+  await render();
+  expect(mock.resolveResumeSource).toHaveBeenCalledExactlyOnceWith('share', true);
+  expect(callOrder()).toEqual(['hydrate', 'receive', 'resolve', 'cleanup']);
+});
+
+it('sweeps once per refresh after the resolve, including the foreground re-run', async () => {
+  signedIn('account');
+  await render();
+  expect(callOrder()).toEqual(['hydrate', 'receive', 'resolve', 'cleanup']);
+  mock.foreground!('active'); await flush();
+  expect(callOrder()).toEqual([
+    'hydrate', 'receive', 'resolve', 'cleanup', 'hydrate', 'receive', 'resolve', 'cleanup',
+  ]);
+});
+
+it('does not resolve for a stale owner when the account changes during the read', async () => {
+  const read = deferred();
+  signedIn('account-a'); mock.receive.mockReturnValueOnce(read.promise);
+  await render();
+  expect(mock.resolveResumeSource).not.toHaveBeenCalled();
+  signedIn('account-b'); mock.ownerChanged!();
+  read.resolve(); await flush();
+  expect(mock.resolveResumeSource).toHaveBeenCalledExactlyOnceWith('share', false);
+  expect(callOrder()).toEqual(['hydrate', 'receive', 'cleanup', 'hydrate', 'receive', 'resolve', 'cleanup']);
+});
+
+it('stops at a sign-out during the read and resolves again once the next account is read', async () => {
+  const read = deferred();
+  signedIn('account-a'); mock.receive.mockReturnValueOnce(read.promise);
+  await render();
+  mock.owner = { accountKey: '', generation: 2 }; mock.ownerChanged!();
+  read.resolve(); await flush();
+  expect(mock.resolveResumeSource).not.toHaveBeenCalled();
+  expect(mock.receive).toHaveBeenCalledTimes(2);
+  expect(mock.cleanup).toHaveBeenCalledTimes(2);
+  signedIn('account-b'); mock.ownerChanged!(); await flush();
+  expect(mock.resolveResumeSource).toHaveBeenCalledExactlyOnceWith('share', false);
+  expect(mock.receive).toHaveBeenCalledTimes(3);
+  expect(mock.cleanup).toHaveBeenCalledTimes(3);
+});
+
+it('does not resolve or sweep after the bridge unmounts during the read', async () => {
+  const read = deferred();
+  signedIn('account'); mock.receive.mockReturnValueOnce(read.promise);
+  await render();
+  await act(() => root.unmount()); mounted = false;
+  read.resolve(); await flush();
+  expect(mock.resolveResumeSource).not.toHaveBeenCalled();
+  expect(mock.cleanup).not.toHaveBeenCalled();
+  expect(mock.stop).toHaveBeenCalledOnce();
+  expect(mock.unsubscribe).toHaveBeenCalledOnce();
+});
+
+it('drops a queued refresh when the bridge unmounts during the sweep', async () => {
+  const cleanup = deferred(); mock.cleanup.mockReturnValueOnce(cleanup.promise);
+  await render();
+  mock.foreground!('active');
+  await act(() => root.unmount()); mounted = false;
+  cleanup.resolve(); await flush();
+  expect(mock.receive).toHaveBeenCalledOnce();
+  expect(mock.cleanup).toHaveBeenCalledOnce();
 });
 
 it('refreshes only when an account switch settles in foreground', async () => {
@@ -157,6 +242,7 @@ it('refreshes only when an account switch settles in foreground', async () => {
   expect(mock.cleanup).toHaveBeenCalledOnce();
   mock.appState = 'active'; mock.ownerChanged!(); await flush();
   expect(mock.receive).toHaveBeenCalledTimes(2);
+  expect(mock.cleanup).toHaveBeenCalledTimes(2);
 });
 
 it('defers the first native read of a background launch until the app is foreground', async () => {
@@ -166,6 +252,7 @@ it('defers the first native read of a background launch until the app is foregro
   expect(mock.receive).not.toHaveBeenCalled();
   mock.appState = 'active'; mock.foreground!('active'); await flush();
   expect(mock.receive).toHaveBeenCalledOnce();
+  expect(mock.cleanup).toHaveBeenCalledOnce();
 });
 
 it('ignores unrelated links and retries a native read on a later share notification', async () => {
@@ -212,6 +299,7 @@ it('unblocks cold-start resume on share read failure and presents a fresh legacy
   await render();
   expect(mock.hydrate).toHaveBeenCalledOnce();
   expect(mock.resolveResumeSource).toHaveBeenCalledWith('share', false);
+  expect(mock.cleanup).toHaveBeenCalledOnce();
 
   const firstToken = {};
   mock.batch = { id: '["same legacy text"]', stageToken: firstToken };

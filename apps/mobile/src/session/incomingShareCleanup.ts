@@ -1,7 +1,7 @@
 import { Directory, Paths } from 'expo-file-system';
 import { deleteAsync } from 'expo-file-system/legacy';
+import { isShareCopyExpired } from './incomingShareRetention';
 
-const SHARE_COPY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const SHARE_DIRECTORY = /^cindy-share-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
 export async function cleanupExpiredIncomingShares(now = Date.now()): Promise<void> {
@@ -31,9 +31,7 @@ export async function cleanupExpiredIncomingShares(now = Date.now()): Promise<vo
       if (!(entry instanceof Directory) || !SHARE_DIRECTORY.test(entry.name)) continue;
       try {
         const info = entry.info();
-        const created = info.creationTime ?? info.modificationTime;
-        if (typeof created !== 'number' || !Number.isFinite(created) || created <= 0
-          || now - created < SHARE_COPY_RETENTION_MS) continue;
+        if (!isShareCopyExpired(info.creationTime ?? info.modificationTime, now)) continue;
         await deleteAsync(entry.uri, { idempotent: true });
       } catch {
       }

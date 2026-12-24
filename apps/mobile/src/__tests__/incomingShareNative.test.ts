@@ -35,6 +35,7 @@ vi.mock('expo-file-system/legacy', () => ({
 }));
 const fs = vi.hoisted(() => {
   const listings = new Map<string, Array<{ uri: string; name: string }> | Error>();
+  const ages = new Map<string, number | Error | undefined>();
   class Directory {
     uri: string;
     constructor(parent: string | Directory, name?: string) {
@@ -46,9 +47,14 @@ const fs = vi.hoisted(() => {
       if (!value || value instanceof Error) throw value ?? new Error('unavailable');
       return value;
     }
+    info() {
+      const age = ages.get(this.uri);
+      if (age instanceof Error) throw age;
+      return { creationTime: age, modificationTime: age };
+    }
 
   }
-  return { Directory, listings };
+  return { Directory, listings, ages };
 });
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => native }));
 vi.mock('expo-file-system', () => ({ Directory: fs.Directory }));
@@ -72,6 +78,7 @@ beforeEach(() => {
   getSharedPayloads();
   native.readSnapshot.mockReset();
   fs.listings.clear();
+  fs.ages.clear();
   native.clearSnapshot.mockReturnValue(true);
 });
 
@@ -143,6 +150,77 @@ it('keeps valid files in a mixed batch and acknowledges the original bytes only 
   expect(native.clearSnapshot).not.toHaveBeenCalled();
   clearSharedPayloads(payloads);
   expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(mixed);
+});
+
+const week = 7 * 24 * 60 * 60 * 1000;
+const present = [{ shareType: 'file', value: uri, mimeType: undefined }];
+const otherDirectory = new fs.Directory(`${root}/cindy-share-abcdefab-1234-1234-1234-123456789abc`);
+const otherUri = `${otherDirectory.uri}/report.pdf`;
+function shareCopies(...copies: Array<{ age?: number | Error; directory: { uri: string; name: string } }>) {
+  fs.listings.set(root, copies.map((copy) => copy.directory));
+  for (const copy of copies) {
+    fs.listings.set(copy.directory.uri, [{ uri: `${copy.directory.uri}/report.pdf`, name: 'report.pdf' }]);
+    fs.ages.set(copy.directory.uri, copy.age);
+  }
+}
+function readSlot(slot: string) {
+  native.readSnapshot.mockReturnValue(slot);
+  return getSharedPayloads();
+}
+function fixedClock<T>(run: () => T): T {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(10 * week);
+  try { return run(); } finally { clock.mockRestore(); }
+}
+
+it('drops a timestamp-less copy at the same seven-day boundary as the expiry sweep and clears the slot', () => {
+  fixedClock(() => {
+    shareCopies({ age: 9 * week, directory });
+    expect(readSlot(snapshot)).toEqual([]);
+    expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
+    shareCopies({ age: 9 * week + 1, directory });
+    expect(readSlot(snapshot)).toEqual(present);
+    expect(native.clearSnapshot).toHaveBeenCalledOnce();
+  });
+});
+
+it('stages nothing for a timestamp-less copy the expiry sweep would reclaim', async () => {
+  shareCopies({ age: Date.now() - 8 * week, directory });
+  native.readSnapshotAsync.mockImplementation(async () => snapshot);
+  setMobileAuthOwner('account-a');
+  __resetIncomingShareForTest();
+  await receiveIncomingShare(await import('@/session/incomingShareNative'));
+  expect(currentIncomingShareBatch()).toBeNull();
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
+  __resetIncomingShareForTest();
+});
+
+it('keeps a timestamp-less copy whose share directory age is unknown or unreadable', () => {
+  fixedClock(() => {
+    for (const age of [undefined, 0, NaN, Infinity, new Error('protected')]) {
+      shareCopies({ age, directory });
+      expect(readSlot(snapshot)).toEqual(present);
+    }
+    expect(native.clearSnapshot).not.toHaveBeenCalled();
+  });
+});
+
+it('does not consult the share directory age for a snapshot that carries its own timestamp', () => {
+  const slot = JSON.stringify({
+    version: 1, id: 'timed-share', createdAt: 10 * week, payloads: [{ type: 'file', value: uri }],
+  });
+  fixedClock(() => {
+    shareCopies({ age: 1, directory });
+    expect(readSlot(slot)).toEqual(present);
+    expect(native.clearSnapshot).not.toHaveBeenCalled();
+  });
+});
+
+it('keeps the fresh file of a timestamp-less batch when another copy has expired', () => {
+  const mixed = JSON.stringify([{ type: 'file', value: uri }, { type: 'file', value: otherUri }]);
+  fixedClock(() => {
+    shareCopies({ age: 9 * week, directory }, { age: 10 * week, directory: otherDirectory });
+    expect(readSlot(mixed)).toEqual([{ shareType: 'file', value: otherUri, mimeType: undefined }]);
+  });
 });
 
 it('never clears a newer share that arrives during stale-file inspection', () => {

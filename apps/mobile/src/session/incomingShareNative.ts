@@ -3,6 +3,7 @@ import { Directory } from 'expo-file-system';
 import type { SharePayload } from 'expo-sharing';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { isShareCopyExpired } from './incomingShareRetention';
 
 const native = requireOptionalNativeModule<{
   readSnapshot(): string | null;
@@ -127,7 +128,7 @@ export function rejectUnreadableSharedPayloads(): void {
   native?.rejectUnreadableSnapshot?.();
 }
 
-function isMissingShareCopy(uri: string): boolean {
+function isMissingShareCopy(uri: string, readAt?: number): boolean {
   const match = /^(file:\/\/.*)\/(cindy-share-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})\/([^/]+)$/i.exec(uri);
   if (!match) return false;
   try {
@@ -135,6 +136,10 @@ function isMissingShareCopy(uri: string): boolean {
     const directory = root.list().find((entry) => entry.name === match[2]);
     if (!directory) return true;
     if (!(directory instanceof Directory)) return false;
+    if (readAt !== undefined) {
+      const info = directory.info();
+      if (isShareCopyExpired(info.creationTime ?? info.modificationTime, readAt)) return true;
+    }
     const entries = directory.list();
     const decodedUri = decodeURIComponent(uri);
     return !entries.some((entry) => decodeURIComponent(entry.uri) === decodedUri);
@@ -196,9 +201,11 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
     ? envelope.createdAt
     : undefined;
   const cancelled = !legacy && envelope?.cancelled === true;
+  const readAt = createdAt === undefined ? Date.now() : undefined;
   const payloads = cancelled
     ? raw
-    : raw.filter((payload) => payload.shareType === 'text' || payload.shareType === 'url' || !isMissingShareCopy(payload.value));
+    : raw.filter((payload) => payload.shareType === 'text' || payload.shareType === 'url'
+      || !isMissingShareCopy(payload.value, readAt));
   snapshots.set(payloads, snapshot);
   if (legacy && raw.length !== payloads.length) unfilteredLegacyPayloads.set(payloads, raw);
   if (!legacy && envelope) {
