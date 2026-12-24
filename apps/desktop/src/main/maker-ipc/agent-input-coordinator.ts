@@ -86,6 +86,7 @@ import {
   isImageInputUnsupportedError,
   isInvalidEncryptedContentError,
 } from '../../shared/inputError.js';
+import { isCodexSharedAuthLinkUnavailableError } from '../../shared/codexAuthReason.js';
 import { readStructuredUsageResetAt } from '../goal-host/usageLimit.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
@@ -472,6 +473,7 @@ export interface AgentInputCoordinatorDeps {
   } | undefined;
   getTurnSessionIdentity?: (sessionId: string) => object | null;
   closeSessionForRebuild: (sessionId: string) => Promise<void>;
+  retryCodexSharedAuthLink?: () => Promise<void>;
   reconcileTurnIdle?: (sessionId: string) => boolean;
   hasPendingInteraction: (sessionId: string) => boolean;
   getAgentKind: (sessionId: string) => AgentInputCreateOpts['agentKind'] | null;
@@ -1500,6 +1502,8 @@ export class AgentInputCoordinator {
   >();
   private readonly poisonedAcpRuntimeSessions = new WeakSet<object>();
   private readonly safetyRefusalRecoveries = new WeakSet<NonNullable<AgentInputRecovery>>();
+  private readonly codexSharedLinkErrorSessions = new WeakSet<SessionInputState>();
+  private readonly codexSharedLinkRetryItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly safetyRefusalRetryMeta = new WeakMap<AgentInputQueuedMessage, { retryClientId?: string; refusedTurnClientId?: string }>();
   private readonly manualRetryClaims = new WeakMap<Extract<AgentInputRecovery, { kind: 'active-turn' }>, number>();
   private readonly byokManualRetryRecoveries = new WeakMap<AgentInputQueuedMessage, Extract<AgentInputRecovery, { kind: 'active-turn' }>>();
@@ -2574,12 +2578,25 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
       });
     }
-    if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state, this.isOwnerTakeoverInput(item));
     const queueHeadRecovery = state.recovery;
-    if (queueHeadRecovery?.kind === 'queue-head' && !automaticOrigin &&
-      (!this.queueHeadWaits.has(queueHeadRecovery) || uiContinuation)) {
-      const abandonedClientId = queueHeadRecovery.clientId;
+    const failedQueueHeadForUiContinue =
+      queueHeadRecovery?.kind === 'queue-head' && !automaticOrigin && uiContinuation
+        ? this.drainRowAtFront(sessionId, state, queueHeadRecovery.clientId)
+        : undefined;
+    const retryCodexSharedLink = !automaticOrigin && !schedulerOrigin && item.silent !== true && item.origin?.kind !== 'orca'
+      && this.shouldRetryCodexSharedAuthLink(sessionId, state, failedQueueHeadForUiContinue ?? item);
+    if (retryCodexSharedLink) {
+      this.codexSharedLinkErrorSessions.delete(state);
+    }
+    if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state, this.isOwnerTakeoverInput(item));
+    const currentQueueHeadRecovery = state.recovery;
+    if (currentQueueHeadRecovery?.kind === 'queue-head' && !automaticOrigin &&
+      (!this.queueHeadWaits.has(currentQueueHeadRecovery) || uiContinuation)) {
+      const abandonedClientId = currentQueueHeadRecovery.clientId;
       if (uiContinuation) {
+        const failedHead = retryCodexSharedLink
+          ? this.drainRowAtFront(sessionId, state, abandonedClientId) : undefined;
+        if (failedHead) this.codexSharedLinkRetryItems.add(failedHead);
         state.error = null;
         clearErrorProjectionSignals(state);
         state.stickyError = null;
@@ -2594,6 +2611,9 @@ export class AgentInputCoordinator {
         return this.getProjection(sessionId);
       }
       this.retireFailedQueueHead(sessionId, state, abandonedClientId);
+    }
+    if (retryCodexSharedLink) {
+      this.codexSharedLinkRetryItems.add(item);
     }
     if (uiContinuation) {
       if (opts?.[startupInterruptedContinuation] && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
@@ -4352,6 +4372,33 @@ export class AgentInputCoordinator {
         : continuation ?? this.getState(sessionId).pendingQueue.find(item => item.clientId === recovery.clientId);
       if (refreshedAdmittedRetry) this.deps.assertQueuedInputAdmissible?.(refreshedAdmittedRetry);
     }
+    if (!automatic && this.shouldRetryCodexSharedAuthLink(sessionId, state, admittedRetry)) {
+      this.codexSharedLinkErrorSessions.delete(state);
+      try {
+        await this.deps.retryCodexSharedAuthLink?.();
+      } catch (err) {
+        log.warn('manual codex shared auth link retry failed', {
+          sessionId,
+          error: errorMessage(err),
+        });
+      }
+      const latestAfterRetry = this.getState(sessionId);
+      if (
+        latestAfterRetry.recovery !== recovery ||
+        (hadFrontQueueHead &&
+          recovery.kind === 'queue-head' &&
+          !this.drainRowAtFront(sessionId, latestAfterRetry, recovery.clientId))
+      ) {
+        return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+      }
+      if (opts?.expectedTailRecoveryId !== undefined
+        && (!this.isTailRecoveryCurrent(sessionId, opts.expectedTailRecoveryId, true) || opts.tailRecoveryVisible?.() === false)) {
+        return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+      }
+      const refreshedAdmittedRetry = recovery.kind === 'active-turn' ? continueItem ?? retryItem
+        : continuation ?? this.getState(sessionId).pendingQueue.find(item => item.clientId === recovery.clientId);
+      if (refreshedAdmittedRetry) this.deps.assertQueuedInputAdmissible?.(refreshedAdmittedRetry);
+    }
     if (networkWait?.canClaim) {
       if (this.getState(sessionId).recovery !== recovery || usageWaitSuperseded()) {
         return { projection: this.getProjection(sessionId), outcome: 'superseded' };
@@ -4574,6 +4621,9 @@ export class AgentInputCoordinator {
     this.cancelPreparedAutoResume(sessionId, state);
     const shouldDrainTail = state.recovery?.kind === 'active-turn';
     if (shouldDrainTail) state.workerRecoveryAbandonment += 1;
+    if (isCodexSharedAuthLinkUnavailableError(state.error ?? state.stickyError ?? '')) {
+      this.codexSharedLinkErrorSessions.add(state);
+    }
     state.error = null;
     clearErrorProjectionSignals(state);
     state.stickyError = null;
@@ -7249,6 +7299,17 @@ export class AgentInputCoordinator {
         }
         if (!this.isActiveTurnCurrent(sessionId, active)) return;
       }
+      if (this.codexSharedLinkRetryItems.delete(head)) {
+        try {
+          await this.deps.retryCodexSharedAuthLink?.();
+        } catch (err) {
+          log.warn('manual codex shared auth link retry failed', {
+            sessionId,
+            error: errorMessage(err),
+          });
+        }
+        if (!this.isActiveTurnCurrent(sessionId, active)) return;
+      }
       active.sendStarted = true;
       active.dispatchLifecycle = 'sending';
       const preVendorDispatchAt = Math.max(0, Date.now() - 1);
@@ -7507,6 +7568,7 @@ export class AgentInputCoordinator {
       });
       const result = await withRemoteSendDiagnosticScope(sendDiagnostic, () =>
         runCodexAccountReadRetry(codexReadRetryIdentity, send));
+      if (isSendDispatched(result)) this.codexSharedLinkErrorSessions.delete(state);
       active.liveQuotaSendPending = false;
       clearAttachedStartupRemainingMs();
       if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) {
@@ -9918,6 +9980,22 @@ export class AgentInputCoordinator {
       runtimeSession,
       ...(freshFirstBeatCatalog ? { freshFirstBeatCatalog: true as const } : {}),
     });
+  }
+
+  private shouldRetryCodexSharedAuthLink(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage | null | undefined,
+  ): boolean {
+    const hadSharedLinkError =
+      this.codexSharedLinkErrorSessions.has(state)
+      || isCodexSharedAuthLinkUnavailableError(state.error ?? state.stickyError ?? '');
+    if (!hadSharedLinkError) return false;
+    const opts = item?.createOpts;
+    if (opts) {
+      return opts.agentKind === 'codex' && !opts.agentDeviceId && !opts.remoteHostId;
+    }
+    return this.deps.getAgentKind(sessionId) === 'codex';
   }
 
   private shouldCloseRuntimeForManualRetry(
