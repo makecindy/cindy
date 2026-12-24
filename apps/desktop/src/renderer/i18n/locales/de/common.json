@@ -4450,6 +4450,8 @@
         "modelFilterAll": "Alle Modelle",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Nächster Zug → {{target}}",
+        "nextTurnDisabledSource": "Quelle deaktiviert · Automatischer Wechsel beim nächsten Durchlauf",
+        "nextTurnDisabledModel": "Modell deaktiviert · Automatischer Wechsel beim nächsten Durchlauf",
         "count": {
           "running_one": "{{count}} aktiv",
           "running_other": "{{count}} aktiv",
@@ -6788,6 +6790,15 @@
       "options": {
         "sidebar": "Integrierter Browser",
         "external": "Standardbrowser des Systems"
+      },
+      "preview": {
+        "label": "Medien und Dateien",
+        "description": "Standardansicht für Bilder, Videos, Audio, Dokumente, Tabellen, PDFs, Diagramme und 3D-Modelle.",
+        "ariaLabel": "Standardansicht für Medien und Dateien wählen",
+        "options": {
+          "modal": "Vorschaufenster",
+          "sidebar": "Seitenleiste"
+        }
       }
     },
     "streamFade": {
@@ -18439,6 +18450,7 @@
       "waitingForDevice": "Nicht gesendet · Wird gesendet, sobald der andere Computer wieder verbunden ist",
       "stopping": "Wird gestoppt",
       "queued": "In der Warteschlange",
+      "workdirMissing": "Nicht gesendet – Arbeitsordner fehlt",
       "editingInComposer": "Wird im Eingabefeld unten bearbeitet…",
       "moveUp": "Nach vorne verschieben",
       "moveDown": "Nach hinten verschieben",
@@ -20315,6 +20327,10 @@
       "openLink": "Link öffnen",
       "anchorNotFound": "Überschrift nicht gefunden",
       "openInSidebarBrowser": "In Seitenleiste öffnen",
+      "openInPopupPreview": "Im Vorschaufenster öffnen",
+      "openInSidebarBrowserTip": "In der Seitenleiste öffnen (Standard in den Einstellungen änderbar)",
+      "sidebarPreviewSettingHint": "In den Einstellungen lässt sich die Seitenleiste als Standard für Medien und Dateien festlegen",
+      "openPreviewSettings": "Einstellungen öffnen",
       "openInSidebarFileBrowser": "In Dateiliste finden",
       "openInSidebarFileBrowserFailed": "Öffnen im Dateibrowser der Seitenleiste fehlgeschlagen",
       "openInSidebarFileBrowserOutsideWorkdir": "Diese Datei liegt außerhalb des Arbeitsverzeichnisses der aktuellen Aufgabe und kann im Dateibrowser der Seitenleiste nicht gefunden werden",
@@ -28935,8 +28951,10 @@
     "turnSwitch": {
       "alignment": "Verteilung der Route angepasst, von {{from}} zu {{to}} gewechselt",
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
-      "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
-      "sourceDisabledCredits": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
+      "sourceDisabled": "{{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt",
+      "sourceDisabledCredits": "{{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
+      "modelDisabled": "Das Modell {{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt",
+      "modelDisabledCredits": "Das Modell {{source}} ist deaktiviert. Automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
       "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
     },

@@ -16,7 +16,7 @@ import { dispatchReplyTargetOf } from './dispatchReceipt.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
-import type { Session } from '@cindy/maker-core';
+import type { AgentEvent, Session } from '@cindy/maker-core';
 import {
   ACP_IMAGE_PROMPT_TOO_LARGE,
   isRemoteCompactEncryptedContentError,
@@ -86,6 +86,7 @@ import {
   isImageInputUnsupportedError,
   isInvalidEncryptedContentError,
 } from '../../shared/inputError.js';
+import { readStructuredUsageResetAt } from '../goal-host/usageLimit.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import type { UsageLimitRecoverySnapshot } from './usageLimitRecoveryStore.js';
@@ -1330,6 +1331,8 @@ type DirectInputReceipt = {
   item: AgentInputQueuedMessage;
   signal: AbortSignal;
   confirmed: boolean;
+  acpLeadTools?: Set<string>;
+  acpLeadExecuted?: true;
 };
 
 export type DirectInputRecoveryReceipt = (() => void) & { confirm?: () => void };
@@ -1353,6 +1356,13 @@ export class AgentInputCoordinator {
 
   rememberDirectLeadReport(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): DirectInputRecoveryReceipt {
     if (item.createOpts.orcaRole !== 'lead') return () => {};
+    if ('agentKind' in runtime && runtime.agentKind === 'acp') {
+      if (item.createOpts.remoteHostId || item.createOpts.agentDeviceId || item.sharedTaskAuthor ||
+          ('remoteHostId' in runtime && runtime.remoteHostId) ||
+          ('agentDeviceId' in runtime && runtime.agentDeviceId)) return () => {};
+      const localReport = { ...item, createOpts: { ...item.createOpts, agentKind: 'acp' as const } };
+      return this.rememberDirectInput(runtime, generation, localReport, signal, false, new Set());
+    }
     return this.rememberDirectInput(runtime, generation, item, signal, true);
   }
 
@@ -1369,12 +1379,12 @@ export class AgentInputCoordinator {
   }
 
   private rememberDirectInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
-    groupOnly = false): DirectInputRecoveryReceipt {
+    groupOnly = false, acpLeadTools?: Set<string>): DirectInputRecoveryReceipt {
     if (groupOnly) {
       if (!('agentKind' in runtime) || (runtime.agentKind !== 'claude-code' && runtime.agentKind !== 'pi')) return () => {};
       this.providerGroupOnlyDirectInputs.add(item);
     }
-    const receipt: DirectInputReceipt = { generation, item, signal, confirmed: !groupOnly };
+    const receipt: DirectInputReceipt = { generation, item, signal, confirmed: !groupOnly, acpLeadTools };
     if (!signal.aborted) this.directInputReceipts.set(runtime, receipt);
     const revoke: DirectInputRecoveryReceipt = () => {
       if (this.directInputReceipts.get(runtime) === receipt) this.directInputReceipts.delete(runtime);
@@ -1383,6 +1393,41 @@ export class AgentInputCoordinator {
       if (this.directInputReceipts.get(runtime) === receipt) receipt.confirmed = true;
     };
     return revoke;
+  }
+
+  private readonly directAcpLeadRecoveries = new WeakMap<object, { runtime: object; receipt: DirectInputReceipt }>();
+
+  noteDirectAcpLeadToolEvent(sessionId: string, event: AgentEvent): void {
+    if (event.turnScope === 'background' || (event.type !== 'tool_use' && event.type !== 'tool_result')) return;
+    const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
+    if (!runtime || !event.sessionInstanceId || event.sessionInstanceId !== readSessionInstanceId(runtime)) return;
+    const receipt = this.directInputReceipts.get(runtime);
+    const tools = receipt?.acpLeadTools;
+    if (!receipt || !tools || receipt.acpLeadExecuted || receipt.signal.aborted ||
+        receipt.generation !== event.sessionTurnGeneration ||
+        receipt.generation !== this.deps.getTurnGeneration?.(sessionId)) return;
+    const data = event.data as { toolUseId?: unknown; acpInputPatch?: unknown; summary?: unknown; toolUseIds?: unknown } | null;
+    if (event.type === 'tool_use' && typeof data?.toolUseId === 'string' && data.acpInputPatch !== true) {
+      tools.add(data.toolUseId);
+    }
+    if (event.type === 'tool_result' && data?.summary === 'done' && Array.isArray(data.toolUseIds) &&
+        data.toolUseIds.some(id => tools.has(id))) {
+      receipt.acpLeadExecuted = true;
+      tools.clear();
+    }
+  }
+
+  private isDirectAcpLeadRecoveryCurrent(sessionId: string, recovery: object): boolean {
+    const direct = this.directAcpLeadRecoveries.get(recovery);
+    return !direct || (!direct.receipt.signal.aborted && !this.isExecutionPaused(sessionId) &&
+      this.deps.getTurnSessionIdentity?.(sessionId) === direct.runtime &&
+      this.deps.getTurnGeneration?.(sessionId) === direct.receipt.generation);
+  }
+
+  isDirectAcpLeadUsageLimitRecovery(sessionId: string, token: number): boolean {
+    const state = this.states.get(sessionId);
+    return Boolean(state?.recovery && isUsageLimitCandidateCurrent(state, token) &&
+      this.directAcpLeadRecoveries.has(state.recovery));
   }
 
   private readonly remoteAutoBridgeWaits = new Map<string, () => void>();
@@ -4037,7 +4082,7 @@ export class AgentInputCoordinator {
     const usageWait = opts?.usageLimitWait;
     const networkWait = opts?.networkRecoveryWait;
     const usageWaitSuperseded = (): boolean =>
-      (usageWait !== undefined && !isUsageLimitWaitLive(this.getState(sessionId), usageWait.token)) ||
+      (usageWait !== undefined && !this.isUsageLimitWaitCurrent(sessionId, usageWait.token)) ||
       (networkWait !== undefined && !isNetworkRecoveryWaitLive(this.getState(sessionId), networkWait.token));
     if (usageWaitSuperseded()) {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
@@ -4081,13 +4126,14 @@ export class AgentInputCoordinator {
       ((state.errorReason ?? state.autoResumePending?.reason) === 'codex_reconnect_stalled'
         ? codexReconnectRecoveryNote({}) : undefined);
     const directGroupOnly = recovery.kind === 'active-turn' && this.providerGroupOnlyDirectInputs.has(recovery.item);
+    const directAcpLead = this.directAcpLeadRecoveries.has(recovery);
     const recoveryReason = previousAutoResumeInfo?.reason ?? (networkWait ? state.errorReason : undefined);
     const freshFirstBeatCatalog =
       recoveryReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON &&
       this.acpTransientRebuildRecoveries.get(recovery)?.freshFirstBeatCatalog === true;
-    const continuationOnly = claudeInvalidImage || codexInvalidEncryptedContent || opts?.forceContinuationOnly || directGroupOnly || providerRestart || remoteRunEnded || reconnectNote !== undefined ||
+    const continuationOnly = claudeInvalidImage || codexInvalidEncryptedContent || opts?.forceContinuationOnly || directGroupOnly || directAcpLead || providerRestart || remoteRunEnded || reconnectNote !== undefined ||
       (!freshFirstBeatCatalog && isContinuationOnlyAutoResumeReason(recoveryReason));
-    const groupRecovery = recovery.kind === 'active-turn'
+    const groupRecovery = !directAcpLead && recovery.kind === 'active-turn'
       && isBotGroupClientId(recovery.item.retrySourceClientId ?? recovery.item.clientId);
     const groupRecoveryText = groupRecovery && recovery.kind === 'active-turn'
       && typeof recovery.item.chatMessage.content === 'string'
@@ -4116,7 +4162,7 @@ export class AgentInputCoordinator {
     let recoveryCheckpoint: RecoveryCheckpoint | undefined;
     if (recovery.kind === 'active-turn') {
       let hasProgress = false;
-      if (isSafetyRefusalRetry) {
+      if (directAcpLead || isSafetyRefusalRetry) {
         progressKnown = true;
       } else if (this.deps.hasAssistantProgressAfter) {
         try {
@@ -5429,6 +5475,7 @@ export class AgentInputCoordinator {
     let directItem: AgentInputQueuedMessage | undefined;
     let directGroupOnlyItem: AgentInputQueuedMessage | undefined;
     let directCanContinue = false;
+    let directAcpLeadReceipt: DirectInputReceipt | undefined;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
     if (runtime && meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime)) {
       const receipt = this.directInputReceipts.get(runtime);
@@ -5437,7 +5484,15 @@ export class AgentInputCoordinator {
         if (!active && !receipt.signal.aborted && !state.queuePaused && !state.queueAbortPending &&
             !state.pendingQueue.length && !state.recovery && type === 'error') {
           const directSignals = { ...signals, message };
-          if (this.providerGroupOnlyDirectInputs.has(receipt.item)) {
+          if (receipt.acpLeadTools) {
+            const resetAt = readStructuredUsageResetAt(signals);
+            if (receipt.acpLeadExecuted && signals?.reason === 'acp-usage-limit' &&
+                resetAt !== null && resetAt > Date.now() &&
+                receipt.generation === this.deps.getTurnGeneration?.(sessionId) &&
+                !this.isExecutionPaused(sessionId) && !state.orcaReportsStopped) {
+              directAcpLeadReceipt = receipt;
+            }
+          } else if (this.providerGroupOnlyDirectInputs.has(receipt.item)) {
             if (receipt.confirmed && isDirectGroupAccountFailure(directSignals)) {
               directGroupOnlyItem = receipt.item;
             }
@@ -5513,6 +5568,17 @@ export class AgentInputCoordinator {
         return;
       }
       this.tailFailureEpochs.set(state, (this.tailFailureEpochs.get(state) ?? 0) + 1);
+      if (runtime && directAcpLeadReceipt) {
+        state.error = message ?? state.error;
+        setErrorProjectionSignals(state, signals);
+        const { item } = directAcpLeadReceipt;
+        this.setActiveTurnRecovery(state, item, { persistedFailure: true, failure: { ...signals, message } });
+        if (state.recovery) this.directAcpLeadRecoveries.set(state.recovery, { runtime, receipt: directAcpLeadReceipt });
+        this.markPendingExternalTerminalDone(sessionId, state);
+        this.emit(sessionId);
+        this.notifyUsageLimitedTurnError(sessionId, item, message, signals);
+        return;
+      }
       if (directGroupOnlyItem) {
         state.error = message ?? state.error;
         setErrorProjectionSignals(state, signals);
@@ -10337,7 +10403,8 @@ export class AgentInputCoordinator {
   ): void {
     const state = this.states.get(sessionId);
     if (!state || !this.willNotifyUsageLimitedTurnError(state, item, beforeDispatch)) return;
-    if (this.tryHoldTurnForSleep(sessionId, state, item, message, signals, beforeDispatch)) return;
+    if (!this.directAcpLeadRecoveries.has(state.recovery!) &&
+        this.tryHoldTurnForSleep(sessionId, state, item, message, signals, beforeDispatch)) return;
     if (item.autoResumeInfo?.geminiInputRetry && parseGeminiInputRateLimit(message) !== null) {
       state.errorReason = 'gemini-input-retry-exhausted';
       if (!this.releaseProviderGroupSwitchHold(sessionId)) this.emit(sessionId);
@@ -10502,6 +10569,7 @@ export class AgentInputCoordinator {
     const item = state.recovery?.kind === 'active-turn' ? state.recovery.item
       : state.pendingQueue.find(item => item.clientId === (state.recovery?.kind === 'queue-head' ? state.recovery.clientId : undefined));
     if (item && (item.sharedTaskAuthor || this.providerGroupOnlyDirectInputs.has(item))) return false;
+    if (!this.isDirectAcpLeadRecoveryCurrent(sessionId, state.recovery!)) return false;
     state.usageLimitWait = { ...state.usageLimitWait!, resumeAt };
     this.emit(sessionId);
     return true;
@@ -10542,7 +10610,8 @@ export class AgentInputCoordinator {
 
   isUsageLimitWaitCurrent(sessionId: string, token: number): boolean {
     const state = this.states.get(sessionId);
-    return state ? isUsageLimitWaitLive(state, token) : false;
+    return Boolean(state?.recovery && isUsageLimitWaitLive(state, token) &&
+      this.isDirectAcpLeadRecoveryCurrent(sessionId, state.recovery));
   }
 
   hasUsageLimitRecovery(sessionId: string, token?: number): boolean {

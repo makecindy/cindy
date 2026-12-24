@@ -4447,6 +4447,8 @@
         "modelFilterAll": "Semua model",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Giliran berikutnya → {{target}}",
+        "nextTurnDisabledSource": "Sumber dinonaktifkan · Beralih otomatis pada giliran berikutnya",
+        "nextTurnDisabledModel": "Model dinonaktifkan · Beralih otomatis pada giliran berikutnya",
         "count": {
           "running_other": "{{count}} berjalan",
           "awaiting_other": "{{count}} menunggu tanggapan Anda",
@@ -6773,6 +6775,15 @@
       "options": {
         "sidebar": "Browser bawaan",
         "external": "Browser bawaan sistem"
+      },
+      "preview": {
+        "label": "Media dan file",
+        "description": "Tampilan bawaan untuk gambar, video, audio, dokumen, lembar bentang, PDF, diagram, dan model 3D.",
+        "ariaLabel": "Pilih tampilan bawaan untuk media dan file",
+        "options": {
+          "modal": "Pratinjau sembul",
+          "sidebar": "Bilah samping"
+        }
       }
     },
     "streamFade": {
@@ -18416,6 +18427,7 @@
       "waitingForDevice": "Belum terkirim · Akan dikirim saat komputer lain tersambung lagi",
       "stopping": "Menghentikan…",
       "queued": "Dalam antrean",
+      "workdirMissing": "Tidak terkirim, folder kerja tidak ditemukan",
       "editingInComposer": "Sedang diubah di kotak input di bawah…",
       "moveUp": "Maju satu posisi",
       "moveDown": "Mundur satu posisi",
@@ -20329,6 +20341,10 @@
       "openLink": "Buka tautan",
       "anchorNotFound": "Judul tidak ditemukan",
       "openInSidebarBrowser": "Buka di sidebar",
+      "openInPopupPreview": "Buka di pratinjau sembul",
+      "openInSidebarBrowserTip": "Buka di bilah samping (dapat diubah di Pengaturan)",
+      "sidebarPreviewSettingHint": "Atur bilah samping sebagai bawaan untuk media dan berkas di Pengaturan",
+      "openPreviewSettings": "Buka Pengaturan",
       "openInSidebarFileBrowser": "Temukan di daftar berkas",
       "openInSidebarFileBrowserFailed": "Gagal membuka di penjelajah berkas sidebar",
       "openInSidebarFileBrowserOutsideWorkdir": "Berkas ini di luar direktori kerja tugas saat ini sehingga tidak dapat ditemukan di penjelajah berkas sidebar",
@@ -28880,8 +28896,10 @@
     "turnSwitch": {
       "alignment": "Beralih dari {{from}} ke {{to}} untuk menyesuaikan rasio rute",
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",
-      "sourceDisabled": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis",
-      "sourceDisabledCredits": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis. Kali ini credits digunakan",
+      "sourceDisabled": "{{source}} dinonaktifkan. Sumber diganti secara otomatis",
+      "sourceDisabledCredits": "{{source}} dinonaktifkan. Sumber diganti secara otomatis. Kali ini credits digunakan",
+      "modelDisabled": "Model {{source}} dinonaktifkan. Sumber diganti secara otomatis",
+      "modelDisabledCredits": "Model {{source}} dinonaktifkan. Sumber diganti secara otomatis. Kali ini credits digunakan",
       "imageInput": "Pesan berisi gambar; beralih ke sumber yang mendukung visi",
       "cacheExpired": "Jendela cache prompt kedaluwarsa; sumber dipilih ulang sesuai strategi rute"
     },

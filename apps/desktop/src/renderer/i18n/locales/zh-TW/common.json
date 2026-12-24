@@ -4401,6 +4401,8 @@
         "modelFilterAll": "全部模型",
         "modelFilterTotal": "{{shown}} / {{total}} 個",
         "nextTurnTarget": "下一輪 → {{target}}",
+        "nextTurnDisabledSource": "來源已停用 · 下一輪將自動切換來源",
+        "nextTurnDisabledModel": "模型已停用 · 下一輪將自動切換來源",
         "count": {
           "running_other": "{{count}} 個執行中",
           "awaiting_other": "{{count}} 個等你處理",
@@ -6691,6 +6693,15 @@
       "options": {
         "sidebar": "內建瀏覽器",
         "external": "系統預設瀏覽器"
+      },
+      "preview": {
+        "label": "媒體與檔案",
+        "description": "圖片、影片、音訊、文件、試算表、PDF、流程圖與 3D 模型的預設開啟方式。",
+        "ariaLabel": "選擇媒體與檔案的預設開啟方式",
+        "options": {
+          "modal": "彈窗預覽",
+          "sidebar": "側邊欄"
+        }
       }
     },
     "streamFade": {
@@ -18348,6 +18359,7 @@
       "waitingForDevice": "尚未傳送，待另一台電腦重新連線後傳送",
       "stopping": "停止處理中",
       "queued": "排隊中",
+      "workdirMissing": "未傳送，找不到工作目錄",
       "editingInComposer": "正在下方輸入框編輯…",
       "moveUp": "提前一位",
       "moveDown": "延後一位",
@@ -20244,6 +20256,10 @@
       "openLink": "開啟連結",
       "anchorNotFound": "未找到對應標題",
       "openInSidebarBrowser": "在側邊欄開啟",
+      "openInPopupPreview": "在彈窗中預覽",
+      "openInSidebarBrowserTip": "在側邊欄開啟（可在設定中切換預設）",
+      "sidebarPreviewSettingHint": "可在設定中將媒體與檔案設為預設側邊欄開啟",
+      "openPreviewSettings": "前往設定",
       "openInSidebarFileBrowser": "在檔案列表中定位",
       "openInSidebarFileBrowserFailed": "在側邊欄檔案瀏覽器中開啟失敗",
       "openInSidebarFileBrowserOutsideWorkdir": "該檔案不在當前任務工作目錄內，無法在側邊欄檔案瀏覽器中定位",
@@ -28754,8 +28770,10 @@
     "turnSwitch": {
       "alignment": "按路由比例調整，從 {{from}} 換到 {{to}}",
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
-      "sourceDisabled": "你在智慧路由裡關掉了 {{source}}，已自動換來源",
-      "sourceDisabledCredits": "你在智慧路由裡關掉了 {{source}}，已自動換來源，這次用的是 credits",
+      "sourceDisabled": "{{source}} 已停用，已自動切換來源",
+      "sourceDisabledCredits": "{{source}} 已停用，已自動切換來源，這次使用 credits",
+      "modelDisabled": "模型 {{source}} 已停用，已自動切換來源",
+      "modelDisabledCredits": "模型 {{source}} 已停用，已自動切換來源，這次使用 credits",
       "imageInput": "本輪包含圖片，自動切換至支援視覺的來源",
       "cacheExpired": "任務隔了較久才繼續，依路由重新挑選來源"
     },

@@ -4509,6 +4509,8 @@
         "modelFilterAll": "Todos os modelos",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Próximo turno → {{target}}",
+        "nextTurnDisabledSource": "Fonte desativada · Mudança automática no próximo turno",
+        "nextTurnDisabledModel": "Modelo desativado · Mudança automática no próximo turno",
         "count": {
           "running_many": "{{count}} em execução",
           "running_one": "{{count}} em execução",
@@ -6867,6 +6869,15 @@
       "options": {
         "sidebar": "Navegador integrado",
         "external": "Navegador predefinido do sistema"
+      },
+      "preview": {
+        "label": "Multimédia e ficheiros",
+        "description": "Vista predefinida para imagens, vídeos, áudio, documentos, folhas de cálculo, PDFs, diagramas e modelos 3D.",
+        "ariaLabel": "Escolher vista predefinida para multimédia e ficheiros",
+        "options": {
+          "modal": "Pré-visualização",
+          "sidebar": "Barra lateral"
+        }
       }
     },
     "streamFade": {
@@ -18607,6 +18618,7 @@
       "waitingForDevice": "Por enviar · Será enviada quando o outro computador voltar a ligar-se",
       "stopping": "A parar",
       "queued": "Em fila",
+      "workdirMissing": "Não enviada, pasta de trabalho em falta",
       "editingInComposer": "A editar na caixa de entrada abaixo…",
       "moveUp": "Mover para antes",
       "moveDown": "Mover para depois",
@@ -20523,6 +20535,10 @@
       "openLink": "Abrir ligação",
       "anchorNotFound": "Título não encontrado",
       "openInSidebarBrowser": "Abrir na barra lateral",
+      "openInPopupPreview": "Abrir em pré-visualização",
+      "openInSidebarBrowserTip": "Abrir na barra lateral (alterável nas Definições)",
+      "sidebarPreviewSettingHint": "Defina a barra lateral como predefinição para multimédia e ficheiros nas Definições",
+      "openPreviewSettings": "Abrir Definições",
       "openInSidebarFileBrowser": "Localizar na lista de ficheiros",
       "openInSidebarFileBrowserFailed": "Não foi possível abrir no explorador de ficheiros da barra lateral",
       "openInSidebarFileBrowserOutsideWorkdir": "Este ficheiro está fora do diretório de trabalho da tarefa atual e não pode ser localizado no explorador de ficheiros da barra lateral",
@@ -29282,8 +29298,10 @@
     "turnSwitch": {
       "alignment": "Mudou de {{from}} para {{to}} para ajustar a proporção da rota",
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
-      "sourceDisabled": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente",
-      "sourceDisabledCredits": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente. Desta vez, foram usados créditos",
+      "sourceDisabled": "{{source}} está desativada. A fonte foi alterada automaticamente",
+      "sourceDisabledCredits": "{{source}} está desativada. A fonte foi alterada automaticamente. Desta vez, foram usados créditos",
+      "modelDisabled": "O modelo {{source}} está desativado. A fonte foi alterada automaticamente",
+      "modelDisabledCredits": "O modelo {{source}} está desativado. A fonte foi alterada automaticamente. Desta vez, foram usados créditos",
       "imageInput": "A mensagem inclui imagens; alterado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reavaliada pela rota"
     },

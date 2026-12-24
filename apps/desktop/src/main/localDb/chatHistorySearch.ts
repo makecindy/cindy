@@ -22,7 +22,7 @@ import {
   buildRawSubTokenOrMessagesFtsMatch,
   classifyVisibleFtsMatchTier,
   extractMessagesFtsTokens,
-  extractSqlLowerLiteralUnderscoreTokens,
+  extractSqlLowerLiteralCompoundTokens,
 } from './chatHistorySearch.pure';
 import {
   normalizeConversationContentPreview,
@@ -305,32 +305,32 @@ async function runFtsArm(
   const phraseMatch = buildMessagesFtsPhrase(args.query);
   const andMatch = buildMessagesFtsMatch(args.query, 'AND');
   const subTokenOrMatch = buildRawSubTokenOrMessagesFtsMatch(args.query);
-  const underscoreLiterals = extractSqlLowerLiteralUnderscoreTokens(args.query);
+  const compoundLiterals = extractSqlLowerLiteralCompoundTokens(args.query);
   const filterVisible = args.filterVisibleConversationHits === true;
   const includeSubTokenFallback =
     subTokenOrMatch !== null &&
     subTokenOrMatch !== orMatch &&
-    (filterVisible || (queryTokens.length === 1 && underscoreLiterals.length > 0));
+    (filterVisible || (queryTokens.length === 1 && compoundLiterals.length > 0));
   const stages: Array<{ match: string; requiredLiterals: readonly string[]; stageTier: 1 | 2 | 3 }> = [];
   if (phraseMatch && phraseMatch !== orMatch) {
-    stages.push({ match: phraseMatch, requiredLiterals: underscoreLiterals, stageTier: 3 });
+    stages.push({ match: phraseMatch, requiredLiterals: compoundLiterals, stageTier: 3 });
   }
   if (andMatch && andMatch !== orMatch && andMatch !== phraseMatch) {
-    stages.push({ match: andMatch, requiredLiterals: underscoreLiterals, stageTier: 2 });
+    stages.push({ match: andMatch, requiredLiterals: compoundLiterals, stageTier: 2 });
   }
   stages.push({
     match: orMatch,
-    requiredLiterals: queryTokens.length === 1 ? underscoreLiterals : [],
+    requiredLiterals: queryTokens.length === 1 ? compoundLiterals : [],
     stageTier: includeSubTokenFallback && queryTokens.length === 1 ? 3 : 1,
   });
   if (includeSubTokenFallback) {
     stages.push({
       match: subTokenOrMatch,
-      requiredLiterals: queryTokens.length === 1 ? underscoreLiterals : [],
-      stageTier: queryTokens.length === 1 && filterVisible && underscoreLiterals.length > 0 ? 2 : 1,
+      requiredLiterals: queryTokens.length === 1 ? compoundLiterals : [],
+      stageTier: queryTokens.length === 1 && filterVisible && compoundLiterals.length > 0 ? 2 : 1,
     });
   }
-  if (filterVisible && queryTokens.length === 1 && underscoreLiterals.length > 0) {
+  if (filterVisible && queryTokens.length === 1 && compoundLiterals.length > 0) {
     stages.push({
       match: subTokenOrMatch ?? orMatch,
       requiredLiterals: [],

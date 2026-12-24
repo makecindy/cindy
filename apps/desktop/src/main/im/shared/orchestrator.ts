@@ -267,7 +267,7 @@ export function createImOrchestrator(
   const runtime = readImRuntimePorts();
   const {
     acquirePendingAgentSwitchForDirectSend, acquirePendingAgentSwitchForImSend,
-    canSwitchTaskAccount, canUseBotRuntimeFallback, canUseModelGroupOverloadFallback,
+    canSwitchTaskAccount, canUseBotRuntimeFallback, canUseModelGroupOverloadFallback, isChannelBoundSourceDisabled,
     prepareUnhealthySessionForSend, registerSwitchedSessionVendorOptionsResolver,
     startSessionRuntimeFallbackTurn, tryChannelModelGroupOverloadFallback,
   } = runtime.sessionControl;
@@ -340,6 +340,7 @@ export function createImOrchestrator(
     channelDefaultRoute: defaultRouteSync,
     canSwitchAccount: (sessionId) => canSwitchTaskAccount(sessionId),
     prepareUnhealthySession: (sessionId, retry) => prepareUnhealthySessionForSend(sessionId, retry),
+    ...(isChannelBoundSourceDisabled ? { isChannelBoundSourceDisabled: (sessionId) => isChannelBoundSourceDisabled(sessionId) } : {}),
     ...(canUseModelGroupOverloadFallback
       ? { canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId) }
       : {}),

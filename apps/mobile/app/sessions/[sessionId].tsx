@@ -4,6 +4,12 @@ import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { useMobileReplyReadAloud } from '@/voice-call/useMobileReplyReadAloud';
 import { isProviderSafetyRefusalError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
+import { parseSessionPluginEngineDisplay, parseSessionRemoteModelDisplay } from '@cindy/maker-shared';
+import {
+  GOOGLE_GEMINI_MARK_DATA_URL,
+  GOOGLE_GEMINI_PROVIDER_NAME,
+  isAntigravityProviderId,
+} from '@cindy/maker-shared/branding';
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
@@ -3298,15 +3304,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : null,
     [composerModelSections],
   );
+  const sharedRemoteModelDisplay = useMemo(
+    () => (isSharedTaskPeer(deviceId) && !pluginEngineTask && !agentSwitchIntent
+      ? parseSessionRemoteModelDisplay(currentSession?.remoteModelDisplay)
+      : null),
+    [agentSwitchIntent, currentSession?.remoteModelDisplay, deviceId, pluginEngineTask],
+  );
+  const sharedGuestRemoteAgentRoute = isSharedTaskPeer(deviceId)
+    && (Boolean(currentSession?.agentDeviceId) || Boolean(sharedRemoteModelDisplay));
   const composerSelectedSourceDisconnected = useMemo(
-    () => isSessionComposerSourceDisconnected({
-      session: composerDisplaySession,
-      agentKind: composerDisplayAgentKind,
-      catalog: composerAgentCatalog,
-      pluginEngineActive: Boolean(pluginEngineSwitchIntent) || (pluginEngineTask && !agentSwitchIntent),
-      pendingModelGroupSwitch: Boolean(currentSession?.modelGroupBinding?.pendingSwitch),
-      agentSwitchPending: Boolean(agentSwitchIntent),
-    }),
+    () => (sharedGuestRemoteAgentRoute
+      ? false
+      : isSessionComposerSourceDisconnected({
+          session: composerDisplaySession,
+          agentKind: composerDisplayAgentKind,
+          catalog: composerAgentCatalog,
+          pluginEngineActive: Boolean(pluginEngineSwitchIntent) || (pluginEngineTask && !agentSwitchIntent),
+          pendingModelGroupSwitch: Boolean(currentSession?.modelGroupBinding?.pendingSwitch),
+          agentSwitchPending: Boolean(agentSwitchIntent),
+        })),
     [
       agentSwitchIntent,
       composerAgentCatalog,
@@ -3315,6 +3331,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       currentSession?.modelGroupBinding?.pendingSwitch,
       pluginEngineSwitchIntent,
       pluginEngineTask,
+      sharedGuestRemoteAgentRoute,
     ],
   );
   const composerPillSourceProvider = useMemo(() => {
@@ -3345,7 +3362,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           modelId: composerDisplaySession.model,
         }
       : null,
-    composerCatalogModel?.name,
+    composerCatalogModel?.name ?? sharedRemoteModelDisplay?.modelName,
     isModelCatalogPending(composerAgentCatalog),
     composerPillSourceProvider?.id,
   );
@@ -3406,15 +3423,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerPluginEngineDisplay = (() => {
     if (!composerPluginEngine) return null;
     const { engine, modelId, effort, pending } = composerPluginEngine;
+    const fallbackDisplay = !engine && !pending && isSharedTaskPeer(deviceId)
+      ? parseSessionPluginEngineDisplay(currentSession?.pluginEngineDisplay)
+      : null;
     const isDefaultModel = !modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL;
     const model = isDefaultModel
       ? t('models.pluginEngines.defaultModel')
-      : composerModelLabel(modelId, pluginEngineModelName(engine, modelId));
-    const level = resolvePluginEngineEffort(engine, modelId, effort);
+      : composerModelLabel(modelId, pluginEngineModelName(engine, modelId) ?? fallbackDisplay?.modelName);
+    const level = engine
+      ? resolvePluginEngineEffort(engine, modelId, effort)
+      : (fallbackDisplay?.effort ?? null);
     const modelSummary = [model, level ? t(`models.options.effortLevels.${level}`, { defaultValue: level }) : null]
       .filter(Boolean).join(' · ');
-    const engineName = engine?.name ?? t('models.pluginEngines.genericName');
-    const executionDeviceName = pluginEngineTargetIsRemote
+    const isSharedAntigravity = !engine && !pending && isSharedTaskPeer(deviceId)
+      && (fallbackDisplay?.harnessBrand === 'antigravity' || isAntigravityProviderId(currentSession?.providerId));
+    const engineName = engine?.name
+      ?? fallbackDisplay?.engineName
+      ?? (isSharedAntigravity ? GOOGLE_GEMINI_PROVIDER_NAME : t('models.pluginEngines.genericName'));
+    const executionDeviceName = pluginEngineTargetIsRemote && !isSharedTaskPeer(deviceId)
       ? deviceDisplayName(pluginEngineTargetId, remoteAgentCatalogs.find((catalog) => catalog.deviceId === pluginEngineTargetId)?.name, knownDevices)
       : null;
     const sourceName = executionDeviceName ? `${engineName} · ${executionDeviceName}` : engineName;
@@ -3425,7 +3451,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       modelOnlySummary: model,
       isDefaultModel,
       pending,
-      iconDataUrl: engine?.iconDataUrl ?? null,
+      iconDataUrl: engine?.iconDataUrl ?? (isSharedAntigravity ? GOOGLE_GEMINI_MARK_DATA_URL : fallbackDisplay?.iconDataUrl) ?? null,
     };
   })();
   const composerPreparationIntent = pluginEngineSwitchIntent ?? agentSwitchIntent;
@@ -4243,6 +4269,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     for (const quote of quotes) next = appendComposerNode(next, { type: 'quote', quote });
     clearQuotes(sessionId);
     applyComposerDocument(next, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
+    composerInputRef.current?.applyDocumentAndSetSelectionToEnd(next, { focus: false });
   }, [applyComposerDocument, composerDraftHydrated, quotes, sessionId]);
 
   const capabilitiesRefreshNonce = useSessionCapabilitiesRefreshNonce({
