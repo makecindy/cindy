@@ -276,7 +276,8 @@ export async function findCachedHomeSession(
 }
 
 let pendingWrite = Promise.resolve();
-const activeHomeReads = new Set<{ key: string; restoringHome: boolean; stale: boolean }>();
+type HomeListOverlay = (saved: StoredHomeListCache) => boolean;
+const activeHomeReads = new Set<{ key: string; restoringHome: boolean; stale: boolean; overlays: HomeListOverlay[] }>();
 
 function filterHomeListStateForDeletions(
   state: CachedHomeListState,
@@ -300,7 +301,7 @@ async function readHomeListStateForLookup(
   const deletionsAtReadStart = getHomeDeviceDeletions(scopeKey);
   const key = JSON.stringify([trimmed, scopeKey]);
   const epoch = writeEpoch;
-  const read = { key, restoringHome: consumePrefetch, stale: false };
+  const read = { key, restoringHome: consumePrefetch, stale: false, overlays: [] as HomeListOverlay[] };
   const prefetchAtReadStart = trimmed && prefetchedHomeList?.key === key ? prefetchedHomeList : null;
   activeHomeReads.add(read);
   try {
@@ -320,6 +321,11 @@ async function readHomeListStateForLookup(
       await enqueueHomeCacheWrite(async () => {
         state = await readCachedHomeListStateSafely(userId, scopeKey, true);
       });
+    }
+    if (!read.stale && read.overlays.length) {
+      const saved: StoredHomeListCache = { version: 2, updatedAt: 0, devices: JSON.parse(JSON.stringify(state.devices)) };
+      for (const overlay of read.overlays) overlay(saved);
+      state = { ...state, devices: saved.devices };
     }
     return epoch === writeEpoch ? filterHomeListStateForDeletions(state, scopeKey, deletionsAtReadStart) : empty;
   } finally {
@@ -343,13 +349,15 @@ function enqueueHomeListMutation(
   scopeKey: string,
   kind: 'snapshot' | 'status' | 'removeSession' | 'removeDevice',
   write: () => Promise<void>,
+  overlay?: HomeListOverlay,
 ): Promise<void> {
   const key = JSON.stringify([userId.trim(), scopeKey]);
   if (prefetchedHomeList?.key === key) prefetchedHomeList = null;
   for (const read of activeHomeReads) {
     if (read.key !== key) continue;
     if (read.restoringHome && kind === 'snapshot') continue;
-    read.stale = true;
+    if (read.restoringHome && overlay) read.overlays.push(overlay);
+    else read.stale = true;
   }
   return enqueueHomeCacheWrite(write, kind === 'removeDevice');
 }
@@ -370,13 +378,20 @@ export function removeDeletedHomeDevice(userId: string, deviceId: string, scopeK
   const deletions = new Map(getHomeDeviceDeletions(scopeKey));
   deletions.set(deviceId, Symbol());
   publishHomeDeviceDeletions(scopeKey, deletions);
-  const discardDevice = () => updateStoredHomeList(userId, scopeKey, (saved) => {
+  const removeDevice: HomeListOverlay = (saved) => {
     const devices = saved.devices.filter(item => item?.deviceId !== deviceId);
     if (devices.length === saved.devices.length) return false;
     saved.devices = devices;
     return true;
-  });
-  return enqueueHomeListMutation(userId, scopeKey, 'removeDevice', () => discardDevice().catch(discardDevice)).catch(() => undefined);
+  };
+  const discardDevice = () => updateStoredHomeList(userId, scopeKey, removeDevice);
+  return enqueueHomeListMutation(
+    userId,
+    scopeKey,
+    'removeDevice',
+    () => discardDevice().catch(discardDevice),
+    removeDevice,
+  ).catch(() => undefined);
 }
 
 export function removeMissingHomeSession(
@@ -387,14 +402,21 @@ export function removeMissingHomeSession(
   scopeKey = userId,
 ): Promise<void> {
   if (!userId) return Promise.resolve();
-  return enqueueHomeListMutation(userId, scopeKey, 'removeSession', () => updateStoredHomeList(userId, scopeKey, (saved) => {
+  const removeSession: HomeListOverlay = (saved) => {
     if (!isCurrent()) return false;
     const device = saved.devices.find(item => item?.deviceId === deviceId);
     if (!device || !Array.isArray(device.sessions) || !device.sessions.some(row => row?.id === sessionId)) return false;
     device.sessions = device.sessions.filter(row => row?.id !== sessionId);
     if (!device.sessions.length) saved.devices = saved.devices.filter(item => item !== device);
     return true;
-  })).catch(() => undefined);
+  };
+  return enqueueHomeListMutation(
+    userId,
+    scopeKey,
+    'removeSession',
+    () => updateStoredHomeList(userId, scopeKey, removeSession),
+    removeSession,
+  ).catch(() => undefined);
 }
 
 async function updateStoredHomeList(
@@ -429,33 +451,34 @@ export function cacheConfirmedHomeSessionStatus(
   if (!userId || (status !== 'archived' && status !== 'active')) return Promise.resolve();
   if (!isCurrent()) return Promise.resolve();
   const epoch = writeEpoch;
+  const applyStatus: HomeListOverlay = (saved) => {
+    if (epoch !== writeEpoch || !isCurrent()) return false;
+    const device = saved.devices.find(item => item?.deviceId === deviceId);
+    const row = Array.isArray(device?.sessions) ? device.sessions.find(item => item?.id === sessionId) : undefined;
+    if (!row) return false;
+    const statusChanged = row.status !== status;
+    const nextArchivedAt = status === 'active' ? null
+      : typeof archivedAt === 'string' ? archivedAt : (statusChanged ? null : row.archivedAt);
+    const snoozeValue = (field: 'snoozedAt' | 'snoozedUntil') => {
+      const value = patch[field];
+      return typeof value === 'string' || value === null ? value : (statusChanged ? null : row[field]);
+    };
+    const snoozedAt = snoozeValue('snoozedAt');
+    const snoozedUntil = snoozeValue('snoozedUntil');
+    if (!statusChanged && (row.archivedAt ?? null) === (nextArchivedAt ?? null)
+      && (row.snoozedAt ?? null) === (snoozedAt ?? null)
+      && (row.snoozedUntil ?? null) === (snoozedUntil ?? null)) return false;
+    row.status = status;
+    row.archivedAt = nextArchivedAt;
+    row.snoozedAt = snoozedAt;
+    row.snoozedUntil = snoozedUntil;
+    if (typeof updatedAt === 'string' && updatedAt > row.updatedAt) row.updatedAt = updatedAt;
+    return true;
+  };
   return enqueueHomeListMutation(userId, scopeKey, 'status', async () => {
     if (epoch !== writeEpoch || !isCurrent()) return;
-    await updateStoredHomeList(userId, scopeKey, (saved) => {
-      if (epoch !== writeEpoch || !isCurrent()) return false;
-      const device = saved.devices.find(item => item?.deviceId === deviceId);
-      const row = Array.isArray(device?.sessions) ? device.sessions.find(item => item?.id === sessionId) : undefined;
-      if (!row) return false;
-      const statusChanged = row.status !== status;
-      const nextArchivedAt = status === 'active' ? null
-        : typeof archivedAt === 'string' ? archivedAt : (statusChanged ? null : row.archivedAt);
-      const snoozeValue = (field: 'snoozedAt' | 'snoozedUntil') => {
-        const value = patch[field];
-        return typeof value === 'string' || value === null ? value : (statusChanged ? null : row[field]);
-      };
-      const snoozedAt = snoozeValue('snoozedAt');
-      const snoozedUntil = snoozeValue('snoozedUntil');
-      if (!statusChanged && (row.archivedAt ?? null) === (nextArchivedAt ?? null)
-        && (row.snoozedAt ?? null) === (snoozedAt ?? null)
-        && (row.snoozedUntil ?? null) === (snoozedUntil ?? null)) return false;
-      row.status = status;
-      row.archivedAt = nextArchivedAt;
-      row.snoozedAt = snoozedAt;
-      row.snoozedUntil = snoozedUntil;
-      if (typeof updatedAt === 'string' && updatedAt > row.updatedAt) row.updatedAt = updatedAt;
-      return true;
-    });
-  }).catch(() => undefined);
+    await updateStoredHomeList(userId, scopeKey, applyStatus);
+  }, applyStatus).catch(() => undefined);
 }
 
 async function writeHomeListSnapshot(

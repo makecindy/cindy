@@ -1214,6 +1214,60 @@ describe('cached Home display order', () => {
     expect((await getCachedHomeListState(USER_ID)).devices.map(({ deviceId }) => deviceId)).toEqual(['online-dev']);
   });
 
+  it.each(['status', 'missing-session', 'deleted-device'] as const)(
+    'keeps the offline computer and applies a %s write in a Home restore waiting on the prefetch',
+    async kind => {
+      const {
+        cacheConfirmedHomeSessionStatus,
+        cacheHomeListSnapshot,
+        clearCachedHomeListSnapshot,
+        getCachedHomeListState,
+        prefetchCachedHomeListState,
+        removeDeletedHomeDevice,
+        removeMissingHomeSession,
+      } = await import('@/session/mobileHomeListCache');
+      await clearCachedHomeListSnapshot();
+      await cacheHomeListSnapshot(USER_ID, [
+        makeSession('online-task', 'online-dev'),
+        makeSession('ghost-task', 'online-dev'),
+        makeSession('offline-task', 'offline-dev'),
+        makeSession('gone-task', 'gone-dev'),
+      ]);
+      const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+      let releaseSlowRead = () => {};
+      const slowRead = new Promise<void>(resolve => { releaseSlowRead = resolve; });
+      const getItemSpy = vi.spyOn(AsyncStorage, 'getItem').mockImplementationOnce(async (key: string) => {
+        const raw = store.get(key) ?? null;
+        await slowRead;
+        return raw;
+      });
+      let restored;
+      try {
+        prefetchCachedHomeListState(USER_ID);
+        const restore = getCachedHomeListState(USER_ID);
+        await cacheHomeListSnapshot(USER_ID, [makeSession('online-task', 'online-dev')]);
+        if (kind === 'status') {
+          await cacheConfirmedHomeSessionStatus(USER_ID, 'online-dev', 'online-task', { status: 'archived', archivedAt: isoAt(5) }, () => true);
+        } else if (kind === 'missing-session') {
+          await removeMissingHomeSession(USER_ID, 'offline-dev', 'offline-task', () => true);
+        } else {
+          await removeDeletedHomeDevice(USER_ID, 'gone-dev');
+        }
+        releaseSlowRead();
+        restored = await restore;
+      } finally {
+        getItemSpy.mockRestore();
+      }
+      const rows = restored.devices.flatMap(({ deviceId, sessions }) => sessions.map(row => `${deviceId}/${row.id}/${row.status}`)).sort();
+      const expected = {
+        status: ['gone-dev/gone-task/active', 'offline-dev/offline-task/active', 'online-dev/ghost-task/active', 'online-dev/online-task/archived'],
+        'missing-session': ['gone-dev/gone-task/active', 'online-dev/ghost-task/active', 'online-dev/online-task/active'],
+        'deleted-device': ['offline-dev/offline-task/active', 'online-dev/ghost-task/active', 'online-dev/online-task/active'],
+      }[kind];
+      expect(rows).toEqual(expected);
+    },
+  );
+
   it('preserves confirmed ordinary source: null while keeping unknown source undefined', async () => {
     await cacheHomeListSnapshot(USER_ID, [
       makeSession('confirmed-null', 'mac', { source: null }),
