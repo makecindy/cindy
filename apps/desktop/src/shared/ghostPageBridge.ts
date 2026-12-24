@@ -18,8 +18,10 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
   }
   const hasUiConsumers = (id: string, target?: PluginUiTarget) => {
     const targets = uiConsumers.get(id);
-    return target ? targets?.has(targetKey(target)) === true &&
-      (target.subscriptionId === undefined || target.subscriptionId === targets.get(targetKey(target))) : !!targets?.size;
+    if (!target) return !!targets?.size;
+    if (target.deviceId && !target.subscriptionId) return false;
+    const key = targetKey(target);
+    return targets?.has(key) === true && target.subscriptionId === targets.get(key);
   };
   type UiUpdate = { id: string; target?: PluginUiTarget; build(): PluginUiControlState;
     pending: Promise<{ ok: true; observed: boolean }>;
@@ -99,7 +101,7 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     hasConsumers: hasUiConsumers,
     updateContribution: (id: string, build: () => PluginUiControlState, target?: PluginUiTarget): Promise<{ ok: true; observed: boolean }> => {
       if (!hasUiConsumers(id, target)) return Promise.resolve({ ok: true, observed: false });
-      if (target?.deviceId) target = { ...target, subscriptionId: uiConsumers.get(id)?.get(targetKey(target)) };
+      if (target?.deviceId) target = { ...target };
       const key = JSON.stringify([id, target ? targetKey(target) : null, target?.subscriptionId]);
       let update = uiUpdates.get(key);
       if (!update) {
