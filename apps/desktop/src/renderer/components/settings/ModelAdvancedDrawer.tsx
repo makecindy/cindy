@@ -1187,6 +1187,7 @@ export function ModelAdvancedDrawer({
                       )}
                       {ctx.compaction && (
                         <ModelCompactionSettings policy={ctx.compaction}
+                          includesCodex={chatAgents.includes('codex')}
                           disabled={paymentRequired || localConfigurationBlocked}
                           onChange={ctx.setCompaction} />
                       )}

@@ -588,7 +588,7 @@ describe('task info and retained Home behavior', () => {
       workspaceKind: 'project', status: 'active', deviceLinkDeviceId: 'd', deviceLinkDeviceName: 'Computer',
       pinnedAt: name === 'A' ? new Date(NOW).toISOString() : null }));
     const result = surfaceValue('projectFilterUniverse', { useMemo, buildMobileHomeFilterIndex,
-      deviceModels: [], scheduleIndex: new Map(), selectedDeviceId: null, homeSessions: sessions,
+      listDeviceModels: [], scheduleIndex: new Map(), selectedDeviceId: null, homeSessions: sessions,
       projectAliases: new Map([['device:d:/A', 'Customer Portal']]),
       t: (key: string) => key, searchQuery: 'no match', statusFilter: 'running', taskListMode: 'inbox' });
     expect(result.projects.map((project: { workingDir: string }) => project.workingDir).sort()).toEqual(['/A', '/B']);
@@ -602,7 +602,8 @@ describe('task info and retained Home behavior', () => {
         useHomeFilterClock: (active: boolean) => active })).toBe(enabled);
     }
     const input = home({ chats: [item('recent', { daysAgo: 0.5 })] });
-    const scope = { useMemo, sharedGroup: { home: input }, applyHomeContentFilters,
+    const scope = { listVisible: true, useVisibleMemo: (_visible: boolean, create: () => unknown) => create(),
+      sharedGroup: { home: input }, applyHomeContentFilters,
       contentFilters: { ...NO_FILTERS, lastActivity: '1d' } };
     expect(surfaceValue('filteredHome', { ...scope, filterTick: NOW }).chats).toHaveLength(1);
     expect(surfaceValue('filteredHome', { ...scope, filterTick: NOW + DAY }).chats).toHaveLength(0);

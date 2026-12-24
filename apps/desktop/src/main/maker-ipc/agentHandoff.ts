@@ -262,6 +262,10 @@ function unwrapShellCommand(cmd: string): string {
   return trimmed;
 }
 
+function stripNulChars(text: string): string {
+  return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
+}
+
 export function extractPlainText(content: unknown): string {
   if (typeof content === 'string') {
     if (content.length === 0) return '';
@@ -270,10 +274,10 @@ export function extractPlainText(content: unknown): string {
       try {
         return extractPlainText(JSON.parse(content));
       } catch {
-        return content;
+        return stripNulChars(content);
       }
     }
-    return content;
+    return stripNulChars(content);
   }
   if (Array.isArray(content)) {
     const parts: string[] = [];
@@ -283,15 +287,15 @@ export function extractPlainText(content: unknown): string {
         if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
       }
     }
-    return parts.join('\n');
+    return stripNulChars(parts.join('\n'));
   }
   if (content && typeof content === 'object') {
     const c = content as Record<string, unknown>;
     if (typeof c.text === 'string') {
-      return projectPersistedAgentFacingUserText(c) ?? c.text;
+      return stripNulChars(projectPersistedAgentFacingUserText(c) ?? c.text);
     }
-    if (typeof c.message === 'string') return c.message;
-    if (isOrcaCommunicationRecord(c)) return c.content;
+    if (typeof c.message === 'string') return stripNulChars(c.message);
+    if (isOrcaCommunicationRecord(c)) return stripNulChars(c.content);
   }
   return '';
 }
@@ -823,10 +827,10 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
   let footer = '';
   let audioDataTargets: WeakSet<object> | undefined;
   if (typeof content === 'string' && !serializeInput) {
-    if (!/^[{\[]/.test(content.trimStart())) return withoutImageData(content);
+    if (!/^[{\[]/.test(content.trimStart())) return stripNulChars(withoutImageData(content));
     try { value = JSON.parse(content); } catch {
       const truncated = mode === 'acp-recovery' && readTruncatedToolResult(content);
-      if (!truncated) return withoutImageData(content);
+      if (!truncated) return stripNulChars(withoutImageData(content));
       ({ value, footer, audioDataTargets } = truncated);
     }
   }
@@ -850,14 +854,18 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
         return '[image omitted]';
       }
       if (typeof item === 'string') {
-        const text = withoutImageData(item);
-        if (text !== item) omittedMedia = true;
-        return text;
+        const withoutMedia = withoutImageData(item);
+        if (withoutMedia !== item) omittedMedia = true;
+        return stripNulChars(withoutMedia);
       }
       return item;
     }) ?? '';
-    if (footer && !omittedAudio && typeof content === 'string') return withoutImageData(content);
-    return !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized + footer;
+    if (footer && !omittedAudio && typeof content === 'string') {
+      return stripNulChars(withoutImageData(content));
+    }
+    return stripNulChars(
+      !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized + footer,
+    );
   } catch { return '(result could not be replayed)'; }
 }
 
