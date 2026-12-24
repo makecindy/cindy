@@ -342,11 +342,18 @@ export class HomeDevices {
           for (const ref of payload.resourceRefs) peer.callReads.delete(JSON.stringify([peer.id, ref.id]));
         } else peer.callReads.clear();
       }
+      const room = this.app.companions?.open;
+      if (list && list === peer.groups && room?.group && room.host === host &&
+          (!payload.resourceRefs?.length || payload.resourceRefs.some(ref => ref?.id === room.id))) list.changedRoom = room;
       if (list && !list.timer) list.timer = setTimeout(() => {
+        const changed = list.changedRoom;
+        list.changedRoom = undefined;
         list.timer = null;
         if (this.peers.get(host) !== peer) return;
         if (list.flight) list.dirty = true;
         else list.refresh();
+        const roster = this.app.companions;
+        if (changed && roster?.open === changed && !this.app.backgrounded) roster.readRoom(false, true);
       }, 250);
     } else if (channel === 'local-db:sessions:activity' && id && ['running','needs-interaction','completed','error','idle'].includes(payload.phase)) {
       const phase = payload.phase;
