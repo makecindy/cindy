@@ -463,8 +463,8 @@ const managedMediaProvider = (extra: Partial<ProviderView> = {}): ProviderView =
   byokMediaModels: [
     { id: 'byok-factory/draw', name: 'Draw', mode: 'image_generation', nativeApi: 'tokenhub-gn-image',
       modalities: { input: ['text'], output: ['image'] }, currency: 'CNY', inputCostPerToken: 0.00001, costDiscount: 0.2 },
-    { id: 'byok-factory/clip', name: 'Clip', mode: 'video_generation', nativeApi: 'tokenhub-minimax-video-v2',
-      modalities: { input: ['text'], output: ['video'] }, currency: 'CNY', inputCostPerToken: 0.00001 },
+    { id: 'byok-factory/clip', name: 'Clip', mode: 'image_generation', nativeApi: 'tokenhub-minimax-image',
+      modalities: { input: ['text'], output: ['image'] }, currency: 'CNY', inputCostPerToken: 0.00001 },
   ],
   availableMediaModelIds: ['byok-factory/draw', 'byok-factory/clip'],
   ...extra,
@@ -478,14 +478,14 @@ it('marks enterprise TokenHub media rows with the brand of their protocol instea
   expect(screen.queryByText('b')).toBeNull();
 });
 
-it('lists enterprise media like function models of any other provider, expanded, without list prices, with settings and a switch per model', async () => {
+it('lists enterprise media like function models of any other provider, without list prices, with settings and a switch per model', async () => {
   const { container } = render(<UnifiedModelList provider={managedMediaProvider()} />);
-  expect(screen.queryByTestId('model-facts-header')).toBeNull();
+  expect(screen.getByTestId('model-facts-header')).toBeTruthy();
   expect(container.querySelectorAll('[data-model-fact]')).toHaveLength(0);
   expect(container.textContent).not.toContain('¥');
   expect(screen.getAllByRole('button', { name: 'settings.providers.models.advanced.openAria' })).toHaveLength(2);
-  expect(screen.getAllByText('settings.providers.models.capabilityGroupHint')).toHaveLength(2);
-  expect(screen.queryByText('settings.providers.models.manage.hint')).toBeNull();
+  expect(screen.getAllByText('settings.providers.models.capabilityGroupHint')).toHaveLength(1);
+  expect(screen.getByText('settings.providers.models.manage.hint')).toBeTruthy();
   expect(screen.getByText('settings.providers.models.manage.menu')).toBeTruthy();
   const toggle = screen.getByRole('switch', { name: 'Draw' });
   expect(toggle.getAttribute('aria-checked')).toBe('true');

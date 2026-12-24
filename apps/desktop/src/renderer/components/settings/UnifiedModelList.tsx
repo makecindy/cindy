@@ -580,12 +580,12 @@ export function UnifiedModelList({
   );
 
   const isCollapsed = useCallback(
-    (key: string) => collapsedMap[key] ?? (!managedMediaOnly && defaultCollapsedFor(key)),
-    [collapsedMap, managedMediaOnly],
+    (key: string) => collapsedMap[key] ?? defaultCollapsedFor(key),
+    [collapsedMap],
   );
   const toggleCollapsed = useCallback((key: string) => {
     setCollapsedMap((prev) => {
-      const defaultCollapsed = !managedMediaOnly && defaultCollapsedFor(key);
+      const defaultCollapsed = defaultCollapsedFor(key);
       const cur = prev[key] ?? defaultCollapsed;
       const newVal = !cur;
       const next = { ...prev };
@@ -600,7 +600,7 @@ export function UnifiedModelList({
       }
       return next;
     });
-  }, [managedMediaOnly]);
+  }, []);
   const localVisibilityVersion = useModelVisibilityVersion();
   const visibilityVersion = source ? source.visibilityVersion : localVisibilityVersion;
   const aliasEngineVersion = useModelEnginePrefsVersion(!source);
@@ -1265,7 +1265,7 @@ export function UnifiedModelList({
                   </span>
                 )}
               </div>
-              {visibilityControls && !(managedMediaOnly && selectionAvailable) && (
+              {visibilityControls && (
                 <p className="mt-0.5 text-11 text-[var(--text-tertiary)]">
                   {t(
                     selectionAvailable
@@ -1408,7 +1408,7 @@ export function UnifiedModelList({
             </div>
           ) : (
             <>
-            {groups.length > 0 && !managedMediaOnly && <div className="-mb-3">{factHeader}</div>}
+            {groups.length > 0 && <div className="-mb-3">{factHeader}</div>}
             {groups.map((g) => {
               const collapsed = showGroupHeaders && !query.trim() && isCollapsed(g.key);
               const userProvider = provider.source === 'user';

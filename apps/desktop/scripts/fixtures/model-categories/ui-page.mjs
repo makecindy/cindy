@@ -5,7 +5,7 @@ export default {
   real: 'UnifiedModelList, shared mode classification, management filters/groups and localized labels',
   notCovered: 'Live catalog delivery and Decisions API execution; all models are fixture data',
   cases: {
-    'managed-media': { about: 'An enterprise media-only directory looks like function models of other providers: expanded, no list price, settings and a switch per model' },
+    'managed-media': { about: 'An enterprise media-only directory looks like function models of other providers: no list price, settings and a switch per model' },
     default: { about: 'Decision, rerank, OCR and image editing alongside image, video and speech models' },
     'two-axes': { about: 'Chat models have a picker-visibility switch and a 已隐藏 group; function-type models have one enable switch and stay in place when off' },
   },
