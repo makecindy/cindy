@@ -6811,6 +6811,15 @@
       "clear": "Standardverzeichnis löschen",
       "failed": "Das Standard-Arbeitsverzeichnis konnte nicht gespeichert werden. Bitte erneut versuchen."
     },
+    "taskEditor": {
+      "title": "Externer Editor",
+      "label": "Bevorzugter Editor",
+      "hint": "Zeigt neben dem Ordnernamen lokaler Aufgaben eine Schaltfläche an, die das aktuelle Verzeichnis oder den Worktree in diesem Editor öffnet.",
+      "off": "Schaltfläche ausblenden",
+      "saveFailed": "Editor-Einstellung konnte nicht gespeichert werden",
+      "open": "Aktuellen Arbeitsordner mit {{editor}} öffnen",
+      "openFailed": "Dieser Ordner kann nicht mit {{editor}} geöffnet werden. Prüfe, ob die App installiert ist und der Ordner noch vorhanden ist."
+    },
     "linkOpen": {
       "title": "Links öffnen",
       "description": "Wähle, wo Links in Nachrichten geöffnet werden. Klicke mit der rechten Maustaste auf einen Link, um nur für diesen Link eine andere Option zu verwenden.",

@@ -6714,6 +6714,15 @@
       "clear": "清常例目錄",
       "failed": "存常例工作目錄未成，請重試"
     },
+    "taskEditor": {
+      "title": "外部編器",
+      "label": "所好編器",
+      "hint": "於本機差事目錄名旁置鈕，以所選編器啟目前目錄或 worktree。",
+      "off": "隱其鈕",
+      "saveFailed": "編器偏好存之不成",
+      "open": "以 {{editor}} 啟目前工作目錄",
+      "openFailed": "不可用 {{editor}} 啟此目錄，須確認該應用已安裝，且目錄猶存。"
+    },
     "linkOpen": {
       "title": "啟連結",
       "description": "擇訊中連結開啟之處，右鍵可臨時更換",

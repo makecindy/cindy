@@ -6796,6 +6796,15 @@
       "clear": "Hapus direktori bawaan",
       "failed": "Gagal menyimpan direktori kerja bawaan. Coba lagi."
     },
+    "taskEditor": {
+      "title": "Editor eksternal",
+      "label": "Editor pilihan",
+      "hint": "Tampilkan tombol di samping nama folder tugas lokal untuk membuka direktori saat ini atau worktree di editor ini.",
+      "off": "Sembunyikan tombol",
+      "saveFailed": "Preferensi editor tidak dapat disimpan",
+      "open": "Buka direktori kerja saat ini dengan {{editor}}",
+      "openFailed": "Direktori ini tidak dapat dibuka dengan {{editor}}. Pastikan aplikasinya terpasang dan direktorinya masih ada."
+    },
     "linkOpen": {
       "title": "Buka tautan",
       "description": "Pilih tempat tautan dalam pesan dibuka; klik kanan untuk menggantinya sementara.",
