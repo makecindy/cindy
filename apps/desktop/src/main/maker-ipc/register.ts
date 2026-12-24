@@ -1095,6 +1095,7 @@ import {
   handleRemoteWorkerBridge,
   listCodexGatewayHostKeys,
   refreshCodexGatewayHost,
+  broadcastCodexAuthStateChanged,
   setCodexGatewayKeyRefreshHook,
   listSshCodexProviders,
   disposeRemoteCodexHostAfterRestart,
@@ -26269,6 +26270,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     getTurnSessionIdentity: (sessionId) => getStableSessionForTurnBoundary(sessionId) ?? null,
     closeSessionForRebuild: (sessionId) => maker.closeSession(sessionId, 'runtime-refresh'),
+    retryCodexSharedAuthLink: async () => {
+      const state = await maker.getAgentAuthState('codex', { retrySharedLink: true });
+      if (state.authenticated && state.authSource === 'oauth') {
+        await broadcastCodexAuthStateChanged();
+      }
+    },
     reconcileTurnIdle: (sessionId) => {
       return reconcileSessionTurnIdle(sessionId, 'authoritative-idle');
     },
