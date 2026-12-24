@@ -34,6 +34,8 @@ const h = vi.hoisted(() => ({
   subscribe: vi.fn(),
   unsubscribe: vi.fn(),
   focused: true,
+  viewportWidth: 390,
+  platform: 'ios',
   presenceVersion: 1,
   devicesLoading: false,
   devicesError: null as string | null,
@@ -133,7 +135,7 @@ vi.mock('react-native', async () => {
     ActivityIndicator: () => createElement('div', { 'data-testid': 'spinner' }),
     Alert: { alert: h.alert },
     FlatList: FlatListMock,
-    Platform: { OS: 'ios', select: (v: Record<string, unknown>) => v.ios ?? v.default },
+    Platform: { get OS() { return h.platform; }, select: (v: Record<string, unknown>) => v[h.platform] ?? v.default },
     Pressable: Box,
     RefreshControl: () => null,
     ScrollView: Box,
@@ -141,7 +143,7 @@ vi.mock('react-native', async () => {
     Text: Box,
     TextInput: Input,
     View: Box,
-    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    useWindowDimensions: () => ({ width: h.viewportWidth, height: 844 }),
   };
 });
 
@@ -541,6 +543,8 @@ describe('AutomationsScreen', () => {
     h.subscribe.mockReset().mockResolvedValue(undefined);
     h.unsubscribe.mockReset().mockResolvedValue(undefined);
     h.focused = true;
+    h.viewportWidth = 390;
+    h.platform = 'ios';
     h.presenceVersion = 1;
     h.devicesLoading = false;
     h.devicesError = null;
@@ -1467,6 +1471,76 @@ describe('AutomationsScreen', () => {
     expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
     expect(h.alert).toHaveBeenCalledWith('automations.title', 'automations.detail.loadConfigError');
   });
+
+  it.each(['select B', 'edit B', 'create', 'late error', 'leave and return to A', 'close', 'blur', 'unmount', 'keep A', 'current error'])(
+    'honors the current automation edit intent after a delayed config read: %s',
+    async scenario => {
+      h.viewportWidth = scenario === 'close' ? 390 : 900;
+      h.platform = 'android';
+      h.devices = [h.devices[0]];
+      const a: RemoteSchedule = {
+        id: 'a', name: 'A', status: 'active', kind: 'cron', cronExpr: '0 9 * * *',
+        timezone: 'Asia/Shanghai', recurring: true, summaryOnly: true, updatedAt: 11, lastFiredAt: 1000,
+      };
+      const fullA = { ...a, summaryOnly: undefined, prompt: 'A config' };
+      const fullB = { ...fullA, id: 'b', name: 'B', prompt: 'B config', lastFiredAt: 900 };
+      let attempts = 0;
+      let release!: () => void;
+      h.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[] = []) => {
+        if (channel === 'maker:schedule:list') return [a, fullB];
+        if (channel === 'maker:schedule:list-runs') return [];
+        if (channel === 'maker:schedule:get' && args[0] === 'a') {
+          if (++attempts === 1) throw new Error('initial read failed');
+          await new Promise<void>(resolve => { release = resolve; });
+          if (['late error', 'unmount', 'current error'].includes(scenario)) throw new Error('late read failed');
+          return fullA;
+        }
+        return null;
+      });
+      const element = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+      const click = async (id: string) => { await act(async () => element(id)!.click()); await flush(); };
+      await act(async () => root.render(<AutomationsScreen />));
+      await flush();
+      if (scenario === 'close') await click('automations.row.a');
+      expect(element('automations.detail.configError')).not.toBeNull();
+      await click('automations.detail.edit');
+      expect(attempts).toBe(2);
+      if (['select B', 'edit B', 'late error', 'leave and return to A'].includes(scenario)) await click('automations.row.b');
+      if (scenario === 'edit B') {
+        await click('automations.detail.edit');
+        const field = element('automations.form.prompt') as HTMLInputElement;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'B unsaved edit');
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(field.value).toBe('B unsaved edit');
+      }
+      if (scenario === 'close') await click('sheetModal.requestClose');
+      if (scenario === 'create') await click('automations.headerCreate');
+      if (scenario === 'leave and return to A') await click('automations.row.a');
+      if (scenario === 'blur') {
+        h.focused = false;
+        await act(async () => root.render(<AutomationsScreen />));
+      }
+      if (scenario === 'unmount') await act(async () => root.render(null));
+      await act(async () => release());
+      await flush();
+      const prompt = element('automations.form.prompt') as HTMLInputElement | null;
+      if (scenario === 'edit B') expect(prompt?.value).toBe('B unsaved edit');
+      else if (scenario === 'create') expect(prompt?.value).toBe('');
+      else if (scenario === 'keep A') expect(prompt?.value).toBe('A config');
+      else expect(element('automations.formSheet')).toBeNull();
+      if (scenario === 'leave and return to A') {
+        await click('automations.detail.edit');
+        expect((element('automations.form.prompt') as HTMLInputElement).value).toBe('A config');
+      }
+      if (scenario === 'current error') expect(h.alert).toHaveBeenCalledWith('automations.title', 'automations.detail.loadConfigError');
+      else expect(h.alert).not.toHaveBeenCalled();
+      expect(h.invoke.mock.calls.some(([, channel]) =>
+        ['maker:schedule:create', 'maker:schedule:update', 'maker:schedule:run-now'].includes(channel),
+      )).toBe(false);
+    },
+  );
 
   it('does not let another computer run event cancel the selected computer debounced runs refresh', async () => {
     vi.useFakeTimers();

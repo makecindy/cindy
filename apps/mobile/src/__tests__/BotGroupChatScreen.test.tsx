@@ -503,14 +503,17 @@ vi.mock('@/session/MessageRenderer', async () => {
     ? el('div', { 'data-testid': 'diagramModal', 'data-source': payload.body },
       el('button', { 'data-testid': 'diagramModal.close', onClick: onClose }, '关闭'))
     : null,
-  AttachmentStrip: ({ attachments, onOpen, onOpenFile, align }: any) => el('div', { 'data-testid': 'attachmentStrip', 'data-align': align },
+  AttachmentStrip: ({ attachments, onOpen, onOpenFile, onOpenImage, align }: any) => el('div', { 'data-testid': 'attachmentStrip', 'data-align': align },
     attachments.map((item: any, index: number) => el('button', {
       key: index, 'data-testid': `attachment.${item.kind}`, 'data-uri': item.uri ?? '',
-      onClick: () => item.kind === 'file' && onOpenFile
-        ? onOpenFile(attachments.slice(0, index).filter((attachment: any) => attachment.kind === 'file').length)
-        : onOpen(item.kind === 'image'
-        ? { kind: 'media', media: { kind: 'image', url: item.uri, previewable: false } }
-        : { kind: 'file', title: item.name, body: '' }),
+      onClick: () => {
+        const kindIndex = attachments.slice(0, index).filter((attachment: any) => attachment.kind === item.kind).length;
+        if (item.kind === 'image' && onOpenImage) return onOpenImage(kindIndex);
+        if (item.kind === 'file' && onOpenFile) return onOpenFile(kindIndex);
+        return onOpen(item.kind === 'image'
+          ? { kind: 'media', media: { kind: 'image', url: item.uri, previewable: false } }
+          : { kind: 'file', title: item.name, body: '' });
+      },
     }, item.name))),
 };
 });
