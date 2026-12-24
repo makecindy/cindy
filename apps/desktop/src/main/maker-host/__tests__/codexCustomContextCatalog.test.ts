@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nativeFallbackPrompt from '../codex-native-fallback-prompt.md?raw';
+import { readCodexContextWindowInfo } from '../codex-context-window.js';
 
 import {
   extractBundledCodexModelCatalog,
@@ -130,6 +131,30 @@ describe('Codex custom context model catalog', () => {
     expect(generated.base_instructions).toContain('only when declared there');
     expect(generated.base_instructions).toContain('shell command `apply_patch`');
     expect(generated.base_instructions).not.toContain('Use the `apply_patch` tool to edit files (NEVER');
+  });
+
+  it.each([
+    [70, 190_400, 190_400],
+    [90, 244_800, 244_800],
+    [91, 247_520, 244_800],
+    [95, 258_400, 244_800],
+    [null, 244_800, 244_800],
+  ] as const)('preserves the requested ratio %s and reports the Codex ceiling in preview and runtime', async (pct, requested, effective) => {
+    const modelId = 'gpt-a';
+    const { root, binaryPath } = await createFixtureBinary({ models: [
+      { slug: modelId, context_window: 272_000, effective_context_window_percent: 95 },
+    ] });
+    const result = await prepareCodexCustomContextCatalog({
+      binaryPath, codexHome: root, modelId, contextWindow: 272_000,
+      resolveCompactionPct: () => pct,
+    });
+    const catalog = JSON.parse(await fs.readFile(result.catalogPath, 'utf8'));
+    expect(catalog.models[0].auto_compact_token_limit).toBe(requested);
+    const options = { codexHome: root, modelId, config: { model_catalog_json: result.catalogPath } };
+    await expect(readCodexContextWindowInfo({ ...options, compactionPctOverride: pct }))
+      .resolves.toMatchObject({ source: 'config', autoCompactTokenLimit: effective });
+    await expect(readCodexContextWindowInfo({ ...options, reportedUsableWindow: 258_400 }))
+      .resolves.toMatchObject({ source: 'runtime', autoCompactTokenLimit: effective });
   });
 
   it('writes separate compaction thresholds per model and keeps the legacy ratio for unedited models', async () => {
