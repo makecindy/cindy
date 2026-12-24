@@ -23,7 +23,7 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 const deviceLink = vi.hoisted(() => ({
   invoke: vi.fn(),
   readDeviceList: vi.fn(async () => ({ devices: [] })),
-  status: 'online' as const,
+  status: 'online' as 'online' | 'offline',
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => deviceLink }));
 
@@ -96,8 +96,11 @@ vi.mock('@/platform/chrome/NativePullDownMenu', async () => {
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: vi.fn() }));
 vi.mock('@/widgets/UsageWidgetGuide', () => ({ UsageWidgetGuide: () => null }));
 vi.mock('@/components/MobilePrimitives', () => ({
-  MainWindowEmptyState: ({ title, copy, testID }: { title: string; copy: string; testID?: string }) => (
-    <div data-testid={testID}><strong>{title}</strong><p>{copy}</p></div>
+  MainWindowEmptyState: ({ title, copy, testID, children }: { title: string; copy: string; testID?: string; children?: ReactNode }) => (
+    <div data-testid={testID}><strong>{title}</strong><p>{copy}</p>{children}</div>
+  ),
+  MainWindowActionButton: ({ action }: { action: { label: string; onPress?: () => void; testID?: string; disabled?: boolean; busy?: boolean } }) => (
+    <button type="button" data-testid={action.testID} disabled={action.disabled || action.busy} onClick={action.onPress}>{action.label}</button>
   ),
   MainWindowOptionButton: ({
     label,
@@ -120,6 +123,13 @@ vi.mock('@/components/MobilePrimitives', () => ({
     </button>
   ),
 }));
+vi.mock('@/components/ErrorNotice', async () => {
+  const { createElement } = await import('react');
+  return {
+    ErrorNotice: ({ message, actions, testID }: { message: string; actions?: ReactNode; testID?: string }) =>
+      createElement('div', { role: 'alert', 'data-testid': testID }, createElement('span', {}, message), actions),
+  };
+});
 vi.mock('@/session/MobileProviderMark', () => ({
   MobileProviderMark: ({ logoKind }: { logoKind?: string }) =>
     logoKind ? <u data-logo-kind={logoKind} /> : null,
@@ -478,6 +488,7 @@ describe('UsageScreen scope switching', () => {
     auth.accountGeneration = 1;
     auth.user = { id: 'user-a', membershipKind: 'personal' };
     navState.focused = true;
+    deviceLink.status = 'online';
     appStateMock.currentState = 'active';
     appStateMock.listeners.clear();
     storeMock.refresh.mockReset();
@@ -701,5 +712,87 @@ describe('UsageScreen scope switching', () => {
     expect(container.textContent).toContain('Studio Mac A');
     expect(container.textContent).toContain('Claude On A');
     expect(container.textContent).not.toContain('Office PC B');
+  });
+
+  const settle = () => act(async () => {
+    for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const snapshotStore = () => ({
+    version: 2 as const,
+    accountId: 'user-a',
+    autoDeviceId: 'mac',
+    computers: [{ id: 'mac', name: 'Mac' }],
+    states: {
+      mac: {
+        kind: 'snapshot' as const,
+        receivedAtMs: Date.now(),
+        deviceName: 'Mac',
+        snapshot: makeSnapshot({ sources: [makeSource({ id: 'anthropic', name: 'Claude Solo', value: '90', fill: 0.9 })] }),
+      },
+    },
+  });
+
+  it('shows a read failure with retry when refresh fails without a snapshot, then recovers after retrying', async () => {
+    storeMock.refresh
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockImplementationOnce(async () => {
+        setMockStore(snapshotStore());
+        return true;
+      });
+    act(() => { root.render(<UsageScreen />); });
+    await settle();
+
+    expect(storeMock.refresh).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="usage.waiting"]')).toBeNull();
+    expect(container.textContent).toContain('devices.list.syncFailed');
+    const retry = [...container.querySelectorAll('button')].find(button => button.textContent === 'devices.resources.retry');
+    expect(retry).toBeTruthy();
+
+    await act(async () => { retry!.click(); });
+    await settle();
+    expect(storeMock.refresh).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Claude Solo');
+    expect(container.textContent).not.toContain('devices.list.syncFailed');
+  });
+
+  it('keeps an existing snapshot visible when a refresh fails', async () => {
+    setMockStore(snapshotStore());
+    storeMock.refresh.mockRejectedValue(new Error('network down'));
+    act(() => { root.render(<UsageScreen />); });
+    await settle();
+
+    expect(storeMock.refresh).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Claude Solo');
+    expect(container.querySelector('[data-testid="usage.waiting"]')).toBeNull();
+    expect(container.textContent).not.toContain('devices.list.syncFailed');
+  });
+
+  it('clears the retry notice when the phone disconnects after a failed refresh', async () => {
+    storeMock.refresh.mockRejectedValue(new Error('network down'));
+    act(() => { root.render(<UsageScreen />); });
+    await settle();
+
+    expect(container.querySelector('[data-testid="usage.refreshError"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="usage.retry"]')).not.toBeNull();
+
+    deviceLink.status = 'offline';
+    act(() => { root.render(<UsageScreen />); });
+    await settle();
+
+    expect(container.querySelector('[data-testid="usage.refreshError"]')).toBeNull();
+    expect(container.querySelector('[data-testid="usage.retry"]')).toBeNull();
+    expect(container.textContent).not.toContain('devices.list.syncFailed');
+    expect(container.querySelector('[data-testid="usage.waiting"]')).not.toBeNull();
+  });
+
+  it('keeps the waiting empty state when the account genuinely has no computers', async () => {
+    setMockStore(null);
+    storeMock.refresh.mockResolvedValue(true);
+    act(() => { root.render(<UsageScreen />); });
+    await settle();
+
+    expect(storeMock.refresh).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="usage.waiting"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('devices.list.syncFailed');
   });
 });
