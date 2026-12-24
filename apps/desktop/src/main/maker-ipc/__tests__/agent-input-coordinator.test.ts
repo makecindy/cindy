@@ -22624,6 +22624,8 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
         sanitizeVendorOptionsForQueuedItem: () => undefined, isKeyedScriptDelivery: () => false,
         UI_ACTION_TRIGGER_PREFIX, bindTaskActionInput: () => {},
         isModelGroupRecoverySource: () => true, modelGroupInputs: groupInputs,
+        recoveryModelGroupBinding: async (id: string) =>
+          id === sid ? { selection: { type: 'route', id: 'group' } } : null,
         sendUserMessageWithAwaitedGitBaseline: async () => {
           primarySend(sid, { type: 'user', content: item.text });
           return { accepted: true };
