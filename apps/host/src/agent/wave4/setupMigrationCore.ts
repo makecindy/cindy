@@ -3,7 +3,7 @@ import { SETUP_SNAPSHOT_CHANNEL, type SetupSnapshot } from '@cindy/device-link';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { captureProfileDirectory } from '../../../../desktop/src/main/product-token-usage/revocationCore.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
-import { createSetupMigrationReader, type SetupDeviceFact } from '../../../../desktop/src/main/setup-migration/service.js';
+import { createSetupMigrationReader, unwrapSetupSnapshotReply, type SetupDeviceFact } from '../../../../desktop/src/main/setup-migration/service.js';
 import type { SetupPreviewSkill } from '../../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { projectProvider, type SourceProviderFact } from '../../../../desktop/src/main/setup-migration/snapshot.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -224,8 +224,7 @@ export function createSetupMigrationHost(input: {
         if (request.action === 'caps') guards.set(id, sent);
         write();
         sent.assertDeliveryCurrent();
-        if (reply.ok) return reply.result;
-        throw Object.assign(new Error('Snapshot unavailable'), { code: reply.error.code });
+        return unwrapSetupSnapshotReply(reply);
       },
     });
     const scope = { document: registration, generation: req.owner.ownerGeneration, senderId,

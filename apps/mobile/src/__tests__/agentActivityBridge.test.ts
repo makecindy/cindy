@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
+import { SESSION_ACTIVITY_CHANNEL, type HostTaskActivity } from '@cindy/device-link';
 import {
   FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS,
   receiveHostTaskActivity,
@@ -598,6 +598,43 @@ it('updates the registered island from complete foreground host reports and rele
   });
   expect(reads).toHaveBeenCalledTimes(5);
   expect(write).toHaveBeenCalledTimes(3);
+});
+
+it('maps the desktop projection to native activity counts as a waiting task is handled', async () => {
+  setMobileAuthOwner('account-a', 'global');
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true } as Response)));
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: JSON.stringify(['https://example.test', 'account-a']),
+    enabled: true, startToken: 'start', updateToken: 'update',
+    activityId: 'active', dismissed: false, supportsInputPushToken: true,
+  }));
+  const write = mock.native.updateForeground = vi.fn();
+  const row = (sessionId: string, phase: 'needs-interaction' | 'completed' | 'running', attention: boolean) => ({
+    sessionId, title: sessionId, phase, attention, projectName: null, detail: '', compactDetail: '',
+    messagePreview: null, agentKind: 'codex', permissionAction: null, activityLines: [], startedAt: 0, lastActivityAt: 0,
+  });
+  const { projectHostTaskActivity } = await vi.importActual<{
+    projectHostTaskActivity(snapshots: readonly ReturnType<typeof row>[]): HostTaskActivity;
+  }>('../../../desktop/src/main/device-link/taskActivity');
+  const waiting = row('first', 'needs-interaction', true);
+  const otherRows = [row('second', 'needs-interaction', true), row('unread', 'completed', true), row('working', 'running', false)];
+  Object.assign(mock.link, {
+    readDeviceList: async () => ({ devices: [{ deviceId: 'a', online: true, platform: 'darwin', remoteControlEnabled: true }] }),
+    invoke: vi.fn(async () => ({ ...projectHostTaskActivity([waiting, ...otherRows]), revision: 1 })),
+    subscribe: async () => {}, unsubscribe: async () => {},
+  });
+
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  receiveHostTaskActivity('a', { ...projectHostTaskActivity([row('first', 'completed', false), ...otherRows]), revision: 2 });
+
+  const states = write.mock.calls.map(([, state]) => JSON.parse(state));
+  expect(states.map(({ count, attentionCount, runningCount }) => ({
+    noticeCount: count - runningCount, attentionCount, runningCount,
+  }))).toEqual([
+    { noticeCount: 3, attentionCount: 2, runningCount: 1 },
+    { noticeCount: 2, attentionCount: 1, runningCount: 1 },
+  ]);
 });
 
 it('passes a valid waiting companion from the host report into the foreground island', async () => {
