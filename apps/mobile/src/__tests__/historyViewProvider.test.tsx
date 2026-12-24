@@ -34,6 +34,7 @@ import { createPluginManagementController } from '../plugins/pluginManagementCon
 import { setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
 import * as relayRouting from '../device-link/selfHostedRelayRouting';
+import type { MobileAgentNetDefaultJoinOptions } from '../device-link/agentNetDefaultJoin';
 const directTransport = vi.hoisted(() => ({ enabled: false, owner: '' }));
 vi.mock('../device-link/DirectLinkTransport', () => ({ DirectLinkTransport: (props: typeof directTransport) => {
   Object.assign(directTransport, props); return null;
@@ -64,6 +65,8 @@ vi.mock('../device-link/agentNetRuntime', async original => {
   };
 });
 vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: null }));
+const defaultJoin = vi.hoisted(() => vi.fn(async (_options: MobileAgentNetDefaultJoinOptions) => undefined));
+vi.mock('../device-link/agentNetDefaultJoin', () => ({ joinMobileAgentNetByDefault: defaultJoin }));
 vi.mock('@/notifications/nativeNotifications', () => ({ default: {} }));
 vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment: async () => undefined }));
 import { useMobileMakerTransport } from '../device-link/useMobileMakerTransport';
@@ -1359,6 +1362,38 @@ describe('Provider device roster reads', () => {
     expect(await fresh).toEqual({ devices: [onlineDesktop], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
     expect(context.getPresenceAvailability('desktop')).toBe(true);
   });
+});
+
+it('offers this phone to Agent-Net after each connection and holds the switch while a request is in flight', async () => {
+  auth.deviceId = 'phone';
+  defaultJoin.mockClear();
+  try {
+    auth.accountGeneration += 1;
+    await act(async () => render());
+    const client = transport.clients.at(-1)!;
+    expect(defaultJoin).not.toHaveBeenCalled();
+    await act(async () => { client.statusChanged('online'); });
+    expect(defaultJoin).toHaveBeenCalledTimes(1);
+    const options = defaultJoin.mock.calls[0][0];
+    expect(options.enrollment).toMatchObject({ deviceId: 'phone', getAccessToken: auth.getAccessToken });
+    expect(options.isCurrent()).toBe(true);
+    expect(options.isIdle()).toBe(true);
+    const link = deferredAccept();
+    client.openLink.mockReturnValue(link.promise);
+    client.hasPendingRequestsTo.mockImplementation(peer => peer === 'host');
+    const opening = context.openLink('host').catch(() => undefined);
+    await act(async () => { await Promise.resolve(); });
+    expect(options.isIdle()).toBe(false);
+    client.hasPendingRequestsTo.mockReturnValue(false);
+    expect(options.isIdle()).toBe(true);
+    networkEvents.state = 'background';
+    expect(options.isIdle()).toBe(false);
+    networkEvents.state = 'active';
+    await act(async () => { link.resolve(accepted()); await opening; });
+    auth.accountGeneration += 1;
+    await act(async () => render());
+    expect(options.isCurrent()).toBe(false);
+  } finally { auth.deviceId = undefined; }
 });
 
 describe('Provider retained foreground direct paths', () => {
