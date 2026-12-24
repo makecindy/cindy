@@ -19591,6 +19591,8 @@
       "sharedTurnBusy": "本次消息未发送：运行 Agent 的电脑还在处理上一条消息。请稍后重试。",
       "sharedTurnStopped": "本次消息未发送：运行 Agent 的电脑在发出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。",
+      "acpInlineMediaLimit": "对话中的图片等媒体总量已超出引擎上限。",
+      "continueWithText": "仅用文字继续",
       "acpExecutorStepInterrupted": "插件引擎内部执行状态异常，本轮回复已中断。在此任务中重试或继续，Cindy 会自动重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
