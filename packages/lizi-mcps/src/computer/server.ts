@@ -186,13 +186,13 @@ function runStepsWindowCandidate(window: Record<string, unknown>): Record<string
   };
 }
 
-function runStepsWindowMatchesApp(window: Record<string, unknown>, needle: string): boolean {
+function runStepsWindowMatchesApp(window: Record<string, unknown>, appName: string): boolean {
   const labels = [
     window.app_name,
     window.process_name,
     isObjectRecord(window.process) ? window.process.name : undefined,
   ].filter((value): value is string => typeof value === 'string');
-  return labels.some((label) => label.toLowerCase().includes(needle));
+  return labels.some((label) => label.trim().toLowerCase() === appName);
 }
 
 function runStepsElementCandidate(element: Record<string, unknown>): Record<string, unknown> {
@@ -1823,12 +1823,12 @@ export function createComputerMcpServer(
         }, true),
       };
     }
-    const appNeedle = app.trim().toLowerCase();
+    const appName = app.trim().toLowerCase();
     const titleNeedle = windowFilter?.trim().toLowerCase();
     const matches = windows
       .filter((entry): entry is Record<string, unknown> => isObjectRecord(entry))
       .filter((entry) => {
-        if (!runStepsWindowMatchesApp(entry, appNeedle)) return false;
+        if (!runStepsWindowMatchesApp(entry, appName)) return false;
         if (titleNeedle !== undefined && titleNeedle.length > 0) {
           return typeof entry.title === 'string' && entry.title.toLowerCase().includes(titleNeedle);
         }

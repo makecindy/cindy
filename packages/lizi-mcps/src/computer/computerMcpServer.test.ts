@@ -2915,6 +2915,52 @@ describe('run_steps named locating, shorthand steps, and batch waits', () => {
     }
   });
 
+  it('matches app names exactly instead of by case-insensitive substring', async () => {
+    const windows = [
+      { pid: 1, window_id: 10, app_name: 'Notes', title: 'First' },
+      { pid: 2, window_id: 20, app_name: 'Gmail', title: 'Inbox' },
+    ];
+    const dispatched: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'list_windows') return { windows };
+      dispatched.push({ name, args });
+      return { effect: 'confirmed' };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'app-exact' });
+    try {
+      for (const app of ['otes', 'Note', 'Mail', 'mail']) {
+        const partial = textPayload(await h.client.callTool({
+          name: 'call_tool',
+          arguments: {
+            name: 'run_steps',
+            args: { app, window: 'First', steps: [{ press_key: { key: 'return' } }] },
+          },
+        })) as { ok: boolean; errorCode?: string; data?: { candidates?: unknown[] } };
+        expect(partial).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+        expect(partial.data?.candidates).toEqual([]);
+      }
+      expect(dispatched).toEqual([]);
+      expect(callTool.mock.calls.map(([name]) => name)).toEqual([
+        'list_windows', 'list_windows', 'list_windows', 'list_windows',
+      ]);
+
+      callTool.mockClear();
+      const exact = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: { app: 'notes', window: 'first', steps: [{ press_key: { key: 'return' } }] },
+        },
+      })) as { ok: boolean };
+      expect(exact.ok).toBe(true);
+      expect(dispatched).toEqual([
+        { name: 'press_key', args: expect.objectContaining({ pid: 1, window_id: 10, key: 'return' }) },
+      ]);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it('refuses ambiguous or out-of-range element matches without dispatching the step', async () => {
     const calls: string[] = [];
     let reads = 0;
