@@ -43,7 +43,9 @@
       ],
       "groups": [
         "google",
-        "gemini"
+        "gemini",
+        "vertex",
+        "vertexai"
       ],
       "patterns": [
         "(?:^|[/._\\s-])(gemini|gemma|antigravity|lyria|deep-research)(?:$|[/._\\s-])"
@@ -88,7 +90,9 @@
         "alibaba"
       ],
       "groups": [
-        "qwen"
+        "qwen",
+        "dashscope",
+        "bailian"
       ],
       "patterns": [
         "(?:^|[/._\\s-])qwen"
@@ -105,7 +109,8 @@
         "thudm"
       ],
       "groups": [
-        "glm"
+        "glm",
+        "bigmodel"
       ],
       "patterns": [
         "^zhipu",
@@ -151,10 +156,12 @@
         "bytedance"
       ],
       "groups": [
-        "seed"
+        "seed",
+        "volcengine",
+        "doubao"
       ],
       "patterns": [
-        "(?:^|[/._\\s-])(doubao|seed-\\d|ark-code)"
+        "(?:^|[/._\\s-])(doubao|seed-\\d|ark-code|seedream|seedance)"
       ]
     },
     {
@@ -470,6 +477,7 @@
     "siliconflow-cn",
     "siliconflow-global",
     "stepfun-plan-cn",
+    "tencent-tokenhub",
     "tokenrhythm",
     "volcengine-agent-plan",
     "volcengine-api",

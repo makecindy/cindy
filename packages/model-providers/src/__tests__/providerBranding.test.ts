@@ -158,6 +158,12 @@ describe('provider branding', () => {
     expect(modelBrand({ id: 'minimaximal-m4' })).toBeUndefined();
   });
 
+  it('keeps bare Seedream and Seedance media IDs under the ByteDance brand', () => {
+    for (const id of ['seedream-5', 'seedance-2.0', 'doubao-seed-2.1-lite']) {
+      expect(modelBrand({ id }), id).toEqual({ key: 'bytedance', label: 'ByteDance', logoKind: 'volcengine' });
+    }
+  });
+
   it('resolves Xiaomi, Meta, and StepFun model brands with official SVG logo marks', () => {
     const cases = [
       ['xiaomi/mimo-v2.6-pro', 'xiaomi', 'Xiaomi', 'xiaomimimo'],

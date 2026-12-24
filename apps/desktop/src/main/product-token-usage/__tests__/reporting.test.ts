@@ -384,6 +384,10 @@ it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque ch
   expect(resolveModelFamily('deployment', 'other', ['anthropic-prod'])).toBe('anthropic');
   expect(resolveModelFamily('deployment', 'other', ['other', 'anthropic'])).toBe('anthropic');
   expect(resolveModelFamily('deployment', 'other', ['unknown-owner'], undefined, 'anthropic')).toBe('anthropic');
+  for (const [owner, family] of [['vertexai', 'google'], ['vertex_ai', 'google'], ['dashscope', 'qwen'], ['bailian', 'qwen'], ['bigmodel', 'glm'], ['volcengine', 'seed'], ['doubao', 'seed']] as const) {
+    expect(resolveModelFamily('deployment', 'other', [owner]), owner).toBe(family);
+  }
+  expect(resolveModelFamily('dashscope/kimi-k2.9-preview', 'other', ['dashscope'])).toBe('kimi');
   expect(resolveModelFamily('nvidia/llama-3.1-nemotron-70b-instruct', 'other')).toBe('nvidia');
   expect(resolveModelFamily('meta.llama3-1-70b-instruct-v1:0', 'other')).toBe('meta');
   expect(resolveModelFamily('us.meta.llama4-scout-17b-instruct-v1:0', 'other')).toBe('meta');
