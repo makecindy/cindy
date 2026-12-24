@@ -216,7 +216,6 @@ export function DmThreadTabBody({
       focusMessageId={state.focusMessageId}
       focusNonce={state.focusNonce}
       mentions={mentions}
-      lastAssistantAt={openThread?.lastAssistantAt ?? null}
       replyCount={openThread?.replyCount}
       onRetry={ensureThread}
       onClose={handleClose}

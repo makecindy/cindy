@@ -2729,19 +2729,6 @@
       },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
-      "limitedAppearance": {
-        "label": "Interface effects",
-        "mascot": "Holiday cat",
-        "options": {
-          "off": "None",
-          "christmas": "White Christmas"
-        },
-        "menu": {
-          "hideMascot": "Hide cat",
-          "closeAll": "Turn everything off",
-          "openSettings": "Open appearance settings"
-        }
-      },
       "appIcon": {
         "label": "Dock icon",
         "description": "Choose the icon the app uses in the Dock",
@@ -3073,6 +3060,12 @@
           "label": "Show privacy screen after",
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "Display-off time"
+        },
+        "appearance": {
+          "label": "Privacy screen appearance",
+          "hint": "Default shows the illustration, logo, and status. Solid black shows only a black screen.",
+          "default": "Default",
+          "black": "Solid black"
         },
         "hintWindows": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
@@ -5718,7 +5711,13 @@
         "manualAdd": "Add a model manually",
         "manualId": "Model ID",
         "saveProvider": "Save provider",
-        "removeModel": "Remove model"
+        "removeModel": "Remove model",
+        "manualContextWindow": "Context limit (optional)",
+        "manualContextWindowHint": "Enter tokens, K, or M based on the model’s actual capacity. Leave blank if unknown.",
+        "manualContextWindowUnverified": "Context window unverified",
+        "manualContextWindowUnverifiedHint": "Context window is unverified. Optional here — you can also set it later in the model’s Advanced settings.",
+        "editContextWindow": "Set context limit",
+        "manualContextWindowValue": "Context limit: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Managed by your organization",
@@ -12017,6 +12016,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Save and sign in with OAuth",
+      "oauthSignIn": "OAuth sign-in",
+      "oauthConnected": "OAuth connected",
+      "oauthFailed": "Saved. OAuth sign-in failed. Check the address and try again.",
+      "oauthRemote": "For OAuth, sign in on this computer in Settings → External tools.",
       "title": "External tools",
       "subtitle": "Connect your own remote MCP servers. HTTP/Streamable HTTP servers work with both Claude and Codex; SSE is Claude-only.",
       "cancel": "Cancel",
@@ -18598,6 +18602,7 @@
       "taskInactive": "This session cannot receive messages right now.",
       "inputNotSupported": "This computer does not support sending this type of message to the session.",
       "taskClearedBeforeSend": "The session was cleared or is being cleared. The message is still saved on this device.",
+      "pluginEngineLeadOnly": "That computer only accepts messages for this plugin engine session from the Lead’s computer.",
       "invalidInput": "The computer rejected the message because its contents are invalid.",
       "maintenanceRetry": "The Cindy background service is preparing for maintenance. Your draft is saved. Try again later.",
       "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
@@ -21565,6 +21570,7 @@
         "acp": "Plugin engine"
       },
       "filterGroupBy": {
+        "worktree": "Worktree",
         "project": "Project",
         "flat": "Flat list",
         "device": "Device",
@@ -21573,6 +21579,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Inside each project",
         "device": "Outermost",
         "dialogue": "Sessions without a project",
         "automation": "Automation runs",
@@ -22021,6 +22028,7 @@
       },
       "railNavCount": "{{count}} sessions",
       "groupSummary": {
+        "worktree": "Worktree",
         "project": "Project",
         "dialogue": "Chat",
         "automation": "Automation",
@@ -25879,6 +25887,7 @@
       "cleared": "Goal cleared"
     },
     "wake": "Wake goal",
+    "wakeByMessage": "Send a message to continue.",
     "networkResumeNotice": "Network restored — resuming the goal"
   },
   "review": {

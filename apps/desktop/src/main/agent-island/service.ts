@@ -155,6 +155,7 @@ import {
   buildAgentIslandDisplayState,
   buildAgentIslandTaskOverview,
   buildLocalAgentIslandTaskOverview,
+  buildRestoredUnreadTaskOverview,
   buildAllSessionActivitySnapshots,
   readSessionActivityFlags,
   buildDeviceSessionActivitySnapshots,
@@ -400,6 +401,11 @@ function canonicalSessionActivity(
 
 function isOrcaWorkerForActivity(sessionId: string): boolean {
   return isKnownOrcaWorkerSession(sessionId) || isPersistedOrcaWorkerSessionSync(sessionId);
+}
+
+function isLocalActivitySuppressed(sessionId: string): boolean {
+  return isSessionNotificationsMutedSync(sessionId)
+    || !shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isOrcaWorkerForActivity(sessionId));
 }
 
 export class AgentIslandService {
@@ -1993,7 +1999,10 @@ export class AgentIslandService {
       ...(companion !== undefined ? { companion: companion?.companion ?? null } : {}),
     });
     const sidebarChanged = this.syncSidebarVisibilityState();
-    if (!patched && !sidebarChanged) return;
+    if (!patched && !sidebarChanged) {
+      if (this.state.remoteUnreadTerminals.has(sessionId)) this.notifyTaskOverview();
+      return;
+    }
     if (companion?.groupId && this.state.sessions.get(sessionId)?.phase === 'completed') {
       completeAgentIslandSessionWithoutAttention(this.state, sessionId, Date.now(), { preserveAttention: false });
     }
@@ -2325,9 +2334,18 @@ export class AgentIslandService {
 
   getLocalTaskOverview(): AgentIslandSessionSnapshot[] {
     const now = Date.now();
-    const rows = buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections());
+    this.ensureManualUnreadHydrated();
+    const restored = buildRestoredUnreadTaskOverview(this.state, now).flatMap((row) => {
+      if (this.archivedSessionIds.has(row.sessionId) || isLocalActivitySuppressed(row.sessionId)) return [];
+      const meta = this.metadataCache.get(row.sessionId);
+      if (meta?.companion === undefined) this.ensureMetadata(row.sessionId);
+      return meta?.companion !== undefined && !meta.companion?.groupId && meta.source !== 'plugin-page'
+        ? [{ ...row, title: meta.title ?? '' }] : [];
+    });
+    const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
     this.refreshInboxFacts(rows, now);
-    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now);
+    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now)
+      .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId)?.facts);
   }
 
   private refreshInboxFacts(rows: readonly AgentIslandSessionSnapshot[], now: number): void {
@@ -2526,10 +2544,7 @@ export class AgentIslandService {
       setAgentIslandSessionDisplaySuppressed(
         this.state,
         sessionId,
-        session.sourceDeviceId === null && (
-          isSessionNotificationsMutedSync(sessionId)
-          || !shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isOrcaWorkerForActivity(sessionId))
-        ),
+        session.sourceDeviceId === null && isLocalActivitySuppressed(sessionId),
       );
     }
     this.syncSidebarVisibilityState();
