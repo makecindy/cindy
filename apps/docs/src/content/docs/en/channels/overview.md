@@ -50,7 +50,9 @@ The personal bot sends MP4s as videos by default. To get the original file, ask 
 
 ## What if an engine cannot confirm permissions in a Telegram group?
 
-Group messages can include posts and attachments from other members. When per-message approval is required, Cindy checks the engine before sending. If automatic switching is enabled in Smart Routing, Cindy tries another available engine in the group with the same message and permission requirements.
+Group messages can include posts and attachments from other members. In Feishu / Lark groups, attachments on the current message and on the message you reply to go straight to Cindy. Earlier attachments are only listed by name and source message, and Cindy reads them when needed. To have Cindy look at an image or listen to audio directly, reply to that message with your question.
+
+When per-message approval is required, Cindy checks the engine before sending. If automatic switching is enabled in Smart Routing, Cindy tries another available engine in the group with the same message and permission requirements.
 
 If the error persists, open the task in the Cindy desktop app, click **Choose another model** on the latest error card, and select a different engine such as Codex. Resend the message in the original group. Switching models within the same engine may not help.
 

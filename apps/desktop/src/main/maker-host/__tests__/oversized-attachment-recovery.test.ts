@@ -629,7 +629,9 @@ it('leaves audio at the byte limit untouched without opening session storage', a
   expect(mkdtemp).not.toHaveBeenCalled();
 });
 
-it.each(['memory', 'spool', 'owner-changed', 'save-failed'] as const)('recovers Responses tool audio through HTTP: %s', async mode => {
+it.each([
+  ['tool', 'memory'], ['tool', 'spool'], ['tool', 'owner-changed'], ['tool', 'save-failed'], ['user', 'memory'], ['user', 'spool'],
+] as const)('recovers Responses %s audio through HTTP: %s', async (source, mode) => {
   const getUserDataDir = () => state.root;
   const store = createBlobStore({ getUserDataDir });
   const service = createAttachmentRecoveryService({ getUserDataDir, media: { ...store, ...ingest, ...journal } });
@@ -659,7 +661,11 @@ it.each(['memory', 'spool', 'owner-changed', 'save-failed'] as const)('recovers 
   const recent = audio(Buffer.concat([clip, Buffer.from('new')]));
   const call = { type: 'custom_tool_call', call_id: 'c1', name: 'listen', input: 'takes' };
   const note = { type: 'input_text', text: 'Two takes' };
-  const output = { type: 'custom_tool_call_output', call_id: 'c1', output: [note, audio(clip), recent] };
+  const content = [note, audio(clip), recent];
+  const container = source === 'tool' ? 'output' : 'content';
+  const output = source === 'tool'
+    ? { type: 'custom_tool_call_output', call_id: 'c1', output: content }
+    : { type: 'message', role: 'user', content };
   const tail = [{ role: 'assistant', content: 'Take two is clearer.' }, { role: 'user', content: 'Continue.' }];
   try {
     const response = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -676,8 +682,8 @@ it.each(['memory', 'spool', 'owner-changed', 'save-failed'] as const)('recovers 
     expect(received).toHaveLength(1);
     expect(received[0].length).toBeLessThanOrEqual(5200);
     const { input } = JSON.parse(received[0].toString());
-    expect(input).toEqual([call, { ...output, output: [note, { type: 'input_text', text: expect.stringContaining('Audio omitted') }, recent] }, ...tail]);
-    const file = preservedLocalPath(input[1].output[1].text);
+    expect(input).toEqual([call, { ...output, [container]: [note, { type: 'input_text', text: expect.stringContaining('Audio omitted') }, recent] }, ...tail]);
+    const file = preservedLocalPath(input[1][container][1].text);
     expect(path.extname(file)).toBe('.ogg');
     expect((await readFile(file)).equals(clip)).toBe(true);
     expect(state.addRef).toHaveBeenCalledWith(expect.objectContaining({ refKind: 'session-attachment', refId: state.resolved }), expect.anything());

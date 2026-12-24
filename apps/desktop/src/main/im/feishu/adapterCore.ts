@@ -184,18 +184,18 @@ export function buildFeishuAdapterCore(
       );
       const botId = feishuIm.getBotAppId();
       const service = feishuIm.getService();
-      scope.readMessageImages = async (messageId) => {
+      const readOnSameConnection = async <T>(read: () => Promise<T>): Promise<T> => {
         if (!botId || feishuIm.getBotAppId() !== botId || feishuIm.getService() !== service)
           throw new Error('HISTORY_CONNECTION_CHANGED');
-        const images = await feishuIm.readHistoryImages(
-          messageId,
-          scope.lane!.chatId,
-          scope.lane!.threadId,
-        );
+        const value = await read();
         if (feishuIm.getBotAppId() !== botId || feishuIm.getService() !== service)
           throw new Error('HISTORY_CONNECTION_CHANGED');
-        return images;
+        return value;
       };
+      scope.readMessageImages = (messageId) => readOnSameConnection(() =>
+        feishuIm.readHistoryImages(messageId, scope.lane!.chatId, scope.lane!.threadId));
+      scope.readMessageFiles = (messageId) => readOnSameConnection(() =>
+        feishuIm.readHistoryFiles(messageId, scope.lane!.chatId, scope.lane!.threadId));
       return scope;
     },
     queuedEmoji: 'OneSecond',
