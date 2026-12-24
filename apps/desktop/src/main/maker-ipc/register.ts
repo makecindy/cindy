@@ -941,7 +941,11 @@ import {
   sessions,
   schedules,
 } from '../localDb/schema.js';
-import { groupBotModelRoute } from '../../shared/groupBotSettings.js';
+import {
+  extractGroupBotProfileFallback,
+  groupBotModelRoute,
+  groupBotModelRouteOverrideOf,
+} from '../../shared/groupBotSettings.js';
 import { selectBotFallbackRoute, normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
@@ -951,7 +955,13 @@ import {
   followMovedCindyAutoRoutes,
   stagedCindyAutoSwitch,
 } from './cindyAutoRouteFollow.js';
-import { readEffectiveBotModelChain, readEffectiveBotModelSelection, readEffectiveBotPrimaryRoute, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
+import {
+  fillBotModelGroupRoutes,
+  readEffectiveBotModelChain,
+  readEffectiveBotModelSelection,
+  readEffectiveBotPrimaryRoute,
+  setBotModelGroupPreview,
+} from '../maker-host/bot-model-chain-settings-store.js';
 import type { BotModelGroupPick } from '../maker-host/bot-model-chain-settingsCore.js';
 import {
   isOrcaWorkerPermissionMode,
@@ -18383,6 +18393,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return listed.ok ? listed.paths : [];
     },
     validateProjectDir: validateGroupProjectDir,
+    readBotProfileFallback: async (botId) => {
+      const [row] = await getDbClient().drizzle
+        .select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
+        .from(botProfiles)
+        .innerJoin(
+          botProfileVersions,
+          and(
+            eq(botProfileVersions.botId, botProfiles.id),
+            eq(botProfileVersions.version, botProfiles.currentVersion),
+          ),
+        )
+        .where(eq(botProfiles.id, botId))
+        .limit(1);
+      if (!row) return undefined;
+      let parsed: Record<string, unknown> = {};
+      if (row.capabilitiesJson) {
+        try {
+          const raw = JSON.parse(row.capabilitiesJson);
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) parsed = raw as Record<string, unknown>;
+        } catch {
+          return undefined;
+        }
+      }
+      const primary = await readEffectiveBotPrimaryRoute(parsed).catch(() => null);
+      return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
+    },
+    fillModelGroupRoute: async (route) => {
+      const [filled] = await fillBotModelGroupRoutes([groupBotModelRoute(route)]);
+      return filled ? groupBotModelRouteOverrideOf(filled) : route;
+    },
   });
   ipcMain.handle(MAKER_INVOKE.GROUP_BOT_SETTINGS_LIST, async (event, groupIdRaw: unknown) => {
     assertTrustedAppRendererEvent(event);

@@ -1164,17 +1164,21 @@ function ModelSelectorContentView({
   const homeDeviceId = remoteAgent?.homeDeviceId;
   const rememberView = recordRecentUsage && !homeDeviceId && !deviceIdProp;
   const remoteAgentDevices = remoteAgent?.devices;
+  const currentProviderIsPluginEngine = pluginEngineKeyFromProviderId(currentProviderIdProp) !== null;
   const remoteProviderAgentDevices = useMemo(
     () => remoteAgentDevices?.filter((device) => !isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines)),
     [remoteAgentDevices, receivedShares, pluginEngines?.engines],
   );
-  const remoteAgentDeviceIsPluginShare = !!remoteAgentDeviceId && !!remoteAgentDevices?.some(
-    (device) => device.deviceId === remoteAgentDeviceId
-      && isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines),
+  const remoteAgentDeviceIsPluginShare = !!remoteAgentDeviceId && (
+    (isProviderShareAgentDeviceId(remoteAgentDeviceId) && currentProviderIsPluginEngine)
+    || !!remoteAgentDevices?.some(
+      (device) => device.deviceId === remoteAgentDeviceId
+        && isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines),
+    )
   );
   const selectionCatalogDeviceId = activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
   const preferredBrowseDeviceId =
-    pluginEngines?.active || remoteAgentDeviceIsPluginShare || activeSourceRouteAtOpen || customModelGroupActiveAtOpen
+    followSession?.active || pluginEngines?.active || remoteAgentDeviceIsPluginShare || activeSourceRouteAtOpen || customModelGroupActiveAtOpen
       ? null
       : remoteAgentDeviceId;
   const [remoteBrowse, setRemoteBrowse] = useState<{
