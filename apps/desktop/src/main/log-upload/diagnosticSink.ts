@@ -149,26 +149,39 @@ const MEDIA_UPLOAD_REASON_BY_ERROR_NAME: Record<string, string> = {
   TimeoutError: 'TIMEOUT',
 };
 
-function mediaUploadFailureReason(error: unknown): string {
-  if (!error || typeof error !== 'object') return 'OTHER';
-  const { code, message, name } = error as { code?: unknown; message?: unknown; name?: unknown };
-  for (const token of [code, message]) {
-    if (typeof token === 'string' && MEDIA_UPLOAD_REASON_CODES.has(token)) return token;
+export type MediaUploadCancelSource = 'sender' | 'sibling_failure';
+
+const MEDIA_UPLOAD_CANCEL_REASONS: Record<MediaUploadCancelSource, string> = {
+  sender: 'CANCELLED_BY_SENDER',
+  sibling_failure: 'CANCELLED_BY_SIBLING_FAILURE',
+};
+
+function mediaUploadFailureReason(error: unknown, cancelledBy: MediaUploadCancelSource | undefined): string {
+  try {
+    if (cancelledBy && Object.hasOwn(MEDIA_UPLOAD_CANCEL_REASONS, cancelledBy)) return MEDIA_UPLOAD_CANCEL_REASONS[cancelledBy];
+    if (!error || typeof error !== 'object') return 'OTHER';
+    const { code, message, name } = error as { code?: unknown; message?: unknown; name?: unknown };
+    for (const token of [code, message]) {
+      if (typeof token === 'string' && MEDIA_UPLOAD_REASON_CODES.has(token)) return token;
+    }
+    return typeof name === 'string' && Object.hasOwn(MEDIA_UPLOAD_REASON_BY_ERROR_NAME, name)
+      ? MEDIA_UPLOAD_REASON_BY_ERROR_NAME[name]!
+      : 'OTHER';
+  } catch {
+    return 'OTHER';
   }
-  return typeof name === 'string' && Object.hasOwn(MEDIA_UPLOAD_REASON_BY_ERROR_NAME, name)
-    ? MEDIA_UPLOAD_REASON_BY_ERROR_NAME[name]!
-    : 'OTHER';
 }
 
 export function recordMediaUploadDiagnostic(input: {
   error: unknown;
   mediaType: 'image' | 'file';
   sizeBytes?: number;
+  cancelledBy?: MediaUploadCancelSource;
 }): void {
   if (!recorder) return;
   const meta: Record<string, string> = {
     service: 'media', uploadKind: 'attachment', mediaType: input.mediaType, source: 'main',
-    reason: mediaUploadFailureReason(input.error),
+    reason: mediaUploadFailureReason(input.error, input.cancelledBy),
   };
   if (typeof input.sizeBytes === 'number' && Number.isFinite(input.sizeBytes)) {
     meta.sizeBucket = bucketMediaSizeBytes(input.sizeBytes);
