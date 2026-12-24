@@ -164,12 +164,20 @@ class UsageWidgetAllSubscriptionsTest {
       JSONObject().put("kind", "snapshot").put("receivedAtMs", 1).put("deviceName", "Mac").put(
         "snapshot",
         JSONObject().put("version", 1).put("generatedAtMs", 1).put("locale", "en").put("moneySymbol", "$")
-          .put("sources", JSONArray().put(wallet))
+          .put("sources", JSONArray().put(wallet).put(JSONObject(wallet.toString()).put("id", "second").put("name", "Second")))
           .put("usage", JSONObject().put("scope", "all").put("days", JSONArray()).put("daily", JSONArray()))
           .put("strings", JSONObject()),
       ),
     )
     assertNull(balancesOnly.arranged(emptyList(), emptyList(), allSubscriptions = true))
+    val wallets = balancesOnly.snapshotOrNull!!.sources.map { AccountKey(it).encoded }
+    val filtered = balancesOnly.arranged(emptyList(), wallets.take(1), allSubscriptions = true)
+    assertEquals(listOf("second"), shown(filtered?.first ?: balancesOnly))
+    val reordered = balancesOnly.arranged(wallets.takeLast(1), emptyList(), allSubscriptions = true)
+    assertEquals(listOf("second", "wallet"), shown(reordered?.first ?: balancesOnly))
+    assertEquals(1, reordered?.second ?: 0)
+    val none = balancesOnly.arranged(emptyList(), wallets, allSubscriptions = true)
+    assertTrue(shown(none?.first ?: balancesOnly).isEmpty())
   }
 
   @Test

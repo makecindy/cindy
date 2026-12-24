@@ -125,8 +125,16 @@ let oldAll = all(unmapped)
 check(ids(oldAll.state) == ["c1", "c2", "c3", "c4", "c5"] && values(oldAll.state) == ["11", "22", "33", "44", "55"],
       "all subscriptions also works without routing, got \(ids(oldAll.state))")
 check(WidgetState.empty.arranged(pinned: nil, hidden: nil, allSubscriptions: true) == nil, "non-snapshots stay empty in all mode")
-let balancesOnly = try! JSONDecoder().decode(WidgetState.self, from: Data(#"{"kind":"snapshot","receivedAtMs":1,"deviceName":"Mac","snapshot":{"version":1,"generatedAtMs":1,"locale":"en","moneySymbol":"$","sources":[{"id":"wallet","kind":"balance","name":"Wallet","logo":null,"monogram":"W","value":"$5","unit":null,"label":null,"level":"normal","fill":0,"reserve":false,"emphasized":false,"when":""}],"usage":{"scope":"all","days":[],"daily":[]},"strings":{}}}"#.utf8))
+let balancesOnly = try! JSONDecoder().decode(WidgetState.self, from: Data(#"{"kind":"snapshot","receivedAtMs":1,"deviceName":"Mac","snapshot":{"version":1,"generatedAtMs":1,"locale":"en","moneySymbol":"$","sources":[{"id":"wallet","kind":"balance","name":"Wallet","logo":null,"monogram":"W","value":"$5","unit":null,"label":null,"level":"normal","fill":0,"reserve":false,"emphasized":false,"when":""},{"id":"second","kind":"balance","name":"Second","logo":null,"monogram":"W","value":"$5","unit":null,"label":null,"level":"normal","fill":0,"reserve":false,"emphasized":false,"when":""}],"usage":{"scope":"all","days":[],"daily":[]},"strings":{}}}"#.utf8))
 check(balancesOnly.arranged(pinned: nil, hidden: nil, allSubscriptions: true) == nil, "all subscriptions stays empty when there is no subscription")
+let wallets = balancesOnly.snapshot!.sources.map { AccountKey(source: $0).encoded }
+let filtered = balancesOnly.arranged(pinned: nil, hidden: [wallets[0]], allSubscriptions: true)
+check(ids(filtered?.state ?? balancesOnly) == ["second"], "balance fallback respects hiding")
+let reordered = balancesOnly.arranged(pinned: [wallets[1]], hidden: nil, allSubscriptions: true)
+check(ids(reordered?.state ?? balancesOnly) == ["second", "wallet"] && reordered?.pinnedCount == 1, "balance fallback respects pins")
+let none = balancesOnly.arranged(pinned: nil, hidden: wallets, allSubscriptions: true)
+check(ids(none?.state ?? balancesOnly).isEmpty, "all hidden balances stay hidden")
+
 
 let rows = expanded.state.snapshot!.sources
 for (name, capacity, expected) in [("small", QuotaColumns.small, [["c1", "c2", "c3", "c4"], ["c5"]]), ("medium", QuotaColumns.medium, [["c1", "c2", "c3", "c4", "c5"]]), ("large", QuotaColumns.large, [["c1", "c2", "c3", "c4", "c5"]])] {

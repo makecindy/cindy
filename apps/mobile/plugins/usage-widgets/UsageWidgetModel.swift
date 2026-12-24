@@ -245,8 +245,9 @@ enum WidgetState: Decodable {
     let hiddenKeys = (hidden ?? []).map(AccountKey.init(encoded:))
     let accounts = snapshot.sources
     if allSubscriptions {
-      let flat = accounts.filter { $0.kind == "subscription" }
-      guard !flat.isEmpty else { return nil }
+      let subscriptions = accounts.filter { $0.kind == "subscription" }
+      guard !subscriptions.isEmpty || !pinnedKeys.isEmpty || !hiddenKeys.isEmpty else { return nil }
+      let flat = subscriptions.isEmpty ? accounts : subscriptions
       let tree = overview ?? accounts
       func leaves(_ key: AccountKey, in sources: [WidgetSource]) -> [String] {
         key.matches(in: sources, accounts: accounts).flatMap { match in

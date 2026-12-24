@@ -226,9 +226,11 @@ sealed class WidgetState {
     if (this !is Snapshot) return null
     val overview = snapshot.overviewSources()
     if (allSubscriptions) {
-      val flat = snapshot.sources.filter { it.kind == "subscription" }
-      if (flat.isEmpty()) return null
       val accounts = snapshot.sources
+      val flat = accounts.filter { it.kind == "subscription" }.ifEmpty {
+        if (pinned.isEmpty() && hidden.isEmpty()) return null
+        accounts
+      }
       val tree = overview.ifEmpty { accounts }
       val hiddenLeaves = hidden.flatMap { encoded ->
         AccountKey.leaves(encoded, tree, accounts) + AccountKey.leaves(encoded, flat, accounts)
