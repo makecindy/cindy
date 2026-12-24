@@ -5,17 +5,16 @@ export default {
   real: 'UnifiedModelList, shared mode classification, management filters/groups and localized labels',
   notCovered: 'Live catalog delivery and Decisions API execution; all models are fixture data',
   cases: {
-    'managed-media': { about: 'An enterprise media-only directory shows its discounted unit price without personal switches' },
+    'managed-media': { about: 'An enterprise media-only directory looks like function models of other providers: expanded, no list price, settings and a switch per model' },
     default: { about: 'Decision, rerank, OCR and image editing alongside image, video and speech models' },
     'two-axes': { about: 'Chat models have a picker-visibility switch and a 已隐藏 group; function-type models have one enable switch and stay in place when off' },
   },
   async check(page, ui) {
     if (ui.case === 'managed-media') {
       await page.getByText('Seedream-Image-v5.5', { exact: true }).waitFor();
-      if (await page.getByText(await ui.t('settings.providers.models.capabilityGroupHint')).count())
-        throw new Error('Managed media incorrectly describes personal visibility controls');
-      if (await page.getByRole('switch').count()) throw new Error('Managed media is read-only');
-      if (await page.getByText(/8[.,]00/).count() !== 6) throw new Error('Missing discounted media prices');
+      if (await page.getByText('¥').count()) throw new Error('Managed media must not show list prices');
+      const settings = await page.getByRole('button', { name: /Seedream-Image-v5.5/ }).count();
+      if (!settings || await page.getByRole('switch').count() !== 12) throw new Error('Every managed media model needs settings and a switch');
       await ui.capture('managed-media');
       return;
     }

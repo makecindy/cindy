@@ -5104,7 +5104,6 @@
           "pricing": "价目",
           "pricingLabel": "价目",
           "noPricing": "此路由无报价数据",
-          "mediaPrice": "每百万词元 {{price}}，据实计费",
           "perMtok": "/ 百万 tokens",
           "discount": "折扣",
           "reasoningToggle": "自识 · 启闭思考",

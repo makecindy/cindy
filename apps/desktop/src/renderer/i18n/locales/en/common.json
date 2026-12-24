@@ -5165,7 +5165,6 @@
           "pricing": "Pricing",
           "pricingLabel": "Pricing",
           "noPricing": "No pricing data for this route",
-          "mediaPrice": "{{price}} per million tokens, billed on actual usage",
           "perMtok": "/ million tokens",
           "discount": "Discount",
           "reasoningToggle": "Auto · Thinking on/off",
