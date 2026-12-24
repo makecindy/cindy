@@ -20,7 +20,11 @@ interface PlanActionCardProps {
   onCancel?: (requestId: string) => void;
 }
 
-export function PlanActionCard({
+export function PlanActionCard(props: PlanActionCardProps) {
+  return <PlanActionCardRequest key={props.requestId} {...props} />;
+}
+
+function PlanActionCardRequest({
   requestId, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
 }: PlanActionCardProps) {
   const { t } = useTranslation();

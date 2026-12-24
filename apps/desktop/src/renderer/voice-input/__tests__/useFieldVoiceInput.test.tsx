@@ -349,6 +349,46 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     expect(screen.getByTestId('dialog-voice').getAttribute('aria-pressed')).toBe('false');
   });
 
+  it('does not carry unfinished feedback into a replacement plan review', () => {
+    const respond = vi.fn();
+    const card = (requestId: string) => (
+      <Tooltip.Provider>
+        <PlanActionCard requestId={requestId} onRespond={respond} />
+      </Tooltip.Provider>
+    );
+    const view = render(card('review-a'));
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.planReview.feedbackPlaceholder' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Only feedback for A' } });
+
+    view.rerender(card('review-a'));
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Only feedback for A');
+
+    view.rerender(card('review-b'));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.planReview.feedbackPlaceholder' }));
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it('makes a replacement plan review actionable even when the previous review was answered', () => {
+    const respond = vi.fn();
+    const card = (requestId: string) => (
+      <Tooltip.Provider>
+        <PlanActionCard requestId={requestId} onRespond={respond} />
+      </Tooltip.Provider>
+    );
+    const view = render(card('review-a'));
+    const approve = () => screen.getByRole('button', { name: 'newChat.planReview.approve' });
+    fireEvent.click(approve());
+    expect(respond).toHaveBeenCalledExactlyOnceWith('review-a', true);
+    expect(approve().hasAttribute('disabled')).toBe(true);
+
+    view.rerender(card('review-b'));
+    expect(approve().hasAttribute('disabled')).toBe(false);
+    fireEvent.click(approve());
+    expect(respond).toHaveBeenNthCalledWith(2, 'review-b', true);
+  });
+
   it('lets PlanActionCard start dictation from its collapsed row, cancel on Escape, and submit finalized text on Enter', async () => {
     const onRespond = vi.fn();
     render(
