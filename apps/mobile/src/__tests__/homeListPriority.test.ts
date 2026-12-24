@@ -176,6 +176,33 @@ describe('collectHomePriorityContext', () => {
   });
 });
 
+describe('collectHomePriorityContext · offline computer', () => {
+  it('ranks tasks and automation groups by what the computer last reported', () => {
+    const latest = item('latest');
+    const group = { ...latest, automationGroup: { items: [latest, item('earlier')] } } as RemoteSessionListItem;
+    const ctx = collectHomePriorityContext(
+      [item('wait'), item('done'), item('run'), item('idle'), group],
+      new Set(),
+      createViewedPriorityHoldState(),
+      new Map([
+        ['wait', { waiting: true as const }],
+        ['done', { unread: true as const }],
+        ['run', { running: true as const }],
+        ['earlier', { unread: true as const }],
+      ]),
+    );
+
+    const ranks = ['wait', 'done', 'run', 'idle', 'latest'].map(id => naturalPriorityRankForId(id, ctx));
+    expect(ranks).toEqual([
+      LIVE_TASK_PRIORITY.waiting,
+      LIVE_TASK_PRIORITY.unread,
+      LIVE_TASK_PRIORITY.running,
+      LIVE_TASK_PRIORITY.rest,
+      LIVE_TASK_PRIORITY.unread,
+    ]);
+  });
+});
+
 describe('collectHomePriorityContext · automation groups', () => {
   it('lifts a member run that is unread or waiting onto the group representative', () => {
     const run = (id: string, extra: Partial<RemoteSessionListItem> = {}) => ({

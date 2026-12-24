@@ -1,6 +1,15 @@
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock';
+import {
+  FileSidebarAction,
+  isDirectSidebarFileCandidate,
+  openResolvedFileInSidebar,
+  resolveSidebarFileTarget,
+} from './FileSidebarAction';
+import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
 import { openHtmlFileByPreference } from './messageLinkActions';
+import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 import { DocSearchBar } from '@/features/cc-agent/workdir-browse/DocSearchBar';
 import {
   AttachmentCollectionPreview,
@@ -77,6 +86,7 @@ interface TextLightboxProps {
   changedBadge?: ReactNode;
   refreshToken?: number;
   onRefreshed?: (fresh: boolean) => void;
+  forceModal?: boolean;
 }
 
 const OVERSIZE_LIMIT_MB = 10;
@@ -101,9 +111,48 @@ type LoadState =
   | { phase: 'oversize'; size: number; limitMb: number }
   | { phase: 'error'; message: string };
 
+function hasInitialLineTarget(initialLine?: number): boolean {
+  return initialLine != null && Number.isFinite(initialLine) && initialLine >= 1;
+}
+
 export function TextLightbox(props: TextLightboxProps) {
+  const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const ctx = useChatSessionFile();
+  const target = useSidebarTargetSessionId(ctx.disableFileSidebar ? undefined : ctx.sessionId);
+  const kind = attachmentPreviewKind(props.filePath);
+  const isMediaKind = kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'model';
+  const wantSidebar =
+    !props.forceModal &&
+    !disabled &&
+    !collection &&
+    !hasInitialLineTarget(props.initialLine) &&
+    getMediaPreviewOpenPreference() === 'sidebar';
+  const directTarget = isDirectSidebarFileCandidate(props.filePath)
+    ? resolveSidebarFileTarget({
+        target,
+        ctx,
+        filePath: props.filePath,
+        name: props.fileName ?? basename(props.filePath),
+        localPath: isRemoteFileOrigin(ctx.origin) ? null : props.filePath,
+      })
+    : null;
+  const suppressModal = useAutoOpenInSidebar({
+    enabled: wantSidebar && directTarget !== null,
+    open: (isCurrent) => openResolvedFileInSidebar(directTarget!, isCurrent),
+    onOpened: props.onClose,
+    errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
+  });
   const items = useOpeningCollection(props.filePath);
-  useLightboxLayerPresence(!items && props.trackPresence !== false);
+  const directMediaRedirect = wantSidebar && isMediaKind && Boolean(target);
+  useLightboxLayerPresence(!suppressModal && !directMediaRedirect && !items && props.trackPresence !== false);
+  if (suppressModal) return null;
+  if (directMediaRedirect)
+    return (
+      <Suspense fallback={null}>
+        <FileLightbox {...props} trackPresence={false} />
+      </Suspense>
+    );
   if (items)
     return (
       <AttachmentCollectionPreview
@@ -114,7 +163,6 @@ export function TextLightbox(props: TextLightboxProps) {
         onClose={props.onClose}
       />
     );
-  const kind = attachmentPreviewKind(props.filePath);
   return kind === 'text' ||
     kind === 'markdown' ||
     kind === 'html' ||
@@ -129,13 +177,17 @@ export function TextLightbox(props: TextLightboxProps) {
   );
 }
 
-function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed }: TextLightboxProps) {
+function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed, forceModal }: TextLightboxProps) {
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
   const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
   const [isVisible, setIsVisible] = useState(false);
   const [loadState, setLoadState] = useState<LoadState>({ phase: 'loading' });
   const sessionFileCtx = useChatSessionFile();
+  const sidebarTarget = useSidebarTargetSessionId(
+    sessionFileCtx.disableFileSidebar ? undefined : sessionFileCtx.sessionId,
+  );
   const remoteOrigin = isRemoteFileOrigin(sessionFileCtx.origin) ? sessionFileCtx.origin : null;
   const previewRemoteMediaOrigin = useMemo(
     () => (remoteOrigin ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined),
@@ -213,6 +265,28 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     loadState.phase === 'error' ||
     loadState.phase === 'ready';
   const localActionsReady = !remoteOrigin || remoteCopy !== null;
+  const deferredSidebarTarget =
+    loadState.phase === 'ready' && localActionsReady
+      ? resolveSidebarFileTarget({
+          target: sidebarTarget,
+          ctx: sessionFileCtx,
+          filePath,
+          name: displayName,
+          localPath: remoteCopy?.cachePath ?? filePath,
+        })
+      : null;
+  useAutoOpenInSidebar({
+    enabled:
+      !forceModal &&
+      !disabled &&
+      !collection &&
+      targetLine === null &&
+      getMediaPreviewOpenPreference() === 'sidebar' &&
+      deferredSidebarTarget !== null,
+    open: (isCurrent) => openResolvedFileInSidebar(deferredSidebarTarget!, isCurrent),
+    onOpened: onClose,
+    errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
+  });
 
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
@@ -551,6 +625,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           actions={
             <>
               {changedBadge}
+              {loadState.phase === 'ready' && localActionsReady && (
+                <FileSidebarAction filePath={filePath} name={displayName}
+                  localPath={remoteCopy?.cachePath ?? filePath} onOpened={handleClose} />
+              )}
               <PreviewButton
                 label={t('attachmentPreview.find')}
                 onClick={openSearch}

@@ -1520,4 +1520,36 @@ describe('interaction shared model', () => {
       toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages' },
     })).toMatchObject({ kind: 'mcp', subject: 'other' });
   });
+
+  it('unwraps strict Codex Cindy call_tool envelopes for plugin and MCP permission summaries', () => {
+    const wrappedGhost = describePermissionAction('mcp:cindy', {
+      serverName: 'cindy',
+      toolName: 'call_tool',
+      toolParams: {
+        name: 'ghost_call',
+        args: { ghost_id: 'feishu', device: 'dev-work', tool: 'read_messages', args: { limit: 5 } },
+      },
+    });
+    expect(wrappedGhost).toEqual({ kind: 'plugin', subject: 'feishu', device: 'dev-work', preview: 'read_messages {"limit":5}' });
+    expect(permissionTitle({ toolName: 'mcp:cindy', input: { serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'feishu', device: 'dev-work' } } } })).toContain('dev-work');
+
+    expect(describePermissionAction('mcp:cindy', {
+      serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_market_install', args: { slug: 'demo' } },
+    })).toEqual({ kind: 'mcp', subject: 'cindy', preview: 'ghost_market_install {"slug":"demo"}' });
+    expect(describePermissionAction('mcp:cindy:call_tool', { name: 'deliver_files', args: { path: '/tmp/a' } })).toMatchObject({ kind: 'mcp', subject: 'cindy' });
+    expect(describePermissionAction('mcp__cindy__call_tool', { name: 'media', args: {} })).toEqual({ kind: 'mcp', subject: 'cindy', preview: 'media' });
+  });
+
+  it('does not unwrap malformed Cindy call_tool envelopes', () => {
+    for (const input of [
+      { name: 'ghost_call', args: {}, extra: true },
+      { name: ' ghost_call', args: {} },
+      { name: 'call_tool', args: {} },
+      { name: 'list_tools', args: {} },
+      { name: 'ghost_start_demo', args: {} },
+      { name: 'deliver_files', args: [] },
+    ]) {
+      expect(describePermissionAction('mcp:cindy:call_tool', input)).toEqual({ kind: 'mcp', subject: 'cindy', preview: `call_tool ${JSON.stringify(input)}` });
+    }
+  });
 });

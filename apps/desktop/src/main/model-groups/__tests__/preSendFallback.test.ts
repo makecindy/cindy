@@ -9,6 +9,7 @@ import {
 } from '../../../shared/modelGroups.js';
 import { runModelGroupBeforeSend } from '../applyTurnRouting.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
+import { readModelGroupCustomProviderDeletions, recordModelGroupCustomProviderDeletion } from '../sourceStatus.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 import type { ModelGroupCandidateFacts } from '../pick.js';
 import {
@@ -282,6 +283,112 @@ describe('smart routing pre-send fallback', () => {
       source: 'user', agentKind: 'pi', model: 'local-model', providerId: 'local',
     })).resolves.toEqual({ action: 'keep', reason: 'unbound' });
     expect(locations).not.toHaveBeenCalled();
+  });
+
+  it.each(['cached', 'in-flight'] as const)('reloads a %s local directory after deletion and recognises a recreated provider', async state => {
+    const scope = `local-deletion-${state}`;
+    const current = { source: 'user', agentKind: 'codex' as const, providerId: 'demo-custom', model: 'demo-model' };
+    const replacement = { agentKind: 'codex' as const, providerId: 'replacement', model: current.model };
+    const view = (id: string, name: string) => ({
+      id, name, source: 'user', type: 'openai', connected: true, agents: ['codex'],
+      routing: { codex: { authStrategy: 'api-key-header' } },
+      models: { codex: [{ id: current.model, name: 'Demo', mode: 'chat' }] },
+    }) as unknown as ProviderView;
+    const replacementView = view(replacement.providerId, 'Replacement');
+    let views = [view(current.providerId, 'Original provider'), replacementView];
+    let tick = 100_000;
+    const localViews = vi.fn(async () => views);
+    const route: ModelGroupRoute = { id: 'demo', name: 'Demo', strategy: 'weighted', autoSwitch: false, candidates: [replacement] };
+    bindingsState.config = { routes: [route] };
+    bindingsState.binding = { selection: { type: 'route', id: route.id }, pickedKey: modelGroupCandidateKey(current), at: tick };
+    const runtime = createModelGroupRuntime({
+      scope: () => scope, localViews, now: () => tick, localAgents: () => ['codex'],
+      localSubscriptionQuota: () => null, harnessInstalled: async () => true, quotaWindows: async () => new Map(),
+      runningSessions: () => [], readSession: async () => null, isShared: () => false, hasGoal: async () => false,
+    });
+    try {
+      await expect(runtime.isBoundSourceDisabled('task', current)).resolves.toBe(false);
+      expect(localViews).toHaveBeenCalledOnce();
+
+      const staleRead = Promise.withResolvers<ProviderView[]>();
+      let refreshing: Promise<void> | undefined;
+      if (state === 'in-flight') {
+        localViews.mockReturnValueOnce(staleRead.promise);
+        runtime.invalidateLocalCatalog();
+        refreshing = runtime.refreshAutoModelGroupRoutes();
+      }
+      tick += 100;
+      const oldViews = views;
+      views = [replacementView];
+      recordModelGroupCustomProviderDeletion(scope, current.providerId, 'Original provider', ['codex']);
+      staleRead.resolve(oldViews);
+      await refreshing;
+      await expect(runtime.isBoundSourceDisabled('task', current)).resolves.toBe(true);
+      expect(localViews).toHaveBeenCalledTimes(state === 'cached' ? 2 : 3);
+      await expect(runtime.evaluateTurnRouting('task', current)).resolves.toMatchObject({
+        action: 'switch', cause: 'source-disabled', fromSource: 'Original provider', target: replacement,
+      });
+      expect(readModelGroupCustomProviderDeletions(scope).has(current.providerId)).toBe(true);
+      const readsBeforeRecreation = localViews.mock.calls.length;
+
+      tick += 1_001;
+      views = [view(current.providerId, 'Recreated provider'), replacementView];
+      await expect(runtime.isBoundSourceDisabled('task', current)).resolves.toBe(false);
+      expect(localViews).toHaveBeenCalledTimes(readsBeforeRecreation + 1);
+      expect(readModelGroupCustomProviderDeletions(scope).has(current.providerId)).toBe(false);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('does not carry old remote suspension evidence into a stale or different owner catalog', async () => {
+    const current = { source: 'user', agentKind: 'codex' as const, providerId: 'demo-provider', model: 'demo-model', agentDeviceId: 'demo-peer' };
+    const view = { id: current.providerId, name: 'Demo', agents: ['codex'], suspended: true } as unknown as ProviderView;
+    const replacement = { agentKind: 'codex' as const, providerId: 'replacement', model: current.model };
+    const replacementView = {
+      id: replacement.providerId, name: 'Replacement', source: 'user', type: 'openai', connected: true, agents: ['codex'],
+      routing: { codex: { authStrategy: 'api-key-header' } },
+      models: { codex: [{ id: current.model, name: 'Demo', mode: 'chat' }] },
+    } as unknown as ProviderView;
+    bindingsState.config = { routes: [{ id: 'demo', name: 'Demo', strategy: 'weighted', autoSwitch: false, candidates: [replacement] }] };
+    let scope = 'owner-a';
+    let stale = false;
+    let tick = 100_000;
+    const remoteViews = vi.fn(async () => ({ views: [view], stale }));
+    bindingsState.binding = { selection: { type: 'route', id: 'demo' }, pickedKey: modelGroupCandidateKey(current), at: Date.now() };
+    const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
+      scope: () => scope,
+      localViews: async () => [replacementView],
+      localAgents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations: async () => ({ locations: [{ agentDeviceId: 'demo-peer' }] }),
+      remoteViews,
+      now: () => tick,
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+    });
+    try {
+      await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+      await expect(runtime.isBoundSourceDisabled('task', current)).resolves.toBe(true);
+      await expect(runtime.isBoundSourceDisabled('task', { ...current, agentDeviceId: 'different-peer' })).resolves.toBe(false);
+      tick += 60_001;
+      await expect(runtime.evaluateTurnRouting('task', current)).resolves.toMatchObject({
+        action: 'switch', cause: 'source-disabled', target: replacement,
+      });
+      expect(remoteViews.mock.calls.length).toBeGreaterThanOrEqual(2);
+      stale = true;
+      runtime.invalidateRemoteCatalogs();
+      await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+      await expect(runtime.isBoundSourceDisabled('task', current)).resolves.toBe(false);
+      scope = 'owner-b';
+      await expect(runtime.isBoundSourceDisabled('task', current)).resolves.toBe(false);
+    } finally {
+      runtime.dispose();
+    }
   });
 
   it('waits for remote catalogs in evaluateTurnRouting when remote cache is unready or invalidated so merged share routes can fall back', async () => {

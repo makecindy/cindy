@@ -219,6 +219,50 @@ describe('MobileOutboxBridge idle streaming guard', () => {
     expect(h.deliveryRun).toHaveBeenCalledOnce();
   });
 
+  it('rechecks a denied anchor only once after idle peer recovery and reopening without new messages', async () => {
+    const actual = await vi.importActual<typeof import('@/session/durableOutboxDelivery')>('@/session/durableOutboxDelivery');
+    const history = vi.fn(async () => { throw Object.assign(new Error('unsupported'), { code: 'CHANNEL_NOT_ALLOWED' }); });
+    const enqueue = vi.fn();
+    vi.mocked(createDurableOutboxDelivery).mockImplementationOnce(deps => actual.createDurableOutboxDelivery({
+      ...deps,
+      store: { ...deps.store, ready: async () => {} },
+      sessionPolicy: async () => 'deliver',
+      cacheHistory: async () => false,
+      observedHistory: () => false,
+      trace: vi.fn(),
+      history,
+      enqueue,
+    }));
+    h.records = [{ accountId: 'fixture-account', deviceId: 'pc', state: 'host-owned', historyConfirmed: true, retrySafe: false,
+      enqueueStarted: true, item: { sessionId: 's', clientId: 'c' } }];
+    const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    h.historyActive = true;
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    await advance();
+    expect(history).toHaveBeenCalledOnce();
+    h.historyActive = false;
+    await act(async () => notifyPeerDeliveryRecovery('other'));
+    h.historyActive = true;
+    await advance();
+    expect(history).toHaveBeenCalledOnce();
+    h.historyActive = false;
+    await act(async () => {
+      notifyPeerDeliveryRecovery('pc');
+      notifyPeerDeliveryRecovery('pc');
+    });
+    await advance();
+    expect(history).toHaveBeenCalledOnce();
+    h.historyActive = true;
+    await advance();
+    expect(history).toHaveBeenCalledTimes(2);
+    h.historyActive = false;
+    await advance();
+    h.historyActive = true;
+    await advance();
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   it('parks unsent failed and suspended records but resumes for retries and settlement', async () => {
     await act(async () => root.render(createElement(MobileOutboxBridge)));
     const run = async (options: Record<string, unknown>) => {
