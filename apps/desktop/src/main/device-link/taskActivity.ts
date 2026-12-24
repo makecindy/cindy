@@ -55,15 +55,16 @@ export function projectHostTaskActivity(
   const rank = { 'needs-interaction': 0, completed: 1, error: 1, running: 2 };
   candidates.sort((a, b) => rank[a.phase] - rank[b.phase]);
   const interrupted = options.interrupted ?? [];
-  const waiting = new Set(candidates.filter(row => row.phase === 'needs-interaction').map(row => row.sessionId));
-  for (const task of interrupted) waiting.add(task.sessionId);
+  const waiting = candidates.filter(row => row.phase === 'needs-interaction');
+  const interruptedIds = new Set(interrupted.map(task => task.sessionId));
+  for (const row of waiting) interruptedIds.delete(row.sessionId);
   const first = candidates[0];
   const interruptedFirst = first?.phase !== 'needs-interaction' ? interrupted[0] : undefined;
   const companion = options.includeCompanion && first && first.phase !== 'running'
     ? hostTaskActivityCompanion(first.companion)
     : undefined;
-  const waitingCount = waiting.size;
-  const unreadCount = candidates.filter(row => !waiting.has(row.sessionId) && (row.phase === 'completed' || row.phase === 'error')).length;
+  const waitingCount = waiting.length + interruptedIds.size;
+  const unreadCount = candidates.filter(row => !interruptedIds.has(row.sessionId) && (row.phase === 'completed' || row.phase === 'error')).length;
   const runningCount = candidates.filter((row) => row.phase === 'running').length;
   const ongoingRow = waitingCount === 0 && unreadCount > 0 && runningCount > 0
     ? candidates.find((row) => row.phase === 'running')

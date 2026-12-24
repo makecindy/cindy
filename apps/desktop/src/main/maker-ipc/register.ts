@@ -3725,8 +3725,10 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
         if (!runner.isCovering(sessionId)) leadAuthorities.delete(sessionId);
       }
       startupAutoContinuePending.decide(scope, []);
-      if (startupAutoResumeState?.scope === scope) startupAutoResumeState.decided = true;
-      refreshDeviceLinkTaskActivity();
+      if (activeStartupAutoResumeRunner === runner && startupAutoResumeState?.scope === scope) {
+        startupAutoResumeState.decided = true;
+        refreshDeviceLinkTaskActivity();
+      }
       return summary;
     })
     .then(settleDeferred);
@@ -3797,9 +3799,10 @@ const STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS = 45_000;
 
 export async function readStartupInterruptedActivity(): Promise<StartupInterruptedActivity> {
   const scope = activeOwnerScopeKey();
+  const startup = startupAutoResumeState;
   const pending = { waiting: true, unresolved: null, tasks: [] };
-  const current = () => scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
-  if (!current() || startupAutoResumeState?.scope !== scope || !startupAutoResumeState.decided) return pending;
+  const current = () => startup === startupAutoResumeState && scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
+  if (!current() || startup?.scope !== scope || !startup.decided) return pending;
   const rows = await listInterruptedPendingRows({ includeBotTasks: true });
   const questions = await findInterruptedAwaitingAnswerCards(rows);
   const groups = new Map<string, StartupInterruptedTask>();

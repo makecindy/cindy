@@ -12016,6 +12016,7 @@ async function initializeReadyDesktop(): Promise<void> {
   initDeviceLinkService({
     taskActivity: getAgentIslandService() ?? undefined,
     readStartupInterruptedActivity: hostClientMode ? undefined : readStartupInterruptedActivity,
+    isDesktopFocused: hasFocusedAppWindow,
     onOnline: isIndependentRemoteDaemonOptIn() ? maybeResumeRemoteDesktopViewer : undefined,
     onControlledStateChanged: refreshQuotaPanelsControlState,
     onUpdateRelaunchBusyChanged: (busy) => {

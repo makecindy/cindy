@@ -2306,7 +2306,9 @@ export class AgentInputCoordinator {
 
   hasPendingInterruptionContinuation(sessionId: string): boolean {
     const state = this.states.get(sessionId);
-    return !!state && !state.queuePaused && state.pendingQueue.some(isUiContinuationItem);
+    const active = state?.activeTurn?.item;
+    return !!(active && isUiContinuationItem(active))
+      || !!state && !state.queuePaused && state.pendingQueue.some(isUiContinuationItem);
   }
 
   canResumeStartupInterruptedTurn(sessionId: string): boolean {
