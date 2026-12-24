@@ -25,6 +25,7 @@ import {
   groupAssistantId, readChatActors, readChatMe, type ChatRequest,
 } from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { readTeammateProjectMode } from '../../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
+import { groupBotModelRoute, groupBotModelRouteOverrideOf } from '../../../../desktop/src/shared/groupBotSettings.js';
 import { ownTeammateProjectPrimaryModel, readOwnTeammateProject } from '../../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { createHostGroupChatRequest } from '../../agent/group-chat-request.js';
@@ -644,6 +645,13 @@ export function batchOneSources(s: BatchSource, source: {
       return source.groupEntry?.()?.readProjectDir?.(groupId) ?? null;
     },
     readEffectiveBotModelChain: profilePorts.readEffectiveBotModelChain,
+    fillModelGroupRoute: async route => {
+      if (!source.current()) missing();
+      const [filled] = await profilePorts
+        .readEffectiveBotModelChain({ modelChainOverride: [groupBotModelRoute(route)] })
+        .catch(() => []);
+      return filled ? groupBotModelRouteOverrideOf(filled) : route;
+    },
   };
   let localDeviceId: string | undefined;
   const localIdentity = Object.freeze({
