@@ -16215,6 +16215,8 @@
       "feishuReply": {
         "reactions": "Emoji-Reaktionen",
         "reactionsHint": "Automatisch mit einem Emoji auf eingehende Nachrichten reagieren.",
+        "directTopics": "Threads in Direktnachrichten",
+        "directTopicsHint": "Jede neue Direktnachricht startet einen eigenen Thread. Antworte im Thread, um das Gespräch fortzusetzen.",
         "progressCard": "Fortschrittskarte",
         "progressCardHint": "Wenn die Karte deaktiviert ist, wird kein Fortschritt angezeigt. Die Antwort kommt meist nach Abschluss der Aufgabe als neue Nachricht. Bevor eine Frage gestellt oder um Bestätigung gebeten wird, kann dennoch schon ein Teil des Antworttexts gesendet werden.",
         "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen."

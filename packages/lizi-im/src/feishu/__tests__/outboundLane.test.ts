@@ -131,6 +131,28 @@ describe('feishu outbound lane routing', () => {
     rebindFresh();
   });
 
+  it('threads the first progress reply and routes independent question and approval cards by receipt', async () => {
+    const a = 'feishu-root:om_a:oc_dm';
+    const b = 'feishu-root:om_b:oc_dm';
+    const progress = await start('ou_owner', 'progress', { threadTs: a });
+    await progress.finalize('answer');
+    await outbound.sendText('ou_owner', 'follow-up', { threadTs: b });
+    for (const [scope, body] of [[a, 'question'], [b, 'approval']] as const) {
+      larkMocks.reply.mockResolvedValueOnce({ data: { message_id: 'om_' + body } });
+      await outbound.sendInteractive('ou_owner', { body, buttons: [] }, { threadTs: scope });
+    }
+    expect(larkMocks.reply.mock.calls.map(([payload]) => payload)).toMatchObject(
+      ['om_a', 'om_b', 'om_a', 'om_b'].map(message_id => ({ path: { message_id }, data: { reply_in_thread: true } })),
+    );
+    expect(outbound.resolveCardLane('om_approval', 'oc_dm')).toBe(b);
+    expect(outbound.resolveCardLane('om_question', 'oc_dm')).toBe(a);
+    expect(outbound.resolveCardLane('om_question', 'oc_other')).toBeNull();
+    await expect(outbound.sendText('ou_other', 'wrong user', { threadTs: a })).rejects.toThrow();
+    outbound.bindClient(otherCreds);
+    expect(outbound.resolveCardLane('om_question', 'oc_dm')).toBeNull();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     'keeps streamed and final cards on their creating connection (caller connected=%s)',
     async (callerConnected) => {

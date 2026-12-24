@@ -7,6 +7,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/FeishuReplySettings.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
@@ -31,6 +32,10 @@ Open the desktop IM bot settings and select your platform. Available connection 
 | Telegram / Discord | Create a bot, enter its Bot Token in the form and specify the user allowed to start tasks when prompted. |
 
 Save the connection, then send the bot a direct message such as “Reply: connected.” Once it replies, invite it into the intended group and use the group's configured activation method.
+
+## Keep direct messages in separate threads
+
+In the reply settings for your Feishu or Lark connection, turn on **Direct message threads**. Send a new message in the main chat to start a separate conversation. Reply inside a thread to continue it. This setting is off by default and does not affect groups.
 
 ## Enable cards for a custom Feishu or Lark bot
 

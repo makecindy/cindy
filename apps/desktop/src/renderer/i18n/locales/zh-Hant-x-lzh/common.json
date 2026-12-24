@@ -16140,6 +16140,8 @@
       "feishuReply": {
         "reactions": "表情回應",
         "reactionsHint": "收訊即以表情應之。",
+        "directTopics": "私談分題",
+        "directTopicsHint": "私談每發新言，另立一題。題中作答，則續前談。",
         "progressCard": "工作進度卡",
         "progressCardHint": "關之則不示進度。常俟事畢，另發新訊以覆。發問或請確認之前，猶或先發覆文之一部。",
         "saveFailed": "未能存之，請再試。"

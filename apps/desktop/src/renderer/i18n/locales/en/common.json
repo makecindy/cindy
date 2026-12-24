@@ -16205,6 +16205,8 @@
       "feishuReply": {
         "reactions": "Emoji reactions",
         "reactionsHint": "Automatically react to incoming messages with an emoji.",
+        "directTopics": "Direct message threads",
+        "directTopicsHint": "Start a separate thread for each new direct message. Reply in a thread to continue that conversation.",
         "progressCard": "Progress card",
         "progressCardHint": "Turn off to hide progress. Replies are usually sent in a new message after the work is finished. Before asking a question or requesting confirmation, some of the reply text may still be sent.",
         "saveFailed": "Couldn’t save. Try again."

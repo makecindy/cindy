@@ -1082,6 +1082,13 @@ async function processClaimedMessage(
     }
   }
 
+  // The initial DM has no thread id. Only a native topic reply can reuse its root.
+  const { root_id: root, thread_id: thread } = data.message ?? {};
+  const directRoot = !isGroup && senderIsOwner && /^oc_[A-Za-z0-9_-]+$/.test(chatId) && getScope().directTopics?.()
+    ? !root && !thread && !parentMessageId ? messageId
+      : isFeishuTopicId(thread) ? root : undefined
+    : undefined;
+
   feishuEvents.emit('message', {
     channelName: 'feishu',
     invoked: isGroup,
@@ -1091,6 +1098,7 @@ async function processClaimedMessage(
           replyThread: { rootMessageId: data.message.root_id, threadId: data.message.thread_id,
           ...(data.message.parent_id ? { parentMessageId: data.message.parent_id } : {}) } }
       : {}),
+    ...(isFeishuMessageId(directRoot) ? { scopeKey: 'feishu-root:' + directRoot + ':' + chatId } : {}),
     chatId,
     contextId: botAppId,
     messageId,
@@ -1131,13 +1139,17 @@ async function handleCardAction(data: unknown, generation: number, appId: string
     const event = parseCardAction({ raw: data });
     if (event) {
       const lane = outbound.resolveCardLane(event.messageId, event.chatId);
-      if (lane) {
+      if (lane?.startsWith('feishu-root:')) {
+        if (!event.actorIsOwner || !isActiveConnection(generation, appId)) return {};
+        event.scopeKey = lane;
+      } else if (lane) {
         event.senderId = lane;
         log.info(
           `[feishu/wsClient] card action sender normalized to lane ...${lane.slice(-8)}`,
         );
       }
       setImmediate(() => {
+        if (event.scopeKey && (!isActiveConnection(generation, appId) || !ownerGuard.check(event.senderId))) return;
         feishuEvents.emit('cardAction', event);
       });
       parsedOk = true;

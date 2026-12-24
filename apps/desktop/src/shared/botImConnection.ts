@@ -146,8 +146,8 @@ export interface BotImConnectionView extends BotImConnectionRecord {
   };
 }
 
-export type FeishuReplySetting = 'progressCard' | 'reactions';
-export type FeishuReplySettings = Partial<Record<FeishuReplySetting, false>>;
+export type FeishuReplySetting = 'progressCard' | 'reactions' | 'directTopics';
+export type FeishuReplySettings = { progressCard?: false; reactions?: false; directTopics?: true };
 export interface FeishuReplySettingInput {
   id: string;
   setting: FeishuReplySetting;

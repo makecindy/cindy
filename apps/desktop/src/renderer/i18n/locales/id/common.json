@@ -16184,6 +16184,8 @@
       "feishuReply": {
         "reactions": "Reaksi emoji",
         "reactionsHint": "Otomatis tanggapi pesan masuk dengan emoji.",
+        "directTopics": "Utas pesan langsung",
+        "directTopicsHint": "Setiap pesan langsung baru memulai utas terpisah. Balas di dalam utas untuk melanjutkan percakapan.",
         "progressCard": "Kartu progres",
         "progressCardHint": "Nonaktifkan untuk menyembunyikan progres. Balasan biasanya dikirim dalam pesan baru setelah tugas selesai. Sebelum mengajukan pertanyaan atau meminta konfirmasi, sebagian teks balasan masih mungkin dikirim.",
         "saveFailed": "Gagal menyimpan. Coba lagi."

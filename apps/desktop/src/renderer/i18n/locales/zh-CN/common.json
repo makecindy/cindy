@@ -16131,6 +16131,8 @@
       "feishuReply": {
         "reactions": "表情回应",
         "reactionsHint": "收到消息时，自动用表情回应。",
+        "directTopics": "私聊话题",
+        "directTopicsHint": "每条新的私聊消息单独开一个话题。在话题内回复可继续原会话。",
         "progressCard": "工作进度卡",
         "progressCardHint": "关闭后不显示工作进度。通常等任务完成后以新消息发送回复。在提问或请求确认前，仍可能先发出部分回复文字。",
         "saveFailed": "没有保存成功，请重试。"

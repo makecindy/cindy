@@ -547,3 +547,33 @@ describe('feishu group thread routing', () => {
   });
 
 });
+
+it('separates direct roots and reuses them for interleaved topic replies only when enabled', async () => {
+  const scope = (await import('../moduleScope.js')).getScope();
+  const events = collectMessages();
+  await connect();
+  const receive = async (id: string, root?: string, thread?: string) => {
+    const raw = groupMainFlowMessage('question', id) as { message: Record<string, unknown> };
+    Object.assign(raw.message, { chat_type: 'p2p', mentions: [], root_id: root, thread_id: thread });
+    await mocks.eventHandlers['im.message.receive_v1'](raw);
+  };
+  await receive('om_flat');
+  expect(events[0].scopeKey).toBeUndefined();
+  scope.directTopics = () => true;
+  try {
+    await receive('om_a');
+    await receive('om_b');
+    await receive('om_c', 'om_b', 'omt_b');
+    await receive('om_d', 'om_a', 'omt_a');
+    await receive('om_quote', 'om_a');
+    await mocks.eventHandlers['im.message.receive_v1'](groupMainFlowMessage('group', 'om_group'));
+    expect(events.slice(1).map(e => e.scopeKey)).toEqual([
+      'feishu-root:om_a:oc_chat1', 'feishu-root:om_b:oc_chat1',
+      'feishu-root:om_b:oc_chat1', 'feishu-root:om_a:oc_chat1', undefined, undefined,
+    ]);
+    expect(events[5].senderId).toBe('ou_owner');
+    expect(events[6].senderId).toBe('g/oc_chat1');
+  } finally {
+    delete scope.directTopics;
+  }
+});

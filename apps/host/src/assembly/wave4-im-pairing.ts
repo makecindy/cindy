@@ -77,6 +77,7 @@ const hook = {
 
 const feishuReplyFields = {
   progressCard: optional,
+  directTopics: optional,
   reactions: optional,
 } satisfies ResultFields<FeishuReplySettings>;
 

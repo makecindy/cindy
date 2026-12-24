@@ -44,6 +44,7 @@ export interface FeishuIMOptions {
   secretKeyPrefix?: string;
   ipc?: boolean;
   registerAsDefault?: boolean;
+  directTopics?: () => boolean;
   guests?: boolean | ((chatId: string) => boolean);
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
@@ -85,6 +86,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       secretKeyPrefix: options.secretKeyPrefix ?? '',
       ipc: options.ipc !== false,
       ...(options.guests !== undefined ? { guests: options.guests } : {}),
+      directTopics: options.directTopics,
       shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
       redactRestErrors: options.redactRestErrors,
       requestGuard: options.requestGuard,

@@ -16357,6 +16357,8 @@
       "feishuReply": {
         "reactions": "Reacciones con emojis",
         "reactionsHint": "Reaccionar automáticamente a los mensajes con un emoji.",
+        "directTopics": "Hilos en mensajes directos",
+        "directTopicsHint": "Cada mensaje directo nuevo inicia un hilo independiente. Responde en el hilo para continuar la conversación.",
         "progressCard": "Tarjeta de progreso",
         "progressCardHint": "Desactívala para ocultar el progreso. La respuesta suele llegar en un mensaje nuevo al terminar la tarea. Antes de hacer una pregunta o pedir confirmación, aún es posible que se envíe parte del texto de la respuesta.",
         "saveFailed": "No se pudo guardar. Inténtalo de nuevo."

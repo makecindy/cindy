@@ -109,6 +109,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
   };
   const im = (ports.createIm ?? ((h, opts) => createFeishuIM(h, { ...opts, ipc: true, registerAsDefault: false, redactRestErrors: true })))(host, {
     shouldAnnounceLifecycle: () => available() && lifecycle.isStarted(),
+    directTopics: () => ports.isCurrent() && personalFeishuReply()?.directTopics === true,
     resultOnlyReplies: () => ports.isCurrent() && personalFeishuReply()?.progressCard === false,
     reactionsEnabled: () => ports.isCurrent() && personalFeishuReply()?.reactions !== false,
     guests: chatId => imChatMembersAllowed('feishu', im.getBotAppId() ?? '', chatId, ports.ownerRoot),

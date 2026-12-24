@@ -237,6 +237,7 @@ import type { ImCardBuilders } from './cardBuilders';
 import type { ImChannelAdapter } from './types';
 import {
   companionLaneRouteKey,
+  isFeishuPrivateTopic,
   type ImCompanionRouteDeps,
   type ImCompanionSessionTarget,
 } from './imBotBindingRoute';
@@ -1922,7 +1923,7 @@ export function createTurnRunner(
           ...(item.telegramDirectReply ? { telegramDirectReply: item.telegramDirectReply } : {}),
           ...(item.imessageDirectReply ? { imessageDirectReply: item.imessageDirectReply } : {}),
           ...(item.channelToolScope?.channel === 'feishu' && item.channelToolScope.requesterIsOwner
-            && item.turn.scopeKey?.startsWith('feishu-topic:') && item.channelToolScope.im.getOwnerOpenId()
+            && isFeishuPrivateTopic(item.turn.scopeKey) && item.channelToolScope.im.getOwnerOpenId()
             ? { feishuReply: { botContextId: item.channelToolScope.botId,
               ownerId: item.channelToolScope.im.getOwnerOpenId()!, scopeKey: item.turn.scopeKey,
               ...(item.channelToolScope.parentMessageId ? { parentMessageId: item.channelToolScope.parentMessageId } : {}) } } : {}) },
@@ -3108,7 +3109,7 @@ export function createTurnRunner(
       const botId = transport.getBotAppId();
       const owner = transport.getOwnerOpenId();
       const generation = captureImAccountGeneration();
-      const lane = state.scopeKey?.startsWith('feishu-topic:') ? state.scopeKey : state.userId;
+      const lane = isFeishuPrivateTopic(state.scopeKey) ? state.scopeKey : state.userId;
       const outputUserId = state.userId;
       const outputScopeKey = state.scopeKey;
       const root = state.workingDir;

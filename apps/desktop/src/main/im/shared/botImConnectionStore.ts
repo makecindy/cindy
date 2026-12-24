@@ -49,6 +49,7 @@ function normalizeService(value: unknown): BotImFeishuService | undefined {
 function normalizeFeishuReply(raw: unknown): FeishuReplySettings | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const reply: FeishuReplySettings = {};
+  if ('directTopics' in raw && raw.directTopics === true) reply.directTopics = true;
   if ('reactions' in raw && raw.reactions === false) reply.reactions = false;
   if ('progressCard' in raw && raw.progressCard === false) reply.progressCard = false;
   return Object.keys(reply).length ? reply : undefined;
@@ -410,7 +411,7 @@ export async function setBotImConnectionFeishuReplySetting(
   { id, setting, enabled }: FeishuReplySettingInput,
   assertWritable?: () => void,
 ): Promise<boolean> {
-  if ((setting !== 'progressCard' && setting !== 'reactions') || typeof enabled !== 'boolean') return false;
+  if ((setting !== 'progressCard' && setting !== 'reactions' && setting !== 'directTopics') || typeof enabled !== 'boolean') return false;
   const personal = id === PERSONAL_FEISHU_CONNECTION_ID;
   if (!personal && !isBotImConnectionId(id)) return false;
   const result = await file.updateAtomic(({ value }) => {

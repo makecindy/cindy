@@ -16357,6 +16357,8 @@
       "feishuReply": {
         "reactions": "Réactions par émoji",
         "reactionsHint": "Réagir automatiquement aux messages reçus avec un émoji.",
+        "directTopics": "Fils de messages directs",
+        "directTopicsHint": "Chaque nouveau message direct ouvre un fil distinct. Répondez dans le fil pour poursuivre la conversation.",
         "progressCard": "Carte de progression",
         "progressCardHint": "Désactivez cette option pour masquer la progression. La réponse arrive généralement dans un nouveau message à la fin de la tâche. Avant de poser une question ou de demander une confirmation, une partie du texte de la réponse peut tout de même être envoyée.",
         "saveFailed": "Échec de l’enregistrement. Réessayez."
