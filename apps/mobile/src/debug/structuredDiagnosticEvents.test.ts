@@ -395,13 +395,17 @@ it('builds schema-valid structured diagnostics for Android native crashes withou
 });
 
 it('builds schema-valid structured diagnostics for launch-window JS crashes', () => {
-  const uncaught = sanitized(
+  const uncaught = queued(
     buildLaunchJsCrashDiagnostic(
       {
         id: 'launch-js:1:uncaught:TypeError:1:42',
         timestampMs: 1_750_000_000_000,
         kind: 'uncaught',
         name: 'TypeError',
+        stage: 'launch',
+        component: 'session-messages',
+        reason: 'react_error_310',
+        source: 'ota:9a73f4be6e2a44a8a749e812c96a6770',
         line1: 1,
         column1: 42,
         line2: 2,
@@ -421,7 +425,45 @@ it('builds schema-valid structured diagnostics for launch-window JS crashes', ()
       errorName: 'TypeError',
       line: 1,
       column: 42,
+      component: 'session-messages',
+      reason: 'react_error_310',
+      source: 'ota:9a73f4be6e2a44a8a749e812c96a6770',
       stage: 'launch',
+      fatal: true,
+      handled: false,
+      elapsedMs: 5_000,
+    },
+  });
+  expect(uncaught).not.toHaveProperty('route');
+  const runtimeRender = queued(
+    buildLaunchJsCrashDiagnostic(
+      {
+        id: 'launch-js:2:render:RangeError:1:88',
+        timestampMs: 1_750_000_000_000,
+        kind: 'render',
+        name: 'RangeError',
+        stage: 'runtime',
+        reason: 'invalid_time_value',
+        source: 'embedded',
+        line1: 1,
+        column1: 88,
+        autoReported: false,
+      },
+      1_750_000_005_000,
+    ),
+  );
+  expect(runtimeRender).toMatchObject({
+    category: 'react-error',
+    code: 'JS_RENDER_ERROR',
+    message: 'render error',
+    stack: '#1 1:88',
+    meta: {
+      errorName: 'RangeError',
+      line: 1,
+      column: 88,
+      reason: 'invalid_time_value',
+      source: 'embedded',
+      stage: 'runtime',
       fatal: true,
       handled: false,
       elapsedMs: 5_000,

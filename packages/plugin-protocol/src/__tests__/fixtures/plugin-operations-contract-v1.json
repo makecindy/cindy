@@ -2,7 +2,7 @@
   "capabilities": {
     "schemaVersion": 1,
     "bucketFormat": "usage-buckets-v2",
-    "authorUsageSchemaVersion": 1,
+    "authorUsageSchemaVersion": 2,
     "operationsSchemaVersion": 1,
     "failedCountSchemaVersion": 1
   },

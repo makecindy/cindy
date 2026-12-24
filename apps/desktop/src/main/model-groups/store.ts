@@ -19,6 +19,10 @@ import { effectiveModelGroupsConfig, flattenManualSourceRoute, type SourceCatalo
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile, OverrideSettingsError } from '../maker-host/override-settings-file.js';
 import { ownerScopedPath } from '../ownerContext.js';
+import { invalidateSyncBatchKey, readInSyncBatch } from '../readBatchScope.js';
+
+const MODEL_GROUPS_STORED_BATCH_KEY = Symbol('modelGroupsStored');
+const MODEL_GROUPS_SELECTED_BATCH_KEY = Symbol('modelGroupsSelected');
 
 const log = desktopMakerLogger.child('model-groups-store');
 
@@ -71,6 +75,7 @@ export function setModelGroupSourceCatalog(value: SourceCatalog, retryOnDisplay 
   const scope = ownerScope();
   const previous = catalog?.scope === scope ? catalog.value : null;
   catalog = { scope, value };
+  invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
   if (remoteCatalogListeners.size === 0) return;
   if (!retryOnDisplay && sameRemoteSources(previous?.remote, value.remote)
     && sameRemoteSources(previous?.remotePluginEngines, value.remotePluginEngines)) return;
@@ -86,8 +91,10 @@ export function onModelGroupsStoredChanged(listener: () => void): () => void {
 }
 
 export function readStoredModelGroupsConfig(): ModelGroupsConfig {
-  store.invalidateIfChanged();
-  return store.read();
+  return readInSyncBatch(MODEL_GROUPS_STORED_BATCH_KEY, () => {
+    store.invalidateIfChanged();
+    return store.read();
+  });
 }
 
 export function readModelGroupsConfig(): ModelGroupsConfig {
@@ -100,12 +107,14 @@ export function readModelGroupsConfig(): ModelGroupsConfig {
 }
 
 export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
-  const stored = readStoredModelGroupsConfig();
-  const current = catalog?.scope === ownerScope() ? catalog.value : null;
-  if (forSelected?.stored !== stored || forSelected.catalog !== current) {
-    forSelected = { stored, catalog: current, config: effectiveModelGroupsConfig(stored, current, { forSelected: true }) };
-  }
-  return forSelected.config;
+  return readInSyncBatch(MODEL_GROUPS_SELECTED_BATCH_KEY, () => {
+    const stored = readStoredModelGroupsConfig();
+    const current = catalog?.scope === ownerScope() ? catalog.value : null;
+    if (forSelected?.stored !== stored || forSelected.catalog !== current) {
+      forSelected = { stored, catalog: current, config: effectiveModelGroupsConfig(stored, current, { forSelected: true }) };
+    }
+    return forSelected.config;
+  });
 }
 
 export function hasModelGroup(groupId: string): boolean {
@@ -231,7 +240,11 @@ export function writeModelGroupsConfig(
   keep: readonly ModelGroupsKeptField[] = [],
   sourceRouteEdits?: readonly ModelGroupSourceRouteEdit[],
 ): ModelGroupsConfig {
+  invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
+  invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
   store.writePatch(modelGroupsPatch(readStoredModelGroupsConfig(), config, keep, sourceRouteEdits));
+  invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
+  invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
   const saved = readModelGroupsConfig();
   logWritten(saved);
   return saved;
@@ -274,6 +287,8 @@ export async function commitModelGroupsConfig(
     throw error;
   }
   store.invalidateIfChanged();
+  invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
+  invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
   const saved = readModelGroupsConfig();
   logWritten(saved);
   return { revision: receipt.revision, config: saved };

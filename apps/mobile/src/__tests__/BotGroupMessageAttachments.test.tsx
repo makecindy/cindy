@@ -144,6 +144,8 @@ vi.mock('@/session/ImageLightbox', async () => {
     return createElement('div', { 'data-testid': 'lightbox', 'data-url': url, 'data-image-key': initialImageKey });
   } };
 });
+const savedGroupFile = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null));
+vi.mock('@/chat/chatServerFileCache', () => ({ readChatServerFile: savedGroupFile }));
 vi.mock('@/session/McpAppCard', () => ({ McpAppCard: () => null }));
 vi.mock('@/session/mermaidWebView', () => ({ MermaidDiagram: () => null }));
 vi.mock('@/session/mathWebView', () => ({ MathFormulaWebView: () => null }));
@@ -666,6 +668,31 @@ describe('group attachments the computer has not fetched yet', () => {
     expect(openBrowserAsync).not.toHaveBeenCalled();
   });
 
+  it('opens a saved group file only after the server allows it', async () => {
+    auth.user = { id: 'group-test-user' };
+    setMobileAuthOwner(auth.user.id);
+    try {
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      savedGroupFile.mockResolvedValue({ url: 'file:///saved/notes.md', mimeType: 'text/markdown', size: 10 });
+      const resolveServerMedia = vi.fn(async (id: string) => ({ ...ready(id, 'notes.md'), url: 'https://example.invalid/signed/' + id }));
+      await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+        messageId: 'saved', roomId: 'room-saved', historyRevision: 'joined', align: 'left',
+        onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments: [ready('notes', 'notes.md')],
+      })));
+      const open = () => act(async () => host!.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]')!.click());
+      const shown = () => host!.querySelector('[data-testid="groupChat.server.textAttachmentPreview"]')?.getAttribute('data-url');
+      await open();
+      await vi.waitFor(async () => { await act(async () => undefined); expect(shown()).toBe('file:///saved/notes.md'); });
+      expect(resolveServerMedia).toHaveBeenLastCalledWith('notes', expect.any(AbortSignal));
+    } finally {
+      savedGroupFile.mockReset().mockResolvedValue(null);
+      auth.user = undefined;
+      act(() => setMobileAuthOwner(null));
+    }
+  });
+
   it('keeps the sent order: neighbours of one kind share a strip, each pending one stands alone', () => {
     const runs = botGroupAttachmentRuns([ready('a', 'a.txt'), pending('b', 'b.png', 'loading'), ready('c', 'c.txt'), ready('d', 'd.txt'), pending('e', 'e.md', 'unavailable')]);
     expect(summary(runs)).toEqual(['a', 'b:loading', 'c+d', 'e:unavailable']);
@@ -751,6 +778,21 @@ it('renders nested reply levels inside one selectable text run', async () => {
   })));
   expect(host.textContent).toBe('• A\n\n\u2003◦ B\n\n\u2003\u2003▪ C\n\n\u2003◦ D\n\n• E');
   expect(host.querySelectorAll('[data-testid="message.markdownTextRun"]')).toHaveLength(1);
+});
+
+it('gives standalone list markers a minimum width instead of a fixed one', async () => {
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  await act(async () => root!.render(createElement(MarkdownBody, {
+    layout: buildMessageContentLayout({ screenWidth: 360 }), selectable: false,
+    text: '100. ![shot](https://example.com/shot.png)\n\n- [x] ![done](https://example.com/done.png)',
+  })));
+  const markerStyle = (text: string) => [...host!.querySelectorAll<HTMLElement>('div')]
+    .find(element => element.childElementCount === 0 && element.textContent === text)!.style;
+  expect(markerStyle('100.').minWidth).toBe('20px');
+  expect(markerStyle('100.').width).toBe('');
+  expect(markerStyle('100.').flexShrink).toBe('0');
+  expect(markerStyle('✓').width).toBe('16px');
+  expect(markerStyle('✓').minWidth).toBe('');
 });
 
 it('keeps an Android paragraph, multiline quote and list in one selectable text root', async () => {

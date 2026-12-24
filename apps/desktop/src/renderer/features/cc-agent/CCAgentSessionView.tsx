@@ -103,6 +103,7 @@ import {
   prefillErrorDiagnosisDraft,
   type ErrorDiagnosisSource,
 } from '@/lib/errorDiagnosisPrompt';
+import { compactAndRecoverCompanionSession } from './companionRequestTooLargeRecovery';
 import {
   formatModelRecoveryAction,
   formatModelSourceSwitch,
@@ -1961,6 +1962,7 @@ function CCAgentSessionContent({
     errorRetryText,
     queueHeadRetry,
     inputNotDispatched,
+    blockedQueueHeadClientId,
     failedLocalCodexProviderId,
     worktreeRestoreRecheckKey,
     errorCanContinue,
@@ -2317,6 +2319,8 @@ function CCAgentSessionContent({
   compactChannelRef.current = compactChannel;
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const errorRef = useRef(error);
+  errorRef.current = error;
   const isRunningRef = useRef(agentStatus.isRunning);
   isRunningRef.current = agentStatus.isRunning;
   useSessionRebalancePrefetch(sessionId, remoteDeviceId, !pluginEngineTask && !awaitingCreation && !agentStatus.isRunning && !readOnly);
@@ -2847,6 +2851,7 @@ function CCAgentSessionContent({
       queuedCount: visiblePendingQueue.length,
       queuePaused,
       queueInteractionLocks,
+      queueHeadBlocked: blockedQueueHeadClientId !== null,
     }),
   });
   const composerStatus = runningWorkflow
@@ -3545,6 +3550,7 @@ function CCAgentSessionContent({
   }, [markCurrentUnreadFailedScheduleRun, remoteDeviceId, sessionId]);
   const showRemoteConnectionNotice =
     remoteSync.suspectStall ||
+    remoteSync.syncHalted ||
     remoteConn === 'reconnecting' ||
     remoteConn === 'identity-untrusted' ||
     remoteConn === 'host-offline' ||
@@ -5924,6 +5930,32 @@ function CCAgentSessionContent({
     t,
   ]);
 
+  const handleCompactAndRecover = useCallback((source: 'live' | 'tail') =>
+    compactAndRecoverCompanionSession({
+      source,
+      session: sessionRef.current,
+      remoteDeviceId,
+      isRunning: isRunningRef.current,
+      liveError: errorRef.current,
+      tailErrorClientId: errorTailMsg?.clientId,
+      guard: compactRequestGuard,
+      compactSession: (id) => makerApiForSticky(id).compactSession(id),
+      getCurrentLiveError: () => errorRef.current,
+      clearLiveError: async () => { await clearError(); },
+      hideTailError: setErrorTailBannerHiddenFor,
+      toast,
+      log,
+      t,
+    }), [clearError, compactRequestGuard, errorTailMsg?.clientId, remoteDeviceId, t]);
+  const handleLiveCompactAndRecover = useCallback(
+    () => handleCompactAndRecover('live'),
+    [handleCompactAndRecover],
+  );
+  const handleTailCompactAndRecover = useCallback(
+    () => handleCompactAndRecover('tail'),
+    [handleCompactAndRecover],
+  );
+
   const handleBeforeVoiceInputStart = useCallback(async () => {
     if (cindyMakeInputLocked) return false;
     const { proceed } = await vendorAuthGate.checkAndConfirm('codex', { purpose: 'voice-input' });
@@ -6804,9 +6836,11 @@ function CCAgentSessionContent({
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
-  const missingWorkdirClientId = !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
-    ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
-    : undefined;
+  const missingWorkdirClientId = blockedQueueHeadClientId ?? (
+    !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
+      ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
+      : undefined
+  );
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
   const pendingAskUserRequestIds = useMemo(() => {
     if (!pendingAskUserQueue || pendingAskUserQueue.length === 0) return undefined;
@@ -6854,8 +6888,9 @@ function CCAgentSessionContent({
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
-      retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery}
-      missingWorkdirClientId={missingWorkdirClientId}
+      retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery ||
+        (!!botChatIdentity && !retained && !remoteDeviceId && entry.remoteDelivery?.state === 'unconfirmed')}
+      missingWorkdirClientId={retained ? undefined : missingWorkdirClientId}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
       onMove={(clientId, visibleTargetIndex) => {
@@ -6952,6 +6987,7 @@ function CCAgentSessionContent({
                   outputLimit={errorTailMsg?.outputLimit}
                   actionRequired={errorTailMsg?.actionRequired}
                   onContinue={handleErrorTailContinue}
+                  onCompactAndRecover={handleTailCompactAndRecover}
                   onDismiss={handleErrorTailDismiss}
                   onSilentStopContinue={handleSilentStopContinue}
                   agentKind={session?.agentKind}
@@ -7039,6 +7075,7 @@ function CCAgentSessionContent({
                 inputNotDispatched={inputNotDispatched}
                 failedLocalCodexProviderId={failedLocalCodexProviderId}
                 onRetry={handleRetry}
+                onCompactAndRecover={handleLiveCompactAndRecover}
                 getRecoveryClientId={getCurrentRecoveryClientId}
                 onContinueAfterError={canContinueError ? handleContinueAfterError : undefined}
                 onSilentStopContinue={handleSilentStopContinue}
@@ -7491,7 +7528,9 @@ function CCAgentSessionContent({
                     ? 'host-offline'
                     : remoteConn === 'degraded'
                       ? 'degraded'
-                      : 'reconnecting'
+                      : remoteConn === 'reconnecting'
+                        ? 'reconnecting'
+                        : 'sync-halted'
             }
             issue={remoteLinkIssue}
             onResync={remoteSync.resync}

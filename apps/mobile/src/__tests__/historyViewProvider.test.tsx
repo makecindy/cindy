@@ -34,6 +34,7 @@ import { createPluginManagementController } from '../plugins/pluginManagementCon
 import { setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
 import * as relayRouting from '../device-link/selfHostedRelayRouting';
+import type { MobileAgentNetDefaultJoinOptions } from '../device-link/agentNetDefaultJoin';
 const directTransport = vi.hoisted(() => ({ enabled: false, owner: '' }));
 vi.mock('../device-link/DirectLinkTransport', () => ({ DirectLinkTransport: (props: typeof directTransport) => {
   Object.assign(directTransport, props); return null;
@@ -64,6 +65,8 @@ vi.mock('../device-link/agentNetRuntime', async original => {
   };
 });
 vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: null }));
+const defaultJoin = vi.hoisted(() => vi.fn(async (_options: MobileAgentNetDefaultJoinOptions) => undefined));
+vi.mock('../device-link/agentNetDefaultJoin', () => ({ joinMobileAgentNetByDefault: defaultJoin }));
 vi.mock('@/notifications/nativeNotifications', () => ({ default: {} }));
 vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment: async () => undefined }));
 import { useMobileMakerTransport } from '../device-link/useMobileMakerTransport';
@@ -1361,6 +1364,38 @@ describe('Provider device roster reads', () => {
   });
 });
 
+it('offers this phone to Agent-Net after each connection and holds the switch while a request is in flight', async () => {
+  auth.deviceId = 'phone';
+  defaultJoin.mockClear();
+  try {
+    auth.accountGeneration += 1;
+    await act(async () => render());
+    const client = transport.clients.at(-1)!;
+    expect(defaultJoin).not.toHaveBeenCalled();
+    await act(async () => { client.statusChanged('online'); });
+    expect(defaultJoin).toHaveBeenCalledTimes(1);
+    const options = defaultJoin.mock.calls[0][0];
+    expect(options.enrollment).toMatchObject({ deviceId: 'phone', getAccessToken: auth.getAccessToken });
+    expect(options.isCurrent()).toBe(true);
+    expect(options.isIdle()).toBe(true);
+    const link = deferredAccept();
+    client.openLink.mockReturnValue(link.promise);
+    client.hasPendingRequestsTo.mockImplementation(peer => peer === 'host');
+    const opening = context.openLink('host').catch(() => undefined);
+    await act(async () => { await Promise.resolve(); });
+    expect(options.isIdle()).toBe(false);
+    client.hasPendingRequestsTo.mockReturnValue(false);
+    expect(options.isIdle()).toBe(true);
+    networkEvents.state = 'background';
+    expect(options.isIdle()).toBe(false);
+    networkEvents.state = 'active';
+    await act(async () => { link.resolve(accepted()); await opening; });
+    auth.accountGeneration += 1;
+    await act(async () => render());
+    expect(options.isCurrent()).toBe(false);
+  } finally { auth.deviceId = undefined; }
+});
+
 describe('Provider retained foreground direct paths', () => {
   it('keeps accepted history and per-device readiness through relay loss, then ends readiness with the path', async () => {
     const client = transport.clients[0];
@@ -2442,6 +2477,143 @@ describe('pending probe reply recovery', () => {
   );
 });
 
+describe('goal status recovery', () => {
+  const sessionId = 'goal-task';
+  const channel = 'maker:goal:get-status';
+  const goal = { sessionId, objective: 'Finish the task', status: 'active' };
+  const refusal = { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${channel}' not allowed remotely` } } as const;
+  const pending = [{ request: { kind: 'plan_review', requestId: 'review' } }];
+  afterEach(() => remoteSessionStore.clear());
+
+  async function subscribe(deviceId: string, read: () => ReturnType<DeviceLinkClient['invoke']>) {
+    const client = transport.clients[0];
+    const scoped = isScopedPeer(deviceId);
+    if (scoped) {
+      client.separate = new transport.Client();
+      client.scopedPeers.add(deviceId);
+    }
+    const time = '2026-01-01T00:00:00.000Z';
+    remoteSessionStore.upsertDeviceSession(deviceId, 'Computer', noticeSession(sessionId, time, time));
+    remoteSessionStore.enterSessionMessageDetail(sessionId);
+    client.openLink.mockResolvedValue(accepted(supported));
+    client.invoke.mockImplementation(async (_, request) => {
+      switch (request.channel) {
+        case channel: return read();
+        case 'local-db:messages:list': return { ok: true, result: [
+          { id: 'latest', clientId: 'local', sessionId, role: 'user', content: 'Hello', createdAt: time, agentMeta: null, toolUseId: null },
+        ] };
+        case 'maker:get-pending-interactions': return { ok: true, result: pending };
+        case 'maker:input:get-projection': return { ok: true, result: { sessionId, pendingQueue: [], queuePaused: true } };
+        default: return { ok: true, result: null };
+      }
+    });
+    await act(async () => {
+      await context.openLink(deviceId);
+      await context.subscribe('detail', deviceId, [`session:${sessionId}`]);
+    });
+    vi.mocked(mobileDebugLog).mockClear();
+    return async () => {
+      const status = scoped ? client.crossAccountStatusChanged : client.statusChanged;
+      await act(async () => { status('connecting'); status('online'); });
+    };
+  }
+
+  function expectRecovered() {
+    expect(remoteSessionStore.getMessages(sessionId).map(row => row.id)).toEqual(['latest']);
+    expect(remoteSessionStore.getPendingInteractions(sessionId)).toEqual(pending);
+    expect(remoteSessionStore.getInputProjection(sessionId).queuePaused).toBe(true);
+    expect(mobileDebugLog).not.toHaveBeenCalledWith('info', 'device-link', 'recovery phase',
+      expect.objectContaining({ phase: 'goal', outcome: 'failed' }));
+  }
+
+  it('restores shared task data without requesting a private goal', async () => {
+    const read = vi.fn(async () => refusal);
+    const reconnect = await subscribe(shared, read);
+    await reconnect();
+    expect(read).not.toHaveBeenCalled();
+    expectRecovered();
+    await expect(context.invoke(shared, channel, [sessionId])).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('remembers a legacy refusal across reconnects and page reads until the offer changes', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>().mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(1);
+    expectRecovered();
+    expect(remoteSessionStore.getGoalStatus(sessionId)).toBeUndefined();
+    await expect(maker.goal.getStatus(sessionId)).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    expect(read).toHaveBeenCalledTimes(1);
+    transport.clients[0].openLink.mockResolvedValue({ ...accepted(supported), allowlistHash: 'upgraded' });
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(remoteSessionStore.getGoalStatus(sessionId)).toEqual(goal);
+  });
+
+  it('shares a page refusal with snapshots without affecting another computer', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>()
+      .mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    const reconnect = await subscribe('host', read);
+    await expect(maker.goal.getStatus(sessionId)).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(1);
+    expectRecovered();
+    await expect(context.invoke('other-host', channel, [sessionId])).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not turn a skipped goal into evidence of an online computer', async () => {
+    const reconnect = await subscribe('host', async () => refusal);
+    await reconnect();
+    const client = transport.clients[0];
+    client.invoke.mockImplementation(async (_, request) => {
+      if (request.channel === 'device-link:subscribe') return { ok: true, result: null };
+      throw new DeviceLinkError('DEVICE_OFFLINE', 'offline');
+    });
+    await reconnect();
+    expect(context.getPresenceAvailability('host')).toBe(false);
+  });
+
+  it('ignores a late refusal after a newer successful page read', async () => {
+    let finish!: (reply: typeof refusal) => void;
+    const late = new Promise<typeof refusal>(resolve => { finish = resolve; });
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>().mockReturnValueOnce(late).mockResolvedValue({ ok: true, result: goal });
+    await subscribe('host', read);
+    const pendingRead = maker.goal.getStatus(sessionId).catch(error => error);
+    try {
+      await expect(maker.goal.getStatus('another-task')).resolves.toEqual(goal);
+    } finally {
+      finish(refusal);
+      await pendingRead;
+    }
+    await expect(maker.goal.getStatus(sessionId)).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps transport policy failures visible and retryable', async () => {
+    const read = vi.fn(async () => ({ ok: false as const, error: { code: 'CHANNEL_NOT_ALLOWED' as const, message: 'Encrypted transport required' } }));
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    expect(mobileDebugLog).toHaveBeenCalledWith('info', 'device-link', 'recovery phase',
+      expect.objectContaining({ phase: 'goal', outcome: 'failed', errorCode: 'SYNC_CHANNEL_NOT_ALLOWED' }));
+    await expect(maker.goal.getStatus(sessionId)).rejects.toThrow('Encrypted transport required');
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('applies both active and cleared goals from a supported computer', async () => {
+    const read = vi.fn(async () => ({ ok: true as const, result: goal as typeof goal | null }));
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    expect(remoteSessionStore.getGoalStatus(sessionId)).toEqual(goal);
+    read.mockResolvedValueOnce({ ok: true, result: null });
+    await reconnect();
+    expect(remoteSessionStore.getGoalStatus(sessionId)).toBeNull();
+    expectRecovered();
+  });
+});
+
 describe('Provider shared-task relay compatibility', () => {
   it('keeps shared requests, subscriptions and scoped UI online while the primary relay is stopped', async () => {
     const client = transport.clients[0];
@@ -2651,6 +2823,53 @@ describe('Provider shared-task relay compatibility', () => {
 });
 
 describe('Provider network recovery priority', () => {
+  it('checks again at dispatch when the app backgrounds while a list read waits', async () => {
+    const client = transport.clients[0]!;
+    const write = vi.fn();
+    let dispatch!: () => void;
+    client.invoke.mockImplementationOnce((_device, _payload, _timeout, options) => new Promise((resolve, reject) => {
+      dispatch = () => {
+        try {
+          options?.preSend?.();
+          write();
+          resolve({ ok: true, result: [] });
+        } catch (error) { reject(error); }
+      };
+    }));
+    const pending = context.invoke('host', 'maker:list-active', []);
+    await act(async () => {});
+    await act(async () => { networkEvents.state = 'background'; networkEvents.app('background'); });
+    dispatch();
+    await expect(pending).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicitly held background connection usable until the caller releases it', async () => {
+    const release = context.holdBackgroundConnection!();
+    try {
+      await act(async () => { networkEvents.state = 'background'; networkEvents.app('background'); });
+      await expect(context.invoke('host', 'maker:list-active', [])).resolves.toBe('history page');
+    } finally { release(); }
+    await expect(context.invoke('host', 'maker:list-active', [])).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+  });
+
+  it('prevents stale list requests after backgrounding but permits cleanup and foreground refresh', async () => {
+    const client = transport.clients[0]!;
+    await act(async () => { networkEvents.state = 'background'; networkEvents.app('background'); });
+    const calls = ['maker:list-active', 'maker:side-chat:list:v1', 'local-db:sessions:list'];
+    for (const name of calls) {
+      const notSent = vi.fn();
+      await expect(context.invoke('host', name, [], { onNotSent: notSent })).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(notSent).toHaveBeenCalledTimes(1);
+    }
+    await context.invoke('host', 'device-link:unsubscribe', []);
+    await context.invoke('host', 'maker:send', ['session', 'message']);
+    expect(client.invoke.mock.calls.map(([, p]) => p.channel)).toEqual(['device-link:unsubscribe', 'maker:send']);
+    await act(async () => { networkEvents.state = 'active'; networkEvents.app('active'); });
+    for (const name of calls) await context.invoke('host', name, []);
+    expect(client.invoke.mock.calls.map(([, p]) => p.channel)).toEqual(expect.arrayContaining(calls));
+  });
+
   it('holds background reads until the focused screen commits, logging only summary fields and the app version', async () => {
     vi.useFakeTimers();
     const release = focusRecoverySession('host', 'visible');
