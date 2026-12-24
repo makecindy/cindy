@@ -56,6 +56,7 @@ import {
 import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
 import { hasEnabledGhostAssistantHook, runGhostAssistantReplyHook } from '../cindy-brain/index.js';
 import { withGhostAssistantHookModel } from '../cindy-brain/subscriptionGateway.js';
+import { wasSharedGuestTurn, withSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
 import type { QuietArchiveAttempt } from '../scheduler-host/quietRunArchiveCore.js';
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionDeliveryResult } from './sessionEventDelivery.js';
@@ -202,8 +203,11 @@ export function finishSessionTerminalEvent(
   let turnAssistantPersistId: string | undefined;
   let turnBoundaryAssistantPersistId: string | undefined;
   let isPairedFailedTurnDone = false;
+  const isSharedGuestTerminalTurn = wasSharedGuestTurn(session, event.sessionTurnGeneration);
   if (event.type === 'done' || isTerminalTurnErrorEvent(event)) {
-    flushAssistantBlock(session.id, eventAgentMeta);
+    withSharedGuestInput(session.id, isSharedGuestTerminalTurn, () => {
+      flushAssistantBlock(session.id, eventAgentMeta);
+    });
     turnAssistantPersistId = consumeLastAssistantPersistId(session.id);
     turnBoundaryAssistantPersistId = consumeLastTopLevelAssistantPersistId(session.id);
     if (isTerminalTurnErrorEvent(event) && event.type !== 'done') {
@@ -234,7 +238,9 @@ export function finishSessionTerminalEvent(
         );
       }
     }
-    flushOrphanToolResults(session.id, eventAgentMeta);
+    withSharedGuestInput(session.id, isSharedGuestTerminalTurn, () => {
+      flushOrphanToolResults(session.id, eventAgentMeta);
+    });
     if (turnBoundaryAssistantPersistId) {
       const isSuccessfulDone =
         event.type === 'done' &&
@@ -526,8 +532,10 @@ export function finishSessionTerminalEvent(
           deps.turnModelPromiseBySession.get(session.id) ??
           Promise.resolve(session.model || 'unknown');
         const assistantPersistId = turnAssistantPersistId;
-        withGhostAssistantHookModel(turnModel, () => {
-          runGhostAssistantReplyHook(session.id, assistantPersistId, replyText);
+        withSharedGuestInput(session.id, isSharedGuestTerminalTurn, () => {
+          withGhostAssistantHookModel(turnModel, () => {
+            runGhostAssistantReplyHook(session.id, assistantPersistId, replyText);
+          });
         });
       }
     }

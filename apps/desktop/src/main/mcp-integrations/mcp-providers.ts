@@ -46,7 +46,9 @@ import { getActiveOwnerPluginSkillProjection, getGhostFsSlot, getGhostStorageSer
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
-import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates, isGhostAvailableForActiveSession, loadGhostFirstPartyFactsForGhost } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, getPendingGhostCallLookup, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates, isGhostAvailableForActiveSession, loadGhostFirstPartyFactsForGhost } from '../cindy-brain/index.js';
+import { hasPluginHostToolGroupApproval } from '../cindy-brain/taskCapability.js';
+import { isPluginHostToolSharedGuestCaller } from '../cindy-brain/hostToolSlot.js';
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 import { isOfficialSlackPluginActiveForWorkdir } from '../cindy-brain/ghostTrustedPublicSlackTarget.js';
 import { searchGhostRuntimeMemories } from '../cindy-brain/index.js';
@@ -1564,9 +1566,34 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       hibernateTaskWorktree: createHibernateTaskWorktreeHost(),
       groupChat: createGroupChatToolCallbacks({
         getService: () => tryGetBotGroupChatService()?.agentTools,
-        withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
+        withAccountDataAccess: (id, operation) => {
+          const dbClient = tryGetDbClient();
+          const plugin = !id ? getPluginHostToolCaller() : undefined;
+          return withAccountDataAccess(id, assertCurrent => operation(assertCurrent, () => {
+            plugin?.assertCurrent();
+            if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
+          }));
+        },
         authorizeGroupLane: (sessionId, botId) => authorizeGroupTool(sessionId, botId, 'owner-action'),
         readLiveGroupSource: sessionId => readGroupToolSource(sessionId),
+        isSharedGuestCaller: callerSessionId => {
+          if (callerSessionId) return isSharedGuestTurnActive(callerSessionId);
+          const plugin = getPluginHostToolCaller();
+          if (!plugin) return false;
+          if (plugin.sharedGuest) return true;
+          return isPluginHostToolSharedGuestCaller(
+            plugin.caller.pluginId,
+            plugin.callId,
+            getPendingGhostCallLookup(),
+            isSharedGuestTurnActive,
+          );
+        },
+        canResolveGroupByName: callerSessionId => {
+          if (callerSessionId) return true;
+          const plugin = getPluginHostToolCaller();
+          if (!plugin) return true;
+          return hasPluginHostToolGroupApproval(findGhostForInstanceId(plugin.caller.pluginId), 'groups-read');
+        },
         replyFollows: groupReplyFollowPort,
       }),
       authorizeSkillLearning: async (request, context) => {

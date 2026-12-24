@@ -1545,4 +1545,203 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       content: [{ type: 'text', text: '内容'.repeat(8_000) }],
     });
   });
+
+  it('propagates beforeWrite into postReaction so reaction retries recheck authorization before each POST attempt', async () => {
+    const h = createHarness();
+    let allowed = true;
+    let attempts = 0;
+    const beforeWrite = vi.fn(async () => {
+      if (!allowed) throw new Error('PERMISSION_DENIED');
+    });
+    const service = createChatServerAgentTools({
+      ensureReady: async () => undefined,
+      selfId: () => SELF_ID,
+      supportsMessageSearch: () => true,
+      caps: () => ({
+        independentReplies: true,
+        supportsMemberMentionAll: true,
+        supportsMentionAudiences: true,
+        supportsPersonalMentionHistory: true,
+      }),
+      api: async () => [] as never,
+      postMessage: async () => ({} as never),
+      async postReaction(_roomId, _messageId, _body, _actorId, guard) {
+        await guard?.prepare?.();
+        guard?.check?.();
+        attempts += 1;
+        allowed = false;
+        await guard?.prepare?.();
+        guard?.check?.();
+        attempts += 1;
+        return {} as never;
+      },
+      changed: vi.fn(),
+      recentSnapshot: async () => ({
+        room: makeRoom(ROOM_ALPHA, 'Cindy 研发讨论'),
+        members: MEMBERS,
+        messages: [],
+        cursor: '12',
+      }),
+      quoteSnapshot: async () => ({} as never),
+      projection: {
+        memberName: m => m.displayName || m.name,
+        shownMessages: msgs => msgs,
+        isAssistant: m => m.kind === 'assistant',
+      },
+      ensureAssistantSessionsReady: async () => undefined,
+    });
+
+    await expect(
+      service.setReaction({
+        groupId: ROOM_ALPHA,
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: true,
+        beforeWrite,
+      }),
+    ).rejects.toThrow('PERMISSION_DENIED');
+    expect(beforeWrite).toHaveBeenCalledTimes(2);
+    expect(attempts).toBe(1);
+    expect(h.requests).toEqual([]);
+  });
+
+  it('runs beforeWriteSync inside guard.check for message, thread reply and reaction writes', async () => {
+    const h = createHarness();
+    let allowed = true;
+    const beforeWriteSync = vi.fn(() => {
+      if (!allowed) throw new Error('PERMISSION_DENIED');
+    });
+    const dispatched: string[] = [];
+    const rootMessage = {
+      id: MSG_MAIN_USER,
+      conversationId: ROOM_ALPHA,
+      seq: '1',
+      threadRootId: null,
+      replyCount: 0,
+      authorId: SELF_ID,
+      author: { id: SELF_ID, kind: 'human' as const, name: 'Alex', displayName: 'Alex' },
+      deleted: false,
+      content: [{ type: 'text' as const, text: 'root' }],
+      createdAt: '2026-12-14T00:00:00.000Z',
+    };
+    const service = createChatServerAgentTools({
+      ensureReady: async () => undefined,
+      selfId: () => SELF_ID,
+      supportsMessageSearch: () => true,
+      caps: () => ({
+        independentReplies: true,
+        supportsMemberMentionAll: true,
+        supportsMentionAudiences: true,
+        supportsPersonalMentionHistory: true,
+      }),
+      api: async (route) => (route.endsWith(`/messages/${MSG_MAIN_USER}`) ? rootMessage : []) as never,
+      async postMessage(_roomId, body, _actorId, guard) {
+        await guard?.prepare?.();
+        guard?.check?.();
+        dispatched.push(String(body.operationId ?? 'msg'));
+        return { id: '30000000-0000-4000-8000-000000000099', seq: '99' } as never;
+      },
+      async postReaction(_roomId, _messageId, _body, _actorId, guard) {
+        await guard?.prepare?.();
+        guard?.check?.();
+        dispatched.push('reaction');
+        return {} as never;
+      },
+      changed: vi.fn(),
+      recentSnapshot: async () => ({
+        room: makeRoom(ROOM_ALPHA, 'Cindy 研发讨论'),
+        members: MEMBERS,
+        messages: [rootMessage],
+        cursor: '12',
+      }),
+      quoteSnapshot: async () => ({} as never),
+      projection: {
+        memberName: m => m.displayName || m.name,
+        shownMessages: msgs => msgs,
+        isAssistant: m => m.kind === 'assistant',
+      },
+      ensureAssistantSessionsReady: async () => undefined,
+    });
+
+    allowed = false;
+    await expect(
+      service.sendMessage({
+        groupId: ROOM_ALPHA,
+        text: 'blocked sync',
+        idempotencyKey: 'sync-key-1',
+        beforeWriteSync,
+      }),
+    ).rejects.toThrow('PERMISSION_DENIED');
+    await expect(
+      service.replyThread({
+        groupId: ROOM_ALPHA,
+        targetMessageId: MSG_MAIN_USER,
+        text: 'blocked reply sync',
+        beforeWriteSync,
+      }),
+    ).rejects.toThrow('PERMISSION_DENIED');
+    await expect(
+      service.setReaction({
+        groupId: ROOM_ALPHA,
+        messageId: MSG_MAIN_USER,
+        emoji: '👍',
+        present: true,
+        beforeWriteSync,
+      }),
+    ).rejects.toThrow('PERMISSION_DENIED');
+    expect(dispatched).toEqual([]);
+    expect(beforeWriteSync).toHaveBeenCalledTimes(3);
+
+    allowed = true;
+    const sent = await service.sendMessage({
+      groupId: ROOM_ALPHA,
+      text: 'allowed after recovery',
+      idempotencyKey: 'sync-key-1',
+      beforeWriteSync,
+    });
+    expect(sent).toMatchObject({ ok: true, group_id: ROOM_ALPHA });
+    expect(dispatched).toHaveLength(1);
+    expect(h.requests).toEqual([]);
+  });
+
+  it('refuses non-UUID group selectors without reading the group list when allowGroupNameLookup is false', async () => {
+    const h = createHarness();
+    const writeOnlyCallbacks = createGroupChatToolCallbacks({
+      getService: () => h.service,
+      withAccountDataAccess: async (_sessionId, op) => op(async () => undefined),
+      canResolveGroupByName: callerSessionId => Boolean(callerSessionId),
+    });
+
+    const sendRes = await writeOnlyCallbacks.sendMessage({
+      groupId: '评',
+      text: 'probe',
+    });
+    expect(sendRes).toMatchObject({ ok: false, errorCode: 'GROUP_REQUIRED' });
+    expect('data' in sendRes ? sendRes.data : undefined).toBeUndefined();
+
+    const replyRes = await writeOnlyCallbacks.replyThread({
+      groupId: '评',
+      targetMessageId: MSG_MAIN_USER,
+      text: 'probe reply',
+    });
+    expect(replyRes).toMatchObject({ ok: false, errorCode: 'GROUP_REQUIRED' });
+    expect('data' in replyRes ? replyRes.data : undefined).toBeUndefined();
+
+    const reactRes = await writeOnlyCallbacks.setReaction({
+      groupId: '评',
+      messageId: MSG_MAIN_USER,
+      emoji: '👍',
+      present: true,
+    });
+    expect(reactRes).toMatchObject({ ok: false, errorCode: 'GROUP_REQUIRED' });
+    expect('data' in reactRes ? reactRes.data : undefined).toBeUndefined();
+    expect(h.requests).toEqual([]);
+
+    const agentRes = await writeOnlyCallbacks.sendMessage({
+      callerSessionId: 'ordinary-task',
+      groupId: '设计评审',
+      text: 'agent name lookup works',
+    });
+    expect(agentRes).toMatchObject({ ok: true, group_id: ROOM_BETA });
+  });
 });

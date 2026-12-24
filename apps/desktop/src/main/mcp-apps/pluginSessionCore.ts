@@ -20,6 +20,7 @@ export interface PluginSessionPageOptions {
   currentOwner(): CurrentDbClientSnapshot | null | undefined;
   revision(config: AppServerConfig): string;
   assertViewer?(): void;
+  sharedGuest?: boolean;
 }
 
 function sessionPageError(code: string): never {
@@ -80,6 +81,7 @@ export function createPluginSessionPages(ports: PluginSessionPagePorts) {
     };
     return {
       pluginSession: true,
+      ...(options.sharedGuest ? { sharedGuest: true } : {}),
       ...(view.readyWhen === 'document-load' ? { readyWhen: view.readyWhen } : {}),
       config: entry.config,
       id: `${row.instance}:${view.id}`,

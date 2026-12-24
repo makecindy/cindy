@@ -116,6 +116,7 @@ export function registerGroupChatTools(
   getSessionContext: () => XdtHelperMcpSessionCtx,
 ): void {
   const caller = () => getSessionContext().sessionId;
+  const isPlugin = () => getSessionContext().hostCaller?.kind === 'plugin';
 
   registry.register({
     name: 'list_groups',
@@ -283,8 +284,11 @@ export function registerGroupChatTools(
       idempotency_key: idempotencyKey,
       follow_replies: z.boolean().optional().describe('true=发出后跟进回复：他人在这条消息的话题里回复或引用它回复时，宿主把回复送回当前任务并唤醒（最多 3 天、5 次）。仅普通任务可用。'),
     },
-    handler: async (args) =>
-      toResult(await callbacks.sendMessage({
+    handler: async (args) => {
+      if (isPlugin() && args.as_teammate === true) {
+        return errorPayload('TEAMMATE_IDENTITY_UNAVAILABLE', '插件没有伙伴身份，不能使用 as_teammate=true 以伙伴身份发送群消息。');
+      }
+      return toResult(await callbacks.sendMessage({
         callerSessionId: caller(),
         ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
         text: args.text,
@@ -294,7 +298,8 @@ export function registerGroupChatTools(
         ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
         ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
         ...(args.follow_replies === true ? { followReplies: true } : {}),
-      })),
+      }));
+    },
   });
 
   registry.register({
@@ -313,8 +318,11 @@ export function registerGroupChatTools(
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份回复（须已加入目标群且本机为其宿主）；默认 false。'),
       idempotency_key: idempotencyKey,
     },
-    handler: async (args) =>
-      toResult(await callbacks.replyThread({
+    handler: async (args) => {
+      if (isPlugin() && args.as_teammate === true) {
+        return errorPayload('TEAMMATE_IDENTITY_UNAVAILABLE', '插件没有伙伴身份，不能使用 as_teammate=true 以伙伴身份回复群话题。');
+      }
+      return toResult(await callbacks.replyThread({
         callerSessionId: caller(),
         ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
         targetMessageId: args.target_message_id,
@@ -323,7 +331,8 @@ export function registerGroupChatTools(
         ...(args.also_share_to_main !== undefined ? { alsoShareToMain: args.also_share_to_main } : {}),
         ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
         ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
-      })),
+      }));
+    },
   });
 
   registry.register({
@@ -339,14 +348,18 @@ export function registerGroupChatTools(
       present: z.boolean().describe('true=点上该表情，false=移除该表情。'),
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份添加或移除该伙伴自己的表情（须已加入目标群且本机为其宿主）；默认 false（以登录人类用户身份操作）。'),
     },
-    handler: async (args) =>
-      toResult(await callbacks.setReaction({
+    handler: async (args) => {
+      if (isPlugin() && args.as_teammate === true) {
+        return errorPayload('TEAMMATE_IDENTITY_UNAVAILABLE', '插件没有伙伴身份，不能使用 as_teammate=true 以伙伴身份操作表情。');
+      }
+      return toResult(await callbacks.setReaction({
         callerSessionId: caller(),
         ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
         messageId: args.message_id,
         emoji: args.emoji,
         present: args.present,
         ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
-      })),
+      }));
+    },
   });
 }

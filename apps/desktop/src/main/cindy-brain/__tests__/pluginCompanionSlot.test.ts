@@ -235,3 +235,37 @@ it('reads the recent conversation, 20 messages unless asked for up to 50', async
   await handlePluginCompanionRequest(a, hub(), { kind: 'history', companionId: 'b1', limit: 50 }, ctx());
   expect(a.history).toHaveBeenLastCalledWith('b1', 50, expect.any(Function));
 });
+
+it('removes guest companion watchers and clears timers on confirmed runtime exit so a restarted sandbox is not tainted', () => {
+  vi.useFakeTimers();
+  const sent: Array<[string, GhostPipeCompanionsChanged]> = [];
+  const h = createCompanionWatchHub({
+    send: (id, payload) => { sent.push([id, payload]); return true; },
+    approved: () => true,
+    ownerScopeKey: () => 'owner-1',
+    isOwnerBoundaryPending: () => false,
+  });
+
+  h.onRuntimeState('p', 'starting');
+  h.onRuntimeState('p', 'running');
+  h.watch('p', true);
+  expect(h.hasPendingSharedGuestWorkFor('p')).toBe(true);
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+  h.onRuntimeState('p', 'crashed');
+  expect(h.hasPendingSharedGuestWorkFor('p')).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+
+  h.onRuntimeState('p', 'starting');
+  h.onRuntimeState('p', 'running');
+  expect(h.hasPendingSharedGuestWorkFor('p')).toBe(false);
+
+  const ownerSub = h.watch('p', false);
+  expect(h.hasPendingSharedGuestWorkFor('p')).toBe(false);
+  vi.advanceTimersByTime(COMPANION_HEARTBEAT_MS + 1);
+  expect(sent).toEqual([['p', { type: 'companions-changed', subscriptionId: ownerSub, seq: 1, reason: 'heartbeat' }]]);
+  expect(h.hasPendingSharedGuestWorkFor('p')).toBe(false);
+
+  h.onRuntimeState('p', 'off');
+  expect(vi.getTimerCount()).toBe(0);
+});

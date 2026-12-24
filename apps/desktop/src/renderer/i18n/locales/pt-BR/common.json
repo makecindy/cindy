@@ -10754,6 +10754,7 @@
           "taskControl": "Com permissões mais amplas, uma tarefa pode executar ações que antes exigiam sua aprovação.",
           "automationControl": "O plugin pode alterar ou iniciar automações que são executadas quando você não está presente. Conforme as permissões da tarefa, elas podem alterar arquivos, usar serviços conectados e consumir sua cota de uso do modelo.",
           "safetySettings": "Se uma tarefa sobrescrever um arquivo, a Cindy pode não ter um snapshot para recuperá-lo.",
+          "groupMessaging": "O plugin pode enviar mensagens, responder em tópicos e adicionar ou remover reações em seu nome em conversas em grupo visíveis para outros membros sem pedir confirmação a cada vez.",
           "unrestrictedTasks": "O plugin pode criar por conta própria tarefas com acesso total. Essas tarefas podem executar comandos, alterar arquivos ou excluí-los sem pedir sua confirmação para cada ação.",
           "nativeCredentials": "O programa também pode ler suas credenciais salvas ({{names}}) e guardá-las ou enviá-las para outro destino."
         },
@@ -10901,6 +10902,10 @@
         "hostTools_usageDetail": "Lê os identificadores, planos, períodos de cota e horários de atualização das contas locais de Claude/Codex conectadas à sua conta Cindy. Lê o uso registrado por dia e modelo, os custos estimados, a configuração e o status dos grupos de computadores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou em outros computadores autorizados da mesma conta. Não permite ler e-mails de login das assinaturas, diretórios de contas, impressões de identidade internas, credenciais ou arquivos, nem alterar contas ou configurações. Também lê a cota de tarefas acessíveis, inclusive em outro computador autorizado da mesma conta ou em um provedor compartilhado que permita ver a cota.",
         "hostTools_github": "PRs do GitHub e vínculos com tarefas",
         "hostTools_githubDetail": "Neste computador ou em outros computadores conectados à mesma conta Cindy, lê o status, as alterações e os detalhes dos pull requests do GitHub e busca ou gerencia os vínculos com tarefas.",
+        "hostTools_groups-read": "Ler conversas em grupo",
+        "hostTools_groups-readDetail": "Lê as conversas em grupo das quais sua conta Cindy participa, seus membros, mensagens e tópicos. Não pode enviar mensagens nem alterar reações.",
+        "hostTools_groups-write": "Escrever em conversas em grupo",
+        "hostTools_groups-writeDetail": "Envia mensagens, responde em tópicos e adiciona ou remove reações em nome da sua conta Cindy nas conversas em grupo das quais você participa. Não pode enviar mensagens como um Amigo.",
         "hostTools_settings": "Configurações do aplicativo",
         "hostTools_settingsDetail": "Usar as ferramentas da Cindy para ler e alterar a configuração. Os segredos não são retornados e os dados confidenciais são preenchidos por você.",
         "hostTools_scheduler": "Gerenciamento de automações",

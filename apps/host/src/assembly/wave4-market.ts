@@ -106,7 +106,7 @@ const installedGhostFields = {
   targetCapabilityApproved: 'optional', uiCapabilityApproved: 'optional', uiPromptSuppressed: 'optional',
   delegationCapabilityApproved: 'optional', approvedControlPoints: 'optional', approvedAutoTools: 'optional',
   observeCapabilityApproved: 'optional', companionsCapabilityApproved: 'optional',
-  approvedCindyModelActions: 'optional', approvedHarnesses: 'optional', approvedByokModelRelay: 'optional',
+  approvedCindyModelActions: 'optional', approvedGroupHostTools: 'optional', approvedHarnesses: 'optional', approvedByokModelRelay: 'optional',
   deferredDownloadHosts: 'optional', approvedRuntimeDefaultOn: 'optional', approvedComposerPet: 'optional',
   approvedFileOpenerExtensions: 'optional', checksCapabilityApproved: 'optional',
 } as const satisfies ResultFields<InstalledGhost>;

@@ -1446,13 +1446,25 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (!current() || (method !== 'GET' && ports.profileHeld())) throw new Error('OWNER_CHANGED');
     };
     assertCurrent();
-    const result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, () => {
-      assertCurrent();
-      guard?.check?.();
-    }, undefined, guard?.prepare ? () => {
-      assertCurrent();
-      return guard.prepare?.();
-    } : undefined);
+    const beforeDispatch = guard?.check
+      ? () => {
+          assertCurrent();
+          guard.check!();
+        }
+      : undefined;
+    let result: T;
+    try {
+      result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, () => {
+        assertCurrent();
+        guard?.check?.();
+      }, undefined, guard?.prepare ? () => {
+        assertCurrent();
+        return guard.prepare?.();
+      } : undefined, beforeDispatch);
+    } catch (error) {
+      if (error instanceof RequestNotSentError) throw error.cause ?? error;
+      throw error;
+    }
     assertCurrent();
     return result;
   };

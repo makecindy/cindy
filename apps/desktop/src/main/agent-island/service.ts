@@ -219,6 +219,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { tapWindowBroadcast, getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
 import { hasTaskChangeListener, publishTaskChange } from '../localDb/taskEvents.js';
+import { isSharedGuestTurnActive, isSharedGuestTurnEvent } from '../maker-host/sharedGuestTurnRegistry.js';
 import {
   beginProtectedFolderCheck,
   detectProtectedFolderEperm,
@@ -388,7 +389,12 @@ function sessionActivitySnapshotsEqual(
 function canonicalSessionActivity(
   activity: AgentIslandSessionActivity,
 ): SessionActivitySnapshot {
-  const { compactDetail: _compactDetail, summaryFormat: _summaryFormat, ...snapshot } = activity;
+  const {
+    compactDetail: _compactDetail,
+    summaryFormat: _summaryFormat,
+    sessionInstanceId: _sessionInstanceId,
+    ...snapshot
+  } = activity;
   return {
     ...snapshot,
     workflow: snapshot.workflow ? { ...snapshot.workflow } : null,
@@ -403,6 +409,7 @@ export class AgentIslandService {
     (transition: SessionActivityTransition) => void
   >();
   private sessionActivitySubscriptionCursor = new Map<string, AgentIslandSessionActivity>();
+  private readonly pendingSharedGuestStateSessions = new Set<string>();
   private readonly state = createAgentIslandState();
   private companionChats = new Map<string, {
     input: AgentIslandCompanionChatInput;
@@ -563,6 +570,9 @@ export class AgentIslandService {
     const deferred = this.deferredCompletions.takeIfReady(sessionId);
     if (!deferred) return;
     const { event, suppressAttention } = deferred;
+    if (isSharedGuestTurnEvent(sessionId, event)) {
+      this.pendingSharedGuestStateSessions.add(sessionId);
+    }
     if (suppressAttention) {
       const hydrated = this.hydrateMeta({ sessionId });
       const now = Date.now();
@@ -1130,6 +1140,7 @@ export class AgentIslandService {
     this.mutedCompletionSoundSessionIds.clear();
     this.baselineSoundSessionIds.clear();
     this.stoppedSessionIds.clear();
+    this.pendingSharedGuestStateSessions.clear();
     this.archivedSessionIds.clear();
     this.replacementTurnPendingSessionIds.clear();
     this.replacementTurnDispatchingSessionIds.clear();
@@ -1193,6 +1204,21 @@ export class AgentIslandService {
     if (this.archivedSessionIds.has(meta.sessionId)) return;
     if (event.type === 'status' && isCompletionDoneEvent(event) && !isCancelledTerminalEvent(event)) return;
     const hydrated = this.hydrateMeta(meta);
+    if (isSharedGuestTurnEvent(hydrated.sessionId, event)) {
+      this.pendingSharedGuestStateSessions.add(hydrated.sessionId);
+    } else {
+      const existing = this.state.sessions.get(hydrated.sessionId);
+      const instanceChanged = typeof event.sessionInstanceId === 'string'
+        && event.sessionInstanceId.length > 0
+        && existing?.sessionInstanceId !== null
+        && existing?.sessionInstanceId !== event.sessionInstanceId;
+      const generationChanged = typeof event.sessionTurnGeneration === 'number'
+        && existing?.turnGeneration !== null
+        && existing?.turnGeneration !== event.sessionTurnGeneration;
+      if (instanceChanged || generationChanged) {
+        this.pendingSharedGuestStateSessions.delete(hydrated.sessionId);
+      }
+    }
     const providerTurnId = providerTurnIdFromAgentEvent(event);
     const replacementPending =
       this.replacementTurnPendingSessionIds.has(hydrated.sessionId);
@@ -1658,6 +1684,9 @@ export class AgentIslandService {
   }
 
   handleSessionStopped(sessionId: string, providerTurnId: string | null = null): void {
+    if (isSharedGuestTurnActive(sessionId)) {
+      this.pendingSharedGuestStateSessions.add(sessionId);
+    }
     this.advanceInteractionEpoch(sessionId);
     this.stoppedProviderTurnIdBySession.delete(sessionId);
     if (providerTurnId) {
@@ -2428,9 +2457,37 @@ export class AgentIslandService {
         || previous.turnGeneration !== current.turnGeneration || previous.startedAtMs !== current.startedAtMs
         || previous.recordStatus !== current.recordStatus || previous.gracefulStopState !== current.gracefulStopState
         || previous.interactionKind !== current.interactionKind)) {
-        publishTaskChange({ kind: 'state', sessionId, state: {
-          activity: current ? canonicalSessionActivity(current) : null, changedAtMs,
-        } }, getSafeDataOwnerPushStamp());
+        const stateTurnGeneration = typeof current?.turnGeneration === 'number'
+          ? current.turnGeneration
+          : undefined;
+        const stateSessionInstanceId = typeof current?.sessionInstanceId === 'string' && current.sessionInstanceId.length > 0
+          ? current.sessionInstanceId
+          : undefined;
+        const activeGuest = isSharedGuestTurnActive(sessionId);
+        const sharedGuest = activeGuest
+          || this.pendingSharedGuestStateSessions.has(sessionId)
+          || isSharedGuestTurnEvent(
+            sessionId,
+            stateTurnGeneration !== undefined
+              ? {
+                  ...(stateSessionInstanceId ? { sessionInstanceId: stateSessionInstanceId } : {}),
+                  sessionTurnGeneration: stateTurnGeneration,
+                }
+              : undefined,
+          );
+        if (!activeGuest && (!current || current.phase === 'completed' || current.phase === 'error')) {
+          this.pendingSharedGuestStateSessions.delete(sessionId);
+        }
+        publishTaskChange({
+          kind: 'state',
+          sessionId,
+          state: {
+            activity: current ? canonicalSessionActivity(current) : null,
+            changedAtMs,
+          },
+          ...(stateSessionInstanceId ? { sessionInstanceId: stateSessionInstanceId } : {}),
+          ...(sharedGuest ? { sharedGuest: true as const } : {}),
+        }, getSafeDataOwnerPushStamp());
       }
       for (const listener of this.sessionActivityListeners) {
         try {

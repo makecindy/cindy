@@ -66,6 +66,9 @@ export interface HostPluginPipeQueryAssemblyDeps {
   getSession(sessionId: string): Pick<Session, 'isTurnRunning' | 'instanceId' | 'stablePlanModeState'> | undefined;
   setSessionHidden(input: SetSessionHiddenInput): Promise<boolean>;
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
+  isSharedGuestCall?(id: string, callId?: string): boolean;
+  ownerScopeKey?(): string;
+  isOwnerBoundaryPending?(): boolean;
   readOrgImLane?: typeof readRegisteredOrgImLane;
   hostRequests: HostPluginHostRequestPorts;
   capabilityConsent?: Omit<HostPluginCapabilityConsentPorts, 'getGhost'>;
@@ -510,6 +513,9 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     availableGhosts: deps.availableGhosts,
     readOrgImLane: deps.readOrgImLane ?? readRegisteredOrgImLane,
     sendToPlugin: deps.sendToPlugin,
+    ...(deps.isSharedGuestCall ? { isSharedGuestCall: deps.isSharedGuestCall } : {}),
+    ...(deps.ownerScopeKey ? { ownerScopeKey: deps.ownerScopeKey } : {}),
+    ...(deps.isOwnerBoundaryPending ? { isOwnerBoundaryPending: deps.isOwnerBoundaryPending } : {}),
     hostRequests: createHostPluginHostRequests(deps.hostRequests),
     ...(deps.capabilityConsent
       ? { consent: createHostPluginCapabilityConsent({ ...deps.capabilityConsent, getGhost: deps.getGhost }) }

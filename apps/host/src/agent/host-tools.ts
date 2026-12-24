@@ -15,8 +15,9 @@ import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.j
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { SharedGuestInflightTracker, composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
 import { withPluginSchedulerApproval } from '../../../desktop/src/main/cindy-brain/pluginSchedulerApproval.js';
+import { hasPluginHostToolGroupApproval } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
@@ -27,6 +28,7 @@ import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-in
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
 import { isSessionProjectMutedSync } from '../../../desktop/src/main/projectNotificationMuteStore.js';
 import { createGroupChatToolCallbacks, type GroupChatToolCallbackDeps } from '../../../desktop/src/main/mcp-integrations/groupChatToolCallbacks.js';
+import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { createProjectToolCallbacks, type ProjectToolPorts } from '../../../desktop/src/main/mcp-integrations/projectToolCallbacks.js';
 import { createProject } from '../../../desktop/src/main/mcp-integrations/createProjectCore.js';
@@ -67,10 +69,7 @@ interface Options {
   confirmations: ReturnType<typeof createHostConfirmations>;
   learn?: ReturnType<typeof import('./learn-runtime.js').createHostLearnRuntime>['tools'];
   scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
-  getPluginPendingCallLookup?: () => {
-    pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
-    pendingCallSessionIdsFor(ghostId: string): readonly string[];
-  } | null;
+  getPluginPendingCallLookup?: () => PendingGhostCallLookup | null;
   terminal?: HostTerminalService;
   assertNewWork?: () => void;
   files?: () => GhostFsSlot;
@@ -119,6 +118,13 @@ export function createHostToolService(options: Options) {
     },
   });
   const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork, trackDisposedExits: true });
+  const isSharedGuestPluginCall = (pluginId: string, callId: string | undefined): boolean =>
+    isPluginHostToolSharedGuestCaller(
+      pluginId,
+      callId,
+      composePendingGhostCallLookup(options.getPluginPendingCallLookup?.(), null, null, [terminal]),
+      isSharedGuestTurnActive,
+    );
   let closed = false;
   const current = () => !closed && options.current();
   const authorizeTaskCall = createTaskToolCallAuthorizer({
@@ -305,9 +311,24 @@ export function createHostToolService(options: Options) {
       ...(options.groupChat
         ? {
             groupChat: createGroupChatToolCallbacks(
-              'getService' in options.groupChat
-                ? { ...options.groupChat, withAccountDataAccess }
-                : { getService: () => options.groupChat as GroupChatAgentService, withAccountDataAccess },
+              (() => {
+                const isSharedGuestCaller = (callerSessionId: string | undefined): boolean => {
+                  if (callerSessionId) return isSharedGuestTurnActive(callerSessionId);
+                  const plugin = getPluginHostToolCaller();
+                  if (!plugin) return false;
+                  if (plugin.sharedGuest) return true;
+                  return isSharedGuestPluginCall(plugin.caller.pluginId, plugin.callId);
+                };
+                const canResolveGroupByName = (callerSessionId: string | undefined): boolean => {
+                  if (callerSessionId) return true;
+                  const plugin = getPluginHostToolCaller();
+                  if (!plugin) return true;
+                  return hasPluginHostToolGroupApproval((options.getHostToolGhost ?? options.getGhost)(plugin.caller.pluginId), 'groups-read');
+                };
+                return 'getService' in options.groupChat
+                  ? { ...options.groupChat, withAccountDataAccess, isSharedGuestCaller, canResolveGroupByName }
+                  : { getService: () => options.groupChat as GroupChatAgentService, withAccountDataAccess, isSharedGuestCaller, canResolveGroupByName };
+              })(),
             ),
           }
         : {}),
@@ -416,9 +437,18 @@ export function createHostToolService(options: Options) {
     },
   });
 
+  const sharedGuestInflight = new SharedGuestInflightTracker({
+    getOwnerScopeKey: () => {
+      const stamp = options.owner();
+      return `${stamp.dataOwnerId ?? ''}:${stamp.ownerGeneration}`;
+    },
+    isOwnerBoundaryPending: () => !current(),
+  });
   services.replace(providers);
   return {
     providers, terminal, services,
+    hasPendingSharedGuestWorkFor: (pluginId: string) =>
+      terminal.hasPendingSharedGuestWorkFor(pluginId) || sharedGuestInflight.hasPendingSharedGuestWorkFor(pluginId),
     catalogServicesForCapabilities: () => services.projectForCapabilities(supportsPluginServer),
     hasScheduler: Boolean(options.scheduler),
     hasModelRegistry: () => (getActiveCatalog().modelRegistry ?? null) !== null,
@@ -430,6 +460,8 @@ export function createHostToolService(options: Options) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), withPluginSchedulerApproval(id, {
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
+        isSharedGuestCaller: (pluginId, callId) => isSharedGuestPluginCall(pluginId, callId),
+        sharedGuestInflight,
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'

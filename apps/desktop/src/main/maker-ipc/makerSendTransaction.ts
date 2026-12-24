@@ -135,7 +135,7 @@ import {
   withBlockedSharedGuestMemory,
   withConfirmedSharedGuestMemory,
 } from '../maker-host/sharedGuestMemoryGuard.js';
-import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
+import { withSharedGuestInput, withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
 import {
   SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
   SharedMemoryScrubBlockedError,
@@ -1438,9 +1438,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const sendOrigin = requestedSendOpts.persistUserMessage?.origin ?? requestedSendOpts.origin;
       const scheduled = !!sendOrigin && typeof sendOrigin === 'object' &&
         (sendOrigin as { kind?: unknown }).kind === 'scheduler';
-      const runtimePreparation = deps.prepareRuntimeTurn?.(sessionId,
-        requestedSendOpts[AUTO_REVIEW_SOURCE_CONTENT] ?? requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? message,
-        requestedSendOpts.signal, requestedSendOpts.onRuntimePreparation);
+      const isSharedGuestSend = Boolean(readPersistUserMessageOption(requestedSendOpts)?.sharedTaskAuthor);
+      const runtimePreparation = withSharedGuestInput(sessionId, isSharedGuestSend, () =>
+        deps.prepareRuntimeTurn?.(sessionId,
+          requestedSendOpts[AUTO_REVIEW_SOURCE_CONTENT] ?? requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? message,
+          requestedSendOpts.signal, requestedSendOpts.onRuntimePreparation),
+      );
       if (runtimePreparation) {
         const runtime = await runtimePreparation;
         if (runtime.failure && !requestedSendOpts.signal?.aborted) return runtime.failure;
@@ -2131,8 +2134,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let runtimeContext = recovery?.runtimeContext;
       if (allowsEnvironmentNotes) {
         try {
-          const pending = !recovery ? deps.composeRuntimeContext?.(sessionId,
-            () => runtimePluginInputText(so[AUTO_REVIEW_SOURCE_CONTENT] ?? so[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? message), so.signal) : undefined;
+          const pending = !recovery ? withSharedGuestInput(
+            sessionId,
+            Boolean(readPersistUserMessageOption(so)?.sharedTaskAuthor),
+            () => deps.composeRuntimeContext?.(sessionId,
+              () => runtimePluginInputText(so[AUTO_REVIEW_SOURCE_CONTENT] ?? so[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? message), so.signal),
+          ) : undefined;
           if (pending) so.onRuntimePreparation?.();
           if (pending) runtimeContext = await pending;
           if (runtimeContext) outgoing = appendRuntimePluginContext(outgoing as HandoffWireMessage, runtimeContext);

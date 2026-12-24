@@ -15,6 +15,8 @@ import { GhostCardActionDispatcher } from '../../../desktop/src/main/cindy-brain
 import { CardActionPendingTracker } from '../../../desktop/src/main/cindy-brain/cardActionPending.js';
 import { getGhostCard, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
+import { isPluginHostToolSharedGuestCaller } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 import { readGhostErrandSessionId, writeGhostErrandSessionId, writePluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import {
   getPersistedInputClientIds, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot,
@@ -181,8 +183,9 @@ async function setup(t: TestContext, options: { showTaskPreferences?: false } = 
   const occupancy = await acquireHostAdmission(profile, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
   cleanup.after(occupancy.release);
 
-  const pages: { send(message: unknown): Promise<unknown> }[] = [];
+  const pages: { send(message: unknown): Promise<unknown>; crash(): void }[] = [];
   const sent: CardAction[] = [];
+  const deliveredTools: Array<{ callId: string; tool: string }> = [];
   const runtime = await createHostPluginRuntime({
     profileDir: profile, ownerId: LOCAL_DATA_OWNER_ID, manager, log: log as never, isProfileHeld: () => state.held,
     agentTaskHandoff: () => (state.handoffWired ? handoff : null),
@@ -209,12 +212,32 @@ async function setup(t: TestContext, options: { showTaskPreferences?: false } = 
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish() {},
     createSandbox(ports) {
+      const base = createHeadlessPluginSandbox(ports);
       return {
-        ...createHeadlessPluginSandbox(ports),
+        ...base,
         adapter: { create(source) {
-          pages.push({ send: message => ports.send(source, message) });
-          return { load: async () => {}, destroy() {}, crashForTest() {}, onGone() {} };
+          let onGone: ((details: { reason: string }) => void) | null = null;
+          pages.push({
+            send: message => ports.send(source, message),
+            crash: () => onGone?.({ reason: 'crashed' }),
+          });
+          return {
+            load: async () => {},
+            destroy() {},
+            crashForTest() {},
+            onGone(listener) { onGone = listener; },
+          };
         } },
+        deliver(key, message) {
+          if (message && typeof message === 'object' && (message as { type?: unknown }).type === 'tool-call') {
+            deliveredTools.push({
+              callId: String((message as { callId?: unknown }).callId ?? ''),
+              tool: String((message as { tool?: unknown }).tool ?? ''),
+            });
+            return Promise.resolve(true);
+          }
+          return base.deliver(key, message);
+        },
         acceptGatewayDelivery(key, message) {
           assert.equal(key, id);
           sent.push(message as CardAction);
@@ -283,7 +306,7 @@ async function setup(t: TestContext, options: { showTaskPreferences?: false } = 
     "SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY created_at",
   ).all(sessionId) as { content: string }[];
   return {
-    db, id, ghost, runtime, queue, maker, state, pages, sent, created, install, task, click, send, agent, live, userMessages,
+    db, id, ghost, runtime, queue, maker, state, pages, sent, deliveredTools, created, install, task, click, send, agent, live, userMessages,
     sends, broadcasts,
     sessionIds: () => (db.prepare('SELECT id FROM sessions').all() as { id: string }[]).map(row => row.id).sort(),
     async idle(sessionId: string) {
@@ -682,3 +705,95 @@ for (const column of ['agent_device_id', 'remote_host_id']) {
     assert.deepEqual(f.sessionIds(), [source, bound].sort());
   });
 }
+
+test('Node Host preserves shared-guest provenance across async errands and background agent turns after parent call settles', async t => {
+  const f = await setup(t);
+  writePluginTaskConfig(f.id, route);
+  const source = await f.task();
+  await f.click(source);
+
+  const guestErrandCall = f.runtime.dispatcher.callGhostTool({
+    ghostId: f.id,
+    tool: 'echo',
+    args: {},
+    sessionId: 'guest-errand-session',
+    sharedGuest: true,
+  });
+  while (f.deliveredTools.length < 1) await new Promise<void>(resolve => setImmediate(resolve));
+  const accepted = await f.send({
+    type: 'agent-errand-request',
+    kind: 'run',
+    task: 'Guest async errand',
+    callId: f.deliveredTools[0]!.callId,
+  }) as { ok: boolean; jobId: string; status: string };
+  assert.deepEqual([accepted.ok, accepted.status], [true, 'running']);
+  f.runtime.dispatcher.handleToolResult(f.id, {
+    callId: f.deliveredTools[0]!.callId,
+    ok: true,
+    result: { jobId: accepted.jobId },
+  });
+  await guestErrandCall;
+  const errandSession = await f.started(1);
+  assert.equal(f.runtime.dispatcher.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
+  f.pages.at(-1)!.crash();
+  await f.click(source, f.pages.length);
+  const replacementPage = f.pages.length - 1;
+  assert.equal(f.runtime.dispatcher.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), false);
+  assert.equal(f.runtime.pendingCallLookup.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
+  assert.equal(
+    isPluginHostToolSharedGuestCaller(f.id, undefined, f.runtime.pendingCallLookup, isSharedGuestTurnActive),
+    true,
+  );
+  finish(f.live(errandSession)!, 'Guest errand reply');
+  const deadline = Date.now() + 8_000;
+  let done = await f.send({ type: 'agent-errand-request', kind: 'query', jobId: accepted.jobId }, replacementPage) as { status?: string; text?: string };
+  while (done.status === 'running') {
+    assert.ok(Date.now() < deadline, 'guest errand did not finish');
+    // real-wait: the errand runner settles after the executor reports the finished turn.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    done = await f.send({ type: 'agent-errand-request', kind: 'query', jobId: accepted.jobId }, replacementPage) as { status?: string; text?: string };
+  }
+  assert.equal(done.status, 'done');
+  assert.equal(done.text, 'Guest errand reply');
+  assert.equal(f.runtime.pendingCallLookup.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
+  assert.equal(
+    isPluginHostToolSharedGuestCaller(f.id, undefined, f.runtime.pendingCallLookup, isSharedGuestTurnActive),
+    true,
+  );
+  f.pages[replacementPage]!.crash();
+  await f.click(source, f.pages.length);
+  const cleanPage = f.pages.length - 1;
+  assert.equal(f.runtime.pendingCallLookup.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), false);
+  assert.equal(
+    isPluginHostToolSharedGuestCaller(f.id, undefined, f.runtime.pendingCallLookup, isSharedGuestTurnActive),
+    false,
+  );
+
+  const guestAgentCall = f.runtime.dispatcher.callGhostTool({
+    ghostId: f.id,
+    tool: 'echo',
+    args: {},
+    sessionId: 'guest-agent-session',
+    sharedGuest: true,
+  });
+  while (f.deliveredTools.length < 2) await new Promise<void>(resolve => setImmediate(resolve));
+  const bg = await f.send({
+    type: 'agent-request', mode: 'continue', promptTemplate: 'Card says: {{user_message}}', userMessage: 'go',
+    trigger: 'background', sessionId: source,
+  }, cleanPage) as { ok: boolean; sessionId?: string };
+  assert.deepEqual([bg.ok, bg.sessionId], [true, source]);
+  f.runtime.dispatcher.handleToolResult(f.id, {
+    callId: f.deliveredTools[1]!.callId,
+    ok: true,
+    result: { sessionId: source },
+  });
+  await guestAgentCall;
+  await f.started(2);
+  assert.equal(f.runtime.dispatcher.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
+  f.runtime.dispatcher.onRuntimeState(f.id, 'off');
+  assert.equal(f.runtime.dispatcher.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), false);
+  assert.equal(f.runtime.pendingCallLookup.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
+  finish(f.live(source)!, 'Guest background reply');
+  await f.idle(source);
+  assert.equal(f.runtime.pendingCallLookup.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), false);
+});

@@ -10457,6 +10457,60 @@ describe('Chat Server directed sends', () => {
     }
   });
 
+  it.each([true, false])('rechecks beforeWrite before retrying setReaction after a refreshable 401 (revoked=%s)', async revoked => {
+    let authorized = true;
+    fixture.token = 'isolated-test-token';
+    const response = fixture.handle.getMockImplementation()!;
+    const messageId = '30000000-0000-4000-8000-000000000010';
+    const reactionRoute = `/conversations/${roomId}/messages/${messageId}/reactions`;
+    const reactionPosts = () => fixture.handle.mock.calls.filter(([route, method]) => route === reactionRoute && method === 'POST');
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: {
+        actor: { id: selfId }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: humanId,
+      } };
+      if (route.endsWith('/snapshot')) {
+        const snapshot = response(route, method, body);
+        return { body: {
+          ...snapshot.body,
+          room: { ...snapshot.body.room, state: 'joined' },
+          members: members.map((member, index) => ({ ...member, name: `Member ${index}`, displayName: `Member ${index}` })),
+        } };
+      }
+      if (route === reactionRoute && method === 'POST') {
+        return fixture.token === 'isolated-test-token'
+          ? { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } }
+          : { status: 200, body: {} };
+      }
+      return response(route, method, body);
+    });
+    fixture.refresh.mockImplementation(async () => {
+      if (revoked) authorized = false;
+      fixture.token = 'renewed-test-token';
+      return true;
+    });
+    const beforeWrite = vi.fn(async () => {
+      await Promise.resolve();
+      if (!authorized) throw new Error('PERMISSION_DENIED');
+    });
+    try {
+      const result = service.agentTools!.setReaction({
+        groupId: roomId,
+        messageId,
+        emoji: '👍',
+        present: true,
+        beforeWrite,
+      });
+      if (revoked) await expect(result).rejects.toThrow('PERMISSION_DENIED');
+      else await expect(result).resolves.toMatchObject({ ok: true, group_id: roomId, message_id: messageId, emoji: '👍', present: true });
+      expect(fixture.refresh).toHaveBeenCalledOnce();
+      expect(beforeWrite).toHaveBeenCalledTimes(2);
+      expect(reactionPosts()).toHaveLength(revoked ? 1 : 2);
+    } finally {
+      fixture.token = 'isolated-test-token';
+      fixture.refresh.mockReset().mockResolvedValue(true);
+    }
+  });
+
   it('maps each owned Chat Server actor back to its local teammate for entry points outside group settings', async () => {
     const result = await service.chatServer!.ownedBots();
     expect(result).toMatchObject({ ok: true });

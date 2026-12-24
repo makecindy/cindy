@@ -20,6 +20,7 @@ export interface HostTerminalScope {
   onExit?(payload: ExitPayload): void;
   allowHeld?: boolean;
   reattachExisting?: boolean;
+  sharedGuest?: boolean;
 }
 
 export type HostTerminalStart = Pick<CreateOptions, 'cwd' | 'program' | 'cols' | 'rows' | 'shellPref'> & { id?: string };
@@ -27,14 +28,16 @@ export type HostTerminalStart = Pick<CreateOptions, 'cwd' | 'program' | 'cols' |
 class ProcessOwner extends EventEmitter implements PtyOwner {
   private destroyed = false;
   readonly settled = new Map<string, string>();
+  readonly sharedGuestJobs = new Set<string>();
   isDestroyed() { return this.destroyed; }
-  destroy() { if (!this.destroyed) { this.destroyed = true; this.settled.clear(); this.emit('destroyed'); } }
+  destroy() { if (!this.destroyed) { this.destroyed = true; this.settled.clear(); this.sharedGuestJobs.clear(); this.emit('destroyed'); } }
 }
 
 interface PendingStart {
   id: string;
   startedAt: number;
   cancelled: boolean;
+  sharedGuest?: boolean;
 }
 
 interface ScopeEntry {
@@ -85,12 +88,15 @@ export class HostTerminalService {
         emitExit: (owner, payload) => {
           if (isWindow(owner)) this.uiSink?.emitExit(owner, payload);
           else {
-            if (owner instanceof ProcessOwner && payload.generation) {
-              owner.settled.set(payload.id, payload.generation);
-              if (owner.settled.size > MAX_SETTLED_JOBS_PER_OWNER) {
-                const [id, generation] = owner.settled.entries().next().value!;
-                owner.settled.delete(id);
-                this.manager.dispose(id, generation);
+            if (owner instanceof ProcessOwner) {
+              owner.sharedGuestJobs.delete(payload.id);
+              if (payload.generation) {
+                owner.settled.set(payload.id, payload.generation);
+                if (owner.settled.size > MAX_SETTLED_JOBS_PER_OWNER) {
+                  const [id, generation] = owner.settled.entries().next().value!;
+                  owner.settled.delete(id);
+                  this.manager.dispose(id, generation);
+                }
               }
             }
             this.ownerSinks.get(owner)?.emitExit(payload);
@@ -153,6 +159,7 @@ export class HostTerminalService {
     const existingEntry = scope.reattachExisting && this.manager.has(id) ? this.resolve(scope) : undefined;
     const retained = existingEntry && this.manager.list(existingEntry.owner).find(item => item.id === id);
     if (retained) {
+      if (scope.sharedGuest && existingEntry && retained.status !== 'exited') existingEntry.owner.sharedGuestJobs.add(id);
       admit?.();
       return retained;
     }
@@ -162,7 +169,7 @@ export class HostTerminalService {
     this.deps.assertNewWork?.();
     const entry = this.resolve(scope, true)!;
     this.assertJobCapacity(entry);
-    const pending = { id, startedAt: Date.now(), cancelled: false };
+    const pending: PendingStart = { id, startedAt: Date.now(), cancelled: false, ...(scope.sharedGuest ? { sharedGuest: true } : {}) };
     entry.pendingStarts.add(pending);
     this.activePendingStarts.add(pending);
     let createdGeneration: string | undefined;
@@ -176,17 +183,25 @@ export class HostTerminalService {
       admit?.();
       const existing = this.manager.has(id);
       if (existing && !this.manager.isOwned(id, entry.owner)) throw new Error('TERMINAL_SCOPE_CHANGED');
-      if (existing && scope.reattachExisting) return this.manager.list(entry.owner).find(item => item.id === id)!;
+      if (existing && scope.reattachExisting) {
+        const snapshot = this.manager.list(entry.owner).find(item => item.id === id)!;
+        if (scope.sharedGuest && snapshot.status !== 'exited') entry.owner.sharedGuestJobs.add(id);
+        return snapshot;
+      }
       const worktreeEnvironment = scope.environmentForCwd?.(requested);
       const env = worktreeEnvironment ? { ...scope.environment, ...worktreeEnvironment } : scope.environment;
       this.deps.assertNewWork?.();
       this.manager.create({ ...input, id, cwd, owner: entry.owner, inheritEnv: false, env, retainOutput: true });
       const snapshot = this.manager.list(entry.owner).find(item => item.id === id)!;
       if (!existing) createdGeneration = snapshot?.generation;
+      if (scope.sharedGuest && snapshot?.status !== 'exited') entry.owner.sharedGuestJobs.add(id);
       scope.assertCurrent(); signal?.throwIfAborted();
       return snapshot;
     } catch (error) {
-      if (createdGeneration !== undefined) this.manager.dispose(id, createdGeneration);
+      if (createdGeneration !== undefined) {
+        entry.owner.sharedGuestJobs.delete(id);
+        this.manager.dispose(id, createdGeneration);
+      }
       throw error;
     } finally {
       entry.pendingStarts.delete(pending);
@@ -199,6 +214,28 @@ export class HostTerminalService {
     const unexited = this.manager.unexitedCount();
     if (unexited === null) return null;
     return this.activePendingStarts.size + unexited;
+  }
+
+  hasPendingSharedGuestWorkFor(pluginId: string): boolean {
+    for (const [key, entry] of [...this.scopes]) {
+      if (entry.pluginId !== pluginId) continue;
+      try {
+        entry.assertCurrent();
+      } catch {
+        this.disposeEntry(key, entry);
+        continue;
+      }
+      for (const pending of entry.pendingStarts) {
+        if (!pending.cancelled && pending.sharedGuest === true) return true;
+      }
+      if (entry.owner.sharedGuestJobs.size === 0) continue;
+      for (const job of this.manager.list(entry.owner)) {
+        if (job.status !== 'exited' && entry.owner.sharedGuestJobs.has(job.id)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   list(scope: HostTerminalScope): PtySnapshot[] {
@@ -218,7 +255,10 @@ export class HostTerminalService {
   }
 
   read(scope: HostTerminalScope, id: string, cursor = 0, generation?: string, includeSession = false) {
-    this.require(scope, id);
+    const entry = this.require(scope, id);
+    if (scope.sharedGuest && this.manager.list(entry.owner).find(item => item.id === id)?.status !== 'exited') {
+      entry.owner.sharedGuestJobs.add(id);
+    }
     return this.manager.read(id, cursor, generation, includeSession);
   }
 
@@ -226,12 +266,16 @@ export class HostTerminalService {
     const entry = this.require(scope, id);
     if (Buffer.byteLength(data) > 64 * 1024) throw new Error('TERMINAL_INPUT_TOO_LARGE');
     if (this.manager.list(entry.owner).find(item => item.id === id)?.status !== 'running') throw new Error('TERMINAL_NOT_RUNNING');
+    if (scope.sharedGuest) entry.owner.sharedGuestJobs.add(id);
     this.manager.write(id, data);
   }
 
   resize(scope: HostTerminalScope, id: string, cols: number, rows: number): void {
-    this.require(scope, id);
+    const entry = this.require(scope, id);
     if (!dimensions(cols) || !dimensions(rows)) throw new Error('INVALID_TERMINAL_SIZE');
+    if (scope.sharedGuest && this.manager.list(entry.owner).find(item => item.id === id)?.status !== 'exited') {
+      entry.owner.sharedGuestJobs.add(id);
+    }
     this.manager.resize(id, cols, rows);
   }
 
@@ -248,6 +292,7 @@ export class HostTerminalService {
     if (this.manager.list(entry.owner).find(item => item.id === id)?.status === 'exited') this.assertJobCapacity(entry);
     this.manager.restart(id, entry.owner);
     entry.owner.settled.delete(id);
+    if (scope.sharedGuest) entry.owner.sharedGuestJobs.add(id);
     return this.manager.list(entry.owner).find(item => item.id === id)!;
   }
 
@@ -290,6 +335,7 @@ export class HostTerminalService {
   forget(scope: HostTerminalScope, id: string): void {
     const entry = this.require(scope, id);
     if (this.manager.list(entry.owner).find(item => item.id === id)?.status !== 'exited') throw new Error('TERMINAL_STILL_RUNNING');
+    entry.owner.sharedGuestJobs.delete(id);
     this.manager.dispose(id);
     entry.owner.settled.delete(id);
     this.releaseEmptyScope(scope.key, entry);

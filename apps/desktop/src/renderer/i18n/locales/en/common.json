@@ -10652,6 +10652,7 @@
           "taskControl": "With looser permissions, a session could run actions that previously needed your approval.",
           "automationControl": "The plugin can change or start automations that run while you’re away. They can use their session permissions to change files or use connected services, and may use your model quota.",
           "safetySettings": "If a session overwrites a file, Cindy may have no snapshot to restore it from.",
+          "groupMessaging": "The plugin can send messages, reply in threads and add or remove reactions as you in group chats visible to other members without asking each time.",
           "unrestrictedTasks": "The plugin can create sessions with full access on its own. These sessions can run commands, change files, or delete them without asking you about each action.",
           "nativeCredentials": "The program can also read the credentials you saved ({{names}}) and keep or send them elsewhere."
         },
@@ -10799,6 +10800,10 @@
         "hostTools_usageDetail": "Read IDs, plans, quota windows and update times for Claude/Codex accounts connected to your Cindy account on this computer or other authorized computers on the same account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on those computers. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings. Read quota for a session you can access, including on an authorized computer on your account or through a share that allows quota viewing.",
         "hostTools_github": "GitHub PRs and session associations",
         "hostTools_githubDetail": "On this computer or other connected computers on the same Cindy account, read GitHub pull request status, changes and details, and find or manage links between pull requests and sessions.",
+        "hostTools_groups-read": "Read Group Chats",
+        "hostTools_groups-readDetail": "Read joined group chats, members, messages and threads on your Cindy account. Cannot send messages or change reactions.",
+        "hostTools_groups-write": "Write in Group Chats",
+        "hostTools_groups-writeDetail": "Send messages, reply in threads and add or remove reactions in joined group chats as your Cindy account. Cannot send messages as a buddy.",
         "hostTools_settings": "App Settings",
         "hostTools_settingsDetail": "Use Cindy’s settings tools to read and change app configuration. Secrets are not returned, and private input remains yours to provide.",
         "hostTools_scheduler": "Automation Management",

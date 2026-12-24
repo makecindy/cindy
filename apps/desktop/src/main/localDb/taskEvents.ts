@@ -3,8 +3,8 @@ import type { Message } from '../../renderer/lib/ccAgent.types.js';
 import { createLogger } from '../logger.js';
 
 export type TaskChangeEvent =
-  | { kind: 'message'; sessionId: string; message: Message }
-  | { kind: 'state'; sessionId: string; state: Record<string, unknown> };
+  | { kind: 'message'; sessionId: string; message: Message; sharedGuest?: true }
+  | { kind: 'state'; sessionId: string; state: Record<string, unknown>; sessionInstanceId?: string; sharedGuest?: true };
 
 type Listener = (event: TaskChangeEvent, owner: DataOwnerPushStamp) => void;
 const listeners: Partial<Record<TaskChangeEvent['kind'], Listener>> = {};

@@ -17,14 +17,29 @@ export interface GroupChatToolCallbackDeps {
   getService(): GroupChatAgentService | null | undefined;
   withAccountDataAccess<T>(
     sessionId: string | undefined,
-    operation: (assertCurrent: () => Promise<void>) => Promise<T>,
+    operation: (assertCurrent: () => Promise<void>, assertCurrentSync?: () => void) => Promise<T>,
   ): Promise<T>;
   authorizeGroupLane?(sessionId: string, botId: string): Promise<GroupLaneGrant>;
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
+  isSharedGuestCaller?(callerSessionId: string | undefined): boolean;
+  canResolveGroupByName?(callerSessionId: string | undefined): boolean;
   replyFollows?: GroupReplyFollowPort;
 }
 
+class SharedGuestGroupAccessDeniedError extends Error {
+  constructor() {
+    super('共享访客无权访问宿主账号的群聊。');
+  }
+}
+
 function mapAccessError(error: unknown): GroupToolOutcome {
+  if (error instanceof SharedGuestGroupAccessDeniedError) {
+    return {
+      ok: false,
+      errorCode: 'PERMISSION_DENIED',
+      message: error.message,
+    };
+  }
   if (error instanceof GroupToolDenial) {
     return {
       ok: false,
@@ -173,11 +188,19 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
       defaultGroupId: string | undefined,
       beforeWrite: () => Promise<void>,
       callerBotId: string | undefined,
+      beforeWriteSync: () => void,
     ) => Promise<GroupToolOutcome>,
     includeCallerBotId = false,
   ): Promise<GroupToolOutcome> {
     try {
-      return await deps.withAccountDataAccess(callerSessionId, async assertAccountCurrent => {
+      const assertNotSharedGuest = () => {
+        if (deps.isSharedGuestCaller?.(callerSessionId)) {
+          throw new SharedGuestGroupAccessDeniedError();
+        }
+      };
+      assertNotSharedGuest();
+      return await deps.withAccountDataAccess(callerSessionId, async (assertAccountCurrent, assertAccountCurrentSync) => {
+        assertNotSharedGuest();
         if (isWrite) await assertTaskActionCurrent();
         const service = deps.getService();
         if (!service) {
@@ -188,15 +211,23 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
           };
         }
         const caller = await resolveCallerAccess(callerSessionId, service, includeCallerBotId);
+        const beforeWriteSync = () => {
+          assertNotSharedGuest();
+          caller.assertGrantsCurrent();
+          assertAccountCurrentSync?.();
+        };
         const beforeWrite = async () => {
+          assertNotSharedGuest();
           await assertTaskActionCurrent();
           caller.assertGrantsCurrent();
           await assertAccountCurrent();
         };
+        assertNotSharedGuest();
         caller.assertGrantsCurrent();
         await assertAccountCurrent();
-        const outcome = await run(service, caller.defaultGroupId, beforeWrite, caller.callerBotId);
+        const outcome = await run(service, caller.defaultGroupId, beforeWrite, caller.callerBotId, beforeWriteSync);
         if (!isWrite) {
+          assertNotSharedGuest();
           caller.assertGrantsCurrent();
           await assertAccountCurrent();
         }
@@ -232,8 +263,8 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
       ),
 
     sendMessage: ({ callerSessionId, asTeammate, followReplies, ...rest }) =>
-      execute(callerSessionId, true, async (service, defaultGroupId, beforeWrite, callerBotId) => {
-        if (asTeammate && !callerBotId) {
+      execute(callerSessionId, true, async (service, defaultGroupId, beforeWrite, callerBotId, beforeWriteSync) => {
+        if (asTeammate && (!callerSessionId || !callerBotId)) {
           return {
             ok: false,
             errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
@@ -253,15 +284,17 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
           ...rest,
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
+          ...(deps.canResolveGroupByName ? { allowGroupNameLookup: deps.canResolveGroupByName(callerSessionId) } : {}),
           beforeWrite,
+          beforeWriteSync,
         });
         if (!sent.ok || !follows || !callerSessionId) return sent;
         return { ...sent, follow_replies: startReplyFollow(follows, callerSessionId, sent) };
       }, asTeammate === true),
 
     replyThread: ({ callerSessionId, asTeammate, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
-        if (asTeammate && !callerBotId) {
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId, beforeWriteSync) => {
+        if (asTeammate && (!callerSessionId || !callerBotId)) {
           return Promise.resolve({
             ok: false,
             errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
@@ -272,13 +305,15 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
           ...rest,
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
+          ...(deps.canResolveGroupByName ? { allowGroupNameLookup: deps.canResolveGroupByName(callerSessionId) } : {}),
           beforeWrite,
+          beforeWriteSync,
         });
       }, asTeammate === true),
 
     setReaction: ({ callerSessionId, asTeammate, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
-        if (asTeammate && !callerBotId) {
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId, beforeWriteSync) => {
+        if (asTeammate && (!callerSessionId || !callerBotId)) {
           return Promise.resolve({
             ok: false,
             errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
@@ -289,7 +324,9 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
           ...rest,
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
+          ...(deps.canResolveGroupByName ? { allowGroupNameLookup: deps.canResolveGroupByName(callerSessionId) } : {}),
           beforeWrite,
+          beforeWriteSync,
         });
       }, asTeammate === true),
   };

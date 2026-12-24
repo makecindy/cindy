@@ -5,6 +5,7 @@ import type { IngestedMedia, IngestMediaParams } from '../../../desktop/src/main
 import * as ledger from '../../../desktop/src/main/cindy-media/ledger.js';
 import type { MediaRefCompensationScope } from '../../../desktop/src/main/cindy-media/refCompensationJournal.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import type { GhostRuntimeState } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.js';
 import {
   createHostPluginCindyImages,
   HOST_CINDY_IMAGE_KINDS,
@@ -46,6 +47,7 @@ export interface HostPluginCindyOwner {
 
 export interface HostPluginCindyRequestPorts {
   getGhost(id: string): InstalledGhost | null;
+  isSharedGuestCall?(id: string, callId?: string): boolean;
   owner(): HostPluginCindyOwner | null;
   ingest(params: IngestMediaParams, db: ledger.LedgerDb): Promise<IngestedMedia>;
   compensationScope(ownerKey: string): MediaRefCompensationScope;
@@ -73,6 +75,8 @@ export interface HostPluginCindyRequestPorts {
 export interface HostPluginCindyRequests {
   handles(payload: unknown): boolean;
   handle(id: string, payload: unknown, isLive: () => boolean, signal?: AbortSignal): Promise<unknown>;
+  hasPendingSharedGuestWorkFor(id: string): boolean;
+  onRuntimeState(id: string, state: GhostRuntimeState): void;
 }
 
 export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts): HostPluginCindyRequests {
@@ -133,6 +137,7 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
   const slot = new GhostCindySlot({
     ...(search ? search.shared : {}),
     getGhost: id => ports.getGhost(id),
+    ...(ports.isSharedGuestCall ? { isSharedGuestCall: (id: string, callId?: string) => ports.isSharedGuestCall!(id, callId) } : {}),
     getOwnerScopeKey: () => ports.owner()?.key ?? '',
     isOwnerBoundaryPending: () => ports.owner() === null,
     invokeMedia: async () => notConnected(),
@@ -205,5 +210,7 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
         return slot.handleModelRequest(id, payload, sessionId);
       });
     },
+    hasPendingSharedGuestWorkFor: id => slot.hasPendingSharedGuestWorkFor(id),
+    onRuntimeState: (id, state) => slot.onRuntimeState(id, state),
   };
 }

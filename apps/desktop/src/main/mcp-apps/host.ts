@@ -1,5 +1,6 @@
 import { assertMcpAppCardSource, assertMcpAppServerSource, assertMcpAppSessionOpen, assertMcpAppSessionOwner, isMcpAppDocumentCurrent, mcpAppViewOpenKey, ownsMcpAppView, type McpAppViewSession } from './viewSessionCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isScopedPeer } from '@cindy/device-link';
 import { z } from 'zod';
 import { isCanonicalBase64 } from '@cindy/maker-shared';
 import { ComposerDragTickets, DRAG_TICKET_METHOD, DRAG_TICKETS_INVALIDATED, invalidDragTicket } from './composerDrag.js';
@@ -198,6 +199,7 @@ export interface McpAppModelContext {
 
 export interface McpAppResourceBinding {
   pluginSession?: true;
+  sharedGuest?: true;
   readyWhen?: McpAppDocument['readyWhen'];
   config?: AppServerConfig;
   id: string;
@@ -361,6 +363,11 @@ interface View extends McpAppViewSession {
   composerDuplicateReceipts: Set<string>;
 }
 
+function isSharedGuestPageCaller(caller: string, resourceBinding?: McpAppResourceBinding): boolean {
+  return resourceBinding?.sharedGuest === true
+    || (caller.startsWith('device:') && isScopedPeer(caller.slice('device:'.length)));
+}
+
 const DESKTOP_RETENTION_LIMIT = 2;
 const transientRevisionKey = randomBytes(32).toString('hex');
 export function appServerRevision(config: AppServerConfig, key = transientRevisionKey): string {
@@ -419,7 +426,7 @@ export class McpAppsHost {
     return owner;
   }
 
-  async callPluginAction(_caller: string, sessionId: string | null, source: {
+  async callPluginAction(caller: string, sessionId: string | null, source: {
     config: AppServerConfig; id: string; title: string; attachmentBytes?: Uint8Array; assertCurrent(): void | Promise<void>;
   }, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
     const owner = this.captureOwner();
@@ -437,8 +444,10 @@ export class McpAppsHost {
     if (!target) throw new Error('MCP_APP_TOOL_NOT_VISIBLE');
     await assertCurrent();
     const client = await connection.getClient(signal);
+    const sharedGuest = isSharedGuestPageCaller(caller);
     return withPluginPageTicket({ instance: config.plugin.instance, revision: config.plugin.revision,
       sessionId, clientId: source.id, tool: name, assertCurrent,
+      ...(sharedGuest ? { sharedGuest: true } : {}),
       ...(source.attachmentBytes ? { attachmentBytes: source.attachmentBytes } : {}) }, async ticket => {
       const result = await client.callTool({ name, arguments: args, _meta: { [PLUGIN_PAGE_TICKET]: ticket } },
         CallToolResultSchema, { signal, timeout: GHOST_PIPE_CALL_MAX_TOTAL_MS });
@@ -1062,10 +1071,12 @@ export class McpAppsHost {
           });
           const closeProgress = () => progress.close();
           extra.signal.addEventListener('abort', closeProgress, { once: true });
+          const sharedGuest = isSharedGuestPageCaller(caller, resourceBinding);
           try {
             const result = await withPluginPageTicket({ instance: config.plugin.instance,
               revision: config.plugin.revision, sessionId, clientId, tool: target.name, assertCurrent,
               ...(resourceBinding?.pluginSession ? { pluginSession: true } : {}),
+              ...(sharedGuest ? { sharedGuest: true } : {}),
               ...(typeof token === 'string' || typeof token === 'number' ? { onProgress: progress.update } : {}),
             }, invoke);
             const projected = view.files ? await view.files.project(result) : result;

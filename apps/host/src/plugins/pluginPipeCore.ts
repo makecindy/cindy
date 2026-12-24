@@ -6,7 +6,7 @@ import {
   type GhostHostCapabilitiesResult,
   type GhostHostCatalogServiceEntry,
 } from '@cindy/plugin-protocol';
-import type { GhostAppContextResult, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import { ghostManifestWithApprovedHostTools, type GhostAppContextResult, type InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { readBoundContextUsage } from '../../../desktop/src/main/cindy-brain/contextUsageCore.js';
 import { pingPluginLogic } from '../../../desktop/src/main/cindy-brain/pluginInteractionCommandsCore.js';
@@ -201,7 +201,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         'card.taskArchive': true,
         'card.copyLink': true,
       },
-      manifest: ghost.manifest,
+      manifest: ghostManifestWithApprovedHostTools(ghost),
       catalogServices: ports.catalogServicesForCapabilities?.() ?? [],
     });
   }

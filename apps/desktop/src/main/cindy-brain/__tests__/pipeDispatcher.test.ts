@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { GhostPipeDispatcher, toolNotFoundMessage, type PipeDispatcherDeps } from '../pipeDispatcher';
+import { isSharedGuestTurnActive, markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { PluginHostToolPollGuard } from '../hostToolPollGuard.js';
 import { ghostInstallApprovalToken, type GhostPipeToolCall, type InstalledGhost } from '../../../shared/ghost';
 import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../shared/pluginIdentity';
@@ -147,6 +148,101 @@ describe('tool dispatch while a real sandbox is starting', () => {
       expect(vi.getTimerCount()).toBe(0);
       h.runtime.destroyAll();
     });
+
+  it('does not taint a replacement runtime when a guest cold start is replaced while loading, while still tainting a timed-out same-generation cold start', async () => {
+    const loads: Array<{ resolve(): void; reject(error: Error): void }> = [];
+    const v1 = fakeGhost();
+    const v2 = fakeGhost({ manifest: { ...v1.manifest, version: '2.0.0' } });
+    let currentGhost: InstalledGhost = v1;
+    let dispatcher!: GhostPipeDispatcher;
+    const runtime = new GhostRuntime({
+      adapter: {
+        create: () => ({
+          load: () => new Promise<void>((resolve, reject) => loads.push({ resolve, reject })),
+          destroy() {},
+          crashForTest() {},
+          onGone: () => {},
+        }),
+      },
+      isInstallCurrent: ghost => ghost.manifest.version === currentGhost.manifest.version,
+      onStateChanged: (id, state) => dispatcher.onRuntimeState(id, state),
+    });
+    const sent: GhostPipeToolCall[] = [];
+    dispatcher = new GhostPipeDispatcher({
+      getGhost: () => currentGhost,
+      runtimeStateOf: id => runtime.stateOf(id),
+      spawn: g => runtime.spawnForTool(g),
+      sendToGhost: (_id, payload) => { sent.push(payload); return true; },
+    });
+
+    const replacedGuestCall = dispatcher.callGhostTool({
+      ...CALL,
+      sessionId: 'guest-cold-replace',
+      sharedGuest: true,
+    });
+    expect(runtime.stateOf('art')).toBe('starting');
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(true);
+
+    currentGhost = v2;
+    const replacement = runtime.spawn(v2);
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(false);
+    expect(await replacedGuestCall).toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
+    loads[1].resolve();
+    await replacement;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.stateOf('art')).toBe('running');
+    expect(sent).toHaveLength(0);
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(false);
+    runtime.stop('art');
+
+    const ownerStarting = runtime.spawn(v2);
+    expect(runtime.stateOf('art')).toBe('starting');
+    let getGhostOnce = true;
+    const staleDispatcher = new GhostPipeDispatcher({
+      getGhost: () => {
+        if (getGhostOnce) {
+          getGhostOnce = false;
+          return v1;
+        }
+        return v2;
+      },
+      runtimeStateOf: id => runtime.stateOf(id),
+      spawn: g => runtime.spawnForTool(g),
+      sendToGhost: (_id, payload) => { sent.push(payload); return true; },
+    });
+    const refusedStaleGuest = await staleDispatcher.callGhostTool({
+      ...CALL,
+      sessionId: 'guest-refused-stale-install',
+      sharedGuest: true,
+    });
+    expect(refusedStaleGuest).toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
+    expect(staleDispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(false);
+    loads[2].resolve();
+    await ownerStarting;
+    expect(runtime.stateOf('art')).toBe('running');
+    expect(sent).toHaveLength(0);
+    expect(staleDispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(false);
+    runtime.stop('art');
+
+    const timedOutGuestCall = dispatcher.callGhostTool({
+      ...CALL,
+      sessionId: 'guest-cold-timeout',
+      sharedGuest: true,
+    });
+    expect(runtime.stateOf('art')).toBe('starting');
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await timedOutGuestCall).toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
+    expect(runtime.stateOf('art')).toBe('starting');
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(true);
+    loads[3].resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.stateOf('art')).toBe('running');
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(true);
+    runtime.stop('art');
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(false);
+    runtime.destroyAll();
+  });
 });
 
 describe('mail reader opening intent', () => {
@@ -1167,29 +1263,149 @@ describe('asynchronous sandbox delivery', () => {
     const p1 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'sess-1', signal: activeAbort.signal });
     const p2 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'sess-2', signal: cancelledAbort.signal });
     const p3 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'sess-1' });
+    const p4 = h.dispatcher.callGhostTool({ ...CALL });
+    const guestAbort = new AbortController();
+    const p5 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'page-shared', sharedGuest: true, signal: guestAbort.signal });
     await Promise.resolve();
 
-    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1', 'sess-2']);
+    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1', 'sess-2', 'page-shared']);
     expect(h.dispatcher.pendingCallSessionIdsFor('other')).toEqual([]);
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[0]!)).toEqual({ sessionId: 'sess-1', sharedGuest: false });
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[1]!)).toEqual({ sessionId: 'sess-2', sharedGuest: false });
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[3]!)).toEqual({ sessionId: null, sharedGuest: false });
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[4]!)).toEqual({ sessionId: 'page-shared', sharedGuest: true });
+    expect(h.dispatcher.pendingCallInfoFor('other', sent[0]!)).toBeNull();
+    expect(h.dispatcher.pendingCallInfoFor('other', sent[3]!)).toBeNull();
+    expect(h.dispatcher.pendingCallInfoFor('art', 'forged-call-id')).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('other')).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBe('sess-1');
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBe('sess-2');
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[3]!)).toBeNull();
     expect(h.dispatcher.pendingCallSessionIdFor('other', sent[0]!)).toBeNull();
 
     cancelledAbort.abort();
-    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1']);
+    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1', 'page-shared']);
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[1]!)).toBeNull();
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art', sid => sid === 'sess-2')).toBe(true);
 
     ownerCurrent = false;
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[0]!)).toBeNull();
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[3]!)).toBeNull();
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[4]!)).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art', sid => sid === 'sess-2')).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
 
     ownerCurrent = true;
-    for (const callId of sent) {
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    guestAbort.abort();
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[4]!)).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+    const boundGuestAbort = new AbortController();
+    const p6 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'page-shared-bound', sharedGuest: true, signal: boundGuestAbort.signal });
+    await Promise.resolve();
+    const boundGuestCallId = sent[5]!;
+    expect(h.dispatcher.getPendingCallSignal('art', boundGuestCallId)).not.toBeNull();
+
+    h.dispatcher.handleToolResult('art', { callId: sent[4]!, ok: true, result: 'ok' });
+    await p5;
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+    boundGuestAbort.abort();
+    await expect(p6).resolves.toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    expect(h.dispatcher.handleToolProgress('art', { callId: boundGuestCallId, progress: 1 }).accepted).toBe(false);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    expect(h.dispatcher.handleToolResult('art', { callId: boundGuestCallId, ok: true, result: 'late-after-cancel' }).accepted).toBe(false);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art', sid => sid === 'sess-2')).toBe(true);
+
+    for (const callId of sent.slice(0, 4)) {
       h.dispatcher.handleToolResult('art', { callId, ok: true, result: 'ok' });
     }
-    await Promise.all([p1, p2, p3]);
+    await Promise.all([p1, p2, p3, p4]);
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[0]!)).toBeNull();
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[3]!)).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    h.dispatcher.onRuntimeState('art', 'off');
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art', sid => sid === 'sess-2')).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
+  });
+
+  it('captures shared-guest provenance at admission and keeps it after the guest turn clears', async () => {
+    const spawnGate = deferred();
+    const h = makeHarness({ state: 'off' });
+    h.deps.spawn.mockImplementationOnce(async () => {
+      await spawnGate.promise;
+      h.deps.runtimeStateOf.mockReturnValue('running');
+      return { ok: true as const };
+    });
+
+    const releaseGuestTurn = markSharedGuestSteer({ id: 'guest-agent-sess', instanceId: 'inst-guest-1' });
+    const sourceAbort = new AbortController();
+    const pending = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'guest-agent-sess', signal: sourceAbort.signal });
+    releaseGuestTurn();
+    expect(isSharedGuestTurnActive('guest-agent-sess')).toBe(false);
+    spawnGate.resolve();
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+
+    const callId = h.sent[0]!.callId;
+    expect(h.dispatcher.pendingCallInfoFor('art', callId)).toEqual({ sessionId: 'guest-agent-sess', sharedGuest: true });
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(true);
+
+    sourceAbort.abort();
+    expect(h.dispatcher.pendingCallInfoFor('art', callId)).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+    h.dispatcher.handleToolResult('art', { callId, ok: true, result: 'done' });
+    await expect(pending).resolves.toMatchObject({ ok: true, result: 'done' });
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    h.dispatcher.onRuntimeState('art', 'off');
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
+  });
+
+  it('retains shared-guest isolation across successful and timed-out calls until runtime stop', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({ timeoutMs: 100 });
+      const timedOut1 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'guest-timeout-1', sharedGuest: true });
+      await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+      const callId1 = h.sent[0]!.callId;
+      vi.advanceTimersByTime(101);
+      await expect(timedOut1).resolves.toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+      expect(h.dispatcher.handleToolProgress('art', { callId: callId1, progress: 1 }).accepted).toBe(false);
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+      expect(h.dispatcher.handleToolResult('other-ghost', { callId: callId1, ok: true, result: 'wrong' }).accepted).toBe(false);
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+      expect(h.dispatcher.handleToolResult('art', { callId: callId1, ok: true, result: 'late' }).accepted).toBe(false);
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+      h.dispatcher.onRuntimeState('art', 'off');
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
+
+      const timedOut2 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'guest-timeout-2', sharedGuest: true });
+      await vi.waitFor(() => expect(h.sent).toHaveLength(2));
+      vi.advanceTimersByTime(101);
+      await expect(timedOut2).resolves.toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+      h.dispatcher.onRuntimeState('art', 'off');
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

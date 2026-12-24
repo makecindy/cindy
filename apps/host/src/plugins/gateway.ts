@@ -341,8 +341,15 @@ export function createHostPluginGateway(options: GatewayOptions) {
     revision: config => host.serverRevision(config),
   });
   const unbindPageViews = runtime.bindPluginPageViews(pageViews.resolve);
-  const invokeMcpApp = createNodeMcpAppInvoker(host, () => runtime.assertCurrent(),
-    () => readDeviceLinkModelSelectionOrigin() === 'owner', pageViews.bind);
+  const invokeMcpApp = createNodeMcpAppInvoker(
+    host,
+    () => runtime.assertCurrent(),
+    () => readDeviceLinkModelSelectionOrigin() === 'owner',
+    sessionId => pageViews.bind(
+      sessionId,
+      readDeviceLinkModelSelectionOrigin() === 'scoped' ? { sharedGuest: true } : undefined,
+    ),
+  );
   return {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
     remoteGhostCallTracker,

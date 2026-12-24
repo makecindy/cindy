@@ -439,7 +439,7 @@ export function registerMcpAppsIpc(
           async id => {
             const { bindPluginSessionPage } = await import('./pluginSession.js');
             return bindPluginSessionPage(id, { currentOwner, revision: config => host.serverRevision(config),
-              ...(shared ? { assertViewer: () => {
+              ...(shared ? { sharedGuest: true, assertViewer: () => {
                 if (!shared.isCurrent() || shared.author.sessionId !== id || !shared.authorize('history.read'))
                   throw new Error('MCP_APP_VIEW_UNAVAILABLE');
               } } : {}) });

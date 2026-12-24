@@ -2012,7 +2012,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     turnNotification: {
       setCurrentTurnNotification: ({ sessionId, mode }) => inputQueue.setCurrentTurnNotification(sessionId, mode),
     },
-    getPluginPendingCallLookup: () => plugins?.dispatcher ?? null,
+    getPluginPendingCallLookup: () => plugins?.pendingCallLookup ?? null,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
     },
@@ -2039,6 +2039,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     isProfileHeld: () => Boolean(hostWriteRefusal()),
     assertWritable: assertHostIpcWritable,
     hostToolRequest: hostTools.request, onPluginStopped: hostTools.stopPlugin,
+    backgroundGuestWork: [hostTools],
     hostVersion: layout.version,
     catalogServicesForCapabilities: hostTools.catalogServicesForCapabilities,
     hasScheduler: hostTools.hasScheduler,

@@ -10590,6 +10590,7 @@
           "taskControl": "權限放寬後，任務可直接執行原須你同意的操作。",
           "automationControl": "法器可易或啟自動化，使任務於君不在時運行。任務得循其權易檔、用已連之服務，亦或耗模型限額。",
           "safetySettings": "任務覆寫檔案後，可能無法用 Cindy 的快照找回舊版本。",
+          "groupMessaging": "法器無須每事請示，即可徑以君之帳號，於眾目所見之群議中傳言、續議或增刪表情回應。",
           "unrestrictedTasks": "法器可自立完全存取之任務。此等任務或不逐項請准，即行令、易檔或刪檔。",
           "nativeCredentials": "程式還可讀取你所存的憑證（{{names}}），並儲存或傳送這些憑證。"
         },
@@ -10723,6 +10724,10 @@
         "hostTools_usageDetail": "可查現用 Cindy 帳號於此機及同帳號已授權他機所接 Claude/Codex 之帳號標識、方案、配額時段及更新時間，亦可查諸機所記每日、型號用量、估算費用、機組配置與狀態，及可見成員、設備之標識、名稱與頭像。不得取訂閱登入郵址、帳號目錄、內部指紋、憑證或檔案，亦不得改帳號或設定。亦可查有權存取之任務額度，含同帳號已授權他機及准予閱額度之分享供應商。",
         "hostTools_github": "GitHub PR 與差事關聯",
         "hostTools_githubDetail": "可於本機及同一 Cindy 帳號下已連線之他機，讀取 GitHub PR 的狀態、變更及詳情，並查找或管理差事的 PR 關聯。",
+        "hostTools_groups-read": "覽群議",
+        "hostTools_groups-readDetail": "可覽今用 Cindy 帳號已入諸群之名錄、成員、訊息與話題。不得傳言或易表情回應。",
+        "hostTools_groups-write": "於群議傳言與回應",
+        "hostTools_groups-writeDetail": "可以君之 Cindy 帳號，於已入諸群傳言、續議及增刪表情回應。不得假託同伴之名發言。",
         "hostTools_settings": "應用設定",
         "hostTools_settingsDetail": "得循 Cindy 之器閱改應用設定；不返金鑰，祕文仍由君親填。",
         "hostTools_scheduler": "自動化治辦",

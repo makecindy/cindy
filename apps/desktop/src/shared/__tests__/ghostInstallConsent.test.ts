@@ -75,6 +75,71 @@ describe('plugin install consent', () => {
     expect(evaluateGhostInstallConsent(installed(next), next)).toBeNull();
   });
 
+  it('separates groups-read from high-risk groups-write across install and update consent', () => {
+    const previous = manifest({ agent: { hostTools: ['history'] } });
+    const readOnly = manifest({ agent: { hostTools: ['history', 'groups-read'] } });
+    const readWrite = manifest({ agent: { hostTools: ['history', 'groups-read', 'groups-write'] } });
+    const readWriteExpanded = manifest({
+      version: '2.0.0',
+      network: { hosts: ['api.weather.test', 'extra.weather.test'] },
+      agent: { hostTools: ['history', 'groups-read', 'groups-write'] },
+    });
+    const groupsRead = { key: 'agent:host-tools:groups-read', labelKey: 'hostTools_groups-read', detailKey: 'hostTools_groups-readDetail' };
+    const groupsWrite = { key: 'agent:host-tools:groups-write', labelKey: 'hostTools_groups-write', detailKey: 'hostTools_groups-writeDetail' };
+
+    const readInstall = evaluateGhostInstallConsent(null, readOnly);
+    expect(readInstall).toMatchObject({
+      kind: 'install',
+      permissions: expect.arrayContaining([expect.objectContaining(groupsRead)]),
+    });
+    expect(readInstall?.risks).toBeUndefined();
+    expect(evaluateGhostInstallConsent(installed(previous), readOnly)).toMatchObject({
+      kind: 'update',
+      added: [expect.objectContaining(groupsRead)],
+    });
+    expect(evaluateGhostInstallConsent(installed(readOnly), readOnly)).toMatchObject({
+      kind: 'update',
+      added: [expect.objectContaining(groupsRead)],
+    });
+    const approvedReadOnly = { ...installed(readOnly), approvedGroupHostTools: ['groups-read' as const] };
+    expect(evaluateGhostInstallConsent(approvedReadOnly, readOnly)).toBeNull();
+
+    const writeInstall = evaluateGhostInstallConsent(null, readWrite);
+    expect(writeInstall).toMatchObject({
+      kind: 'install',
+      permissions: expect.arrayContaining([expect.objectContaining(groupsRead), expect.objectContaining(groupsWrite)]),
+      risks: [expect.objectContaining({ consequence: 'groupMessaging', permission: expect.objectContaining(groupsWrite) })],
+    });
+    expect(writeInstall?.risks?.[0]?.retained).toBeUndefined();
+
+    const legacyPredeclared = evaluateGhostInstallConsent(installed(readWrite), readWrite);
+    expect(legacyPredeclared).toMatchObject({
+      kind: 'update',
+      added: [expect.objectContaining(groupsRead), expect.objectContaining(groupsWrite)],
+      unchangedCount: 4,
+      risks: [expect.objectContaining({ consequence: 'groupMessaging', permission: expect.objectContaining(groupsWrite) })],
+    });
+    expect(legacyPredeclared?.risks?.[0]?.retained).toBeUndefined();
+
+    const writeAdded = evaluateGhostInstallConsent(approvedReadOnly, readWrite);
+    expect(writeAdded).toMatchObject({
+      kind: 'update',
+      added: [expect.objectContaining(groupsWrite)],
+      risks: [expect.objectContaining({ consequence: 'groupMessaging', permission: expect.objectContaining(groupsWrite) })],
+    });
+    expect(writeAdded?.risks?.[0]?.retained).toBeUndefined();
+
+    const approvedReadWrite = {
+      ...installed(readWrite),
+      approvedGroupHostTools: ['groups-read' as const, 'groups-write' as const],
+    };
+    expect(evaluateGhostInstallConsent(approvedReadWrite, readWrite)).toBeNull();
+    expect(evaluateGhostInstallConsent(approvedReadWrite, readWriteExpanded)).toMatchObject({
+      kind: 'update',
+      risks: [expect.objectContaining({ consequence: 'groupMessaging', retained: true, permission: expect.objectContaining(groupsWrite) })],
+    });
+  });
+
   it('保留已安装的 files 声明，新增声明仍随整体更新确认展示', () => {
     const next = manifest({ pick: true, agent: { hostTools: ['files'] } });
     const old = installed(next);

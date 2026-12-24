@@ -12,6 +12,7 @@ export interface PluginHostToolCaller {
   tool: string;
   argsJson: string;
   callId?: string;
+  sharedGuest?: true;
   scheduleGuard?: ScheduleMutationGuard;
   assertCurrent(): void;
   assertDeliveryCurrent?(): void;

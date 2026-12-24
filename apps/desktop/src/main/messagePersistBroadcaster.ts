@@ -49,6 +49,7 @@ import type {
   updateMessageContent as updateDbMessageContent,
 } from './localDb/ipc/messages.js';
 import { getDbClient } from './localDb/client/current.js';
+import { isSharedGuestTurnActive, withSharedGuestInput } from './maker-host/sharedGuestTurnRegistry.js';
 import {
   markCodexPlanInterrupted,
   parseCodexPlanTerminal,
@@ -762,6 +763,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     retryOnFailure = true,
   ): void {
     const ownerScope = captureOwnerScope();
+    const sharedGuest = isSharedGuestTurnActive(sessionId);
+    const run = sharedGuest
+      ? (scope: OwnerScope) => withSharedGuestInput(sessionId, true, () => fn(scope))
+      : fn;
     writeChain = writeChain
       .then(() => {
         if (!isOwnerScopeCurrent(ownerScope)) {
@@ -770,14 +775,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         }
         if (deps.onPersistenceError && failedWrites.length) {
           if (!retryOnFailure) return;
-          pushFailedWrite({ label, ownerScope, perform: fn });
+          pushFailedWrite({ label, ownerScope, perform: run });
           return;
         }
-        return fn(ownerScope);
+        return run(ownerScope);
       })
       .catch((err) => {
         if (retryOnFailure && deps.onPersistenceError && isOwnerScopeCurrent(ownerScope)) {
-          pushFailedWrite({ label, ownerScope, perform: fn });
+          pushFailedWrite({ label, ownerScope, perform: run });
           deps.onPersistenceError(err);
         }
         log.warn('message persist failed', {
@@ -794,6 +799,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     fn: (ownerScope: OwnerScope) => Promise<unknown>,
   ): void {
     const ownerScope = captureOwnerScope();
+    const sharedGuest = isSharedGuestTurnActive(sessionId);
+    const run = sharedGuest
+      ? (scope: OwnerScope) => withSharedGuestInput(sessionId, true, () => fn(scope))
+      : fn;
     const label = `turn_error:${sessionId}:${persistId}`;
     writeChain = writeChain
       .then(async () => {
@@ -803,15 +812,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             return;
           }
           if (deps.onPersistenceError && failedWrites.length) {
-            pushFailedWrite({ label, ownerScope, perform: fn });
-          } else await fn(ownerScope);
+            pushFailedWrite({ label, ownerScope, perform: run });
+          } else await run(ownerScope);
         } finally {
           resolveTurnErrorWaiter(sessionId, persistId);
         }
       })
       .catch((err) => {
         if (deps.onPersistenceError && isOwnerScopeCurrent(ownerScope)) {
-          pushFailedWrite({ label, ownerScope, perform: fn });
+          pushFailedWrite({ label, ownerScope, perform: run });
           deps.onPersistenceError(err);
         }
         log.warn('message persist failed', {
@@ -851,6 +860,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     canStart?: () => boolean,
   ): Promise<T> {
     const ownerScope = captureOwnerScope();
+    const sharedGuest = sessionId ? isSharedGuestTurnActive(sessionId) : false;
+    const run = sharedGuest && sessionId
+      ? (scope: OwnerScope) => withSharedGuestInput(sessionId, true, () => fn(scope))
+      : fn;
     const current = canStart ?? (() => isOwnerScopeCurrent(ownerScope));
     return new Promise<T>((resolve, reject) => {
       writeChain = writeChain
@@ -860,16 +873,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             return;
           }
           if (deps.onPersistenceError && failedWrites.length) {
-            pushFailedWrite({ label, ownerScope, canStart, perform: async (scope) => fn(scope) });
+            pushFailedWrite({ label, ownerScope, canStart, perform: async (scope) => run(scope) });
             reject(new Error('Message persistence is paused'));
             return;
           }
           try {
-            const value = await fn(ownerScope);
+            const value = await run(ownerScope);
             resolve(value);
           } catch (err) {
             if (deps.onPersistenceError && current()) {
-              pushFailedWrite({ label, ownerScope, canStart, perform: async (scope) => fn(scope) });
+              pushFailedWrite({ label, ownerScope, canStart, perform: async (scope) => run(scope) });
               deps.onPersistenceError(err);
             }
             if (!isOwnerScopeSupersededError(err)) {

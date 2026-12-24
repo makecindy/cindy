@@ -42,6 +42,7 @@ export interface FsSlotDeps {
   ownerKey?(): string;
   resolvePickedDirectory?(ghostId: string, ref: string): PickedDirectory | null;
   getCallSignal?(ghostId: string, callId: string): AbortSignal | null;
+  isSharedGuestCall?(ghostId: string, callId?: string): boolean;
   watchDirectory?(root: string, changed: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void,
     failed: () => void): Promise<() => Promise<void>>;
   dataRootDir(): string;
@@ -295,11 +296,13 @@ const fail = (message: string): GhostPipeFsResult => ({ ok: false, message });
 export class GhostFsSlot {
   private readonly watches = new Map<string, {
     ghostId: string; callId: string; sessionId: string | null; path: string; current(): boolean;
+    sharedGuest?: boolean;
     sequence: number; events: GhostFsWatchRingBuffer;
     resetRequired: boolean; close(): void;
   }>();
   private readonly workdirGrants = new Set<string>();
   private readonly inFlightRequests = new Map<string, number>();
+  private readonly sharedGuestInflight = new Map<string, Set<{ current(): boolean }>>();
   private taskInFlightRequests = 0;
 
   private sessionSnapshotResolver: FsSlotDeps['getSessionSnapshot'];
@@ -314,6 +317,23 @@ export class GhostFsSlot {
 
   hasInFlightRequests(ghostId: string): boolean {
     return this.inFlightRequests.has(ghostId);
+  }
+
+  hasPendingSharedGuestWorkFor(ghostId: string): boolean {
+    const inflight = this.sharedGuestInflight.get(ghostId);
+    if (inflight) {
+      for (const token of [...inflight]) {
+        if (token.current()) return true;
+        inflight.delete(token);
+      }
+      if (inflight.size === 0) this.sharedGuestInflight.delete(ghostId);
+    }
+    for (const watcher of [...this.watches.values()]) {
+      if (watcher.ghostId !== ghostId || watcher.sharedGuest !== true) continue;
+      if (watcher.current()) return true;
+      watcher.close();
+    }
+    return false;
   }
 
   inFlightCount(): number {
@@ -346,6 +366,7 @@ export class GhostFsSlot {
   async handleFsRequest(ghostId: string, payload: unknown, pageCurrent: () => boolean = () => true): Promise<GhostPipeFsResult> {
     this.inFlightRequests.set(ghostId, (this.inFlightRequests.get(ghostId) ?? 0) + 1);
     let operation: PluginOperation | undefined;
+    let guestToken: { current(): boolean } | null = null;
     try {
       const ghost = this.deps.getGhost(ghostId);
       const owner = this.deps.ownerKey?.();
@@ -357,7 +378,18 @@ export class GhostFsSlot {
         return latest !== null && installedGhostMutationTargetToken(latest, '') === token;
       };
       if (!current() || operation?.current() === false) throw new PluginLifecycleInvalidated();
-      const result = await this.dispatch(ghostId, payload, current);
+      const rawCallId = payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? (payload as { callId?: unknown }).callId
+        : undefined;
+      const requestCallId = typeof rawCallId === 'string' && rawCallId.length > 0 ? rawCallId : undefined;
+      const sharedGuest = this.deps.isSharedGuestCall?.(ghostId, requestCallId) === true;
+      if (sharedGuest) {
+        guestToken = { current };
+        const active = this.sharedGuestInflight.get(ghostId) ?? new Set<{ current(): boolean }>();
+        active.add(guestToken);
+        this.sharedGuestInflight.set(ghostId, active);
+      }
+      const result = await this.dispatch(ghostId, payload, current, sharedGuest);
       if (!current() || operation?.current() === false) throw new PluginLifecycleInvalidated();
       return result;
     } catch (err) {
@@ -368,6 +400,11 @@ export class GhostFsSlot {
       });
       return fail('文件操作失败(主机内部错误)');
     } finally {
+      if (guestToken) {
+        const active = this.sharedGuestInflight.get(ghostId);
+        active?.delete(guestToken);
+        if (active?.size === 0) this.sharedGuestInflight.delete(ghostId);
+      }
       operation?.release();
       const remaining = this.inFlightRequests.get(ghostId)! - 1;
       if (remaining > 0) this.inFlightRequests.set(ghostId, remaining);
@@ -375,7 +412,7 @@ export class GhostFsSlot {
     }
   }
 
-  private async dispatch(ghostId: string, payload: unknown, pageCurrent: () => boolean): Promise<GhostPipeFsResult> {
+  private async dispatch(ghostId: string, payload: unknown, pageCurrent: () => boolean, sharedGuest = false): Promise<GhostPipeFsResult> {
     const ghost = this.deps.getGhost(ghostId);
     if (!ghost) return fail('意识未装入');
     const req = (payload ?? {}) as Record<string, unknown>;
@@ -383,7 +420,7 @@ export class GhostFsSlot {
     const root = req.root as GhostFsRoot;
     if (!GHOST_FS_OPS.includes(op)) return fail(`op 必须是 ${GHOST_FS_OPS.join(' / ')}`);
     if (!GHOST_FS_ROOTS.includes(root)) return fail(`root 必须是 ${GHOST_FS_ROOTS.join(' / ')}`);
-    if (root === 'picked') return this.handlePickedDirectory(ghostId, ghost, op, req, pageCurrent);
+    if (root === 'picked') return this.handlePickedDirectory(ghostId, ghost, op, req, pageCurrent, sharedGuest);
 
     if (ghost.manifest.fs !== true) {
       const callId = typeof req.callId === 'string' ? req.callId : null;
@@ -401,12 +438,12 @@ export class GhostFsSlot {
     if (root === 'data') return ['write', 'read', 'list', 'delete'].includes(op)
       ? this.handleData(ghostId, op, req, pageCurrent) : fail('私有目录不支持此操作');
     if (root === 'save') return op === 'write' ? this.handleSaveWrite(ghostId, req, pageCurrent) : fail('root:"save" 只支持 op:"write"');
-    if (op !== 'write') return this.handleWorkdirOperation(ghostId, ghost, op, req, pageCurrent);
+    if (op !== 'write') return this.handleWorkdirOperation(ghostId, ghost, op, req, pageCurrent, sharedGuest);
     return this.handleWorkdirWrite(ghostId, ghost, req, pageCurrent);
   }
 
   private async handlePickedDirectory(ghostId: string, ghost: InstalledGhost, op: GhostFsOp,
-    req: Record<string, unknown>, pageCurrent: () => boolean): Promise<GhostPipeFsResult> {
+    req: Record<string, unknown>, pageCurrent: () => boolean, sharedGuest = false): Promise<GhostPipeFsResult> {
     if (!hasPluginHostToolGroupApproval(ghost, 'files') || typeof req.directoryRef !== 'string') return fail('亲选目录操作需要有效安装批准、files 声明和 directoryRef');
     const ref = req.directoryRef;
     const directory = this.deps.resolvePickedDirectory?.(ghostId, ref);
@@ -430,14 +467,14 @@ export class GhostFsSlot {
     };
     await verify();
     const result = await this.handleDirectoryOperation(ghostId, op, req, {
-      key: `picked:${ref}`, sessionId: null, session: null, root: directory.path, current, verify,
+      key: `picked:${ref}`, sessionId: null, session: null, root: directory.path, current, verify, sharedGuest,
     });
     await verify();
     return result;
   }
 
   private async handleWorkdirOperation(
-    ghostId: string, ghost: InstalledGhost, op: GhostFsOp, req: Record<string, unknown>, pageCurrent: () => boolean,
+    ghostId: string, ghost: InstalledGhost, op: GhostFsOp, req: Record<string, unknown>, pageCurrent: () => boolean, sharedGuest = false,
   ): Promise<GhostPipeFsResult> {
     const callId = typeof req.callId === 'string' ? req.callId : '';
     const info = this.deps.inFlightCallInfo(callId);
@@ -460,7 +497,7 @@ export class GhostFsSlot {
     };
     if (!current()) return fail('调用或安装授权已失效');
     return this.handleDirectoryOperation(ghostId, op, req, { key: `workdir:${callId}`, sessionId: info.sessionId,
-      session, root: await fs.promises.realpath(session.workingDir), current,
+      session, root: await fs.promises.realpath(session.workingDir), current, sharedGuest,
       signal: this.deps.getCallSignal?.(ghostId, callId) ?? undefined,
       verify: async () => { if (!current()) throw new Error('CALL_EXPIRED'); },
     });
@@ -468,8 +505,8 @@ export class GhostFsSlot {
 
   private async handleDirectoryOperation(ghostId: string, op: GhostFsOp, req: Record<string, unknown>,
     scope: { key: string; sessionId: string | null; session: FsSessionSnapshot | null; root: string; current(): boolean;
-      verify(): Promise<void>; signal?: AbortSignal; mutationApproved?: true }): Promise<GhostPipeFsResult> {
-    const { key: callId, sessionId, session, root, current, signal } = scope;
+      verify(): Promise<void>; signal?: AbortSignal; mutationApproved?: true; sharedGuest?: boolean }): Promise<GhostPipeFsResult> {
+    const { key: callId, sessionId, session, root, current, signal, sharedGuest } = scope;
     if (op === 'changes' || op === 'unwatch') {
       const watchId = typeof req.watchId === 'string' ? req.watchId : '';
       const watcher = this.watches.get(watchId);
@@ -478,6 +515,7 @@ export class GhostFsSlot {
       if (op === 'unwatch') { watcher.close(); return { ok: true, op, watchId }; }
       const cursor = req.cursor ?? 0;
       if (!Number.isSafeInteger(cursor) || (cursor as number) < 0 || (cursor as number) > watcher.sequence) return fail('cursor 无效');
+      if (sharedGuest) watcher.sharedGuest = true;
       return { ok: true, op, watchId, cursor: watcher.sequence,
         events: watcher.events.since(cursor as number),
         resetRequired: watcher.resetRequired || (cursor as number) < (watcher.events.oldestSequence() ?? 1) - 1 };
@@ -509,6 +547,7 @@ export class GhostFsSlot {
       if (!stat.isDirectory() || (sessionId !== null && !signal) || signal?.aborted || !this.deps.watchDirectory) return fail('当前调用无法建立目录监听');
       for (const [watchId, watcher] of this.watches) {
         if (watcher.ghostId === ghostId && watcher.callId === callId && watcher.path === relPath && watcher.current()) {
+          if (sharedGuest) watcher.sharedGuest = true;
           return { ok: true, op: 'watch', watchId, cursor: watcher.sequence };
         }
       }
@@ -516,8 +555,13 @@ export class GhostFsSlot {
       const watchId = randomUUID();
       let release: (() => Promise<void>) | undefined;
       let closed = false;
-      const entry = {
+      const entry: {
+        ghostId: string; callId: string; sessionId: string | null; path: string; current(): boolean;
+        sharedGuest?: boolean;
+        sequence: number; events: GhostFsWatchRingBuffer; resetRequired: boolean; close(): void;
+      } = {
         ghostId, callId, sessionId, path: relPath, current: () => current() && !signal?.aborted,
+        ...(sharedGuest ? { sharedGuest: true } : {}),
         sequence: 0, events: new GhostFsWatchRingBuffer(), resetRequired: false,
         close: () => {
           if (closed) return;
@@ -929,10 +973,12 @@ export class GhostFsSlot {
   }
 
   disposeAll(): void {
+    this.sharedGuestInflight.clear();
     for (const watch of this.watches.values()) watch.close();
   }
 
   disposePlugin(ghostId: string): void {
+    this.sharedGuestInflight.delete(ghostId);
     for (const watch of this.watches.values()) if (watch.ghostId === ghostId) watch.close();
   }
 }

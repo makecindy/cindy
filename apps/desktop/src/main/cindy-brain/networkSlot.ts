@@ -82,6 +82,7 @@ export interface NetworkSlotDeps {
     { ok: false; errorCode: string; message: string }>;
   captureRequestGuard?(instanceKey: string): () => void;
   getCallSignal?(instanceKey: string, callId: string): AbortSignal | undefined;
+  isSharedGuestCall?(instanceKey: string, callId?: string): boolean;
   resolveWebSocketAgent?(url: string): Promise<Agent | undefined>;
   inFlightCallInfo?(callId: string): {
     ghostId: string;
@@ -692,6 +693,7 @@ function readDotPath(obj: unknown, path: string): unknown {
 
 export class GhostNetworkSlot {
   private readonly inflight = new Map<string, number>();
+  private readonly sharedGuestInflight = new Map<string, Set<{ assertCurrent(): void }>>();
   private readonly requests = new Map<string, Set<AbortController>>();
   private readonly connections = new HostNetworkConnections(GHOST_FETCH_INFLIGHT_LIMIT);
   private readonly generations = new Map<string, number>();
@@ -709,6 +711,37 @@ export class GhostNetworkSlot {
     return (this.inflight.get(instanceKey) ?? 0) > 0 || this.connections.count(instanceKey) > 0;
   }
 
+  hasPendingSharedGuestWorkFor(instanceKey: string): boolean {
+    const inflight = this.sharedGuestInflight.get(instanceKey);
+    if (inflight) {
+      for (const token of [...inflight]) {
+        try {
+          token.assertCurrent();
+          return true;
+        } catch {
+          inflight.delete(token);
+        }
+      }
+      if (inflight.size === 0) this.sharedGuestInflight.delete(instanceKey);
+    }
+    return this.connections.hasSharedGuestConnection(instanceKey);
+  }
+
+  private trackSharedGuestInflight(instanceKey: string, assertCurrent: () => void): { assertCurrent(): void } {
+    const token = { assertCurrent };
+    const active = this.sharedGuestInflight.get(instanceKey) ?? new Set<{ assertCurrent(): void }>();
+    active.add(token);
+    this.sharedGuestInflight.set(instanceKey, active);
+    return token;
+  }
+
+  private releaseSharedGuestInflight(instanceKey: string, token: { assertCurrent(): void }): void {
+    const active = this.sharedGuestInflight.get(instanceKey);
+    if (!active) return;
+    active.delete(token);
+    if (active.size === 0) this.sharedGuestInflight.delete(instanceKey);
+  }
+
   inFlightCount(): number {
     let count = this.connections.activeExchangeCount() + this.mediaReadsInflight + this.exchangeInflight.size;
     for (const active of this.inflight.values()) count += active;
@@ -717,12 +750,14 @@ export class GhostNetworkSlot {
 
   disposeGhost(instanceKey: string): void {
     this.generations.set(instanceKey, (this.generations.get(instanceKey) ?? 0) + 1);
+    this.sharedGuestInflight.delete(instanceKey);
     this.connections.disposeGhost(instanceKey);
     for (const request of this.requests.get(instanceKey) ?? []) request.abort();
   }
 
   async disposeAll(): Promise<void> {
     this.ownerGeneration += 1;
+    this.sharedGuestInflight.clear();
     for (const requests of this.requests.values()) for (const request of requests) request.abort();
     await this.connections.disposeAll();
   }
@@ -740,8 +775,19 @@ export class GhostNetworkSlot {
   async handleNetworkRequest(instanceKey: string, payload: unknown): Promise<GhostPipeNetworkResult> {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { ok: false, errorCode: 'NETWORK_INVALID_REQUEST', message: '网络请求格式不合法' };
     const p = payload as Record<string, unknown>;
-    if (p.op !== 'open') return this.connections.handle(instanceKey, p);
+    if (p.op !== 'open') {
+      if (p.op === 'close') return this.connections.handle(instanceKey, p);
+      const requestCallId = typeof p.callId === 'string' && p.callId.length > 0 ? p.callId : undefined;
+      const sharedGuest = this.deps.isSharedGuestCall?.(instanceKey, requestCallId) === true;
+      const guestToken = sharedGuest ? this.trackSharedGuestInflight(instanceKey, this.captureGuard(instanceKey)) : null;
+      try {
+        return await this.connections.handle(instanceKey, p, sharedGuest);
+      } finally {
+        if (guestToken) this.releaseSharedGuestInflight(instanceKey, guestToken);
+      }
+    }
     let reserved = false;
+    let guestToken: { assertCurrent(): void } | null = null;
     const releaseReservation = () => {
       if (!reserved) return;
       reserved = false;
@@ -774,6 +820,9 @@ export class GhostNetworkSlot {
       const credentialGuards: Array<() => void> = [];
       const assertCurrent = () => { hostGuard(); for (const guard of credentialGuards) guard(); };
       assertCurrent();
+      const requestCallId = typeof p.callId === 'string' && p.callId.length > 0 ? p.callId : undefined;
+      const sharedGuest = this.deps.isSharedGuestCall?.(instanceKey, requestCallId) === true;
+      if (sharedGuest) guestToken = this.trackSharedGuestInflight(instanceKey, assertCurrent);
       const inject = await this.injectSecrets(instanceKey, ghost.manifest.network.secrets ?? [], [], url,
         ghost.manifest.network.hosts, parsed.headers, undefined, credentialGuards, true);
       assertCurrent();
@@ -782,11 +831,13 @@ export class GhostNetworkSlot {
       const connectionId = await this.connections.openWebSocket(instanceKey, {
         url: url.toString(), headers: parsed.headers, protocols: p.protocols as string[] | undefined,
         agent: () => this.deps.resolveWebSocketAgent?.(url.toString()) ?? Promise.resolve(undefined), assertCurrent,
+        sharedGuest,
       });
       return { ok: true, connectionId };
     } catch {
       return { ok: false, errorCode: 'NETWORK_CONNECTION_FAILED', message: '连接建立失败，请检查来源声明、连接状态与请求参数' };
     } finally {
+      if (guestToken) this.releaseSharedGuestInflight(instanceKey, guestToken);
       releaseReservation();
     }
   }
@@ -1181,6 +1232,9 @@ export class GhostNetworkSlot {
       hostGuard();
       nodeAuth?.assertCurrent();
     };
+    const sharedGuest = this.deps.isSharedGuestCall?.(instanceKey, requestCallId) === true;
+    const guestToken = sharedGuest ? this.trackSharedGuestInflight(instanceKey, assertPreFlightValid) : null;
+    try {
     let connectionHosts: readonly string[] = [];
     try {
       assertPreFlightValid();
@@ -1569,7 +1623,7 @@ export class GhostNetworkSlot {
         const signal = requestCallId && agentMediated ? this.deps.getCallSignal?.(instanceKey, requestCallId) : undefined;
         const releases = [...guardedFetchReleases];
         const connectionId = this.connections.adoptStream(instanceKey, {
-          body: response.body, signal,
+          body: response.body, signal, sharedGuest,
           assertCurrent: () => {
             assertStillValid();
             if (!this.deps.getGhost(instanceKey)?.enabled || (agentMediated && !hasLiveAgentAuthorization())) throw new Error('PLUGIN_CALL_UNAVAILABLE');
@@ -1793,6 +1847,9 @@ export class GhostNetworkSlot {
       const left = (this.inflight.get(instanceKey) ?? 1) - 1;
       if (left <= 0) this.inflight.delete(instanceKey);
       else this.inflight.set(instanceKey, left);
+    }
+    } finally {
+      if (guestToken) this.releaseSharedGuestInflight(instanceKey, guestToken);
     }
   }
 

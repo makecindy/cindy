@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { LiziMcpProvider, LiziMcpSessionContext } from '@cindy/mcps';
-import type { InstalledGhost } from '../../../shared/ghost.js';
+import { buildGhostHostCapabilities, ghostManifestWithApprovedHostTools, type InstalledGhost } from '../../../shared/ghost.js';
 import { HostServiceCatalog, createHostServiceToolExecutor } from '../hostServiceCatalog.js';
 
 const context: LiziMcpSessionContext = { agentKind: 'claude-code', workingDir: '' };
@@ -50,6 +50,9 @@ describe('Host service discovery', () => {
       { name: 'terminal_list', category: 'terminal' },
       { name: 'stop_session', category: 'control' },
       { name: 'find_pr_sessions', category: 'github' },
+      { name: 'list_groups', category: 'groups' },
+      { name: 'send_group_message', category: 'groups' },
+      { name: 'unclassified_group_tool', category: 'groups' },
     ]);
     const catalog = new HostServiceCatalog();
     catalog.replace([browser.value, helper.value]);
@@ -59,6 +62,8 @@ describe('Host service discovery', () => {
       expect.objectContaining({ group: 'control', available: true, tools: ['stop_session'] }),
       expect.objectContaining({ group: 'history', available: false }),
       expect.objectContaining({ group: 'github', server: 'cindy_helper', available: true, tools: ['find_pr_sessions'] }),
+      expect.objectContaining({ group: 'groups-read', server: 'cindy_helper', available: true, tools: ['list_groups'] }),
+      expect.objectContaining({ group: 'groups-write', server: 'cindy_helper', available: true, tools: ['send_group_message'] }),
       expect.objectContaining({ group: 'scheduler', available: false }),
     ]));
     enabled = false;
@@ -122,6 +127,91 @@ describe('Host service discovery', () => {
       reason: 'unsupported',
       tools: [],
     });
+  });
+
+  it('hides unapproved legacy groups-read and groups-write declarations from discovery and capabilities', async () => {
+    const catalog = new HostServiceCatalog();
+    catalog.replace([
+      provider('cindy_helper', [
+        { name: 'list_groups', category: 'groups' },
+        { name: 'send_group_message', category: 'groups' },
+      ]).value,
+    ]);
+    const caller = { kind: 'plugin' as const, pluginId: 'tavern', dataOwnerId: 'owner', ownerGeneration: 1 };
+    const ghost: InstalledGhost = {
+      enabled: true,
+      dir: '/fixture/tavern',
+      approval: { state: 'approved', revision: 'r1' },
+      manifest: {
+        schemaVersion: 3,
+        id: 'tavern',
+        name: 'Tavern',
+        version: '1.0.0',
+        kind: 'chip',
+        entry: 'main.js',
+        agent: { hostTools: ['discovery', 'groups-read', 'groups-write'] },
+      },
+    };
+    const execute = createHostServiceToolExecutor(catalog, {
+      getGhost: () => ghost,
+      pluginCall: () => ({ caller, server: 'cindy_helper', tool: 'host_services', argsJson: '{}', assertCurrent() {} }),
+    });
+    const unapprovedServices = await execute.list({ ...context, hostCaller: caller });
+    expect(unapprovedServices.services).toEqual(expect.arrayContaining([
+      expect.objectContaining({ group: 'groups-read', declared: false }),
+      expect.objectContaining({ group: 'groups-write', declared: false }),
+    ]));
+    const unapprovedCaps = buildGhostHostCapabilities({
+      hostVersion: '1.0.0',
+      hostKind: 'desktop',
+      surfaces: { card: true, mcpApps: true, nativeUi: true, pick: true, form: true, mobileRelay: true },
+      features: {
+        'task.autoRenameGuard': true,
+        'task.contextSnapshot': true,
+        'scheduler.dedicatedSession': true,
+        'scheduler.modelGroup': true,
+        'scheduler.prTrigger': true,
+        'models.remoteRoutes': true,
+        'models.publicPrices': true,
+        'tasks.hiddenTasks': true,
+        'tasks.pluginDefaultModel': true,
+        'card.liveSlots': true,
+        'card.taskArchive': true,
+        'card.copyLink': true,
+      },
+      manifest: ghostManifestWithApprovedHostTools(ghost),
+      catalogServices: catalog.projectForCapabilities(),
+    });
+    expect(unapprovedCaps.hostTools.map((entry) => entry.group)).toEqual(['discovery']);
+
+    ghost.approvedGroupHostTools = ['groups-read'];
+    const readApprovedServices = await execute.list({ ...context, hostCaller: caller });
+    expect(readApprovedServices.services).toEqual(expect.arrayContaining([
+      expect.objectContaining({ group: 'groups-read', declared: true }),
+      expect.objectContaining({ group: 'groups-write', declared: false }),
+    ]));
+    const readApprovedCaps = buildGhostHostCapabilities({
+      hostVersion: '1.0.0',
+      hostKind: 'desktop',
+      surfaces: { card: true, mcpApps: true, nativeUi: true, pick: true, form: true, mobileRelay: true },
+      features: {
+        'task.autoRenameGuard': true,
+        'task.contextSnapshot': true,
+        'scheduler.dedicatedSession': true,
+        'scheduler.modelGroup': true,
+        'scheduler.prTrigger': true,
+        'models.remoteRoutes': true,
+        'models.publicPrices': true,
+        'tasks.hiddenTasks': true,
+        'tasks.pluginDefaultModel': true,
+        'card.liveSlots': true,
+        'card.taskArchive': true,
+        'card.copyLink': true,
+      },
+      manifest: ghostManifestWithApprovedHostTools(ghost),
+      catalogServices: catalog.projectForCapabilities(),
+    });
+    expect(readApprovedCaps.hostTools.map((entry) => entry.group)).toEqual(['discovery', 'groups-read']);
   });
 
   it('verifies plugin discovery approval before and after awaiting host_devices', async () => {

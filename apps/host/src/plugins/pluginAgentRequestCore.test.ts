@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buildRegistry, type Catalog, type Provider } from '@cindy/model-providers';
 import { createHostPluginAgentRequests, type HostPluginAgentCall } from './pluginAgentRequestCore.js';
 
 const ghost = { enabled: true, manifest: { id: 'p', name: 'Cards', version: '1.0.0', agent: { background: true, errand: true } } };
@@ -121,5 +122,132 @@ test('a plugin turn whose input already started reports its task even if the Hos
   for (const mode of ['new', 'continue'] as const) {
     const refused = await startedInput('held-before-start')(mode) as { ok: boolean; errorCode?: string };
     assert.deepEqual([refused.ok, refused.errorCode], [false, 'HOST_NOT_READY'], mode);
+  }
+});
+
+test('guest-origin async errands and background agent turns keep shared-guest work active until settled and idle', async () => {
+  const activeSessions = new Set<string>();
+  let sharedGuest = false;
+  let releaseEnqueue!: () => void;
+  const enqueueGate = new Promise<void>(resolve => { releaseEnqueue = resolve; });
+  let enqueueReached!: () => void;
+  const reachedEnqueue = new Promise<void>(resolve => { enqueueReached = resolve; });
+  let enqueueMode: 'queued' | 'accept' = 'queued';
+  const execution = {
+    capture: () => () => {},
+    tasks: {
+      idle: (sessionId: string) => !activeSessions.has(sessionId),
+      drain: async () => {},
+      bind: () => () => {},
+      onSilentStopSettled: () => () => {},
+      queue: () => ({
+        async enqueueAgentInput(target: string, input: { onAccepted?(): void }) {
+          if (enqueueMode === 'queued') {
+            enqueueReached();
+            await enqueueGate;
+            activeSessions.add(target);
+            return { ok: true, wakeKind: 'queued' };
+          }
+          input.onAccepted?.();
+          activeSessions.add(target);
+          return { ok: true, wakeKind: 'resumed' };
+        },
+      }),
+    },
+    sessionCreated() {},
+  };
+  const provider: Provider = {
+    id: 'xd',
+    name: 'Cindy AI',
+    source: 'builtin',
+    agents: ['claude-code'],
+    auth: { method: 'apiKey' },
+    routing: { 'claude-code': { wireProtocol: 'anthropic-messages', authStrategy: 'api_key' } as never },
+    models: {
+      'claude-code': [{
+        id: 'm',
+        name: 'm',
+        contextWindow: 200_000,
+        efforts: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
+      }],
+    },
+  };
+  const localViews = buildRegistry({ providers: [provider] } as Catalog, { xd: true }, {}, { disabledModels: {}, disabledProviders: {} });
+  const requests = createHostPluginAgentRequests({
+    getGhost: () => ghost as never,
+    isSharedGuestCall: () => sharedGuest,
+    getOwnerScopeKey: () => 'owner-a',
+    isOwnerBoundaryPending: () => false,
+    userActions: {
+      peek: () => ({ ok: true, sessionId: 'card-session' }),
+      consume: () => true,
+    },
+    execution: () => execution as never,
+    getSession: () => undefined,
+    modelRouteSources: () => ({
+      localViews: async () => localViews,
+      localAgents: () => ['claude-code'],
+    }),
+    callSession: () => undefined,
+    store: {
+      readConfig: () => ({ agentKind: 'cc', model: 'm', providerId: 'xd' }),
+      readSessionId: () => 'errand-session',
+      writeSessionId() {},
+      readSessionRow: async () => ({
+        status: 'active', agentKind: 'cc', model: 'm', providerId: 'xd', effort: null, fastMode: false, agentDeviceId: null,
+        permissionMode: 'plan', workingDir: null, workspaceKind: 'dialogue', projectDir: null, remoteHostId: null,
+      }),
+      createSession: async () => 'errand-session',
+      readLatestAssistantText: async () => null,
+      readSourceExecution: async () => ({}),
+      readDefaultExecution: async () => undefined,
+      isUserPickedDir: () => false,
+    },
+    log: { info() {}, warn() {} },
+  });
+  const call: HostPluginAgentCall = { signal: new AbortController().signal, isLive: () => true, canWrite: () => true };
+  try {
+    sharedGuest = true;
+    const accepted = await requests.handleErrandRequest('p', {
+      type: 'agent-errand-request', kind: 'run', task: 'Background errand',
+    }, call) as { ok: boolean; jobId?: string; status?: string };
+    assert.deepEqual([accepted.ok, accepted.status], [true, 'running']);
+    sharedGuest = false;
+    await reachedEnqueue;
+    assert.equal(requests.hasPendingSharedGuestWorkFor('p'), true);
+    releaseEnqueue();
+    let queried = await requests.handleErrandRequest('p', {
+      type: 'agent-errand-request', kind: 'query', jobId: accepted.jobId,
+    }, call) as { ok: boolean; status?: string; errorCode?: string };
+    while (queried.ok && queried.status === 'running') {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      queried = await requests.handleErrandRequest('p', {
+        type: 'agent-errand-request', kind: 'query', jobId: accepted.jobId,
+      }, call) as { ok: boolean; status?: string; errorCode?: string };
+    }
+    assert.deepEqual([queried.ok, queried.errorCode], [false, 'BUSY']);
+    assert.equal(requests.hasPendingSharedGuestWorkFor('p'), true);
+    activeSessions.delete('errand-session');
+    assert.equal(requests.hasPendingSharedGuestWorkFor('p'), false);
+
+    enqueueMode = 'accept';
+    requests.userActionIssued('p', 'card-session');
+    sharedGuest = true;
+    const bg = await requests.handleAgentRequest('p', {
+      type: 'agent-request',
+      mode: 'continue',
+      trigger: 'background',
+      sessionId: 'card-session',
+      promptTemplate: '{{user_message}}',
+      userMessage: 'from guest',
+    }, call);
+    sharedGuest = false;
+    assert.equal(bg.ok, true);
+    assert.equal(requests.hasPendingSharedGuestWorkFor('p'), true);
+    activeSessions.delete('card-session');
+    assert.equal(requests.hasPendingSharedGuestWorkFor('p'), false);
+  } finally {
+    requests.close();
   }
 });

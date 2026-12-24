@@ -215,6 +215,7 @@ export function projectManagedGhost(g: InstalledGhost, exposeLocation = true): I
     observeCapabilityApproved: g.observeCapabilityApproved,
     companionsCapabilityApproved: g.companionsCapabilityApproved,
     checksCapabilityApproved: g.checksCapabilityApproved,
+    ...(g.approvedGroupHostTools?.length ? { approvedGroupHostTools: g.approvedGroupHostTools } : {}),
     oauthScopeStale: g.oauthScopeStale,
     oauthAuthorizationExpired: g.oauthAuthorizationExpired,
   };

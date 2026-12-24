@@ -10590,6 +10590,7 @@
           "taskControl": "权限放宽后，任务可能直接执行原本要你同意的操作。",
           "automationControl": "插件可以改动或启动自动化，让任务在你不在时运行。任务可按其权限修改文件、使用已连接的服务，也可能消耗模型配额。",
           "safetySettings": "任务覆盖文件后，你可能无法用 Cindy 的快照找回旧版本。",
+          "groupMessaging": "插件无需每次再向你确认，即可直接以你的账号身份，在他人可见的群聊中发送消息、回复话题或添加、移除表情回应。",
           "unrestrictedTasks": "插件可以自行创建完全访问的任务。任务可能无需你逐项确认，就运行命令、修改或删除文件。",
           "nativeCredentials": "程序还能读取你保存的凭证（{{names}}），并保存或发送这些凭证。"
         },
@@ -10737,6 +10738,10 @@
         "hostTools_usageDetail": "读取当前 Cindy 账号在本机或同账号已授权其他电脑上连接的 Claude/Codex 账号标识、套餐、配额窗口和更新时间，以及这些电脑上已记录的每日/型号用量、估算费用、电脑组配置与状态、可见的成员和设备标识、名称及头像。不能读取订阅登录邮箱、账号目录、内部指纹、凭证或文件，也不能修改账号或设置。还可读取有权访问的任务的配额，包括同账号已授权电脑及允许查看配额的分享供应商。",
         "hostTools_github": "GitHub PR 与任务关联",
         "hostTools_githubDetail": "在本机或同一 Cindy 账号下已连接的其他电脑上，读取 GitHub PR 的状态、变化和详情，并查找或管理任务的 PR 关联。",
+        "hostTools_groups-read": "读取群聊",
+        "hostTools_groups-readDetail": "读取当前 Cindy 账号已加入群聊的列表、成员、消息和话题。不能发送消息或修改表情回应。",
+        "hostTools_groups-write": "在群聊中发言与互动",
+        "hostTools_groups-writeDetail": "以你的 Cindy 账号身份，在已加入的群聊中发送消息、回复话题及添加或移除表情回应。不能冒充伙伴身份发言。",
         "hostTools_settings": "应用设置",
         "hostTools_settingsDetail": "通过 Cindy 的设置工具读取和修改应用配置；不返回密钥，不代替你完成保密输入。",
         "hostTools_scheduler": "自动化管理",

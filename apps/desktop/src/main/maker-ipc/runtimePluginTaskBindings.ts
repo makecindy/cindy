@@ -8,6 +8,7 @@ import { isAnthropicWireModel } from '../maker-host/claude-gateway-config.js';
 import { hasClaudeNativeLogin as defaultHasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
 import { hasCompanionPayloadPlugins, readCompanionPayloadGrants, readRuntimePluginSettings, readTaskRuntimePluginSettings, setCompanionPayloadPlugin, type writeRuntimePluginSettings as WriteRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
+import { withSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
@@ -229,8 +230,10 @@ export function createRuntimePluginInputHooks({
         session?.model,
         item.createOpts.model,
       );
-      return withGhostUserHookModel(model, () =>
-        screenGhostUserMessage(sessionId, agentFacingText),
+      return withSharedGuestInput(sessionId, Boolean(item.sharedTaskAuthor), () =>
+        withGhostUserHookModel(model, () =>
+          screenGhostUserMessage(sessionId, agentFacingText),
+        ),
       );
     },
     onUserMessageBlocked: (sessionId, item, verdict) => {

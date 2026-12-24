@@ -10754,6 +10754,7 @@
           "taskControl": "Con permisos más amplios, una tarea podría realizar acciones que antes requerían tu aprobación.",
           "automationControl": "El complemento puede cambiar o iniciar automatizaciones que se ejecutan en tu ausencia. Según los permisos de sus tareas, pueden modificar archivos, usar servicios conectados y consumir tu cuota del modelo.",
           "safetySettings": "Si una tarea sobrescribe un archivo, es posible que Cindy no tenga una copia para recuperarlo.",
+          "groupMessaging": "El complemento puede enviar mensajes, responder en hilos y añadir o quitar reacciones en tu nombre en chats grupales visibles para otros miembros sin pedirte confirmación cada vez.",
           "unrestrictedTasks": "El complemento puede crear por su cuenta tareas con acceso completo. Estas tareas pueden ejecutar comandos, modificar archivos o eliminarlos sin pedirte confirmación para cada acción.",
           "nativeCredentials": "El programa también puede leer las credenciales guardadas ({{names}}) y conservarlas o enviarlas a otro destino."
         },
@@ -10901,6 +10902,10 @@
         "hostTools_usageDetail": "Lee los ID, planes, períodos de cuota y horas de actualización de las cuentas de Claude/Codex conectadas a tu cuenta de Cindy, tanto en este equipo como en otros equipos autorizados de la misma cuenta. Lee el uso diario y por modelo registrado, los costes estimados, la configuración y el estado de los grupos de equipos y los ID, nombres y avatares visibles de miembros y dispositivos en esos equipos. No permite leer correos de inicio de sesión de las suscripciones, directorios de cuentas, huellas de identidad internas, credenciales ni archivos, ni modificar cuentas o ajustes. También lee la cuota de las tareas accesibles, incluso en otro ordenador autorizado de la misma cuenta o mediante un proveedor compartido que permite ver la cuota.",
         "hostTools_github": "PR de GitHub y vínculos con tareas",
         "hostTools_githubDetail": "En este equipo o en otros equipos conectados a la misma cuenta de Cindy, consulta el estado, los cambios y los detalles de los pull requests de GitHub y busca o administra sus vínculos con tareas.",
+        "hostTools_groups-read": "Leer chats grupales",
+        "hostTools_groups-readDetail": "Lee los chats grupales a los que se ha unido tu cuenta de Cindy, sus miembros, mensajes e hilos. No puede enviar mensajes ni cambiar reacciones.",
+        "hostTools_groups-write": "Escribir en chats grupales",
+        "hostTools_groups-writeDetail": "Envía mensajes, responde en hilos y añade o quita reacciones en los chats grupales a los que se ha unido tu cuenta de Cindy en tu nombre. No puede enviar mensajes haciéndose pasar por un Amigo.",
         "hostTools_settings": "Ajustes de la aplicación",
         "hostTools_settingsDetail": "Usar las herramientas de Cindy para leer y cambiar la configuración. No se devuelven secretos y los datos privados los introduces tú.",
         "hostTools_scheduler": "Gestión de automatizaciones",

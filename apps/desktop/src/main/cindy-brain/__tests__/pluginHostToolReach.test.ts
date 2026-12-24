@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { payload, sampleToolArgs, UUID } from './hostToolSamplesFixture.js';
-import { GHOST_HOST_TOOL_GROUPS } from '@cindy/plugin-protocol';
+import { resolveHostToolGroupForTool } from '../hostServiceCatalog.js';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
 
 const TASK_ONLY_SETTINGS = new Set([
@@ -75,9 +75,8 @@ const INPUTS: Record<string, Record<string, unknown>> = {
 describe('plugin Host tool reach', () => {
   it('admits a plugin caller to every tool in a declarable group or reports it unsupported', async () => {
     const server = createXdtHelperMcpServer(hostFixture(), pluginContext);
-    const groups = new Set<string>(GHOST_HOST_TOOL_GROUPS);
     const unexpected: string[] = [];
-    const checked = (server.hostTools.list?.() ?? []).filter(tool => groups.has(tool.category));
+    const checked = (server.hostTools.list?.() ?? []).filter(tool => resolveHostToolGroupForTool('cindy_helper', tool) !== undefined);
     try {
       for (const { name, category } of checked) {
         const call = async (args: Record<string, unknown>) => payload(await server.hostTools.call(name, args));

@@ -23,6 +23,7 @@ import { assertGhostEngineInterruptionConsent, GhostInstallConsentRecheckError, 
 import { FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON, isApprovedForgeInstallReceiver } from '../ghostInstallAutoConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
 import { createGhostExecutionPipe } from '../executionPipe.js';
+import { SharedGuestInflightTracker, isPluginHostToolSharedGuestCaller } from '../hostToolSlot.js';
 import { setTaskChangeListener } from '../../localDb/taskEvents.js';
 import { ghostInstallTargetContext, resolveForgeInstallTarget, resolveLegacyForgeUpdateTarget } from '../ghostInstallTarget.js';
 import { ghostInstallApprovalToken } from '../../../shared/ghost.js';
@@ -73,6 +74,20 @@ const productionIdentityDeps = {
   isReusableSavedSecret,
   withPluginSchedulerApproval,
   desktopPluginHostToolReaders: {},
+  isPluginHostToolSharedGuestCaller,
+  getPendingGhostCallLookup: () => null,
+  isSharedGuestTurnActive: () => false,
+  runtimePluginHost: { onRuntimeState: () => {} },
+  taskPlugins: { onRuntimeState: () => {} },
+  nodeRuntimeBrokerSingleton: { onRuntimeState: () => {} },
+  pluginDownloads: { onRuntimeState: () => {} },
+  pluginCompanionHub: { onRuntimeState: () => {} },
+  errandSlotSingleton: { onRuntimeState: () => {} },
+  cindySlotSingleton: { onRuntimeState: () => {} },
+  node: { onRuntimeState: () => {} },
+  download: { onRuntimeState: () => {} },
+  pipeQueries: { onRuntimeState: () => {}, cancelMediaPreferences: () => {} },
+  cindyRequests: { onRuntimeState: () => {} },
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),
   createGhostExecutionPipe,
   setTaskChangeListener,
@@ -119,6 +134,11 @@ const productionIdentityDeps = {
   invalidatePluginUsageEnabledSample: (): void => {},
   captureManagedPluginOperation: () => undefined,
   inFlightHostToolCalls: new Map<string, number>(),
+  sharedGuestPipeInflight: new SharedGuestInflightTracker({
+    getOwnerScopeKey: () => 'fixture-owner',
+    isOwnerBoundaryPending: () => false,
+  }),
+  runTrackedGhostPipeRequest: (_id: string, _payload: unknown, run: () => unknown) => Promise.resolve(run()),
   hostToolPollGuardSingleton: null as { clearPlugin: (id: string) => void; clear: () => void } | null,
   getHostToolPollGuard: () => ({
     pace: async () => ({ paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false }),
@@ -172,7 +192,7 @@ export function hostCardDelivery(signal: () => AbortSignal = () => new AbortCont
 }
 
 export function hostAgentRequests() {
-  return { invalidatePlugin() {}, userActionIssued() {}, busy: () => false, close() {} };
+  return { invalidatePlugin() {}, userActionIssued() {}, busy: () => false, onRuntimeState() {}, close() {} };
 }
 
 export function createGhostProductionCallbacks<Result>(options: {

@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Session, SessionStatus } from '@cindy/maker-core';
 
-import { isSharedGuestTurnActive, markSharedGuestSteer, withSharedGuestTurn } from '../sharedGuestTurnRegistry.js';
+import {
+  isSharedGuestTurnActive,
+  isSharedGuestTurnEvent,
+  markSharedGuestSteer,
+  wasSharedGuestTurn,
+  withSharedGuestInput,
+  withSharedGuestTurn,
+} from '../sharedGuestTurnRegistry.js';
 
 function createSession(id: string) {
   let generation = 1;
@@ -208,5 +215,61 @@ describe('markSharedGuestSteer', () => {
     expect(mock.listenerCount()).toBe(2);
     mock.finishTurn();
     expect(mock.listenerCount()).toBe(0);
+  });
+});
+
+describe('withSharedGuestInput and wasSharedGuestTurn', () => {
+  it('scopes guest input provenance across async boundaries for the target session only', async () => {
+    expect(isSharedGuestTurnActive('idle-guest-input')).toBe(false);
+    await withSharedGuestInput('idle-guest-input', true, async () => {
+      expect(isSharedGuestTurnActive('idle-guest-input')).toBe(true);
+      expect(isSharedGuestTurnActive('other-owner-session')).toBe(false);
+      await Promise.resolve();
+      expect(isSharedGuestTurnActive('idle-guest-input')).toBe(true);
+    });
+    expect(isSharedGuestTurnActive('idle-guest-input')).toBe(false);
+    await withSharedGuestInput('idle-guest-input', false, async () => {
+      expect(isSharedGuestTurnActive('idle-guest-input')).toBe(false);
+    });
+  });
+
+  it('recognizes a finished guest turn generation after active status settles', async () => {
+    const mock = createSession('ended-guest-turn');
+    expect(wasSharedGuestTurn(mock.session, 1)).toBe(false);
+    await acceptedGuestSend(mock)({});
+    expect(wasSharedGuestTurn(mock.session, 1)).toBe(true);
+    mock.finishTurn();
+    expect(isSharedGuestTurnActive('ended-guest-turn')).toBe(false);
+    expect(wasSharedGuestTurn(mock.session, 1)).toBe(true);
+    expect(wasSharedGuestTurn(mock.session, 2)).toBe(false);
+  });
+
+  it('matches terminal events by sessionInstanceId and generation after fan-out settles active state', async () => {
+    const mock = createSession('terminal-error-guest');
+    await acceptedGuestSend(mock)({});
+    mock.finishTurn();
+    expect(isSharedGuestTurnActive('terminal-error-guest')).toBe(false);
+    expect(isSharedGuestTurnEvent('terminal-error-guest', {
+      sessionInstanceId: mock.session.instanceId,
+      sessionTurnGeneration: 1,
+    })).toBe(true);
+    expect(isSharedGuestTurnEvent('terminal-error-guest', {
+      sessionTurnGeneration: 1,
+    })).toBe(true);
+    expect(isSharedGuestTurnEvent('terminal-error-guest', {
+      sessionInstanceId: 'inst-other',
+      sessionTurnGeneration: 1,
+    })).toBe(false);
+    expect(isSharedGuestTurnEvent('terminal-error-guest', {
+      sessionInstanceId: mock.session.instanceId,
+      sessionTurnGeneration: 2,
+    })).toBe(false);
+
+    const withdrawn = createSession('withdrawn-steer-owner');
+    markSharedGuestSteer(withdrawn.session)();
+    expect(isSharedGuestTurnEvent('withdrawn-steer-owner', {
+      sessionInstanceId: withdrawn.session.instanceId,
+      sessionTurnGeneration: 1,
+    })).toBe(false);
   });
 });

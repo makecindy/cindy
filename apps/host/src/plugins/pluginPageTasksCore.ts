@@ -11,7 +11,7 @@ import {
   createPluginTaskStore, openPluginPageSession, updatePluginPageSession,
 } from '../../../desktop/src/main/maker-ipc/pluginTaskStore.js';
 import type { AppServerConfig } from '../../../desktop/src/main/mcp-apps/connection.js';
-import { createPluginSessionPages, type PluginSessionPagePorts } from '../../../desktop/src/main/mcp-apps/pluginSessionCore.js';
+import { createPluginSessionPages, type PluginSessionPageOptions, type PluginSessionPagePorts } from '../../../desktop/src/main/mcp-apps/pluginSessionCore.js';
 import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledger.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { PluginPageTaskView, PluginTaskRequest } from '../../../desktop/src/shared/pluginTasks.js';
@@ -42,7 +42,8 @@ export function createHostPluginPageViews(input: {
       const { entry, sourceKey } = pages.requireView(pluginId, viewId);
       return { viewId, name: entry.config.plugin!.title, sourceKey };
     },
-    bind: (sessionId: string) => pages.bind(sessionId, { currentOwner: input.currentOwner, revision: input.revision }),
+    bind: (sessionId: string, options?: Pick<PluginSessionPageOptions, 'sharedGuest' | 'assertViewer'>) =>
+      pages.bind(sessionId, { currentOwner: input.currentOwner, revision: input.revision, ...options }),
   };
 }
 

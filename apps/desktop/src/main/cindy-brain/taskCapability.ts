@@ -1,6 +1,6 @@
-import { ghostPermissionItems, type InstalledGhost } from '../../shared/ghost.js';
+import { ghostPermissionItems, isGhostHostToolGroupExplicitlyApproved, type InstalledGhost } from '../../shared/ghost.js';
 import type { GhostInstallConsentFacts } from '../../shared/ghostInstallConsent.js';
-import { declaredGhostHostToolGroups, type GhostHostToolGroup } from '@cindy/plugin-protocol';
+import type { GhostHostToolGroup } from '@cindy/plugin-protocol';
 
 export class PluginTaskApprovalGate {
   private readonly attempts = new Map<string, { identity: string; pending: boolean }>();
@@ -45,11 +45,11 @@ export function pluginDeclaresCapability(manifest: InstalledGhost['manifest'], c
 }
 
 export function hasPluginHostToolGroupApproval(
-  ghost: Pick<InstalledGhost, 'enabled' | 'approval' | 'manifest'> | null | undefined,
+  ghost: Pick<InstalledGhost, 'enabled' | 'approval' | 'manifest' | 'approvedGroupHostTools'> | null | undefined,
   group: GhostHostToolGroup,
 ): boolean {
   return ghost?.enabled === true && ghost.approval.state === 'approved' &&
-    declaredGhostHostToolGroups(ghost.manifest).includes(group);
+    isGhostHostToolGroupExplicitlyApproved(ghost, group);
 }
 
 export function pluginCapabilityApproval(capability: PluginTaskCapability): (ghost: InstalledGhost | null | undefined) => boolean {

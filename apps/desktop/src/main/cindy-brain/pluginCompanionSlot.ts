@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { GhostPipeCompanionsChanged } from '../../shared/ghost.js';
+import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import type {
   PluginCompanion, PluginCompanionAnswer, PluginCompanionAvatar, PluginCompanionHistory, PluginCompanionInteractionDetail, PluginCompanionReply,
 } from '../../shared/pluginCompanions.js';
@@ -17,6 +18,7 @@ export interface PluginCompanionAdapter {
 export interface PluginCompanionContext {
   ghostId: string;
   assertAuthorized(): void;
+  sharedGuest?: boolean;
 }
 
 const COMPANION_ERROR_CODES = new Set(['PERMISSION_DENIED', 'HOST_NOT_READY', 'INVALID_PARAMS', 'TARGET_UNAVAILABLE', 'TASK_BUSY', 'ALLOW_IN_CINDY']);
@@ -115,7 +117,7 @@ export async function handlePluginCompanionRequest(
         return { ok: true as const, data: result };
       }
       case 'watch':
-        return { ok: true as const, data: { subscriptionId: hub.watch(ctx.ghostId) } };
+        return { ok: true as const, data: { subscriptionId: hub.watch(ctx.ghostId, ctx.sharedGuest === true) } };
       case 'unwatch': {
         const subscriptionId = idParam(request.subscriptionId);
         if (!subscriptionId) return fail('INVALID_PARAMS');
@@ -136,10 +138,15 @@ export const COMPANION_HEARTBEAT_MS = 5000;
 export function createCompanionWatchHub(deps: {
   send(ghostId: string, payload: GhostPipeCompanionsChanged): boolean;
   approved(ghostId: string): boolean;
+  ownerScopeKey?: () => string;
+  isOwnerBoundaryPending?: () => boolean;
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
-  const watchers = new Map<string, { subscriptionId: string; seq: number }>();
+  const watchers = new Map<string, { subscriptionId: string; seq: number; sharedGuest?: boolean; ownerScopeKey?: string }>();
+  const logicRuntimeStates = new Map<string, GhostRuntimeState>();
+  const logicRuntimeGenerations = new Map<string, number>();
+  const unacknowledgedGuestEvents = new Map<string, { ownerScopeKey?: string; runtimeGen: number }>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let pendingReason: 'change' | 'heartbeat' | null = null;
@@ -163,10 +170,19 @@ export function createCompanionWatchHub(deps: {
     pendingReason = null;
     lastFlush = now();
     for (const [ghostId, watcher] of watchers) {
+      const state = logicRuntimeStates.get(ghostId);
+      const runtimeStopped = state === 'off' || state === 'crashed' || state === 'fused';
+      const runtimeGen = logicRuntimeGenerations.get(ghostId) ?? 0;
       const delivered = deps.approved(ghostId) && deps.send(ghostId, {
         type: 'companions-changed', subscriptionId: watcher.subscriptionId, seq: ++watcher.seq,
         ...(reason === 'heartbeat' ? { reason } : {}),
       });
+      if (delivered && !runtimeStopped && watcher.sharedGuest === true && deps.isOwnerBoundaryPending?.() !== true) {
+        unacknowledgedGuestEvents.set(ghostId, {
+          ...(watcher.ownerScopeKey !== undefined ? { ownerScopeKey: watcher.ownerScopeKey } : {}),
+          runtimeGen,
+        });
+      }
       if (!delivered) watchers.delete(ghostId);
     }
     refresh();
@@ -180,11 +196,52 @@ export function createCompanionWatchHub(deps: {
   };
 
   const hub = {
-    watch(ghostId: string): string {
-      const watcher = { subscriptionId: randomUUID(), seq: 0 };
+    watch(ghostId: string, sharedGuest = false): string {
+      const existing = watchers.get(ghostId);
+      const markGuest = sharedGuest || existing?.sharedGuest === true;
+      const ownerScopeKey = markGuest ? deps.ownerScopeKey?.() : undefined;
+      const watcher = {
+        subscriptionId: randomUUID(),
+        seq: 0,
+        ...(markGuest ? { sharedGuest: true, ...(ownerScopeKey !== undefined ? { ownerScopeKey } : {}) } : {}),
+      };
       watchers.set(ghostId, watcher);
       refresh();
       return watcher.subscriptionId;
+    },
+    hasPendingSharedGuestWorkFor(ghostId: string): boolean {
+      if (deps.isOwnerBoundaryPending?.() === true) return false;
+      const currentOwnerScopeKey = deps.ownerScopeKey?.();
+      const unacked = unacknowledgedGuestEvents.get(ghostId);
+      if (unacked) {
+        const currentGen = logicRuntimeGenerations.get(ghostId) ?? 0;
+        if (
+          unacked.runtimeGen === currentGen &&
+          (currentOwnerScopeKey === undefined || unacked.ownerScopeKey === undefined || unacked.ownerScopeKey === currentOwnerScopeKey)
+        ) {
+          return true;
+        }
+        unacknowledgedGuestEvents.delete(ghostId);
+      }
+      const watcher = watchers.get(ghostId);
+      if (!watcher?.sharedGuest) return false;
+      if (currentOwnerScopeKey !== undefined && watcher.ownerScopeKey !== currentOwnerScopeKey) return false;
+      return true;
+    },
+    onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
+      const prev = logicRuntimeStates.get(ghostId);
+      logicRuntimeStates.set(ghostId, state);
+      if (state === 'off' || state === 'crashed' || state === 'fused') {
+        unacknowledgedGuestEvents.delete(ghostId);
+        if (watchers.delete(ghostId)) refresh();
+        if (prev !== state) {
+          logicRuntimeGenerations.set(ghostId, (logicRuntimeGenerations.get(ghostId) ?? 0) + 1);
+        }
+      } else if (state === 'starting' && (prev === undefined || prev === 'off' || prev === 'crashed' || prev === 'fused')) {
+        unacknowledgedGuestEvents.delete(ghostId);
+        if (watchers.delete(ghostId)) refresh();
+        logicRuntimeGenerations.set(ghostId, (logicRuntimeGenerations.get(ghostId) ?? 0) + 1);
+      }
     },
     unwatch(ghostId: string, subscriptionId: string): boolean {
       if (watchers.get(ghostId)?.subscriptionId !== subscriptionId) return false;
@@ -201,6 +258,9 @@ export function createCompanionWatchHub(deps: {
     },
     dispose(): void {
       watchers.clear();
+      unacknowledgedGuestEvents.clear();
+      logicRuntimeStates.clear();
+      logicRuntimeGenerations.clear();
       refresh();
     },
   };

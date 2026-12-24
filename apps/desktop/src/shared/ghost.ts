@@ -19,7 +19,7 @@ export {
   type GhostSessionRawSnapshot,
   type GhostSessionTaskKind,
 } from '@cindy/plugin-protocol';
-import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCindyModelActionsDeclaration } from '@cindy/plugin-protocol';
+import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCindyModelActionsDeclaration, type GhostHostToolGroup } from '@cindy/plugin-protocol';
 import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
@@ -364,6 +364,48 @@ export type GhostCindyModelsAction = (typeof GHOST_CINDY_MODELS_ACTIONS)[number]
 export function declaredGhostCindyModelActions(manifest: GhostManifest): GhostCindyModelsAction[] {
   const actions = manifest.cindy?.models;
   return isGhostCindyModelActionsDeclaration(actions) ? GHOST_CINDY_MODELS_ACTIONS.filter(action => actions.includes(action)) : [];
+}
+
+export const GHOST_GROUP_HOST_TOOL_GROUPS = ['groups-read', 'groups-write'] as const;
+export type GhostGroupHostToolGroup = (typeof GHOST_GROUP_HOST_TOOL_GROUPS)[number];
+
+export const EXPLICIT_APPROVAL_HOST_TOOL_GROUPS: ReadonlySet<GhostHostToolGroup> = new Set(
+  GHOST_GROUP_HOST_TOOL_GROUPS,
+);
+
+export function isGhostGroupHostToolGroup(group: GhostHostToolGroup): group is GhostGroupHostToolGroup {
+  return EXPLICIT_APPROVAL_HOST_TOOL_GROUPS.has(group);
+}
+
+export function isGhostHostToolGroupExplicitlyApproved(
+  ghost: Pick<InstalledGhost, 'manifest' | 'approvedGroupHostTools'>,
+  group: GhostHostToolGroup,
+): boolean {
+  if (!declaredGhostHostToolGroups(ghost.manifest).includes(group)) return false;
+  return !isGhostGroupHostToolGroup(group)
+    || ghost.approvedGroupHostTools?.includes(group) === true;
+}
+
+export function approvedGhostHostToolGroups(
+  ghost: Pick<InstalledGhost, 'manifest' | 'approvedGroupHostTools'>,
+): GhostHostToolGroup[] {
+  return declaredGhostHostToolGroups(ghost.manifest).filter((group) =>
+    isGhostHostToolGroupExplicitlyApproved(ghost, group),
+  );
+}
+
+export function ghostManifestWithApprovedHostTools(
+  ghost: Pick<InstalledGhost, 'manifest' | 'approvedGroupHostTools'> | null | undefined,
+): GhostManifest | null {
+  if (!ghost) return null;
+  if (!ghost.manifest.agent || ghost.manifest.agent.hostTools === undefined) return ghost.manifest;
+  return {
+    ...ghost.manifest,
+    agent: {
+      ...ghost.manifest.agent,
+      hostTools: approvedGhostHostToolGroups(ghost),
+    },
+  };
 }
 
 export function ghostCindyModelActionApproved(ghost: InstalledGhost | null | undefined, action: GhostCindyModelsAction): boolean {
@@ -1109,6 +1151,7 @@ export interface InstalledGhost {
   observeCapabilityApproved?: true;
   companionsCapabilityApproved?: true;
   approvedCindyModelActions?: GhostCindyModelsAction[];
+  approvedGroupHostTools?: GhostGroupHostToolGroup[];
   approvedHarnesses?: string[];
   approvedByokModelRelay?: string[];
   deferredDownloadHosts?: string[];
@@ -2114,8 +2157,17 @@ export function diffInstalledGhostPermissionItems(
       harnesses: withoutUnapprovedHarnesses(installed),
       fileOpener: installed.approvedFileOpenerExtensions?.length
         ? { extensions: installed.approvedFileOpenerExtensions } : undefined,
-      agent: installed.checksCapabilityApproved === true ? installed.manifest.agent
-        : installed.manifest.agent ? { ...installed.manifest.agent, checks: undefined, checkSources: undefined } : undefined,
+      agent: installed.manifest.agent
+        ? {
+            ...installed.manifest.agent,
+            ...(installed.manifest.agent.hostTools !== undefined
+              ? { hostTools: approvedGhostHostToolGroups(installed) }
+              : {}),
+            ...(installed.checksCapabilityApproved === true
+              ? {}
+              : { checks: undefined, checkSources: undefined }),
+          }
+        : undefined,
     };
     const hostItems = ghostHostUiPermissionItems(installed.manifest).filter(item =>
       item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet);

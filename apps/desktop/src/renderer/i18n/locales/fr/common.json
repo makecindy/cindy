@@ -10754,6 +10754,7 @@
           "taskControl": "Avec des autorisations étendues, une tâche peut effectuer des actions qui nécessitaient auparavant votre approbation.",
           "automationControl": "Le plugin peut modifier ou lancer des automatisations qui s’exécutent pendant votre absence. Selon leurs autorisations, elles peuvent modifier des fichiers, utiliser des services connectés et consommer votre quota de modèle.",
           "safetySettings": "Si une tâche écrase un fichier, Cindy pourrait ne pas disposer d’un instantané pour le restaurer.",
+          "groupMessaging": "Le plugin peut envoyer des messages, répondre dans les fils et ajouter ou retirer des réactions en votre nom dans des conversations de groupe visibles par les autres membres sans demander confirmation à chaque fois.",
           "unrestrictedTasks": "Le plugin peut créer lui-même des tâches dotées d’un accès complet. Elles peuvent exécuter des commandes, modifier des fichiers ou les supprimer sans vous demander l’autorisation pour chaque action.",
           "nativeCredentials": "Le programme peut aussi lire vos identifiants enregistrés ({{names}}), les conserver ou les envoyer ailleurs."
         },
@@ -10901,6 +10902,10 @@
         "hostTools_usageDetail": "Lire les identifiants, offres, périodes de quota et dates de mise à jour des comptes Claude/Codex connectés à votre compte Cindy sur cet ordinateur ou d’autres ordinateurs autorisés du même compte. Lire l’utilisation enregistrée par jour et par modèle, les coûts estimés, la configuration et l’état des groupes d'ordinateurs, ainsi que les identifiants, noms et avatars visibles des membres et appareils sur ces ordinateurs. Ne permet pas de lire les adresses e-mail de connexion aux abonnements, les dossiers de comptes, les empreintes d’identité internes, les identifiants de connexion ou les fichiers, ni de modifier les comptes ou réglages. Lire aussi le quota des tâches accessibles, y compris sur un ordinateur autorisé du même compte ou via un fournisseur partagé qui autorise l’affichage du quota.",
         "hostTools_github": "PR GitHub et associations aux tâches",
         "hostTools_githubDetail": "Sur cet ordinateur ou sur d’autres ordinateurs connectés au même compte Cindy, lire l’état, les changements et les détails des pull requests GitHub, et rechercher ou gérer leurs associations aux tâches.",
+        "hostTools_groups-read": "Lire les conversations de groupe",
+        "hostTools_groups-readDetail": "Lire les conversations de groupe rejointes par votre compte Cindy, leurs membres, messages et fils. Ne peut pas envoyer de messages ni modifier les réactions.",
+        "hostTools_groups-write": "Écrire dans les conversations de groupe",
+        "hostTools_groups-writeDetail": "Envoyer des messages, répondre dans les fils et ajouter ou retirer des réactions en votre nom dans les conversations de groupe rejointes par votre compte Cindy. Ne peut pas écrire au nom d’un Ami.",
         "hostTools_settings": "Paramètres de l’application",
         "hostTools_settingsDetail": "Utiliser les outils de Cindy pour lire et modifier la configuration. Aucun secret n’est renvoyé et les saisies confidentielles restent à votre charge.",
         "hostTools_scheduler": "Gestion des automatisations",

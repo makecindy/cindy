@@ -45,6 +45,7 @@ export function createTerminalToolExecutor(ports: Ports): NonNullable<XdtHelperM
       assertCurrent();
       return { key: JSON.stringify([owner.dataOwnerId, owner.ownerGeneration, 'plugin', id]), revision: JSON.stringify([ghost!.dir, revision]),
         pluginId: id, defaultCwd: ports.pluginDirectory(id), createDefaultCwd: true,
+        ...(plugin.sharedGuest === true ? { sharedGuest: true } : {}),
         environment: pluginNodeEnvironment(id), assertCurrent };
     }
     if (context.remoteHostId) throw new Error('REMOTE_TERMINAL_UNSUPPORTED');

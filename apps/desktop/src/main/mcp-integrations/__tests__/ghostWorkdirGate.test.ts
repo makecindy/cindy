@@ -28,6 +28,7 @@ import { createAgentPluginUninstallPreparer, type PrepareAgentPluginUninstall } 
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
 import { beginUnattendedTurn } from '../unattendedTurn';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
+import { isSharedGuestTurnActive, markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
 import type { PluginMarketPage } from '../../../shared/pluginMarket';
@@ -5437,6 +5438,31 @@ it('binds evaluate image reads to the canonical file and rejects link substituti
   });
   await expect(makeDeps('codex', 'evaluation-link-race').callEvaluate?.({ action: 'decisions', state: [] }))
     .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+});
+
+it('captures shared-guest provenance at agent call admission even if the guest turn clears during setup', async () => {
+  listMock.mockReturnValue([chipGhost('art')]);
+  const releaseGuestTurn = markSharedGuestSteer({ id: 'guest-agent-setup-race', instanceId: 'inst-setup-race' });
+  ensureReadyMock.mockImplementationOnce(async () => {
+    releaseGuestTurn();
+    return { ok: true as const, assessment: { state: 'ready' as const, revision: 0, groups: [] } };
+  });
+  try {
+    const result = await makeDeps('claude-code', 'guest-agent-setup-race').callGhostTool({
+      ghostId: 'art',
+      tool: 'run',
+      args: {},
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(isSharedGuestTurnActive('guest-agent-setup-race')).toBe(false);
+    expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
+      ghostId: 'art',
+      sessionId: 'guest-agent-setup-race',
+      sharedGuest: true,
+    }));
+  } finally {
+    releaseGuestTurn();
+  }
 });
 
 it('appends the host plugin market discovery policy outside the untrusted ghost-roster block', () => {
