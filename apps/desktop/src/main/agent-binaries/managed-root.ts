@@ -40,7 +40,6 @@ export function engineRoot(kind?: string): string {
   if (kind === 'pi') return app.getPath('userData');
   active ??= configuredEngineRoot();
   if (!active) return app.getPath('userData');
-  // A removable drive can be replaced while the configured path stays the same.
   if (!checkOwnership(active)) throw new Error('Managed engine directory marker missing');
   return active;
 }
