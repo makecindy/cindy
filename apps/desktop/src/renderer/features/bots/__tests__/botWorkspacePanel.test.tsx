@@ -1518,6 +1518,58 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     },
   );
 
+  it('treats a handled worktree task as archived in detail header and reopens it via inboxHandled instead of archiving', async () => {
+    setDataOwnerGeneration('fixture-owner', 1);
+    const handledAt = '2026-12-06T09:45:00Z';
+    const task = makeSession({
+      id: 't-wt-handled',
+      title: 'Handled worktree task',
+      worktreePath: '/repo/.cindy-worktrees/feat-wt',
+      userSendAt: '2026-12-06T09:40:00Z',
+      lastActivityAt: handledAt,
+      inboxHandledAt: handledAt,
+      lastTurnInboxPolicy: 'silent',
+    });
+    const patchMeta = vi.spyOn(sessionService, 'patchMeta').mockResolvedValue({
+      ...task,
+      inboxHandledAt: null,
+      lastTurnInboxPolicy: null,
+    });
+    try {
+      const summary = classifyBotWorkspaceTasks([task], new Set(), new Map(), new Map(), () => null);
+      expect(summary.sidebarTasks).toHaveLength(0);
+      expect(summary.archived.map((item) => item.session.id)).toEqual(['t-wt-handled']);
+      const taskItem = summary.archived[0]!;
+      render(
+        <BotTaskDetailPane
+          rootSessionId="root-s1"
+          bot={{ id: 'bot-1', name: 'Cindy' }}
+          selectedTaskId={task.id}
+          selectedTaskDeviceId={null}
+          taskItem={taskItem}
+          allTasks={[taskItem]}
+          viewVisible
+          onBack={() => {}}
+          onSelectTask={() => {}}
+        />,
+      );
+
+      const restoreButton = screen.getByTestId('bot-glance-task-complete');
+      expect(restoreButton.textContent).toContain('ccAgent.sidebar.inbox.restore');
+      await act(async () => fireEvent.click(restoreButton));
+
+      await waitFor(() => expect(patchMeta).toHaveBeenCalledWith(
+        task.id,
+        { inboxHandled: { reopen: handledAt } },
+        { kind: 'local' },
+      ));
+      expect(h.runSessionAction).not.toHaveBeenCalled();
+      expect(h.unarchiveSession).not.toHaveBeenCalled();
+    } finally {
+      patchMeta.mockRestore();
+    }
+  });
+
   it('switches cleanly between the 3 in-panel sub-tabs without a duplicate outputs tab', () => {
     render(
       <BotGlanceTabBody
