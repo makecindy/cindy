@@ -9254,6 +9254,10 @@
         "searchPlaceholderChannels": "Search by channel name",
         "emptyLocal": "No groups recorded yet. @mention the bot once in a group and it will show up here.",
         "emptyChannels": "No channels are open yet. Turn on the channels the bot works in under Server channels first.",
+        "topicVideos": {
+          "label": "Receive videos quoted in threads",
+          "hint": "Reply to a video and @mention the bot in a thread in this group to prioritize that video as an attachment (up to 30 MB). A video alone won’t start a session."
+        },
         "members": {
           "label": "Members can ask too",
           "hint": "When on, other members who @mention the bot also get answers, using this group’s project and model. Their questions run at Auto review at most, so actions still need your approval; your own questions use this group’s permissions.",
@@ -15847,7 +15851,7 @@
       "learned": {
         "group": "Learned skills",
         "loadFailed": "Couldn’t load learned skills.",
-        "empty": "No learned skills yet. Nightly learning saves approaches that keep coming up as skills, or you can ask it to remember one in chat.",
+        "empty": "No learned skills yet. You can ask the buddy in chat to remember a method as a skill.",
         "meta": "Learned · Updated {{date}}",
         "metaUndated": "Learned",
         "missing": "This skill no longer exists.",
@@ -18382,6 +18386,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Read-only snapshot",
+      "readOnlySnapshotDescription": "The browser can only read approved documentation sites, and desktop tools are unavailable. The selected permission mode takes effect after an isolated copy is checked out.",
       "triggerAria": "Select permission mode: {{label}}",
       "listAria": "Permission modes",
       "autoFallback": "Auto-review is temporarily unavailable. Switched to Default permissions and will ask when needed.",

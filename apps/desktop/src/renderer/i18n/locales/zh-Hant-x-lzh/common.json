@@ -9192,6 +9192,10 @@
         "searchPlaceholderChannels": "以頻道名索之",
         "emptyLocal": "尚未記機器人所在之群。於群中 @ 機器人一言，此處乃列其群。",
         "emptyChannels": "尚無所開之頻道。先於「伺服器頻道」中開機器人所事之頻道。",
+        "topicVideos": {
+          "label": "收話題中所引影片",
+          "hint": "於本群話題中回覆影片並 @ 機器人，則優先附此影片（至多 30 MB）。僅發影片不啟任務。"
+        },
         "members": {
           "label": "群眾亦可發問",
           "hint": "開之，則群中他人 @ 機器人亦得其答，用此群之項目與模型。其問至多以「自審」行之，有所作為者仍待汝許；汝自問者從此群之權柄。",
@@ -15774,7 +15778,7 @@
       "learned": {
         "group": "所習技藝",
         "loadFailed": "所習技藝未能載入。",
-        "empty": "尚無所習之技藝。夜習將屢用之法輯為技藝，君亦可於言談中令其記之。",
+        "empty": "尚無所習之技藝。君可於言談中令其將一法記為技藝。",
         "meta": "自習而得 · 更於 {{date}}",
         "metaUndated": "自習而得",
         "missing": "此技藝已不存。",
@@ -18293,6 +18297,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "唯讀快照",
+      "readOnlySnapshotDescription": "瀏覽器惟可閱指定文檔網站，桌面操作之具暫不可用。檢出隔離副本後，所擇權限始生效。",
       "triggerAria": "擇權柄模式：{{label}}",
       "listAria": "權柄模式",
       "autoFallback": "自動審批暫不可用，已切換為預設權柄；需時將詢問君。",

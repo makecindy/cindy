@@ -854,13 +854,15 @@ describe('mobile session composer desktop-first surface', () => {
   it('caps attachment errors to two lines and reserves their height so the composer stays visible', () => {
     const session = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     expect(session).toContain('const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;');
-    expect(session).toContain(
-      'const COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT = lineHeight.caption * COMPOSER_ATTACHMENT_ERROR_MAX_LINES + spacing.xs;',
+    expect(session).toContain('const COMPOSER_COLLAPSED_ERROR_HEIGHT = lineHeight.caption + spacing.xs;');
+    const composer = session.slice(session.indexOf('function SessionComposerInput('), session.indexOf('function SessionSearchSheet('));
+    expect(composer).toContain(
+      '<Text numberOfLines={composerCardActive ? COMPOSER_ATTACHMENT_ERROR_MAX_LINES : 1} style={styles.attachmentErrorText} testID="session.attachmentStatus">',
     );
-    expect(session).toContain(
-      '<Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.attachmentErrorText} testID="session.attachmentStatus">',
-    );
-    expect(session).toContain('const attachmentErrorReserve = attachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0;');
+    expect(composer).toContain('{!composerCardActive && attachmentStatus}');
+    expect(composer).toContain('const attachmentErrorReserve = attachmentError && !composerCardActive ? COMPOSER_COLLAPSED_ERROR_HEIGHT : 0;');
+    expect(composer).toMatch(/accessoryAbove=\{<>\{controls\.attachmentTray\}\{attachmentStatus\}<\/>\}\s+onAccessoryAboveHeightChange=\{setComposerAttachmentTrayHeight\}/);
+    expect(composer).toMatch(/const composerShellScrolls = [^\n]*\|\| !!attachmentError/);
     expect(session).toContain(
       'COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + attachmentErrorReserve + rowChrome + composerAttachmentTrayHeight',
     );

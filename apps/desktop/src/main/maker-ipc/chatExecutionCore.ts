@@ -226,6 +226,23 @@ const MAIN_GROUP_CONTEXT_MESSAGES = 12;
 const MAIN_GROUP_CONTEXT_CHARS = 600;
 const PREVIOUS_ANSWER_CHARS = 2000;
 const TASK_CONTEXT_MESSAGES = 20;
+const TASK_CONTEXT_MESSAGE_CHARS = 16_000;
+const TASK_CONTEXT_TOTAL_CHARS = 32_000;
+const truncatedGroupMessageHint = (messageId: string) =>
+  `\n…[truncated; call read_group_messages with message_ids: [${JSON.stringify(messageId)}] for full text]`;
+function formatContextText(
+  text: string,
+  limit: number,
+  messageId?: string,
+  truncationHint?: (messageId: string) => string,
+): { text: string; truncated: boolean; keptChars: number } {
+  const prefix = contextPrefix(text, limit);
+  if (text.length > limit) {
+    const suffix = messageId && truncationHint ? truncationHint(messageId) : '…';
+    return { text: `${prefix}${suffix}`, truncated: true, keptChars: prefix.length };
+  }
+  return { text: prefix, truncated: false, keptChars: prefix.length };
+}
 function boundedContext<T extends { text: string }>(message: T, limit: number) {
   const text = contextPrefix(message.text, limit);
   if (message.text.length > limit) return { ...message, text: `${text}…`, shortened: true };
@@ -266,6 +283,7 @@ function quoteContext(m: Message, history: readonly Message[]) {
     ...(files ? quoteAttachments(files.length, botGroupQuoteAttachmentName(files)) : quoteAttachments(quote.attachmentCount, quote.attachmentName)) } };
 }
 export interface ChatExecutionContextMessage {
+  id?: string;
   text: string;
   author: string;
 }
@@ -273,6 +291,9 @@ export interface ChatExecutionContextMessage {
 export interface ChatExecutionContextOptions {
   maxMessages: number;
   maxChars: number;
+  maxTotalChars?: number;
+  preserveNewlines?: boolean;
+  truncationHint?: (messageId: string) => string;
   omittedLabel?: string;
 }
 
@@ -282,20 +303,69 @@ export interface ChatExecutionContextResult<T extends ChatExecutionContextMessag
   omitted: boolean;
 }
 
+function shapeChatExecutionContext<T extends ChatExecutionContextMessage>(
+  messages: readonly T[],
+  options: ChatExecutionContextOptions,
+): ChatExecutionContextResult<T> & { truncatedIds: Set<string>; usedChars: number } {
+  const newest = messages.slice(-options.maxMessages);
+  let omitted = messages.length > newest.length;
+  const prepared: Array<{ message: T; text: string }> = [];
+  for (const message of newest) {
+    const text = options.preserveNewlines
+      ? message.text.replace(/\r\n?/g, '\n').trim()
+      : message.text.replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    prepared.push({ message, text });
+  }
+  const truncatedIds = new Set<string>();
+  let usedChars = 0;
+  if (options.maxTotalChars === undefined) {
+    const included: T[] = [];
+    const lines: string[] = [];
+    for (const { message, text } of prepared) {
+      const formatted = formatContextText(text, options.maxChars, message.id, options.truncationHint);
+      if (formatted.truncated && message.id) truncatedIds.add(message.id);
+      usedChars += formatted.keptChars;
+      included.push(message);
+      lines.push(`${message.author}：${formatted.text}`);
+    }
+    return { lines, included, omitted, truncatedIds, usedChars };
+  }
+  let remaining = Math.max(0, options.maxTotalChars);
+  const selectedReversed: Array<{ message: T; line: string }> = [];
+  for (let index = prepared.length - 1; index >= 0; index -= 1) {
+    const { message, text } = prepared[index]!;
+    if (remaining <= 0) {
+      omitted = true;
+      continue;
+    }
+    const limit = Math.min(options.maxChars, remaining);
+    const formatted = formatContextText(text, limit, message.id, options.truncationHint);
+    if (!formatted.keptChars) {
+      omitted = true;
+      continue;
+    }
+    if (formatted.truncated && message.id) truncatedIds.add(message.id);
+    usedChars += formatted.keptChars;
+    remaining = Math.max(0, remaining - formatted.keptChars);
+    selectedReversed.push({ message, line: `${message.author}：${formatted.text}` });
+  }
+  selectedReversed.reverse();
+  return {
+    lines: selectedReversed.map(item => item.line),
+    included: selectedReversed.map(item => item.message),
+    omitted,
+    truncatedIds,
+    usedChars,
+  };
+}
+
 export function buildChatExecutionContext<T extends ChatExecutionContextMessage>(
   messages: readonly T[],
   options: ChatExecutionContextOptions,
 ): ChatExecutionContextResult<T> {
-  const newest = messages.slice(-options.maxMessages);
-  const included: T[] = [];
-  const lines: string[] = [];
-  for (const message of newest) {
-    const text = message.text.replace(/\s+/g, ' ').trim();
-    if (!text) continue;
-    included.push(message);
-    lines.push(`${message.author}：${boundedContext({ text }, options.maxChars).text}`);
-  }
-  return { lines, included, omitted: messages.length > newest.length };
+  const { lines, included, omitted } = shapeChatExecutionContext(messages, options);
+  return { lines, included, omitted };
 }
 
 export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
@@ -603,18 +673,36 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         ...(localDiagnostic ? { localDiagnostic } : {}) }];
     });
   }
-  function contextLines(s: Snapshot, messages: readonly Message[], limit = TASK_CONTEXT_MESSAGES) {
+  const agentTaskContextOptions = (maxTotalChars: number): Omit<ChatExecutionContextOptions, 'maxMessages'> => ({
+    maxChars: TASK_CONTEXT_MESSAGE_CHARS,
+    maxTotalChars,
+    preserveNewlines: true,
+    truncationHint: truncatedGroupMessageHint,
+  });
+  function contextLines(
+    s: Snapshot,
+    messages: readonly Message[],
+    limit = TASK_CONTEXT_MESSAGES,
+    options: Omit<ChatExecutionContextOptions, 'maxMessages'> = { maxChars: MAIN_GROUP_CONTEXT_CHARS },
+  ) {
     const roster = activeRoster(s);
     const ordered = [...messages].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0);
-    const shaped = buildChatExecutionContext(ordered.map(message => ({
+    const shaped = shapeChatExecutionContext(ordered.map(message => ({
+      id: message.id,
       message,
       author: (() => {
         const member = s.members.find(candidate => candidate.id === message.authorId);
         return member ? agentMemberName(member, roster) : message.author.name;
       })(),
       text: bodyText(message),
-    })), { maxMessages: limit, maxChars: MAIN_GROUP_CONTEXT_CHARS });
-    return { lines: shaped.lines, included: shaped.included.map(item => item.message), omitted: shaped.omitted };
+    })), { ...options, maxMessages: limit });
+    return {
+      lines: shaped.lines,
+      included: shaped.included.map(item => item.message),
+      omitted: shaped.omitted,
+      truncatedIds: shaped.truncatedIds,
+      usedChars: shaped.usedChars,
+    };
   }
   function attachmentNotice(downloadFailed: boolean, limitReached: boolean): BotGroupCapabilityNoticeCode | undefined {
     if (downloadFailed && limitReached) return 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED';
@@ -652,8 +740,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (!current() || running.get(execution.id) !== run) throw new Error('STALE_EXECUTOR');
     const thread = await api<Message[]>(`/conversations/${s.room.id}/messages?threadRootId=${id.parse(rootId)}&limit=50&before=${BigInt(source.seq)}`)
       .catch(() => [] as Message[]);
-    const others = contextLines(s, thread.filter(m => m.threadRootId === rootId && m.id !== source.id && !m.deleted && m.origin === 'user'
-      && m.author.kind === 'human' && m.authorId !== ports.selfId && (card.threadSeenSeq === undefined || BigInt(m.seq) > BigInt(card.threadSeenSeq))));
+    const otherMessages = thread.filter(m => m.threadRootId === rootId && m.id !== source.id && !m.deleted && m.origin === 'user'
+      && m.author.kind === 'human' && m.authorId !== ports.selfId && (card.threadSeenSeq === undefined || BigInt(m.seq) > BigInt(card.threadSeenSeq)));
+    const others = contextLines(s, otherMessages, TASK_CONTEXT_MESSAGES, agentTaskContextOptions(TASK_CONTEXT_TOTAL_CHARS));
+    const visibleOthers = contextLines(s, otherMessages, TASK_CONTEXT_MESSAGES);
     const quote = readBotGroupQuote(source.content);
     const quoted = quote ? await readMessage(s.room.id, quote.messageId).catch(() => undefined) : undefined;
     const original = availableQuotedOriginal(quoted, source);
@@ -661,7 +751,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       ? availableQuotedOriginal(quoted, { ...source, threadRootId: null }) : undefined;
     const attachmentSource = original ?? legacyAttachment;
     const explicitAttachments = [source, ...(attachmentSource ? [attachmentSource] : [])];
-    const backgroundAttachments = others.included.reverse().filter(message => message.id !== quote?.messageId);
+    const backgroundAttachments = [...others.included].reverse().filter(message => message.id !== quote?.messageId);
     const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
       s.room.id, [...explicitAttachments, ...backgroundAttachments], explicitAttachments.length,
     );
@@ -669,17 +759,24 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const notice = attachmentNotice(explicitDownloadFailed || (!!quote && quote.attachmentCount > 0 && !attachmentSource), explicitLimitReached);
     if (notice) {
       void postCapabilityNotice(run, notice, rootId);
-      others.lines.push(t(`bots.groupChat.notice.capability.${notice}`).replaceAll('{{name}}', () => bot?.displayName ?? BOT_GROUP_ASSISTANT_NAME));
+      const capabilityLine = t(`bots.groupChat.notice.capability.${notice}`).replaceAll('{{name}}', () => bot?.displayName ?? BOT_GROUP_ASSISTANT_NAME);
+      others.lines.push(capabilityLine);
+      visibleOthers.lines.push(capabilityLine);
     }
-    if (original) others.lines.unshift(quotedLine(original));
+    if (original) {
+      const includedFull = others.included.some(m => m.id === original.id) && !others.truncatedIds.has(original.id);
+      others.lines.unshift(quotedLine(original, { full: !includedFull }));
+      visibleOthers.lines.unshift(quotedLine(original));
+    }
     const message = formatGroupRequest({ words, heading: t('bots.groupChat.task.othersSaid'), background: others.lines });
+    const visible = formatGroupRequest({ words, heading: t('bots.groupChat.task.othersSaid'), background: visibleOthers.lines });
     const speaker = s.members.find(m => m.id === source.authorId);
     const lane = { sessionId: run.sessionId, inTask: run.inTask, clientId: run.clientId };
     Object.assign(run, { sessionId: card.taskId, inTask: true, clientId: botGroupCardTaskClientId(execution.id, execution.epoch) });
-    const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: message,
+    const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: visible,
       ...(attachments.length ? { attachments } : {}),
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
-      origin: { kind: 'session', senderSessionId: '', displayText: message, ...(bot ? { senderBotId: bot.id, senderBotName: bot.displayName } : {}),
+      origin: { kind: 'session', senderSessionId: '', displayText: visible, ...(bot ? { senderBotId: bot.id, senderBotName: bot.displayName } : {}),
         groupThread: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
           speakerName: speaker ? agentMemberName(speaker, activeRoster(s)) : source.author.name,
           messageId: source.id, threadRootId: rootId } },
@@ -697,7 +794,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     changed(s.room.id);
     return true;
   }
-  function quotedLine(original: Message) {
+  function quotedLine(original: Message, options?: { full?: boolean }) {
+    if (options?.full) {
+      const text = quotedText(original).replace(/\r\n?/g, '\n').trim();
+      const body = text
+        ? formatContextText(text, TASK_CONTEXT_MESSAGE_CHARS, original.id, truncatedGroupMessageHint).text
+        : botGroupQuoteAttachmentName(quotedAttachments(original)) || '';
+      return t('bots.groupChat.assistant.replyingTo').replace(/{{name}}|{{text}}/g, token => token === '{{name}}' ? original.author.name : body);
+    }
     const excerpt = botGroupQuoteExcerpt(quotedText(original)) || botGroupQuoteAttachmentName(quotedAttachments(original)) || '';
     return t('bots.groupChat.assistant.replyingTo').replace(/{{name}}|{{text}}/g, token => token === '{{name}}' ? original.author.name : excerpt);
   }
@@ -767,21 +871,30 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const messages = page.filter(m => (threadRootId ? m.threadRootId === threadRootId : !m.threadRootId) && m.id !== source.id
       && !m.deleted && m.origin !== 'system' && (delivered === undefined || BigInt(m.seq) > BigInt(delivered)) && !ownAnswer(m));
     const root = threadRootId && !isTopicRoot && delivered === undefined ? await readMessage(s.room.id, threadRootId) : undefined;
-    const rootContext = contextLines(s, root && !root.deleted && root.origin !== 'system' ? [root] : []);
-    const replies = contextLines(s, messages, TASK_CONTEXT_MESSAGES - rootContext.lines.length);
+    const rootList = root && !root.deleted && root.origin !== 'system' ? [root] : [];
+    const rootContext = contextLines(s, rootList, 1, agentTaskContextOptions(TASK_CONTEXT_TOTAL_CHARS));
+    const repliesBudget = Math.max(0, TASK_CONTEXT_TOTAL_CHARS - rootContext.usedChars);
+    const replies = contextLines(s, messages, TASK_CONTEXT_MESSAGES - rootContext.lines.length, agentTaskContextOptions(repliesBudget));
+    const visibleRoot = contextLines(s, rootList, 1);
+    const visibleReplies = contextLines(s, messages, TASK_CONTEXT_MESSAGES - visibleRoot.lines.length);
     const quote = readBotGroupQuote(source.content);
     const first = delivered === undefined;
     const recentLines = [...rootContext.lines, ...replies.lines];
-    const recentMessages = [...rootContext.included, ...replies.included];
+    const visibleLines = [...visibleRoot.lines, ...visibleReplies.lines];
+    const visibleMessages = [...visibleRoot.included, ...visibleReplies.included];
     const omitted = replies.omitted ? [t('bots.groupChat.assistant.earlierOmitted')] : [];
+    const visibleOmitted = visibleReplies.omitted ? [t('bots.groupChat.assistant.earlierOmitted')] : [];
+    const truncatedIds = new Set([...rootContext.truncatedIds, ...replies.truncatedIds]);
+    const fullMessageIds = new Set(
+      [...rootContext.included, ...replies.included].filter(m => !truncatedIds.has(m.id)).map(m => m.id),
+    );
     return {
       rootTitleText: await quotes.titleSubject(root),
-      attachmentSources: [...rootContext.included, ...replies.included.reverse()].filter(m => m.id !== quote?.messageId),
-      visibleBackground: [...omitted, ...recentLines.filter((_, i) => recentMessages[i].id !== quote?.messageId)],
+      attachmentSources: [...rootContext.included, ...[...replies.included].reverse()].filter(m => m.id !== quote?.messageId),
+      visibleBackground: [...visibleOmitted, ...visibleLines.filter((_, i) => visibleMessages[i].id !== quote?.messageId)],
       heading: t(`bots.groupChat.assistant.${threadRootId ? first ? 'threadRecent' : 'threadNew' : first ? 'groupRecent' : 'groupNew'}`),
-      background: [
-        ...(!source.threadRootId && quote?.excerpt ? [t('bots.groupChat.assistant.replyingTo').replaceAll('{{name}}', () => quote.authorName).replaceAll('{{text}}', () => quote.excerpt)] : []),
-        ...omitted, ...recentLines],
+      background: [...omitted, ...recentLines],
+      fullMessageIds,
     };
   }
   function mentionableTeammates(snapshot: Snapshot, speakerId: string) {
@@ -868,11 +981,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (task.sessionChanged) changed(roomId);
       const sessionId = task.sessionId;
       const scope = threadRootId ?? 'main';
-      const { heading, background, visibleBackground, attachmentSources, rootTitleText } = await assistantRequestBackground(s, source, sessionId, task.delivered[scope], quotes, threadRootId ?? null);
+      const { heading, background, visibleBackground, attachmentSources, rootTitleText, fullMessageIds } = await assistantRequestBackground(s, source, sessionId, task.delivered[scope], quotes, threadRootId ?? null);
       const quote = readBotGroupQuote(source.content);
       const quotedMessage = quote ? availableQuotedOriginal((await quotes.read(quote.messageId)).message, source) : undefined;
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
-      if (source.threadRootId && quotedMessage) background.unshift(quotedLine(quotedMessage));
+      if (quotedMessage) {
+        background.unshift(quotedLine(quotedMessage, { full: !fullMessageIds.has(quotedMessage.id) }));
+      } else if (!source.threadRootId && quote?.excerpt) {
+        background.unshift(t('bots.groupChat.assistant.replyingTo').replaceAll('{{name}}', () => quote.authorName).replaceAll('{{text}}', () => quote.excerpt));
+      }
       selectReplyQuote(run, s.members, source, quotedMessage, [], threadRootId ?? null);
       const explicitAttachments = [source, ...(quotedMessage ? [quotedMessage] : [])];
       const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(

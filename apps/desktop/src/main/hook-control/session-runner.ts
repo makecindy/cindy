@@ -921,6 +921,36 @@ async function recordAttachmentWrite(
   return result;
 }
 
+async function readableAttachmentDirs(
+  ports: Pick<HookSessionRunnerPorts, 'attachmentRoot'>,
+  sessionId: string,
+  log: { warn(msg: string): void },
+): Promise<string[]> {
+  try {
+    const attachRoot = ports.attachmentRoot();
+    const attachDir = path.join(attachRoot, sessionId);
+    if (!attachDir.startsWith(attachRoot + path.sep)) throw new Error('INVALID_ATTACHMENT_DIR');
+    await fs.mkdir(attachDir, { recursive: true });
+    if (await fs.realpath(attachDir) !== path.join(await fs.realpath(attachRoot), sessionId)) throw new Error('INVALID_ATTACHMENT_DIR');
+    return [attachDir];
+  } catch (err) {
+    log.warn(
+      `hook attachment dir unavailable to read-only task (sessionId=${sessionId}): ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return [];
+  }
+}
+
+const MANAGED_BLOB_FILE_NAME = /^[0-9a-f]{64}\.[a-z0-9]+$/;
+
+function withManagedImageUrl(block: UserContentBlock): UserContentBlock {
+  if (block.type !== 'image') return block;
+  const fileName = path.basename(block.path);
+  return MANAGED_BLOB_FILE_NAME.test(fileName)
+    ? { ...block, managedUrl: `cindy-media://blobs/${fileName}` }
+    : block;
+}
+
 async function prepareInboundAttachments(
   ports: Pick<HookSessionRunnerPorts, 'attachmentRoot' | 'ingestMedia' | 'isCindyMediaMime' | 'resolveCindyMediaUrl'>,
   sessionId: string,
@@ -1346,7 +1376,8 @@ export function createMakerHookSessionRunner(
         agentKind: effectiveAgentKind,
         workingDir,
         ...(projectQuery && access ? {
-          readOnlyTools: true as const, imProjectQuery: projectQuery, projectDir: access.root, extraDirs: [access.root],
+          readOnlyTools: true as const, imProjectQuery: projectQuery, projectDir: access.root,
+          extraDirs: [access.root, ...await readableAttachmentDirs(ports, req.sessionId, log)],
         } : {}),
         model: effectiveModel,
         ...(agentDeviceId ? { agentDeviceId } : {}),
@@ -2076,9 +2107,9 @@ export function createMakerHookSessionRunner(
         imageBlocks.length > 0 || fileBlocks.length > 0 || contextImageBlocks.length > 0
           ? [
               { type: 'text' as const, text: promptWithNote },
-              ...imageBlocks,
+              ...(projectQuery ? imageBlocks.map(withManagedImageUrl) : imageBlocks),
               ...fileBlocks,
-              ...contextImageBlocks,
+              ...(projectQuery ? contextImageBlocks.map(withManagedImageUrl) : contextImageBlocks),
             ]
           : promptWithNote;
       const originalContent = replacementHandoff

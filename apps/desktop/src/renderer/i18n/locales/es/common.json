@@ -9349,6 +9349,10 @@
         "searchPlaceholderChannels": "Buscar por nombre de canal",
         "emptyLocal": "Aún no hay grupos registrados. Menciona al bot una vez en un grupo y aparecerá aquí.",
         "emptyChannels": "Aún no hay canales abiertos. Activa primero en Canales del servidor los canales donde trabaja el bot.",
+        "topicVideos": {
+          "label": "Recibir vídeos citados en hilos",
+          "hint": "Responde a un vídeo en un hilo de este grupo y menciona al bot con @ para darle prioridad como adjunto (hasta 30 MB). Un vídeo por sí solo no inicia una tarea."
+        },
         "members": {
           "label": "Los miembros también pueden preguntar",
           "hint": "Si está activado, los demás miembros que mencionen al bot también reciben respuesta, con el proyecto y el modelo de este grupo. Sus preguntas se ejecutan como máximo con revisión automática, así que las acciones siguen necesitando tu aprobación; tus preguntas usan los permisos del grupo.",
@@ -15989,7 +15993,7 @@
       "learned": {
         "group": "Habilidades aprendidas",
         "loadFailed": "No se pudieron cargar las habilidades aprendidas.",
-        "empty": "Aún no hay habilidades aprendidas. El aprendizaje nocturno convierte en habilidades los métodos que se repiten, o puedes pedirle en el chat que recuerde uno.",
+        "empty": "Aún no hay habilidades aprendidas. Puedes pedirle en el chat que recuerde un método como habilidad.",
         "meta": "Aprendida · Actualizada el {{date}}",
         "metaUndated": "Aprendida",
         "missing": "Esta habilidad ya no existe.",
@@ -18552,6 +18556,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "Instantánea de solo lectura",
+      "readOnlySnapshotDescription": "El navegador solo puede leer los sitios de documentación autorizados y las herramientas de escritorio no están disponibles. El modo de permisos seleccionado se aplica tras crear una copia aislada.",
       "triggerAria": "Seleccionar modo de permisos: {{label}}",
       "listAria": "Modos de permisos",
       "autoFallback": "La revisión automática no está disponible temporalmente. Se cambió a los permisos predeterminados y se te pedirá autorización cuando sea necesario.",
