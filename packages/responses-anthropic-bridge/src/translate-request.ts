@@ -1181,8 +1181,11 @@ export function translateResponsesRequest(
     : Array.isArray(input) ? input : [];
   let assistant: { role: 'assistant'; content: JsonObject[] } | null = null;
   const incompleteCallIds = new Set<string>();
+  const isThinkingBlock = (block: JsonObject): boolean => (
+    block.type === 'thinking' || block.type === 'redacted_thinking'
+  );
   const flushAssistant = (): void => {
-    if (!assistant || assistant.content.length === 0) {
+    if (!assistant || !assistant.content.some((block) => !isThinkingBlock(block))) {
       assistant = null;
       return;
     }

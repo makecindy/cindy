@@ -4509,6 +4509,8 @@
         "modelFilterAll": "Tous les modèles",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Prochain tour → {{target}}",
+        "nextTurnDisabledSource": "Source désactivée · Changement automatique au prochain tour",
+        "nextTurnDisabledModel": "Modèle désactivé · Changement automatique au prochain tour",
         "count": {
           "running_many": "{{count}} en cours",
           "running_one": "{{count}} en cours",
@@ -6865,6 +6867,15 @@
       "options": {
         "sidebar": "Navigateur intégré",
         "external": "Navigateur par défaut du système"
+      },
+      "preview": {
+        "label": "Médias et fichiers",
+        "description": "Mode d’ouverture par défaut pour images, vidéos, audio, documents, tableurs, PDF, diagrammes et modèles 3D.",
+        "ariaLabel": "Choisir le mode d’ouverture par défaut des médias et fichiers",
+        "options": {
+          "modal": "Fenêtre d’aperçu",
+          "sidebar": "Barre latérale"
+        }
       }
     },
     "streamFade": {
@@ -18605,6 +18616,7 @@
       "waitingForDevice": "Non envoyé · Envoi à la reconnexion de l’autre ordinateur",
       "stopping": "Arrêt en cours",
       "queued": "En file d'attente",
+      "workdirMissing": "Envoi impossible, dossier de travail introuvable",
       "editingInComposer": "Modification dans la zone de saisie ci-dessous…",
       "moveUp": "Avancer",
       "moveDown": "Reculer",
@@ -20523,6 +20535,10 @@
       "openLink": "Ouvrir le lien",
       "anchorNotFound": "Titre introuvable",
       "openInSidebarBrowser": "Ouvrir dans la barre latérale",
+      "openInPopupPreview": "Ouvrir en aperçu",
+      "openInSidebarBrowserTip": "Ouvrir dans la barre latérale (modifiable dans les paramètres)",
+      "sidebarPreviewSettingHint": "Vous pouvez définir la barre latérale par défaut pour les médias et fichiers dans les paramètres",
+      "openPreviewSettings": "Ouvrir les paramètres",
       "openInSidebarFileBrowser": "Localiser dans la liste des fichiers",
       "openInSidebarFileBrowserFailed": "Impossible d'ouvrir dans le navigateur de fichiers de la barre latérale",
       "openInSidebarFileBrowserOutsideWorkdir": "Ce fichier se trouve en dehors du répertoire de travail de la tâche actuelle et ne peut pas être localisé dans le navigateur de fichiers de la barre latérale",
@@ -25723,6 +25739,7 @@
       "enableBotCollabDescription": "Crée une tâche de collaboration dirigée par {{name}} avec un ami ou un Worker.",
       "companionLeadDefaultTitle": "{{name}} · Collaboration",
       "companionGoalLabel": "Sur quoi travailler ensemble ?",
+      "companionGoalRequired": "Précisez ce que vous souhaitez faire ensemble.",
       "carrySourceContext": "Inclure les derniers échanges avec {{name}} ({{count}})",
       "companionGoalPlaceholderWithContext": "Décrivez l'objectif ou la tâche (laissez vide pour poursuivre la discussion avec {{name}})",
       "companionGoalPlaceholderNoContext": "Décrivez ce que vous souhaitez accomplir ensemble…",
@@ -29281,8 +29298,10 @@
     "turnSwitch": {
       "alignment": "Passage de {{from}} à {{to}} pour ajuster la répartition de la route",
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
-      "sourceDisabled": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source",
-      "sourceDisabledCredits": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source. Cette fois, des crédits sont utilisés",
+      "sourceDisabled": "{{source}} est désactivée. Passage automatique à une autre source",
+      "sourceDisabledCredits": "{{source}} est désactivée. Passage automatique à une autre source. Cette fois, des crédits sont utilisés",
+      "modelDisabled": "Le modèle {{source}} est désactivé. Passage automatique à une autre source",
+      "modelDisabledCredits": "Le modèle {{source}} est désactivé. Passage automatique à une autre source. Cette fois, des crédits sont utilisés",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
       "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
     },

@@ -4509,6 +4509,8 @@
         "modelFilterAll": "Todos los modelos",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Próximo turno → {{target}}",
+        "nextTurnDisabledSource": "Fuente desactivada · Cambio automático en el próximo turno",
+        "nextTurnDisabledModel": "Modelo desactivado · Cambio automático en el próximo turno",
         "count": {
           "running_many": "{{count}} en ejecución",
           "running_one": "{{count}} en ejecución",
@@ -6865,6 +6867,15 @@
       "options": {
         "sidebar": "Navegador incorporado",
         "external": "Navegador predeterminado del sistema"
+      },
+      "preview": {
+        "label": "Archivos y medios",
+        "description": "Vista predeterminada para imágenes, videos, audio, documentos, hojas de cálculo, PDF, diagramas y modelos 3D.",
+        "ariaLabel": "Elegir vista predeterminada para archivos y medios",
+        "options": {
+          "modal": "Vista emergente",
+          "sidebar": "Barra lateral"
+        }
       }
     },
     "streamFade": {
@@ -18605,6 +18616,7 @@
       "waitingForDevice": "Sin enviar · Se enviará cuando el otro equipo se reconecte",
       "stopping": "Parando",
       "queued": "En cola",
+      "workdirMissing": "Sin enviar, falta la carpeta de trabajo",
       "editingInComposer": "Editando en el cuadro de entrada a continuación…",
       "moveUp": "Mover antes",
       "moveDown": "Mover más tarde",
@@ -20523,6 +20535,10 @@
       "openLink": "Abrir enlace",
       "anchorNotFound": "No se encontró el encabezado",
       "openInSidebarBrowser": "Abrir en la barra lateral",
+      "openInPopupPreview": "Abrir en vista emergente",
+      "openInSidebarBrowserTip": "Abrir en la barra lateral (cambiable en Configuración)",
+      "sidebarPreviewSettingHint": "Puedes elegir la barra lateral como predeterminada para archivos y medios en Configuración",
+      "openPreviewSettings": "Abrir configuración",
       "openInSidebarFileBrowser": "Localizar en la lista de archivos",
       "openInSidebarFileBrowserFailed": "No se pudo abrir en el explorador de archivos de la barra lateral",
       "openInSidebarFileBrowserOutsideWorkdir": "Este archivo está fuera del directorio de trabajo de la tarea actual y no se puede localizar en el explorador de archivos de la barra lateral",
@@ -25723,6 +25739,7 @@
       "enableBotCollabDescription": "Crea una tarea de colaboración independiente dirigida por {{name}} y elige un Amigo o un Worker para unirse.",
       "companionLeadDefaultTitle": "{{name}} · Colaboración",
       "companionGoalLabel": "¿En qué trabajarán juntos?",
+      "companionGoalRequired": "Indica en qué quieres trabajar en equipo.",
       "carrySourceContext": "Incluir chat reciente con {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Describe el objetivo o tarea (déjalo vacío para continuar desde el chat reciente con {{name}})",
       "companionGoalPlaceholderNoContext": "Describe la tarea o lo que quieres asignar…",
@@ -29281,8 +29298,10 @@
     "turnSwitch": {
       "alignment": "Se cambió de {{from}} a {{to}} para ajustar la proporción de la ruta",
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",
-      "sourceDisabled": "Desactivaste {{source}} en Enrutamiento inteligente; se cambió a otra fuente automáticamente",
-      "sourceDisabledCredits": "Desactivaste {{source}} en Enrutamiento inteligente; se cambió a otra fuente automáticamente. Esta vez se usan créditos",
+      "sourceDisabled": "{{source}} está desactivada. Se cambió automáticamente a otra fuente",
+      "sourceDisabledCredits": "{{source}} está desactivada. Se cambió automáticamente a otra fuente. Esta vez se usan créditos",
+      "modelDisabled": "El modelo {{source}} está desactivado. Se cambió automáticamente a otra fuente",
+      "modelDisabledCredits": "El modelo {{source}} está desactivado. Se cambió automáticamente a otra fuente. Esta vez se usan créditos",
       "imageInput": "El mensaje incluye imágenes; cambiado a una fuente con visión",
       "cacheExpired": "Tarea retomada tras una pausa larga; fuente reelegida según la ruta"
     },
