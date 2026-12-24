@@ -5046,6 +5046,8 @@
           "close": "闔",
           "saved": "API 估價已存",
           "invalid": "請輸有效且不小於 0 之輸入、輸出價",
+          "invalidFields": "{{fields}}：請填有效且不小於 0 之價",
+          "invalidSeparator": "{{fields}}：請以小數點填價，如 0.8",
           "loadFailed": "API 估價載入未成，請再試",
           "saveFailed": "API 估價存之未成，請再試",
           "timeOfUse": "分時計價（峰谷單價）",
@@ -12704,6 +12706,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "此差事 {{cost}}",
     "sessionEstimateLabel": "此差事估算費用 {{cost}}",
+    "sessionValueEstimateLabel": "此差事估值 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19565,6 +19568,9 @@
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",
       "attachmentSourceUnavailableRecovery": "移除此件或重加，而後遣訊。",
+      "workdirMissing": "此差事之工作目錄已亡，此信未發。",
+      "workdirMissingQueuedRecovery": "原訊尚存。復原目錄後點「再試」可依原樣遣發，亦可另開新差事以續之。",
+      "workdirMissingRecovery": "復原目錄後再試，或另開新差事以續之。",
       "attachmentAccessDeniedRecovery": "請將卷另存至「下載」或他可存取之卷匣，移除原附件，再以附件鈕加入副本後遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。可修所請，或易他模型復試",
       "overloadRetryingWithProvider": "{{provider}} 暫繁，方自重試（{{attempt}}/{{maxAttempts}}）…",
@@ -21656,6 +21662,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "將此目錄添為專案",
         "menu": "「{{name}}」專案之目",
         "previewFailed": "未能讀取此專案諸務，請再試。",
         "remotePreviewFailed": "遠機專案之差事未得讀取。請察連線，並核遠機 Cindy 是否為新版。",
@@ -22950,7 +22957,8 @@
         "finishSendToGroup": "發到群組",
         "groupPickerPlaceholder": "選擇群組",
         "groupSenderAssistant": "@Cindy",
-        "device": "行機"
+        "device": "行機",
+        "timezone": "時區"
       },
       "runSession": {
         "label": "行之差事",
@@ -23269,7 +23277,13 @@
       },
       "runSettings": "運行設定",
       "deviceOfflineWarning": "{{device}} 今方離席，草稿已存，俟復聯即可落定。",
-      "remoteWorkingDirPlaceholder": "書或貼彼機目錄之徑"
+      "remoteWorkingDirPlaceholder": "書或貼彼機目錄之徑",
+      "timezone": {
+        "common": "常用時區",
+        "all": "諸方時區",
+        "searchPlaceholder": "尋城邑或時區…",
+        "noResults": "未得相合時區"
+      }
     },
     "chips": {
       "selectProject": "擇案",
@@ -28603,6 +28617,7 @@
       "retiredStrategies": "今已不設",
       "effort": "思之深淺",
       "effortHint": "未別設之源皆從此檔；所擇模型不支此檔時，自動就近配檔而行。",
+      "autoEffortFollow": "從模",
       "weight": "權",
       "weightAria": "「{{name}}」之權",
       "invalidKey": "密鑰已失效",

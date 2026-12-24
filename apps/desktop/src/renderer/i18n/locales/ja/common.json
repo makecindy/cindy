@@ -5046,6 +5046,8 @@
           "close": "閉じる",
           "saved": "API 料金見積もりを保存しました",
           "invalid": "0 以上の有効な入力・出力料金を入力してください",
+          "invalidFields": "{{fields}}：0 以上の有効な料金を入力してください",
+          "invalidSeparator": "{{fields}}：料金は小数点（.）で入力してください（例：0.8）",
           "loadFailed": "料金見積もりを読み込めませんでした。もう一度お試しください。",
           "saveFailed": "料金見積もりを保存できませんでした。もう一度お試しください。",
           "timeOfUse": "時間帯別料金（ピーク／オフピーク）",
@@ -12704,6 +12706,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "タスク {{cost}}",
     "sessionEstimateLabel": "タスクの推定費用 {{cost}}",
+    "sessionValueEstimateLabel": "タスク推定値 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19574,6 +19577,9 @@
       "attachmentSourceUnavailableNamed": "添付ファイル「{{name}}」は利用できなくなりました",
       "attachmentSourceUnavailable": "利用できなくなった添付ファイルがあります",
       "attachmentSourceUnavailableRecovery": "添付ファイルを削除するか追加し直してから、メッセージを送信してください。",
+      "workdirMissing": "このタスクの作業ディレクトリは存在しないため、メッセージは送信されませんでした。",
+      "workdirMissingQueuedRecovery": "元のメッセージは保持されています。ディレクトリを復元してから「再試行」を押すとそのまま送信できます。新しいタスクで続けることもできます。",
+      "workdirMissingRecovery": "ディレクトリを復元してから再試行するか、新しいタスクで続けてください。",
       "attachmentAccessDeniedRecovery": "「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。",
       "providerSafetyRefusalWithProvider": "{{provider}} の安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整するか、別のモデルに切り替えて再試行してください。",
       "overloadRetryingWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中（{{attempt}}/{{maxAttempts}}）…",
@@ -21656,6 +21662,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "このフォルダをプロジェクトとして追加",
         "menu": "「{{name}}」のプロジェクトメニュー",
         "previewFailed": "このプロジェクトのタスクを読み込めませんでした。もう一度お試しください。",
         "remotePreviewFailed": "リモートプロジェクトのタスクを読み込めません。接続を確認し、リモート側の Cindy を最新版にしてください。",
@@ -22950,7 +22957,8 @@
         "finishSendToGroup": "グループに送信",
         "groupPickerPlaceholder": "グループを選択",
         "groupSenderAssistant": "@Cindy",
-        "device": "実行デバイス"
+        "device": "実行デバイス",
+        "timezone": "タイムゾーン"
       },
       "runSession": {
         "label": "実行タスク",
@@ -23269,7 +23277,13 @@
       },
       "runSettings": "実行設定",
       "deviceOfflineWarning": "{{device}} はオフラインです。下書きは保持されており、再接続後に保存できます。",
-      "remoteWorkingDirPlaceholder": "対象コンピューターのフォルダーパスを入力"
+      "remoteWorkingDirPlaceholder": "対象コンピューターのフォルダーパスを入力",
+      "timezone": {
+        "common": "よく使うタイムゾーン",
+        "all": "すべてのタイムゾーン",
+        "searchPlaceholder": "タイムゾーンを検索…",
+        "noResults": "一致するタイムゾーンがありません"
+      }
     },
     "chips": {
       "selectProject": "プロジェクトを選択",
@@ -28603,6 +28617,7 @@
       "retiredStrategies": "提供終了",
       "effort": "推論強度",
       "effortHint": "個別設定のないソースの既定値です。モデルが非対応の場合は最も近い対応レベルを使用します。",
+      "autoEffortFollow": "モデルに従う",
       "weight": "重み",
       "weightAria": "「{{name}}」の重み",
       "invalidKey": "API キーが無効です",

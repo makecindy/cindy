@@ -440,7 +440,7 @@ it('gives both Auto reviewers the verified catalog for the exact remote Worker r
     const f = catalogFixture(launcher);
     await f.queryThroughMcp();
     const review = createAutoPermissionReviewer({
-      logger: { debug() {}, warn() {} },
+      logger: { debug() {}, info() {}, warn() {} },
       async requestText(_request, prompt) {
         const [instructions, evidence] = prompt.split('\n<review_input>\n');
         instructionsWithEvidence.push(instructions!);

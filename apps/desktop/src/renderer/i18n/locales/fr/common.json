@@ -5182,6 +5182,8 @@
           "close": "Fermer",
           "saved": "Estimation du prix API enregistrée",
           "invalid": "Saisissez des prix d'entrée et de sortie valides et non négatifs",
+          "invalidFields": "{{fields}} : saisissez un prix valide et non négatif",
+          "invalidSeparator": "{{fields}} : utilisez un point décimal pour le prix, par exemple 0.8",
           "loadFailed": "Impossible de charger l'estimation de prix. Veuillez réessayer.",
           "saveFailed": "Impossible d'enregistrer l'estimation de prix. Veuillez réessayer.",
           "timeOfUse": "Tarification horaire (heures pleines/creuses)",
@@ -12871,6 +12873,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tâche {{cost}}",
     "sessionEstimateLabel": "Coût estimé de la tâche {{cost}}",
+    "sessionValueEstimateLabel": "Valeur estimée {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19836,6 +19839,9 @@
       "attachmentSourceUnavailableNamed": "La pièce jointe « {{name}} » est indisponible",
       "attachmentSourceUnavailable": "Une pièce jointe est indisponible",
       "attachmentSourceUnavailableRecovery": "Retirez ou ajoutez de nouveau la pièce jointe, puis envoyez le message.",
+      "workdirMissing": "Le répertoire de travail de cette tâche n’existe plus, ton message n’a donc pas été envoyé.",
+      "workdirMissingQueuedRecovery": "Ton message est conservé. Restaure le répertoire puis sélectionne « Réessayer » pour le renvoyer tel quel, ou démarre une nouvelle tâche pour continuer.",
+      "workdirMissingRecovery": "Restaure le répertoire avant de réessayer, ou démarre une nouvelle tâche pour continuer.",
       "attachmentAccessDeniedRecovery": "Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer.",
       "providerSafetyRefusalWithProvider": "La politique de sécurité de {{provider}} a bloqué cette réponse. Modifiez votre demande ou changez de modèle pour réessayer.",
       "overloadRetryingWithProvider": "{{provider}} est temporairement saturé. Nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})…",
@@ -22005,6 +22011,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Ajouter ce dossier comme projet",
         "menu": "Menu du projet {{name}}",
         "previewFailed": "Impossible de charger les tâches de ce projet. Réessayez.",
         "remotePreviewFailed": "Impossible de lire les tâches du projet distant. Vérifiez la connexion et la version de Cindy sur l’ordinateur distant.",
@@ -23353,7 +23360,8 @@
         "finishSendToGroup": "Envoyer au groupe Cindy",
         "groupPickerPlaceholder": "Choisir un groupe",
         "groupSenderAssistant": "@Cindy",
-        "device": "Ordinateur"
+        "device": "Ordinateur",
+        "timezone": "Fuseau horaire"
       },
       "runSession": {
         "label": "Tâche d'exécution",
@@ -23672,7 +23680,13 @@
       },
       "runSettings": "Paramètres d’exécution",
       "deviceOfflineWarning": "{{device}} est hors ligne. Votre brouillon est conservé et pourra être enregistré dès sa reconnexion.",
-      "remoteWorkingDirPlaceholder": "Saisir un chemin de dossier sur l’ordinateur cible"
+      "remoteWorkingDirPlaceholder": "Saisir un chemin de dossier sur l’ordinateur cible",
+      "timezone": {
+        "common": "Fuseaux horaires courants",
+        "all": "Tous les fuseaux horaires",
+        "searchPlaceholder": "Rechercher un fuseau horaire…",
+        "noResults": "Aucun fuseau horaire correspondant"
+      }
     },
     "chips": {
       "selectProject": "Sélectionner un projet",
@@ -29118,6 +29132,7 @@
       "retiredStrategies": "N’est plus proposé",
       "effort": "Effort de raisonnement",
       "effortHint": "Valeur par défaut pour les sources suivant la route ; si un modèle ne prend pas en charge un niveau, il utilise le plus proche compatible.",
+      "autoEffortFollow": "Suivre le modèle",
       "weight": "Poids",
       "weightAria": "Poids de « {{name}} »",
       "invalidKey": "Clé API invalide",

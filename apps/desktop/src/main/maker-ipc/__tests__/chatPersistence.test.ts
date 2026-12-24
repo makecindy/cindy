@@ -391,6 +391,24 @@ it('restores a companion broadcast unchanged for a lost-receipt retry', async ()
     .read(restored!.input.clientId, restored!.signature as string)).toMatchObject({ receipt: 'broadcast-receipt' });
 });
 
+it('forgets only matching room entries while preserving confirmed receipts and other rooms', () => {
+  const owner = state.owner;
+  const journal = chatSendJournal<{ text: string }>('https://chat.example', () => state.owner === owner);
+  journal.save('k-room-a', 'sig-a', { text: 'a' }, 'room-a');
+  journal.save('k-room-b', 'sig-b', { text: 'b' }, 'room-b');
+  journal.save('k-confirmed', 'sig-c', { text: 'c' }, 'room-a');
+  journal.confirm('k-confirmed', 'sig-c', 'receipt-c');
+
+  journal.forgetRoom('room-a');
+  expect(journal.read('k-room-a', 'sig-a')).toBeNull();
+  expect(journal.read('k-room-b', 'sig-b')).toMatchObject({ intent: { text: 'b' } });
+  expect(journal.read('k-confirmed', 'sig-c')).toMatchObject({ receipt: 'receipt-c' });
+
+  journal.forgetRoom('room-b');
+  expect(journal.read('k-room-b', 'sig-b')).toBeNull();
+  expect(journal.read('k-confirmed', 'sig-c')).toMatchObject({ receipt: 'receipt-c' });
+});
+
 it('persists room thread index across restarts, fences owners and removes revoked rooms', async () => {
   const owner = state.owner;
   const current = () => state.owner === owner;

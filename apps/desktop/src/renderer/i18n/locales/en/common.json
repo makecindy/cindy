@@ -5107,6 +5107,8 @@
           "close": "Close",
           "saved": "API price estimate saved",
           "invalid": "Enter valid non-negative input and output prices",
+          "invalidFields": "{{fields}}: enter a valid non-negative price",
+          "invalidSeparator": "{{fields}}: use a decimal point for the price, for example 0.8",
           "loadFailed": "Couldn’t load the price estimate. Try again.",
           "saveFailed": "Couldn’t save the price estimate. Try again.",
           "timeOfUse": "Time-of-use pricing",
@@ -12767,6 +12769,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Session {{cost}}",
     "sessionEstimateLabel": "Estimated session cost {{cost}}",
+    "sessionValueEstimateLabel": "Est. value {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19679,6 +19682,9 @@
       "attachmentSourceUnavailableNamed": "“{{name}}” is no longer available",
       "attachmentSourceUnavailable": "An attachment is no longer available",
       "attachmentSourceUnavailableRecovery": "Remove or re-add the attachment, then send the message.",
+      "workdirMissing": "This session’s working directory no longer exists, so your message was not sent.",
+      "workdirMissingQueuedRecovery": "Your message is still saved. Restore the directory, then select Retry to send it as is, or start a new session to continue.",
+      "workdirMissingRecovery": "Restore the directory before retrying, or start a new session to continue.",
       "attachmentAccessDeniedRecovery": "Save a copy to Downloads or another accessible folder, remove the original attachment, and add the copy using the attachment button before sending again.",
       "providerSafetyRefusalWithProvider": "{{provider}}'s safety policy blocked this reply. Adjust your request, or switch to another model and retry.",
       "overloadRetryingWithProvider": "{{provider}} is temporarily busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
@@ -21770,6 +21776,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Add folder as project",
         "menu": "Project menu for {{name}}",
         "previewFailed": "Could not load this project’s sessions. Try again.",
         "remotePreviewFailed": "Could not read the remote project’s sessions. Check the connection and make sure Cindy is up to date on the remote computer.",
@@ -23089,7 +23096,8 @@
         "finishSendToGroup": "Post to Cindy group",
         "groupPickerPlaceholder": "Select group",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computer"
+        "device": "Computer",
+        "timezone": "Time zone"
       },
       "runSession": {
         "label": "Run session",
@@ -23408,7 +23416,13 @@
       },
       "runSettings": "Run settings",
       "deviceOfflineWarning": "{{device}} is offline. Your draft is kept and can be saved once it reconnects.",
-      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)"
+      "remoteWorkingDirPlaceholder": "Enter a folder path on the target computer (optional)",
+      "timezone": {
+        "common": "Common time zones",
+        "all": "All time zones",
+        "searchPlaceholder": "Search time zones…",
+        "noResults": "No matching time zones"
+      }
     },
     "chips": {
       "selectProject": "Select project",
@@ -28775,6 +28789,7 @@
       "retiredStrategies": "No longer offered",
       "effort": "Reasoning effort",
       "effortHint": "Default for sources set to follow the route; if a model does not support a level, it uses the closest supported level.",
+      "autoEffortFollow": "Follow model",
       "weight": "Weight",
       "weightAria": "Weight for “{{name}}”",
       "invalidKey": "Invalid API key",
