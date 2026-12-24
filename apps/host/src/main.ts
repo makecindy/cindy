@@ -393,7 +393,7 @@ import { createHostPluginCindyImagePorts } from './assembly/plugin-cindy-images.
 import { createHostPluginCindyTextModelPorts } from './assembly/plugin-cindy-text-models.js';
 import { createHostPluginCindySearchPorts } from './assembly/plugin-cindy-search.js';
 import { createHostPluginCindyVideoPorts } from './assembly/plugin-cindy-videos.js';
-import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
+import { createHostChromiumRuntime, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
@@ -800,8 +800,7 @@ const releaseService = () => {
 };
 process.once('exit', releaseService);
 const layout = hostRuntimeLayout();
-const chromiumExecutable = resolveHostChromiumExecutable(layout.packaged, layout.chromiumExecutable);
-const probeChromium = createHostChromiumProbe({ executablePath: chromiumExecutable, release: layout.chromiumInventory });
+const pluginChromium = createHostChromiumRuntime(layout);
 let chromiumReadiness: HostChromiumReadiness | undefined;
 
 interface RuntimeState {
@@ -2011,7 +2010,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
   });
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
-  chromiumReadiness = await probeChromium();
+  chromiumReadiness = await pluginChromium.probe();
   plugins = await createHostPluginRuntime({ maintenance, profileDir: dataDir, ownerId, manager: pluginManager, credentials,
     oneshotText: createHostPluginOneshotTextPorts({ graph: () => agentGraph, modelAccess: () => modelAccess,
       modelGroups: () => hostModelGroups, auxiliaryModels: () => hostAuxiliaryModels }),
@@ -2023,7 +2022,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     cindySearch: createHostPluginCindySearchPorts({ gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     agentTaskHandoff: () => groupTaskHandoff,
-    chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
+    chromium: chromiumReadiness, chromiumExecutable: pluginChromium.executablePath ?? undefined,
     taskControls: createHostPluginTaskControls({ sessionControl: () => hostSessionControl, pendingSwitch: id => runtimeSelection.pendingSwitches.get(id), runtimeProfiles: id => runtimeSelection.readSessionRuntimeProfiles(id), updateSession: () => serverDeps.updateSession }),
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
@@ -3336,6 +3335,10 @@ const hostScheduler = createHostScheduler({
     plugins: () => plugins,
     restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
     listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    usage: {
+      deviceLink: () => deviceLink, held: () => inputQueue.isHeldForDesktop(),
+      holdGeneration: () => inputQueue.profileHoldGeneration(), selfDeviceId: () => currentDeviceId,
+    },
   }),
   modelGroupStart: hostModelGroups.sessionStart,
   resolveBoundModelGroup: (request) => hostModelGroups.resolveBoundScheduleModelGroup(request),
@@ -6645,8 +6648,8 @@ function startDeviceLink(): void {
     },
     remotePlugins: plugins ? {
       runtime: plugins,
-      transfer: chromiumReadiness?.available && chromiumExecutable ? {
-        executablePath: chromiumExecutable,
+      transfer: chromiumReadiness?.available && pluginChromium.executablePath ? {
+        executablePath: pluginChromium.executablePath,
         iceServers: () => resolveDesktopIceServers(() => serverApi(REMOTE_DESKTOP_ICE_CONFIG_PATH, {
           baseUrl: endpoint, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
           cache: 'no-store', redactErrorDetails: true,
