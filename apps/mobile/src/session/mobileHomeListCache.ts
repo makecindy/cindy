@@ -6,7 +6,7 @@ import { projectAliasesForCache } from './remoteProjectAliases';
 import { cachedProjectAliases, projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeHomeDisplayOrder, type HomeDisplayOrder } from './homeProjectOrder';
 import { parseTaskCompanion, parseTaskTeammate } from './teammateTaskSource';
-import { getSessionListActivityAt, hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
+import { getSessionListActivityAt, hasPendingSessionInterruption, isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
 import { compareSessionListStrings, type RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -26,6 +26,7 @@ import {
 } from '@/session/offlineInboxSignals';
 import type { RemoteSession } from '@/session/types';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
+import { resolveMobileSessionRightStatus } from '@/session/sessionRightStatus';
 
 const STORAGE_KEY_PREFIX = 'xdt.mobileHomeListCache.v2.';
 const LEGACY_STORAGE_KEY = 'xdt.mobileHomeListCache.v1';
@@ -610,7 +611,7 @@ function normalizeSnapshotDevices(input: readonly unknown[]): CachedHomeDeviceSn
       const session = coerceCachedSession(raw);
       if (session) byId.set(session.id, session);
     }
-    const sessions = rankCachedSessions([...byId.values()], item.inboxSignals)
+    const sessions = rankCachedSessions([...byId.values()], item)
       .slice(0, MAX_CACHED_HOME_SESSIONS_PER_DEVICE)
       .map(({ session }) => session)
       .sort(compareCachedSessions);
@@ -637,20 +638,32 @@ function compareCachedSessions(a: RemoteSession, b: RemoteSession): number {
     || compareSessionListStrings(lastActivityTime(b), lastActivityTime(a));
 }
 
-function staysListedWithTaskCreatedHidden(session: RemoteSession, inboxSignals: unknown): boolean {
-  return isTaskListSession(session) && (
-    !session.createdBySession || !!session.pinnedAt || hasPendingSessionInterruption(session)
-    || parseOfflineInboxSignals(inboxSignals)?.waiting === true
-  );
+function staysListedWithTaskCreatedHidden(session: RemoteSession, inboxSignals: unknown, scheduleInfo: unknown): boolean {
+  if (!isTaskListSession(session)) return false;
+  if (!session.createdBySession || session.pinnedAt || parseOfflineInboxSignals(inboxSignals)?.waiting) return true;
+  const schedule = coerceCachedScheduleInfo(scheduleInfo);
+  return isSessionRightStatusWaitingOrError(resolveMobileSessionRightStatus({
+    interruption: session,
+    livePhase: undefined,
+    liveAttention: false,
+    pendingInteractionCount: 0,
+    running: false,
+    scheduleUnreadCount: schedule?.unreadCount ?? 0,
+    scheduleHasUnreadFailedRun: schedule?.hasUnreadFailedRun,
+  }));
 }
 
 function rankCachedSessions(
   sessions: readonly RemoteSession[],
-  inboxSignals: unknown,
+  device: { inboxSignals?: unknown; scheduleIndex?: unknown },
 ): { session: RemoteSession; listed: boolean }[] {
-  const signals = isRecord(inboxSignals) ? inboxSignals : {};
+  const signals = isRecord(device.inboxSignals) ? device.inboxSignals : {};
+  const schedules = isRecord(device.scheduleIndex) ? device.scheduleIndex : {};
   return sessions
-    .map(session => ({ session, listed: staysListedWithTaskCreatedHidden(session, signals[session.id]) }))
+    .map(session => ({
+      session,
+      listed: staysListedWithTaskCreatedHidden(session, signals[session.id], schedules[session.id]),
+    }))
     .sort((a, b) => Number(b.listed) - Number(a.listed) || compareCachedSessions(a.session, b.session));
 }
 
@@ -658,17 +671,18 @@ function fitSnapshotDevices(devices: readonly CachedHomeDeviceSnapshot[], maxByt
   let remaining = maxBytes;
   const rows = devices.flatMap((device) => {
     remaining -= jsonBytes({ ...device, sessions: [], scheduleIndex: {}, inboxSignals: {} }) + 1;
-    return rankCachedSessions(device.sessions, device.inboxSignals).map(({ session, listed }, index) => ({
+    return rankCachedSessions(device.sessions, device).map(({ session, listed }, index) => ({
       device, session, tier: index < MIN_CACHED_HOME_SESSIONS_PER_DEVICE ? 0 : listed ? 1 : 2,
     }));
   }).sort((a, b) => a.tier - b.tier || compareCachedSessions(a.session, b.session));
   const kept = new Set<RemoteSession>();
   for (const { device, session } of rows) {
-    remaining -= jsonBytes(session) + 1;
+    let bytes = jsonBytes(session) + 1;
     for (const entry of [device.scheduleIndex?.[session.id], device.inboxSignals?.[session.id]]) {
-      if (entry) remaining -= jsonBytes({ [session.id]: entry });
+      if (entry) bytes += jsonBytes({ [session.id]: entry });
     }
-    if (remaining < 0) break;
+    if (bytes > remaining) continue;
+    remaining -= bytes;
     kept.add(session);
   }
   if (kept.size === rows.length) return [...devices];
