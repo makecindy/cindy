@@ -105,6 +105,41 @@ function permission(suggestions?: unknown[]): PendingPermission {
 }
 
 describe('PermissionPrompt 快捷键不替用户误批', () => {
+  it.each([
+    ['Enter', {}], ['Enter', { ctrlKey: true }], ['Enter', { metaKey: true }], ['Escape', {}],
+  ] as const)('换卡后按住 %s %j 不会继续处理下一项', (key, modifiers) => {
+    const onRespond = vi.fn();
+    const card = (requestId: string) => createElement(PermissionPrompt, {
+      permission: { ...permission([{ destination: 'session' }]), requestId }, onRespond,
+    });
+    const { rerender } = render(card('b'));
+    keyOn(document.body, key, modifiers);
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    rerender(card('a'));
+    keyOn(document.body, key, { ...modifiers, repeat: true });
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    keyOn(document.body, key, modifiers);
+    expect(onRespond).toHaveBeenCalledTimes(2);
+  });
+
+  it('鼠标按下后换卡，松开时不会点击下一项的按钮', async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    const card = (requestId: string) => createElement(PermissionPrompt, {
+      permission: { ...permission(), requestId }, onRespond,
+    });
+    const { rerender } = render(card('b'));
+    const allow = () => screen.getAllByRole('button').at(-1)!;
+    const before = allow();
+    await user.pointer({ target: before, keys: '[MouseLeft>]' });
+    rerender(card('a'));
+    expect(allow()).not.toBe(before);
+    await user.pointer({ target: allow(), keys: '[/MouseLeft]' });
+    expect(onRespond).not.toHaveBeenCalled();
+    await user.click(allow());
+    expect(onRespond).toHaveBeenCalledOnce();
+  });
+
   it('焦点在「拒绝」上按回车，由按钮原生激活并执行拒绝', async () => {
     const user = userEvent.setup();
     const onRespond = vi.fn();

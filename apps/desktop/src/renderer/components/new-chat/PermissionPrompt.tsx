@@ -92,7 +92,11 @@ const secondaryActionClass = cn(
 );
 const allowActionClass = cn(actionClass, '[--button-face-border:var(--chat-input-border)]');
 
-export function PermissionPrompt({
+export function PermissionPrompt(props: PermissionPromptProps) {
+  return <PermissionRequestCard key={props.permission.requestId} {...props} />;
+}
+
+function PermissionRequestCard({
   permission,
   onRespond,
   companion,
@@ -201,8 +205,11 @@ export function PermissionPrompt({
   useEffect(() => {
     if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.repeat && isPluginInstallConsent) return;
       if (e.key !== 'Enter' && e.key !== 'Escape') return;
+      if (e.repeat) {
+        if (e.target instanceof Element && cardRef.current?.contains(e.target)) e.preventDefault();
+        return;
+      }
       const shortcutKind =
         e.key === 'Escape' ? 'dismiss' : e.ctrlKey || e.metaKey ? 'modifiedActivate' : 'activate';
       if (shouldCardShortcutYield(e, shortcutKind, cardRef.current)) return;
@@ -220,7 +227,7 @@ export function PermissionPrompt({
 
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [keyboardShortcutsEnabled, handleAllowOnce, handleAlwaysAllow, handleDeny, isPluginInstallConsent]);
+  }, [keyboardShortcutsEnabled, handleAllowOnce, handleAlwaysAllow, handleDeny]);
 
   return (
     <div
