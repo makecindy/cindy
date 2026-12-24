@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   readCurrent: true,
   merge: vi.fn(),
   view: vi.fn(),
+  topics: vi.fn(),
   navigate: vi.fn(),
   search: '?keep=1',
   requestedSessionId: undefined as string | undefined,
@@ -106,6 +107,9 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
     captureSessionRead: () => Object.assign(() => h.readCurrent, { mergeActivity: <T,>(detail: T) => detail }),
   },
 }));
+vi.mock('../RemoteBotDmThreadHost', () => ({
+  RemoteBotDmThreadHost: ({ children, ...props }: { children: React.ReactNode }) => { h.topics(props); return children; },
+}));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: (props: { botIdentity: import('../BotSessionContentHeader').BotChatIdentity }) => {
     h.view(props);
@@ -150,6 +154,7 @@ beforeEach(() => {
   h.rebind.mockReset().mockReturnValue(true);
   h.merge.mockReset();
   h.view.mockReset();
+  h.topics.mockReset();
   h.invoke.mockReset().mockImplementation(async (_device, channel, args) => {
     if (channel === 'maker:remote-resources:get') {
       expect(parseRemoteResourceGetRequest(args[0])).not.toBeNull();
@@ -872,4 +877,16 @@ it('redirects a stale remote route to the local companion when cloud confirms it
   };
   render(<RemoteBotSessionView />);
   expect(h.navigate).toHaveBeenLastCalledWith({ to: '/bots/writer', replace: true });
+});
+
+it('offers the companion computer topics around the chat only while the chat is writable', async () => {
+  const view = render(<RemoteBotSessionView />);
+  await screen.findByText('remote-conversation');
+  expect(h.topics).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: 'home', rootSessionId: 'new-canonical' }));
+  h.rosterSessionId = 'new-canonical';
+  view.rerender(<RemoteBotSessionView />);
+  await waitFor(() => expect(h.topics).toHaveBeenLastCalledWith(expect.objectContaining({ online: true })));
+  h.online = false;
+  view.rerender(<RemoteBotSessionView />);
+  expect(h.topics).toHaveBeenLastCalledWith(expect.objectContaining({ online: false }));
 });

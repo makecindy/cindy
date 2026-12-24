@@ -23,6 +23,7 @@ vi.mock('../useRemoteBots', () => ({
   ],
   useRemoteBots: () => [{ id: 'writer', deviceId: 'snapshot-host', deviceName: 'Host', name: 'Writer', sessionId: 'canonical', online: true }],
 }));
+vi.mock('../RemoteBotDmThreadHost', () => ({ RemoteBotDmThreadHost: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ sessionIdProp }: { sessionIdProp: string }) => {
     const session = useRemoteProjectSessions().find((row) => row.id === sessionIdProp);

@@ -9,6 +9,7 @@ import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
 import { Spinner } from '@/components/ui/spinner';
+import { RemoteBotDmThreadHost } from './RemoteBotDmThreadHost';
 import { useBotPluginFocusedSession } from './useBotPluginFocusedSession';
 import { BotAvatar } from './BotAvatar';
 import { parseRemoteBots, type RemoteBot } from './remoteBotRoster';
@@ -247,6 +248,8 @@ function RemoteBotSessionGate() {
     [ready, failed, validatedSessionId, bot?.sessionId, bot?.name, bot?.avatar, bot?.avatarColor],
   );
 
+  const threadIdentity = useMemo(() => identity && { ...identity, canonicalChat: undefined }, [identity]);
+
   const acknowledge = useCallback((at: number) => {
     if ((!requestedSessionId || ready?.sessionId === requestedSessionId) && !originalTask && isDataOwnerGenerationCurrent(readOwner.current) && bot?.online && !failed && ready?.id === bot.id && ready.deviceId === bot.deviceId
       && validatedSessionId === bot.sessionId) {
@@ -324,14 +327,26 @@ function RemoteBotSessionGate() {
   }
   if (liveChat && bot && ready) {
     return (
-      <CCAgentSessionView
-        key={`${deviceId}:${ready.sessionId}`}
-        sessionIdProp={ready.sessionId}
-        routeOwner
-        botIdentity={identity!}
-        onBotReadThrough={acknowledge}
-        readOnly={readOnly}
-      />
+      <main className="relative flex h-full min-w-0 overflow-hidden bg-[var(--surface)]">
+        <RemoteBotDmThreadHost
+          key={`${deviceId}:${ready.sessionId}`}
+          bot={threadIdentity!}
+          deviceId={deviceId}
+          deviceName={bot.deviceName}
+          rootSessionId={ready.sessionId}
+          online={!readOnly}
+        >
+          <div className="min-h-0 flex-1">
+            <CCAgentSessionView
+              sessionIdProp={ready.sessionId}
+              routeOwner
+              botIdentity={identity!}
+              onBotReadThrough={acknowledge}
+              readOnly={readOnly}
+            />
+          </div>
+        </RemoteBotDmThreadHost>
+      </main>
     );
   }
   return (

@@ -281,6 +281,13 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
+  it('leaves companion topics from another computer out of the task list', () => {
+    mocks.remoteSessions = [REMOTE_ACTIVE_SESSION, { ...REMOTE_ACTIVE_SESSION, id: 'topic', title: 'Login topic', source: 'bot', companion: { id: 'writer', role: 'thread' } }];
+    renderPalette();
+    expect(screen.queryByRole('option', { name: /Login remote active/ })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /Login topic/ })).toBeNull();
+  });
+
   it('formats times only for listed matches and rebuilds the task list after exiting command mode', () => {
     mocks.remoteSessions = Array.from({ length: 100 }, (_, index) => ({
       ...REMOTE_ACTIVE_SESSION,
