@@ -4,12 +4,14 @@ import { RemotePluginCatalogSource } from './RemotePluginCatalogSource';
 import { PluginCatalogView } from './PluginCatalogView';
 import { PluginDetailEnableControl } from './PluginDetailHero';
 import { clearPluginReviewLocation } from './PluginReviewPage';
+import { usePluginPublicationNavigation } from './lib/usePluginPublicationNavigation';
 import { LocalPluginShareView } from './LocalPluginShareView';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { rememberContributionIntent, consumeContributionIntent, matchesContributionIntent } from './lib/contributionIntent';
 import { MyPluginsPage, contributionErrorKey, type MyPluginsPageCache, type PluginSubmitOptions } from './MyPluginsPage';
 import { localPublishingUnavailableKey, teamPublishingUnavailableKey } from './lib/ghostPluginDetailModel';
 import { PluginPublishDialog, type PluginPublishDialogRequest } from './PluginPublishDialog';
+import type { MyPluginView } from '../../../shared/pluginContributions';
 import { useTeamPlugins } from './team/useTeamPlugins';
 import { featureRetirementById, type FeatureRetirement } from '../../../shared/featureRetirements';
 import { RetiredFeatureDetail } from './RetiredFeatureDetail';
@@ -367,6 +369,13 @@ function installedGhostMarketKeyFor(ghosts: readonly InstalledGhost[]): string {
     .join('\0');
 }
 
+function publishingInstallationKey(ghost: InstalledGhost): string {
+  return JSON.stringify([
+    installedGhostStoragePart(ghost), ghost.manifest.id, ghost.manifest.version, ghost.dir,
+    ghostInstallApprovalToken(ghost.approval), ghost.publishingSource,
+  ]);
+}
+
 function readIgnoredRound(storageKey: string): string {
   try {
     return window.localStorage.getItem(storageKey) ?? '';
@@ -404,7 +413,7 @@ function PluginDetailHistoryBlocker({ onBack }: { onBack: () => void }) {
     displayedIndex.current = window.history.state?.idx;
   }, [location.key]);
   const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) => {
-    if (currentLocation.state?.pluginReview && !nextLocation.state?.pluginReview
+    if (currentLocation.state?.pluginReview && !currentLocation.state.pluginReview.direct && !nextLocation.state?.pluginReview
       && currentLocation.pathname === nextLocation.pathname
       && currentLocation.search === nextLocation.search && currentLocation.hash === nextLocation.hash) return false;
     const destinationIndex: unknown = window.history.state?.idx;
@@ -449,7 +458,7 @@ function LocalPluginCatalogSource({
     },
     [t],
   );
-  const { user, mode, dataOwnerId, dataOwnerGeneration } = useAuth();
+  const { user, mode, dataOwnerId, dataOwnerGeneration, isAuthenticated } = useAuth();
   const reviewUnread = usePluginReviewUpdates().updates.filter(item => item.unread);
   const signInForContribution = useSignInToCindy('/plugins?myPlugins=1');
   const contributionOwner = JSON.stringify([dataOwnerId, dataOwnerGeneration, user?.id, mode]);
@@ -613,12 +622,16 @@ function LocalPluginCatalogSource({
     items: Array<{ item: PluginMarketItem; source: PluginMarketInstallEntry } | { installedId: string }>;
   }>({ owner: catalogOwnerKey, items: [] });
   if (relatedMarketTrail.current.owner !== catalogOwnerKey) relatedMarketTrail.current = { owner: catalogOwnerKey, items: [] };
+  const showMyPlugins = searchParams.has('myPlugins');
+  const publishingId = showMyPlugins ? searchParams.get('contribution') : null;
   useEffect(() => {
+    if (publishingId && publishingId === location.state?.publicationLink) return;
     if (!marketDetail && !selectedId && !marketDetailRefreshing) {
       relatedMarketTrail.current.items.length = 0;
       marketDetailEntry.current = undefined;
+      if (location.state?.pluginReview?.direct) clearPluginReviewLocation(location, navigate);
     }
-  }, [marketDetail, marketDetailRefreshing, selectedId]);
+  }, [marketDetail, marketDetailRefreshing, selectedId, publishingId, location, navigate]);
   const detailCache = marketDetailCacheFor(catalogOwnerKey);
   const activeDetailCacheRef = useRef(detailCache);
   const foregroundDetailRefresh = useRef<(() => Promise<void>) | null>(null);
@@ -1004,7 +1017,7 @@ function LocalPluginCatalogSource({
   }, [catalogTab, query, pluginCatalogVisible, installedLimit, displayInstalledItems.length, pluginCatalogListRef]);
 
   const updatableInstalledItems = useMemo(
-    () => installedItems.filter((item) => item.marketUpdate !== null || item.githubUpdate !== null),
+    () => installedItems.filter((item) => !item.restartRequired && (item.marketUpdate !== null || item.githubUpdate !== null)),
     [installedItems],
   );
   const githubBannerUpdates = useMemo<NamedGithubReleaseUpdate[]>(
@@ -1936,7 +1949,6 @@ function LocalPluginCatalogSource({
     await handleInstallMarketItem(target.marketId, 'retired_feature_replacement');
   };
 
-  const showMyPlugins = searchParams.has('myPlugins');
   useEffect(() => {
     if (!searchParams.has('contributionChild') && !searchParams.has('contributionTransfer')) return;
     const next = new URLSearchParams(searchParams); next.delete('contributionChild'); next.delete('contributionTransfer');
@@ -1945,18 +1957,21 @@ function LocalPluginCatalogSource({
   const contributionUnavailableKey = localPublishingUnavailableKey(selectedGhost, selectedMarketInstall);
   const showLocalPublishing = selectedGhost?.publishingSource?.kind === 'local' && !contributionUnavailableKey;
   useEffect(() => {
-    if (showMyPlugins) { setSelectedId(null); setMarketDetail(null); }
+    if (!showMyPlugins) return;
+    marketDetailRequestRef.current += 1;
+    setMarketDetailRefreshing(false);
+    setSelectedId(null);
+    setMarketDetail(null);
   }, [showMyPlugins]);
   useEffect(() => { setPublicationDialog(null); }, [contributionOwner, selectedDetail?.id, showMyPlugins]);
   useEffect(() => { contributing.current = null; setContributionBusy(false); }, [contributionOwner]);
 
-  const openMyPlugins = (pluginId?: string) => {
+  const openMyPlugins = (pluginId?: string, fromPlugin = false) => {
     if (pluginCatalogVisible) capturePluginCatalogScroll();
-    setSelectedId(null); setMarketDetail(null);
     const next = new URLSearchParams(searchParams);
     next.set('myPlugins', '1'); next.delete('contributionChild'); next.delete('contributionTransfer');
     if (pluginId) next.set('contribution', pluginId); else next.delete('contribution');
-    setSearchParams(next);
+    setSearchParams(next, fromPlugin ? { replace: true, state: { publicationLink: pluginId } } : undefined);
   };
   const preparePublication = (instanceId: string) => {
     const ghost = findInstalledGhostByInstanceId(ghosts, instanceId);
@@ -2068,19 +2083,67 @@ function LocalPluginCatalogSource({
     },
     [handleGithubUpdate],
   );
-  const publishingInstalledRevision = useMemo(
-    () =>
-      JSON.stringify([
-        installedGhostMarketKey,
-        installedGhostLocationsKey,
-        ghosts.map((ghost) => [
-          installedGhostStoragePart(ghost),
-          ghostInstallApprovalToken(ghost.approval),
-          ghost.publishingSource,
-        ]),
-      ]),
-    [installedGhostMarketKey, installedGhostLocationsKey, ghosts],
-  );
+  const publishingInstalledRevision = useMemo(() => ghosts.map(publishingInstallationKey).join('\n'), [ghosts]);
+  const publicItem = marketDetail ?? selectedMarketInstall;
+  const boundSource = selectedGhost?.publishingSource;
+  const boundPublicId = isAuthenticated && !publicItem && boundSource?.kind === 'public-market' ? boundSource.pluginId : null;
+  const publicId = publicItem?.sourceType === 'server' && publicItem.scope === 'public' ? publicItem.pluginId : boundPublicId;
+  const publicGhostId = publicId ? publicItem?.ghostId ?? selectedGhost?.manifest.id : undefined;
+  const authorData = contributionCache.current.ownerKey === contributionOwner ? contributionCache.current : null;
+  const recent = authorData?.detail?.plugin;
+  const recentLocal = selectedGhost && authorData?.installationRevision?.split('\n').includes(publishingInstallationKey(selectedGhost))
+    ? recent?.localInstallation : null;
+  const matchesLocal = selectedId && (recentLocal?.state === 'installed' ? recentLocal.instanceId === selectedId
+    : recentLocal?.candidates?.some(item => item.instanceId === selectedId));
+  const knownPublication = matchesLocal && (boundSource?.kind === 'local' ||
+    (boundSource?.kind === 'public-market' && boundSource.pluginId === recent?.pluginId)) ? recent
+    : publicId === recent?.pluginId ? recent : authorData?.page?.plugins.find(item => item.pluginId === publicId);
+  const localCopy = isAuthenticated && showLocalPublishing && !publicItem ? selectedGhost : null;
+  const localId = localCopy && installedGhostStoragePart(localCopy);
+  const localVersion = localCopy?.manifest.version;
+  const accessKey = JSON.stringify([contributionOwner, publicId, localCopy && publishingInstallationKey(localCopy)]);
+  const [publicationAccess, setPublicationAccess] = useState<{ key: string; plugin?: MyPluginView }>();
+  const checkPublication = active && contributor && !showMyPlugins && !knownPublication && Boolean(publicGhostId || localId);
+  useEffect(() => {
+    setPublicationAccess(undefined);
+    if (!checkPublication) return;
+    let current = true;
+    const findPublication = async () => {
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await window.electronAPI.pluginContributions.list({ query: publicGhostId ?? '', filter: 'all', ...(cursor ? { cursor } : {}) });
+        if (!current) return;
+        const match = page.plugins.find(item => {
+          if (publicId) return item.pluginId === publicId;
+          const local = item.localInstallation;
+          const copies = local?.state === 'installed' ? [local] : local?.candidates;
+          return copies?.some(copy => copy.origin === 'local' && copy.instanceId === localId && copy.version === localVersion);
+        });
+        if (match) return match;
+        cursor = page.nextCursor ?? undefined;
+        if (cursor && cursors.has(cursor)) return;
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+    };
+    void findPublication().catch(() => undefined).then(plugin => {
+      if (current) setPublicationAccess({ key: accessKey, plugin });
+    });
+    return () => { current = false; };
+  }, [accessKey, checkPublication, localId, localVersion, publicGhostId, publicId]);
+  const checked = publicationAccess?.key === accessKey ? publicationAccess : undefined;
+  const checkingLocal = checkPublication && localId && !checked;
+  const publication = contributor ? knownPublication ?? checked?.plugin : undefined;
+  const publicationId = publication?.pluginId;
+  const publicationNav = usePluginPublicationNavigation({
+    owner: contributionOwner, publishingId, pluginId: publicationId, instanceId: selectedId,
+    inCatalog: pluginCatalogVisible && !marketDetailRefreshing,
+    showingReviews: Boolean(publicationId && (location.state?.pluginReview?.pluginId === publicationId || selection?.reviewPluginId === publicationId)),
+  });
+  const onManagePublication = publicationId ? () => {
+    publicationNav.leavePlugin(publicationId);
+    openMyPlugins(publicationId, true);
+  } : undefined;
   const publicationDialogView = publicationDialog && publicationDialog.owner === contributionOwner && publicationDialog.instanceId === selectedDetail?.id ? (
     <PluginPublishDialog
       key={publicationDialog.id}
@@ -2133,8 +2196,31 @@ function LocalPluginCatalogSource({
     }
   };
 
-  if (showMyPlugins) return <MyPluginsPage
+  const viewPlugin = (pluginId: string, instanceId?: string, tab?: 'reviews' | 'back') => {
+    const previous = publicationNav.leavePublishing(pluginId);
+    const next = new URLSearchParams(searchParams);
+    next.delete('myPlugins');
+    next.delete('contribution');
+    next.delete('contributionChild');
+    next.delete('contributionTransfer');
+    if (!previous) relatedMarketTrail.current.items.length = 0;
+    if (instanceId && findInstalledGhostByInstanceId(ghosts, instanceId)) setSelectedId(instanceId);
+    else void handleSelectMarket(pluginId, previous ? visibleMarketEntry(pluginId) : 'market_detail',
+      tab !== 'back', previous ? 'back' : 'catalog');
+    const reviews = tab === 'reviews' || previous?.showingReviews;
+    setSearchParams(next, { replace: true, state: {
+      publicationLink: pluginId, pluginReview: reviews ? { pluginId, direct: true } : undefined,
+    } });
+  };
+  const backToPlugin = publishingId && publicationNav.backToPlugin
+    ? () => viewPlugin(publishingId, publicationNav.backToPlugin?.instanceId, 'back') : undefined;
+  const backToPublishing = publicationNav.backToPublishing ? onManagePublication : undefined;
+  const backLabel = backToPublishing || relatedMarketTrail.current.items.length ? t('settings.back') : undefined;
+  if (showMyPlugins) return <>
+    {backToPlugin && <PluginDetailHistoryBack active={active} onBack={backToPlugin} />}
+    <MyPluginsPage
     key={contributionOwner}
+    frameRef={publicationNav.frame}
     cache={contributionCache.current}
     reader={window.electronAPI.pluginContributions}
     localPlugins={publishableInstalledItems}
@@ -2143,6 +2229,8 @@ function LocalPluginCatalogSource({
     onPrepare={preparePublication}
     installedRevision={publishingInstalledRevision}
     onReadPublished={window.electronAPI.pluginMarket.detail}
+    onViewPlugin={viewPlugin}
+    onBackToPlugin={backToPlugin}
     submitBusy={contributionBusy}
     submissionRevision={submissionRevision}
     onSubmitUpdate={contribute}
@@ -2151,7 +2239,7 @@ function LocalPluginCatalogSource({
       requestPluginCatalogScrollRestore();
       setSelectedId(null); setMarketDetail(null); setSearchParams(next, { replace: true });
     }}
-  />;
+  /></>;
 
 
   if (marketDetail) {
@@ -2164,21 +2252,23 @@ function LocalPluginCatalogSource({
     const enabled = approved ? effectiveEnabled(boundDetail.id, boundGhost.enabled) : false;
     const action = boundDetail ? ghostPrimaryAction(boundDetail) : 'manage';
     const installedControls = approved ? {
+      restartRequired: boundGhost.restartRequired,
       enable: <PluginDetailEnableControl name={boundDetail.name} enabled={enabled}
-        disabled={scopeDir !== null && !boundGhost.enabled}
+        disabled={boundGhost.restartRequired || (scopeDir !== null && !boundGhost.enabled)}
         onToggle={next => void handleToggle(boundDetail.id, next, boundDetail.name)} />,
       use: action !== 'manage' ? <Button type="button"
         variant={marketDetail.installState === 'update-available' || boundDetail.oauthAuthorizationExpired || boundGhost.oauthScopeStale ? 'secondary' : 'cta'}
-        size="lg" disabled={!enabled} onClick={() => handlePrimaryAction(boundDetail)}>
+        size="lg" disabled={!enabled || boundGhost.restartRequired} onClick={() => handlePrimaryAction(boundDetail)}>
         {action === 'command' ? <MessageCircle size={14} aria-hidden="true" /> : null}
         {t(action === 'panel' ? 'settings.ghosts.detail.useAction' : 'settings.ghosts.detail.chatAction')}
       </Button> : undefined,
     } : undefined;
     return (
       <>
-      <PluginDetailHistoryBack active={active} onBack={handleMarketBack} />
-      <PluginCatalogView aside={panelAside} notice={recommendationNotice} detail={{ market: {
+      <PluginDetailHistoryBack active={active} onBack={backToPublishing ?? handleMarketBack} />
+      <PluginCatalogView publication={publicationNav} aside={panelAside} notice={recommendationNotice} detail={{ market: {
         detail: marketDetail,
+        onManagePublication,
         installedVersion: boundGhost?.manifest.version,
         installedControls,
         error: marketDetailError,
@@ -2187,8 +2277,8 @@ function LocalPluginCatalogSource({
         onReviewChanged: () => void refreshMarket(true).catch(() => undefined),
         busy: marketBusyId === marketDetail.pluginId,
         showInstallProgress: true,
-        onBack: handleMarketBack,
-        backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
+        onBack: backToPublishing ?? handleMarketBack,
+        backLabel,
         relatedCatalog,
         onOpenRelated: item => {
           if (marketBusyLockRef.current) return;
@@ -2224,12 +2314,15 @@ function LocalPluginCatalogSource({
 
   if (selectedDetail) return (
     <>
-    <PluginDetailHistoryBack active={active} onBack={backFromSelectedDetail} />
-    <PluginCatalogView aside={panelAside} notice={recommendationNotice} overlay={publicationDialogView} detail={{ installed: {
+    <PluginDetailHistoryBack active={active} onBack={backToPublishing ?? backFromSelectedDetail} />
+    <PluginCatalogView publication={publicationNav} aside={panelAside} notice={recommendationNotice} overlay={publicationDialogView} detail={{ installed: {
       ghost: selectedGhost,
+      onManagePublication,
       ...(active && settingsTarget !== null && settingsTarget === selectedId
         ? { onSettingsRevealed: () => setSettingsTarget(null) } : {}),
       sharePluginId: selectedMarketInstall?.sourceType === 'server' && selectedMarketInstall.scope === 'public' ? selectedMarketInstall.pluginId : undefined,
+      authorReviewPluginId: !selectedMarketInstall && (matchesLocal || localId || boundPublicId) &&
+        publication?.market.state === 'available' && publication.actions.viewMarket ? publication.pluginId : undefined,
       detail: selectedDetail,
       marketItem: selectedMarketInstall,
       onShowDetails: selection?.reviewPluginId && selection.reviewPluginId === selectedMarketInstall?.pluginId
@@ -2238,8 +2331,8 @@ function LocalPluginCatalogSource({
       installationPending: selectedMarketInstall !== null && marketInstallBusyId === selectedMarketInstall.pluginId,
       panelStatus,
       enabledOverride: selectedGhost ? effectiveEnabled(installedGhostStoragePart(selectedGhost), selectedGhost.enabled) : undefined,
-      backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
-      onBack: backFromSelectedDetail,
+      backLabel,
+      onBack: backToPublishing ?? backFromSelectedDetail,
       relatedCatalog,
       onOpenRelated: item => {
         if (marketBusyLockRef.current) return;
@@ -2260,7 +2353,7 @@ function LocalPluginCatalogSource({
       updateBusy: (selectedMarketUpdate !== null && marketBusyId !== null) || batchRunning,
       onUninstall: () => void handleUninstall(),
       onExport: selectedGhost ? () => void handleExport() : undefined,
-      onContribute: !showLocalPublishing ? undefined : () => {
+      onContribute: !showLocalPublishing || checkingLocal ? undefined : () => {
         if (!contributor) { void contribute(selectedDetail.id); return; }
         setPublicationDialog({
           id: ++publicationDialogSequence.current, owner: contributionOwner, open: true, instanceId: selectedDetail.id,
@@ -3045,9 +3138,10 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   const enabled = effectiveEnabled ?? item.enabled;
   const needsReapproval = onReapprove !== undefined &&
     item.approvalState !== undefined && item.approvalState !== 'approved';
-  const showDisabledStatus = !readOnly && enabled === false && !item.retirement && !needsReapproval;
+  const showDisabledStatus = !readOnly && !item.restartRequired && enabled === false && !item.retirement && !needsReapproval;
   const muted = enabled === false && !item.retirement && !needsReapproval;
   const warningKeys = ([
+    item.restartRequired ? 'settings.ghosts.errors.restartRequired' : null,
     needsReapproval ? 'settings.ghosts.reapproval.badge' : null,
     item.oauthAuthorizationExpired ? 'settings.ghosts.page.oauthAuthorizationExpired' : null,
   ] as const).filter(key => key !== null);
@@ -3060,9 +3154,9 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     ? t('settings.ghosts.retirement.cardNotice')
     : unreadSummary || item.description || item.id;
   const updateProgress = usePluginInstallProgress(
-    readOnly || needsReapproval ? null : updateProgressKey ?? marketItem?.pluginId,
+    readOnly || needsReapproval || item.restartRequired ? null : updateProgressKey ?? marketItem?.pluginId,
   );
-  const onUpdate = needsReapproval ? undefined : onPluginUpdate;
+  const onUpdate = needsReapproval || item.restartRequired ? undefined : onPluginUpdate;
   const updateFailed = updateProgress?.download.phase === 'failed';
   const updateOffered = Boolean(updateVersion && onUpdate);
   const updateRing = updateProgress && (!updateFailed || updateOffered) ? updateProgress : null;
@@ -3111,7 +3205,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     primaryControl = (
       <CardPillButton onClick={onManage} label={t('newChat.pluginSetup.account.reconnect')} />
     );
-  } else if (enabled && primary === 'panel') {
+  } else if (enabled && !item.restartRequired && primary === 'panel') {
     primaryControl = (
       <CardPillButton
         onClick={onPrimary}
@@ -3119,7 +3213,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
         ariaLabel={t('settings.ghosts.page.useAria', { name: item.name })}
       />
     );
-  } else if (enabled && primary === 'command') {
+  } else if (enabled && !item.restartRequired && primary === 'command') {
     conversationControl = (
       <CardPillButton
         onClick={onPrimary}

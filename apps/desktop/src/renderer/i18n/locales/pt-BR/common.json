@@ -927,7 +927,12 @@
       "modelsEmpty": "Nenhum modelo foi disponibilizado ainda.",
       "pausedNote": "Este compartilhamento foi pausado. Você poderá usá-lo novamente quando for retomado.",
       "offlineNote": "O computador da pessoa está offline. Você poderá usá-lo novamente quando ele voltar a ficar online.",
-      "needsUpdateNote": "A pessoa precisa atualizar o Cindy para que você possa usar este compartilhamento."
+      "needsUpdateNote": "A pessoa precisa atualizar o Cindy para que você possa usar este compartilhamento.",
+      "modelSettings": {
+        "configureAction": "Configurações do modelo",
+        "contextLimitHint": "Defina a janela de contexto padrão e o limite de compactação automática preferidos para este modelo compartilhado neste computador.",
+        "localOnlyNote": "Aplica-se apenas a tarefas iniciadas neste computador usando este provedor compartilhado; não altera as configurações de quem compartilhou."
+      }
     },
     "picker": {
       "unavailable": "Compartilhamento indisponível",
@@ -947,7 +952,8 @@
     },
     "runLimits": {
       "title": "Limites de tarefas remotas",
-      "description": "Aplica-se a todos os provedores neste computador, incluindo seus outros computadores e dispositivos que usam provedores compartilhados. Tarefas ociosas contam até serem liberadas. Tarefas executadas diretamente neste computador não contam.",
+      "description": "Aplica-se a todos os provedores neste computador. Enquanto não houver limites separados para tarefas conectadas diretamente à sua própria conta, seus outros computadores, dispositivos convidados e tarefas retransmitidas pelo grupo compartilham este limite. Tarefas ociosas contam até serem liberadas. Tarefas executadas diretamente neste computador não contam.",
+      "descriptionOwner": "As tarefas conectadas diretamente à sua própria conta têm limites separados. Os limites padrão agora se aplicam apenas a dispositivos convidados e tarefas retransmitidas pelo grupo; tarefas conectadas diretamente à sua própria conta são contadas nos seus limites separados. Tarefas ociosas contam até serem liberadas. Tarefas executadas diretamente neste computador não contam.",
       "perDevice": "Máximo de tarefas por dispositivo conectado",
       "total": "Máximo de tarefas em todos os dispositivos conectados",
       "invalid": "Insira números inteiros de 1 a {{max}}. O limite por dispositivo não pode exceder o limite total.",
@@ -3159,6 +3165,8 @@
       "soundAria": "Ativar ou desativar sons do Agent Notch",
       "soundSelectAria": "Som de {{event}}",
       "soundPreviewAria": "Ouvir prévia do som de {{event}}",
+      "soundVolume": "Volume",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "Alternar prévia da animação de {{skin}}",
       "skins": {
         "cindy": {
@@ -3944,7 +3952,7 @@
       "shortcut": {
         "label": "Atalho",
         "hint": "Use uma combinação de teclas, uma tecla F1-F24 isolada ou mantenha pressionada a tecla Command, Option ou Control esquerda/direita, ou Fn.",
-        "linuxUnsupported": "Sessões Wayland ainda não oferecem suporte ao atalho global de entrada por voz. Escolha uma sessão X11 (Xorg) ao entrar ou use o botão de entrada por voz no aplicativo.",
+        "linuxUnsupported": "No Wayland, use este atalho em um campo de texto do Cindy. Para usá-lo em outros aplicativos, é necessária uma sessão X11 (Xorg).",
         "ariaLabel": "Definir atalho",
         "recording": "Pressione um novo atalho",
         "none": "Não definido",
@@ -5183,6 +5191,8 @@
           "close": "Fechar",
           "saved": "Estimativa de preço da API salva",
           "invalid": "Insira preços de entrada e saída válidos e não negativos",
+          "invalidFields": "{{fields}}: insira um preço válido e não negativo",
+          "invalidSeparator": "{{fields}}: use ponto decimal no preço, por exemplo 0.8",
           "loadFailed": "Não foi possível carregar a estimativa de preço. Tente novamente.",
           "saveFailed": "Não foi possível salvar a estimativa de preço. Tente novamente.",
           "timeOfUse": "Tarifação por horário (pico/fora de pico)",
@@ -5249,11 +5259,12 @@
           "contextLimitAria": "Limite de contexto (tokens, K ou M)",
           "compaction": {
             "title": "Compactação automática",
-            "hint": "Compacta o contexto no percentual de uso selecionado. Valores menores compactam mais cedo; os limites do mecanismo continuam valendo.",
+            "hint": "Por padrão, segue o limite nativo de compactação do mecanismo sem redução extra. Arraste para definir uma porcentagem personalizada.",
             "timing": "Aplica-se a todos os mecanismos disponíveis para este modelo e fonte nas próximas execuções, sem interromper uma resposta.",
             "defaultBadge": "Padrão",
             "sliderAria": "Ajustar o limite de compactação automática",
-            "restoreAria": "Restaurar a proporção padrão de compactação automática"
+            "restoreAria": "Restaurar a proporção padrão de compactação automática",
+            "nativeValue": "Nativo do mecanismo"
           },
           "antigravityHydrogenDescription": "Projetado para programação diária e execução rápida.",
           "contextLimitRoute": "Atual: {{tokens}} tokens",
@@ -11127,6 +11138,7 @@
       "errors": {
         "fileInvalid": "Não é um arquivo de plugin .cindy válido",
         "hostUnsupported": "Esta versão do Cindy não consegue ler o formato de manifesto deste plugin.",
+        "restartRequired": "O plugin está ativado, mas indisponível no momento. Reinicie o Cindy para voltar a usá-lo.",
         "reinstallCleanupPending": "A desinstalação anterior do plugin não foi concluída. Tente instalá-lo novamente mais tarde.",
         "reinstallStartupCleanupPending": "A desinstalação anterior do plugin não foi concluída. O Cindy vai retomar a limpeza na próxima inicialização. Você poderá reinstalar o plugin quando a limpeza terminar.",
         "alreadyInstalled": "Este plugin já está instalado",
@@ -11711,6 +11723,27 @@
         "versionUnknown": "Versão desconhecida",
         "noPendingVersion": "Nenhuma análise pendente",
         "versionFacts": "Status da versão",
+        "viewPlugin": "Ver plugin",
+        "previewMarket": "Prévia no mercado",
+        "updatedOn": "Atualizado em {{date}}",
+        "viewSubmission": "Ver envio",
+        "trend": "Visão geral",
+        "trendHelp": "Operações concluídas e registradas por dia UTC. O dispositivo identifica instalações novas e exclui atualizações, reinstalações, restaurações e mudanças de origem.",
+        "weekChange": "{{metric}} nos últimos 7 dias em relação aos 7 anteriores",
+        "statsUnavailable": "Dados temporariamente indisponíveis.",
+        "noOperations": "Nenhum registro de “{{metric}}” nos últimos 7 dias.",
+        "allRatings": "Todas",
+        "currentRatings": "Atual v{{release}}",
+        "lowRatings": "1–2 estrelas",
+        "noMatchingReviews": "Nenhuma avaliação correspondente",
+        "trendPeriod": "Últimos {{days}} dias",
+        "installs": "Novas",
+        "updates": "Atualizações",
+        "uninstalls": "Desinstalações",
+        "missingDays": "Um traço (—) indica que o dado não está disponível.",
+        "feedback": "Avaliações",
+        "invite": "Convidar para testar",
+        "viewChanges": "Ver alterações",
         "publishing": "Publicação",
         "latestSubmission": "Último envio",
         "noSubmission": "Nenhum envio ainda",
@@ -11864,8 +11897,8 @@
         "keepReview": "Manter análise",
         "cancelledAt": "Cancelado em",
         "cancelled": "Cancelado",
-        "cancelReviewCompleted": "Análise cancelada. A versão listada atualmente permanece inalterada.",
-        "cancelReviewAlreadyFinal": "A análise já foi concluída e, por isso, não foi cancelada. O resultado real é exibido abaixo.",
+        "cancelReviewCompleted": "Análise da versão {{version}} cancelada.",
+        "cancelReviewAlreadyFinal": "A análise da versão {{version}} já havia terminado e não pôde ser cancelada.",
         "submitFailed": "Falha no envio",
         "viewDetails": "Ver detalhes",
         "publishTo": "Publicar em",
@@ -12228,6 +12261,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}} (na tomada)",
+      "keepAwakeOnBattery": "Manter o computador ativo na bateria",
+      "batteryHint": "Desative esta opção para seguir as configurações de suspensão do sistema ao usar a bateria.",
+      "batteryPrivacyHint": "A tela de privacidade mantém o computador ativo também na bateria.",
       "title": "Quando você está fora",
       "mode": {
         "system": {
@@ -12881,6 +12918,7 @@
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tarefa {{cost}}",
     "sessionEstimateLabel": "Custo estimado da tarefa {{cost}}",
+    "sessionValueEstimateLabel": "Valor estimado {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -19846,6 +19884,9 @@
       "attachmentSourceUnavailableNamed": "O anexo “{{name}}” não está mais disponível",
       "attachmentSourceUnavailable": "Um anexo não está mais disponível",
       "attachmentSourceUnavailableRecovery": "Remova o anexo ou adicione-o novamente antes de enviar a mensagem.",
+      "workdirMissing": "O diretório de trabalho desta tarefa não existe mais, então sua mensagem não foi enviada.",
+      "workdirMissingQueuedRecovery": "Sua mensagem continua salva. Restaure o diretório e selecione “Tentar novamente” para enviá-la sem alterações, ou inicie uma nova tarefa para continuar.",
+      "workdirMissingRecovery": "Restaure o diretório antes de tentar novamente ou inicie uma nova tarefa para continuar.",
       "attachmentAccessDeniedRecovery": "Salve uma cópia em Downloads ou em outra pasta acessível, remova o anexo original e adicione a cópia usando o botão de anexo antes de enviar novamente.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
       "overloadRetryingWithProvider": "{{provider}} está temporariamente sobrecarregado. Tentando novamente ({{attempt}}/{{maxAttempts}})…",
@@ -21337,6 +21378,7 @@
       "loading": "Carregando tarefa…",
       "syncing": "Sincronizando tarefa…",
       "suspectStall": "Este turno não é atualizado há algum tempo — o fluxo pode ter sido interrompido",
+      "syncHalted": "Não foi possível sincronizar esta tarefa — a nova tentativa automática foi pausada",
       "finalizeStuck": "Encerrar turno",
       "issue": {
         "auth-failed": "O login expirou — entre novamente para restaurar a conexão remota",
@@ -22015,6 +22057,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "Adicionar pasta como projeto",
         "menu": "Menu do projeto {{name}}",
         "previewFailed": "Não foi possível carregar as tarefas deste projeto. Tente novamente.",
         "remotePreviewFailed": "Não foi possível ler as tarefas do projeto remoto. Verifique a conexão e a versão do Cindy no computador remoto.",
@@ -23357,7 +23400,8 @@
         "finishSendToGroup": "Enviar ao grupo da Cindy",
         "groupPickerPlaceholder": "Selecionar grupo",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computador"
+        "device": "Computador",
+        "timezone": "Fuso horário"
       },
       "runSession": {
         "label": "Tarefa de execução",
@@ -23676,7 +23720,13 @@
       },
       "runSettings": "Configurações de execução",
       "deviceOfflineWarning": "{{device}} está offline. O rascunho foi mantido e poderá ser salvo quando ele reconectar.",
-      "remoteWorkingDirPlaceholder": "Digite o caminho da pasta no computador de destino"
+      "remoteWorkingDirPlaceholder": "Digite o caminho da pasta no computador de destino",
+      "timezone": {
+        "common": "Fusos horários comuns",
+        "all": "Todos os fusos horários",
+        "searchPlaceholder": "Buscar fusos horários…",
+        "noResults": "Nenhum fuso horário correspondente"
+      }
     },
     "chips": {
       "selectProject": "Selecionar projeto",
@@ -29123,6 +29173,7 @@
       "retiredStrategies": "Não é mais oferecido",
       "effort": "Esforço de raciocínio",
       "effortHint": "Padrão para fontes que seguem a rota; se o modelo não oferecer suporte ao nível, usa o nível compatível mais próximo.",
+      "autoEffortFollow": "Seguir o modelo",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
       "invalidKey": "Chave de API inválida",

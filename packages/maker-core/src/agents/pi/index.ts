@@ -106,6 +106,7 @@ import {
   type AgentSessionHandle,
   type AgentSessionTeardownOptions,
   type MainOwnedSendContext,
+  type ModelCompactionPolicy,
   type ModelRequestControl,
   type PiExtraSpawnConfig,
   type PiExtensionUiStrings,
@@ -1627,9 +1628,12 @@ export function buildPiSettingsJsonContent(
   const effectiveContextWindow = contextWindow > 0 ? contextWindow : 128_000;
   const budget = workingContextWindow && workingContextWindow > 0
     ? Math.min(workingContextWindow, effectiveContextWindow) : effectiveContextWindow;
-  const reserveTokens = piCompactionPct === undefined && budget === effectiveContextWindow
-    ? undefined
-    : Math.max(1, Math.ceil(effectiveContextWindow - budget * ((piCompactionPct ?? 90) / 100)));
+  const nativeReserve = Math.min(PI_NATIVE_DEFAULT_RESERVE_TOKENS, Math.ceil(budget * 0.1));
+  const reserveTokens = piCompactionPct === undefined
+    ? budget === effectiveContextWindow && effectiveContextWindow > PI_NATIVE_DEFAULT_RESERVE_TOKENS
+      ? undefined
+      : Math.max(1, effectiveContextWindow - Math.max(1, budget - nativeReserve))
+    : Math.max(1, Math.ceil(effectiveContextWindow - budget * (piCompactionPct / 100)));
   return JSON.stringify({
     transport: 'sse',
     retry: {
@@ -2143,6 +2147,7 @@ export class PiAgent extends BaseAgent {
       workingContextWindow?: number;
       sessionContextWindowBudget?: number | null;
       piCompactionPct?: number;
+      compactionPolicy?: ModelCompactionPolicy;
       runtimeBinaryPath?: string;
       packages?: readonly PiNativePackageEntry[];
       disabledSkills?: DisabledSkillLaunchSnapshot;
@@ -2348,7 +2353,11 @@ export class PiAgent extends BaseAgent {
     const addBudget = (provider: string, id: string, window: number, workingWindow?: number,
       source = provider, sourceModel = id) => {
       const effectiveWorkingWindow = opts.sessionContextWindowBudget ?? workingWindow;
-      const pct = this.deps.resolveModelCompactionPct?.(source, sourceModel) ?? opts.piCompactionPct;
+      const pct = opts.compactionPolicy?.mode === 'native'
+        ? undefined
+        : opts.compactionPolicy?.mode === 'pct'
+          ? opts.compactionPolicy.pct
+          : this.deps.resolveModelCompactionPct?.(source, sourceModel) ?? opts.piCompactionPct;
       const settings = JSON.parse(buildPiSettingsJsonContent(window, pct, [], effectiveWorkingWindow));
       const reserveTokens = settings.compaction?.reserveTokens ?? PI_NATIVE_DEFAULT_RESERVE_TOKENS;
       compactionModelOverrides[`${provider}/${id}`] = piCompactionModelOverride(window, reserveTokens);
@@ -2522,6 +2531,16 @@ export class PiAgent extends BaseAgent {
     };
     const resolvePiNativeProviders = sessionNativeProviderResolver();
     const sessionPiAutoCompactPct = this.deps.runtimeConfig.piAutoCompactThresholdPct;
+    let sessionCompactionPolicy: ModelCompactionPolicy | undefined = opts.compactionPolicy;
+    const effectivePiCompactionPct = (
+      source: string | null | undefined,
+      model: string,
+      policy: ModelCompactionPolicy | null | undefined = sessionCompactionPolicy,
+    ): number | undefined => {
+      if (policy?.mode === 'native') return undefined;
+      if (policy?.mode === 'pct') return policy.pct;
+      return this.deps.resolveModelCompactionPct?.(source, model) ?? sessionPiAutoCompactPct;
+    };
 
     let nativeProviders: PiNativeProviderSpec[] = [];
     let nativeEnv: Record<string, string> = {};
@@ -3047,6 +3066,7 @@ export class PiAgent extends BaseAgent {
         workingContextWindow: startupWorkingContextWindow,
         sessionContextWindowBudget,
         piCompactionPct: sessionPiAutoCompactPct,
+        compactionPolicy: sessionCompactionPolicy,
         runtimeBinaryPath: sessionRuntimeBinaryPath,
         selectedRuntimeModel: { provider: initialProvider, id: initialWireModel },
       });
@@ -3066,6 +3086,7 @@ export class PiAgent extends BaseAgent {
         workingContextWindow: startupWorkingContextWindow,
         sessionContextWindowBudget,
         piCompactionPct: sessionPiAutoCompactPct,
+        compactionPolicy: sessionCompactionPolicy,
         runtimeBinaryPath: sessionRuntimeBinaryPath,
         selectedRuntimeModel: { provider: initialProvider, id: initialWireModel },
         ...(guestOmitsGateway ? { omitGatewayModels: true } : {}),
@@ -6735,9 +6756,10 @@ export class PiAgent extends BaseAgent {
       source: string | null | undefined,
       model: string,
       budget: number | null = sessionContextWindowBudget,
+      policy: ModelCompactionPolicy | null | undefined = sessionCompactionPolicy,
     ): number => {
       const settings = JSON.parse(buildPiSettingsJsonContent(window,
-        this.deps.resolveModelCompactionPct?.(source, model) ?? sessionPiAutoCompactPct, [],
+        effectivePiCompactionPct(source, model, policy), [],
         budget ?? this.deps.resolveModelContextLimit?.(source, model) ?? undefined));
       return settings.compaction?.reserveTokens ?? PI_NATIVE_DEFAULT_RESERVE_TOKENS;
     };
@@ -6829,11 +6851,14 @@ export class PiAgent extends BaseAgent {
       providers.find(provider => (provider.sourceProviderId ?? provider.id) === sourceId)?.nativeAuth?.file;
     const previewPiModelSwitch = async (
       model: string,
-      target?: { providerId?: string | null; contextWindowBudget?: number | null },
+      target?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
     ): Promise<PiModelSwitchPreview> => {
       const previewBudget = target && Object.hasOwn(target, 'contextWindowBudget')
         ? target.contextWindowBudget ?? null
         : sessionContextWindowBudget;
+      const previewPolicy = target && Object.hasOwn(target, 'compactionPolicy')
+        ? target.compactionPolicy ?? undefined
+        : sessionCompactionPolicy;
       const requestedProviderId = target && Object.hasOwn(target, 'providerId')
         ? target.providerId
         : mutableProviderId;
@@ -6963,6 +6988,7 @@ export class PiAgent extends BaseAgent {
           workingContextWindow: previewBudget ?? this.deps.resolveModelContextLimit?.(sourceId, model) ?? undefined,
           sessionContextWindowBudget: previewBudget,
           piCompactionPct: sessionPiAutoCompactPct,
+          compactionPolicy: previewPolicy,
           runtimeBinaryPath: sessionRuntimeBinaryPath,
           packages: nativePackagePaths, disabledSkills: disabledSkillLaunch,
           selectedRuntimeModel: {
@@ -7111,6 +7137,7 @@ export class PiAgent extends BaseAgent {
             workingContextWindow: effectiveWorkingContextWindow(sourceId, model),
             sessionContextWindowBudget,
             piCompactionPct: sessionPiAutoCompactPct,
+            compactionPolicy: sessionCompactionPolicy,
             runtimeBinaryPath: sessionRuntimeBinaryPath,
             packages: nativePackagePaths,
             disabledSkills: disabledSkillLaunch,
@@ -7529,9 +7556,10 @@ export class PiAgent extends BaseAgent {
     };
     const switchModel = async (
       model: string,
-      setOpts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; thinkingEnabled?: boolean },
+      setOpts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null; thinkingEnabled?: boolean },
     ): Promise<void> => {
       const requestedContextWindowBudget = setOpts?.contextWindowBudget;
+      const requestedCompactionPolicy = setOpts?.compactionPolicy;
       const requestedProviderId = setOpts && Object.hasOwn(setOpts, 'providerId')
         ? setOpts.providerId
         : undefined;
@@ -7541,6 +7569,8 @@ export class PiAgent extends BaseAgent {
         providerId: effectiveProviderId,
         ...(requestedContextWindowBudget !== undefined
           ? { contextWindowBudget: requestedContextWindowBudget } : {}),
+        ...(requestedCompactionPolicy !== undefined
+          ? { compactionPolicy: requestedCompactionPolicy } : {}),
       });
       if (preview.action === 'unavailable') throw new Error(preview.reason ?? 'Pi model route is unavailable');
       if (preview.action === 'rebuild') {
@@ -7548,6 +7578,9 @@ export class PiAgent extends BaseAgent {
       }
       if (requestedContextWindowBudget !== undefined) {
         sessionContextWindowBudget = requestedContextWindowBudget ?? null;
+      }
+      if (requestedCompactionPolicy !== undefined) {
+        sessionCompactionPolicy = requestedCompactionPolicy ?? undefined;
       }
       if (preview.action === 'refresh') await refreshLiveCatalog(model, effectiveProviderId);
       const pendingThinkingTiers = resolveThinkingTiersForSwitch(model, requestedProviderId);
@@ -8736,7 +8769,7 @@ export class PiAgent extends BaseAgent {
 
       async setModel(
         model: string,
-        setOpts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; thinkingEnabled?: boolean },
+        setOpts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null; thinkingEnabled?: boolean },
       ): Promise<void> {
         if (reviewMode) return;
         const run = setModelChain.then(() => runExclusivePiRpc(() => switchModel(model, setOpts)));
