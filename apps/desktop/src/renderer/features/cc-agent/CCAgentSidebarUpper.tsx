@@ -191,7 +191,7 @@ import {
   useLocalHostProjectOrder,
   useRemoteHostProjectOrders,
 } from './hooks/useRemoteHostProjectOrders';
-import { isTaskListSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, isTaskListSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   buildProjectKeyComparisonSet,
   isProjectHidden,
@@ -810,7 +810,7 @@ export function CCAgentSidebarUpper() {
   const taskPublisherRef = useRef<SidebarTaskPublisher | null>(null);
   const sidebarRootRef = useRef<HTMLDivElement>(null);
   const publishSidebarTasks = useStableCallback(() => {
-    if (isSecondaryWindow()) return;
+    if (isSecondaryWindow() || !window.electronAPI?.workLouderCodex?.publishTasks) return;
     const renderedIds = getVisibleSidebarSessionIds();
     const sidebarOrder = new Map(renderedIds.map((id, index) => [id, index] as const));
     const catalogSessionIds = new Set<string>();
@@ -857,12 +857,21 @@ export function CCAgentSidebarUpper() {
     taskPublisherRef.current.publish(tasks);
   });
   useEffect(() => {
-    publishSidebarTasks();
+    if (isSecondaryWindow() || !window.electronAPI?.workLouderCodex?.publishTasks) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      publishSidebarTasks();
+      return;
+    }
+    const frame = requestAnimationFrame(() => publishSidebarTasks());
+    return () => cancelAnimationFrame(frame);
+  }, [publishSidebarTasks, sessionsWithRemote, visibleSessionsWithRemote]);
+  useEffect(() => {
+    if (isSecondaryWindow() || !window.electronAPI?.workLouderCodex?.publishTasks) return;
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
     const sidebarRoot = sidebarRootRef.current;
     if (!sidebarRoot) return;
     return observeSidebarTaskChanges(sidebarRoot, publishSidebarTasks);
-  }, [publishSidebarTasks, sessionsWithRemote, visibleSessionsWithRemote]);
+  }, [publishSidebarTasks]);
 
   const railNotifications = useMemo(() => {
     const unread = new Set<string>();
@@ -3415,6 +3424,13 @@ function ExpandedView({
     setConfirm(CONFIRM_INITIAL);
   });
 
+  const deleteConfirmDescription =
+    t('ccAgent.sidebar.confirmDelete.description') +
+    (isOrcaLeadSession(confirm.session ?? sessionsById.get(confirm.sessionId) ?? {})
+      ? ' ' + t('ccAgent.sidebar.confirmDelete.collaborationHint')
+      : '') +
+    (confirm.worktreeWarningKey ? ' ' + t(confirm.worktreeWarningKey) : '');
+
   const canRedirectAfterDelete = useCanRedirectAfterDelete();
   const handleBulkDelete = useStableCallback(async () => {
     if (bulkActionPending !== null) return;
@@ -3436,6 +3452,9 @@ function ExpandedView({
         t('ccAgent.sidebar.bulkSelection.confirmDelete.description', {
           count: candidates.length,
         }),
+        candidates.some((session) => session.orcaRole === 'lead')
+          ? t('ccAgent.sidebar.confirmDelete.collaborationHint')
+          : '',
         dirtyCount > 0
           ? t('ccAgent.sidebar.bulkSelection.confirmDelete.dirtyWorktreeWarning', {
               count: dirtyCount,
@@ -4066,12 +4085,7 @@ function ExpandedView({
           if (!open) handleCancelConfirm();
         }}
         title={t('ccAgent.sidebar.confirmDelete.title')}
-        description={
-          t('ccAgent.sidebar.confirmDelete.description') +
-            (confirm.worktreeWarningKey
-              ? ' ' + t(confirm.worktreeWarningKey)
-              : '')
-        }
+        description={deleteConfirmDescription}
         confirmText={t('ccAgent.sidebar.confirmDelete.confirm')}
         cancelText={t('ccAgent.sidebar.confirmDelete.cancel')}
         confirmVariant="destructive"

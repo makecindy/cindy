@@ -171,6 +171,14 @@
       "throttled": "Saldo baru saja disegarkan. Coba lagi beberapa saat lagi.",
       "unknown": "Cindy tidak dapat memuat saldo Penyedia. Coba lagi nanti."
     },
+    "vercel": {
+      "balance": "Saldo API tim {{amount}}",
+      "passRemaining": "Sisa Token Pass {{amount}}",
+      "passUnreadable": "Saldo Token Pass saat ini tidak dapat dibaca",
+      "passResetsAt": "Token Pass direset pada {{at}}",
+      "windowUsed": "Jendela 5 jam terpakai {{used}} / {{limit}}",
+      "windowResetsAt": "Jendela 5 jam direset pada {{at}}"
+    },
     "commandCode": {
       "creditsLine": "Tersisa {{remaining}} / {{total}} kredit"
     },
@@ -4439,6 +4447,8 @@
         "modelFilterAll": "Semua model",
         "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Giliran berikutnya → {{target}}",
+        "nextTurnDisabledSource": "Sumber dinonaktifkan · Beralih otomatis pada giliran berikutnya",
+        "nextTurnDisabledModel": "Model dinonaktifkan · Beralih otomatis pada giliran berikutnya",
         "count": {
           "running_other": "{{count}} berjalan",
           "awaiting_other": "{{count}} menunggu tanggapan Anda",
@@ -5083,6 +5093,8 @@
           "close": "Tutup",
           "saved": "Estimasi harga API tersimpan",
           "invalid": "Masukkan harga input dan output yang valid dan tidak kurang dari 0",
+          "invalidFields": "{{fields}}: masukkan harga yang valid dan tidak kurang dari 0",
+          "invalidSeparator": "{{fields}}: gunakan titik desimal untuk harga, misalnya 0.8",
           "loadFailed": "Gagal memuat estimasi harga API, coba lagi",
           "saveFailed": "Gagal menyimpan estimasi harga API, coba lagi",
           "timeOfUse": "Harga berdasarkan waktu (puncak/luar puncak)",
@@ -6763,6 +6775,15 @@
       "options": {
         "sidebar": "Browser bawaan",
         "external": "Browser bawaan sistem"
+      },
+      "preview": {
+        "label": "Media dan file",
+        "description": "Tampilan bawaan untuk gambar, video, audio, dokumen, lembar bentang, PDF, diagram, dan model 3D.",
+        "ariaLabel": "Pilih tampilan bawaan untuk media dan file",
+        "options": {
+          "modal": "Pratinjau sembul",
+          "sidebar": "Bilah samping"
+        }
       }
     },
     "streamFade": {
@@ -11466,7 +11487,19 @@
         "stars_other": "{{count}} bintang",
         "textOptional": "Teks ulasan (opsional)",
         "howWasIt": "Bagaimana pengalamanmu?",
-        "experiencePrompt": "Kamu memakainya untuk apa? Apa yang membantu atau menyulitkan? (opsional)",
+        "addExperience": "Ceritakan sedikit pengalamanmu…",
+        "experiencePrompt": "Awalnya bingung cara atur, tapi sekarang enak dipakai.",
+        "sharePrompt": "Dulu harus bolak-balik pindah jendela buat ini.",
+        "uninstallPrompt": "Maunya sekaligus, ternyata harus satu-satu.",
+        "quick": "Beri nilai",
+        "writeOne": "Tulis sedikit",
+        "pickStars": "Pilih bintang dulu",
+        "publicNote": "Teks tampil setelah ditinjau",
+        "uninstallNote": "Dikirim saat dihapus. Komentar pada plugin publik dimoderasi.",
+        "submitFailed": "Ulasan gagal dikirim.",
+        "sent": "Terkirim",
+        "tabWithCount": "Ulasan ({{count}})",
+        "textOnly": "Hanya ulasan dengan teks ({{count}})",
         "submit": "Kirim ulasan",
         "update": "Perbarui ulasan",
         "cancel": "Batal",
@@ -12719,6 +12752,7 @@
     "monthlyLimitLabel": "Siklus ini {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Tugas {{cost}}",
+    "sessionEstimateLabel": "Perkiraan biaya tugas {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12806,6 +12840,7 @@
     "extraUsageEnabled": "Penggunaan tambahan aktif",
     "costLine": "Biaya pesan ini: {{cost}}",
     "valueLine": "Nilai token pesan ini: {{cost}}",
+    "estimateLine": "Perkiraan biaya pesan ini: {{cost}}",
     "noBilledCost": "Biaya pesan ini belum tersedia; hanya penggunaan yang ditampilkan",
     "latestMessageTitle": "Giliran terakhir",
     "turnCostUnavailable": "Biaya pesan ini belum bisa diperkirakan",
@@ -16044,7 +16079,7 @@
         "reactions": "Reaksi emoji",
         "reactionsHint": "Otomatis tanggapi pesan masuk dengan emoji.",
         "progressCard": "Kartu progres",
-        "progressCardHint": "Nonaktifkan untuk menyembunyikan progres dan menerima hasil dalam pesan baru setelah tugas selesai.",
+        "progressCardHint": "Nonaktifkan untuk menyembunyikan progres. Balasan biasanya dikirim dalam pesan baru setelah tugas selesai. Sebelum mengajukan pertanyaan atau meminta konfirmasi, sebagian teks balasan masih mungkin dikirim.",
         "saveFailed": "Gagal menyimpan. Coba lagi."
       },
       "externalNote": "Setelah terhubung, Telegram dan Feishu/Lark hanya menerima pesan pribadi dari pemiliknya. Grup mengikuti pengaturan partisipasi tiap platform, dengan izin alat milik {{name}}. Tugas terpisah berbagi berkas dan memori.",
@@ -18392,6 +18427,7 @@
       "waitingForDevice": "Belum terkirim · Akan dikirim saat komputer lain tersambung lagi",
       "stopping": "Menghentikan…",
       "queued": "Dalam antrean",
+      "workdirMissing": "Tidak terkirim, folder kerja tidak ditemukan",
       "editingInComposer": "Sedang diubah di kotak input di bawah…",
       "moveUp": "Maju satu posisi",
       "moveDown": "Mundur satu posisi",
@@ -19383,6 +19419,7 @@
       "tokens": "{{count}} token",
       "toolUses_one": "{{count}} pemakaian alat",
       "toolUses_other": "{{count}} pemakaian alat",
+      "requestedCount": "Diminta: {{count}}",
       "lastTool": "Alat terakhir: {{tool}}",
       "outputFile": "Output: {{path}}",
       "runningFor": "Berjalan selama {{duration}}",
@@ -20304,6 +20341,10 @@
       "openLink": "Buka tautan",
       "anchorNotFound": "Judul tidak ditemukan",
       "openInSidebarBrowser": "Buka di sidebar",
+      "openInPopupPreview": "Buka di pratinjau sembul",
+      "openInSidebarBrowserTip": "Buka di bilah samping (dapat diubah di Pengaturan)",
+      "sidebarPreviewSettingHint": "Atur bilah samping sebagai bawaan untuk media dan berkas di Pengaturan",
+      "openPreviewSettings": "Buka Pengaturan",
       "openInSidebarFileBrowser": "Temukan di daftar berkas",
       "openInSidebarFileBrowserFailed": "Gagal membuka di penjelajah berkas sidebar",
       "openInSidebarFileBrowserOutsideWorkdir": "Berkas ini di luar direktori kerja tugas saat ini sehingga tidak dapat ditemukan di penjelajah berkas sidebar",
@@ -21497,6 +21538,7 @@
       "confirmDelete": {
         "title": "Hapus tugas",
         "description": "Hapus tugas ini? Tindakan ini tidak bisa dibatalkan.",
+        "collaborationHint": "Menghapus tugas kolaborasi tidak otomatis mengakhiri kolaborasi. Jika kolaborasi masih berlangsung, periksa dahulu apakah perlu diakhiri.",
         "dirtyWorktreeWarning": "Worktree tugas ini punya perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum dihapus (branch tetap disimpan dan bisa dipulihkan lewat git).",
         "gitOperationWorktreeWarning": "Worktree tugas ini memiliki operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum dihapus (branch tetap disimpan dan bisa dipulihkan lewat git).",
         "unknownWorktreeWarning": "Status worktree tugas ini tidak dapat diverifikasi; perubahan yang belum di-commit akan dilindungi sebelum dihapus.",
@@ -22999,7 +23041,7 @@
         "manually": "Manual",
         "session": "Tugas",
         "silentRun": "Jalankan senyap",
-        "silentRunTooltip": "Saat aktif, tugas yang berhasil tidak memberi notifikasi secara default. Jika deskripsi tugas meminta pemberitahuan pada kondisi tertentu, AI akan melapor saat kondisinya terpenuhi. Kegagalan dan error tetap diberitahukan.",
+        "silentRunTooltip": "Saat dijalankan senyap, hasil yang berhasil secara default tidak memberi notifikasi dan tidak dikirim otomatis ke Feishu, WeCom, atau grup. Jika deskripsi tugas meminta pemberitahuan pada kondisi tertentu, AI dapat meminta notifikasi. Kegagalan tetap diberitahukan sesuai pengaturan notifikasi; error yang sama mungkin tidak diberitahukan lagi sebelum pulih.",
         "finishSendToFeishu": "Kirim hasil ke bot Feishu",
         "finishSendToWecomGroup": "Kirim hasil ke grup WeCom",
         "configWecomGroup": "Atur notifikasi grup WeCom",
@@ -23007,7 +23049,8 @@
         "finishSendToGroup": "Kirim ke grup Cindy",
         "groupPickerPlaceholder": "Pilih grup",
         "groupSenderAssistant": "@Cindy",
-        "device": "Komputer"
+        "device": "Komputer",
+        "timezone": "Zona waktu"
       },
       "runSession": {
         "label": "Jalankan tugas",
@@ -23326,7 +23369,13 @@
       },
       "runSettings": "Pengaturan eksekusi",
       "deviceOfflineWarning": "{{device}} sedang luring. Draf tetap tersimpan dan dapat disimpan setelah kembali daring.",
-      "remoteWorkingDirPlaceholder": "Masukkan jalur folder di komputer target"
+      "remoteWorkingDirPlaceholder": "Masukkan jalur folder di komputer target",
+      "timezone": {
+        "common": "Zona waktu umum",
+        "all": "Semua zona waktu",
+        "searchPlaceholder": "Cari zona waktu…",
+        "noResults": "Tidak ada zona waktu yang cocok"
+      }
     },
     "chips": {
       "selectProject": "Pilih proyek",
@@ -25362,6 +25411,7 @@
       "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker.",
       "companionLeadDefaultTitle": "{{name}} · Kolaborasi",
       "companionGoalLabel": "Apa yang ingin dikerjakan bersama?",
+      "companionGoalRequired": "Masukkan tugas yang ingin dikerjakan bersama.",
       "carrySourceContext": "Sertakan percakapan terbaru dengan {{name}} ({{count}} pesan)",
       "companionGoalPlaceholderWithContext": "Jelaskan tujuan atau tugas (biarkan kosong untuk melanjutkan percakapan terbaru dengan {{name}})",
       "companionGoalPlaceholderNoContext": "Jelaskan tugas yang ingin dikerjakan bersama…",
@@ -28163,6 +28213,7 @@
     "additional": "Biaya tambahan",
     "unknownModel": "Model tidak tercatat",
     "estimate": "Perkiraan nilai",
+    "estimatedCost": "Perkiraan biaya",
     "charged": "Biaya penggunaan",
     "loading": "Memuat rincian…",
     "unavailable": "Rincian untuk catatan ini tidak tersedia.",
@@ -28674,6 +28725,7 @@
       "retiredStrategies": "Tidak lagi ditawarkan",
       "effort": "Tingkat penalaran",
       "effortHint": "Bawaan untuk sumber yang mengikuti rute; jika model tidak mendukung tingkat ini, digunakan tingkat terdekat yang didukung.",
+      "autoEffortFollow": "Ikuti model",
       "weight": "Bobot",
       "weightAria": "Bobot untuk “{{name}}”",
       "invalidKey": "Kunci API tidak valid",
@@ -28852,8 +28904,10 @@
     "turnSwitch": {
       "alignment": "Beralih dari {{from}} ke {{to}} untuk menyesuaikan rasio rute",
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",
-      "sourceDisabled": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis",
-      "sourceDisabledCredits": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis. Kali ini credits digunakan",
+      "sourceDisabled": "{{source}} dinonaktifkan. Sumber diganti secara otomatis",
+      "sourceDisabledCredits": "{{source}} dinonaktifkan. Sumber diganti secara otomatis. Kali ini credits digunakan",
+      "modelDisabled": "Model {{source}} dinonaktifkan. Sumber diganti secara otomatis",
+      "modelDisabledCredits": "Model {{source}} dinonaktifkan. Sumber diganti secara otomatis. Kali ini credits digunakan",
       "imageInput": "Pesan berisi gambar; beralih ke sumber yang mendukung visi",
       "cacheExpired": "Jendela cache prompt kedaluwarsa; sumber dipilih ulang sesuai strategi rute"
     },
