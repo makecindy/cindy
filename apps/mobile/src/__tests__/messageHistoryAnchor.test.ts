@@ -9,7 +9,9 @@ import {
   shouldDisableAndroidHistoryPrependNativeMvcp,
   shouldStageAndroidHistoryPrepend,
   stepMobileFocusSettle,
+  shouldHoldMobileReadingRow,
   type MobileFocusSettleSample,
+  type MobileReadingRows,
 } from '@/session/messageHistoryAnchor';
 import {
   mobileMessageHistoryAnchorIdentity,
@@ -24,6 +26,26 @@ describe('messageHistoryAnchor', () => {
     expect(mobileHistoryPrependUsesAppOwnedAnchor('ios')).toBe(false);
     expect(mobileHistoryPrependUsesAppOwnedAnchor('android')).toBe(true);
     expect(mobileHistoryPrependUsesAppOwnedAnchor('web')).toBe(false);
+  });
+
+  it('holds the row being read when a reading window joins the latest messages or grows above', () => {
+    const reading: MobileReadingRows = { detached: true, firstKey: 'q16', viewportKey: 'session', focusKey: 'jump:1', followKey: 0 };
+    const joined = { ...reading, detached: false, firstKey: 'q7' };
+    expect(shouldHoldMobileReadingRow(reading, joined, false)).toBe(true);
+    expect(shouldHoldMobileReadingRow(reading, joined, true)).toBe(true);
+    expect(shouldHoldMobileReadingRow(reading, { ...joined, firstKey: 'q16' }, false)).toBe(true);
+    expect(shouldHoldMobileReadingRow(reading, { ...reading, firstKey: 'q11' }, false)).toBe(true);
+    expect(shouldHoldMobileReadingRow(reading, { ...reading, firstKey: 'q11' }, true)).toBe(false);
+    expect(shouldHoldMobileReadingRow(reading, reading, false)).toBe(false);
+  });
+
+  it('leaves the view alone when the user asked to move somewhere else', () => {
+    const reading: MobileReadingRows = { detached: true, firstKey: 'q16', viewportKey: 'session', focusKey: 'jump:1', followKey: 0 };
+    const joined = { ...reading, detached: false, firstKey: 'q7' };
+    expect(shouldHoldMobileReadingRow(reading, { ...joined, followKey: 1 }, false)).toBe(false);
+    expect(shouldHoldMobileReadingRow(reading, { ...joined, focusKey: 'jump:2' }, false)).toBe(false);
+    expect(shouldHoldMobileReadingRow(reading, { ...joined, viewportKey: 'other' }, false)).toBe(false);
+    expect(shouldHoldMobileReadingRow({ ...reading, detached: false }, { ...joined, firstKey: 'q1' }, false)).toBe(false);
   });
 
   it('settles a jump target only after it is measured and stops moving', () => {

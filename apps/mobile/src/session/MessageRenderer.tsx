@@ -523,12 +523,14 @@ import {
   resolveMobileHistoryAnchorOffset,
   shouldDisableAndroidHistoryPrependNativeMvcp,
   shouldStageAndroidHistoryPrepend,
+  shouldHoldMobileReadingRow,
   stepMobileFocusSettle,
   MOBILE_FOCUS_SETTLE_MAX_MS,
   type MobileFocusSettleSample,
   type AndroidHistoryPrependStage,
   type MobileHistoryAnchor,
   type MobileHistoryAnchorPendingCorrection,
+  type MobileReadingRows,
   type MobileHistoryAnchorResolveState,
 } from '@/session/messageHistoryAnchor';
 import {
@@ -1192,6 +1194,7 @@ export function MessageRenderer({
   const companionEntryReleasedRef = useRef(false);
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top' | 'focus';
     settle?: MobileFocusSettleSample;
+    hold?: 'settle' | 'once';
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
@@ -1690,6 +1693,21 @@ export function MessageRenderer({
       : null;
   }, [getCurrentHistoryTopOffsetAdjustment]);
 
+  const readingRows: MobileReadingRows = {
+    detached: detachedReading,
+    firstKey: listData[0]?.key ?? null,
+    viewportKey: historyViewportKey,
+    focusKey: focusedRequestKey,
+    followKey: followLatestRequestKey,
+  };
+  const committedReadingRowsRef = useRef(readingRows);
+  const heldReadingRowRef = useRef<MobileHistoryAnchor | null>(null);
+  if (historyPositioning && shouldHoldMobileReadingRow(
+    committedReadingRowsRef.current, readingRows, MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR,
+  )) {
+    heldReadingRowRef.current = captureCurrentHistoryAnchor(true);
+  }
+
   const onLoadNewerRef = useRef(onLoadNewer);
   onLoadNewerRef.current = onLoadNewer;
   const loadingNewerRef = useRef<{ owner: string } | null>(null);
@@ -1741,7 +1759,9 @@ export function MessageRenderer({
       let target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
         ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
         : resolvedTarget;
-      if (focusing) {
+      if (pending.hold === 'once') {
+        reopeningAnchorRef.current = null;
+      } else if (focusing) {
         const metrics = scrollMetricsRef.current;
         const settle = stepMobileFocusSettle(pending.settle, {
           anchorOffset: resolvedTarget,
@@ -1751,8 +1771,8 @@ export function MessageRenderer({
           targetMeasured: measured,
           tolerance: MOBILE_ANCHOR_VERIFY_TOLERANCE,
         });
-        const waiting = loadingNewerRef.current?.owner === focusOwnershipKeyRef.current;
-        if (settle.sample.target < resolvedTarget - MOBILE_ANCHOR_VERIFY_TOLERANCE) requestLoadNewer();
+        const waiting = !pending.hold && loadingNewerRef.current?.owner === focusOwnershipKeyRef.current;
+        if (!pending.hold && settle.sample.target < resolvedTarget - MOBILE_ANCHOR_VERIFY_TOLERANCE) requestLoadNewer();
         pending.settle = waiting ? undefined : settle.sample;
         if (!waiting && settle.settled) {
           reopeningAnchorRef.current = null;
@@ -1769,6 +1789,25 @@ export function MessageRenderer({
     };
     reopeningFrameRef.current = requestAnimationFrame(step);
   }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll, requestLoadNewer]);
+
+  useLayoutEffect(() => {
+    committedReadingRowsRef.current = readingRows;
+    const anchor = heldReadingRowRef.current;
+    if (!anchor) return;
+    heldReadingRowRef.current = null;
+    const active = reopeningAnchorRef.current;
+    if (active?.source === 'focus' && !active.hold) return;
+    const touching = historyTouchStartYRef.current !== null
+      || isDraggingRef.current || isMomentumScrollingRef.current;
+    reopeningAnchorRef.current = {
+      anchor,
+      expires: Date.now() + MOBILE_FOCUS_SETTLE_MAX_MS,
+      corrections: 0,
+      source: 'focus',
+      hold: touching ? 'once' : 'settle',
+    };
+    reconcileReopeningAnchor();
+  });
 
   const releaseAndroidPrependViewportOwnership = useCallback((generation: number) => {
     clearAndroidPrependDrainCapTimer();

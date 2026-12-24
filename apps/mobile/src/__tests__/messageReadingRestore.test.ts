@@ -11,6 +11,7 @@ let effect = '';
 let seek = '';
 let correction = '';
 let paddingEffect = '';
+let holdEffect = '';
 function visit(node: ts.Node) {
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
     && node.arguments[0]?.getText(source).includes('const prev = prevTopPaddingRef.current;')) {
@@ -19,6 +20,10 @@ function visit(node: ts.Node) {
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect'
     && node.arguments[0]?.getText(source).includes('if (initialAnchorDoneRef.current) return')) {
     effect = node.arguments[0].getText(source);
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect'
+    && node.arguments[0]?.getText(source).includes('committedReadingRowsRef.current = readingRows')) {
+    holdEffect = node.arguments[0].getText(source);
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'seekReadingBookmark'
     && node.initializer && ts.isCallExpression(node.initializer)) {
@@ -197,6 +202,34 @@ describe('reading position after real row measurements', () => {
     r.run(); r.flush();
     expect(r.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 700, animated: false });
   });
+  const holding = (r: ReturnType<typeof setup>, hold: 'settle' | 'once') => {
+    r.reopeningAnchorRef.current = {
+      anchor: { key: 'saved', viewportOffset: 40 }, expires: Date.now() + 10_000, corrections: 0, source: 'focus', hold,
+    } as { anchor: object; expires: number; corrections: number; source: string; hold: string };
+    r.list.sizeAtIndex.mockReturnValue(100);
+  };
+  it('puts the row being read back when the native view fell behind the list', () => {
+    const r = setup();
+    holding(r, 'settle');
+    r.scrollMetricsRef.current.offsetY = 2455;
+    r.scrollMetricsRef.current.contentHeight = 2494;
+    r.list.scroll = 3491;
+    r.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(3491);
+    r.run(); r.flush();
+    expect(r.scrollToOffset).toHaveBeenLastCalledWith({ offset: 1894, animated: false });
+    expect(r.requestLoadNewer).not.toHaveBeenCalled();
+    r.scrollMetricsRef.current.contentHeight = 5985;
+    r.flush();
+    expect(r.scrollToOffset).toHaveBeenLastCalledWith({ offset: 3491, animated: false });
+  });
+  it('corrects only once while a finger or momentum still owns the view', () => {
+    const r = setup();
+    holding(r, 'once');
+    r.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(700);
+    r.run(); r.flush(); r.flush(); r.flush();
+    expect(r.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 700, animated: false });
+    expect(r.reopeningAnchorRef.current).toBeNull();
+  });
   it('gives up a focus target as soon as the user takes over', () => {
     const r = setup();
     focusing(r);
@@ -246,5 +279,43 @@ describe('top padding during bookmark restoration', () => {
   });
   it('leaves latest-message positioning to the tail follower', () => {
     expect(run(false, 1, true).scrollToOffsetProgrammatically).not.toHaveBeenCalled();
+  });
+});
+
+describe('holding the row being read across a history change', () => {
+  function commit(options: { active?: { source: string; hold?: string } | null; touching?: boolean } = {}) {
+    const anchor = { key: 'reading', viewportOffset: 12 };
+    const bindings = {
+      readingRows: { detached: false },
+      committedReadingRowsRef: { current: { detached: true } },
+      heldReadingRowRef: { current: anchor as typeof anchor | null },
+      reopeningAnchorRef: { current: (options.active ?? null) as Record<string, unknown> | null },
+      historyTouchStartYRef: { current: options.touching ? 300 : null },
+      isDraggingRef: { current: false },
+      isMomentumScrollingRef: { current: false },
+      MOBILE_FOCUS_SETTLE_MAX_MS: 10_000,
+      reconcileReopeningAnchor: vi.fn(),
+    };
+    if (!holdEffect) throw new Error('Missing production reading-row effect');
+    const compiled = ts.transpileModule(`const run = ${holdEffect};`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    new Function(...Object.keys(bindings), `${compiled}\nrun();`)(...Object.values(bindings));
+    return { ...bindings, anchor };
+  }
+  it('keeps the captured row in place after the new rows are committed', () => {
+    const h = commit();
+    expect(h.reopeningAnchorRef.current).toMatchObject({ anchor: h.anchor, source: 'focus', hold: 'settle' });
+    expect(h.reconcileReopeningAnchor).toHaveBeenCalledOnce();
+    expect(h.heldReadingRowRef.current).toBeNull();
+    expect(h.committedReadingRowsRef.current).toBe(h.readingRows);
+    expect(commit({ touching: true }).reopeningAnchorRef.current).toMatchObject({ hold: 'once' });
+  });
+  it('lets a jump that is still aligning finish on its target', () => {
+    const jumping = { source: 'focus' };
+    const h = commit({ active: jumping });
+    expect(h.reopeningAnchorRef.current).toBe(jumping);
+    expect(h.reconcileReopeningAnchor).not.toHaveBeenCalled();
+    expect(commit({ active: { source: 'focus', hold: 'settle' } }).reconcileReopeningAnchor).toHaveBeenCalledOnce();
   });
 });

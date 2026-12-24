@@ -338,6 +338,24 @@ export function isMobileHistoryAnchorSettled(
     && Math.abs(previousTargetOffset - targetOffset) <= tolerance;
 }
 
+export interface MobileReadingRows {
+  detached: boolean;
+  firstKey: string | null;
+  viewportKey: string;
+  focusKey: number | string | null | undefined;
+  followKey: number | string | null | undefined;
+}
+
+export function shouldHoldMobileReadingRow(
+  previous: MobileReadingRows,
+  next: MobileReadingRows,
+  usesAppOwnedAnchor: boolean,
+): boolean {
+  if (!previous.detached || previous.viewportKey !== next.viewportKey
+    || previous.focusKey !== next.focusKey || previous.followKey !== next.followKey) return false;
+  return !next.detached || (!usesAppOwnedAnchor && previous.firstKey !== next.firstKey);
+}
+
 export const MOBILE_FOCUS_SETTLE_MAX_MS = 10_000;
 const MOBILE_FOCUS_SETTLE_STABLE_FRAMES = 30;
 const MOBILE_FOCUS_SETTLE_FALLBACK_FRAMES = 60;

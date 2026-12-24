@@ -2886,6 +2886,9 @@ function productionHarness(options: {
       h.callbacks.handleItemSizeChanged({ itemKey: 'a2' });
       h.flushFrame();
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(callCount);
+      h.flushFrames();
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(callCount);
+      expect(h.reopeningAnchorRef.current).toBeNull();
     });
 
     it.each(['touch', 'drag', 'disclosure', 'jump-to-bottom'] as const)(
