@@ -47,11 +47,40 @@ function historyRowsHash(
   return hash >>> 0;
 }
 
-export function isHistoryDetailTool(name: string): boolean {
-  return !!name && !isAgentTaskToolName(name) && !isAgentPlanToolName(name)
-    && !isOrcaCommunicationTool(name)
-    && !['AskUserQuestion', 'ExitPlanMode', 'Workflow', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(name)
-    && !/(?:^|:|__)(?:create_worker|create_workers|send_to_worker|ghost_call)$/.test(name);
+const PROTECTED_ORCA_CALL_TOOLS: ReadonlySet<string> = new Set([
+  'create_worker',
+  'create_workers',
+  'send_to_worker',
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isProtectedOrcaCallTool(
+  toolName: string,
+  input: unknown,
+): input is { name: string; args?: Record<string, unknown> } {
+  const parsed = parseToolName(toolName);
+  if (parsed.kind !== 'mcp' || parsed.server !== 'cindy_orca' || parsed.tool !== 'call_tool') return false;
+  if (!isPlainObject(input)) return false;
+  if (!Object.keys(input).every((key) => key === 'name' || key === 'args')) return false;
+  if (typeof input.name !== 'string' || !PROTECTED_ORCA_CALL_TOOLS.has(input.name)) return false;
+  return input.args === undefined || isPlainObject(input.args);
+}
+
+export function resolveHistoryToolName(toolName: string, input?: unknown): string {
+  return isProtectedOrcaCallTool(toolName, input) ? `mcp:cindy_orca:${input.name}` : toolName;
+}
+
+export function isHistoryDetailTool(name: string, input?: unknown): boolean {
+  const resolved = resolveHistoryToolName(name, input);
+  return !!resolved && !isAgentTaskToolName(resolved) && !isAgentPlanToolName(resolved)
+    && !isOrcaCommunicationTool(resolved)
+    && !['AskUserQuestion', 'ExitPlanMode', 'Workflow', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(resolved)
+    && !/(?:^|:|__)(?:create_worker|create_workers|send_to_worker|ghost_call)$/.test(resolved);
 }
 
 export function hasVisibleHistoryResult(content: unknown): boolean {
@@ -234,13 +263,14 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   readFacts: (row: HistoryMessageSource) => RowFacts,
 ): HistoryViewItem<T>[] {
   const names = new Map<string, string>();
+  const inputs = new Map<string, unknown>();
   const visibleResults = new Set<string>();
   const settledTools = new Set<string>();
   const nestedCalls = new Set<string>();
   for (const row of rows) {
     if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
-      if (tool.toolUseId) names.set(tool.toolUseId, tool.toolName);
+      if (tool.toolUseId) { names.set(tool.toolUseId, tool.toolName); inputs.set(tool.toolUseId, tool.input); }
       if (!preserveMixedSegments && tool.toolUseId && readFacts(row).fileDelivery) visibleResults.add(tool.toolUseId);
       if (tool.toolUseId && (row.agentMeta as { mcpApp?: unknown } | null)?.mcpApp) visibleResults.add(tool.toolUseId);
       if (tool.toolUseId && (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid) nestedCalls.add(tool.toolUseId);
@@ -256,13 +286,14 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     const tool = row.role === 'tool_use' ? parseMessageToolUse(row) : null;
     const toolId = tool?.toolUseId ?? row.toolUseId;
     const toolName = tool?.toolName ?? (toolId ? names.get(toolId) : undefined);
+    const toolInput = tool ? tool.input : (toolId ? inputs.get(toolId) : undefined);
     const nested = (typeof meta?.parentUuid === 'string' && !!meta.parentUuid) || !!(toolId && nestedCalls.has(toolId));
     const thought = row.content as { text?: string; durationMs?: number; isRedacted?: boolean } | null;
     const visibleThinking = row.role === 'thinking' && (typeof row.content === 'string' ? !!row.content
       : !!thought?.text || !!thought?.durationMs || thought?.isRedacted === true);
     const activity = !nested && (visibleThinking || (
       (row.role === 'tool_use' || row.role === 'tool_result')
-      && (isHistoryDetailTool(toolName ?? '') || (!preserveMixedSegments && (
+      && (isHistoryDetailTool(toolName ?? '', toolInput) || (!preserveMixedSegments && (
         ['Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(toolName ?? '')
         || (!!toolId && settledTools.has(toolId) && /(?:^|:|__)ghost_call$/.test(toolName ?? ''))
       )))

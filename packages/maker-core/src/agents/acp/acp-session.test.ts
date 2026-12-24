@@ -389,6 +389,34 @@ describe('openAcpSession handshake', () => {
     });
   });
 
+  it('clears the previous result when a child resumes and uses only replies from the new run', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const state = (value: string) => agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child',
+      state: value === 'idle' ? { state: value, stopReason: 'end_turn' } : { state: value } });
+    const reply = (text: string) => agent.update({ sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text } }, 'child');
+    state('running');
+    reply('first answer');
+    state('idle');
+    state('running');
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'second-tool', title: 'Work', status: 'in_progress' }, 'child');
+    state('idle');
+    state('running');
+    reply('new answer');
+    state('running');
+    state('idle');
+    await session.close();
+    await ended;
+    const results = events.filter(event => event.type === 'tool_result_full').map(event => (event.data as AcpRecord).fullText);
+    expect(results).toEqual(['first answer', '', '', '', 'new answer']);
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    expect(updates.filter(update => update.status === 'completed').map(update => update.summary))
+      .toEqual(['first answer', '', 'new answer']);
+    const entries = updates.flatMap(update => Array.isArray(update.subagentTranscript) ? update.subagentTranscript : []);
+    expect(entries.filter(entry => entry.role === 'subagent').map(entry => entry.content)).toEqual(['first answer', 'new answer']);
+  });
+
   it.each([
     ['local', ''],
     ['remote', ''],

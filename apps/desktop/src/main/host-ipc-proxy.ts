@@ -821,6 +821,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         throw unsupported(entry);
       }
     }
+    if (entry.channel === 'plugin-market:reviews:v3' && !offered.has(entry.channel)) {
+      entry = findHostIpcEntry('plugin-market:reviews:v2')!;
+    }
     if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {

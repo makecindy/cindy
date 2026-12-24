@@ -35,7 +35,7 @@ import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
 import { RichContentContext, useMessageRichContentLifecycle } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
-import { MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { measuredMessageRowVisible, MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { AudioAttachmentCard } from './AudioAttachmentCard';
@@ -483,6 +483,7 @@ import {
   evaluateMessageWindowUpdate,
   evaluateMobileTurnTopAnchor,
   findMobileLatestTurnReply,
+  mobileSplitReplyOpening,
   findMobileTurnQuestionLead,
   isNearMessageListBottom,
   measureMobileTurnReplySpanHeightPx,
@@ -531,7 +532,7 @@ import {
   mobileMessageHistoryOnlyExpandedFirstWorkGroup,
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
-import { observeSessionTail } from '@/debug/sessionOpen';
+import { observeSessionTail, sessionOpenFor } from '@/debug/sessionOpen';
 import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
 import { ImageLightbox, type ImageLightboxAnnotationConfig } from '@/session/ImageLightbox';
 import {
@@ -1191,12 +1192,6 @@ export function MessageRenderer({
     [historyViewportKey],
   );
   const [listRevealed, setListRevealed] = useState(false);
-  const tailKey = items.findLast(item => item.type !== 'pending_send' && item.type !== 'fork_origin')?.key;
-  useEffect(() => {
-    if (historyActive && historyPositioning && listRevealed) {
-      return observeSessionTail(remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility);
-    }
-  }, [historyActive, historyPositioning, listRevealed, remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility]);
   const initialRevealCoverOpacity = useMemo(() => initialRevealProgress.interpolate({
     inputRange: [0, 1], outputRange: [1, 0],
   }), [initialRevealProgress]);
@@ -1346,6 +1341,21 @@ export function MessageRenderer({
   const listData = holdingAndroidHistoryPrepend && committedListSnapshot
     ? committedListSnapshot.items
     : items;
+  useEffect(() => {
+    if (!historyActive || !historyPositioning || !listRevealed || listData !== items
+      || !sessionOpenFor(remoteDeviceId, scrollResetKey)) return;
+    const index = items.findLastIndex(item => item.type !== 'pending_send' && item.type !== 'fork_origin');
+    if (index < 0) return;
+    const opening = historyReceipt ? mobileSplitReplyOpening(items, index) : undefined;
+    return observeSessionTail(remoteDeviceId, scrollResetKey, items[index].key, historyReceipt, messageListVisibility, {
+      openingKey: opening?.key,
+      measure: key => measuredMessageRowVisible(
+        listRef.current?.getState(), key, opening?.key === key ? opening.index : index, messageListVisibility.viewport?.(),
+        topOverlayHeight ?? 0, bottomOverlayHeight ?? 0, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD,
+      ),
+    });
+  }, [historyActive, historyPositioning, listRevealed, listData, items, remoteDeviceId, scrollResetKey, historyReceipt,
+    messageListVisibility, topOverlayHeight, bottomOverlayHeight]);
   const itemStructureIdentity = holdingAndroidHistoryPrepend && committedListSnapshot
     ? committedListSnapshot.structureIdentity
     : rawStructureIdentity;
@@ -2865,7 +2875,10 @@ export function MessageRenderer({
       return 'anchor-reply-top';
     }
     if (decision.action === 'hold-reply-top') {
-      return 'hold-reply-top';
+      const measuredTurnFits = measuredReplyHeightPx !== null
+        && measuredReplyHeightPx + anchorLeadHeightPx + DEFAULT_TURN_TOP_PADDING_PX <= unobscuredViewportHeight;
+      if (!measuredTurnFits || readingOlderRef.current || processViewport.inspecting.current
+        || disclosureResizePendingRef.current.size > 0) return 'hold-reply-top';
     }
     if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
       reopeningAnchorRef.current = null;
@@ -2886,7 +2899,7 @@ export function MessageRenderer({
       }
     }
     return 'follow-bottom';
-  }, [listData, reconcileReopeningAnchor, scrollToIndexProgrammatically, setIsAwayFromBottom]);
+  }, [listData, processViewport.inspecting, reconcileReopeningAnchor, scrollToIndexProgrammatically, setIsAwayFromBottom]);
   const checkTurnTopAnchorRef = useRef(checkTurnTopAnchor);
   checkTurnTopAnchorRef.current = checkTurnTopAnchor;
   useLayoutEffect(() => {
@@ -3781,9 +3794,12 @@ export function MessageRenderer({
           ? checkTurnTopAnchorRef.current
           : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
         if (latestHeight > 0 && typeof anchorChecker === 'function') {
+          const wasAnchored = anchoredTurnTopKeyRef.current !== null;
           const turnTopAction = anchorChecker(latestHeight);
           if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
             acknowledgeCompanionReadRef.current();
+          } else if (wasAnchored && nearBottomRef.current) {
+            runStickToLatestVerify();
           }
         }
       }
@@ -3808,6 +3824,7 @@ export function MessageRenderer({
     processViewport.inspecting,
     processViewport.resume,
     reconcileReopeningAnchor,
+    runStickToLatestVerify,
     setIsAwayFromBottom,
   ]);
 
