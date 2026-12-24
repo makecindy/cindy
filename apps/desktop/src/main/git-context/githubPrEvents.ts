@@ -31,6 +31,7 @@ export async function refreshGithubPrEvents(
   });
   if (items.length === 0) return;
 
+  let firstTransientError: Error | null = null;
   for (let offset = 0; offset < items.length; offset += PR_GRAPHQL_BATCH_MAX) {
     if (!isCurrent()) return;
     const chunk = items.slice(offset, offset + PR_GRAPHQL_BATCH_MAX);
@@ -45,19 +46,32 @@ export async function refreshGithubPrEvents(
           timer.unref?.();
         }),
       ]);
+    } catch (error) {
+      if (!isCurrent()) return;
+      firstTransientError ??= error instanceof Error ? error : new Error('PR_VERIFICATION_FAILED');
+      continue;
     } finally {
       if (timer) clearTimeout(timer);
     }
     if (!isCurrent()) return;
-    if (results.length !== chunk.length || results.some((result) => !result?.ok)) {
-      throw new Error('PR_VERIFICATION_FAILED');
+    if (results.length !== chunk.length) {
+      firstTransientError ??= new Error('PR_VERIFICATION_FAILED');
+      continue;
     }
 
     for (let i = 0; i < chunk.length; i += 1) {
       if (!isCurrent()) return;
       const { url, pr } = chunk[i]!;
-      const result = results[i]!;
-      if (!result.ok) throw new Error('PR_VERIFICATION_FAILED');
+      const result = results[i];
+      if (!result?.ok) {
+        const isolated =
+          result?.reason === 'gh-sso-required' ||
+          service.isPermissionOrSsoBackedOff?.(pr) === true;
+        if (!isolated) {
+          firstTransientError ??= new Error('PR_VERIFICATION_FAILED');
+        }
+        continue;
+      }
       const before = beforeSignatures[i];
       const after = watch.observedSignature(pr);
       if (refresh.closed?.includes(url) && result.status === 'merged' && !result.metadata?.merged_at && before === undefined) {
@@ -83,4 +97,5 @@ export async function refreshGithubPrEvents(
       }
     }
   }
+  if (isCurrent() && firstTransientError) throw firstTransientError;
 }

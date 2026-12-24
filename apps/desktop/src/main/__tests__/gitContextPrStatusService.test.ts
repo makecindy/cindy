@@ -3116,15 +3116,17 @@ describe('PR/MR 403/429 bounded exponential backoff and recovery', () => {
     expect(fetchPr).toHaveBeenCalledTimes(3);
 
     const url = 'https://github.com/makecindy/cindy/pull/85';
+    const notify = vi.fn();
     await expect(
       refreshGithubPrEvents(
         svc,
-        { notify: vi.fn(), observedSignature: () => undefined },
+        { notify, observedSignature: () => undefined },
         [url],
         () => true,
         { reason: 'overflow', notify: [url] },
       ),
-    ).rejects.toThrow('PR_VERIFICATION_FAILED');
+    ).resolves.toBeUndefined();
+    expect(notify).not.toHaveBeenCalled();
     expect(fetchPr).toHaveBeenCalledTimes(3);
 
     fail403 = false;
@@ -3268,5 +3270,227 @@ describe('PR/MR 403/429 bounded exponential backoff and recovery', () => {
     const afterExpiry = await svc.getStatuses([prA, prB]);
     expect(afterExpiry[0]).toMatchObject({ ok: true, title: 'Fresh 201' });
     expect(fetchPrBatch).toHaveBeenCalledTimes(5);
+  });
+
+  it('does not let a late headerless 429 shorten an active Retry-After serverUntil or double-count attempts', async () => {
+    let now = 9_000_000;
+    let rejectStale429!: (err: unknown) => void;
+    let mr17Calls = 0;
+    const otherMr = { ...gitlabMr, prNumber: 22 };
+    const fetchGitlab = vi.fn(async (_token: string, query: { prNumber: number }) => {
+      if (query.prNumber === 22) {
+        throw Object.assign(new Error('GITLAB_QUERY_FAILED'), { status: 401 });
+      }
+      mr17Calls += 1;
+      if (mr17Calls === 1) {
+        return new Promise<PrRemoteState>((_resolve, reject) => {
+          rejectStale429 = reject;
+        });
+      }
+      if (mr17Calls === 2) {
+        throw Object.assign(new Error('GITLAB_QUERY_FAILED'), {
+          status: 429,
+          rateLimited: true,
+          retryAfterMs: 600_000,
+        });
+      }
+      return remote({ title: 'After Retry-After' });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr: vi.fn(),
+      readGitlabToken: async () => ({ ok: true, token: 'glpat_fixture' }),
+      fetchGitlab,
+      now: () => now,
+    });
+
+    const staleReq = svc.getStatuses([gitlabMr]);
+    await vi.waitFor(() => expect(mr17Calls).toBe(1));
+
+    await svc.getStatuses([otherMr]);
+    svc.invalidateGitlabAuthFailures();
+
+    expect((await svc.getStatuses([gitlabMr]))[0]).toMatchObject({
+      ok: false,
+      reason: 'fetch-failed',
+    });
+    expect(mr17Calls).toBe(2);
+
+    rejectStale429(Object.assign(new Error('GITLAB_QUERY_FAILED'), { status: 429, rateLimited: true }));
+    expect((await staleReq)[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+
+    now += 599_000;
+    await svc.getStatuses([gitlabMr]);
+    await svc.getStatuses([gitlabMr], { refresh: true, waitForFresh: true });
+    expect(mr17Calls).toBe(2);
+
+    now += 1_000;
+    expect((await svc.getStatuses([gitlabMr]))[0]).toMatchObject({
+      ok: true,
+      title: 'After Retry-After',
+    });
+    expect(mr17Calls).toBe(3);
+  });
+
+  it('isolates permission-backed-off PRs in refreshGithubPrEvents across batches while preserving transient failure propagation', async () => {
+    let now = 10_000_000;
+    let transientMode = false;
+    const fetchedPrs: number[] = [];
+    const fetchPr = vi.fn(async (_token: string, query: { prNumber: number }) => {
+      fetchedPrs.push(query.prNumber);
+      if (query.prNumber === 1) {
+        if (transientMode) throw new Error('offline');
+        throw Object.assign(new Error('GITHUB_HTTP_403'), { status: 403 });
+      }
+      return remote({ title: `PR ${query.prNumber}`, head_sha: `sha-${query.prNumber}` });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr,
+      now: () => now,
+    });
+
+    const pr1 = { owner: 'makecindy', repo: 'cindy', prNumber: 1 };
+    expect((await svc.getStatuses([pr1]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    fetchedPrs.length = 0;
+
+    const urls = Array.from({ length: 10 }, (_, i) => `https://github.com/makecindy/cindy/pull/${i + 1}`);
+    const notified: string[] = [];
+    await expect(
+      refreshGithubPrEvents(
+        svc,
+        {
+          notify: async (url) => {
+            notified.push(url);
+          },
+          observedSignature: () => undefined,
+        },
+        urls,
+        () => true,
+        { reason: 'overflow', notify: urls },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(fetchedPrs).not.toContain(1);
+    expect(fetchedPrs).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(notified).toEqual(urls.slice(1));
+
+    now += 70_000;
+    svc.invalidate();
+    transientMode = true;
+    fetchedPrs.length = 0;
+    notified.length = 0;
+    await expect(
+      refreshGithubPrEvents(
+        svc,
+        {
+          notify: async (url) => {
+            notified.push(url);
+          },
+          observedSignature: () => undefined,
+        },
+        urls,
+        () => true,
+        { reason: 'overflow', notify: urls },
+      ),
+    ).rejects.toThrow('PR_VERIFICATION_FAILED');
+    expect(notified).toEqual(urls.slice(1));
+  });
+
+  it('backs off rate-limited GitLab GraphQL sub-requests while preserving usable REST status', async () => {
+    let now = 11_000_000;
+    let graphqlCalls = 0;
+    let restCalls = 0;
+    let graphqlRateLimited = true;
+    const mr = { ...gitlabMr, prNumber: 77 };
+    const fetchImpl: typeof fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/api/graphql')) {
+        graphqlCalls += 1;
+        if (graphqlRateLimited) {
+          return new Response('Too Many Requests', { status: 429, headers: { 'retry-after': '120' } });
+        }
+        return Response.json({
+          data: {
+            project: {
+              mergeRequest: {
+                state: 'opened',
+                draft: false,
+                title: 'Split MR',
+                sourceBranch: 'feat/split',
+                diffHeadSha: 'head-77',
+                resolvableDiscussionsCount: 2,
+                resolvedDiscussionsCount: 1,
+                headPipeline: null,
+              },
+            },
+          },
+        });
+      }
+      restCalls += 1;
+      return Response.json({
+        iid: 77,
+        title: 'Split MR',
+        state: 'opened',
+        source_branch: 'feat/split',
+        sha: 'head-77',
+      });
+    });
+
+    const first = await fetchGitlabMrStatus('glpat_split_test', mr, fetchImpl, 'PRIVATE-TOKEN', {
+      now: () => now,
+    });
+    expect(first).toMatchObject({ state: 'open', title: 'Split MR', checks: null, unresolved_count: null });
+    expect(restCalls).toBe(1);
+    expect(graphqlCalls).toBe(1);
+
+    now += 60_000;
+    const duringBackoff = await fetchGitlabMrStatus('glpat_split_test', mr, fetchImpl, 'PRIVATE-TOKEN', {
+      now: () => now,
+    });
+    expect(duringBackoff).toMatchObject({ state: 'open', title: 'Split MR', checks: null });
+    expect(restCalls).toBe(2);
+    expect(graphqlCalls).toBe(1);
+
+    now += 60_000;
+    graphqlRateLimited = false;
+    const afterBackoff = await fetchGitlabMrStatus('glpat_split_test', mr, fetchImpl, 'PRIVATE-TOKEN', {
+      now: () => now,
+    });
+    expect(afterBackoff).toMatchObject({
+      state: 'open',
+      title: 'Split MR',
+      unresolved_count: 1,
+      checks: { total: 0, passed: 0, failed: 0, pending: 0, skipped: 0 },
+    });
+    expect(restCalls).toBe(3);
+    expect(graphqlCalls).toBe(2);
+  });
+
+  it('caps excessive server Retry-After in GithubReadTransport to the 1-hour ceiling', async () => {
+    let now = 12_000_000;
+    let calls = 0;
+    const transport = new GithubReadTransport(
+      async () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Response('rate limited', { status: 429, headers: { 'retry-after': '86400' } });
+        }
+        return Response.json({ ok: true });
+      },
+      () => now,
+    );
+
+    await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/1')).rejects.toMatchObject({
+      message: 'GITHUB_HTTP_429',
+      status: 429,
+      rateLimited: true,
+      retryAfterMs: 3_600_000,
+    });
+    now += 3_599_000;
+    await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/2')).rejects.toMatchObject({
+      code: 'GITHUB_RATE_LIMITED',
+    });
+    now += 1_000;
+    await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/2')).resolves.toEqual({ ok: true });
   });
 });

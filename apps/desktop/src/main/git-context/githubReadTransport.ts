@@ -11,6 +11,7 @@ import type {
 } from './sharedGithubRateLimit';
 
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 60_000;
+const MAX_RATE_LIMIT_BACKOFF_MS = 60 * 60_000;
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 6;
 const MAX_CACHE_ENTRIES = 1_000;
 
@@ -295,11 +296,14 @@ export class GithubReadTransport {
     quotaEntry?: QuotaEntry,
   ): number {
     const now = this.now();
-    const retryAfterMs = parseRetryAfterMs(headers.get('retry-after'), now);
+    const maxUntil = now + MAX_RATE_LIMIT_BACKOFF_MS;
+    const rawRetryAfter = parseRetryAfterMs(headers.get('retry-after'), now);
+    const retryAfterMs = rawRetryAfter !== null ? Math.min(rawRetryAfter, maxUntil) : null;
     let effectiveUntil: number;
     if (primaryExhausted) {
       const resetSec = Number(headers.get('x-ratelimit-reset'));
-      const resetMs = Number.isFinite(resetSec) && resetSec > 0 ? resetSec * 1000 : 0;
+      const rawResetMs = Number.isFinite(resetSec) && resetSec > 0 ? resetSec * 1000 : 0;
+      const resetMs = rawResetMs > 0 ? Math.min(rawResetMs, maxUntil) : 0;
       const until = Math.max(resetMs, retryAfterMs ?? 0);
       const bucketKey = `${scope}:${bucket}`;
       effectiveUntil = Math.max(

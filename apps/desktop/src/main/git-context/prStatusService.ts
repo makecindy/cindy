@@ -172,6 +172,7 @@ interface ForbiddenBackoffEntry {
   kind: ForbiddenBackoffKind;
   attempts: number;
   status?: number;
+  recordedSeq: number;
 }
 
 interface BackoffSignal {
@@ -370,6 +371,15 @@ export class PrStatusService {
     return startedSeq < this.githubAuthResetSeq;
   }
 
+  isPermissionOrSsoBackedOff(q: PrStatusQuery): boolean {
+    const entry = this.forbiddenBackoff.get(prStatusKey(q));
+    return (
+      entry !== undefined &&
+      entry.until > this.now() &&
+      (entry.kind === 'permission' || entry.kind === 'sso')
+    );
+  }
+
   private activeForbiddenBackoffReason(
     key: string,
     now: number,
@@ -391,7 +401,14 @@ export class PrStatusService {
     if (this.isStaleWrite(key, q, startedSeq, info.kind)) return;
     const prev = this.forbiddenBackoff.get(key);
     const sameStreak = prev !== undefined && prev.kind === info.kind;
-    const attempts = sameStreak ? prev.attempts + 1 : 1;
+    const staleConcurrent = prev !== undefined && startedSeq < prev.recordedSeq;
+    const attempts = staleConcurrent
+      ? sameStreak
+        ? prev.attempts
+        : 1
+      : sameStreak
+        ? prev.attempts + 1
+        : 1;
     const baseMs =
       info.kind === 'rate-limit' ? this.rateLimitBackoffTtlMs : this.forbiddenBackoffTtlMs;
     const maxMs =
@@ -402,18 +419,39 @@ export class PrStatusService {
         ? Math.min(MAX_SERVER_RETRY_AFTER_MS, info.retryAfterMs)
         : 0;
     const delayMs = Math.max(expMs, serverDelayMs);
-    if (delayMs > 0) {
+    const candidateUntil = delayMs > 0 ? now + delayMs : 0;
+    const candidateServerUntil = serverDelayMs > 0 ? now + serverDelayMs : 0;
+    if (staleConcurrent && prev.until > now) {
+      if (sameStreak) {
+        const nextUntil = Math.max(prev.until, candidateUntil);
+        const nextServerUntil = Math.max(prev.serverUntil, candidateServerUntil);
+        if (nextUntil > prev.until || nextServerUntil > prev.serverUntil) {
+          this.forbiddenBackoff.set(key, {
+            ...prev,
+            until: nextUntil,
+            serverUntil: nextServerUntil,
+          });
+        }
+      }
+      return;
+    }
+    const prevActiveUntil = sameStreak && prev.until > now ? prev.until : 0;
+    const prevActiveServerUntil = sameStreak && prev.serverUntil > now ? prev.serverUntil : 0;
+    const nextUntil = Math.max(prevActiveUntil, candidateUntil);
+    const nextServerUntil = Math.max(prevActiveServerUntil, candidateServerUntil);
+    if (nextUntil > now) {
       this.forbiddenBackoff.delete(key);
       while (this.forbiddenBackoff.size >= MAX_FORBIDDEN_BACKOFF_ENTRIES) {
         this.forbiddenBackoff.delete(this.forbiddenBackoff.keys().next().value!);
       }
       this.forbiddenBackoff.set(key, {
-        until: now + delayMs,
-        serverUntil: serverDelayMs > 0 ? now + serverDelayMs : 0,
+        until: nextUntil,
+        serverUntil: nextServerUntil,
         reason: info.reason,
         kind: info.kind,
         attempts,
         status: info.status,
+        recordedSeq: ++this.mutationSeq,
       });
     }
     if (info.kind === 'sso') return;
@@ -425,7 +463,7 @@ export class PrStatusService {
         ...(info.code ? { code: info.code } : {}),
         ...(info.credentialSource ? { credentialSource: info.credentialSource } : {}),
         backoffKind: info.kind,
-        backoffMs: delayMs,
+        backoffMs: Math.max(0, nextUntil - now),
       });
     } else {
       log.debug('fetch pr status backoff extended', {
@@ -434,7 +472,7 @@ export class PrStatusService {
         ...(info.code ? { code: info.code } : {}),
         backoffKind: info.kind,
         attempt: attempts,
-        backoffMs: delayMs,
+        backoffMs: Math.max(0, nextUntil - now),
       });
     }
   }

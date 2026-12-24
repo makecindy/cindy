@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { assertSafeBaseUrl, fetchWithSafeRedirect } from '@cindy/gitlab-client';
 import { isPrHost, sessionPrUrl, type PrChecksSummary } from '@cindy/maker-shared';
 import type { GitlabAuthHeader } from './glabCliTokenSource';
@@ -81,6 +82,7 @@ export async function fetchGitlabMr(
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
   authHeader: GitlabAuthHeader = 'Authorization',
+  now = Date.now(),
 ): Promise<PrRemoteState> {
   if (q.provider !== 'gitlab' || !isPrHost(q.host)) throw new Error('INVALID_GITLAB_IDENTITY');
   const origin = `https://${q.host.toLowerCase()}`;
@@ -91,7 +93,7 @@ export async function fetchGitlabMr(
       query: GITLAB_MR_QUERY,
       variables: { path: `${q.owner}/${q.repo}`, iid: String(q.prNumber) },
     }),
-  });
+  }, now);
   const payload = (await response.json()) as {
     data?: { project?: { mergeRequest?: MergeRequest } };
     errors?: unknown[];
@@ -157,6 +159,29 @@ function parseGitlabRateLimit(
   return { rateLimited: true };
 }
 
+const GITLAB_GRAPHQL_RATE_LIMIT_BASE_MS = 30_000;
+const GITLAB_GRAPHQL_RATE_LIMIT_MAX_MS = 5 * 60_000;
+const MAX_GITLAB_RETRY_AFTER_MS = 60 * 60_000;
+const MAX_GITLAB_GRAPHQL_BACKOFF_ENTRIES = 200;
+
+interface GitlabGraphqlBackoffEntry {
+  until: number;
+  attempts: number;
+  recordedSeq: number;
+}
+
+const defaultGitlabGraphqlBackoff = new Map<string, GitlabGraphqlBackoffEntry>();
+let gitlabGraphqlBackoffSeq = 0;
+
+function gitlabGraphqlBackoffKey(host: string, token: string): string {
+  return `${host.toLowerCase()}:${createHash('sha256').update(token).digest('hex')}`;
+}
+
+export interface FetchGitlabMrStatusOptions {
+  now?: () => number;
+  graphqlBackoff?: Map<string, GitlabGraphqlBackoffEntry>;
+}
+
 async function gitlabRequest(
   origin: string,
   path: string,
@@ -164,6 +189,7 @@ async function gitlabRequest(
   fetchImpl: typeof fetch,
   authHeader: GitlabAuthHeader,
   init: RequestInit = {},
+  now = Date.now(),
 ) {
   assertSafeBaseUrl(origin);
   const response = await fetchWithSafeRedirect(
@@ -188,7 +214,7 @@ async function gitlabRequest(
   if (!response.ok) {
     const rateLimit =
       response.status === 429 || response.status === 403
-        ? parseGitlabRateLimit(response.headers, response.status)
+        ? parseGitlabRateLimit(response.headers, response.status, now)
         : { rateLimited: false };
     throw Object.assign(new Error('GITLAB_QUERY_FAILED'), {
       status: response.status,
@@ -204,8 +230,14 @@ export async function fetchGitlabMrStatus(
   q: PrStatusQuery,
   fetchImpl: typeof fetch,
   authHeader: GitlabAuthHeader = 'Authorization',
+  options?: FetchGitlabMrStatusOptions,
 ): Promise<PrRemoteState> {
   if (q.provider !== 'gitlab' || !isPrHost(q.host)) throw new Error('INVALID_GITLAB_IDENTITY');
+  const readNow = options?.now ?? Date.now;
+  const now = readNow();
+  const backoffMap = options?.graphqlBackoff ?? defaultGitlabGraphqlBackoff;
+  const gqlKey = gitlabGraphqlBackoffKey(q.host, token);
+  const activeGqlBackoff = backoffMap.get(gqlKey);
   const project = encodeURIComponent(`${q.owner}/${q.repo}`);
   const rest = gitlabRequest(
     `https://${q.host.toLowerCase()}`,
@@ -214,8 +246,66 @@ export async function fetchGitlabMrStatus(
     fetchImpl,
     authHeader,
     { signal: AbortSignal.timeout(10_000) },
+    now,
   ).then(response => response.json());
-  const summary = fetchGitlabMr(token, q, fetchImpl, AbortSignal.timeout(3_000), authHeader).catch(() => null);
+  const gqlStartedSeq = gitlabGraphqlBackoffSeq;
+  const summary =
+    activeGqlBackoff !== undefined && activeGqlBackoff.until > now
+      ? Promise.resolve(null)
+      : fetchGitlabMr(token, q, fetchImpl, AbortSignal.timeout(3_000), authHeader, now)
+          .then((result) => {
+            const current = backoffMap.get(gqlKey);
+            if (!current || gqlStartedSeq >= current.recordedSeq) {
+              backoffMap.delete(gqlKey);
+            }
+            return result;
+          })
+          .catch((err) => {
+            const status = (err as { status?: unknown })?.status;
+            const rateLimited = (err as { rateLimited?: unknown })?.rateLimited === true;
+            if (status === 429 || (status === 403 && rateLimited)) {
+              const settledNow = readNow();
+              const prev = backoffMap.get(gqlKey);
+              const staleConcurrent = prev !== undefined && gqlStartedSeq < prev.recordedSeq;
+              const prevActiveUntil = prev && prev.until > settledNow ? prev.until : 0;
+              const attempts = staleConcurrent
+                ? prev.attempts
+                : prev && prev.until <= settledNow
+                  ? prev.attempts + 1
+                  : (prev?.attempts ?? 1);
+              const expMs = Math.min(
+                GITLAB_GRAPHQL_RATE_LIMIT_MAX_MS,
+                GITLAB_GRAPHQL_RATE_LIMIT_BASE_MS * 2 ** Math.min(attempts - 1, 10),
+              );
+              const rawRetryAfter = (err as { retryAfterMs?: unknown })?.retryAfterMs;
+              const serverDelayMs =
+                typeof rawRetryAfter === 'number' &&
+                Number.isFinite(rawRetryAfter) &&
+                rawRetryAfter > 0
+                  ? Math.min(MAX_GITLAB_RETRY_AFTER_MS, rawRetryAfter)
+                  : 0;
+              const nextUntil = Math.max(
+                prevActiveUntil,
+                settledNow + Math.max(expMs, serverDelayMs),
+              );
+              if (staleConcurrent && prev.until > settledNow) {
+                if (nextUntil > prev.until) {
+                  backoffMap.set(gqlKey, { ...prev, until: nextUntil });
+                }
+                return null;
+              }
+              backoffMap.delete(gqlKey);
+              while (backoffMap.size >= MAX_GITLAB_GRAPHQL_BACKOFF_ENTRIES) {
+                backoffMap.delete(backoffMap.keys().next().value!);
+              }
+              backoffMap.set(gqlKey, {
+                until: nextUntil,
+                attempts,
+                recordedSeq: ++gitlabGraphqlBackoffSeq,
+              });
+            }
+            return null;
+          });
   const [mr, extra] = await Promise.all([rest, summary]);
   if (
     mr?.iid !== q.prNumber ||
