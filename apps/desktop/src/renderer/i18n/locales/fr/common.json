@@ -21233,6 +21233,9 @@
     },
     "subscriptionAccountError": {
       "poolCooling": "Les comptes pour ce modèle sont temporairement en pause. Réessayez à la fin du délai.",
+      "poolModelUnsupported": "Aucun des comptes connectés sur cet ordinateur ne propose le modèle sélectionné.",
+      "poolStatusUnavailable": "Impossible de confirmer le statut du compte d’abonnement. Réessayez.",
+      "poolBoundDisabled": "Le compte d’abonnement de la tâche a été désactivé ou supprimé et aucun compte de remplacement n’est disponible.",
       "poolVerification": "Ouvrez les paramètres du fournisseur de modèles sur l’ordinateur qui exécute la tâche, terminez la vérification du compte, puis réessayez.",
       "unreachable": "Le service de comptes Codex est temporairement inaccessible.",
       "rechecking": "Le service de comptes Codex est temporairement inaccessible. Nouvel essai à {{resetAt}}.",

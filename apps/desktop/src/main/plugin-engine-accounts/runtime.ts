@@ -1196,28 +1196,37 @@ interface AcquireOptions {
   routedAccountId?: string;
   exclude?: ReadonlySet<string>;
   dryRun?: boolean;
+  replacingDisabledAccount?: boolean;
 }
 
 interface SelectionMember extends SchedulableMember {
   id: string;
   snapshot?: StatusSnapshot;
   fingerprint?: string;
-  eligibleBeforeModel: boolean;
-  modelSupported: boolean;
+  otherwiseEligibleButUnsupported: boolean;
+  signedInAndSupportsModel: boolean;
   limited: boolean;
-  rejection: PluginPoolRejection | null;
+  rejections: PluginPoolRejection[];
   retryAt: number | null;
 }
 
-function unpinnedSelectionError(candidates: SelectionMember[], now: number): Error {
-  const eligible = candidates.filter(member => member.eligibleBeforeModel);
-  if (eligible.length && eligible.every(member => !member.modelSupported)) return new PluginEngineAccountModelUnavailableError();
-  const reason = candidates[0]?.rejection;
-  if (!reason || !candidates.every(member => member.rejection === reason)) return new Error('No subscription account is available');
-  const times = candidates.map(member => member.retryAt);
-  const retryAt = times.every((at): at is number => at !== null && Number.isSafeInteger(at) && at > now && at <= 8.64e15)
+function unpinnedSelectionError(candidates: SelectionMember[], now: number, replacingDisabledAccount = false): Error {
+  const hasModelMismatch = candidates.some(member => member.otherwiseEligibleButUnsupported);
+  if (hasModelMismatch && !candidates.some(member => member.signedInAndSupportsModel)) {
+    return new PluginEngineAccountModelUnavailableError();
+  }
+  const reasons = [...new Set(candidates.flatMap(member => member.rejections))];
+  if (replacingDisabledAccount) reasons.unshift('bound-disabled');
+  const quotaWithoutConsensus = reasons.length === 1 && reasons[0] === 'quota'
+    && candidates.some(member => !member.rejections.includes('quota'));
+  if (!reasons.length || quotaWithoutConsensus) {
+    return new Error('No subscription account is available');
+  }
+  const times = candidates.filter(member => member.rejections.includes('quota') || member.rejections.includes('cooling'))
+    .map(member => member.retryAt);
+  const retryAt = times.length && times.every((at): at is number => at !== null && Number.isSafeInteger(at) && at > now && at <= 8.64e15)
     ? Math.min(...times) : undefined;
-  return new Error(pluginPoolUnavailableMessage(reason, retryAt));
+  return new Error(pluginPoolUnavailableMessage(reasons, retryAt));
 }
 
 export async function acquirePluginEngineAccount(
@@ -1311,28 +1320,31 @@ export async function acquirePluginEngineAccount(
       const admissible = admissibleFor(snapshot, account);
       const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !cooling;
       const modelSupported = offersModel(snapshot, model);
-      let rejection: PluginPoolRejection | null = null;
+      const rejections: PluginPoolRejection[] = [];
       let retryAt: number | null = null;
-      if (!loggingIn && modelSupported && snapshot?.status && !snapshot.failed) {
-        if (!admissible && !cooling && !usage.limited) {
-          if (needsVerification(snapshot)) {
-            if (signedInFor(snapshot, account)) rejection = 'verification';
-          } else if (snapshot.status.state === 'signed-out' || displayIdentity(snapshot.status)) rejection = 'login';
-        } else if (admissible && usage.limited && !cooling) {
-          rejection = 'quota';
-          retryAt = usage.resetAtMs;
-        } else if (admissible && cooling && !usage.limited) {
-          rejection = 'cooling';
-          retryAt = cooling.until;
+      if (loggingIn) {
+        rejections.push('signing-in');
+      } else if (!snapshot?.status || snapshot.failed || identityUnconfirmed(snapshot, account)) {
+        if (!admissible) rejections.push('status-unavailable');
+      } else if (!admissible) {
+        rejections.push(signedInFor(snapshot, account) && needsVerification(snapshot) ? 'verification' : 'login');
+      }
+      if (modelSupported && !loggingIn) {
+        const quotaBlocked = admissible && usage.limited && (!!cooling || (!!snapshot?.status && !snapshot.failed));
+        if (quotaBlocked) rejections.push('quota');
+        if (cooling) rejections.push('cooling');
+        retryAt = cooling?.until ?? null;
+        if (quotaBlocked) {
+          retryAt = usage.resetAtMs === null ? null : Math.max(usage.resetAtMs, retryAt ?? 0);
         }
       }
       return {
         id: account.id,
         key: account.id,
         snapshot,
-        eligibleBeforeModel,
-        modelSupported,
-        rejection,
+        otherwiseEligibleButUnsupported: eligibleBeforeModel && !modelSupported,
+        signedInAndSupportsModel: signedInFor(snapshot, account) && modelSupported,
+        rejections,
         retryAt,
         ...(snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint ? { fingerprint: snapshot.status.fingerprint } : {}),
         limited: usage.limited,
@@ -1381,7 +1393,10 @@ export async function acquirePluginEngineAccount(
         const candidates = members.filter(entry => !entry.paused && !exclude?.has(entry.id));
         const displayed = new Set(displayedPluginEngineAccounts(state, engineKey, group, selectionSuffix).map(account => account.id));
         const visible = candidates.filter(entry => displayed.has(entry.id));
-        throw unpinnedSelectionError(visible.some(entry => entry.rejection !== 'quota') ? visible : candidates, now);
+        const onlyQuota = (entry: SelectionMember) => entry.rejections.length === 1 && entry.rejections[0] === 'quota';
+        if (visible.length && visible.every(onlyQuota) && !candidates.every(onlyQuota))
+          throw unpinnedSelectionError([], now, options.replacingDisabledAccount);
+        throw unpinnedSelectionError(visible.length ? visible : candidates, now, options.replacingDisabledAccount);
       }
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     }

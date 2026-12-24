@@ -1,3 +1,4 @@
+import { pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
@@ -69,7 +70,7 @@ async function handOff(
 ): Promise<boolean> {
   const owner = activeOwnerScopeKey();
   const lease = await acquirePluginEngineAccount(task.providerId, task.model, [], {
-    resuming: false, exclude: new Set([task.accountId]),
+    resuming: false, exclude: new Set([task.accountId]), replacingDisabledAccount: reason === 'disabled',
   });
   if (!lease) return false;
   try {
@@ -118,7 +119,7 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
     assertOwner();
     if (!remote) return false;
     if (remote.disabled) {
-      if (!remote.available) throw new Error('No subscription account is available');
+      if (!remote.available) throw new Error(pluginPoolUnavailableMessage('bound-disabled'));
     } else if (!remote.blocked || !remote.available) {
       return false;
     }
@@ -158,7 +159,7 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
     }
   }
   if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
-  if (!(await handOff(sessionId, row, task, deps, 'disabled'))) throw new Error('No subscription account is available');
+  if (!(await handOff(sessionId, row, task, deps, 'disabled'))) throw new Error(pluginPoolUnavailableMessage('bound-disabled'));
   return true;
 }
 

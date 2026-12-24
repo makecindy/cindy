@@ -50,6 +50,8 @@ Return to a new task, pick a model from this connection and send “Reply with O
 
 To see the latest models from another computer signed in to your account, select its provider in **Settings → Model Providers**. In **Available Models**, click **Refresh Model List**. If the refresh fails, select **Retry** in the notification.
 
+If a task cannot start with a plugin subscription, check the error in the conversation. It can show that the signed-in accounts on the computer running the task do not offer the selected model, or explain why the accounts are unavailable. If it shows a recovery time, use it to decide when to retry.
+
 ## Why don’t I see a year in review card?
 
 From December 15 through January 7, Cindy shows an invitation on the desktop new task page and mobile home screen if you had token usage on at least seven days in the year being reviewed. The days can be spread out. Using multiple computers on the same day counts once.
