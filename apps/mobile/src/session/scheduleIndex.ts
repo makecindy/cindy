@@ -371,7 +371,15 @@ export async function loadSharedSessionScheduleIndex(
         && invalidationVersion === getScheduleIndexInvalidationVersion(deviceId)) {
         const failedScheduleIds = new Set<string>();
         for (const info of index.values()) {
-          if (info.latestFailedRun || info.hasUnreadFailedRun) failedScheduleIds.add(info.scheduleId);
+          if (info.failedScheduleIds?.length) {
+            for (const id of info.failedScheduleIds) failedScheduleIds.add(id);
+          }
+          if (info.latestFailedRun?.scheduleId) {
+            failedScheduleIds.add(info.latestFailedRun.scheduleId);
+          }
+          if (info.hasUnreadFailedRun || (info.latestFailedRun && !info.latestFailedRun.scheduleId)) {
+            failedScheduleIds.add(info.scheduleId);
+          }
         }
         scheduleBoundSessionsByDevice.set(deviceId, {
           sessionIds: new Set(index.keys()),
@@ -431,7 +439,7 @@ export function invalidateRunningSessionScheduleEntries(
     const info = current.get(sessionId);
     if (!info?.running) continue;
     next ??= new Map(current);
-    next.set(sessionId, { ...info, running: false });
+    next.set(sessionId, { ...info, running: false, runningBeforeOffline: true });
   }
   return next ?? current;
 }
@@ -455,6 +463,14 @@ export function replaceSessionScheduleIndexEntries(
     if (ids.has(sessionId)) merged.set(sessionId, info);
   }
   return scheduleInfoMapsEqual(current, merged) ? current : merged;
+}
+
+export function restoreSessionScheduleIndexEntries(
+  current: Map<string, RemoteSessionScheduleInfo>,
+  restored: Readonly<Record<string, RemoteSessionScheduleInfo>> = {},
+): Map<string, RemoteSessionScheduleInfo> {
+  const missing = Object.entries(restored).filter(([sessionId]) => !current.has(sessionId));
+  return missing.length > 0 ? new Map([...current, ...missing]) : current;
 }
 
 export function clearConfirmedScheduleRunReads(
@@ -500,6 +516,7 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.unreadCount === b.unreadCount
     && !!a.hasUnreadFailedRun === !!b.hasUnreadFailedRun
     && stringListsEqual(a.unreadFailedRunIds ?? [], b.unreadFailedRunIds ?? [])
+    && stringListsEqual(a.failedScheduleIds ?? [], b.failedScheduleIds ?? [])
     && a.latestFailedRun?.runId === b.latestFailedRun?.runId
     && a.latestFailedRun?.firedAt === b.latestFailedRun?.firedAt
     && a.latestFailedRun?.finishedAt === b.latestFailedRun?.finishedAt
@@ -514,6 +531,7 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.latestFailedRun?.nextFireAt === b.latestFailedRun?.nextFireAt
     && a.latestFailedRun?.errorMsg === b.latestFailedRun?.errorMsg
     && a.running === b.running
+    && !!a.runningBeforeOffline === !!b.runningBeforeOffline
     && a.latestRunAt === b.latestRunAt
     && a.scheduleStatus === b.scheduleStatus
     && a.nextFireAt === b.nextFireAt

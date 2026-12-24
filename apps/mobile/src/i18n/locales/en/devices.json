@@ -781,7 +781,9 @@
         "automations": "Automation sessions",
         "taskCreated": "Sessions from other sessions",
         "teammates": "Buddy sessions",
-        "im": "IM sessions"
+        "im": "IM sessions",
+        "taskSuggestions": "Session suggestions",
+        "inboxClearedHint": "Inbox clear message"
       },
       "taskInfoSection": {
         "identity": "Session markers",
@@ -854,6 +856,7 @@
     },
     "viewAllConversations": "View all {{count}} sessions",
     "viewAllRuns": "View all {{count}} runs",
+    "viewAllRunsEntry": "View all runs",
     "preview": {
       "needAttention": "{{count}} need attention",
       "waiting": "{{count}} waiting",
@@ -1148,6 +1151,7 @@
     "artifacts": "Artifacts",
     "direct": "Buddy Messages",
     "settings": "Models & Permissions",
+    "confirmToggleOff": "Turn Off",
     "search": "Search Messages",
     "models": "Model Chain",
     "permissions": "Operation Permissions",

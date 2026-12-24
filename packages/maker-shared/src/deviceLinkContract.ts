@@ -441,6 +441,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'local-db:messages:view-intent',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'maker:send',
   'maker:list-active',
   'maker:set-model',

@@ -80,8 +80,10 @@ describe('shared provider discovery', () => {
   ])('restores OpenCode MIME image input on refresh without changing user denials: %s', (sourceUrl, id, context) => {
     const discovered = parseModelsListResponse({ data: [
       { id, limit: { context, output: 32_000 },
+        capabilities: { tools: { supported: true } },
         modalities: { input: ['text', 'image/jpeg', 'image/png', 'image/gif', 'image/webp'], output: ['text'] } },
-      { id: 'deepseek-v4-pro', modalities: { input: ['text'], output: ['text'] } },
+      { id: 'deepseek-v4-pro', capabilities: { tools: { supported: false } },
+        modalities: { input: ['text'], output: ['text'] } },
     ] }, sourceUrl)!;
     expect(discovered[0].discoveredMetadata).toMatchObject({ supportsImageInput: true,
       modalities: { input: ['text', 'image'], output: ['text'] } });
@@ -91,15 +93,62 @@ describe('shared provider discovery', () => {
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
       const provider = buildUserProvider({ id: 'opencode', name: 'OpenCode', runtimes: { [agent]: runtime } });
       expect(provider.models[agent]?.find(model => model.id === id)).toMatchObject({
-        supportsImageInput: true, contextWindow: context, maxOutput: 32_000,
+        supportsImageInput: true, supportsToolCalls: true,
+        contextWindow: context, contextWindowMax: context, maxOutput: 32_000,
       });
-      expect(provider.models[agent]?.find(model => model.id === 'deepseek-v4-pro')?.supportsImageInput).toBe(false);
+      expect(provider.models[agent]?.find(model => model.id === 'deepseek-v4-pro'))
+        .toMatchObject({ supportsImageInput: false, supportsToolCalls: false });
       const disabled = buildUserProvider({ id: 'opencode', name: 'OpenCode', runtimes: { [agent]: {
         ...runtime, models: models.map((model: typeof previous[number]) => ({ ...model, supportsImageInput: false })),
       } } });
       expect(disabled.models[agent]?.find(model => model.id === id)?.supportsImageInput).toBe(false);
     }
     expect(previous[0].discoveredMetadata.supportsImageInput).toBe(false);
+  });
+
+  it.each([
+    ['https://opencode.ai/zen/v1/models', false],
+    ['https://opencode.ai/inference/v1/models', false],
+    ['https://opencode.ai/zen/go/v1/models', false],
+    ['https://opencode.ai/inference/go/v1/models', false],
+    ['https://proxy.example/zen/go/v1/models', true],
+  ])('classifies OpenCode discovery without replacing model capabilities: %s', (sourceUrl, nonChatSelectable) => {
+    const specialized = [
+      { id: 'jev-1.16', type: 'decision' },
+      { id: 'minimax-h3-video', type: 'video' },
+      { id: 'minimax-h3-image', type: 'image' },
+    ];
+    const embedding = { id: 'text-embedding-3-small', type: 'embedding' };
+    const discovered = parseModelsListResponse({ data: [
+      ...specialized,
+      embedding,
+      { id: 'project-image', type: 'image', mode: 'image_generation' },
+      { id: 'glm-5.3-fast', type: 'chat' },
+      { id: 'legacy-model' },
+    ] }, sourceUrl)!;
+    const models = mergeDiscoveredRuntimeModels([], discovered);
+    const runtime = { baseUrl: sourceUrl.replace(/\/models$/, ''), wireProtocol: 'openai-chat' as const, models };
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const provider = buildUserProvider({ id: 'opencode-probe', name: 'OpenCode', runtimes: { [agent]: runtime } });
+      const chatIds = provider.models[agent]!
+        .filter(model => isAgentSelectableModel(model, { userProvider: true }))
+        .map(model => model.id);
+      expect(chatIds).toEqual([
+        ...(nonChatSelectable ? specialized.map(model => model.id) : []),
+        'glm-5.3-fast',
+        'legacy-model',
+      ]);
+      expect(provider.embeddingModels?.map(model => model.id)).toContain(embedding.id);
+      expect(provider.imageModels?.map(model => model.id)).toContain('project-image');
+    }
+    const refreshed = mergeDiscoveredRuntimeModels(models, parseModelsListResponse({
+      data: [{ id: 'jev-1.16', type: 'chat' }],
+    }, sourceUrl)!);
+    const provider = buildUserProvider({ id: 'opencode-probe', name: 'OpenCode', runtimes: {
+      pi: { ...runtime, models: refreshed },
+    } });
+    expect(provider.models.pi?.some(model => model.id === 'jev-1.16' &&
+      isAgentSelectableModel(model, { userProvider: true }))).toBe(true);
   });
 
   it('keeps coarse OpenCode media types while excluding document MIME from vision', () => {
@@ -110,6 +159,27 @@ describe('shared provider discovery', () => {
       expect(model.discoveredMetadata).toMatchObject({ supportsImageInput: false,
         modalities: { input: ['text', 'audio', 'video'], output: ['image'] } });
     }
+  });
+
+  it('uses the documented Anthropic model-list fields only on the official API', () => {
+    const payload = { data: [{ id: 'claude-opus-5-5', max_input_tokens: 1_000_000, max_tokens: 131_072,
+      capabilities: { image_input: { supported: true }, server_tools: { supported: true } } }] };
+    const [official] = parseModelsListResponse(payload, 'https://api.anthropic.com/v1/models?limit=100')!;
+    expect(official.discoveredMetadata).toMatchObject({
+      contextWindow: 1_000_000, contextWindowMax: 1_000_000, maxOutputTokens: 131_072, supportsImageInput: true,
+    });
+    expect(official.discoveredMetadata?.supportsToolCalls).toBeUndefined();
+    const [proxy] = parseModelsListResponse(payload, 'https://proxy.example/v1/models')!;
+    expect(proxy.discoveredMetadata).toEqual({ contextWindow: 1_000_000 });
+  });
+
+  it('keeps missing or malformed tool and speed declarations unknown', () => {
+    const payload = { data: [{ id: 'private-model', capabilities: { tools: { supported: 'false' } },
+      service_tiers: [{}], additional_speed_tiers: [42] }] };
+    const [model] = parseModelsListResponse(payload, 'https://opencode.ai/zen/go/v1/models')!;
+    expect(model.discoveredMetadata?.supportsToolCalls).toBeUndefined();
+    expect(model.discoveredMetadata?.supportsFastMode).toBeUndefined();
+    expect(model.supportsUltrafastMode).toBeUndefined();
   });
 
   it.each([

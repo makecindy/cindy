@@ -157,4 +157,297 @@ describe('history FTS ranking through production search', () => {
     await searchChatHistoryHybrid(defaults);
     expect(plans.some(detail => detail.includes('USE TEMP B-TREE FOR ORDER BY'))).toBe(false);
   });
+
+  it('keeps underscore, dot, colon, and hyphen identifiers intact without scattered or space-separated noise', async () => {
+    for (let i = 0; i < 80; i++) {
+      add(`ios-noise-${i}`, 'a', 'user', 5000 + i, 'iOS app build and manifest.json build_ios');
+    }
+    for (let i = 0; i < 160; i++) {
+      add(`ios-space-${i}`, 'a', 'user', 6000 + i, 'ios build manifest');
+      add(`dot-space-${i}`, 'a', 'user', 7000 + i, 'Directory Build targets');
+      add(`colon-space-${i}`, 'a', 'user', 8000 + i, 'maker get session');
+      add(`hyphen-space-${i}`, 'a', 'user', 9000 + i, 'cindy github');
+      add(`env-noise-${i}`, 'a', 'user', 9500 + i, 'check env variable');
+    }
+    add('exact-manifest', 'a', 'user', 1000, 'inspect ios_build_manifest output');
+    add('exact-targets', 'a', 'user', 1100, 'edit Client/Directory.Build.targets now');
+    add('exact-ipc', 'a', 'user', 1200, 'invoke maker:get-session handler');
+    add('exact-kebab', 'a', 'user', 1300, 'update cindy-github plugin');
+    add('exact-dotenv', 'a', 'user', 1400, 'load .env secrets');
+    add('exact-flag', 'a', 'user', 1500, 'run git push --force-with-lease');
+
+    for (const [query, expectedId] of [
+      ['ios_build_manifest', 'exact-manifest'],
+      ['Directory.Build.targets', 'exact-targets'],
+      ['maker:get-session', 'exact-ipc'],
+      ['cindy-github', 'exact-kebab'],
+      ['.env', 'exact-dotenv'],
+      ['--force-with-lease', 'exact-flag'],
+    ] as const) {
+      const result = await searchChatHistoryHybrid({
+        ...defaults,
+        query,
+        ftsPoolLimit: 50,
+        filterVisibleConversationHits: true,
+      });
+      expect(result.hits.map(hit => hit.messageId)).toEqual([expectedId]);
+    }
+  });
+
+  it('strips trailing prose punctuation so queries like error: timeout and done. still match normal text', async () => {
+    add('prose-hit', 'a', 'user', 1000, 'request error caused timeout and is done now');
+    const colonResult = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'error: timeout',
+      ftsPoolLimit: 20,
+      filterVisibleConversationHits: true,
+    });
+    expect(colonResult.hits.map(hit => hit.messageId)).toContain('prose-hit');
+
+    const periodResult = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'done.',
+      ftsPoolLimit: 20,
+      filterVisibleConversationHits: true,
+    });
+    expect(periodResult.hits.map(hit => hit.messageId)).toContain('prose-hit');
+  });
+
+  it('ranks exact phrase hits ahead of AND and scattered OR noise for multi-word queries', async () => {
+    for (let i = 0; i < 80; i++) {
+      add(`build-noise-${i}`, 'a', 'user', 5000 + i, 'Build Build Build step failed');
+    }
+    add('all-tokens', 'a', 'user', 2000, 'check Directory settings and targets for Build');
+    add('exact-phrase', 'a', 'user', 1000, 'edit Directory Build targets now');
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'Directory Build targets',
+      ftsPoolLimit: 20,
+    });
+    expect(result.hits[0]?.messageId).toBe('exact-phrase');
+    expect(result.hits[1]?.messageId).toBe('all-tokens');
+  });
+
+  it('does not let hidden attachment phrase hits exhaust the visible conversation FTS pool', async () => {
+    for (let i = 0; i < 151; i++) {
+      const hidden = JSON.stringify({
+        text: 'Done.',
+        files: [{ name: `login error ${i}.log` }],
+      });
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(`hidden-phrase-${i}`, `hidden-phrase-${i}`, 'a', 'user', hidden, 5000 + i, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(`hidden-phrase-${i}`, 'a', 'user', cjkSeg(hidden));
+    }
+    add('visible-and', 'a', 'user', 2000, 'login worked but error occurred');
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'login error',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(result.hits.map(hit => hit.messageId)).toContain('visible-and');
+    expect(result.hits.some(hit => hit.messageId.startsWith('hidden-phrase-'))).toBe(false);
+  });
+
+  it('does not let Porter-stemmed phrase hits starve literal all-token matches', async () => {
+    const filler = ' filler'.repeat(40);
+    for (let i = 0; i < 151; i++) {
+      add(`stemmed-phrase-${i}`, 'a', 'user', 5000 + i, `building targets${filler}`);
+    }
+    add('literal-all-tokens', 'a', 'user', 2000, 'build succeeded after selecting target');
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'build target',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(result.hits[0]?.messageId).toBe('literal-all-tokens');
+  });
+
+  it('promotes OR-only normalized exact JSON matches even when AND or phrase stages fill the pool', async () => {
+    for (let i = 0; i < 400; i++) {
+      add(`bg-${i}`, 'a', 'assistant', 1000 + i, 'unrelated short status note');
+    }
+    const filler = ' filler'.repeat(200);
+    for (let i = 0; i < 151; i++) {
+      add(`and-long-${i}`, 'a', 'assistant', 5000 + i, `login${filler} error`);
+    }
+    const structuredJson = JSON.stringify([{ type: 'text', text: 'login\nerror' }]);
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('json-exact', 'json-exact', 'a', 'assistant', structuredJson, 2000, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('json-exact', 'a', 'assistant', cjkSeg(structuredJson));
+
+    const fromAndPool = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'login error',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(fromAndPool.hits[0]?.messageId).toBe('json-exact');
+    expect(fromAndPool.poolCapped).toBe(true);
+
+    for (let i = 0; i < 151; i++) {
+      add(`phrase-long-${i}`, 'a', 'assistant', 6000 + i, `login error${filler}`);
+    }
+    const fromPhrasePool = await searchChatHistoryHybrid({
+      ...defaults,
+      query: 'login error',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(fromPhrasePool.hits.slice(0, 10).map((hit) => hit.messageId)).toContain('json-exact');
+    expect(fromPhrasePool.poolCapped).toBe(true);
+  });
+
+  it('pages past hidden single-word FTS hits and preserves raw truncation when hidden rows exceed the page budget', async () => {
+    const insertHidden = (id: string, at: number) => {
+      const hidden = JSON.stringify({
+        text: 'Done.',
+        files: [{ name: `login_${id}.log` }],
+      });
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, 'a', 'user', hidden, at, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(id, 'a', 'user', cjkSeg(hidden));
+    };
+    const filler = ' filler'.repeat(80);
+    for (let i = 0; i < 151; i++) insertHidden(`hidden-one-${i}`, 5000 + i);
+    add('visible-beyond-151', 'a', 'user', 1000, `login${filler}`);
+
+    const recovered = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'login',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(recovered.hits.map((hit) => hit.messageId)).toContain('visible-beyond-151');
+    expect(recovered.poolCapped).toBe(false);
+
+    db.prepare("DELETE FROM messages WHERE id = 'visible-beyond-151'").run();
+    db.prepare("DELETE FROM messages_fts WHERE message_id = 'visible-beyond-151'").run();
+    db.prepare("DELETE FROM messages WHERE id = 'a'").run();
+    db.prepare("DELETE FROM messages_fts WHERE message_id = 'a'").run();
+    for (let i = 151; i < 620; i++) insertHidden(`hidden-one-${i}`, 5000 + i);
+    add('visible-beyond-budget', 'a', 'user', 900, `login${filler}${filler}`);
+
+    const capped = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'login',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(capped.hits).toEqual([]);
+    expect(capped.poolCapped).toBe(true);
+  });
+
+  it('validates complete visible content for rows longer than 16KB before tiering', async () => {
+    const longUnrelatedText = 'unrelated status line '.repeat(850);
+    for (let i = 0; i < 151; i++) {
+      const hiddenLong = JSON.stringify({
+        text: longUnrelatedText,
+        files: [{ name: `login error ${i}.log` }],
+      });
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(`hidden-long-${i}`, `hidden-long-${i}`, 'a', 'user', hiddenLong, 5000 + i, null);
+      db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+        .run(`hidden-long-${i}`, 'a', 'user', cjkSeg(hiddenLong));
+    }
+    add('short-visible-and', 'a', 'user', 2000, 'login worked but error occurred');
+    const longVisibleExact = JSON.stringify({
+      text: `${longUnrelatedText} hit login error at tail`,
+    });
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('long-visible-exact', 'long-visible-exact', 'a', 'user', longVisibleExact, 3000, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('long-visible-exact', 'a', 'user', cjkSeg(longVisibleExact));
+
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'login error',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(result.hits[0]?.messageId).toBe('long-visible-exact');
+    expect(result.hits.map((hit) => hit.messageId)).toContain('short-visible-and');
+    expect(result.hits.some((hit) => hit.messageId.startsWith('hidden-long-'))).toBe(false);
+  });
+
+  it('projects cloud-history imported replies before assigning visible-match tiers', async () => {
+    for (let i = 0; i < 400; i++) {
+      add(`bg-cloud-${i}`, 'a', 'assistant', 1000 + i, 'unrelated short note');
+    }
+    const filler = ' filler'.repeat(200);
+    for (let i = 0; i < 151; i++) {
+      add(`and-cloud-${i}`, 'a', 'assistant', 5000 + i, `build${filler} target`);
+    }
+    const importedBlocks = JSON.stringify([
+      { type: 'text', text: 'bui' },
+      { type: 'text', text: 'ld target' },
+    ]);
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('imported-exact', 'cloud-history:imported-exact', 'a', 'assistant', importedBlocks, 2000, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('imported-exact', 'a', 'assistant', cjkSeg(importedBlocks));
+
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'build target',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(result.hits[0]?.messageId).toBe('imported-exact');
+    expect(result.poolCapped).toBe(true);
+  });
+
+  it('recovers underscore identifiers immediately after JSON-escaped newline or tab without admitting scattered noise', async () => {
+    for (let i = 0; i < 80; i++) {
+      add(`noise-scatter-${i}`, 'a', 'assistant', 5000 + i, 'iOS app build and manifest.json');
+    }
+    const nlJson = JSON.stringify([{ type: 'text', text: 'Check:\nios_build_manifest' }]);
+    const tabJson = JSON.stringify([{ type: 'text', text: 'Path:\tios_build_manifest' }]);
+    const importedSplitJson = JSON.stringify([
+      { type: 'text', text: 'ios_' },
+      { type: 'text', text: 'build_manifest' },
+    ]);
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('json-nl-ident', 'json-nl-ident', 'a', 'assistant', nlJson, 2000, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('json-nl-ident', 'a', 'assistant', cjkSeg(nlJson));
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('json-tab-ident', 'json-tab-ident', 'a', 'assistant', tabJson, 2100, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('json-tab-ident', 'a', 'assistant', cjkSeg(tabJson));
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run('cloud-split-ident', 'cloud-history:cloud-split-ident', 'a', 'assistant', importedSplitJson, 2200, null);
+    db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+      .run('cloud-split-ident', 'a', 'assistant', cjkSeg(importedSplitJson));
+
+    const result = await searchChatHistoryHybrid({
+      ...defaults,
+      sessionIds: ['a'],
+      query: 'ios_build_manifest',
+      ftsPoolLimit: 151,
+      fusePoolLimit: 150,
+      filterVisibleConversationHits: true,
+    });
+    expect(result.hits.map((hit) => hit.messageId).sort()).toEqual([
+      'cloud-split-ident',
+      'json-nl-ident',
+      'json-tab-ident',
+    ]);
+  });
 });

@@ -201,6 +201,9 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
         const error = extractIpcError(new Error(result.error.message));
         if (error) throwIpcError(error.code, error.message);
       }
+      if (String(result.error.code) === 'MODEL_VISIBILITY_NOT_READY') {
+        throwIpcError('MODEL_VISIBILITY_NOT_READY', result.error.message);
+      }
       if (result.error.code === 'CHANNEL_NOT_ALLOWED') {
         throwIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', result.error.message);
       }

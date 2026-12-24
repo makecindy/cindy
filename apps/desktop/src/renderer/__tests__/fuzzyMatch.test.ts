@@ -25,6 +25,11 @@ describe('fuzzyMatch — base behavior', () => {
     expect(r!.indices).toEqual([0, 3, 6]);
   });
 
+  it('preserves whole supplementary characters in a noncontiguous query', () => {
+    expect(fuzzyMatch('𠮷野🚀計画', '𠮷🚀画')?.indices).toEqual([0, 1, 3, 4, 6]);
+    expect(fuzzyMatch('🚀', '🚀'.slice(0, 1))).toBeNull();
+  });
+
   it('produces strictly ascending indices', () => {
     const r = fuzzyMatch('refactor session header', 'rsh');
     expect(r).not.toBeNull();

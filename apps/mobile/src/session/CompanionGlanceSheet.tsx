@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Linking, View } from 'react-native';
 import { Check, ChevronDown, ChevronRight, ChevronUp, Monitor, ScanSearch, X } from 'lucide-react-native';
@@ -277,7 +278,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     const expectedFolder = teammateFolderName(botId);
     const { isExplicitPartnerSession } = createMobileTeammateKeyResolver({ teammates: roster, cloudIds, cindyIds });
     const eligible = sessions.filter(task =>
-      task.orcaRole !== 'worker' && task.id !== sessionId &&
+      isTaskListSession(task) && task.id !== sessionId &&
       (task.status === 'active' || task.status === 'archived'),
     );
     const { claimedByGroup } = collectMobileGroupAssistantSessions(eligible, groups, isExplicitPartnerSession);

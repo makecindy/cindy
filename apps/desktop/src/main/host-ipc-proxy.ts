@@ -175,6 +175,12 @@ const SCHEDULE_V2_CHANNELS = new Set([
   'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
 ]);
 
+const PRICE_OVERRIDE_V2_CHANNELS = new Set([
+  'maker:model-price-override:get',
+  'maker:model-price-override:reset',
+  'maker:model-price-override:set',
+]);
+
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
 
@@ -796,6 +802,17 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
       const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
       if (offered.has(extended.channel)) entry = extended;
+    }
+    if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else if (entry.channel === 'maker:model-price-override:set') {
+        const quote = args[1];
+        if (quote && typeof quote === 'object' && 'timeOfUse' in quote && quote.timeOfUse !== undefined) {
+          throw unsupported(extended ?? entry);
+        }
+      }
     }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>
       offered.get(channel) !== hostIpcFingerprint(findHostIpcEntry(channel)!) || mismatched.has(channel))) throw unsupported(entry);

@@ -163,6 +163,7 @@ export interface ProxyOptions {
   responseObserver?: ResponseObserver;
   localResponseObserver?: ResponseObserver;
   transformResponse?: ResponseTransform;
+  rewriteErrorResponse?: (ctx: ResponseObserverCtx) => ((body: Buffer) => Buffer | null) | null;
   logger?: ProxyLogger;
   recoveryRules?: RecoveryRule[];
   host?: string;

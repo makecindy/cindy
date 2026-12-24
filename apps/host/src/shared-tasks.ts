@@ -1,101 +1,25 @@
-import { createHash, randomBytes } from 'node:crypto';
-import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation, AgentNetSharingClient, AgentNetSharingTransport } from '@cindy/agent-net';
+import { randomBytes } from 'node:crypto';
+import { parseAgentNetSharingInvitation, AgentNetSharingTransport } from '@cindy/agent-net';
 import { identityFromSeed, signature, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { agentNetSharingSubject } from '@cindy/agent-net-protocol';
-import { AgentNetClient, type AgentNetClientTransport } from '@cindy/agent-net-relay/client';
+import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { buildSharedTaskInvitationLink, createSharedTaskApi, parseSharedTaskInvitation, sharedTaskAccountName,
-  type SharedTaskApiOptions, type SharedTaskListing } from '@cindy/device-link';
-import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+  type SharedTaskListing } from '@cindy/device-link';
 import type { AgentNetSharingRoute } from '../../desktop/src/main/device-link/agentNetSharing.js';
-import { sharingVaultFiles, publishSharingVault, readSharingVault, validSharingRoute, type SharingVaultCodec, type SharingVaultFile } from '../../desktop/src/main/device-link/agentNetSharingVaultCore.js';
+import type { SharingVaultCodec } from '../../desktop/src/main/device-link/agentNetSharingVaultCore.js';
+import { agentNetShareOriginKey as originKey, createHostAgentNetShareRoutes, sameAgentNetShareOrigin as sameOrigin,
+  type HostSharingNetwork } from './agent/wave4/agentNetShareRoutesCore.js';
 
-export interface HostSharingNetwork {
-  service(): AgentNetSharingRoute | null;
-  allowLegacy(): boolean;
-  encryptedActive(): boolean;
-  serverRoot: string;
-  app: 'cindy' | 'cindycn' | 'cindydev';
-  realm: 'global' | 'cn';
-  displayName(): string | null;
-  legacyRequest: SharedTaskApiOptions['request'];
-  member(route: AgentNetSharingRoute): AgentNetClient | null;
-  identityCard(nonce: string, check: () => void): Promise<{ card: string; expiresAt: string }>;
-  fetch: typeof fetch;
-  createWebSocket: NonNullable<AgentNetClientTransport['createWebSocket']>;
-}
-function originKey(r: AgentNetSharingRoute) {
-  return JSON.stringify([r.v, r.region, r.server, r.networkId, r.rootPublicKey]);
-}
-function sameOrigin(a: AgentNetSharingRoute, b: AgentNetSharingRoute) {
-  return originKey(a) === originKey(b) && a.hostDeviceId === b.hostDeviceId;
-}
+export type { HostSharingNetwork };
 
 export function createHostSharedTaskApi(profile: string, owner: string, device: string, codec: SharingVaultCodec,
   net: HostSharingNetwork, check: () => void, journalIds: () => Promise<string[]> = async () => []) {
-  const paths = (version: 2 | 3) => ownerScopedPath(profile, owner, 'device-link-relay', 'agent-net', `sharing-v${version}.enc`);
-  const ciphertexts = new Map<2 | 3, string | null>();
-  const documents = new Map<2 | 3, SharingVaultFile>();
-  const guardRoute = (r: AgentNetSharingRoute) => {
-    if (!validSharingRoute(r, () => Boolean(pinnedMember(r)))) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
-  };
-  function pinnedMember(r: AgentNetSharingRoute) {
-    const m = net.member(r);
-    return m && m.rootPublicKey === r.rootPublicKey && m.certificate.networkId === r.networkId && m.base === r.server ? m : null;
-  }
-  function load(version: 2 | 3) {
-    check();
-    const cached = documents.get(version);
-    if (cached) return cached;
-    const saved = readSharingVault(profile, paths(version), version, codec, cipher => ciphertexts.set(version, cipher));
-    for (const route of [...saved.routes, ...saved.services ?? []]) {
-      if (!route || route.v !== version) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
-      guardRoute(route);
-    }
-    documents.set(version, saved);
-    return saved;
-  }
-  function routes() {
-    const all = [...load(2).routes, ...load(3).routes].filter(r => r.kind === 'shared-task');
-    if (new Set(all.map(r => r.resourceId)).size !== all.length) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-    return all;
-  }
-  function routeFor(id: string) { return routes().find(r => r.resourceId === id); }
-  function save(saved: SharingVaultFile) {
-    const file = paths(saved.version);
-    if (sharingVaultFiles.read(profile, file) !== ciphertexts.get(saved.version)) {
-      documents.delete(saved.version);
-      throw new Error('AGENT_NET_SHARING_VAULT_CHANGED');
-    }
-    ciphertexts.set(saved.version, publishSharingVault(profile, file, saved, codec, check));
-    documents.set(saved.version, saved);
-  }
-  function remember(r: AgentNetSharingRoute) {
-    guardRoute(r);
-    const previous = routeFor(r.resourceId);
-    if (previous && !sameOrigin(previous, r)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-    if (previous && Object.keys(r).every(k => Object.is(previous[k as keyof typeof r], r[k as keyof typeof r]))) return;
-    const doc = load(r.v);
-    if (!previous && doc.routes.length >= 1024) throw new Error('AGENT_NET_SHARING_ROUTE_LIMIT');
-    save({ ...doc, routes: previous ? doc.routes.map(item => item === previous ? { ...item, ...r } : item) : [...doc.routes, r] });
-  }
-  function business(r: AgentNetSharingRoute) {
-    guardRoute(r);
-    if (r.retired) throw new Error('PERMISSION_DENIED');
-    const doc = load(r.v);
-    const member = r.memberId || r.guest ? null : pinnedMember(r);
-    if (r.v === 3 && !r.guest && !r.memberId && !member) throw new Error('AGENT_NET_SHARING_MEMBER_UNAVAILABLE');
-    if (ciphertexts.get(r.v) === null) save(doc);
-    const identity = identityFromSeed('cindy-agent-net/sharing-business/2', doc.seed, device);
-    const client = new AgentNetSharingClient({
-      base: r.server, networkId: r.networkId, rootPublicKey: r.rootPublicKey, privateSharing: r.v === 3,
-      ownerPinnedHttp: Boolean(member), assertCurrent: check, hash: bytes => createHash('sha256').update(bytes).digest(),
-      signer: { identity, random: async () => randomBytes(18).toString('base64url'), sign: async data => signature(identity.signingPrivateKey, data) },
-      fetch: (...args) => { check(); return net.fetch(...args); },
-      memberAuthorization: member ? (method, route, body) => { check(); return member.header(method, route, body); } : undefined,
-      getIdentityCard: nonce => net.identityCard(nonce, check),
-    });
-    return { client, member, identity };
-  }
+  const vault = createHostAgentNetShareRoutes({ profile, owner, device, codec, network: net, check });
+  const { pinnedMember } = vault;
+  const business = (r: AgentNetSharingRoute) => vault.business(r, { refuseRetired: true });
+  const routes = () => vault.routes('shared-task');
+  const routeFor = (id: string) => vault.route('shared-task', id) ?? undefined;
+  const remember = (r: AgentNetSharingRoute) => { vault.remember(r, { newAdmission: true }); };
   function apiFor(r: AgentNetSharingRoute | null) {
     return createSharedTaskApi({
       captureScope: () => ({ isCurrent() { check(); return true; } }),
@@ -124,7 +48,7 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       const known = routes();
       const sources = new Map<string, AgentNetSharingRoute | null>();
       if (net.allowLegacy()) sources.set('legacy', null);
-      for (const r of [...known, ...load(2).services ?? [], ...load(3).services ?? [], net.service()]) {
+      for (const r of [...known, ...vault.services(), net.service()]) {
         if (r && !r.retired) sources.set(sourceKey(r), r);
       }
       if (!sources.size) throw new Error('DEVICE_LINK_NOT_CONNECTED');
@@ -192,14 +116,7 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
     async create(...args: Parameters<ReturnType<typeof createSharedTaskApi>['create']>) {
       const selected = net.service();
       if (!selected && net.encryptedActive()) throw new Error('DEVICE_LINK_NOT_CONNECTED');
-      if (selected) {
-        const doc = load(selected.v);
-        if (!doc.services?.some(r => originKey(r) === originKey(selected))) {
-          if ((doc.services?.length ?? 0) >= 1024) throw new Error('AGENT_NET_SHARING_SERVICE_LIMIT');
-          guardRoute(selected);
-          save({ ...doc, services: [...doc.services ?? [], selected] });
-        }
-      }
+      if (selected) vault.rememberService(selected);
       const value = await apiFor(selected).create(...args);
       check();
       if (selected) remember({ ...selected, kind: 'shared-task', resourceId: value.sharedTaskId, hostDeviceId: device });
@@ -211,7 +128,7 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       check();
       if (route !== routeFor(id)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
       if (route?.guest && !route.memberId && detail.status === 'active') {
-        const subject = route.v === 3 ? 'guest:' + identityFromSeed('cindy-agent-net/sharing-business/2', load(3).seed, device).signingKey
+        const subject = route.v === 3 ? 'guest:' + vault.identity(3).signingKey
           : agentNetSharingSubject(owner, net.realm, route.region);
         const member = detail.guests.find(g => g.accountId === subject);
         if (member) remember({ ...route, memberId: member.memberId, seed: randomBytes(32).toString('base64url') });
@@ -232,10 +149,8 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       const result = await api(id).invite(id);
       check();
       const r = routeFor(id);
-      const invitationLink = r ? buildAgentNetSharingInvitation({
-        v: r.v, kind: 'shared-task', networkId: r.networkId, rootPublicKey: r.rootPublicKey,
-        resourceId: id, hostDeviceId: r.hostDeviceId, region: r.region, invitation: result.invitation,
-      }, r.server, net.app) : buildSharedTaskInvitationLink(result.invitation, net.serverRoot, net.app);
+      const invitationLink = r ? vault.linkFor(r, result.invitation)
+        : buildSharedTaskInvitationLink(result.invitation, net.serverRoot, net.app);
       return { ...result, invitationLink };
     },
     async join(input: string, _displayName: string) {
@@ -248,7 +163,7 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       }
       const { invitation, ...receipt } = encrypted.receipt;
       const r: AgentNetSharingRoute = { ...receipt, server: encrypted.server, guest: true };
-      if (r.v === 3 && pinnedMember(r)) throw new Error('SHARED_TASK_SELF_JOIN');
+      if (vault.ownsRoute(r)) throw new Error('SHARED_TASK_SELF_JOIN');
       const previous = routeFor(r.resourceId);
       if (previous && !sameOrigin(previous, r)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
       const result = await apiFor(r).join(invitation, displayName);

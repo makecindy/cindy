@@ -224,6 +224,7 @@ import {
   redactSessionRowForSharedGuest,
   redactSharedGuestPush,
 } from './sharedTaskMessageOrigin';
+import { shouldEnrichSharedGuestSessionPush } from './sharedTaskPluginEngineDisplayCore.js';
 import { isProviderSharePeer, isScopedPeer, isSharedTaskPeer, parseProviderSharePeer, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_CAPABILITY } from '@cindy/device-link';
 import type { captureSharedTaskPeer, captureSharedTaskPush, assertSharedTaskInvoke, sharedTaskMetadataTopic, sharedTaskAccessFailure } from './sharedTaskDispatch.js';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
@@ -462,6 +463,10 @@ export interface DaemonInboundBridge {
 
 export interface InboundDispatchPorts {
   mobileBoundByok?: { project: typeof projectMobileBoundByokCatalog; admit: typeof admitMobileBoundByokSelection };
+  sharedGuestPluginEngineDisplay?: {
+    enrichSessionRow: (session: unknown) => Promise<unknown>;
+    enrichSessionPush: (channel: string, payload: unknown) => Promise<unknown>;
+  };
   supportsOwnedWorkerWorktree?: boolean;
   captureMemberNotification?: () => NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['memberNotification'];
   captureMemberAccess?: (peer: string, write: boolean) => MemberAccess;
@@ -717,6 +722,7 @@ subscriptions.onRememberedControllersExpired((deviceIds) => {
   syncForwarding();
 });
 
+const sharedGuestPluginEngineDisplay = ports.sharedGuestPluginEngineDisplay;
 const botPushChecks = new Map<string, { tail: Promise<void>; bytes: number; count: number }>();
 function sendBotCheckedPush(
   dst: string, channel: string, payload: unknown, send: (payload: unknown) => void,
@@ -726,7 +732,11 @@ function sendBotCheckedPush(
   if (!sharedTaskFence) return;
   const deliver = send;
   send = (projected) => { if (sharedTaskFence()) deliver(projected); };
-  if (!hasRemoteBotSessionLookup()) { send(payload); return; }
+  const needsBotProjection = hasRemoteBotSessionLookup();
+  const needsSharedGuestDisplay = isSharedTaskPeer(dst)
+    && !!sharedGuestPluginEngineDisplay
+    && shouldEnrichSharedGuestSessionPush(channel, payload);
+  if (!needsBotProjection && !needsSharedGuestDisplay) { send(payload); return; }
   let size: number;
   try { size = payloadBytes ?? measurePushPayloadBytes(payload); } catch (error) { failed(error); return; }
   const queue = botPushChecks.get(dst) ?? { tail: Promise.resolve(), bytes: 0, count: 0 };
@@ -739,10 +749,17 @@ function sendBotCheckedPush(
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const atHead = queue.count === 0;
   queue.count += 1; queue.bytes += size;
-  const early = atHead ? projectRemoteBotPush(payload, channel) : null;
+  const projectPush = async (): Promise<unknown> => {
+    const botProjected = needsBotProjection ? await projectRemoteBotPush(payload, channel) : payload;
+    if (botProjected === null) return null;
+    if (!needsSharedGuestDisplay || !sharedGuestPluginEngineDisplay) return botProjected;
+    return await sharedGuestPluginEngineDisplay.enrichSessionPush(channel, botProjected)
+      .catch(() => botProjected);
+  };
+  const early = atHead ? projectPush() : null;
   early?.catch(() => undefined);
   queue.tail = queue.tail.then(async () => {
-    const projected = await (early ?? projectRemoteBotPush(payload, channel));
+    const projected = await (early ?? projectPush());
     if (projected !== null && activeClient === client && (remoteInvokeLinkEpoch.get(dst) ?? 0) === linkEpoch && !isControllerRevoked(dst) && broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) send(projected);
   }).catch(failed).finally(() => {
     queue.count -= 1; queue.bytes -= size;
@@ -1251,6 +1268,14 @@ function projectInvokeResultForTunnel(
   if (channel === 'maker:schedule:list-sidebar-index-runs') {
     return projectScheduleSidebarIndexForTunnel(result, args);
   }
+  if (channel === 'maker:schedule:list-runs' && Array.isArray(result)) {
+    return result.map((run) => {
+      if (!messageRecord(run) || !messageRecord(run.preRunHookResult)
+        || run.preRunHookResult.checkSucceeded !== true) return run;
+      const { checkSucceeded: _checkSucceeded, ...preRunHookResult } = run.preRunHookResult;
+      return { ...run, preRunHookResult };
+    });
+  }
   const scheduleOptions = args[1];
   if (channel === 'maker:schedule:list'
     && scheduleOptions && typeof scheduleOptions === 'object'
@@ -1366,7 +1391,7 @@ function projectInvokeResultForTunnel(
       rest.byokPluginModels = p.byokPluginModels.flatMap(model => {
         if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
         if (model.availability === 'requires_payment' || model.upstreamAccess) return [];
-        const { upstreamGuide: _guide, ...remoteModel } = model;
+        const { upstreamGuide: _guide, byokPluginOnly: _pluginOnly, ...remoteModel } = model;
         return [remoteModel];
       });
     }
@@ -8012,6 +8037,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       {
         controllerDeviceId: src,
         channel: payload.channel,
+        ...(payload.channel === 'local-db:recent-workdirs:list' ? { workdirTiming: timing } : {}),
         ...(listingCapabilities.includes(CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1) && isSameAccountController(src)
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,
@@ -8108,14 +8134,21 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         typeof provider?.id === 'string' ? [provider.id] : []));
       return { ok: true, result: { ...decorated, mobileBoundByok: ports.mobileBoundByok.project(providerIds) } };
     }
+    const guestDecorated = isSharedTaskPeer(src)
+      && payload.channel === 'local-db:sessions:get'
+      && sharedGuestPluginEngineDisplay
+      ? await sharedGuestPluginEngineDisplay.enrichSessionRow(decorated).catch(() => decorated)
+      : decorated;
     if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) throw new Error('[NOT_FOUND] Session does not exist');
+    if (getDeviceLinkInvokeContext()?.sharedTask?.isCurrent() === false &&
+        !getDeviceLinkInvokeContext()?.sharedTaskSetting?.admitted) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
     if (catalogLinkCurrent?.() && activeClient && canUsePeerDataPath(activeClient, src)
-      && isCatalogPeerAllowed(src, readDeviceLinkSettings()) && canVerifyCatalog(src) && decorated && typeof decorated === 'object'
-      && (decorated as OrcaRemoteWorkerModelsResult).modelCatalogInvalidations === true) {
-      return { ok: true, result: { ...decorated, backgroundCatalogInvalidations: true } };
+      && isCatalogPeerAllowed(src, readDeviceLinkSettings()) && canVerifyCatalog(src) && guestDecorated && typeof guestDecorated === 'object'
+      && (guestDecorated as OrcaRemoteWorkerModelsResult).modelCatalogInvalidations === true) {
+      return { ok: true, result: { ...guestDecorated, backgroundCatalogInvalidations: true } };
     }
     return { ok: true, result: payload.channel.startsWith('maker:input:') && !supportsUnsentInputs
-      ? withoutUnsentInputs(decorated) : decorated };
+      ? withoutUnsentInputs(guestDecorated) : guestDecorated };
   } catch (err) {
     if (remoteCommandToken) {
       remoteExecutionTracker.finishCommand(remoteCommandToken, false);

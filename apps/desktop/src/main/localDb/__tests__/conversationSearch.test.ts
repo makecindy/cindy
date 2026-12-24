@@ -186,6 +186,24 @@ afterEach(() => {
   mocks.searchChatHistoryHybrid.mockReset();
 });
 
+it('matches whole title characters and returns offsets in the original title', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  try {
+    db.exec(`
+      INSERT INTO sessions (id, title, created_at, updated_at) VALUES
+        ('release', '📌 发布 🚀', 1, 1),
+        ('unrelated', '🙂 周报 🪀', 2, 2),
+        ('city', 'İstanbul', 3, 3);
+    `);
+    for (const [query, id, indices] of [['🚀', 'release', [6, 7]], ['bul', 'city', [5, 6, 7]]] as const) {
+      const { results } = await searchConversations({ query, semanticMode: 'keyword' });
+      expect(results.map(item => [item.session.id, item.titleMatchIndices])).toEqual([[id, indices]]);
+    }
+  } finally { db.close(); }
+});
+
 it('searches task pins and pinned project history before limiting the page', async () => {
   const db = createSearchDb();
   setCurrentDbClient(makeSearchDbClient(db), 'test-user');
@@ -334,6 +352,429 @@ describe('explicit task search', () => {
       const capped = await searchConversations({ query: '+ wide' });
       expect(capped.poolCapped).toBe(true);
       expect(querySpy).toHaveBeenCalledTimes(5);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
+  it('uses FTS phrase pre-filtering for quoted queries without requiring + or match-all', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'target', 100, null);
+      insertSearchSession(db, 'noise', 9000, null);
+      const longPreamble = `iOS build step ${'x'.repeat(240)} manifest.json `;
+      add('old-exact-manifest', 'target', `${longPreamble}updated ios_build_manifest path`, 100);
+      add('old-exact-phrase', 'target', `login check ${'y'.repeat(240)} failed with login error today`, 110);
+      for (let index = 0; index < 1050; index++) {
+        add(`noise-${index}`, 'noise', `iOS build ${index} and manifest.json with login retry`, 1000 + index);
+      }
+
+      const quotedUnderscore = await searchConversations({ query: '"ios_build_manifest"' });
+      expect(quotedUnderscore.poolCapped).toBe(true);
+      expect(quotedUnderscore.results.map((item) => item.session.id)).toEqual(['target']);
+      expect(quotedUnderscore.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-manifest']);
+      expect(quotedUnderscore.results[0]?.contentHit?.snippet).toContain('ios_build_manifest');
+
+      const quotedPrefix = await searchConversations({ query: '"ios_build_man"' });
+      expect(quotedPrefix.poolCapped).toBe(true);
+      expect(quotedPrefix.results.map((item) => item.session.id)).toEqual(['target']);
+      expect(quotedPrefix.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-manifest']);
+
+      const quotedPhrase = await searchConversations({ query: '"login error"' });
+      expect(quotedPhrase.poolCapped).toBe(true);
+      expect(quotedPhrase.results.map((item) => item.session.id)).toEqual(['target']);
+      expect(quotedPhrase.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-phrase']);
+      expect(quotedPhrase.results[0]?.contentHit?.snippet).toContain('login error');
+
+      const curlyQuoted = await searchConversations({ query: '“ios_build_manifest”' });
+      expect(curlyQuoted.poolCapped).toBe(true);
+      expect(curlyQuoted.results[0]?.contentHits.map((hit) => hit.messageId)).toEqual(['old-exact-manifest']);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
+  it('keeps fallback budget, truncation accuracy, newest-3 per session, and cloud relevance tiers', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'multi', 1000, null);
+      insertSearchSession(db, 'structured-old', 900, null);
+      insertSearchSession(db, 'noise', 2000, null);
+      add('raw-1', 'multi', 'login error 1', 100);
+      add('raw-2', 'multi', 'login error 2', 110);
+      add('raw-3', 'multi', 'login error 3', 120);
+      add('json-newest', 'multi', JSON.stringify([{ type: 'text', text: 'login\nerror newest' }]), 500);
+      add('json-beyond-200', 'structured-old', JSON.stringify([{ type: 'text', text: 'login\nerror old' }]), 90);
+      for (let index = 0; index < 210; index++) {
+        add(`login-fine-${index}`, 'noise', `login fine ${index}`, 1000 + index);
+      }
+
+      const merged = await searchConversations({ query: '"login error"' });
+      expect(merged.poolCapped).toBe(false);
+      expect(merged.results.map((item) => item.session.id).sort()).toEqual(['multi', 'structured-old']);
+      const multiResult = merged.results.find((item) => item.session.id === 'multi');
+      expect(multiResult?.contentHits.map((hit) => hit.messageId)).toEqual(['json-newest', 'raw-3', 'raw-2']);
+
+      insertSearchSession(db, 'bot-cloud', 100, null);
+      insertSearchSession(db, 'local-all', 5000, null);
+      db.exec(`
+        UPDATE sessions SET title = 'Cloud', source = 'bot' WHERE id = 'bot-cloud';
+        INSERT INTO bot_profiles (id, display_name, status) VALUES ('bot-1', 'Cloud', 'active');
+        INSERT INTO bot_session_links (session_id, bot_id, role) VALUES ('bot-cloud', 'bot-1', 'canonical');
+      `);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run('local-all-msg', 'local-all-client', 'local-all', 'assistant', 'login worked, then error happened', 5000, null);
+      mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+        hits: [
+          {
+            messageId: 'local-all-msg',
+            sessionId: 'local-all',
+            role: 'assistant',
+            createdAt: 5000,
+            snippet: 'login worked, then error happened',
+            score: 0.03,
+            ftsRank: 1,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{
+              id: 'local-all-msg',
+              sessionId: 'local-all',
+              role: 'assistant',
+              content: 'login worked, then error happened',
+              toolUseId: null,
+              agentMeta: null,
+              createdAt: 5000,
+              rewindAt: null,
+              isHit: true,
+            }],
+          },
+        ],
+        sessions: {},
+        vectorUsed: false,
+        vectorSkipReason: null,
+        nextOffset: null,
+        hasMore: false,
+        poolSize: 1,
+        poolCapped: false,
+      });
+      const cloudRanked = await searchConversations(
+        { query: 'login error', semanticMode: 'keyword', limit: 2 },
+        {
+          searchCloudCompanions: async () => [
+            { teammateId: 'bot-1', messageId: 'cloud-exact', role: 'assistant', text: 'hit login error on startup', createdAt: 100 },
+          ],
+        },
+      );
+      expect(cloudRanked.results.map((item) => item.session.id)).toEqual(['bot-cloud', 'local-all']);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
+  it('preserves explicit substring matches for mid-word, Porter stem, combining mark, and structured JSON messages', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      for (const id of ['midword', 'porter', 'combining', 'json-nl', 'json-blocks']) {
+        insertSearchSession(db, id, 100, null);
+      }
+      add('m-midword', 'midword', 'prelogin error and ios_build_manifest', 100);
+      add('m-porter', 'porter', 'foo running fast', 110);
+      add('m-combining', 'combining', 'foo cafe\u0301teria open', 120);
+      add('m-json-nl', 'json-nl', JSON.stringify([{ type: 'text', text: 'login\nerror' }]), 130);
+      add('m-json-blocks', 'json-blocks', JSON.stringify([{ type: 'text', text: 'login' }, { type: 'text', text: 'error' }]), 140);
+
+      const loginError = await searchConversations({ query: '"login error"' });
+      expect(loginError.results.map((item) => item.session.id).sort()).toEqual([
+        'json-blocks',
+        'json-nl',
+        'midword',
+      ]);
+
+      const midUnderscore = await searchConversations({ query: '"os_build_manifest"' });
+      expect(midUnderscore.results.map((item) => item.session.id)).toEqual(['midword']);
+
+      const porterPrefix = await searchConversations({ query: '"foo runn"' });
+      expect(porterPrefix.results.map((item) => item.session.id)).toEqual(['porter']);
+
+      const combiningPrefix = await searchConversations({ query: '"foo cafe\u0301"' });
+      expect(combiningPrefix.results.map((item) => item.session.id)).toEqual(['combining']);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
+  it('finds older structured JSON phrase hits before broad explicit fallback saturates on single-token noise', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'structured-old', 100, null);
+      insertSearchSession(db, 'noise', 5000, null);
+      add(
+        'old-json',
+        'structured-old',
+        JSON.stringify([{ type: 'text', text: 'login' }, { type: 'text', text: 'error' }]),
+        100,
+      );
+      for (let index = 0; index < 1005; index++) {
+        add(`login-fine-${index}`, 'noise', `login fine ${index}`, 1000 + index);
+      }
+
+      const matchAll = await searchConversations({ query: '+ "login error"' });
+      expect(matchAll.results.map((item) => item.session.id)).toEqual(['structured-old']);
+      expect(matchAll.poolCapped).toBe(true);
+
+      const quoted = await searchConversations({ query: '"login error"' });
+      expect(quoted.results.map((item) => item.session.id)).toEqual(['structured-old']);
+      expect(quoted.poolCapped).toBe(true);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
+  it('still runs broad explicit fallback to find newer newline JSON matches after all-token pass caps', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'and-noise', 3000, null);
+      insertSearchSession(db, 'newer-json', 5000, null);
+      for (let index = 0; index < 1001; index++) {
+        add(`and-noise-${index}`, 'and-noise', `login succeeded but error persists ${index}`, 1000 + index);
+      }
+      add(
+        'newer-json-nl',
+        'newer-json',
+        JSON.stringify([{ type: 'text', text: 'login\nerror' }]),
+        5000,
+      );
+
+      const quoted = await searchConversations({ query: '"login error"' });
+      expect(quoted.results.map((item) => item.session.id)).toEqual(['newer-json']);
+      expect(quoted.poolCapped).toBe(true);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
+  it('runs the broader pass for capped repeated-token phrases and projects cloud-history imported replies', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number, clientId = id) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, clientId, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'older-repeat', 3000, null);
+      insertSearchSession(db, 'newer-repeat-json', 5000, null);
+      insertSearchSession(db, 'cloud-imported', 4000, null);
+      for (let index = 0; index < 1001; index++) {
+        add(`repeat-${index}`, 'older-repeat', `very very old ${index}`, 1000 + index);
+      }
+      add(
+        'newer-very-nl',
+        'newer-repeat-json',
+        JSON.stringify([{ type: 'text', text: 'very\nvery' }]),
+        5000,
+      );
+      add(
+        'cloud-split',
+        'cloud-imported',
+        JSON.stringify([{ type: 'text', text: 'bui' }, { type: 'text', text: 'ld target' }]),
+        4000,
+        'cloud-history:cloud-split',
+      );
+
+      const repeated = await searchConversations({ query: '"very very"' });
+      expect(repeated.results.map((item) => item.session.id)).toContain('newer-repeat-json');
+      expect(repeated.poolCapped).toBe(true);
+
+      const imported = await searchConversations({ query: '"build target"' });
+      expect(imported.results.map((item) => item.session.id)).toEqual(['cloud-imported']);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
+  it('does not let Porter prefix expansion on single-token quoted queries exhaust the budget with stem-distinct words', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+    const add = (id: string, sessionId: string, content: string, createdAt: number) => {
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id, id, sessionId, 'assistant', content, createdAt, null);
+      db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+    };
+    try {
+      insertSearchSession(db, 'older-running', 100, null);
+      insertSearchSession(db, 'runner-noise', 5000, null);
+      add('old-running', 'older-running', 'task is running smoothly', 100);
+      for (let index = 0; index < 1001; index++) {
+        add(`runner-${index}`, 'runner-noise', `runner job ${index}`, 1000 + index);
+      }
+
+      const running = await searchConversations({ query: '"running"' });
+      expect(running.results.map((item) => item.session.id)).toEqual(['older-running']);
+      expect(running.poolCapped).toBe(false);
+    } finally { clearCurrentDbClient(client); db.close(); }
+  });
+
+  it('skips vector noise for single underscore identifiers and promotes exact literal content matches', async () => {
+    const db = createSearchDb();
+    const client = makeSearchDbClient(db);
+    setCurrentDbClient(client, 'test-user');
+    try {
+      insertSearchSession(db, 'scattered', 300, null);
+      insertSearchSession(db, 'exact', 200, null);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run('m-scatter', 'c-scatter', 'scattered', 'assistant', 'iOS app build step', 300, null);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run('m-exact', 'c-exact', 'exact', 'assistant', 'read Directory.Build.targets now', 200, null);
+      db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+        .run('m-partial', 'c-partial', 'scattered', 'assistant', 'Build Build Build', 250, null);
+
+      for (const compoundQuery of [
+        'ios_build_manifest',
+        'Directory.Build.targets',
+        'maker:get-session',
+        'cindy-github',
+        '.env',
+        '--force-with-lease',
+      ]) {
+        mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+          hits: [],
+          sessions: {},
+          vectorUsed: false,
+          vectorSkipReason: null,
+          nextOffset: null,
+          hasMore: false,
+          poolSize: 0,
+          poolCapped: false,
+        });
+        await searchConversations({ query: compoundQuery });
+        expect(mocks.searchChatHistoryHybrid).toHaveBeenLastCalledWith(
+          expect.objectContaining({ query: compoundQuery, skipVector: true }),
+        );
+      }
+
+      for (const nonCompoundQuery of ['done.', 'error: timeout', 'cindy-github hotfix']) {
+        mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+          hits: [],
+          sessions: {},
+          vectorUsed: false,
+          vectorSkipReason: null,
+          nextOffset: null,
+          hasMore: false,
+          poolSize: 0,
+          poolCapped: false,
+        });
+        await searchConversations({ query: nonCompoundQuery });
+        expect(mocks.searchChatHistoryHybrid).toHaveBeenLastCalledWith(
+          expect.objectContaining({ query: nonCompoundQuery, skipVector: false }),
+        );
+      }
+
+      mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+        hits: [
+          {
+            messageId: 'm-partial',
+            sessionId: 'scattered',
+            role: 'assistant',
+            createdAt: 250,
+            snippet: 'Build Build Build',
+            score: 0.03,
+            ftsRank: 1,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{ id: 'm-partial', sessionId: 'scattered', role: 'assistant', content: 'Build Build Build', toolUseId: null, agentMeta: null, createdAt: 250, rewindAt: null, isHit: true }],
+          },
+          {
+            messageId: 'm-exact',
+            sessionId: 'exact',
+            role: 'assistant',
+            createdAt: 200,
+            snippet: 'read Directory.Build.targets now',
+            score: 0.01,
+            ftsRank: 2,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{ id: 'm-exact', sessionId: 'exact', role: 'assistant', content: 'read Directory.Build.targets now', toolUseId: null, agentMeta: null, createdAt: 200, rewindAt: null, isHit: true }],
+          },
+        ],
+        sessions: {},
+        vectorUsed: false,
+        vectorSkipReason: null,
+        nextOffset: null,
+        hasMore: false,
+        poolSize: 2,
+        poolCapped: false,
+      });
+      const compoundOnly = await searchConversations({ query: 'Directory.Build.targets', semanticMode: 'keyword' });
+      expect(compoundOnly.results.map((item) => item.session.id)).toEqual(['exact']);
+
+      mocks.searchChatHistoryHybrid.mockResolvedValueOnce({
+        hits: [
+          {
+            messageId: 'm-partial',
+            sessionId: 'scattered',
+            role: 'assistant',
+            createdAt: 250,
+            snippet: 'Build Build Build',
+            score: 0.03,
+            ftsRank: 1,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{ id: 'm-partial', sessionId: 'scattered', role: 'assistant', content: 'Build Build Build', toolUseId: null, agentMeta: null, createdAt: 250, rewindAt: null, isHit: true }],
+          },
+          {
+            messageId: 'm-exact',
+            sessionId: 'exact',
+            role: 'assistant',
+            createdAt: 200,
+            snippet: 'read Directory.Build.targets now',
+            score: 0.01,
+            ftsRank: 2,
+            vectorRank: null,
+            vectorDistance: null,
+            context: [{ id: 'm-exact', sessionId: 'exact', role: 'assistant', content: 'read Directory.Build.targets now', toolUseId: null, agentMeta: null, createdAt: 200, rewindAt: null, isHit: true }],
+          },
+        ],
+        sessions: {},
+        vectorUsed: false,
+        vectorSkipReason: null,
+        nextOffset: null,
+        hasMore: false,
+        poolSize: 2,
+        poolCapped: false,
+      });
+      const ranked = await searchConversations({ query: 'Directory Build targets', semanticMode: 'keyword' });
+      expect(ranked.results.map((item) => item.session.id)).toEqual(['exact', 'scattered']);
     } finally { clearCurrentDbClient(client); db.close(); }
   });
 });
@@ -729,6 +1170,31 @@ it('merges cloud companion hits into searchConversations and searchCompanionHist
     expect(failOpenResult.results).toEqual([]);
   } finally {
     clearCurrentDbClient(client);
+    db.close();
+  }
+});
+
+it('removes a bound remote Worker before applying the search result limit', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  const remoteLead = { leadDeviceId: 'lead-device', leadSessionId: 'lead', workerLabel: 'developer' };
+  try {
+    db.prepare('INSERT INTO sessions (id, title, status, created_at, updated_at, orca_remote_lead) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('entity', 'needle', 'active', 2, 2, JSON.stringify(remoteLead));
+    db.prepare('INSERT INTO sessions (id, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run('ordinary', 'needle', 'active', 1, 1);
+    const request = { query: 'needle', limit: 1, sortBy: 'activityDesc' as const };
+    const search = async (status: 'active' | 'all') =>
+      (await searchConversations({ ...request, filters: { status } })).results.map(item => item.session.id);
+    expect(await search('all')).toEqual(['ordinary']);
+    db.prepare('UPDATE sessions SET orca_remote_lead = ? WHERE id = ?')
+      .run(JSON.stringify({ ...remoteLead, releasedAt: 3, runtimeClosed: true }), 'entity');
+    expect(await search('active')).toEqual(['ordinary']);
+    expect(await search('all')).toEqual(['entity']);
+    db.prepare('UPDATE sessions SET orca_remote_lead = NULL WHERE id = ?').run('entity');
+    expect(await search('active')).toEqual(['entity']);
+  } finally {
     db.close();
   }
 });

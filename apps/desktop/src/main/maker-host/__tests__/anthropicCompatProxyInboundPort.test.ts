@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
+import {
+  createAnthropicCompatProxy,
+  type ResponseObserver,
+  type RoutingDecision,
+} from '@cindy/anthropic-compat-proxy';
+import type { ServerResponse } from 'node:http';
 
 const captured = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => ({
@@ -11,6 +16,12 @@ vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => ({
 }));
 
 import { createAnthropicCompatProxyHost, type AnthropicCompatProxyHostPorts } from '../anthropicCompatProxyHostCore.js';
+import {
+  claudeSubagentUsageBridge,
+  createClaudeSubagentUsageRequestTransform,
+  createClaudeSubagentUsageResponseObserver,
+} from '../claude-subagent-usage-bridge.js';
+import { clearUsagePricing, registerClaudeRequestStartedAt } from '../model-usage-pricing.js';
 
 const requestSizeController: ReturnType<AnthropicCompatProxyHostPorts['createRequestSizeController']> = { control: async () => null };
 
@@ -128,5 +139,220 @@ describe('proxy startup and launch endpoint', () => {
     expect(next.dispose).not.toHaveBeenCalled();
     expect(create).toHaveBeenCalledTimes(2);
     await proxy.disposeAnthropicCompatProxy();
+  });
+});
+
+describe('Claude request dispatch timestamps across local bridge and subagent hooks', () => {
+  it('observes post-hook dispatch timestamps on localResponseObserver for localHandler bridges', async () => {
+    vi.useFakeTimers();
+    const preHookMs = Date.parse('2026-12-21T17:59:58+08:00');
+    const postHookMs = Date.parse('2026-12-21T18:00:03+08:00');
+    vi.setSystemTime(preHookMs);
+    try {
+      captured.length = 0;
+      const proxy = createAnthropicCompatProxyHost({
+        ...ports(),
+        withSubscriptionFastRequestPolicy: () => ({
+          localHandler: async () => {},
+        }),
+        withRuntimeModelRequestPolicy: (decision) => {
+          const inner = decision?.localHandler;
+          if (!inner) return decision;
+          return {
+            ...decision,
+            localHandler: async (args) => {
+              vi.setSystemTime(postHookMs);
+              await inner(args);
+            },
+          };
+        },
+      });
+      proxy.setClaudeProxySessionIdResolver((sdkId) => (sdkId === 'sdk-local-bridge' ? 'session-local-bridge' : null));
+      await proxy.ensureAnthropicCompatProxyReady();
+      const options = captured.at(-1) as {
+        routingTransform: (body: unknown, ctx: { reqId: number; method: string; url: string; headers: Record<string, string> }) => Promise<RoutingDecision | null> | RoutingDecision | null;
+        localResponseObserver: ResponseObserver;
+      };
+      const headers = { 'x-claude-code-session-id': 'sdk-local-bridge' };
+      const reqCtx = { reqId: 41, method: 'POST', url: '/v1/messages', headers };
+      const body = { model: 'deepseek-chat', messages: [{ role: 'user', content: 'hi' }] };
+      const decision = await options.routingTransform(body, reqCtx);
+      expect(decision?.localHandler).toBeTypeOf('function');
+      await decision!.localHandler!({
+        rawBody: Buffer.from(JSON.stringify(body)),
+        parsedBody: body,
+        ctx: reqCtx,
+        res: {} as ServerResponse,
+      });
+      const resolveStartedAt = registerClaudeRequestStartedAt('session-local-bridge');
+      const sink = options.localResponseObserver({
+        reqId: 41,
+        method: 'POST',
+        url: '/v1/messages',
+        upstreamBase: 'local-handler',
+        status: 200,
+        requestHeaders: headers,
+        responseHeaders: { 'content-type': 'text/event-stream' },
+        requestBody: Buffer.from(JSON.stringify(body)),
+      });
+      sink?.onData?.(Buffer.from(
+        `data: ${JSON.stringify({ type: 'message_start', message: { id: 'msg-local-bridge', model: 'deepseek-chat' } })}\n\n`,
+      ));
+      sink?.onEnd?.();
+      expect(resolveStartedAt('msg-local-bridge')).toBe(postHookMs);
+      await proxy.disposeAnthropicCompatProxy();
+    } finally {
+      clearUsagePricing('session-local-bridge');
+      vi.useRealTimers();
+    }
+  });
+
+  it('stamps post-hook dispatch time onto Claude subagent bridge receipts after transformRequestBody', async () => {
+    vi.useFakeTimers();
+    const reservationMs = Date.parse('2026-12-21T17:59:58+08:00');
+    const postHookMs = Date.parse('2026-12-21T18:00:04+08:00');
+    vi.setSystemTime(reservationMs);
+    try {
+      claudeSubagentUsageBridge.clear();
+      claudeSubagentUsageBridge.registerTask({
+        taskId: 'agent-hook',
+        parentToolUseId: 'tool-hook',
+        prompt: 'Inspect boundary',
+        model: 'deepseek-chat',
+      });
+      const proxy = createAnthropicCompatProxyHost({
+        ...ports(),
+        withRuntimeModelRequestPolicy: (decision) => ({
+          ...(decision ?? {}),
+          transformRequestBody: async (raw) => {
+            vi.setSystemTime(postHookMs);
+            return { body: raw };
+          },
+        }),
+      });
+      proxy.setClaudeProxySessionIdResolver((sdkId) => (sdkId === 'sdk-subagent-hook' ? 'session-subagent-hook' : null));
+      const route = proxy.createModelRoutingTransform();
+      const headers = {
+        'x-claude-code-session-id': 'sdk-subagent-hook',
+        'x-claude-code-agent-id': 'agent-hook',
+      };
+      const reqCtx = { reqId: 52, method: 'POST', url: '/v1/messages', headers };
+      const body = { model: 'deepseek-chat', messages: [{ role: 'user', content: 'Inspect boundary' }] };
+      const decision = await route(body, reqCtx);
+      createClaudeSubagentUsageRequestTransform(claudeSubagentUsageBridge)(body, reqCtx);
+      expect(decision?.transformRequestBody).toBeTypeOf('function');
+      await decision!.transformRequestBody!(Buffer.from(JSON.stringify(body)), reqCtx);
+      const sink = createClaudeSubagentUsageResponseObserver(claudeSubagentUsageBridge)({
+        reqId: 52,
+        method: 'POST',
+        url: '/v1/messages',
+        upstreamBase: 'https://api.deepseek.com',
+        status: 200,
+        requestHeaders: headers,
+        responseHeaders: { 'content-type': 'text/event-stream' },
+        requestBody: Buffer.from(JSON.stringify(body)),
+      });
+      sink?.onData?.(Buffer.from([
+        {
+          type: 'message_start',
+          message: {
+            id: 'msg-subagent-hook',
+            model: 'deepseek-chat',
+            usage: { input_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          },
+        },
+        { type: 'message_delta', usage: { output_tokens: 20 } },
+        { type: 'message_stop' },
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+      sink?.onEnd?.();
+      const segment = claudeSubagentUsageBridge.getTaskUsage('agent-hook', 'sdk-subagent-hook')?.billing?.segments[0];
+      expect(segment?.requestedAt).toBe(postHookMs);
+    } finally {
+      claudeSubagentUsageBridge.clear();
+      clearUsagePricing('session-subagent-hook');
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes both main and subagent dispatch timestamps on revalidateBeforeDispatch recovery retries', async () => {
+    vi.useFakeTimers();
+    const firstAttemptMs = Date.parse('2026-12-21T11:59:58+08:00');
+    const retryAttemptMs = Date.parse('2026-12-21T12:00:05+08:00');
+    vi.setSystemTime(firstAttemptMs);
+    try {
+      captured.length = 0;
+      claudeSubagentUsageBridge.clear();
+      claudeSubagentUsageBridge.registerTask({
+        taskId: 'agent-retry',
+        parentToolUseId: 'tool-retry',
+        prompt: 'Retry across boundary',
+        model: 'deepseek-chat',
+      });
+      const proxy = createAnthropicCompatProxyHost(ports());
+      proxy.setClaudeProxySessionIdResolver((sdkId) => (sdkId === 'sdk-retry' ? 'session-retry' : null));
+      await proxy.ensureAnthropicCompatProxyReady();
+      const options = captured.at(-1) as {
+        routingTransform: (body: unknown, ctx: { reqId: number; method: string; url: string; headers: Record<string, string> }) => Promise<RoutingDecision | null> | RoutingDecision | null;
+        revalidateBeforeDispatch: (decision: RoutingDecision | null, ctx: { reqId: number; method: string; url: string; headers: Record<string, string> }) => RoutingDecision | null;
+        responseObserver: ResponseObserver;
+      };
+      const headers = {
+        'x-claude-code-session-id': 'sdk-retry',
+        'x-claude-code-agent-id': 'agent-retry',
+      };
+      const reqCtx = { reqId: 63, method: 'POST', url: '/v1/messages', headers };
+      const body = { model: 'deepseek-chat', messages: [{ role: 'user', content: 'Retry across boundary' }] };
+      const decision = await options.routingTransform(body, reqCtx);
+      createClaudeSubagentUsageRequestTransform(claudeSubagentUsageBridge)(body, reqCtx);
+      expect(options.revalidateBeforeDispatch(decision, reqCtx)).toBeNull();
+      const resolveStartedAt = registerClaudeRequestStartedAt('session-retry');
+
+      options.responseObserver({
+        reqId: 63,
+        method: 'POST',
+        url: '/v1/messages',
+        upstreamBase: 'https://api.deepseek.com',
+        status: 400,
+        requestHeaders: headers,
+        responseHeaders: { 'content-type': 'application/json' },
+        requestBody: Buffer.from(JSON.stringify(body)),
+      });
+
+      vi.setSystemTime(retryAttemptMs);
+      expect(options.revalidateBeforeDispatch(decision, reqCtx)).toBeNull();
+
+      const sink = options.responseObserver({
+        reqId: 63,
+        method: 'POST',
+        url: '/v1/messages',
+        upstreamBase: 'https://api.deepseek.com',
+        status: 200,
+        requestHeaders: headers,
+        responseHeaders: { 'content-type': 'text/event-stream' },
+        requestBody: Buffer.from(JSON.stringify(body)),
+      });
+      sink?.onData?.(Buffer.from([
+        {
+          type: 'message_start',
+          message: {
+            id: 'msg-retry-ok',
+            model: 'deepseek-chat',
+            usage: { input_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          },
+        },
+        { type: 'message_delta', usage: { output_tokens: 20 } },
+        { type: 'message_stop' },
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+      sink?.onEnd?.();
+
+      expect(resolveStartedAt('msg-retry-ok')).toBe(retryAttemptMs);
+      const segment = claudeSubagentUsageBridge.getTaskUsage('agent-retry', 'sdk-retry')?.billing?.segments[0];
+      expect(segment?.requestedAt).toBe(retryAttemptMs);
+      await proxy.disposeAnthropicCompatProxy();
+    } finally {
+      claudeSubagentUsageBridge.clear();
+      clearUsagePricing('session-retry');
+      vi.useRealTimers();
+    }
   });
 });

@@ -176,7 +176,7 @@ describe('buildClientEnvironmentNote(设备说明)', () => {
     expect(note).toBe(
       '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
       + '本轮用户在手机「iPhone」(device_id: p-1) 上远程操作本机「Mac」(device_id: mac-1)。'
-      + '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。',
+      + '可用 deliver_files 在当前 Cindy 对话交付文件，手机可预览支持的格式、保存或分享。给出文件路径时同时给出结论或内容摘要,不要只回一个路径。',
     );
   });
 
