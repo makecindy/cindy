@@ -63,6 +63,8 @@ vi.mock('../../lib/expandedStore', () => ({
 
 import { fileTreeEventPaths, hasFileTreeWatcher, useFileTree, type DirEntry } from '../useFileTree';
 import { useFileContent } from '../useFileContent';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void;
@@ -75,6 +77,7 @@ function deferred<T>(): Deferred<T> {
 describe('useFileTree refresh scheduling', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    revokedDevicesStore.clearAll();
     mocks.eventCallbacks.length = 0;
     mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir, readFile: mocks.readFile });
     mocks.loadExpandedSet.mockImplementation(() => new Set<string>());
@@ -711,6 +714,7 @@ describe('useFileTree refresh scheduling', () => {
 describe('useFileTree showIgnoredDirs option', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    revokedDevicesStore.clearAll();
     mocks.eventCallbacks.length = 0;
     mocks.listDir.mockResolvedValue([]);
     mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir });
@@ -1680,6 +1684,7 @@ describe('useFileTree showIgnoredDirs option', () => {
 describe('useFileTree device 的 showIgnoredDirs 能力探测', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    revokedDevicesStore.clearAll();
     mocks.eventCallbacks.length = 0;
     mocks.listDir.mockResolvedValue([]);
     mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir });
@@ -1777,6 +1782,7 @@ describe('useFileTree device 的 showIgnoredDirs 能力探测', () => {
 describe('useFileTree restore batching', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    revokedDevicesStore.clearAll();
     mocks.eventCallbacks.length = 0;
     mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir, readFile: mocks.readFile });
     mocks.loadExpandedSet.mockImplementation(() => new Set<string>());
@@ -2058,5 +2064,64 @@ describe('useFileTree restore batching', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('re-subscribes watch, refreshes, and delivers live file events without remounting when peer revocation clears', async () => {
+    const workdir = '/revoked-file-tree-recovery';
+    const deviceId = 'revoked-peer-tree';
+    const initialFile: DirEntry = { name: 'a.txt', relPath: 'a.txt', type: 'file', size: 1, mtimeMs: 1 };
+    const addedFile: DirEntry = { name: 'b.txt', relPath: 'b.txt', type: 'file', size: 2, mtimeMs: 2 };
+    let currentFiles: readonly DirEntry[] = [initialFile];
+    let revoked = true;
+    revokedDevicesStore.markRevoked(deviceId);
+    mocks.listDir.mockImplementation(async () => {
+      if (revoked) throw new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked');
+      return currentFiles;
+    });
+
+    const view = renderHook(() => useFileTree({ workdir, deviceId }));
+    await waitFor(() => expect(view.result.current.initialLoading).toBe(false));
+    expect(mocks.startWatchFor).not.toHaveBeenCalled();
+    expect(hasFileTreeWatcher(workdir, null, deviceId)).toBe(false);
+
+    revoked = false;
+    act(() => {
+      revokedDevicesStore.clearRevoked(deviceId);
+    });
+    await waitFor(() => expect(hasFileTreeWatcher(workdir, null, deviceId)).toBe(true));
+    await waitFor(() => expect(view.result.current.entries.get('')).toEqual([initialFile]));
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(1);
+
+    currentFiles = [initialFile, addedFile];
+    act(() => {
+      for (const cb of mocks.eventCallbacks) cb({ workdir, relPath: 'b.txt', type: 'add' });
+    });
+    await waitFor(() => expect(view.result.current.entries.get('')).toEqual([initialFile, addedFile]));
+
+    view.unmount();
+    mocks.startWatchFor.mockClear();
+    mocks.listDir.mockClear();
+    act(() => {
+      revokedDevicesStore.markRevoked(deviceId);
+      revokedDevicesStore.clearRevoked(deviceId);
+    });
+    expect(mocks.startWatchFor).not.toHaveBeenCalled();
+    expect(mocks.listDir).not.toHaveBeenCalled();
+
+    revoked = true;
+    revokedDevicesStore.markRevoked(deviceId);
+    const ownerView = renderHook(() => useFileTree({ workdir: '/revoked-owner-switch', deviceId }));
+    await waitFor(() => expect(ownerView.result.current.initialLoading).toBe(false));
+    mocks.startWatchFor.mockClear();
+    mocks.listDir.mockClear();
+    act(() => {
+      setDataOwnerGeneration('other-owner', 2);
+      revoked = false;
+      revokedDevicesStore.clearRevoked(deviceId);
+    });
+    expect(mocks.startWatchFor).not.toHaveBeenCalled();
+    expect(mocks.listDir).not.toHaveBeenCalled();
+    ownerView.unmount();
+    setDataOwnerGeneration(null);
   });
 });

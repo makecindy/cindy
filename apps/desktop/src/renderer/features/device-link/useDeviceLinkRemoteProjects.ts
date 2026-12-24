@@ -618,12 +618,15 @@ export function useDeviceLinkRemoteProjects(
       return next;
     };
 
-    const handleRevoked = (deviceId: string): void => {
+    const handleRevoked = (
+      deviceId: string,
+      options?: { verifyOnFirstOnlineDirectory?: boolean },
+    ): void => {
       revocationSettledDeviceIds.add(deviceId);
       if (!isSharedTaskPeer(deviceId)) {
         const wasRevoked = revokedPresenceGate.isRevoked(deviceId);
         revokedAwaitingReseed.add(deviceId);
-        revokedPresenceGate.markRevoked(deviceId, eligible.get(deviceId));
+        revokedPresenceGate.markRevoked(deviceId, eligible.get(deviceId), options);
         if (!wasRevoked) clearRevokedProbeTimer(deviceId);
       }
       bumpPeerRevocationRevision(deviceId);
@@ -928,10 +931,11 @@ export function useDeviceLinkRemoteProjects(
       } catch (err) {
         if (disposed || stoppedGeneration !== stoppedGenAtStart) return;
         if (control.denied(deviceId, controlEpoch, err)) {
-          revokedPresenceGate.endProbe(deviceId, token, 'transient');
+          revokedPresenceGate.endProbe(deviceId, token, 'aborted');
+          clearRevokedProbeTimer(deviceId);
           return;
         }
-        if (isAccessRevoked(err)) {
+        if (isAccessRevoked(err) || isPermanentRemoteRejection(err)) {
           outcome = 'denied';
         } else {
           outcome = 'transient';
@@ -1002,6 +1006,7 @@ export function useDeviceLinkRemoteProjects(
         appVersion?: string | null;
       },
       source: 'directory' | 'presence' | 'probe' = 'directory',
+      authoritative = true,
     ): void => {
       const isNonSelfCindy = isCindyApp(d.app) && !d.isSelf;
       if (isNonSelfCindy && !isSharedTaskPeer(d.deviceId)) {
@@ -1011,7 +1016,21 @@ export function useDeviceLinkRemoteProjects(
             online: d.online,
             remoteControlEnabled: d.remoteControlEnabled,
           });
-          if (!d.online || !d.remoteControlEnabled) clearRevokedProbeTimer(d.deviceId);
+          if (!d.online || !d.remoteControlEnabled) {
+            clearRevokedProbeTimer(d.deviceId);
+          } else if (
+            authoritative &&
+            revokedDevicesStore.has(d.deviceId) &&
+            !disabledControlDeviceIds.has(d.deviceId) &&
+            peerReadable(d.deviceId)
+          ) {
+            const decision = revokedPresenceGate.consumeInitialDirectoryVerify(d.deviceId, d.name);
+            if (decision.action === 'probe') {
+              void probeRevokedPeer(d.deviceId, d.name);
+            } else if (decision.action === 'defer') {
+              scheduleDeferredRevokedProbe(d.deviceId, decision.delayMs);
+            }
+          }
         } else if (source === 'presence') {
           const decision = revokedPresenceGate.evaluatePresence({
             deviceId: d.deviceId,
@@ -1174,14 +1193,18 @@ export function useDeviceLinkRemoteProjects(
               remoteProjectAliases.suspend(d.deviceId);
               continue;
             }
-            applyDevice({
-              deviceId: d.deviceId,
-              name: d.name,
-              online: d.online,
-              remoteControlEnabled: d.remoteControlEnabled,
-              isSelf: d.isSelf,
-              app: d.app,
-            });
+            applyDevice(
+              {
+                deviceId: d.deviceId,
+                name: d.name,
+                online: d.online,
+                remoteControlEnabled: d.remoteControlEnabled,
+                isSelf: d.isSelf,
+                app: d.app,
+              },
+              'directory',
+              !stale,
+            );
           }
           if (staleDemotionsIgnored > 0) {
             log.debug(`stale device directory kept known devices count=${staleDemotionsIgnored}`);
@@ -1580,14 +1603,20 @@ export function useDeviceLinkRemoteProjects(
             pauseRemoteSessionSync(deviceId);
           }
         }
+        let hydratedInitialRevoked = false;
         if (!linkStopped && stoppedGeneration === stoppedGenAtStart) {
           for (const deviceId of state.revokedByRemoteDeviceIds ?? []) {
             if (!revocationSettledDeviceIds.has(deviceId)) {
-              handleRevoked(deviceId);
+              handleRevoked(deviceId, { verifyOnFirstOnlineDirectory: true });
+              hydratedInitialRevoked = true;
             }
           }
         }
-        if (linkStopped || directoryInvalidated || (linkStatusPushSeen && linkOnline === true)) return;
+        if (linkStopped || directoryInvalidated) return;
+        if (linkStatusPushSeen && linkOnline === true) {
+          if (hydratedInitialRevoked && !directoryReadInFlight) return reseed();
+          return;
+        }
         return reseed();
       },
       (err) => {

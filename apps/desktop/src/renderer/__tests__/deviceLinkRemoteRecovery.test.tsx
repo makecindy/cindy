@@ -2195,7 +2195,7 @@ describe('late cold-start cache hydrate', () => {
     expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
   });
 
-  it('defers reconnect presence dumps for revoked peers and keeps eligible clean on transient probe failures', async () => {
+  it('retries a timed-out restore probe with bounded backoff without needing another presence or reconnect, and stops on explicit denial', async () => {
     setDataOwnerGeneration('test-owner', 1);
     onTestFinished(() => setDataOwnerGeneration(null));
     renderHook(() => useDeviceLinkRemoteProjects());
@@ -2215,7 +2215,9 @@ describe('late cold-start cache hydrate', () => {
     await settle();
     subscribe.mockClear();
 
-    subscribe.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] transient timeout'));
+    subscribe
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] transient timeout'))
+      .mockImplementation(async () => ({}));
     act(() => listeners.onPresenceChanged(slowBase));
     await settle();
     expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
@@ -2223,9 +2225,45 @@ describe('late cold-start cache hydrate', () => {
     expect(revokedDevicesStore.has('slow')).toBe(true);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(25_000);
+    });
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow').length).toBeGreaterThanOrEqual(2);
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
+    subscribe.mockClear();
+    subscribe.mockRejectedValue(new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked'));
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
     });
     expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+  });
+
+  it('defers reconnect presence dumps for revoked peers and recovers a peer restored while disconnected', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    const slowBase = {
+      ...peers.find((p) => p.deviceId === 'slow')!,
+      deviceName: 'slow',
+      remoteDesktopEnabled: false,
+      busy: false,
+    };
+    act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    act(() => listeners.onPresenceChanged(slowBase));
+    await settle();
+
+    act(() => listeners.onAccessRevoked({ deviceId: 'slow' }));
+    await settle();
 
     act(() => {
       listeners.onStatusChanged({ status: 'connecting', directDataDeviceIds: [] });
@@ -2245,6 +2283,49 @@ describe('late cold-start cache hydrate', () => {
     expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow').length).toBeGreaterThanOrEqual(1);
     expect(revokedDevicesStore.has('slow')).toBe(false);
     expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+  });
+
+  it('verifies a reload-hydrated revoked peer once against authoritative online directory without repeating on later reseeds', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+
+    getState.mockResolvedValueOnce({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: ['slow'],
+    });
+    subscribe.mockImplementation(async () => ({}));
+    const firstMount = renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow').length).toBeGreaterThanOrEqual(1);
+    expect(revokedDevicesStore.has('slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
+    firstMount.unmount();
+
+    remoteProjectsStore.clear();
+    revokedDevicesStore.clearAll();
+    subscribe.mockClear();
+    getState.mockResolvedValueOnce({
+      linkStatus: 'online',
+      disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: ['slow'],
+    });
+    subscribe.mockImplementation(async (peer: string) => {
+      if (peer === 'slow') throw new Error('[DEVICE_LINK_ACCESS_REVOKED] still revoked');
+      return {};
+    });
+    const secondMount = renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+    expect(revokedDevicesStore.has('slow')).toBe(true);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+
+    act(() => listeners.onControlTargetChanged({ deviceId: 'other', enabled: true, disabledControlDeviceIds: [] }));
+    await settle();
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+    secondMount.unmount();
   });
 
   it('retains a mid-probe legacy restore presence across onAccessRevoked-before-reject IPC ordering', async () => {

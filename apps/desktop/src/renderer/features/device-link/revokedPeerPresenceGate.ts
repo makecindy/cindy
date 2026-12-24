@@ -5,7 +5,8 @@ export const REVOKED_PEER_PROBE_BACKOFF_MS = [
   30 * 60_000,
 ] as const;
 
-export const REVOKED_PEER_TRANSIENT_RETRY_MS = 15_000;
+export const REVOKED_PEER_TRANSIENT_BACKOFF_MS = [15_000, 60_000, 5 * 60_000] as const;
+export const REVOKED_PEER_TRANSIENT_RETRY_MS = REVOKED_PEER_TRANSIENT_BACKOFF_MS[0];
 export const REVOKED_PEER_RECONNECT_DUMP_WINDOW_MS = 5_000;
 const MAX_BASELINE_ENTRIES = 1024;
 
@@ -40,6 +41,7 @@ interface WsPresenceBaseline {
 
 interface RevokedEntry {
   consecutiveDenials: number;
+  consecutiveTransientFailures: number;
   nextProbeAt: number;
   deferredNotBefore: number;
   probeInFlight: boolean;
@@ -47,6 +49,7 @@ interface RevokedEntry {
   revokedDuringProbeToken: number | null;
   deferredSignal: boolean;
   deferredName: string;
+  awaitingInitialDirectoryVerify: boolean;
 }
 
 export interface RevokedPeerPresenceGateOptions {
@@ -54,6 +57,7 @@ export interface RevokedPeerPresenceGateOptions {
   jitter?: (delayMs: number) => number;
   backoffStepsMs?: readonly number[];
   transientRetryMs?: number;
+  transientBackoffStepsMs?: readonly number[];
   reconnectDumpWindowMs?: number;
 }
 
@@ -67,7 +71,11 @@ export function createRevokedPeerPresenceGate(options?: RevokedPeerPresenceGateO
   const backoffStepsMs = options?.backoffStepsMs?.length
     ? options.backoffStepsMs
     : REVOKED_PEER_PROBE_BACKOFF_MS;
-  const transientRetryMs = options?.transientRetryMs ?? REVOKED_PEER_TRANSIENT_RETRY_MS;
+  const transientBackoffStepsMs = options?.transientBackoffStepsMs?.length
+    ? options.transientBackoffStepsMs
+    : options?.transientRetryMs !== undefined
+      ? [options.transientRetryMs, REVOKED_PEER_TRANSIENT_BACKOFF_MS[1], REVOKED_PEER_TRANSIENT_BACKOFF_MS[2]]
+      : REVOKED_PEER_TRANSIENT_BACKOFF_MS;
   const reconnectDumpWindowMs =
     options?.reconnectDumpWindowMs ?? REVOKED_PEER_RECONNECT_DUMP_WINDOW_MS;
 
@@ -105,21 +113,30 @@ export function createRevokedPeerPresenceGate(options?: RevokedPeerPresenceGateO
         if (entry) {
           entry.deferredSignal = false;
           entry.deferredNotBefore = 0;
+          entry.consecutiveTransientFailures = 0;
         }
       }
     },
 
-    markRevoked(deviceId: string, name?: string): void {
+    markRevoked(
+      deviceId: string,
+      name?: string,
+      opts?: { verifyOnFirstOnlineDirectory?: boolean },
+    ): void {
       const existing = revoked.get(deviceId);
       if (existing) {
         if (existing.probeInFlight) {
           existing.revokedDuringProbeToken = existing.probeToken;
+        }
+        if (opts?.verifyOnFirstOnlineDirectory !== true) {
+          existing.awaitingInitialDirectoryVerify = false;
         }
         if (name) existing.deferredName = name;
         return;
       }
       revoked.set(deviceId, {
         consecutiveDenials: 0,
+        consecutiveTransientFailures: 0,
         nextProbeAt: 0,
         deferredNotBefore: 0,
         probeInFlight: false,
@@ -127,7 +144,30 @@ export function createRevokedPeerPresenceGate(options?: RevokedPeerPresenceGateO
         revokedDuringProbeToken: null,
         deferredSignal: false,
         deferredName: name ?? wsBaselines.get(deviceId)?.deviceName ?? deviceId,
+        awaitingInitialDirectoryVerify: opts?.verifyOnFirstOnlineDirectory === true,
       });
+    },
+
+    consumeInitialDirectoryVerify(deviceId: string, name: string): RevokedPeerPresenceDecision {
+      const entry = revoked.get(deviceId);
+      if (!entry || !entry.awaitingInitialDirectoryVerify) return { action: 'ignore' };
+      entry.awaitingInitialDirectoryVerify = false;
+      entry.deferredName = name;
+      entry.consecutiveTransientFailures = 0;
+      directoryUnavailable.delete(deviceId);
+      if (entry.probeInFlight) {
+        entry.deferredSignal = true;
+        return { action: 'ignore' };
+      }
+      const currentNow = now();
+      if (currentNow < entry.nextProbeAt) {
+        entry.deferredSignal = true;
+        const delayMs = Math.max(0, entry.nextProbeAt - currentNow);
+        entry.deferredNotBefore = Math.max(entry.deferredNotBefore, currentNow + delayMs);
+        return { action: 'defer', delayMs };
+      }
+      entry.deferredNotBefore = 0;
+      return { action: 'probe' };
     },
 
     clearRevoked(deviceId: string): void {
@@ -192,6 +232,7 @@ export function createRevokedPeerPresenceGate(options?: RevokedPeerPresenceGateO
         reconnectDumpUntil.delete(snap.deviceId);
         entry.deferredSignal = false;
         entry.deferredNotBefore = 0;
+        entry.consecutiveTransientFailures = 0;
         return { action: 'ignore' };
       }
 
@@ -205,6 +246,7 @@ export function createRevokedPeerPresenceGate(options?: RevokedPeerPresenceGateO
 
       if (isReconnectDump && (!wasDirectoryUnavailable && (!prev || wasPreviouslyAvailable))) {
         entry.deferredSignal = true;
+        entry.consecutiveTransientFailures = 0;
         const minReconnectDelay = applyJitter(backoffStepsMs[0] ?? 60_000);
         const delayMs = Math.max(
           entry.nextProbeAt - currentNow,
@@ -225,6 +267,7 @@ export function createRevokedPeerPresenceGate(options?: RevokedPeerPresenceGateO
         if (metadataChanged) return { action: 'ignore' };
       }
 
+      entry.consecutiveTransientFailures = 0;
       if (entry.probeInFlight) {
         entry.deferredSignal = true;
         return { action: 'ignore' };
@@ -249,19 +292,26 @@ export function createRevokedPeerPresenceGate(options?: RevokedPeerPresenceGateO
       entry.revokedDuringProbeToken = null;
       entry.deferredSignal = false;
       entry.deferredNotBefore = 0;
+      entry.awaitingInitialDirectoryVerify = false;
       return entry.probeToken;
     },
 
     endProbe(
       deviceId: string,
       token: number,
-      outcome: 'granted' | 'denied' | 'transient',
+      outcome: 'granted' | 'denied' | 'transient' | 'aborted',
     ): RevokedPeerProbeEndResult {
       const entry = revoked.get(deviceId);
       if (!entry || entry.probeToken !== token) {
         return { accepted: false, scheduleDeferredMs: null };
       }
       entry.probeInFlight = false;
+      if (outcome === 'aborted') {
+        entry.deferredSignal = false;
+        entry.deferredNotBefore = 0;
+        entry.consecutiveTransientFailures = 0;
+        return { accepted: true, scheduleDeferredMs: null };
+      }
       const revokedMidProbe = entry.revokedDuringProbeToken === token;
       if (outcome === 'granted' && !revokedMidProbe) {
         revoked.delete(deviceId);
@@ -270,11 +320,27 @@ export function createRevokedPeerPresenceGate(options?: RevokedPeerPresenceGateO
       }
       const currentNow = now();
       if (outcome === 'denied' || revokedMidProbe) {
+        entry.consecutiveTransientFailures = 0;
         entry.consecutiveDenials += 1;
         const stepIndex = Math.min(entry.consecutiveDenials - 1, backoffStepsMs.length - 1);
         entry.nextProbeAt = currentNow + applyJitter(backoffStepsMs[stepIndex]!);
       } else {
-        entry.nextProbeAt = Math.max(entry.nextProbeAt, currentNow + applyJitter(transientRetryMs));
+        entry.consecutiveTransientFailures += 1;
+        const stepIndex = Math.min(
+          entry.consecutiveTransientFailures - 1,
+          transientBackoffStepsMs.length - 1,
+        );
+        entry.nextProbeAt = Math.max(
+          entry.nextProbeAt,
+          currentNow + applyJitter(transientBackoffStepsMs[stepIndex]!),
+        );
+        const baseline = wsBaselines.get(deviceId);
+        const peerAvailable =
+          !directoryUnavailable.has(deviceId) &&
+          (!baseline || (baseline.online && baseline.remoteControlEnabled));
+        if (entry.consecutiveTransientFailures <= transientBackoffStepsMs.length && peerAvailable) {
+          entry.deferredSignal = true;
+        }
       }
       const scheduleDeferredMs = entry.deferredSignal
         ? Math.max(0, entry.nextProbeAt - currentNow, entry.deferredNotBefore - currentNow)

@@ -3,7 +3,7 @@ import {
   createRevokedPeerPresenceGate,
   REVOKED_PEER_PROBE_BACKOFF_MS,
   REVOKED_PEER_RECONNECT_DUMP_WINDOW_MS,
-  REVOKED_PEER_TRANSIENT_RETRY_MS,
+  REVOKED_PEER_TRANSIENT_BACKOFF_MS,
 } from '../revokedPeerPresenceGate';
 
 describe('revokedPeerPresenceGate', () => {
@@ -101,22 +101,55 @@ describe('revokedPeerPresenceGate', () => {
     expect(gate.evaluatePresence(baseSnap({ busy: false }))).toEqual({ action: 'probe' });
   });
 
-  it('applies transient retry cooldown without advancing denial backoff and rejects stale probe tokens', () => {
+  it('schedules bounded transient retries without advancing denial backoff and rejects stale probe tokens', () => {
     let now = 1_000;
     const gate = createRevokedPeerPresenceGate({ now: () => now, jitter: fixedJitter });
     gate.evaluatePresence(baseSnap());
     gate.markRevoked('peer-1');
 
-    const first = gate.beginProbe('peer-1')!;
-    expect(gate.endProbe('peer-1', first, 'transient')).toEqual({ accepted: true, scheduleDeferredMs: null });
-    expect(gate.evaluatePresence(baseSnap())).toEqual({ action: 'defer', delayMs: REVOKED_PEER_TRANSIENT_RETRY_MS });
+    for (let i = 0; i < REVOKED_PEER_TRANSIENT_BACKOFF_MS.length; i++) {
+      const token = gate.beginProbe('peer-1')!;
+      expect(gate.endProbe('peer-1', token, 'transient')).toEqual({
+        accepted: true,
+        scheduleDeferredMs: REVOKED_PEER_TRANSIENT_BACKOFF_MS[i],
+      });
+      expect(gate.takeDeferredSignal('peer-1')).toEqual({ name: 'Mac Studio' });
+      now += REVOKED_PEER_TRANSIENT_BACKOFF_MS[i]!;
+    }
 
-    now += REVOKED_PEER_TRANSIENT_RETRY_MS;
+    const capped = gate.beginProbe('peer-1')!;
+    expect(gate.endProbe('peer-1', capped, 'transient')).toEqual({
+      accepted: true,
+      scheduleDeferredMs: null,
+    });
+    expect(gate.takeDeferredSignal('peer-1')).toBeNull();
+
+    now += REVOKED_PEER_TRANSIENT_BACKOFF_MS[REVOKED_PEER_TRANSIENT_BACKOFF_MS.length - 1]!;
     const second = gate.beginProbe('peer-1')!;
     gate.clearRevoked('peer-1');
     gate.markRevoked('peer-1');
     expect(gate.endProbe('peer-1', second, 'granted')).toEqual({ accepted: false, scheduleDeferredMs: null });
     expect(gate.isRevoked('peer-1')).toBe(true);
+  });
+
+  it('allows one initial directory verification for reload-hydrated revocations and consumes it once', () => {
+    let now = 1_000;
+    const gate = createRevokedPeerPresenceGate({ now: () => now, jitter: fixedJitter });
+    gate.markRevoked('peer-1', 'Mac Studio', { verifyOnFirstOnlineDirectory: true });
+    expect(gate.consumeInitialDirectoryVerify('peer-1', 'Mac Studio')).toEqual({ action: 'probe' });
+    expect(gate.consumeInitialDirectoryVerify('peer-1', 'Mac Studio')).toEqual({ action: 'ignore' });
+
+    gate.clearRevoked('peer-1');
+    gate.markRevoked('peer-1', 'Mac Studio', { verifyOnFirstOnlineDirectory: true });
+    gate.markRevoked('peer-1');
+    expect(gate.consumeInitialDirectoryVerify('peer-1', 'Mac Studio')).toEqual({ action: 'ignore' });
+
+    const abortGate = createRevokedPeerPresenceGate({ now: () => now, jitter: fixedJitter });
+    abortGate.evaluatePresence(baseSnap());
+    abortGate.markRevoked('peer-1');
+    const aborted = abortGate.beginProbe('peer-1')!;
+    expect(abortGate.endProbe('peer-1', aborted, 'aborted')).toEqual({ accepted: true, scheduleDeferredMs: null });
+    expect(abortGate.evaluatePresence(baseSnap())).toEqual({ action: 'probe' });
   });
 
   it('preserves mid-probe deferred restore signals across markRevoked and preserves reconnect floor across flaky blips', () => {

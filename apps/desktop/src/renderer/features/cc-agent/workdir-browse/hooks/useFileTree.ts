@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { isScopedPeer } from '@cindy/device-link';
 
 import { createLogger } from '@/lib/logger';
 import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLinkReconnectEpoch';
 import {
   deviceSupportsRevealIgnoredDirs,
@@ -105,7 +107,10 @@ interface FileTreeStore {
   pendingEventPaths: Set<string>;
   eventFlushTimer: ReturnType<typeof setTimeout> | null;
   watcherOff: (() => void) | null;
+  revokedOff: (() => void) | null;
   watchReady: boolean;
+  watchInFlight: boolean;
+  watchGeneration: number;
   refCount: number;
   restoreGeneration: number;
   restoreQueue: DirectoryRestoreQueue | null;
@@ -350,7 +355,10 @@ function getOrCreateStore(opts: FileTreeStoreOptions): FileTreeStore {
     pendingEventPaths: new Set(),
     eventFlushTimer: null,
     watcherOff: null,
+    revokedOff: null,
     watchReady: false,
+    watchInFlight: false,
+    watchGeneration: 0,
     refCount: 0,
     restoreGeneration: 0,
     restoreQueue: null,
@@ -769,6 +777,29 @@ function queueEventRefresh(store: FileTreeStore, eventRelPath: string): void {
   }, EVENT_COALESCE_MS);
 }
 
+function ensureWatchStarted(store: FileTreeStore): void {
+  if (stores.get(store.key) !== store || store.watchReady || store.watchInFlight) return;
+  if (store.deviceId && !isScopedPeer(store.deviceId) && revokedDevicesStore.has(store.deviceId)) return;
+  store.watchInFlight = true;
+  const watchGen = ++store.watchGeneration;
+  void startWatchFor(store.deviceId, {
+    workdir: store.workdir,
+    remoteHostId: store.remoteHostId,
+    hideMetaFiles: store.hideMetaFiles,
+    showIgnoredDirs: store.showIgnoredDirs,
+  }).then(() => {
+    if (stores.get(store.key) !== store || store.watchGeneration !== watchGen) return;
+    store.watchInFlight = false;
+    invalidateUnwatchedCache(store);
+    store.watchReady = true;
+  }).catch((err) => {
+    if (stores.get(store.key) === store && store.watchGeneration === watchGen) {
+      store.watchInFlight = false;
+    }
+    log.warn('startWatch failed', err);
+  });
+}
+
 async function initStore(store: FileTreeStore): Promise<void> {
   const generation = ++store.restoreGeneration;
   const restored = loadExpandedSet(store.workdir, { showIgnoredDirs: store.showIgnoredDirs });
@@ -776,21 +807,31 @@ async function initStore(store: FileTreeStore): Promise<void> {
   store.snapshot = { ...store.snapshot, expanded: nextExpanded };
 
   {
-    void startWatchFor(store.deviceId, {
-      workdir: store.workdir,
-      remoteHostId: store.remoteHostId,
-      hideMetaFiles: store.hideMetaFiles,
-      showIgnoredDirs: store.showIgnoredDirs,
-    }).then(() => {
-      if (stores.get(store.key) !== store) return;
-      invalidateUnwatchedCache(store);
-      store.watchReady = true;
-    }).catch((err) => log.warn('startWatch failed', err));
+    ensureWatchStarted(store);
 
     store.watcherOff = onFileTreeEventFor(store.deviceId, (event) => {
       if (event.workdir !== store.workdir) return;
       queueEventRefresh(store, event.relPath);
     });
+
+    const deviceId = store.deviceId;
+    if (deviceId && !isScopedPeer(deviceId) && !store.revokedOff) {
+      let wasRevoked = revokedDevicesStore.has(deviceId);
+      store.revokedOff = revokedDevicesStore.subscribe(() => {
+        if (stores.get(store.key) !== store) return;
+        const revoked = revokedDevicesStore.has(deviceId);
+        if (wasRevoked === revoked) return;
+        wasRevoked = revoked;
+        if (revoked) {
+          store.watchGeneration++;
+          store.watchInFlight = false;
+          store.watchReady = false;
+          return;
+        }
+        ensureWatchStarted(store);
+        void refresh(store);
+      });
+    }
   }
 
   const inheritedExpanded = [...store.snapshot.expanded].filter(
@@ -847,9 +888,16 @@ function disposeStore(store: FileTreeStore): void {
   for (const request of store.inFlight.values()) request.trailing = false;
   store.inFlight.clear();
   store.tokens.clear();
+  store.watchGeneration++;
+  store.watchInFlight = false;
+  store.watchReady = false;
   if (store.watcherOff) {
     store.watcherOff();
     store.watcherOff = null;
+  }
+  if (store.revokedOff) {
+    store.revokedOff();
+    store.revokedOff = null;
   }
   void stopWatchFor(store.deviceId, {
     workdir: store.workdir,
