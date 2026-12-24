@@ -6,15 +6,21 @@ import {
   parseProviderShareFavoriteSource,
   PLUGIN_ENGINE_FAVORITE_WIRE_AGENT,
 } from '@cindy/device-link';
+import type { ProviderView } from '@cindy/model-providers';
 
 import {
+  isHostModelXaiSubscription,
+  isPluginEngineEffort,
   PLUGIN_ENGINE_DEFAULT_MODEL,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
+  supportsPluginEngineHostModel,
   type PluginEngineEffort,
 } from '../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 import type { ModelFavoriteConfig, ModelFavoriteItem } from '@/state/modelFavorites';
 import {
+  boundByokPluginEffort,
   isPluginEngineSelectable,
   isSamePluginEngineChoice,
   pluginEngineChoiceKey,
@@ -42,6 +48,7 @@ export interface PluginEngineFavoriteResolveOptions {
   localOnly?: boolean;
   homeDeviceId?: string | null;
   sharedFavoriteSources?: ReadonlyMap<string, string>;
+  providers?: readonly ProviderView[];
   running?: PluginEngineSelection | null;
   resolveAlias?: (
     providerId: string,
@@ -122,6 +129,21 @@ function unwrapPluginEngineTarget(
   return pluginEngineKeyFromProviderId(storedProviderId) ? { providerId: storedProviderId } : null;
 }
 
+const hostProviderModelIdsCache = new WeakMap<ProviderView, ReadonlySet<string>>();
+
+function hostProviderModelIds(provider: ProviderView): ReadonlySet<string> {
+  const cached = hostProviderModelIdsCache.get(provider);
+  if (cached) return cached;
+  const knownModelIds = new Set<string>();
+  for (const model of [...Object.values(provider.models).flat(), ...(provider.byokPluginModels ?? [])]) {
+    knownModelIds.add(model.id);
+    if (model.selectedInterface) knownModelIds.add(model.selectedInterface.wireModelId);
+    for (const iface of model.availableInterfaces ?? []) knownModelIds.add(iface.wireModelId);
+  }
+  hostProviderModelIdsCache.set(provider, knownModelIds);
+  return knownModelIds;
+}
+
 export function resolvePluginEngineFavorite(
   item: ModelFavoriteItem,
   engines: readonly PluginEngineChoice[],
@@ -134,9 +156,33 @@ export function resolvePluginEngineFavorite(
     ? [{ providerId: alias.providerId, modelId: alias.modelId }, { ...target, modelId: item.modelId }]
     : [{ ...target, modelId: item.modelId }];
   for (const candidate of candidates) {
-    const engine = engines.find((entry) => isSamePluginEngineChoice(entry, candidate));
+    const hostProviderId = pluginEngineHostProviderIdFromProviderId(candidate.providerId);
+    const candidateKey = pluginEngineKeyFromProviderId(candidate.providerId);
+    const engine = hostProviderId && candidateKey
+      ? engines.find((entry) => entry.key === candidateKey && (entry.deviceId ?? null) === (candidate.deviceId ?? null))
+      : engines.find((entry) => isSamePluginEngineChoice(entry, candidate));
     if (!engine || !isPluginEngineSelectable(engine)) continue;
     const purpose = isSamePluginEngineChoice(options?.running, engine) ? 'session' as const : 'new-task' as const;
+    if (hostProviderId && candidate.modelId === PLUGIN_ENGINE_DEFAULT_MODEL) continue;
+    if (hostProviderId) {
+      const provider = options?.providers?.find((entry) => entry.id === hostProviderId);
+      if (!supportsPluginEngineHostModel(
+        engine,
+        hostProviderId,
+        candidate.modelId,
+        (id) => isHostModelXaiSubscription(id, provider?.id === id ? provider : undefined),
+      )) continue;
+      if (provider && !hostProviderModelIds(provider).has(candidate.modelId)) continue;
+      const byokEffort = engine.boundByokModels !== undefined
+        ? boundByokPluginEffort(engine, provider, candidate.modelId, item.effort)
+        : null;
+      const byokDefaultEffort = byokEffort?.defaultEffort ?? undefined;
+      const row: PluginEngineModelRow = byokEffort
+        ? { id: candidate.modelId, isDefault: false, efforts: byokEffort.efforts, ...(byokDefaultEffort ? { defaultEffort: byokDefaultEffort } : {}) }
+        : { id: candidate.modelId, isDefault: false, efforts: [] };
+      const effort = byokEffort?.effort ?? (isPluginEngineEffort(item.effort) ? item.effort : null);
+      return { favorite: item, engine: { ...engine, providerId: candidate.providerId }, row, effort };
+    }
     let row: PluginEngineModelRow | undefined;
     if (candidate.modelId === PLUGIN_ENGINE_DEFAULT_MODEL) {
       if (engine.defaultModelAllowed === false) continue;
@@ -180,5 +226,9 @@ export function isPluginEngineFavoriteActive(
   }
   const purpose = isSamePluginEngineChoice(running, resolved.engine) ? 'session' as const : 'new-task' as const;
   const activeEffort = resolvePluginEngineEffort(resolved.engine, resolved.row.id, active.effort, purpose);
-  return activeEffort === resolved.effort;
+  const hostRoutedEffort = activeEffort === null
+    && pluginEngineHostProviderIdFromProviderId(resolved.engine.providerId)
+    ? (isPluginEngineEffort(active.effort) ? active.effort : resolved.row.defaultEffort ?? null)
+    : null;
+  return (hostRoutedEffort ?? activeEffort) === resolved.effort;
 }
