@@ -28,6 +28,11 @@ import {
   isSessionContextWindowBudgetCustomized,
   readSessionContextWindowBudget,
 } from '../../../desktop/src/main/maker-host/session-context-budget-store.js';
+import { contextWindowBudgetSettledElsewhere } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
+import {
+  resolveRemoteSessionContextWindowBounds,
+  type RemoteContextWindowCatalogReader,
+} from '../../../desktop/src/main/maker-ipc/sessionContextWindowControl.js';
 import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -74,6 +79,8 @@ export interface MakerContextWindowDeps {
     budget?: number | null;
     budgetCustomized?: boolean;
   }) => SessionContextWindowBounds;
+  readonly readRemoteContextWindowCatalog?: RemoteContextWindowCatalogReader;
+  readonly onRemoteContextWindowCatalogError?: (sessionId: string, error: unknown) => void;
   readonly listProviderViews: () => Promise<ProviderView[]>;
   readonly isOwnerBoundaryPending: () => boolean;
   readonly isOwnerCurrent: (ingress: HostIpcOwnerStamp) => boolean;
@@ -206,12 +213,24 @@ export async function readHostSessionContextWindowRoute(
   sessionId: string,
   requestedRoute: ReturnType<typeof normalizeSessionContextWindowBoundsRoute>,
   resolveContextWindowBounds: MakerContextWindowDeps['resolveContextWindowBounds'],
-): Promise<{ agent: AgentKind; providerId: string | null; modelId: string; bounds: SessionContextWindowBounds } | null> {
+  remote?: {
+    readCatalog?: RemoteContextWindowCatalogReader;
+    onError?: (error: unknown) => void;
+  },
+): Promise<{
+  agent: AgentKind;
+  providerId: string | null;
+  modelId: string;
+  bounds: SessionContextWindowBounds | null;
+  settledElsewhere: boolean;
+} | null> {
   const [row] = await getDbClient()
     .drizzle.select({
       agentKind: sessions.agentKind,
       model: sessions.model,
       providerId: sessions.providerId,
+      agentDeviceId: sessions.agentDeviceId,
+      remoteHostId: sessions.remoteHostId,
     })
     .from(sessions)
     .where(eq(sessions.id, sessionId))
@@ -223,6 +242,26 @@ export async function readHostSessionContextWindowRoute(
     : (getSessionProvider(sessionId) ?? row?.providerId ?? null);
   const modelId = requestedRoute?.model ?? row?.model ?? null;
   if (!modelId) return null;
+  const budget = readSessionContextWindowBudget(sessionId);
+  const budgetCustomized = isSessionContextWindowBudgetCustomized(sessionId);
+  if (!requestedRoute && contextWindowBudgetSettledElsewhere({
+    agentDeviceId: row?.agentDeviceId,
+    remoteHostId: row?.remoteHostId,
+  })) {
+    const bounds = remote?.readCatalog
+      ? await resolveRemoteSessionContextWindowBounds({
+          agentDeviceId: row!.agentDeviceId!,
+          agent,
+          providerId,
+          modelId,
+          budget,
+          budgetCustomized,
+          readCatalog: remote.readCatalog,
+          onError: remote.onError,
+        })
+      : null;
+    return { agent, providerId, modelId, bounds, settledElsewhere: true };
+  }
   return {
     agent,
     providerId,
@@ -232,9 +271,10 @@ export async function readHostSessionContextWindowRoute(
       agent,
       providerId,
       modelId,
-      budget: readSessionContextWindowBudget(sessionId),
-      budgetCustomized: isSessionContextWindowBudgetCustomized(sessionId),
+      budget,
+      budgetCustomized,
     }),
+    settledElsewhere: false,
   };
 }
 
@@ -289,7 +329,10 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
         throwIpcError('INVALID_PARAMS', 'sessionId required');
       }
       const requestedRoute = normalizeSessionContextWindowBoundsRoute(rawRoute);
-      return (await readHostSessionContextWindowRoute(rawSessionId, requestedRoute, deps.resolveContextWindowBounds))?.bounds ?? null;
+      return (await readHostSessionContextWindowRoute(rawSessionId, requestedRoute, deps.resolveContextWindowBounds, {
+        readCatalog: deps.readRemoteContextWindowCatalog,
+        onError: error => deps.onRemoteContextWindowCatalogError?.(rawSessionId, error),
+      }))?.bounds ?? null;
     },
 
     'maker:model-compaction:set': async ([input, pctInput, ownerInput], ctx) => {

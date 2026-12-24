@@ -125,6 +125,16 @@ try {
 
 任务错误照旧携带回退 `message`，新增 `reason: "acp-action-required"` 和可选 `actionRequired: { userMessages?, action? }`。原任务事件、消息内容和输入投影均可传递该对象，旧客户端可忽略它并使用 `message`。不新增通道或能力位，中转继续透传现有载荷。宿主日志只记录分类、已识别动作和是否提供翻译。
 
+## 企业与个人媒体模型
+
+Desktop 在 BYOK v3 目录请求头中声明 `byok_media_passthrough`，只接收服务端回显能力的直通模型。目录把完整别名、模态和接口系列单独存进 `mediaModels`，允许只有媒体的供应商。旧版加载失败时重拉目录。
+
+Node Host 读取同一快照，把已就绪企业连接的媒体模型交给 media 工具，其执行路径与 Desktop 相同。Host 的 media 工具只开放企业模型，不导入本机图片，也不解析本机路径。下载地址超出调用说明的范围时直接拒绝。401 后重读快照，不在 Host 内同步目录。Host 自行同步目录时同样声明这项能力。
+
+个人连接按预设 ID、地址、协议和请求路径匹配 `runtimes.pi.media`。旧版会忽略这个字段。媒体模型随预设更新，不写回连接配置。个人调用直连已匹配的供应商，企业直通只读取官方调用说明、使用当前成员凭据和完整别名。查询可在同一账号和端点下换 Key，切换账号或端点必须停止。401 最多刷新一次并只重试查询，403 不刷新。
+
+调用说明以 operation 的 `requires` 声明新能力。客户端丢弃未知说明字段、跳过不认识的操作，已知操作规范化后再存入任务快照。若目标操作需要升级，返回 `CLIENT_UPGRADE_REQUIRED`。启用 `strictInput` 时先校验原始请求，再注入模型和展开引用。异步查询遇到业务错误时，匹配状态码和错误字段才判失败，未确认的请求不自动重提。
+
 ## 本机企业 BYOK 模型转发
 
 `byokModelRelay` 允许插件引擎经 Cindy 转发调用 BYOK 模型，插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。
@@ -226,6 +236,8 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
 - 旧接收端的 Zod 校验（非 `.strict()`）自动忽略未知字段，正常解析其余额度；新接收端智能路由优先按显式 `models` 匹配，不以窗口的周期分类决定模型范围；缺省时仍按整账号限额，仅对已知 Antigravity 的旧版模型分组标签（`labelHasModelScope` / `scopedLabelAppliesToModel`）隔离模型池，避免单一子池耗尽误判其他模型池为 `limited`。不新增通道或往返，自建中转按原通道透传。
+- Claude / OpenAI 分享额度的 `quota.accounts[]` 追加可选 `capacityTier?: string`（`[a-z0-9-]`，1–32 字符），值为 `normalizeCapacityPlanTier` 的档位键（如 `max-5x`、`team`、`pro-lite`），只用于合并余量时的容量加权；仅在原额度阅读授权下发送，不附带套餐原文、账号标识或身份。供应组成员电脑经 `quota-account` 返回的同名字段按同一格式校验后透传。旧接收端忽略字段；旧分享端缺省或格式不符时，新接收端按同供应商账号的容量估算，不影响额度展示。
+- 同账号手机的被动选路预览（`model-groups:resolve`，`passiveQuota: true`）返回的 `sharedQuotaAccounts` 由仅含 OpenAI 分享扩展为同时包含 Claude 分享，并追加同名 `capacityTier`。旧手机忽略档位，按已有匿名账号窗口汇总；新手机连接旧电脑收不到 Claude 分享的账号时，沿用原代表读数。
 - Antigravity 好友分享额度的 `quota.accounts[]` 追加可选 `routing: { models: string[], coolingScopes: Record<string, number> }`，仅在原额度阅读授权下发送。模型限于同次已披露额度窗口的模型 ID（最多 200 项），并经宿主账号准入及模型目录校验；冷却只保留账号级及这些模型对应的作用域和截止时刻（最多 64 项）。不附带账号标识、身份或错误详情。旧接收端忽略字段并保留额度展示；新接收端在任一可读账号缺失或无法解析该信息、或仍含旧版仅标签分池窗时，沿用原代表账号选路。默认模型及没有目标模型额度证据时仍沿用原处理。无需新通道、往返或存量插件迁移。
 
 ## Lead 所在电脑的独立 Worker 对话目录

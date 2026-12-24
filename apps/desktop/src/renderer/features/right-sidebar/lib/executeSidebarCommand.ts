@@ -1,6 +1,7 @@
 import { openPluginTaskTab } from './openPluginTaskTab';
 import { openPluginUiView } from './openPluginUiView';
 import { openMailPreview, openMailCard } from './mailPreview';
+import { openMediaPreview } from './openMediaPreview';
 
 import type { RsbWindowCommand, RsbWindowContext } from '../../../../shared/rightSidebarWindow';
 import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket } from '../store';
@@ -29,6 +30,10 @@ export async function executeSidebarCommand(
   }
   if (command.type === 'open-mail-card') {
     await openMailCard(command.sessionId, command.callId);
+    return;
+  }
+  if (command.type === 'open-media-preview') {
+    await openMediaPreview(command.sessionId, command.preview, true);
     return;
   }
   if (command.type === 'open-mail-preview') {
