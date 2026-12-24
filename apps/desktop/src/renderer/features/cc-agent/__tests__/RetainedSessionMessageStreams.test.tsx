@@ -1,0 +1,215 @@
+// @vitest-environment jsdom
+import { act, cleanup, render } from '@testing-library/react';
+import { useEffect, useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Session } from '@/lib/ccAgent.types';
+import {
+  MAX_RETAINED_SESSION_STREAMS,
+  RetainedSessionMessageStreams,
+  pruneRetainedStreamEntries,
+  upsertRetainedStreamEntries,
+  type RetainedStreamMetadata,
+} from '../RetainedSessionMessageStreams';
+
+const storeState = vi.hoisted(() => ({
+  sessions: new Map<string, Partial<Session>>(),
+  listeners: new Set<() => void>(),
+}));
+
+vi.mock('@/lib/sessionsStore', () => ({
+  sessionsStore: {
+    findById: (id: string) => (storeState.sessions.get(id) as Session | undefined) ?? null,
+    subscribe: (fn: () => void) => {
+      storeState.listeners.add(fn);
+      return () => {
+        storeState.listeners.delete(fn);
+      };
+    },
+  },
+}));
+
+interface MockStreamProps extends RetainedStreamMetadata {
+  sessionId: string;
+  label: string;
+}
+
+const mounts = new Map<string, number>();
+const activeEffects = new Set<string>();
+const observedProps = new Map<string, MockStreamProps>();
+
+function MockStream(props: MockStreamProps) {
+  const [counter] = useState(() => {
+    const next = (mounts.get(props.sessionId) ?? 0) + 1;
+    mounts.set(props.sessionId, next);
+    return next;
+  });
+  observedProps.set(props.sessionId, props);
+  useEffect(() => {
+    activeEffects.add(props.sessionId);
+    return () => {
+      activeEffects.delete(props.sessionId);
+    };
+  }, [props.sessionId]);
+  return (
+    <div data-testid={`stream-${props.sessionId}`} data-mount={counter}>
+      {props.label}
+    </div>
+  );
+}
+
+function emitStoreChange() {
+  for (const listener of storeState.listeners) listener();
+}
+
+beforeEach(() => {
+  mounts.clear();
+  activeEffects.clear();
+  observedProps.clear();
+  storeState.sessions.clear();
+  storeState.listeners.clear();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('RetainedSessionMessageStreams', () => {
+  it('keeps recent sessions mounted in hidden Activity and pauses realtime/readThrough while hidden', () => {
+    storeState.sessions.set('s1', { id: 's1', status: 'active' });
+    storeState.sessions.set('s2', { id: 's2', status: 'active' });
+    const onRead = vi.fn();
+
+    const makeProps = (id: string): MockStreamProps => ({
+      sessionId: id,
+      label: `Content-${id}`,
+      liveChatRealtime: true,
+      onBotReadThrough: onRead,
+      historyClearedAtMs: null,
+    });
+
+    const view = render(
+      <RetainedSessionMessageStreams
+        activeKey="k:s1"
+        sessionId="s1"
+        retainable
+        streamProps={makeProps('s1')}
+        renderStream={(props) => <MockStream {...props} />}
+      />,
+    );
+
+    expect(mounts.get('s1')).toBe(1);
+    expect(activeEffects.has('s1')).toBe(true);
+    expect(observedProps.get('s1')?.liveChatRealtime).toBe(true);
+    expect(observedProps.get('s1')?.onBotReadThrough).toBe(onRead);
+
+    view.rerender(
+      <RetainedSessionMessageStreams
+        activeKey="k:s2"
+        sessionId="s2"
+        retainable
+        streamProps={makeProps('s2')}
+        renderStream={(props) => <MockStream {...props} />}
+      />,
+    );
+
+    expect(mounts.get('s1')).toBe(1);
+    expect(mounts.get('s2')).toBe(1);
+    expect(activeEffects.has('s1')).toBe(false);
+    expect(activeEffects.has('s2')).toBe(true);
+    expect(observedProps.get('s1')?.liveChatRealtime).toBe(false);
+    expect(observedProps.get('s1')?.onBotReadThrough).toBeUndefined();
+    expect(view.getByTestId('stream-s1').style.display).toBe('none');
+    expect(view.getByTestId('stream-s2').style.display).not.toBe('none');
+
+    view.rerender(
+      <RetainedSessionMessageStreams
+        activeKey="k:s1"
+        sessionId="s1"
+        retainable
+        streamProps={makeProps('s1')}
+        renderStream={(props) => <MockStream {...props} />}
+      />,
+    );
+
+    expect(mounts.get('s1')).toBe(1);
+    expect(activeEffects.has('s1')).toBe(true);
+    expect(observedProps.get('s1')?.liveChatRealtime).toBe(true);
+    expect(observedProps.get('s1')?.onBotReadThrough).toBe(onRead);
+    expect(view.getByTestId('stream-s1').style.display).not.toBe('none');
+  });
+
+  it('enforces LRU capacity and evicts oldest inactive session', () => {
+    const total = MAX_RETAINED_SESSION_STREAMS + 2;
+    for (let i = 1; i <= total; i++) {
+      storeState.sessions.set(`s${i}`, { id: `s${i}`, status: 'active' });
+    }
+    const renderId = (id: string) => (
+      <RetainedSessionMessageStreams
+        activeKey={`k:${id}`}
+        sessionId={id}
+        retainable
+        streamProps={{ sessionId: id, label: id, liveChatRealtime: true }}
+        renderStream={(props) => <MockStream {...props} />}
+      />
+    );
+    const view = render(renderId('s1'));
+    for (let i = 2; i <= total; i++) {
+      view.rerender(renderId(`s${i}`));
+    }
+    expect(view.queryByTestId('stream-s1')).toBeNull();
+    expect(view.queryByTestId('stream-s2')).toBeNull();
+    expect(view.queryByTestId(`stream-s${total}`)).not.toBeNull();
+
+    view.rerender(renderId('s1'));
+    expect(mounts.get('s1')).toBe(2);
+  });
+
+  it('evicts background retained sessions on delete, clear, or status change', () => {
+    storeState.sessions.set('s1', { id: 's1', status: 'active', clearedAt: undefined });
+    storeState.sessions.set('s2', { id: 's2', status: 'active', clearedAt: undefined });
+    storeState.sessions.set('s3', { id: 's3', status: 'active', clearedAt: undefined });
+    storeState.sessions.set('s4', { id: 's4', status: 'active', clearedAt: undefined });
+
+    const renderId = (id: string) => (
+      <RetainedSessionMessageStreams
+        activeKey={`k:${id}`}
+        sessionId={id}
+        retainable
+        streamProps={{ sessionId: id, label: id, liveChatRealtime: true, historyClearedAtMs: null }}
+        renderStream={(props) => <MockStream {...props} />}
+      />
+    );
+
+    const view = render(renderId('s1'));
+    view.rerender(renderId('s2'));
+    view.rerender(renderId('s3'));
+    view.rerender(renderId('s4'));
+
+    act(() => {
+      storeState.sessions.delete('s1');
+      storeState.sessions.set('s2', { id: 's2', status: 'active', clearedAt: '2026-12-24T00:00:00.000Z' });
+      storeState.sessions.set('s3', { id: 's3', status: 'archived', clearedAt: undefined });
+      emitStoreChange();
+    });
+
+    expect(view.queryByTestId('stream-s1')).toBeNull();
+    expect(view.queryByTestId('stream-s2')).toBeNull();
+    expect(view.queryByTestId('stream-s3')).toBeNull();
+    expect(view.queryByTestId('stream-s4')).not.toBeNull();
+  });
+
+  it('handles pure helper LRU ordering and pruning accurately', () => {
+    const base = [1, 2, 3].map((n) => ({
+      key: `k${n}`,
+      sessionId: `s${n}`,
+      clearedAtMs: null,
+      seenInStore: true,
+      seenStatus: 'active',
+      props: { sessionId: `s${n}`, label: `${n}` },
+    }));
+    const reordered = upsertRetainedStreamEntries(base, base[0], 3);
+    expect(reordered.map((e) => e.key)).toEqual(['k2', 'k3', 'k1']);
+    const pruned = pruneRetainedStreamEntries(reordered, 'k1', (entry) => entry.sessionId !== 's2');
+    expect(pruned.map((e) => e.key)).toEqual(['k3', 'k1']);
+  });
+});

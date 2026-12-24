@@ -238,6 +238,7 @@ import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
 import { InteractionPromptHost } from '@/components/interaction-portal';
 import { BrandLoadingMark } from '@/components/branding/BrandLoadingMark';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
+import { RetainedSessionMessageStreams } from './RetainedSessionMessageStreams';
 import { useInViewport } from '@/hooks/useInViewport';
 import {
   MessageStream,
@@ -7223,110 +7224,117 @@ function CCAgentSessionContent({
       {messageStreamHeader}
     </>
   ) : undefined;
+  const streamInstanceKey = JSON.stringify([rightSidebarDeviceLinkDeviceId ?? null, messageStreamKey]);
+  const sessionStreamProps: SessionMessageStreamProps = {
+    switchView: switchingTask && (ownsRoute || embeddedWorker)
+      ? (isOrcaLeadSessionView || embeddedWorker ? 'collaboration' : 'task')
+      : undefined,
+    readingLocation: readingLocation?.sessionId === sessionId ? readingLocation : null,
+    onResumeTimeline: resumeTimeline,
+    onExitReadingLocation: exitReadingLocation,
+    onLocateNavTarget: locateNavRailTarget,
+    liveSessionId: confirmedSessionId,
+    liveChatRealtime: chatRealtime,
+    sideChatCreatedAt,
+    firstMessagePreview,
+    deferredCreationOptimisticMessage: deferredCreationSend?.optimisticMessage,
+    pendingQueueLength: pendingQueue.length,
+    prependMessages: cloudScrollback.messages,
+    pendingMessages,
+    renderPendingMessage,
+    header: effectiveMessageStreamHeader,
+    footer: <>
+      {queueNotices}
+      {queueAbortPending && <div role="status" className="flex min-h-8 items-center gap-2 text-12 text-[var(--text-secondary)]"><Spinner size={14} />{t('newChat.pendingQueue.stopping')}</div>}
+      {effectiveQueuePaused && visiblePendingQueue.length > 0 && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
+        <span>{t(queuePaused ? 'newChat.pendingQueue.pausedFooter' : 'newChat.pendingQueue.executionPausedFooter')}</span>
+        <button
+          type="button"
+          disabled={readOnly || hasBlockingQueueLock}
+          onClick={resumeQueue}
+          className="min-h-8 rounded-lg px-2 enabled:hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:opacity-50"
+        >
+          {t('newChat.pendingQueue.resumeAction')}
+        </button>
+      </div>}
+      {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !effectiveQueuePaused && !queueAbortPending && (
+        <div role="status" className="flex min-h-8 items-center py-2 text-12 text-[var(--text-secondary)]">
+          {t('newChat.pendingQueue.steerUnsupportedNotice')}
+        </div>
+      )}
+      {pendingMcpSetup ? <McpSetupPrompt key={pendingMcpSetup.requestId} request={pendingMcpSetup} teammate={!!botChatIdentity} /> : null}
+    </>,
+    sessionId,
+    quoteDraftKey: draftKeyProp ? composerDraftKey : undefined,
+    sessionTitle: session?.title ?? null,
+    agentKind: session?.agentKind,
+    remoteHostId: session?.remoteHostId ?? null,
+    ownerDeviceId: rightSidebarDeviceLinkDeviceId,
+    viewerAccountId: authUser?.id ?? null,
+    catalogDeviceId: controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId ?? selfDeviceId,
+    errorProviderDirectory,
+    sessionSource: session?.source,
+    canConfigureAutoReview: Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId,
+    canOpenPluginSettings: Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId,
+    readOnly: readOnly || remoteWritesBlocked,
+    onDiagnoseError: canDiagnoseError ? handleDiagnoseError : undefined,
+    workingDir: session?.workingDir ?? '',
+    assistantAvatar: botAssistantAvatar,
+    liveAssistantAvatar: botLiveAssistantAvatar,
+    simplifiedBotConversation: Boolean(botChatIdentity),
+    botUnreadBoundaryAt: botChatIdentity ? botUnreadBoundaryAt : null,
+    onBotReadThrough: viewVisible ? onBotReadThrough : undefined,
+    messages: timelineMessages,
+    activeErrorClientId: bannerErrorClientId,
+    retryErrorClientId,
+    onRetryError: handleDismissedErrorRetry,
+    onReselectFailedModel: !isStreaming && !agentStatus.isRunning ? reselectFailedModel : undefined,
+    activeVoiceCallId,
+    historyVisibleAfter: sideChatCreatedAt ? new Date(sideChatCreatedAt).getTime() : undefined,
+    onAskInSideChat: !readOnly && sessionId && !sideChatBlockedKey
+      ? handleAskInSideChat : undefined,
+    cindyMakeSessionId: session?.source === 'cindy-make' ? sessionId : undefined,
+    cindyMakeCompletionInComposer: session?.source === 'cindy-make' && (remoteMakeCards.supported || (!remoteDeviceId && !readOnly && typeof window.electronAPI.cindyMakeTest === 'function')),
+    historyLoaded: historyLoaded || !!firstMessagePreview || awaitingSessionCreation || creationFailed,
+    historyReadSource,
+    historyCleared: Boolean(session?.clearedAt),
+    historyClearedAtMs: session?.clearedAt ? Date.parse(session.clearedAt) : null,
+    taskUpdates,
+    subagentRunStatuses,
+    isSessionStreaming: isStreaming || pluginEngineBackgroundWork,
+    isPlanTurnWorking,
+    continuationTurnClientId,
+    continuationInFlightProjectionCapability,
+    onLoadMore: handleLoadMoreMessages,
+    isLoadingMore: effectiveIsLoadingMore,
+    hasMoreMessages: effectiveHasMoreMessages,
+    historyWindowHasIsland,
+    bottomPadding: overlayHeight,
+    bottomCenterClearanceOffset,
+    contentWidth: messageWidth,
+    getContentWidth: getMessageWidth,
+    focusMessageClientId: focusedMessageTarget?.clientId ?? null,
+    focusMessageRequestId: focusedMessageTarget?.requestId ?? 0,
+    onJumpToMessage: requestFocusMessage,
+    reopenAskClientId: interruptedAwaitingAskClientId,
+    pendingQueueClientIds,
+    pendingAskUserRequestIds,
+    forkOrigin: sideChatCreatedAt ? undefined : forkOrigin,
+    onOpenForkOrigin: handleOpenForkOrigin,
+    isLocalUserSend,
+    ownsHardwareScrollActions: ownsHardwareTaskActions,
+    onInlinePlanVisibilityChange: handleInlinePlanVisibilityChange,
+  };
   const messageStreamEl = (
     <OrcaTeamCardActionsContext.Provider value={teamCardActions}>
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
-    <SessionMessageStream
-      switchView={switchingTask && (ownsRoute || embeddedWorker)
-        ? (isOrcaLeadSessionView || embeddedWorker ? 'collaboration' : 'task')
-        : undefined}
-      readingLocation={readingLocation?.sessionId === sessionId ? readingLocation : null}
-      onResumeTimeline={resumeTimeline}
-      onExitReadingLocation={exitReadingLocation}
-      onLocateNavTarget={locateNavRailTarget}
-      liveSessionId={confirmedSessionId}
-      liveChatRealtime={chatRealtime}
-      sideChatCreatedAt={sideChatCreatedAt}
-      firstMessagePreview={firstMessagePreview}
-      deferredCreationOptimisticMessage={deferredCreationSend?.optimisticMessage}
-      pendingQueueLength={pendingQueue.length}
-      prependMessages={cloudScrollback.messages}
-      pendingMessages={pendingMessages}
-      renderPendingMessage={renderPendingMessage}
-      header={effectiveMessageStreamHeader}
-      footer={<>
-        {queueNotices}
-        {queueAbortPending && <div role="status" className="flex min-h-8 items-center gap-2 text-12 text-[var(--text-secondary)]"><Spinner size={14} />{t('newChat.pendingQueue.stopping')}</div>}
-        {effectiveQueuePaused && visiblePendingQueue.length > 0 && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
-          <span>{t(queuePaused ? 'newChat.pendingQueue.pausedFooter' : 'newChat.pendingQueue.executionPausedFooter')}</span>
-          <button
-            type="button"
-            disabled={readOnly || hasBlockingQueueLock}
-            onClick={resumeQueue}
-            className="min-h-8 rounded-lg px-2 enabled:hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:opacity-50"
-          >
-            {t('newChat.pendingQueue.resumeAction')}
-          </button>
-        </div>}
-        {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !effectiveQueuePaused && !queueAbortPending && (
-          <div role="status" className="flex min-h-8 items-center py-2 text-12 text-[var(--text-secondary)]">
-            {t('newChat.pendingQueue.steerUnsupportedNotice')}
-          </div>
-        )}
-        {pendingMcpSetup ? <McpSetupPrompt key={pendingMcpSetup.requestId} request={pendingMcpSetup} teammate={!!botChatIdentity} /> : null}
-      </>}
-      key={JSON.stringify([rightSidebarDeviceLinkDeviceId ?? null, messageStreamKey])}
+    <RetainedSessionMessageStreams
+      activeKey={streamInstanceKey}
       sessionId={sessionId}
-      quoteDraftKey={draftKeyProp ? composerDraftKey : undefined}
-      sessionTitle={session?.title ?? null}
-      agentKind={session?.agentKind}
-      remoteHostId={session?.remoteHostId ?? null}
-      ownerDeviceId={rightSidebarDeviceLinkDeviceId}
-      viewerAccountId={authUser?.id ?? null}
-      catalogDeviceId={controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId ?? selfDeviceId}
-      errorProviderDirectory={errorProviderDirectory}
-      sessionSource={session?.source}
-      canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
-      canOpenPluginSettings={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
-      readOnly={readOnly || remoteWritesBlocked}
-      onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
-      workingDir={session?.workingDir ?? ''}
-      assistantAvatar={botAssistantAvatar}
-      liveAssistantAvatar={botLiveAssistantAvatar}
-      simplifiedBotConversation={Boolean(botChatIdentity)}
-      botUnreadBoundaryAt={botChatIdentity ? botUnreadBoundaryAt : null}
-      onBotReadThrough={viewVisible ? onBotReadThrough : undefined}
-      messages={timelineMessages}
-      activeErrorClientId={bannerErrorClientId}
-      retryErrorClientId={retryErrorClientId}
-      onRetryError={handleDismissedErrorRetry}
-      onReselectFailedModel={!isStreaming && !agentStatus.isRunning ? reselectFailedModel : undefined}
-      activeVoiceCallId={activeVoiceCallId}
-      historyVisibleAfter={sideChatCreatedAt ? new Date(sideChatCreatedAt).getTime() : undefined}
-      onAskInSideChat={!readOnly && sessionId && !sideChatBlockedKey
-        ? handleAskInSideChat : undefined}
-      cindyMakeSessionId={session?.source === 'cindy-make' ? sessionId : undefined}
-      cindyMakeCompletionInComposer={session?.source === 'cindy-make' && (remoteMakeCards.supported || (!remoteDeviceId && !readOnly && typeof window.electronAPI.cindyMakeTest === 'function'))}
-      historyLoaded={historyLoaded || !!firstMessagePreview || awaitingSessionCreation || creationFailed}
-      historyReadSource={historyReadSource}
-      historyCleared={Boolean(session?.clearedAt)}
-      historyClearedAtMs={session?.clearedAt ? Date.parse(session.clearedAt) : null}
-      taskUpdates={taskUpdates}
-      subagentRunStatuses={subagentRunStatuses}
-      isSessionStreaming={isStreaming || pluginEngineBackgroundWork}
-      isPlanTurnWorking={isPlanTurnWorking}
-      continuationTurnClientId={continuationTurnClientId}
-      continuationInFlightProjectionCapability={continuationInFlightProjectionCapability}
-      onLoadMore={handleLoadMoreMessages}
-      isLoadingMore={effectiveIsLoadingMore}
-      hasMoreMessages={effectiveHasMoreMessages}
-      historyWindowHasIsland={historyWindowHasIsland}
-      bottomPadding={overlayHeight}
-      bottomCenterClearanceOffset={bottomCenterClearanceOffset}
-      contentWidth={messageWidth}
-      getContentWidth={getMessageWidth}
-      focusMessageClientId={focusedMessageTarget?.clientId ?? null}
-      focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}
-      onJumpToMessage={requestFocusMessage}
-      reopenAskClientId={interruptedAwaitingAskClientId}
-      pendingQueueClientIds={pendingQueueClientIds}
-      pendingAskUserRequestIds={pendingAskUserRequestIds}
-      forkOrigin={sideChatCreatedAt ? undefined : forkOrigin}
-      onOpenForkOrigin={handleOpenForkOrigin}
-      isLocalUserSend={isLocalUserSend}
-      ownsHardwareScrollActions={ownsHardwareTaskActions}
-      onInlinePlanVisibilityChange={handleInlinePlanVisibilityChange}
+      retainable={Boolean(sessionId && !awaitingSessionCreation && !creationFailed && !remoteDeviceId && !rightSidebarDeviceLinkDeviceId && !embeddedWorker)}
+      streamProps={sessionStreamProps}
+      renderStream={(props) => <SessionMessageStream {...props} />}
     />
     </MessageReadAloudContext.Provider>
     </BotChatQuoteProvider>

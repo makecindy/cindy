@@ -4781,6 +4781,40 @@ export function MessageStream({
       if (!scrollKey) return;
       const items = itemsRef.current;
       const container = scrollRef.current;
+      const fastBottomOnLeave =
+        includeHeights &&
+        isNearBottomRef.current &&
+        windowCoversEndRef.current;
+      if (fastBottomOnLeave) {
+        const cached = lastViewportTopRef.current;
+        if (bookmarkInvalidatedRef.current) return;
+        if (!cached) {
+          resetSessionScrollToLatest(scrollKey);
+          return;
+        }
+        const visible = visibleRenderItemsRef.current;
+        const windowFloorClientId = renderWindowFloorClientId(visible);
+        saveSessionScroll(scrollKey, {
+          windowAnchorKey: null,
+          viewportTopKey: cached.viewportTopKey,
+          offset: cached.offset,
+          messageClientId: cached.messageClientId,
+          restoreClientId:
+            cached.messageClientId ??
+            (() => {
+              const item = visible.find((item) => item.key === cached.viewportTopKey);
+              return item ? restoreClientIdForItem(item) : undefined;
+            })(),
+          messageOffset: cached.messageOffset,
+          itemHeights: undefined,
+          isNearBottom: true,
+          ...(latestTurnReplyKeyRef.current
+            ? { bottomReplyKey: latestTurnReplyKeyRef.current } : {}),
+          windowFloorClientId,
+          anchoredForwardCount: undefined,
+        });
+        return;
+      }
       const withinBottomToleranceOnLeave =
         includeHeights &&
         windowCoversEndRef.current &&
@@ -4788,7 +4822,10 @@ export function MessageStream({
         container.clientHeight > 0 &&
         container.scrollHeight - container.scrollTop - container.clientHeight <= 100;
       const savedIsNearBottom = isNearBottomRef.current || withinBottomToleranceOnLeave;
-      const measured = refreshViewportAnchor(true);
+      const hiddenContainer = container !== null && container.clientHeight === 0;
+      const measured = hiddenContainer && lastViewportTopRef.current
+        ? lastViewportTopRef.current
+        : refreshViewportAnchor(true);
       if (bookmarkInvalidatedRef.current) return;
       if (!measured) {
         if (savedIsNearBottom) resetSessionScrollToLatest(scrollKey);
@@ -4796,7 +4833,7 @@ export function MessageStream({
       }
       let itemHeights: SessionScrollSnapshot['itemHeights'];
       const visible = visibleRenderItemsRef.current;
-      if (includeHeights && !savedIsNearBottom && items) {
+      if (includeHeights && !savedIsNearBottom && !hiddenContainer && items) {
         const byKey: Record<string, number> = {};
         const elements = new Map<string, Element>();
         for (const child of Array.from(items.children)) {
@@ -4887,6 +4924,44 @@ export function MessageStream({
     };
   }, [scrollRef]);
 
+  const activityDeactivatedRef = useRef(false);
+  const pinnedOnActivityRestoreRef = useRef(false);
+  useLayoutEffect(() => {
+    if (activityDeactivatedRef.current) {
+      activityDeactivatedRef.current = false;
+      const el = scrollRef.current;
+      if (el) {
+        const followRequested = readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current;
+        if (followRequested) {
+          prevFollowLatestRequestKeyRef.current = readFollowLatestRequestKey(sessionId);
+          isNearBottomRef.current = true;
+          setIsNearBottom(true);
+          pinnedOnActivityRestoreRef.current = true;
+          pinToBottomRef.current(true);
+        } else if (isNearBottomRef.current) {
+          pinnedOnActivityRestoreRef.current = true;
+          pinToBottomRef.current(true);
+        } else {
+          const snap = scrollKey ? readSessionScroll(scrollKey) : null;
+          if (snap && !snap.isNearBottom) {
+            restoreSnapshotRef.current = snap;
+            restoringRef.current = true;
+            restoreCancelledRef.current = false;
+            restoreLoadRef.current = 'idle';
+            if (applyRestoreRef.current()) {
+              restoringRef.current = false;
+              restoreLoadRef.current = 'settled';
+            }
+          }
+        }
+        reconcileMessageViewport();
+      }
+    }
+    return () => {
+      activityDeactivatedRef.current = true;
+    };
+  }, [scrollKey, sessionId, reconcileMessageViewport]);
+
   useLayoutEffect(() => {
     return () => {
       if (saveRafRef.current !== null) {
@@ -4923,47 +4998,55 @@ export function MessageStream({
       firstMessageClientId: messages[0]?.clientId ?? null,
     },
   );
-  useLayoutEffect(() => {
+  useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     if (visibleRenderItems.length === 0) return;
+    if (windowAtTop && !hasMoreMessages && (firstVisibleItemKey === null || windowCoversEnd)) return;
 
-    return runWhenViewportHasHeight(el, () => {
-      const action = decideAutoFillAction({
-        scrollHeight: el.scrollHeight,
-        clientHeight: el.clientHeight,
-        windowAtTop,
-        hasMoreMessages: hasMoreMessages ?? false,
-        isLoadingMore: isLoadingMore ?? false,
-        attemptCount: autoLoadAttemptCountRef.current,
-      });
+    let cancelObserver: (() => void) | undefined;
+    const frame = requestAnimationFrame(() => {
+      cancelObserver = runWhenViewportHasHeight(el, () => {
+        const action = decideAutoFillAction({
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+          windowAtTop,
+          hasMoreMessages: hasMoreMessages ?? false,
+          isLoadingMore: isLoadingMore ?? false,
+          attemptCount: autoLoadAttemptCountRef.current,
+        });
 
-      switch (action) {
-        case 'expand-window': {
-          prevScrollHeightRef.current = el.scrollHeight;
-          prevScrollTopAtLoadRef.current = el.scrollTop;
-          expandWindow();
-          return;
-        }
-        case 'load-from-db': {
-          if (!onLoadMore) return;
-          autoLoadAttemptCountRef.current += 1;
-          prevScrollHeightRef.current = el.scrollHeight;
-          prevScrollTopAtLoadRef.current = el.scrollTop;
-          void runAutomaticLoad(onLoadMore);
-          return;
-        }
-        case 'none':
-          if (
-            firstVisibleItemKey !== null &&
-            !windowCoversEnd &&
-            Math.abs(el.scrollHeight - el.clientHeight) <= NO_SCROLL_TOLERANCE_PX
-          ) {
-            setAnchoredForwardItems((prev) => prev + RENDER_WINDOW_GROWTH_ITEMS);
+        switch (action) {
+          case 'expand-window': {
+            prevScrollHeightRef.current = el.scrollHeight;
+            prevScrollTopAtLoadRef.current = el.scrollTop;
+            expandWindow();
+            return;
           }
-          return;
-      }
+          case 'load-from-db': {
+            if (!onLoadMore) return;
+            autoLoadAttemptCountRef.current += 1;
+            prevScrollHeightRef.current = el.scrollHeight;
+            prevScrollTopAtLoadRef.current = el.scrollTop;
+            void runAutomaticLoad(onLoadMore);
+            return;
+          }
+          case 'none':
+            if (
+              firstVisibleItemKey !== null &&
+              !windowCoversEnd &&
+              Math.abs(el.scrollHeight - el.clientHeight) <= NO_SCROLL_TOLERANCE_PX
+            ) {
+              setAnchoredForwardItems((prev) => prev + RENDER_WINDOW_GROWTH_ITEMS);
+            }
+            return;
+        }
+      });
     });
+    return () => {
+      cancelAnimationFrame(frame);
+      cancelObserver?.();
+    };
   }, [
     visibleRenderItems.length,
     bottomPadding,
@@ -5889,7 +5972,11 @@ export function MessageStream({
       restoringRef.current = false;
       isNearBottomRef.current = true;
     }
-    if (decision.pinToBottom && !windowHandoff.deferPinToNextRender) pinToBottom(true);
+    if (pinnedOnActivityRestoreRef.current) {
+      pinnedOnActivityRestoreRef.current = false;
+    } else if (decision.pinToBottom && !windowHandoff.deferPinToNextRender) {
+      pinToBottom(true);
+    }
 
     const el = scrollRef.current;
     if (el) prevScrollTopRef.current = el.scrollTop;
@@ -6089,6 +6176,7 @@ export function MessageStream({
     const items = itemsRef.current;
     if (!items) return;
     const observer = new MutationObserver(() => {
+      if (isNearBottomRef.current || restoringRef.current) return;
       compensateMessageHeight();
       refreshHiddenChildViewportAnchor();
     });
@@ -7282,6 +7370,7 @@ export function MessageStream({
                   ownerPositionsEntry: focusNeedsWindow,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
                   initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
+                  heightCacheKey: scrollKey ?? undefined,
                   disabled: shareSelectionActive,
                   onProgrammaticScroll: handleScroll,
                   runProgrammaticScroll: runViewportProgrammaticScroll,
