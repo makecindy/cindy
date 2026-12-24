@@ -372,6 +372,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   async refreshDirectory(): Promise<void> {
     const client = this.options.client, revision = this.directoryRevision, generation = this.generation;
     if (this.closed || !this.uplink || this.refreshingDirectory || (!client.directorySnapshot && !client.directory)) return;
+    if (client.delegation && client.delegation.expiresAt <= Date.now()) {
+      this.close(1006);
+      return;
+    }
     this.refreshingDirectory = true;
     try {
       const snapshot = client.directorySnapshot
@@ -394,6 +398,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (this.ready) this.acknowledgeHello(false);
     if (this.reconnect) { clearTimeout(this.reconnect); this.reconnect = null; }
     try { await this.connectRelay(); } catch (error) { if (!this.closed) this.scheduleReconnect(); throw error; }
+    if (this.closed || this.options.client !== next) throw new Error('AGENT_NET_SOCKET_CLOSED');
   }
   supports(deviceId: string): boolean {
     return this.authorized(deviceId) && (this.peers.has(deviceId) || this.roster.get(deviceId)?.online === true);
@@ -917,12 +922,25 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const connectStartedAt = performance.now();
     let uplink: SocketUplink;
     try {
+      const delegation = this.options.client.delegation;
+      if (delegation && delegation.expiresAt <= Date.now()) {
+        this.close(1006);
+        throw new Error('AGENT_NET_DELEGATION_EXPIRED');
+      }
       try { uplink = await this.connectUplink(this.options.client); }
       catch (error) {
         if (this.closed || generation !== this.generation) return;
         const message = error instanceof Error ? error.message : '';
-        if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) {
+        const guestClosed = delegation ? /^AGENT_NET_CLOSED_(4401|4403|4408|4410)$/.exec(message) : null;
+        if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message) || guestClosed) {
           this.options.onRelayConnectFailed?.(message, attempt, 0);
+          if (delegation) {
+            const closedGrant = { id: delegation.id, expiresAt: delegation.expiresAt };
+            const closeCode = guestClosed ? Number(guestClosed[1]) : (message.endsWith('403') ? 4403 : 4401);
+            this.options.onRelayClosed?.(closeCode, undefined, message, closedGrant);
+            this.close(closeCode === 4410 ? 4410 : 1006);
+            throw error;
+          }
           if (this.options.verifyUpgradeRefusal) {
             const refusal = this.confirmRevocation();
             this.closeWithCode(refusal.then(code => {
@@ -972,7 +990,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         this.lastRelayConnectMs = null;
         this.clearRecoveryCheck();
         if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
-        this.options.onRelayClosed?.(code, serverReason, localReason);
+        const closedGrant = delegation ? { id: delegation.id, expiresAt: delegation.expiresAt } : undefined;
+        this.options.onRelayClosed?.(code, serverReason, localReason, closedGrant);
+        if (delegation && (code === 4401 || code === 4403 || code === 4408)) { this.close(1006); return; }
         if ([4410, 4401, 4403].includes(code)) { this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code); return; }
         if (code === 4409) {
           this.options.onRelayReplaced?.();

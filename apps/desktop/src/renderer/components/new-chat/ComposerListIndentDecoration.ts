@@ -134,14 +134,15 @@ function addFallbackPrefixedLine(
     );
     return;
   }
-  if (!quote) return;
   block.nodesBetween(prefixTo - contentBase, to - contentBase, (node, pos) => {
     if (!node.isText) return false;
     const segmentFrom = Math.max(contentBase + pos, prefixTo);
     const segmentTo = Math.min(contentBase + pos + node.nodeSize, to);
     if (segmentFrom < segmentTo) {
       decorations.push(
-        Decoration.inline(segmentFrom, segmentTo, { class: 'composer-list-quote' }),
+        Decoration.inline(segmentFrom, segmentTo, {
+          class: classNames('composer-list-fallback-body', quote ? 'composer-list-quote' : ''),
+        }),
       );
     }
     return false;

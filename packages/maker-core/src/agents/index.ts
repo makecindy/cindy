@@ -125,6 +125,7 @@ export {
   type AutoReviewAgentContext,
   type AutoReviewDecision,
   type AutoReviewDelegate,
+  type AutoReviewDirectAsk,
   type AutoReviewRequest,
   type AutoReviewTimeoutPolicy,
 } from './shared/auto-review-decision.js';
