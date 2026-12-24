@@ -33,11 +33,14 @@ import {
   AWAY_GUARD_ACTIVATE_DELAY_MS,
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
+  AWAY_GUARD_SET_APPEARANCE_CHANNEL,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  isAwayGuardAppearance,
   isAwayGuardDelaySeconds,
   isAwayGuardSupportedPlatform,
   type AwayGuardActivateResult,
+  type AwayGuardAppearance,
   type AwayGuardDelaySeconds,
   type AwayGuardFailure,
   type AwayGuardPreviewResult,
@@ -56,6 +59,7 @@ export interface AwayGuardServiceDeps {
   notifyFailure(reason: AwayGuardFailure): void;
   enabled(): boolean;
   delaySeconds(): AwayGuardDelaySeconds | null;
+  appearance(): AwayGuardAppearance;
   screenLocked(): boolean;
   seedScreenLocked(locked: boolean): void;
   msSinceOwnerInput(): number | null;
@@ -521,6 +525,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       html: () => privacyScreenHtml(
         t('awayGuard.status'),
         t(process.platform === 'win32' ? 'awayGuard.hintWindows' : 'awayGuard.hint'),
+        deps.appearance(),
       ),
       nonActivating: true,
       heldInput: () => {
@@ -757,6 +762,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
 interface AwayGuardSettings {
   enabled: boolean;
   delaySeconds: AwayGuardDelaySeconds | null;
+  appearance: AwayGuardAppearance;
 }
 
 export async function readAwayGuardState(
@@ -764,7 +770,7 @@ export async function readAwayGuardState(
   knownPermission?: DesktopPermissionStatus,
 ): Promise<AwayGuardState> {
   if (!privacyScreenAvailable())
-    return { available: false, enabled: false, delaySeconds: null, permission: 'unknown' };
+    return { available: false, enabled: false, delaySeconds: null, appearance: 'default', permission: 'unknown' };
   const status = knownPermission ?? await readDesktopInputPermission();
   return {
     available: true,
@@ -772,6 +778,7 @@ export async function readAwayGuardState(
     permissionAppPath: macPermissionAppPath(process.platform, process.execPath),
     backgroundFailure: settings.enabled ? controller?.backgroundFailure : undefined,
     delaySeconds: settings.delaySeconds,
+    appearance: settings.appearance,
     permission:
       status === 'granted' || status === 'notRequired'
         ? 'granted'
@@ -794,6 +801,7 @@ export function registerAwayGuardIpc(settings: {
   read(): AwayGuardSettings;
   writeEnabled(enabled: boolean): void;
   writeDelay(delaySeconds: AwayGuardDelaySeconds | null): void;
+  writeAppearance(appearance: AwayGuardAppearance): void;
 }): void {
   ipcMain.handle(AWAY_GUARD_GET_STATE_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);
@@ -827,6 +835,13 @@ export function registerAwayGuardIpc(settings: {
     if (delaySeconds !== null && !isAwayGuardDelaySeconds(delaySeconds))
       throwIpcError('INVALID_PARAMS', 'delaySeconds must be one of the offered choices or null');
     settings.writeDelay(delaySeconds);
+    return readAwayGuardState(settings.read());
+  });
+  ipcMain.handle(AWAY_GUARD_SET_APPEARANCE_CHANNEL, async (event, appearance: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (!isAwayGuardAppearance(appearance))
+      throwIpcError('INVALID_PARAMS', 'appearance must be one of the offered choices');
+    settings.writeAppearance(appearance);
     return readAwayGuardState(settings.read());
   });
   ipcMain.handle(AWAY_GUARD_PREVIEW_CHANNEL, async (event): Promise<AwayGuardPreviewResult> => {

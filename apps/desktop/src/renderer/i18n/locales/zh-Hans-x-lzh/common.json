@@ -3041,6 +3041,12 @@
           "hint": "键鼠无人触及满此时，乃覆隐私画面。默与系统熄屏之时同。",
           "system": "从系统熄屏之时"
         },
+        "appearance": {
+          "label": "隐私画面之貌",
+          "hint": "默认则显插画、标志与状态之示，纯黑则唯黑屏而已。",
+          "default": "默认之画",
+          "black": "纯黑"
+        },
         "hintWindows": "启之则机闲不眠。本机差事方行或将始，则屏常明。无差事时，屏犹或熄或锁。离席则以隐私画面覆之，屏未锁时 AI 可续作；有人按键或点按则锁屏。",
         "hintLinux": "系统不复自熄自锁，离席则以隐私画面覆之，AI 可续作；有人按键或点按方锁屏。",
         "permissionMissing": "隐私屏未开启。Cindy 需要系统授权，才能在有人按键或点击时锁定 Mac。",
@@ -5661,7 +5667,13 @@
         "manualAdd": "亲增模型",
         "manualId": "模型 ID",
         "saveProvider": "存供方",
-        "removeModel": "除模型"
+        "removeModel": "除模型",
+        "manualContextWindow": "上下文上限（选填）",
+        "manualContextWindowHint": "依模型实容填 token 数，亦可用 K、M、万；未明可留白。",
+        "manualContextWindowUnverified": "上下文窗口未核实",
+        "manualContextWindowUnverifiedHint": "上下文窗口未核实。可于此选填，亦可存后于该模型「高级之设」填之。",
+        "editContextWindow": "填上限",
+        "manualContextWindowValue": "上下文上限：{{tokens}} tokens"
       },
       "byok": {
         "managed": "连接与模型由企业掌管",
@@ -11959,6 +11971,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "存之并以 OAuth 登录",
+      "oauthSignIn": "以 OAuth 登录",
+      "oauthConnected": "OAuth 已连",
+      "oauthFailed": "已存。OAuth 登录未成，请核址再试。",
+      "oauthRemote": "若需 OAuth，请于此机设置 → 外器登录。",
       "title": "外器",
       "subtitle": "接君自有之远程 MCP 服务器。HTTP / Streamable HTTP 服务器，Claude 与 Codex 皆可调用；SSE 仅支持 Claude。",
       "cancel": "罢",
@@ -21456,6 +21473,7 @@
         "acp": "法器引擎"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "案",
         "flat": "平列",
         "device": "机",
@@ -21464,6 +21482,7 @@
         "im": "即时通讯"
       },
       "filterGroupByHint": {
+        "worktree": "案内按 worktree 分组",
         "device": "最外之层",
         "dialogue": "无案之差事",
         "automation": "自运所行之差事",
@@ -21912,6 +21931,7 @@
       },
       "railNavCount": "{{count}} 个差事",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "案",
         "dialogue": "言谈",
         "automation": "自运",

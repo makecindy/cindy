@@ -108,6 +108,7 @@
     "harness": "Harness",
     "restoreRecommended": "Restaurar valores recomendados",
     "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
+    "computerUnresponsive": "«{{device}}» no respondió, así que no se cambió nada. Comprueba que esté en línea e inténtalo de nuevo.",
     "configure": "Configurar",
     "syncFailed": "No se pudieron sincronizar los favoritos. Vuelve a abrir el selector para reintentarlo; es posible que la computadora remota necesite una actualización.",
     "timeUnit": {

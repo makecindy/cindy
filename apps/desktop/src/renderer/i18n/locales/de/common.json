@@ -3079,6 +3079,12 @@
           "hint": "So lange darf niemand Tastatur oder Maus berühren, bevor der Sichtschutz erscheint. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
           "system": "Zeit bis Bildschirm aus"
         },
+        "appearance": {
+          "label": "Darstellung des Sichtschutzes",
+          "hint": "Standard zeigt Illustration, Logo und Status. Vollständig schwarz zeigt nur einen schwarzen Bildschirm.",
+          "default": "Standard",
+          "black": "Vollständig schwarz"
+        },
         "hintWindows": "Cindy verhindert den Ruhezustand bei Inaktivität. Während Aufgaben auf diesem Computer laufen oder bald beginnen, bleibt der Bildschirm an. Ohne Aufgaben kann er sich trotzdem ausschalten oder gesperrt werden. In deiner Abwesenheit verdeckt ein Sichtschutz den Bildschirm, und die KI kann weiterarbeiten, solange er nicht gesperrt ist; ein Tastendruck oder Klick sperrt ihn.",
         "hintLinux": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
         "permissionMissing": "Der Sichtschutz ist aus. Cindy benötigt die Berechtigung, den Mac bei einem Klick oder Tastendruck zu sperren.",
@@ -5723,7 +5729,13 @@
         "manualAdd": "Modell manuell hinzufügen",
         "manualId": "Modell-ID",
         "saveProvider": "Anbieter speichern",
-        "removeModel": "Modell entfernen"
+        "removeModel": "Modell entfernen",
+        "manualContextWindow": "Kontextlimit (optional)",
+        "manualContextWindowHint": "Gib die tatsächliche Kapazität des Modells in Tokens oder mit K bzw. M ein. Leer lassen, falls unbekannt.",
+        "manualContextWindowUnverified": "Kontextfenster nicht überprüft",
+        "manualContextWindowUnverifiedHint": "Das Kontextfenster ist nicht überprüft. Optional hier eintragen oder später unter „Erweiterte Einstellungen“ des Modells festlegen.",
+        "editContextWindow": "Limit festlegen",
+        "manualContextWindowValue": "Kontextlimit: {{tokens}} Tokens"
       },
       "byok": {
         "managed": "Von deiner Organisation verwaltet",
@@ -12023,6 +12035,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Speichern und mit OAuth anmelden",
+      "oauthSignIn": "OAuth-Anmeldung",
+      "oauthConnected": "OAuth verbunden",
+      "oauthFailed": "Gespeichert. OAuth-Anmeldung fehlgeschlagen. Adresse prüfen und erneut versuchen.",
+      "oauthRemote": "Für OAuth auf diesem Computer unter Einstellungen → Externe Tools anmelden.",
       "title": "Externe Tools",
       "subtitle": "Verbinde deine eigenen Remote-MCP-Server. HTTP/Streamable HTTP-Server funktionieren mit Claude und Codex; SSE nur mit Claude.",
       "cancel": "Abbrechen",
@@ -21572,6 +21589,7 @@
         "acp": "Plugin-Engine"
       },
       "filterGroupBy": {
+        "worktree": "Worktree",
         "project": "Projekt",
         "flat": "Flache Liste",
         "device": "Gerät",
@@ -21580,6 +21598,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Innerhalb jedes Projekts nach Worktree",
         "device": "Äußerste Ebene",
         "dialogue": "Aufgaben ohne Projekt",
         "automation": "Automatisierungsläufe",
@@ -22028,6 +22047,7 @@
       },
       "railNavCount": "{{count}} Aufgaben",
       "groupSummary": {
+        "worktree": "Worktree",
         "project": "Projekt",
         "dialogue": "Chat",
         "automation": "Automatisierung",

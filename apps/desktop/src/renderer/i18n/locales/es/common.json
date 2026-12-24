@@ -3127,6 +3127,12 @@
           "hint": "Tiempo sin tocar el teclado ni el mouse antes de mostrar la pantalla de privacidad. De forma predeterminada, el tiempo en que el sistema apaga la pantalla.",
           "system": "Tiempo de apagado"
         },
+        "appearance": {
+          "label": "Apariencia de la pantalla de privacidad",
+          "hint": "De forma predeterminada se muestran la ilustración, el logotipo y el estado. Negro sólido solo muestra una pantalla negra.",
+          "default": "Predeterminada",
+          "black": "Negro sólido"
+        },
         "hintWindows": "Evita que el equipo entre en suspensión por inactividad. La pantalla se mantiene encendida mientras hay tareas de este equipo en ejecución o a punto de empezar. Sin tareas, aún puede apagarse o bloquearse. Cuando no estás, una pantalla de privacidad cubre la pantalla y la IA puede seguir trabajando mientras no esté bloqueada; al pulsar una tecla o hacer clic se bloquea.",
         "hintLinux": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
         "permissionMissing": "La pantalla de privacidad está desactivada. Cindy necesita permiso para bloquear el Mac cuando alguien haga clic o pulse una tecla.",
@@ -5800,7 +5806,13 @@
         "manualAdd": "Agregar un modelo manualmente",
         "manualId": "ID del modelo",
         "saveProvider": "Guardar proveedor",
-        "removeModel": "Quitar modelo"
+        "removeModel": "Quitar modelo",
+        "manualContextWindow": "Límite de contexto (opcional)",
+        "manualContextWindowHint": "Introduce los tokens o usa K o M según la capacidad real del modelo. Déjalo en blanco si no lo conoces.",
+        "manualContextWindowUnverified": "Ventana de contexto sin verificar",
+        "manualContextWindowUnverifiedHint": "La ventana de contexto no está verificada. Puedes indicarla aquí o más tarde en «Configuración avanzada» del modelo.",
+        "editContextWindow": "Definir límite",
+        "manualContextWindowValue": "Límite de contexto: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Gestionado por su organización",
@@ -12131,6 +12143,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Guardar e iniciar sesión con OAuth",
+      "oauthSignIn": "Iniciar sesión con OAuth",
+      "oauthConnected": "OAuth conectado",
+      "oauthFailed": "Se guardó, pero falló el inicio de sesión con OAuth. Comprueba la URL e inténtalo de nuevo.",
+      "oauthRemote": "Para OAuth, inicia sesión en este equipo en Ajustes → Herramientas externas.",
       "title": "Herramientas externas",
       "subtitle": "Conecta tus propios servidores MCP remotos. Los servidores HTTP/Streamable HTTP funcionan con Claude y Codex; SSE solo funciona con Claude.",
       "cancel": "Cancelar",
@@ -21801,6 +21818,7 @@
         "acp": "Motor de complemento"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "Proyecto",
         "flat": "Lista plana",
         "device": "Dispositivo",
@@ -21809,6 +21827,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Dentro de cada proyecto por worktree",
         "device": "Nivel exterior",
         "dialogue": "Tareas sin proyecto",
         "automation": "Ejecuciones de automatizaciones",
@@ -22266,6 +22285,7 @@
       },
       "railNavCount": "Tareas: {{count}}",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "Proyecto",
         "dialogue": "Conversación",
         "automation": "Automatización",

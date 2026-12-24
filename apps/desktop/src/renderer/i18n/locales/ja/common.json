@@ -3041,6 +3041,12 @@
           "hint": "キーボードとマウスにこの時間触れなかったときにプライバシースクリーンを表示します。デフォルトはシステムの画面オフの時間です。",
           "system": "画面オフの時間"
         },
+        "appearance": {
+          "label": "プライバシースクリーンの外観",
+          "hint": "デフォルトではイラスト、ロゴ、状態が表示されます。真っ黒では黒い画面だけを表示します。",
+          "default": "デフォルト",
+          "black": "真っ黒"
+        },
         "hintWindows": "操作がなくてもパソコンがスリープしないようにします。このパソコンのタスクの実行中や開始直前は、画面をオンに保ちます。タスクがないときは、画面がオフになったりロックされたりすることがあります。離席中はプライバシースクリーンが画面を覆い、画面がロックされていない間は AI が作業を続けられます。キーを押すかクリックするとロックされます。",
         "hintLinux": "システムが自動で画面をオフにしたりロックしたりしなくなります。離席中はプライバシースクリーンが画面を覆い、AI は作業を続けます。キーを押すかクリックするとロックされます。",
         "permissionMissing": "プライバシースクリーンはオフです。キー操作やクリックで Mac をロックするには、Cindy に権限が必要です。",
@@ -5661,7 +5667,13 @@
         "manualAdd": "モデルを手動で追加",
         "manualId": "モデル ID",
         "saveProvider": "プロバイダーを保存",
-        "removeModel": "モデルを削除"
+        "removeModel": "モデルを削除",
+        "manualContextWindow": "コンテキスト上限（任意）",
+        "manualContextWindowHint": "モデルの実際の容量に応じてトークン数、または K・M を入力してください。不明な場合は空欄のままで構いません。",
+        "manualContextWindowUnverified": "コンテキストウィンドウ未確認",
+        "manualContextWindowUnverifiedHint": "コンテキストウィンドウは未確認です。ここで任意に入力するか、保存後にモデルの「詳細設定」から設定できます。",
+        "editContextWindow": "上限を設定",
+        "manualContextWindowValue": "コンテキスト上限: {{tokens}} tokens"
       },
       "byok": {
         "managed": "組織が接続とモデルを管理",
@@ -11959,6 +11971,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "保存して OAuth でログイン",
+      "oauthSignIn": "OAuth でログイン",
+      "oauthConnected": "OAuth 接続済み",
+      "oauthFailed": "保存しました。OAuth ログインに失敗しました。URL を確認して再試行してください。",
+      "oauthRemote": "OAuth が必要な場合は、この端末の設定 → 外部ツールでログインしてください。",
       "title": "外部ツール",
       "subtitle": "独自のリモート MCP サーバーを接続します。HTTP / Streamable HTTP サーバーは Claude と Codex の両方で利用できます。SSE は Claude 専用です。",
       "cancel": "キャンセル",
@@ -21456,6 +21473,7 @@
         "acp": "プラグインエンジン"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "flat": "フラット表示",
         "device": "デバイス",
@@ -21464,6 +21482,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "プロジェクト内で worktree ごとに表示",
         "device": "最上位",
         "dialogue": "プロジェクトのないタスク",
         "automation": "自動化の実行",
@@ -21912,6 +21931,7 @@
       },
       "railNavCount": "{{count}} 件のタスク",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "dialogue": "チャット",
         "automation": "自動化",

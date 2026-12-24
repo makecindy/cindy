@@ -219,6 +219,7 @@ import {
 import { listPluginTargetCandidates, resolvePluginSessionTarget, resolvePluginTargetSession } from './pluginTargetCandidates.js';
 import { assertPluginObservableTask, listPluginObserveTasks, listPluginSessionStatuses } from './pluginObserveTasks.js';
 import { openPluginSession, readPluginSessionStatuses } from './pluginSessionNavigation.js';
+import { readProjectedSession } from '../localDb/sessionBatchReads.js';
 import { selectSessionWithCount } from '../localDb/sessionQueries.js';
 import { createPluginCompanionHost } from './pluginCompanionHost.js';
 import { createPluginTargetStore } from './pluginTargetStore.js';
@@ -1775,6 +1776,7 @@ import { registerStopSessionBackgroundTasksHandler } from './stopSessionBackgrou
 import { registerProviderHandlers } from './providerHandlers.js';
 import { readModelImageInputOverride, writeModelImageInputOverride, writeModelReasoningOverride } from '../maker-host/model-catalog-override-store.js';
 import { createLocalCliScanDeps, scanLocalCliAuth } from './localCliDetect.js';
+import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth } from '../mcp-integrations/mcpOAuth.desktop.js';
 import { registerMcpHandlers } from './mcpHandlers.js';
 import { listMcpDuplicates, saveMcpDuplicateChoice } from '../maker-host/mcp-duplicate-preferences.js';
 import {
@@ -10631,6 +10633,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     };
   registerMcpHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {
+    authorizeMcp, forgetMcpOAuth,
+    oauthState: config => {
+      const oauth = desktopMcpOAuth(config);
+      return oauth ? (oauth.read() ? 'connected' : 'available') : undefined;
+    },
     listDuplicates: () => listMcpDuplicates(),
     chooseDuplicate: saveMcpDuplicateChoice,
     listMcpServers: listBotRuntimeMcpServers,
@@ -13204,8 +13211,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           locationName: id => resolveDesktopModelGroupLocationName(id),
         },
         getExistingSession: async (sessionId) => {
-          const row = await getSessionRowSnapshotStrict(sessionId);
-          return row ? { id: sessionId, ...row, turnElapsedMs: null, imAttached: false } : null;
+          const session = await readProjectedSession(getDbClient().drizzle, sessionId, (row) =>
+            resolveSessionContextWindow(getActiveCatalog(), row));
+          return session && { ...session, turnElapsedMs: null };
         },
         dispatchLocal: (channel, args) => dispatchLocalInvoke(channel, args),
         getWorktreeBranchPref: async (baseRepo) =>
@@ -22348,6 +22356,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         providerId: sessions.providerId,
         effort: sessions.effort,
         fastMode: sessions.fastMode,
+        pendingModelChoice: sessions.pendingModelChoice,
         scheduledModelBaseline: sessions.scheduledModelBaseline,
       }).from(botSessionLinks)
         .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
@@ -22376,11 +22385,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const control = getSessionRuntimeControlSnapshot(sessionId);
       const intent = agentSwitchPending.get(sessionId);
       const live = maker.getSession(sessionId);
-      const modelGroupsSignature = botModelGroupsSignature(selection.chain, readModelGroupsConfigForSelected());
+      const groups = readModelGroupsConfigForSelected();
+      const modelGroupsSignature = botModelGroupsSignature(selection.chain, groups);
+      const groupId = selection.chain[0]?.modelGroup;
+      const group = groupId ? findModelGroupRoute(groups, { type: 'route', id: groupId }) : null;
       const currentAgentKind = live?.agentKind ?? dbToMakerEngineKind(row.agentKind);
       const isPluginEngine = currentAgentKind === 'acp';
       return {
         chain: selection.chain,
+        acceptsTaskEffort: !row.pendingModelChoice && isAutoModelGroupId(group?.parent?.id ?? ''),
         ...(modelGroupsSignature !== undefined ? { modelGroupsSignature } : {}),
         scheduledModelBaseline: row.scheduledModelBaseline,
         followsCindyDefault: selection.followsCindyDefault,
@@ -29349,7 +29362,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder,
     updateRouteEffort,
-    rememberTaskEffort: markModelGroupSessionTaskEffort,
+    rememberTaskEffort: async (sessionId, effort) => {
+      markModelGroupSessionTaskEffort(sessionId, effort);
+      await reconcileBotModelRoute.rememberTaskEffort(sessionId, effort).catch((error: unknown) => {
+        log.warn('set-effort: companion preference could not be recorded', {
+          reason: error instanceof SyntaxError ? 'invalid-profile'
+            : (error as NodeJS.ErrnoException)?.code === 'EAGAIN' ? 'unstable-snapshot' : 'unavailable',
+        });
+      });
+    },
     log,
   });
   const handleSetSessionFastMode = createSetSessionFastMode({

@@ -3079,6 +3079,12 @@
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "Display-off time"
         },
+        "appearance": {
+          "label": "Privacy screen appearance",
+          "hint": "Default shows the illustration, logo, and status. Solid black shows only a black screen.",
+          "default": "Default",
+          "black": "Solid black"
+        },
         "hintWindows": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
@@ -5723,7 +5729,13 @@
         "manualAdd": "Add a model manually",
         "manualId": "Model ID",
         "saveProvider": "Save provider",
-        "removeModel": "Remove model"
+        "removeModel": "Remove model",
+        "manualContextWindow": "Context limit (optional)",
+        "manualContextWindowHint": "Enter tokens, K, or M based on the model’s actual capacity. Leave blank if unknown.",
+        "manualContextWindowUnverified": "Context window unverified",
+        "manualContextWindowUnverifiedHint": "Context window is unverified. Optional here — you can also set it later in the model’s Advanced settings.",
+        "editContextWindow": "Set context limit",
+        "manualContextWindowValue": "Context limit: {{tokens}} tokens"
       },
       "byok": {
         "managed": "Managed by your organization",
@@ -12022,6 +12034,11 @@
       }
     },
     "mcp": {
+      "oauthSave": "Save and sign in with OAuth",
+      "oauthSignIn": "OAuth sign-in",
+      "oauthConnected": "OAuth connected",
+      "oauthFailed": "Saved. OAuth sign-in failed. Check the address and try again.",
+      "oauthRemote": "For OAuth, sign in on this computer in Settings → External tools.",
       "title": "External tools",
       "subtitle": "Connect your own remote MCP servers. HTTP/Streamable HTTP servers work with both Claude and Codex; SSE is Claude-only.",
       "cancel": "Cancel",
@@ -21570,6 +21587,7 @@
         "acp": "Plugin engine"
       },
       "filterGroupBy": {
+        "worktree": "Worktree",
         "project": "Project",
         "flat": "Flat list",
         "device": "Device",
@@ -21578,6 +21596,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "Inside each project",
         "device": "Outermost",
         "dialogue": "Sessions without a project",
         "automation": "Automation runs",
@@ -22026,6 +22045,7 @@
       },
       "railNavCount": "{{count}} sessions",
       "groupSummary": {
+        "worktree": "Worktree",
         "project": "Project",
         "dialogue": "Chat",
         "automation": "Automation",

@@ -257,6 +257,7 @@ export const MAKER_INVOKE = {
   MCP_CUSTOM_CREATE: 'maker:mcp:custom:create',
   MCP_CUSTOM_UPDATE: 'maker:mcp:custom:update',
   MCP_CUSTOM_DELETE: 'maker:mcp:custom:delete',
+  MCP_CUSTOM_AUTHORIZE: 'desktop:mcp:authorize',
   MCP_CUSTOM_REFRESH: 'maker:mcp:custom:refresh',
   PROVIDER_PRESETS_LIST: 'maker:provider:presets',
   PROVIDER_TEST_CONNECTION: 'maker:provider:test-connection',
