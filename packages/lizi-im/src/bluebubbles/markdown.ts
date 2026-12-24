@@ -49,7 +49,6 @@ export function markdownToBlueBubblesText(markdown: string): string {
         replace();
         break;
       case 'escapeMarker':
-        // Keep escaped pipes until table cells have been separated.
         if (source[end] !== '|') replace();
         break;
       case 'listItemMarker':
