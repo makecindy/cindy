@@ -316,13 +316,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const autoPaging = useRef(false);
   const userScrolled = useRef(false);
   const pagingAnchor = useRef<{ id: string; y: number; offset: number; ids: Set<string>; sequence: string } | null>(null);
-  const initialRead = useRef<{ owner: string; sequence?: string }>({ owner: '', sequence: undefined });
   const mainUnread = useRef<{
     owner: string;
     throughSequence?: bigint;
     boundary?: BotGroupUnreadBoundary | null;
     entryMessageId?: string | null;
     entrySettled?: boolean;
+    verifiedThreadReadSeq?: string;
     threadPageCursors?: Set<number>;
     threadPagePending?: boolean;
     threadPageRetries?: number;
@@ -608,8 +608,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const exposed = shareSelectionStore.getSelectedIdsInOrder(shareableIds);
     if (exposed.length !== shareSelectionStore.count()) shareSelectionStore.setSelection(exposed);
   }, [imageSelectionActive, shareScope, shareableIds.join('\0')]);
-  if (initialRead.current.owner !== viewportOwner) initialRead.current = { owner: viewportOwner, sequence: chat.threadMeta?.readSeq };
-  else if (initialRead.current.sequence === undefined) initialRead.current.sequence = chat.threadMeta?.readSeq;
   const [seen, setSeen] = useState<{ owner: string; sequence: string } | null>(null);
   const latestSequence = latestGroup?.messages.reduce((latest, message) => {
     const position = message.serverSequence ?? String(message.sequence);
@@ -617,6 +615,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, '0') ?? '0';
   if (mainUnread.current.owner !== viewportOwner) mainUnread.current = { owner: viewportOwner };
   const visit = mainUnread.current;
+  if (threadRootId && chat.verified !== false) visit.verifiedThreadReadSeq ??= chat.threadMeta?.readSeq;
+  const readBefore = threadRootId ? visit.verifiedThreadReadSeq ?? chat.threadMeta?.readSeq : undefined;
   const direct = group?.conversationKind === 'direct';
   const mainGroupTimeline = !direct && !threadRootId;
   const serverGroup = chat.server || group?.serverBacked;
@@ -696,8 +696,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     visit.entrySettled = visit.boundary !== undefined && (!separate || page.loaded);
   }
   let earlierThreadPage: number | undefined;
+  const verifyingThreadEntry = !!threadRootId && !messageId && chat.verified === false;
   if (group && threadRootId && !direct && !messageId && !visit.entrySettled) {
-    const readBefore = initialRead.current.sequence;
     const index = readBefore === undefined ? -1 : firstUnreadThreadReplyIndex(group.messages, threadRootId, readBefore);
     const id = index < 0 ? null : group.messages[index]!.id;
     const floor = String(tailFloor);
@@ -714,7 +714,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const earlier = readBefore !== undefined && chat.loadOlder && tailFloor != null && BigInt(tailFloor) > BigInt(readBefore) + BigInt(1)
       && (visit.threadPagePending || visit.threadPageCursors?.has(tailFloor) || (visit.threadPageCursors?.size ?? 0) < CHAT_LOAD_MAX_BACKFILL_PAGES)
       ? tailFloor : undefined;
-    visit.threadReadDeferred = earlier !== undefined && (visit.threadPagePending || !visit.threadPageCursors?.has(earlier));
+    visit.threadReadDeferred = verifyingThreadEntry
+      || earlier !== undefined && (visit.threadPagePending || !visit.threadPageCursors?.has(earlier));
     if (readBefore !== undefined && chat.verified !== false) {
       earlierThreadPage = earlier;
       if (earlier === undefined) visit.entrySettled = true;
@@ -860,7 +861,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       else pauseMentionReading();
     });
     return () => { cancelAnimationFrame(frame); subscription.remove(); };
-  }, [acknowledge, pauseMentionReading]);
+  }, [acknowledge, pauseMentionReading, verifyingThreadEntry]);
   const cachedRow = group ? null : readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, BOT_GROUP_REMOTE_COLLECTION_ID)
     .find((row) => row.host.deviceId === deviceId && row.item.ref.id === groupId) ?? null;
 
@@ -1844,7 +1845,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       imageShareBusy,
       onShareImage: !deviceId && chat.server ? shareImage : undefined,
       sharedReplies: chat.threadMeta?.shares,
-      readBefore: initialRead.current.sequence,
+      readBefore,
       unreadBoundary,
       olderError,
       highlightId,
