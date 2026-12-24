@@ -1,6 +1,6 @@
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
@@ -1882,6 +1882,71 @@ describe('plugin engine account pool', () => {
     expect(after.accounts).toHaveLength(3);
   });
 
+  it.each(['add', 'create'] as const)('recovers a second browser account after one unavailable status read during %s', async action => {
+    h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [{ id: 'web', label: 'Web', kind: 'browser' }] } }];
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== B) }));
+    const first = await readPluginEnginePoolView(PROVIDER);
+    expect(first.accounts.map(account => account.id)).toEqual([A]);
+    const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'second@example.test' } });
+      probe.mockResolvedValueOnce(null);
+      return { ok: true };
+    });
+
+    const view = await runPluginEngineAccountCommand({ action, providerId: PROVIDER, loginKey: 'second', methodId: 'web' });
+    expect(h.login).toHaveBeenCalledTimes(1);
+    const dir = h.login.mock.calls[0]![1];
+    expect(path.basename(dir)).not.toBe(A);
+    expect(probe.mock.calls).toEqual([[ENGINE, dir], [ENGINE, dir]]);
+    expect(existsSync(dir)).toBe(true);
+    const second = { id: path.basename(dir), identity: 'second@example.test', status: 'ready' };
+    expect(view.accounts).toMatchObject(action === 'add' ? [first.accounts[0], second] : [second]);
+    expect((await readPluginEnginePoolView(PROVIDER)).accounts[0]).toEqual(first.accounts[0]);
+  });
+
+  it.each(['unavailable', 'cancelled'] as const)('discards only the new directory if the second status check is %s', async outcome => {
+    h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [{ id: 'web', label: 'Web', kind: 'browser' }] } }];
+    await readPluginEnginePoolView(PROVIDER);
+    const before = readPluginEnginePool(ENGINE);
+    const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
+    h.login.mockImplementationOnce(async () => {
+      probe.mockRejectedValueOnce(new Error('temporary failure')).mockImplementationOnce(async () => {
+        if (outcome === 'unavailable') return null;
+        await runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'second' });
+        return { state: 'signed-in' };
+      });
+      return { ok: true };
+    });
+    try {
+      await expect(runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'second', methodId: 'web' }))
+        .rejects.toThrow(outcome === 'unavailable' ? 'plugin-unavailable' : 'login_cancelled');
+      expect(h.login).toHaveBeenCalledTimes(1);
+      const dir = h.login.mock.calls[0]![1];
+      expect(probe.mock.calls).toEqual([[ENGINE, dir], [ENGINE, dir]]);
+      expect(existsSync(dir)).toBe(false);
+      expect(readPluginEnginePool(ENGINE)).toEqual(before);
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it.each(['secret', 'relogin'] as const)('does not retry unavailable account status for %s', async scenario => {
+    const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
+    h.login.mockResolvedValueOnce({ ok: true });
+    probe.mockResolvedValueOnce(null);
+    if (scenario === 'relogin') {
+      h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [{ id: 'web', label: 'Web', kind: 'browser' }] } }];
+    }
+    const command = scenario === 'secret'
+      ? { action: 'add', methodId: 'api-key', secret: 'fixture' } as const
+      : { action: 'login', accountId: A, methodId: 'web' } as const;
+    await expect(runPluginEngineAccountCommand({ ...command, providerId: PROVIDER, loginKey: 'once' }))
+      .rejects.toThrow('plugin-unavailable');
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(h.login).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['login', 'confirmation'] as const)('identifies the failed browser sign-in stage without adding an account: %s', async stage => {
     h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [{ id: 'web', label: 'Web', kind: 'browser' }] } }];
     h.login.mockImplementationOnce(async (_key: string, dir: string) => {
@@ -1890,8 +1955,10 @@ describe('plugin engine account pool', () => {
       return { ok: true };
     });
     const before = readPluginEnginePool(ENGINE)?.accounts;
+    const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
     await expect(runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'web', methodId: 'web' }))
       .rejects.toMatchObject({ message: 'login_failed', stage });
+    expect(probe).toHaveBeenCalledTimes(stage === 'login' ? 0 : 1);
     expect(readPluginEnginePool(ENGINE)?.accounts).toEqual(before);
   });
 
