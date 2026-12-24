@@ -6,7 +6,7 @@ import path from 'node:path';
 import { utilityProcess } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
 import { gitMarkers, inspectDirectory } from '../importDirectoryProcess';
-import { invalidateImportScan, scanImportSources, scanImportSourcesForDisplay } from '../scan';
+import { invalidateImportScan, scanImportSources } from '../scan';
 import type { SourceSession } from '../types';
 import { installImportRuntime } from '../sessionImportOwnership';
 import * as desktopRuntime from '../sessionImportRuntime.desktop';
@@ -111,7 +111,7 @@ it('bounds silent helpers, deduplicates directories and retries from the forced 
   const result = await initial;
   expect(await same).toBe(result);
   const missing = new Map(result.candidates.map(c => [c.id, c.missingDir]));
-  expect(['0', '1', '2', 'copy'].map(id => missing.get(id))).toEqual([true, true, true, true]);
+  expect(['0', '1', '2', 'copy'].map(id => missing.get(id))).toEqual([null, null, null, null]);
   expect(['crash', 'send'].map(id => missing.get(id))).toEqual([null, null]);
   expect(['online', 'local'].map(id => missing.get(id))).toEqual([false, false]);
   expect(result.candidates.find(c => c.id === 'online')?.groupKey).toEqual(result.candidates.find(c => c.id === 'local')?.groupKey);
@@ -121,43 +121,6 @@ it('bounds silent helpers, deduplicates directories and retries from the forced 
   expect(children.every(child => child.kill.mock.calls.length === 1)).toBe(true);
   recover = true;
   expect((await scanImportSources(true)).candidates.every(c => c.missingDir === false)).toBe(true);
-});
-
-it('distinguishes a slow Windows share from confirmed absence without changing cached eligibility', async () => {
-  const share = '\\\\server\\share\\slow';
-  const gone = 'Z:\\gone';
-  const local = 'C:\\local';
-  fixtures.sessions = [share, share, gone, local].map((cwd, i) => ({
-    source: 'codex', sourceSessionId: String(i), cwd, title: String(i), createdAt: 0, updatedAt: 0,
-    archived: false, sizeBytes: 0, locator: '',
-  }));
-  let delay = 2600;
-  const probes: string[] = [];
-  class Child extends EventEmitter {
-    kill() { return true; }
-    postMessage(cwd: string) {
-      probes.push(cwd);
-      setTimeout(() => this.emit('message', { exists: cwd !== gone, worktreeRoot: null }), cwd === share ? delay : 20);
-    }
-  }
-  vi.spyOn(utilityProcess, 'fork').mockImplementation(() => new Child() as unknown as Electron.UtilityProcess);
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  const scan = async (force: boolean) => {
-    const result = scanImportSourcesForDisplay(force);
-    await vi.runAllTimersAsync();
-    return (await result).candidates.map(c => c.missingDir);
-  };
-  const raw = scanImportSources();
-  expect(await scan(false)).toEqual([null, null, true, false]);
-  expect(await scan(false)).toEqual([null, null, true, false]);
-  expect(await scanImportSources()).toBe(await raw);
-  expect((await raw).candidates.map(c => c.missingDir)).toEqual([true, true, true, false]);
-  expect(probes).toEqual([share, gone, local]);
-  expect(await scan(true)).toEqual([false, false, true, false]);
-  delay = 5400;
-  expect(await scan(true)).toEqual([null, null, true, false]);
-  delay = 20;
-  expect(await scan(true)).toEqual([false, false, true, false]);
 });
 
 it('retries timed-out Windows directories when a forced scan joins an in-flight scan', async () => {
@@ -180,11 +143,43 @@ it('retries timed-out Windows directories when a forced scan joins an in-flight 
   const initial = scanImportSources();
   const forced = scanImportSources(true);
   await vi.runAllTimersAsync();
-  expect((await initial).candidates.map(c => c.missingDir)).toEqual([true]);
-  expect((await forced).candidates.map(c => c.missingDir)).toEqual([true]);
+  expect((await initial).candidates.map(c => c.missingDir)).toEqual([null]);
+  expect((await forced).candidates.map(c => c.missingDir)).toEqual([null]);
   expect(sent).toEqual([offline, offline]);
   recover = true;
   expect((await scanImportSources(true)).candidates.map(c => c.missingDir)).toEqual([false]);
+});
+
+it('caches unconfirmed Windows directories until a rescan verifies them despite late replies', async () => {
+  vi.useFakeTimers();
+  const slow = 'Z:\\projects\\slow';
+  const gone = 'Z:\\projects\\gone';
+  fixtures.sessions = [slow, gone].map(cwd => ({
+    source: 'codex', sourceSessionId: cwd, cwd, title: cwd, createdAt: 0, updatedAt: 0,
+    archived: false, sizeBytes: 0, locator: '',
+  }));
+  const delays = [2500, 5500, 2500];
+  class Child extends EventEmitter {
+    kill = vi.fn(() => true);
+    postMessage(cwd: string) {
+      if (cwd === gone) this.emit('message', { exists: false, worktreeRoot: null });
+      else setTimeout(() => this.emit('message', { exists: true, worktreeRoot: null }), delays.shift());
+    }
+  }
+  vi.spyOn(utilityProcess, 'fork').mockImplementation(() => new Child() as unknown as Electron.UtilityProcess);
+  const scan = async (force: boolean) => {
+    const pending = scanImportSources(force);
+    await vi.runAllTimersAsync();
+    return (await pending).candidates.map(c => [c.id, c.missingDir]);
+  };
+  const initial = await scan(false);
+  expect(initial).toEqual([[slow, null], [gone, true]]);
+  expect(await scan(false)).toEqual(initial);
+  expect(delays).toHaveLength(2);
+  expect(await scan(true)).toEqual([[slow, null], [gone, true]]);
+  const recovered = await scan(true);
+  expect(recovered).toEqual([[slow, false], [gone, true]]);
+  expect(await scan(false)).toEqual(recovered);
 });
 
 it('retains confirmed existence when Git lookup stalls and gives an unresolved forced probe a bounded second deadline', async () => {

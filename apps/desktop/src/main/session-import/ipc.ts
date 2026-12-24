@@ -10,7 +10,7 @@ import {
   startImport,
 } from './executor.js';
 import { registerSessionImportRemoteResource } from './remoteResource.js';
-import { invalidateImportScan, scanImportSourcesForDisplay } from './scan.js';
+import { invalidateImportScan, scanImportSources } from './scan.js';
 import * as desktopRuntime from './sessionImportRuntime.desktop.js';
 import { captureImportRequest, installImportRuntime } from './sessionImportOwnership.js';
 import { SESSION_IMPORT_KEY_RE, type ImportJobView, type ImportScanResult } from './types.js';
@@ -34,7 +34,7 @@ export function registerSessionImportIpc(): void {
 
   ipcMain.handle('local-db:session-import:scan', async (_e, request?: { force?: unknown }): Promise<ImportScanResult> => {
     beginImportRecovery();
-    return scanImportSourcesForDisplay(request?.force === true);
+    return scanImportSources(request?.force === true);
   });
 
   ipcMain.handle('local-db:session-import:start', async (_e, request: unknown): Promise<ImportJobView> => {

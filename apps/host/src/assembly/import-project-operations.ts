@@ -234,7 +234,7 @@ export function createImportProjectOperations(ports: {
         return accepted.promise;
       }
       return {
-        scan: (force = false) => run(async (executor, scan) => { await executor.recoverInterruptedImports(); return scan.scanImportSourcesForDisplay(force); }),
+        scan: (force = false) => run(async (executor, scan) => { await executor.recoverInterruptedImports(); return scan.scanImportSources(force); }),
         start: (keys: string[]) => run(executor => executor.startImport(keys)),
         status: (id?: string) => execute(async () => {
           const executor = await import('../../../desktop/src/main/session-import/executor.js');

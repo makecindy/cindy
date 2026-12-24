@@ -267,7 +267,7 @@ it('uses the latest group revision when saving again after a successful save', a
   fireEvent.submit(field('name').closest('form')!);
   await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
   view.update({ ...initial, name: 'Renamed', revision: 2 });
-  fireEvent.click(await screen.findByRole('button', { name: key('add') }));
+  fireEvent.click(await screen.findByRole('button', { name: key('edit') }));
   fireEvent.submit(field('name').closest('form')!);
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledTimes(2));
   expect(mocks.manage.mock.calls[1]![0].action.expectedRevision).toBe(2);
@@ -296,6 +296,39 @@ function group(owned = false): BotGroupSummary {
     { actorId: 'bot', botId: 'bot', actorKind: 'bot', name: 'Partner', role: 'owner', isOwned: owned, guestAccess: 'chat', accessRevision: 1 },
   ] } as BotGroupSummary;
 }
+
+it.each([
+  { role: 'owner', filled: false },
+  { role: 'admin', filled: true },
+  { role: 'member', filled: true },
+  { role: 'member', filled: false },
+] as const)('shows the available group info for a $role when filled=$filled', ({ role, filled }) => {
+  const data = group();
+  data.members[0] = { ...data.members[0]!, role };
+  if (filled) {
+    data.topic = 'Release topic';
+    data.description = 'Release description';
+  }
+  renderAt(data);
+
+  const title = screen.queryByRole('heading', { name: key('about') });
+  const editable = role !== 'member';
+  expect(!!title).toBe(editable || filled);
+  expect(!!screen.queryByText(key('aboutEmpty'))).toBe(editable && !filled);
+  if (filled) {
+    expect(screen.getByText('Release topic')).toBeTruthy();
+    expect(screen.getByText('Release description')).toBeTruthy();
+  }
+
+  const edit = screen.queryByRole('button', { name: key('edit') });
+  expect(!!edit).toBe(editable);
+  if (!edit) return;
+  expect(edit.parentElement!.contains(title!)).toBe(true);
+  fireEvent.click(edit);
+  expect(field('name').value).toBe('Team');
+  expect(field('topic').value).toBe(filled ? 'Release topic' : '');
+  expect(field('description').value).toBe(filled ? 'Release description' : '');
+});
 
 it('appends original-name pinyin matches after existing matches and restores the roster on clear', () => {
   const data = group();

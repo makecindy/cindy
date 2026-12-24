@@ -262,6 +262,10 @@ function unwrapShellCommand(cmd: string): string {
   return trimmed;
 }
 
+function stripNulChars(text: string): string {
+  return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
+}
+
 export function extractPlainText(content: unknown): string {
   if (typeof content === 'string') {
     if (content.length === 0) return '';
@@ -270,10 +274,10 @@ export function extractPlainText(content: unknown): string {
       try {
         return extractPlainText(JSON.parse(content));
       } catch {
-        return content;
+        return stripNulChars(content);
       }
     }
-    return content;
+    return stripNulChars(content);
   }
   if (Array.isArray(content)) {
     const parts: string[] = [];
@@ -283,15 +287,15 @@ export function extractPlainText(content: unknown): string {
         if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
       }
     }
-    return parts.join('\n');
+    return stripNulChars(parts.join('\n'));
   }
   if (content && typeof content === 'object') {
     const c = content as Record<string, unknown>;
     if (typeof c.text === 'string') {
-      return projectPersistedAgentFacingUserText(c) ?? c.text;
+      return stripNulChars(projectPersistedAgentFacingUserText(c) ?? c.text);
     }
-    if (typeof c.message === 'string') return c.message;
-    if (isOrcaCommunicationRecord(c)) return c.content;
+    if (typeof c.message === 'string') return stripNulChars(c.message);
+    if (isOrcaCommunicationRecord(c)) return stripNulChars(c.content);
   }
   return '';
 }
@@ -823,10 +827,10 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
   let footer = '';
   let audioDataTargets: WeakSet<object> | undefined;
   if (typeof content === 'string' && !serializeInput) {
-    if (!/^[{\[]/.test(content.trimStart())) return withoutImageData(content);
+    if (!/^[{\[]/.test(content.trimStart())) return stripNulChars(withoutImageData(content));
     try { value = JSON.parse(content); } catch {
       const truncated = mode === 'acp-recovery' && readTruncatedToolResult(content);
-      if (!truncated) return withoutImageData(content);
+      if (!truncated) return stripNulChars(withoutImageData(content));
       ({ value, footer, audioDataTargets } = truncated);
     }
   }
@@ -850,14 +854,18 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
         return '[image omitted]';
       }
       if (typeof item === 'string') {
-        const text = withoutImageData(item);
-        if (text !== item) omittedMedia = true;
-        return text;
+        const withoutMedia = withoutImageData(item);
+        if (withoutMedia !== item) omittedMedia = true;
+        return stripNulChars(withoutMedia);
       }
       return item;
     }) ?? '';
-    if (footer && !omittedAudio && typeof content === 'string') return withoutImageData(content);
-    return !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized + footer;
+    if (footer && !omittedAudio && typeof content === 'string') {
+      return stripNulChars(withoutImageData(content));
+    }
+    return stripNulChars(
+      !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized + footer,
+    );
   } catch { return '(result could not be replayed)'; }
 }
 
@@ -2413,6 +2421,7 @@ export interface AgentHandoffPendingRegistry {
   consume(sessionId: string, assertCommit?: () => void): void;
   clear(sessionId: string): void;
   invalidate(sessionId: string): void;
+  reload(sessionId: string): void;
   sealClearBoundary(sessionId: string): void;
 }
 
@@ -2433,6 +2442,8 @@ export function createAgentHandoffPendingRegistry(
     clearEpoch.set(sessionId, (clearEpoch.get(sessionId) ?? 0) + 1);
   };
   const genOf = (sessionId: string): number => clearEpoch.get(sessionId) ?? 0;
+  const loadEpoch = new Map<string, number>();
+  const loadOf = (sessionId: string): number => loadEpoch.get(sessionId) ?? 0;
   return {
     set(sessionId, handoff, expectedGeneration, replay, opts) {
       if (expectedGeneration !== undefined && genOf(sessionId) !== expectedGeneration) return;
@@ -2453,33 +2464,41 @@ export function createAgentHandoffPendingRegistry(
         const text = retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
         return text?.toWellFormed() ?? null;
       };
-      let entry = pending.get(sessionId);
-      const gen = genOf(sessionId);
-      if (!entry) {
-        let stored;
-        try {
-          stored = await queryPending(sessionId);
-        } catch {
-          return null;
+      for (;;) {
+        let entry = pending.get(sessionId);
+        const gen = genOf(sessionId);
+        const load = loadOf(sessionId);
+        if (!entry) {
+          let stored;
+          try {
+            stored = await queryPending(sessionId);
+          } catch {
+            return null;
+          }
+          if (genOf(sessionId) !== gen) return null;
+          if (loadOf(sessionId) !== load) continue;
+          if (pending.has(sessionId)) return null;
+          entry = typeof stored === 'string' || stored === null ? { text: stored, decorated: true } : stored;
+          pending.set(sessionId, entry);
         }
-        if (genOf(sessionId) !== gen || pending.has(sessionId)) return null;
-        entry = typeof stored === 'string' || stored === null ? { text: stored, decorated: true } : stored;
-        pending.set(sessionId, entry);
-      }
-      if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
-      try {
-        const decorate = await prepareDecoration(sessionId);
-        if (genOf(sessionId) !== gen || pending.get(sessionId) !== entry) return null;
-        const composed: Entry = {
-          ...entry,
-          text: decorate ? decorate(entry.text) : entry.text,
-          replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
-          decorated: true,
-        };
-        pending.set(sessionId, composed);
-        return forInput(composed);
-      } catch {
-        return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
+        if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
+        try {
+          const decorate = await prepareDecoration(sessionId);
+          if (genOf(sessionId) !== gen) return null;
+          if (loadOf(sessionId) !== load) continue;
+          if (pending.get(sessionId) !== entry) return null;
+          const composed: Entry = {
+            ...entry,
+            text: decorate ? decorate(entry.text) : entry.text,
+            replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
+            decorated: true,
+          };
+          pending.set(sessionId, composed);
+          return forInput(composed);
+        } catch {
+          if (genOf(sessionId) === gen && loadOf(sessionId) !== load) continue;
+          return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
+        }
       }
     },
     consume(sessionId, assertCommit) {
@@ -2494,6 +2513,10 @@ export function createAgentHandoffPendingRegistry(
     },
     invalidate(sessionId) {
       pending.set(sessionId, { text: null });
+    },
+    reload(sessionId) {
+      pending.delete(sessionId);
+      loadEpoch.set(sessionId, loadOf(sessionId) + 1);
     },
     sealClearBoundary(sessionId) {
       pending.set(sessionId, { text: null });

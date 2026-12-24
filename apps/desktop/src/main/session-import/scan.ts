@@ -68,7 +68,6 @@ interface ScanSnapshot {
   result: ImportScanResult;
   sessions: Map<string, SourceSession>;
   imported: Set<string>;
-  timedOut: ReadonlySet<ImportCandidate>;
 }
 
 let cached: ScanSnapshot | null = null;
@@ -322,14 +321,14 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
     readExistingKeys(scopeKey),
   ]);
   const { result, sessions, imported } = mergeScannedSessions({ settled, existing, env });
-  const timedOut = await scanCandidateDirectories(result.candidates, env, force);
+  await scanCandidateDirectories(result.candidates, env, force);
   log.info('session import scan complete', {
     ms: Date.now() - startedAt,
     candidates: result.candidates.length,
     hidden: result.hiddenCounts,
     errors: result.sourceErrors.map((e) => e.id),
   });
-  return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported, timedOut };
+  return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported };
 }
 
 async function snapshot(force: boolean): Promise<ScanSnapshot> {
@@ -339,7 +338,7 @@ async function snapshot(force: boolean): Promise<ScanSnapshot> {
   if (inFlight?.scope === s) {
     const active = inFlight;
     const snapshotResult = await active.promise;
-    if (force && !active.force && scope() === s && (snapshotResult.timedOut.size > 0 || snapshotResult.result.candidates.some(c => c.missingDir === null))) {
+    if (force && !active.force && scope() === s && snapshotResult.result.candidates.some(c => c.missingDir === null)) {
       return snapshot(true);
     }
     if (s !== scope()) throw Error('account changed during import scan');
@@ -358,24 +357,12 @@ async function snapshot(force: boolean): Promise<ScanSnapshot> {
   return promise;
 }
 
-async function readScan(force: boolean, forDisplay: boolean): Promise<ImportScanResult> {
+export async function scanImportSources(force = false): Promise<ImportScanResult> {
   const owner = scope();
   const snap = await snapshot(force);
   if (scope() !== owner) throw Error('account changed during import scan');
   importExecution.getStore()?.preSend();
-  if (!forDisplay || !snap.timedOut.size) return snap.result;
-  return {
-    ...snap.result,
-    candidates: snap.result.candidates.map(c => snap.timedOut.has(c) ? { ...c, missingDir: null } : c),
-  };
-}
-
-export function scanImportSources(force = false): Promise<ImportScanResult> {
-  return readScan(force, false);
-}
-
-export function scanImportSourcesForDisplay(force = false): Promise<ImportScanResult> {
-  return readScan(force, true);
+  return snap.result;
 }
 
 export async function resolveSourceSessions(

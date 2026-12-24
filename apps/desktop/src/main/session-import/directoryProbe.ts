@@ -1,4 +1,3 @@
-import { isWindowsPathLike } from '../../shared/workingDir.js';
 import { importRuntime } from './sessionImportOwnership.js';
 import type { DirectoryInfo } from './importDirectoryProcess.js';
 import type { ScanContext, SourceListResult } from './types.js';
@@ -7,9 +6,7 @@ const DIRECTORY_TIMEOUT_MS = 2000;
 const RESCAN_EXTRA_MS = 3000;
 
 type ProbeRequest = string | { encodedProject: string };
-type ProbeResponse<Request> = Request extends string ? DirectoryInfo | 'timeout' : string;
-
-class DirectoryProbeTimeout extends Error {}
+type ProbeResponse<Request> = Request extends string ? DirectoryInfo : string;
 
 export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
   run: (probe: (request: Request) => Promise<ProbeResponse<Request> | null>) => Promise<Result>,
@@ -47,13 +44,9 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
           finish();
           reject(new Error('Directory probe unavailable'));
         };
-        const timedOut = () => {
-          finish();
-          reject(new DirectoryProbeTimeout());
-        };
         let timer = setTimeout(() => {
-          if (waitForSlowDirectory && partial === null) timer = setTimeout(timedOut, RESCAN_EXTRA_MS);
-          else timedOut();
+          if (waitForSlowDirectory && partial === null) timer = setTimeout(failed, RESCAN_EXTRA_MS);
+          else failed();
         }, DIRECTORY_TIMEOUT_MS);
         current.once('error', failed);
         current.once('exit', failed);
@@ -64,11 +57,8 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
           failed();
         }
       });
-    } catch (error) {
+    } catch {
       await closeChild();
-      if (error instanceof DirectoryProbeTimeout && partial === null && typeof request === 'string' && isWindowsPathLike(request)) {
-        return 'timeout' as ProbeResponse<Request>;
-      }
       return partial;
     }
   }
