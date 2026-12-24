@@ -1542,6 +1542,58 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       expect(readOwnRoomHistory).not.toHaveBeenCalled();
     });
 
+    it.each([
+       'archived', 'deleted',
+    ] as const)('keeps room copies of an excluded %s rotated session out of the current main session', async (status) => {
+      linkPreviousSession(status);
+      insertLocalMessage({ id: 'old-mirrored', sessionId: 'bot-a-old', role: 'user', text: 'old secret', createdAt: 1_000 });
+      insertLocalMessage({ id: 'old-imported', sessionId: 'bot-a-old', role: 'assistant', text: 'old secret reply', createdAt: 1_100, clientId: 'cloud-history:c-old-reply' });
+      insertLocalMessage({ id: 'old-direct', sessionId: 'bot-a-old', role: 'user', text: 'old secret phone', createdAt: 1_350, clientId: 'chat-direct:exec:c-old-phone' });
+      insertLocalMessage({ id: 'main-1', sessionId: 'bot-a-main', role: 'user', text: 'current check', createdAt: 5_000 });
+      const room = [
+        { id: 'c-old-mirror', seq: '1', role: 'user' as const, text: 'old secret', createdAt: 1_000 },
+        { id: 'c-old-reply', seq: '2', role: 'assistant' as const, text: 'old secret reply', createdAt: 1_100 },
+        { id: 'c-old-phone', seq: '3', role: 'user' as const, text: 'old secret phone', createdAt: 1_300 },
+        { id: 'c-other-mac', seq: '4', role: 'assistant' as const, text: 'secret from another mac', createdAt: 2_000 },
+        { id: 'c-main-1', seq: '5', role: 'user' as const, text: 'current check', createdAt: 5_000 },
+      ];
+      const hit = (message: typeof room[number]) => ({
+        teammateId: 'bot-a', teammateName: 'Cindy', messageId: message.id, role: message.role, text: message.text, createdAt: message.createdAt,
+      });
+      const { getMessages, callbacks } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({ messages: room, incomplete: false, failed: null, snapshotBefore: '6' })),
+        searchOwnRoom: vi.fn(async () => ({ hits: room.slice(0, 4).map(hit).reverse(), failed: [], incomplete: false })),
+      });
+
+      const read = await getMessages(baseArgs({ order: 'asc' }));
+      expect(read).toMatchObject({ ok: true, cloudIncomplete: true, page: { hasMore: false } });
+      if (!read.ok) throw new Error('Expected a page');
+      expect(read.page.items.map((m) => [m.id, m.sessionId])).toEqual([
+        ['main-1', 'bot-a-main'],
+      ]);
+      const oldReceiptWindow = await getMessages(baseArgs({ fromMs: 1_300, toMs: 1_340 }));
+      expect(oldReceiptWindow).toMatchObject({ ok: true, page: { items: [], hasMore: false } });
+      expect(oldReceiptWindow).not.toHaveProperty('cloudIncomplete');
+
+      const paged: string[] = [];
+      let cursor: HistoryCursor | null = null;
+      for (let page = 0; page < 5; page += 1) {
+        const res = await getMessages(baseArgs({ order: 'desc', limit: 1, cursor }));
+        if (!res.ok) throw new Error('Expected a page');
+        paged.push(...res.page.items.map((m) => m.id));
+        if (!res.page.hasMore) break;
+        cursor = res.page.nextCursor;
+      }
+      expect(paged).toEqual(['main-1']);
+
+      const search = await callbacks.searchCompanionRooms({
+        query: 'secret', localCandidateIds: [], callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['user', 'assistant'], fromMs: null, toMs: null,
+      });
+      expect(search).toMatchObject({ hits: [], incomplete: true });
+    });
+
     it('matches delayed direct-room receipts only inside the window while honoring rewinds', async () => {
       linkPreviousSession();
       insertLocalMessage({
