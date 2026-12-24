@@ -3216,10 +3216,13 @@ export function MessageRenderer({
   }, [saveCurrentReadingPosition]);
 
   const takeOverEntryPosition = useCallback(() => {
+    if (entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK && !readingPosition?.isHydrating()) {
+      readingPosition?.write({ anchor: null, atEnd: true });
+    }
     entryBookmarkRef.current = null;
     companionEntryReleasedRef.current = true;
     reopeningAnchorRef.current = null;
-  }, []);
+  }, [readingPosition]);
 
   const reconcileDisclosureViewportShrink = useCallback((previous: MessageScrollMetrics, next: MessageScrollMetrics) => {
     const baseline = disclosureViewportRef.current ?? previous;
@@ -4195,6 +4198,7 @@ export function MessageRenderer({
       }
       return;
     }
+    if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
     if (!nearBottomRef.current) {
       const hadActiveTurnTopAnchor =
         typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null;
@@ -4216,7 +4220,7 @@ export function MessageRenderer({
       if (!anchored) {
         scrollToBottom(false);
       }
-    } else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
+    }
   }, [historyActive, historyPositioning, bookmarkHydrating, seekReadingBookmark, canUseReadingTail, readingPosition, listData, readingTail, focusedItemKey, scrollToBottom]);
 
   const readingVisitRef = useRef<{ bookmark?: MessageReadingPosition; tail?: HistoryReadingTail } | null>(null);
@@ -8511,8 +8515,9 @@ function MarkdownBodyBase({
         >
           <Text style={[
             styles.markdownListMarker,
-            { width: layout.markdownListMarkerWidth * (styles.messageText.fontSize / typeScale.bodyLarge) },
-            task && styles.markdownTaskMarker,
+            task
+              ? styles.markdownTaskMarker
+              : { minWidth: layout.markdownListMarkerWidth * (styles.messageText.fontSize / typeScale.bodyLarge) },
           ]}>
             {task ? block.checked ? '✓' : ''
                 : mobileMarkdownListMarkerText(block).trim()}
@@ -11879,10 +11884,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   markdownListMarker: {
     color: colors.textPrimary,
+    flexShrink: 0,
     fontSize: typeScale.bodyLarge,
+    fontVariant: ['tabular-nums'],
     lineHeight: lineHeight.bodyLarge,
     textAlign: 'right',
-    width: 24,
   },
   markdownTaskMarker: {
     borderColor: colors.borderStrong,

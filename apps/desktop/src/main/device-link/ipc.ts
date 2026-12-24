@@ -110,6 +110,7 @@ import {
   replaceDeviceIdentityAndRestart,
   getUnresponsiveDeviceIds,
   getUntrustedTransportDeviceIds,
+  getRevokedByRemoteDeviceIds,
   clearPeerUntrustedTransport,
   clearDeviceResponsiveness,
   confirmMemberSettings,
@@ -325,6 +326,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
         controlledBy: getActiveControllers(),
         revokedControllers: s.revokedControllers,
         disabledControlDeviceIds: s.disabledControlDeviceIds,
+        revokedByRemoteDeviceIds: getRevokedByRemoteDeviceIds(),
         unresponsiveDeviceIds: getUnresponsiveDeviceIds(),
         untrustedTransportDeviceIds: getUntrustedTransportDeviceIds(),
       };
@@ -462,6 +464,7 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
     controlledBy: [],
     revokedControllers: [],
     disabledControlDeviceIds: [],
+    revokedByRemoteDeviceIds: [],
     unresponsiveDeviceIds: [],
     untrustedTransportDeviceIds: [],
   };

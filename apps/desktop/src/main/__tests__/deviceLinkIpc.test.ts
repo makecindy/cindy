@@ -53,6 +53,7 @@ vi.mock('./index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
+  getRevokedByRemoteDeviceIds: () => [],
   clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
@@ -102,6 +103,7 @@ vi.mock('../device-link/index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
+  getRevokedByRemoteDeviceIds: () => [],
   clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
@@ -305,6 +307,26 @@ describe('device-link IPC handlers', () => {
     expect(handleGetState(deps).standby).toBe(true);
   });
 
+  it('getState 透传 revokedByRemoteDeviceIds 并在登出时清零', () => {
+    const deps = makeDeps({
+      getState: () => ({
+        remoteControlEnabled: true,
+        keepAwake: false,
+        linkStatus: 'online',
+        connectionIssue: null,
+        standby: false,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: ['peer-revoked'],
+        unresponsiveDeviceIds: [],
+      }),
+    });
+    expect(handleGetState(deps).revokedByRemoteDeviceIds).toEqual(['peer-revoked']);
+    capabilities.canUseDeviceLink = false;
+    expect(handleGetState(deps).revokedByRemoteDeviceIds).toEqual([]);
+  });
+
   it('getState: local/signed-out sessions expose sleep settings without device-link account state', () => {
     capabilities.canUseDeviceLink = false;
     const deps = makeDeps({
@@ -341,6 +363,7 @@ describe('device-link IPC handlers', () => {
       controlledBy: [],
       revokedControllers: [],
       disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: [],
       unresponsiveDeviceIds: [],
       untrustedTransportDeviceIds: [],
     });

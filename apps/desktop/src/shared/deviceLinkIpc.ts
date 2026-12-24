@@ -133,6 +133,7 @@ export interface DeviceLinkState extends KeepAwakeState {
   controlledBy: ControlledByDevice[];
   revokedControllers: string[];
   disabledControlDeviceIds: string[];
+  revokedByRemoteDeviceIds?: string[];
   unresponsiveDeviceIds: string[];
   untrustedTransportDeviceIds?: string[];
 }
