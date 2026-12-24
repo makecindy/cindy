@@ -189,8 +189,8 @@ const listHarness = vi.hoisted(() => {
       latestProps?.onMetricsChange?.({ headerSize: headerHeight, footerSize: 0 });
     },
     textRuns,
-    measureRun(index: number, y: number, height: number, width: number) {
-      [...textRuns][index]({ nativeEvent: { layout: { x: 0, y, height, width } } });
+    measureRun(index: number, y: number, height: number, width: number, currentTarget?: unknown) {
+      [...textRuns][index]({ nativeEvent: { layout: { x: 0, y, height, width } }, currentTarget });
     },
     createHandle() {
       return {
@@ -534,7 +534,8 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
     }
   });
 
-  it.each(['text-first', 'row-first'])('anchors the visible text run when paragraphs reflow unevenly (%s)', async order => {
+  it.each(['text-first', 'row-first', 'synchronous', 'late-mvcp'])('anchors the visible text run when paragraphs reflow unevenly (%s)', async order => {
+    const synchronous = order === 'synchronous' || order === 'late-mvcp';
     const items = makeItems(0, 6, Array.from({ length: 30 }, (_, i) => `Section ${i} ${'正文'.repeat(45)}`).join('\n\n'));
     const key = items[1].key;
     const view = await mountRenderer(MessageRenderer, {
@@ -546,23 +547,26 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
         vi.advanceTimersByTime(300);
         listHarness.scrollTo(1800);
         vi.advanceTimersByTime(300);
-        listHarness.measureRun(1, 1800, 1200, 360);
+        const node = synchronous ? { offsetTop: 900, offsetHeight: 900, offsetWidth: 700 } : undefined;
+        listHarness.measureRun(1, 1800, 1200, 360, node);
       });
       const calls = listHarness.scrollToOffsetCalls.length;
       view.render({ sidebarCollapsed: true });
+      if (synchronous) expect(listHarness.rowScreenY(key) + 900 + 900 / 4).toBeCloseTo(400);
       act(() => {
         const text = () => listHarness.measureRun(1, 900, 900, 700);
         const row = () => listHarness.resizeItemAboveViewport(key, -1500);
         if (order === 'text-first') text();
         else row();
         vi.advanceTimersByTime(64);
-        expect(listHarness.scrollToOffsetCalls).toHaveLength(calls);
+        expect(listHarness.scrollToOffsetCalls).toHaveLength(calls + (synchronous ? 1 : 0));
+        if (order === 'synchronous') listHarness.emitNativeScroll(825);
         if (order === 'text-first') row();
         else text();
         vi.advanceTimersByTime(350);
       });
       expect(listHarness.rowScreenY(key) + 900 + 900 / 4).toBeCloseTo(400);
-      expect(listHarness.scrollToOffsetCalls).toHaveLength(calls + 1);
+      expect(listHarness.scrollToOffsetCalls.slice(calls)).toEqual(order === 'late-mvcp' ? [825, 825] : [825]);
     } finally {
       view.unmount();
     }

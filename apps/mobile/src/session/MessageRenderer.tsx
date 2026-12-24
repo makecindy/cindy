@@ -8399,7 +8399,7 @@ function MarkdownBodyBase({
     () => groupMobileMarkdownSelectableBlocks(blocks, textRunGroupingOptions),
     [blocks, textRunGroupingOptions],
   );
-  const measureSidebarRun = useSidebarTextRuns(renderRichAnswers && !streaming && groups.length > 1
+  const measureSidebarRun = useSidebarTextRuns(renderRichAnswers && !streaming && groups.length > 0
     ? markdownImageCacheKey : undefined);
   const spanFor = useCallback((blockSelectable: boolean, paragraphLayout = false) =>
       (blockSelectable || paragraphLayout) && (allowIosUITextView || paragraphLayout) && Platform.OS === 'ios'
@@ -8452,7 +8452,7 @@ function MarkdownBodyBase({
         selectable={runSelectable}
         style={settledTextStyle}
         testID="message.markdownTextRun"
-        onLayout={measureSidebarRun ? event => measureSidebarRun(group.key, event.nativeEvent.layout) : undefined}
+        onLayout={measureSidebarRun ? event => measureSidebarRun(group.key, event) : undefined}
       >
         {group.blocks.map((block, index) => (
           <MarkdownBlockContent
